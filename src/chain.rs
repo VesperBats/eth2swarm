@@ -21,8 +21,8 @@ pub struct CanonicalBlock {
 /// transactions, ommers and withdrawals roots.
 pub struct VerifiedBlock {
     pub hash: B256,
-    /// For an AuRa block ([`AuraSeal`]), `mix_hash` and `nonce` are the node's zeros: the
-    /// hash covers `aura` in their place.
+    /// For an AuRa block ([`AuraSeal`]), `mix_hash` and `nonce` are zeros (checked): the hash
+    /// covers `aura` in their place.
     pub header: Header,
     pub body: Body,
     pub aura: Option<AuraSeal>,
@@ -96,44 +96,48 @@ pub fn aura_header_hash(header: &Header, seal: &AuraSeal) -> B256 {
     keccak256(out)
 }
 
-/// The AuRa seal of block `hash`, if the node serves one. Asked only when Ethereum's encoding
-/// of a header does not hash to the node's hash, so a chain without AuRa never asks.
-async fn aura_seal(provider: &impl Provider, hash: B256) -> Result<Option<AuraSeal>> {
-    #[derive(Debug, serde::Deserialize)]
+/// The AuRa seal in a block's JSON (`auraStep`, `auraSeal`), if the node serves one. Read only
+/// when Ethereum's encoding of a header does not hash to the node's hash, so a chain without
+/// AuRa never scans its blocks for it.
+fn aura_seal(json: &str) -> Result<Option<AuraSeal>> {
+    #[derive(serde::Deserialize)]
     struct Fields {
         #[serde(rename = "auraStep")]
         step: Option<U64>,
         #[serde(rename = "auraSeal")]
         signature: Option<Bytes>,
     }
-    let fields: Option<Fields> = provider
-        .raw_request("eth_getBlockByHash".into(), (hash, false))
-        .await
-        .with_context(|| format!("querying block {hash} for an AuRa seal"))?;
+    let fields: Fields = serde_json::from_str(json).context("reading auraStep and auraSeal")?;
     match fields {
-        None => bail!("block {hash} not found"),
-        Some(Fields {
+        Fields {
             step: Some(step),
             signature: Some(signature),
-        }) => Ok(Some(AuraSeal { step, signature })),
-        Some(Fields {
+        } => Ok(Some(AuraSeal { step, signature })),
+        Fields {
             step: None,
             signature: None,
-        }) => Ok(None),
-        Some(_) => bail!("block {hash}: the node serves only one of auraStep and auraSeal"),
+        } => Ok(None),
+        _ => bail!("the node serves only one of auraStep and auraSeal"),
     }
 }
 
 /// Fetch block `number` and its uncles, and verify them against the block hash the node
 /// reports. Uncles are requested by that hash, so a reorg between the requests fails the
-/// check instead of mixing two blocks.
+/// check instead of mixing two blocks. An AuRa block (Gnosis Chain before the Merge) is
+/// verified with its seal ([`AuraSeal`]), read from the same answer.
 pub async fn fetch_verified_block(provider: &impl Provider, number: u64) -> Result<VerifiedBlock> {
-    let block = provider
-        .get_block_by_number(number.into())
-        .full()
+    // The answer is kept as text: alloy's `Block` drops the AuRa seal, which is read from it
+    // only when the header does not hash as Ethereum's.
+    let json: Option<Box<serde_json::value::RawValue>> = provider
+        .raw_request(
+            "eth_getBlockByNumber".into(),
+            (alloy::eips::BlockNumberOrTag::Number(number), true),
+        )
         .await
-        .with_context(|| format!("querying block {number}"))?
-        .with_context(|| format!("block {number} not found"))?;
+        .with_context(|| format!("querying block {number}"))?;
+    let json = json.with_context(|| format!("block {number} not found"))?;
+    let block: alloy::rpc::types::Block =
+        serde_json::from_str(json.get()).with_context(|| format!("decoding block {number}"))?;
 
     let rpc_hash = block.header.hash;
     let header = block.header.inner.clone();
@@ -142,7 +146,9 @@ pub async fn fetch_verified_block(provider: &impl Provider, number: u64) -> Resu
     let aura = if rehashed == rpc_hash {
         None
     } else {
-        aura_seal(provider, rpc_hash).await?
+        aura_seal(json.get()).with_context(|| {
+            format!("block {number}: re-encoded header hashes to {rehashed}, node says {rpc_hash}")
+        })?
     };
     match &aura {
         None => ensure!(
@@ -150,6 +156,14 @@ pub async fn fetch_verified_block(provider: &impl Provider, number: u64) -> Resu
             "block {number}: re-encoded header hashes to {rehashed}, node says {rpc_hash}"
         ),
         Some(seal) => {
+            // The seal stands where these two are, so the hash does not cover them: they must
+            // be the zeros Erigon serves, or the header would hold values nothing verified.
+            ensure!(
+                header.mix_hash.is_zero() && header.nonce.is_zero(),
+                "block {number}: AuRa header with mixHash {} and nonce {}, not zeros",
+                header.mix_hash,
+                header.nonce
+            );
             let aura_hash = aura_header_hash(&header, seal);
             ensure!(
                 aura_hash == rpc_hash,
@@ -190,7 +204,8 @@ pub async fn fetch_verified_block(provider: &impl Provider, number: u64) -> Resu
 }
 
 /// Fetch block `number` and re-encode header and body canonically (see
-/// [`fetch_verified_block`] for the checks).
+/// [`fetch_verified_block`] for the checks). AuRa blocks are refused: the block store keeps
+/// headers in Ethereum's encoding, which has no place for their seal.
 pub async fn fetch_block(provider: &impl Provider, number: u64) -> Result<CanonicalBlock> {
     let b = fetch_verified_block(provider, number).await?;
     ensure!(
@@ -246,6 +261,19 @@ pub fn header_field_count(header: &Header) -> usize {
     .count()
 }
 
+/// A provider that answers its requests with `responses`, in order, and fails a request it
+/// holds no answer for (tests of this module and of `addr::fetch`).
+#[cfg(test)]
+pub fn mocked(responses: &[serde_json::Value]) -> alloy::providers::DynProvider {
+    let asserter = alloy::transports::mock::Asserter::new();
+    for r in responses {
+        asserter.push_success(r);
+    }
+    alloy::providers::ProviderBuilder::new()
+        .connect_mocked_client(asserter)
+        .erased()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,16 +287,6 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-    }
-
-    fn mocked(responses: &[serde_json::Value]) -> alloy::providers::DynProvider {
-        let asserter = alloy::transports::mock::Asserter::new();
-        for r in responses {
-            asserter.push_success(r);
-        }
-        alloy::providers::ProviderBuilder::new()
-            .connect_mocked_client(asserter)
-            .erased()
     }
 
     #[test]
@@ -291,17 +309,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn aura_blocks_verify_and_ethereum_blocks_ask_nothing_more() {
-        // AuRa: the block, then the seal, asked by hash.
+    async fn one_request_a_block_aura_or_not() {
+        // Each mock holds one answer, and fails a second request.
         for n in [1, 20_000_000] {
-            let block = fixture(n);
-            let b = fetch_verified_block(&mocked(&[block.clone(), block]), n)
+            let b = fetch_verified_block(&mocked(&[fixture(n)]), n)
                 .await
                 .unwrap();
             assert!(b.aura.is_some(), "block {n}");
             assert_eq!(b.header.number, n);
         }
-        // After the Merge the header hashes as Ethereum's: one request (the mock holds one).
         let b = fetch_verified_block(&mocked(&[fixture(25_349_537)]), 25_349_537)
             .await
             .unwrap();
@@ -311,46 +327,47 @@ mod tests {
 
     #[tokio::test]
     async fn a_wrong_seal_or_none_is_refused() {
-        // A seal that does not hash to the node's hash.
         let block = fixture(20_000_000);
+        let refused = |json: serde_json::Value| async move {
+            let e = fetch_verified_block(&mocked(&[json]), 20_000_000)
+                .await
+                .err()
+                .unwrap();
+            format!("{e:#}")
+        };
+        // A seal that does not hash to the node's hash.
         let mut wrong = block.clone();
         wrong["auraStep"] = serde_json::json!("0x1");
-        let e = fetch_verified_block(&mocked(&[block.clone(), wrong]), 20_000_000)
-            .await
-            .err()
-            .unwrap();
-        assert!(format!("{e:#}").contains("re-encoded AuRa header"), "{e:#}");
+        let e = refused(wrong).await;
+        assert!(e.contains("re-encoded AuRa header"), "{e}");
         // No seal: Ethereum's mismatch, as before.
         let mut none = block.clone();
         let fields = none.as_object_mut().unwrap();
         fields.remove("auraStep");
         fields.remove("auraSeal");
-        let e = fetch_verified_block(&mocked(&[block.clone(), none]), 20_000_000)
-            .await
-            .err()
-            .unwrap();
-        let e = format!("{e:#}");
+        let e = refused(none).await;
         assert!(
             e.contains("re-encoded header hashes") && !e.contains("AuRa"),
             "{e}"
         );
-        // Half a seal.
+        // Half a seal: named, with the mismatch it was read for.
         let mut half = block.clone();
         half.as_object_mut().unwrap().remove("auraSeal");
-        let e = fetch_verified_block(&mocked(&[block, half]), 20_000_000)
-            .await
-            .err()
-            .unwrap();
-        assert!(format!("{e:#}").contains("only one of"), "{e:#}");
+        let e = refused(half).await;
+        assert!(
+            e.contains("only one of") && e.contains("re-encoded header hashes"),
+            "{e}"
+        );
+        // A mixHash the hash does not cover (the seal stands in its place).
+        let mut mix = block;
+        mix["mixHash"] = serde_json::json!(format!("0x{}", "11".repeat(32)));
+        let e = refused(mix).await;
+        assert!(e.contains("not zeros"), "{e}");
     }
 
     #[tokio::test]
     async fn the_block_store_refuses_aura_blocks() {
-        let block = fixture(1);
-        let e = fetch_block(&mocked(&[block.clone(), block]), 1)
-            .await
-            .err()
-            .unwrap();
+        let e = fetch_block(&mocked(&[fixture(1)]), 1).await.err().unwrap();
         assert!(format!("{e:#}").contains("sealed by AuRa"), "{e:#}");
         assert!(
             fetch_block(&mocked(&[fixture(25_349_537)]), 25_349_537)

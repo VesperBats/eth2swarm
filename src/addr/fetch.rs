@@ -633,15 +633,7 @@ mod tests {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
-    fn mocked(responses: &[serde_json::Value]) -> alloy::providers::DynProvider {
-        let asserter = alloy::transports::mock::Asserter::new();
-        for r in responses {
-            asserter.push_success(r);
-        }
-        alloy::providers::ProviderBuilder::new()
-            .connect_mocked_client(asserter)
-            .erased()
-    }
+    use crate::chain::mocked;
 
     #[tokio::test]
     async fn receipts_before_byzantium_come_from_the_early_node() {
