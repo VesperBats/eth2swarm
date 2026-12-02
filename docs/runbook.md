@@ -173,6 +173,10 @@ off the command line systemd records.
   finished slice" and truncates the export to that slice's end. A level-16 slice takes
   1 to 27 hours on the nuc. A state from an importer before this has no slice progress, so
   its backfill still starts over once.
+- **An export's `committed` advances after every backfill slice,** not only at the end. An
+  `addr-upload` started during the backfill therefore uploads, and stamps, the finished
+  slices days before head 0 exists. That is safe (a client reads nothing without a head),
+  but the batches are spent from then on.
 - **Progress:** `tail -f import.log` shows one line per backfill slice, then one per head.
 - **Without traces:** leave out `--trace-index` (and `--receipts-rpc` if the start is after
   Byzantium). `--traces` would read `trace_block` instead, which is exact for everything
