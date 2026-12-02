@@ -14,7 +14,7 @@ use alloy::eips::{BlockId, BlockNumberOrTag};
 use alloy::network::ReceiptResponse as _;
 use alloy::providers::Provider;
 use alloy::transports::{RpcError, TransportError};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
 use alloy::consensus::TxEnvelope;
 use alloy::primitives::Address;
@@ -263,10 +263,17 @@ async fn fetch_block_data_with(
                 .unwrap_or(0),
         };
         let hint = root_hint(number, byzantium, &consensus_receipts, early.is_some());
-        bail!(
+        let e = anyhow::anyhow!(
             "block {number}: receipts root {receipts_root}{source} != header {}{hint}",
             block.header.receipts_root
         );
+        // Without a hint the node may have answered wrong receipts only this once (Erigon 3
+        // re-executes old blocks for their receipts): asking again is worth it.
+        return Err(if hint.is_empty() {
+            e.context(TransientRoot)
+        } else {
+            e
+        });
     }
 
     let tx_data = txs
@@ -337,6 +344,23 @@ const ATTEMPTS: u32 = 4;
 /// Whether an error is a transport failure (connection, timeout, a body that broke off), the
 /// only kind a retry can fix. Error responses, missing methods (no `trace_block`), failed
 /// verification and rejected traces fail every attempt alike.
+/// Marks a receipts-root mismatch that a second answer of the node may not have: every
+/// mismatch except the pre-Byzantium status case, which repeats (`root_hint`).
+#[derive(Debug)]
+struct TransientRoot;
+
+impl std::fmt::Display for TransientRoot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("receipts that do not match the header (asked again)")
+    }
+}
+
+/// Whether [`fetch_with_retry`] asks again: a transport failure, or receipts that did not
+/// match the header root. The answer that is kept is still checked against the header.
+fn is_retryable(e: &anyhow::Error) -> bool {
+    is_transport_failure(e) || e.downcast_ref::<TransientRoot>().is_some()
+}
+
 fn is_transport_failure(e: &anyhow::Error) -> bool {
     e.chain().any(|c| {
         matches!(
@@ -346,8 +370,9 @@ fn is_transport_failure(e: &anyhow::Error) -> bool {
     })
 }
 
-/// [`fetch_block_data`], retried with growing pauses (1, 2, 4 s) after a transport failure,
-/// so that one dropped connection to a slow node does not lose a window of thousands of
+/// [`fetch_block_data`], retried with growing pauses (1, 2, 4 s) after a transport failure
+/// or receipts that do not match the header root ([`is_retryable`]), so that one dropped
+/// connection or one wrong answer of a busy node does not lose a window of thousands of
 /// blocks. Any other error is returned at once.
 async fn fetch_with_retry<P: Provider>(
     provider: &P,
@@ -358,7 +383,7 @@ async fn fetch_with_retry<P: Provider>(
     loop {
         match fetch_block_data(provider, number, traces).await {
             Ok(data) => return Ok(data),
-            Err(e) if attempt < ATTEMPTS && is_transport_failure(&e) => {
+            Err(e) if attempt < ATTEMPTS && is_retryable(&e) => {
                 tracing::warn!("block {number}, attempt {attempt}/{ATTEMPTS}: {e:#}");
                 tokio::time::sleep(std::time::Duration::from_secs(1 << (attempt - 1))).await;
                 attempt += 1;
@@ -718,6 +743,15 @@ mod tests {
         assert!(!is_transport_failure(&resp));
         assert!(!is_transport_failure(&anyhow::anyhow!(
             "receipts root mismatch"
+        )));
+    }
+
+    #[test]
+    fn a_receipts_root_mismatch_without_hint_is_retried() {
+        let transient = anyhow::anyhow!("receipts root mismatch").context(TransientRoot);
+        assert!(is_retryable(&transient.context("block 7")));
+        assert!(!is_retryable(&anyhow::anyhow!(
+            "receipts root mismatch. The node answered receipts from before Byzantium"
         )));
     }
     use alloy::consensus::{SignableTransaction, Signed, TxLegacy};
