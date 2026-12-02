@@ -26,7 +26,7 @@ code (`src/addr/`, `src/swarm/`) is right and this file is a bug.
 | Swarm | spill files and bucket pages files: content-addressed files | §3.3, §4.6, §4.7 | yes |
 | export directory (`addr-import --out`) | `addr1.log` and its bookkeeping files | §5 | yes, between `addr-import` and `addr-upload`, which may be different builds on different machines (versioned: layouts 1–3) |
 | state directory (`addr-import --state`) | `addr-import.json`, a lock | §6.1 | between runs of `addr-import` only |
-| sort directory (`--sort-dir`, default: the state directory) | sort runs and a spool while one slice is built | §6.2 | no: temporary, deleted when the slice is done |
+| sort directory (`--sort-dir`, default: the state directory) | a lock, and sort runs and a spool while one slice is built | §6.2 | no: the runs and spool are deleted when the slice is done |
 | trace directory (`addr-import --trace-index`) | A1TR files from `tools/erigon-trace-export` | §7 | yes, between the Go tool and the importer (versioned) |
 
 Nothing on disk is uploaded as a file of its own: `addr-upload` reads the records out of
@@ -51,7 +51,8 @@ Nothing on disk is uploaded as a file of its own: `addr-upload` reads the record
   are decimal too.
 - **Canonical**: the same appearances must give the same bytes in every importer, or slices of
   independent importers cannot be compared (address-index.md, *Verification*). So every field
-  has exactly one valid encoding, and readers reject any other (§4.9).
+  has exactly one valid encoding, and readers reject another wherever one record or page shows
+  it (§4.9).
 
 ## On Swarm: chunks
 
@@ -95,8 +96,9 @@ binds the length to the span.
 
 ### 3.3 Files
 
-Spill files (§4.6) and bucket pages files (§4.7) are Swarm files, uploaded with `POST /bytes`,
-**unencrypted and without erasure coding** (`Swarm-Redundancy-Level: 0`; Bee 2.8.3 erasure-codes
+Spill files (§4.6) and bucket pages files (§4.7) are Swarm files, uploaded with `POST /bytes`
+(a spill file over 1 MiB in a layout-3 export or a direct import: chunk by chunk with
+`POST /chunks`, the same chunks), **unencrypted and without erasure coding** (`Swarm-Redundancy-Level: 0`; Bee 2.8.3 erasure-codes
 `/bytes` otherwise, which changes the reference). That is Bee's default chunker, so the
 **reference** (the root chunk's address) can be computed before uploading (`src/swarm/file.rs`),
 which is how a bucket can name its spill file:
@@ -280,6 +282,11 @@ fingerprint; an inline record that should have been spilled, an inline bucket th
 been paged; non-zero padding; a SOC whose address or signer is not the requested one; a CAC that
 does not hash to its address. A chunk that fails a check is never used.
 
+The checks go as far as one record or page shows. Two encodings a writer never produces are
+still accepted on `main`: a spilled record whose entries would have fit inline (256 bytes or
+less), and a paged bucket whose inline form would have fit 4,096 bytes. Both decode to the
+right entries; whether readers should refuse them is open.
+
 ## On disk: the export directory
 
 `addr-import --out <dir>` writes the index to a directory instead of a Bee node;
@@ -301,7 +308,8 @@ come at upload.
 
 A new export needs an empty directory, or one holding only what an earlier attempt for the same
 chain and owner left before its first record (the metadata, an empty log, `committed` = 0, the
-locks, and the `ethswarm-sort` directory, whose contents are not checked).
+locks, and the `ethswarm-sort` directory, whose contents are not checked: it is there, with the
+importer's `sort.lock` in it, when `--out` is also the sort directory, §6.2).
 
 ### 5.2 `addr1.log`
 
@@ -319,10 +327,10 @@ The header is 45 bytes in layouts 2 and 3, 37 in layout 1.
 
 | Kind | `key` | `data` | Uploaded as |
 |---|---|---|---|
-| `01` FILE | the file's reference (§3.3) | the **whole file**: a spill file of up to 1 MiB, or a bucket pages file of any size | `POST /bytes`, Bee chunks it |
+| `01` FILE | the file's reference (§3.3) | the **whole file**: a spill file of up to 1 MiB (up to 256 MiB in an export started in layout 1 or 2), or a bucket pages file (up to 256 MiB; the importer refuses a larger one) | `POST /bytes`, Bee chunks it |
 | `02` SOC | the SOC's address | the SOC in wire form, `identifier ‖ signature ‖ span ‖ payload` (§3.2): a bucket or slice descriptor | `POST /soc/…` |
 | `03` HEAD | the SOC's address | the same, for a head update or the origin | `POST /soc/…`, as a barrier |
-| `04` CHUNK | the chunk's address | one chunk of a spill file over 1 MiB in wire form, `span ‖ payload` (§3.1) | `POST /chunks` |
+| `04` CHUNK | the chunk's address | one chunk of a spill file over 1 MiB (layout 3 only) in wire form, `span ‖ payload` (§3.1) | `POST /chunks` |
 
 Only a spill file **over 1 MiB** is written chunk by chunk (as it is built, so the builder never
 holds it whole): its leaf and intermediate chunks, **the root chunk last**, the root's address
@@ -405,11 +413,16 @@ owner), and every address Bee returns must equal the record's key.
 
 A new export is written in layout 3; a continued export keeps the layout it started in, so an
 export started in layout 1 or 2 writes spill files whole and stops at a spill file that would
-exceed 256 MB.
+exceed 256 MiB (`MAX_FILE`, the most a reader fetches).
 
 ## On disk: the importer's state and working files
 
 ### 6.1 State directory
+
+Every file this section and §5 call atomically written goes through a sibling `<name>.tmp`
+(`addr-import.tmp`, `addr1-export.tmp`, `committed.tmp`, `uploaded.tmp`: written, synced,
+renamed over the file, the directory synced). A crash between creating and renaming it can
+leave one behind; it is safe to delete.
 
 | File | Content |
 |---|---|
@@ -434,11 +447,12 @@ exceed 256 MB.
 
 ### 6.2 Sort directory (temporary)
 
-While one slice is built (`src/addr/build.rs`), the builder works in
+The sort directory is `<sort-dir>/ethswarm-sort/`. While one slice is built (`src/addr/build.rs`), the builder works in
 `<sort-dir>/ethswarm-sort/slice-<L>-<i>-<pid>-<n>/` and removes it when the slice is done:
 
 | File | Content |
 |---|---|
+| `sort.lock` (in `ethswarm-sort/` itself) | empty; an exclusive OS lock taken at the start of every run and kept: one importer per sort directory. At start a run also removes the `slice-…` directories an earlier run left |
 | `run-<k>` | one sorted run: 45-byte items, back to back |
 | `merge-<round>-<j>` | the same, merged from up to 128 runs when there are more |
 | `records` | the spool: per address, `key (32) ‖ len (4, big-endian) ‖ address record` (§4.5), in hash order |
@@ -471,8 +485,8 @@ index and address) is documented in that tool's [README](../tools/erigon-trace-e
 |---|---|---|
 | Bucket, slice descriptor | SOC record: the SOC in wire form, signed | **the same bytes**, one chunk, plus a postage stamp Bee keeps beside it |
 | Head, origin | HEAD record, the same | the same, one chunk |
-| Spill or pages file up to 1 MiB | **one FILE record: the whole file** | split by Bee into 4 KB leaves and intermediate chunks under the reference the log names |
-| Spill file over 1 MiB | CHUNK records: each chunk in wire form, root last | those chunks |
+| Pages file; spill file up to 1 MiB (any spill file in layouts 1–2) | **one FILE record: the whole file** | split by Bee into 4 KB leaves and intermediate chunks under the reference the log names |
+| Spill file over 1 MiB (layout 3) | CHUNK records: each chunk in wire form, root last | those chunks |
 | Lifetime | explicit: `life` per record | implicit: the TTL of the batch the record was stamped with |
 | Order | upload order, heads as barriers | none; a head only points at what came before it |
 | Addresses | computed locally, the record's `key` | checked: Bee must return the same |
@@ -480,7 +494,7 @@ index and address) is documented in that tool's [README](../tools/erigon-trace-e
 
 A direct import (no `--out`) sends the same records in the same order straight to Bee; an export
 uploaded with `addr-upload` publishes byte for byte the same index. Nothing in the export is a
-4 KB file of its own: the log is one file, and only CHUNK records are chunk-sized.
+4 KB file of its own: the log is one file, and only CHUNK records hold a chunk of a file.
 
 ## A worked example
 
@@ -495,7 +509,7 @@ slot 2 (FROM, TOPIC, TRACE) and block 40 slot 1 (TO). Its record, inline:
 26 01 02      block 2 + 38 = 40, slot 1, roles TO               (0x26 = 38)
 ```
 
-17 bytes. In a mainnet slice starting at block 26,000,000, the first delta would count from
+18 bytes (8 + 1 + 3 × 3). In a mainnet slice starting at block 26,000,000, the first delta would count from
 that block, so the bytes would be the same for the same offsets.
 
 A bucket holding that record and six others, slice (0,0), bucket 0, starts:
