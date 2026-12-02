@@ -117,8 +117,9 @@ importers. For each new block it:
    state plan's export helper. Everything is checked against the header before use.
 2. Builds every dataset's chunks for that block in memory.
 3. Publishes in a fixed order: blocks1, then tx1, then addr1, then state1 slice buckets,
-   and last each dataset's head or anchor record. Inside a dataset, buckets come before
-   descriptors, as addr1 does today.
+   and last each dataset's head or anchor record, which is saved in the state file before
+   it is uploaded (*Resume*). Inside a dataset, buckets come before descriptors, as addr1
+   does today.
 4. Records the block as done in its state file, then starts on the next block. Merges run
    in the background, as addr1's pending merges do.
 
@@ -143,10 +144,24 @@ state plan's part 4.
 ### Resume
 
 addr1's importer already keeps a state file and an export log, and a resumed run truncates
-the log to the last saved state. The follower generalizes that: per dataset, the last
-block fully published and the pending merges. SOCs are write-once with deterministic
-content, so republishing a half-done block uploads the same chunks again and is harmless.
-A restart therefore redoes at most one block and the merges it lists.
+the log to the last saved state. The follower generalizes that per dataset: the last block
+fully published, the pending merges, and the prepared records. Two kinds of objects need
+different handling:
+
+- **Deterministic objects** (buckets, bodies, receipts, slices): their content
+  follows from the chain alone, so uploading them again after a crash writes byte-identical
+  chunks and is harmless.
+- **Head, anchor and origin records, and `lc1` records:** a head's `pending` list depends on which background
+  merges had finished when it was built (`Schedule::next_head_pending` in
+  `src/addr/import.rs`), so rebuilding it after a restart can give a second version of a
+  write-once SOC. These records are written ahead, as `addr-import` does today
+  (`State::prepared`): built, saved in the state file, uploaded, then marked published. A
+  resumed run uploads exactly the saved record (signatures are deterministic, so the SOC is
+  byte-identical) and never rebuilds it. An `lc1` record is written ahead the same way,
+  because the best update of a period depends on what the beacon node served.
+
+A restart therefore redoes at most one block's deterministic objects and the merges it
+lists, and re-uploads any prepared record unchanged.
 
 ### Which blocks it follows
 
