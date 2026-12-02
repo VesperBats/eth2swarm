@@ -9,26 +9,33 @@ Milestone M0 of the one-week explorer plan: how many chunks the five-node
 cluster holds in total, what it evicts once a node's reserve (2^22 chunks in
 Bee 2.8.3) is full, and whether pinned chunks stay retrievable.
 
-`run` appends K stages to DIR. A stage uploads N filler chunks through the
+`run` takes DIR up to K stages. A stage uploads N filler chunks through the
 upload node (random 4 MiB files on POST /bytes, no erasure coding, not
 deferred: a request returns once Bee has pushed its chunks) and TRACERS
-single-chunk files whose addresses it records. The first stage of a DIR also
-uploads PINNED tracers with Swarm-Pin, so the upload node pins them. After
-each stage the script waits until every node's pull sync is idle and its
-reserve stops changing, then probes.
+single-chunk files whose addresses it records. Stage 0 also uploads PINNED
+tracers with Swarm-Pin, so the upload node pins them. After each stage the
+script waits until every node's pull sync is idle and its reserve stops
+changing, then probes.
 
 `probe` records, for every node: reserveSize, storageRadius and pull sync
 rate from GET /status; for every tracer, whether each node holds it locally
 (HEAD /chunks, which asks only the local store); and for the tracers the
 queen does not hold, whether the queen retrieves them from the network (GET
 /chunks with Swarm-Cache: false, so the probe does not leave a copy behind).
+A tracer whose probe fails at the transport level is counted under
+probe_errors, never as missing.
 
 Safety: refuses to run unless every node reports chain 1337 on GET /wallet
 (.claude/agent/postage.md: bee-factory), and refuses a mutable batch. It never
 buys a batch. Filling evicts chunks that are already on the cluster.
 
-Everything goes to DIR: tracers.jsonl (stage, address, pinned) and
-stages.jsonl (one record per stage: upload rate, node status, tracer counts).
+Everything goes to DIR, one directory per stage: stage-NN/uploaded.json (its
+filler chunks and upload rate, written once its uploads are all done) and
+stage-NN/tracers.jsonl (address, pinned), and stages.jsonl (one record per
+probed stage). A run that stops resumes where it stopped: a stage whose
+uploads finished is settled and probed again; a stage whose uploads did not
+is uploaded again, and the filler of the interrupted attempt is not counted
+(filler_total is then a lower bound; the record says so).
 Python 3 standard library only.
 """
 import argparse
@@ -65,13 +72,19 @@ def file_chunks(length):
     return total
 
 
-def request(method, url, body=None, headers=None, timeout=300):
-    req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, resp.read()
-    except urllib.error.HTTPError as e:
-        return e.code, e.read()
+def request(method, url, body=None, headers=None, timeout=300, tries=3):
+    """(status, body); transport errors are retried, then raised."""
+    for attempt in range(tries):
+        req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+        except OSError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(2 ** attempt)
 
 
 def get_json(url):
@@ -92,7 +105,7 @@ def upload(data, batch, pin=False):
         headers["Swarm-Pin"] = "true"
     for attempt in range(5):
         try:
-            status, body = request("POST", NODES[UPLOAD] + "/bytes", data, headers)
+            status, body = request("POST", NODES[UPLOAD] + "/bytes", data, headers, tries=1)
         except OSError as e:
             status, body = None, str(e).encode()
         if status in (200, 201):
@@ -101,6 +114,21 @@ def upload(data, batch, pin=False):
             raise RuntimeError(f"upload refused: HTTP {status} {body[:300]!r}")
         time.sleep(2 ** attempt)
     raise RuntimeError(f"upload failed after retries: {status} {body[:300]!r}")
+
+
+def upload_all(count, make, workers, progress=None):
+    """Run make(i) for i in range(count) on `workers` threads; results in order.
+    The first failure cancels everything not started yet and is raised."""
+    pool = concurrent.futures.ThreadPoolExecutor(workers)
+    try:
+        futs = [pool.submit(make, i) for i in range(count)]
+        for i, fut in enumerate(concurrent.futures.as_completed(futs), 1):
+            fut.result()
+            if progress:
+                progress(i)
+        return [f.result() for f in futs]
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def check_cluster(batch=None):
@@ -127,11 +155,18 @@ def node_status():
 
 
 def settle(max_wait=3600, quiet_polls=3, poll=20):
-    """Wait until pull sync is idle everywhere and no reserve size moved for `quiet_polls` polls."""
+    """Wait until pull sync is idle everywhere and no reserve size moved for `quiet_polls`
+    polls. Returns (status, seconds, settled)."""
     start = time.monotonic()
     last, quiet = None, 0
     while time.monotonic() - start < max_wait:
-        status = node_status()
+        try:
+            status = node_status()
+        except (OSError, RuntimeError) as e:
+            print(f"  settle: status failed ({e}), retrying", flush=True)
+            last, quiet = None, 0
+            time.sleep(poll)
+            continue
         sizes = {n: s["reserveSize"] for n, s in status.items()}
         idle = all((s["pullsyncRate"] or 0) == 0 for s in status.values())
         quiet = quiet + 1 if (idle and sizes == last) else 0
@@ -139,34 +174,50 @@ def settle(max_wait=3600, quiet_polls=3, poll=20):
               + " ".join(f"{n}={s['reserveSize']:,}/r{s['storageRadius']}" for n, s in status.items())
               + ("" if idle else " (syncing)"), flush=True)
         if quiet >= quiet_polls:
-            return status, time.monotonic() - start
+            return status, time.monotonic() - start, True
         last = sizes
         time.sleep(poll)
-    print("  settle: gave up waiting", flush=True)
-    return node_status(), time.monotonic() - start
+    print("  settle: gave up waiting; the stage record says settled: false", flush=True)
+    return node_status(), time.monotonic() - start, False
+
+
+def stage_dirs(d):
+    return sorted(p for p in d.glob("stage-*") if (p / "uploaded.json").exists())
 
 
 def load_tracers(d):
-    p = d / "tracers.jsonl"
-    return [json.loads(line) for line in p.open()] if p.exists() else []
+    out = []
+    for sd in stage_dirs(d):
+        stage = int(sd.name.split("-")[1])
+        with (sd / "tracers.jsonl").open() as f:
+            out += [{"stage": stage, **json.loads(line)} for line in f]
+    return out
 
 
 def probe(d, stage):
     tracers = load_tracers(d)
 
     def local(t):
-        return {name: request("HEAD", f"{api}/chunks/{t['address']}", timeout=60)[0] == 200
-                for name, api in NODES.items()}
+        held = {}
+        for name, api in NODES.items():
+            try:
+                held[name] = request("HEAD", f"{api}/chunks/{t['address']}", timeout=60)[0] == 200
+            except OSError:
+                held[name] = None
+        return held
 
     with concurrent.futures.ThreadPoolExecutor(32) as pool:
         held = list(pool.map(local, tracers))
 
     def retrieve(t):
-        status, body = request("GET", f"{NODES[QUEEN]}/chunks/{t['address']}",
-                               headers={"Swarm-Cache": "false"}, timeout=60)
+        try:
+            status, body = request("GET", f"{NODES[QUEEN]}/chunks/{t['address']}",
+                                   headers={"Swarm-Cache": "false"}, timeout=60)
+        except OSError:
+            return None
         return status == 200 and len(body) > 8
 
-    need = [t for t, h in zip(tracers, held) if not h[QUEEN]]
+    need = [t for t, h in zip(tracers, held) if h[QUEEN] is False]
     with concurrent.futures.ThreadPoolExecutor(16) as pool:
         got = dict(zip((t["address"] for t in need), pool.map(retrieve, need)))
 
@@ -174,13 +225,51 @@ def probe(d, stage):
     for t, h in zip(tracers, held):
         key = f"stage{t['stage']}" + ("-pinned" if t["pinned"] else "")
         g = groups.setdefault(key, {"tracers": 0, "on_no_node": 0, "queen_retrieves": 0,
-                                    **{f"on_{n}": 0 for n in NODES}})
+                                    "probe_errors": 0, **{f"on_{n}": 0 for n in NODES}})
         g["tracers"] += 1
+        fetched = got.get(t["address"])
+        if None in h.values() or (h[QUEEN] is False and fetched is None):
+            g["probe_errors"] += 1
+            continue
         for n in NODES:
             g[f"on_{n}"] += h[n]
         g["on_no_node"] += not any(h.values())
-        g["queen_retrieves"] += h[QUEEN] or got.get(t["address"], False)
+        g["queen_retrieves"] += h[QUEEN] or fetched
     return {"probed_stage": stage, "tracer_groups": groups}
+
+
+def upload_stage(sd, stage, args, restarted):
+    """Upload a stage's filler and tracers; uploaded.json marks it complete."""
+    per_file = file_chunks(FILE_BYTES)
+    files = -(-args.stage_chunks // per_file)
+    print(f"stage {stage}: {files} files of {FILE_BYTES >> 20} MiB "
+          f"({files * per_file:,} chunks) + {TRACERS} tracers", flush=True)
+    sd.mkdir(exist_ok=True)
+    tracers = []
+    if stage == 0:
+        refs = upload_all(PINNED, lambda _: upload(os.urandom(4096), args.batch, pin=True),
+                          args.workers)
+        tracers += [{"address": r, "pinned": True} for r in refs]
+    start = time.monotonic()
+
+    def progress(i):
+        if i % 100 == 0 or i == files:
+            print(f"  {i}/{files} files, {i * per_file / (time.monotonic() - start):,.0f} chunks/s",
+                  flush=True)
+
+    upload_all(files, lambda _: upload(os.urandom(FILE_BYTES), args.batch), args.workers, progress)
+    upload_secs = time.monotonic() - start
+    refs = upload_all(TRACERS, lambda _: upload(os.urandom(4096), args.batch), args.workers)
+    tracers += [{"address": r, "pinned": False} for r in refs]
+    with (sd / "tracers.jsonl").open("w") as f:
+        f.writelines(json.dumps(t) + "\n" for t in tracers)
+    uploaded = {"filler_chunks": files * per_file, "upload_secs": round(upload_secs, 1),
+                "chunks_per_sec": round(files * per_file / upload_secs),
+                "workers": args.workers, "after_interrupted_upload": restarted}
+    tmp = sd / "uploaded.json.tmp"
+    tmp.write_text(json.dumps(uploaded))
+    tmp.rename(sd / "uploaded.json")
+    return uploaded
 
 
 def run(args):
@@ -189,46 +278,33 @@ def run(args):
     info = check_cluster(args.batch)
     print(f"batch {args.batch}: depth {info['depth']}, utilization {info['utilization']}, "
           f"TTL {info['batchTTL']} s")
-    done = [json.loads(line) for line in (d / "stages.jsonl").open()] if (d / "stages.jsonl").exists() else []
-    first = len(done)
-    per_file = file_chunks(FILE_BYTES)
-    files = -(-args.stage_chunks // per_file)
-    total = sum(s["filler_chunks"] for s in done)
-    for stage in range(first, first + args.stages):
-        print(f"stage {stage}: {files} files of {FILE_BYTES >> 20} MiB "
-              f"({files * per_file:,} chunks) + {TRACERS} tracers", flush=True)
-        if stage == 0:
-            with (d / "tracers.jsonl").open("a") as f:
-                for _ in range(PINNED):
-                    ref = upload(os.urandom(4096), args.batch, pin=True)
-                    f.write(json.dumps({"stage": 0, "address": ref, "pinned": True}) + "\n")
-        start = time.monotonic()
-        with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
-            futs = [pool.submit(upload, os.urandom(FILE_BYTES), args.batch) for _ in range(files)]
-            for i, fut in enumerate(concurrent.futures.as_completed(futs), 1):
-                fut.result()
-                if i % 100 == 0 or i == files:
-                    secs = time.monotonic() - start
-                    print(f"  {i}/{files} files, {i * per_file / secs:,.0f} chunks/s", flush=True)
-        upload_secs = time.monotonic() - start
-        with (d / "tracers.jsonl").open("a") as f, \
-                concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
-            for ref in pool.map(lambda _: upload(os.urandom(4096), args.batch), range(TRACERS)):
-                f.write(json.dumps({"stage": stage, "address": ref, "pinned": False}) + "\n")
-        total += files * per_file
-        status, settle_secs = settle()
+    records = d / "stages.jsonl"
+    probed = {json.loads(line)["stage"] for line in records.open()} if records.exists() else set()
+    for stage in range(args.stages):
+        if stage in probed:
+            continue
+        sd = d / f"stage-{stage:02}"
+        restarted = sd.exists() and not (sd / "uploaded.json").exists()
+        if (sd / "uploaded.json").exists():
+            print(f"stage {stage}: uploads done earlier, settling and probing again", flush=True)
+            uploaded = json.loads((sd / "uploaded.json").read_text())
+        else:
+            uploaded = upload_stage(sd, stage, args, restarted)
+        status, settle_secs, settled = settle()
+        done = [json.loads((p / "uploaded.json").read_text()) for p in stage_dirs(d)]
+        total = sum(u["filler_chunks"] for u in done)
         record = {
             "stage": stage,
             "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "filler_chunks": files * per_file,
+            **uploaded,
             "filler_total": total,
-            "upload_secs": round(upload_secs, 1),
-            "chunks_per_sec": round(files * per_file / upload_secs),
+            "filler_total_is_lower_bound": any(u["after_interrupted_upload"] for u in done),
+            "settled": settled,
             "settle_secs": round(settle_secs),
             "nodes": status,
             **probe(d, stage),
         }
-        with (d / "stages.jsonl").open("a") as f:
+        with records.open("a") as f:
             f.write(json.dumps(record) + "\n")
         print(json.dumps(record, indent=1), flush=True)
 
@@ -239,9 +315,9 @@ def main():
     r = sub.add_parser("run")
     r.add_argument("--dir", required=True)
     r.add_argument("--batch", required=True)
-    r.add_argument("--stages", type=int, default=1)
+    r.add_argument("--stages", type=int, default=1, help="stages the DIR ends up with")
     r.add_argument("--stage-chunks", type=int, default=1_000_000)
-    r.add_argument("--workers", type=int, default=8)
+    r.add_argument("--workers", type=int, default=16)
     p = sub.add_parser("probe")
     p.add_argument("--dir", required=True)
     args = ap.parse_args()

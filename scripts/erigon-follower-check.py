@@ -11,7 +11,9 @@ default 50,400, one week of mainnet), and how fast.
 Per sampled block it asks for:
 - eth_getBlockByNumber with full transactions   (blocks1, tx1, addr1)
 - eth_getBlockReceipts                           (blocks1, addr1)
-- trace_block                                    (addr1 TRACE, if --traces)
+- trace_block                                    (addr1 TRACE; TRACES=0 in the
+                                                  environment skips it, for a
+                                                  node without trace_*)
 - debug_traceBlockByNumber, prestateTracer in diff mode
                                                  (state1 before Amsterdam,
                                                   docs/state-on-swarm.md)
@@ -47,6 +49,7 @@ WINDOW = int(sys.argv[2]) if len(sys.argv) > 2 else 50_400
 SAMPLES = int(sys.argv[3]) if len(sys.argv) > 3 else 200
 WORKERS = int(sys.argv[4]) if len(sys.argv) > 4 else 16
 AT = sys.argv[5] if len(sys.argv) > 5 else "head"
+TRACES = os.environ.get("TRACES", "1") != "0"
 
 # System contracts written outside any transaction (Cancun and Prague).
 SYSTEM = {
@@ -72,7 +75,7 @@ def call(method, params, timeout=120):
     return answer["result"], secs, len(raw)
 
 
-def block_requests(n, traces=True):
+def block_requests(n):
     """Every request the follower makes for block n: {method: (result, secs, bytes)}."""
     h = hex(n)
     out = {
@@ -80,9 +83,9 @@ def block_requests(n, traces=True):
         "eth_getBlockReceipts": call("eth_getBlockReceipts", [h]),
         "debug_traceBlockByNumber": call("debug_traceBlockByNumber", [h, PRESTATE]),
         "debug_getModifiedAccountsByNumber":
-            call("debug_getModifiedAccountsByNumber", [n - 1, n]),
+            call("debug_getModifiedAccountsByNumber", [n]),
     }
-    if traces:
+    if TRACES:
         out["trace_block"] = call("trace_block", [h])
     return out
 
@@ -127,8 +130,12 @@ def check_block(n, label):
 def main():
     print(f"node: {call('web3_clientVersion', [])[0]} at {RPC}")
     chain = int(call("eth_chainId", [])[0], 16)
-    tags = {t: int(call("eth_getBlockByNumber", [t, False])[0]["number"], 16)
-            for t in ("latest", "safe", "finalized")}
+    tags = {}
+    for t in ("latest", "safe", "finalized"):
+        block = call("eth_getBlockByNumber", [t, False])[0]
+        if block is None:
+            raise SystemExit(f"the node has no {t} block (still syncing?)")
+        tags[t] = int(block["number"], 16)
     print(f"chain {chain}; latest {tags['latest']:,}, safe {tags['safe']:,}, "
           f"finalized {tags['finalized']:,} ({tags['latest'] - tags['finalized']} behind latest)")
 
