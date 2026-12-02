@@ -273,6 +273,8 @@ function recordCard(r, verified) {
       ['roles', esc(r.roles)],
       ['slot time', `${r.blockSecs} s`],
     ]));
+  if (r.kind === 'addrTipBucket') return cardB(`Record: address-index tip bucket ${r.bucket.bucket} of a level-${r.bucket.level} tip slice`, badge,
+      kv([['records', r.bucket.paged ? `paged: ${r.bucket.count} records in ${r.bucket.pages} pages` : `${r.bucket.records.length}`]]));
   if (r.kind === 'addrBucket') return cardB(`Record: address-index bucket ${r.bucket.bucket} of (${r.bucket.level}, ${r.bucket.index})`, badge,
       kv([['records', r.bucket.paged ? `paged: ${r.bucket.count} records in ${r.bucket.pages} pages` : `${r.bucket.records.length}`],
           ['note', esc(r.note)],

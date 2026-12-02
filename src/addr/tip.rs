@@ -10,6 +10,9 @@ use anyhow::{Result, ensure};
 
 use super::layout::{TIP_LEVEL_MAX, UNIT_BLOCKS};
 
+/// The highest block number the format holds (its entries store block numbers as u32).
+pub const MAX_BLOCK: u64 = u32::MAX as u64;
+
 /// A tip slice by position: its level and its last block. On Swarm it is named by that
 /// block's hash ([`super::layout::tip_slice_id`]).
 pub type TipPiece = (u8, u64);
@@ -27,10 +30,8 @@ pub fn piece_index(piece: TipPiece) -> Result<u32> {
 /// The tip levels of the slices that end at block `b`, largest first: every `L ≤ 6` with
 /// `(b + 1) mod 2^L = 0`. Level 0 is always one of them.
 pub fn levels_ending_at(b: u64) -> Vec<u8> {
-    (0..=TIP_LEVEL_MAX)
-        .rev()
-        .filter(|l| (b + 1).is_multiple_of(1 << l))
-        .collect()
+    let top = (b.trailing_ones() as u8).min(TIP_LEVEL_MAX);
+    (0..=top).rev().collect()
 }
 
 /// The pieces that cover blocks `[start, t]`, oldest first: every whole unit as a level-6
@@ -42,9 +43,10 @@ pub fn cover(start: u64, t: u64) -> Result<Vec<TipPiece>> {
         "a tip covers from a unit boundary, not from block {start}"
     );
     ensure!(
-        t.checked_add(1).is_some_and(|end| end >= start),
-        "tip range {start}..={t}"
+        t <= MAX_BLOCK,
+        "tip up to block {t}, beyond the format's u32 block numbers"
     );
+    ensure!(t + 1 >= start, "tip range {start}..={t}");
     let mut pieces = Vec::new();
     let mut next = start;
     while next + UNIT_BLOCKS <= t + 1 {
@@ -64,10 +66,9 @@ pub fn cover(start: u64, t: u64) -> Result<Vec<TipPiece>> {
 
 /// The last blocks of the pieces that cover `[U·⌊b/U⌋, b]`, largest first, `b` excluded:
 /// the piece ends block `b`'s anchor names by hash.
-pub fn anchor_piece_ends(b: u64) -> Vec<u64> {
-    let start = b - b % UNIT_BLOCKS;
-    let pieces = cover(start, b).expect("a unit boundary at or before b");
-    pieces[..pieces.len() - 1].iter().map(|p| p.1).collect()
+pub fn anchor_piece_ends(b: u64) -> Result<Vec<u64>> {
+    let pieces = cover(b - b % UNIT_BLOCKS, b)?;
+    Ok(pieces[..pieces.len() - 1].iter().map(|p| p.1).collect())
 }
 
 /// The last block of the unit before block `b`'s, whose hash `b`'s anchor carries; `None` in
@@ -88,6 +89,7 @@ mod tests {
         assert_eq!(levels_ending_at(7), [3, 2, 1, 0]);
         assert_eq!(levels_ending_at(6499), [2, 1, 0]);
         assert_eq!(levels_ending_at(63), [6, 5, 4, 3, 2, 1, 0]);
+        assert_eq!(levels_ending_at(u64::MAX), [6, 5, 4, 3, 2, 1, 0]);
         // Level 6 is the cap: block 127 ends a 128-block range, but no level-7 slice.
         assert_eq!(levels_ending_at(127), [6, 5, 4, 3, 2, 1, 0]);
     }
@@ -117,6 +119,11 @@ mod tests {
         );
         assert!(cover(6401, 6500).is_err());
         assert!(cover(6400, 6398).is_err());
+        // Beyond the format's block numbers, without overflowing.
+        assert!(cover(0, u64::MAX).is_err());
+        assert!(cover(MAX_BLOCK + 1, MAX_BLOCK + 64).is_err());
+        assert!(anchor_piece_ends(u64::MAX).is_err());
+        assert!(anchor_piece_ends(MAX_BLOCK).is_ok());
     }
 
     #[test]
@@ -143,12 +150,15 @@ mod tests {
 
     #[test]
     fn anchors_name_the_piece_ends_before_their_block() {
-        assert_eq!(anchor_piece_ends(6400), Vec::<u64>::new());
-        assert_eq!(anchor_piece_ends(6463), Vec::<u64>::new());
+        assert_eq!(anchor_piece_ends(6400).unwrap(), Vec::<u64>::new());
+        assert_eq!(anchor_piece_ends(6463).unwrap(), Vec::<u64>::new());
         // Block 6499 is in the unit from 6464: 36 blocks, pieces ending at 6495 and 6499.
-        assert_eq!(anchor_piece_ends(6499), [6495]);
-        assert_eq!(anchor_piece_ends(6402), [6401]);
-        assert_eq!(anchor_piece_ends(6462), [6431, 6447, 6455, 6459, 6461]);
+        assert_eq!(anchor_piece_ends(6499).unwrap(), [6495]);
+        assert_eq!(anchor_piece_ends(6402).unwrap(), [6401]);
+        assert_eq!(
+            anchor_piece_ends(6462).unwrap(),
+            [6431, 6447, 6455, 6459, 6461]
+        );
         assert_eq!(unit_end_before(6400), Some(6399));
         assert_eq!(unit_end_before(63), None);
         // A level-6 piece ends where a unit ends: its own anchor names nothing below it, and

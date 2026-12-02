@@ -652,6 +652,12 @@ impl SliceRecord {
                 && last == grid_last_block(unit_blocks, level, index),
             "slice ({level}, {index}) states blocks {first}..={last}"
         );
+        // The builder refuses a tip slice beyond the format's u32 block numbers (a finalized
+        // slice's index already bounds it).
+        ensure!(
+            unit_blocks != TIP_UNIT_BLOCKS || last <= super::tip::MAX_BLOCK,
+            "tip slice ends at block {last}, beyond the format's u32 block numbers"
+        );
         let rec = Self {
             unit_blocks,
             level,
@@ -1038,12 +1044,22 @@ pub struct TipAnchorRecord {
 impl TipAnchorRecord {
     #[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
     pub fn encode(&self) -> Vec<u8> {
+        // What the decoder refuses is never written: an anchor is written once.
+        let ends = super::tip::anchor_piece_ends(self.block)
+            .unwrap_or_else(|e| panic!("anchor of block {}: {e}", self.block));
         assert_eq!(
             self.piece_ends.len(),
-            super::tip::anchor_piece_ends(self.block).len(),
+            ends.len(),
             "anchor of block {} with {} piece ends",
             self.block,
             self.piece_ends.len()
+        );
+        assert_eq!(
+            self.block >= UNIT_BLOCKS,
+            self.unit_end_hash != B256::ZERO,
+            "anchor of block {} with unit end hash {}",
+            self.block,
+            self.unit_end_hash
         );
         let mut w = Writer::new(KIND_TIP_ANCHOR);
         w.u64(self.block);
@@ -1064,7 +1080,7 @@ impl TipAnchorRecord {
             "anchor of block {block} with unit end hash {unit_end_hash}"
         );
         let n = r.u8()? as usize;
-        let want = super::tip::anchor_piece_ends(block).len();
+        let want = super::tip::anchor_piece_ends(block)?.len();
         ensure!(
             n == want,
             "anchor of block {block} with {n} piece ends, not {want}"
@@ -1750,16 +1766,21 @@ mod tests {
             piece_ends: vec![B256::repeat_byte(5)],
         };
         assert_eq!(TipAnchorRecord::decode(&first.encode()).unwrap(), first);
-        let no_end = TipAnchorRecord {
-            unit_end_hash: B256::ZERO,
-            ..a.clone()
-        };
-        assert!(TipAnchorRecord::decode(&no_end.encode()).is_err());
-        let end_in_first_unit = TipAnchorRecord {
-            unit_end_hash: B256::repeat_byte(2),
-            ..first
-        };
-        assert!(TipAnchorRecord::decode(&end_in_first_unit.encode()).is_err());
+        // The encoder refuses both, so the bytes are patched.
+        let mut no_end = enc.clone();
+        no_end[45..77].fill(0);
+        assert!(TipAnchorRecord::decode(&no_end).is_err());
+        let mut end_in_first_unit = first.encode();
+        end_in_first_unit[45..77].fill(2);
+        assert!(TipAnchorRecord::decode(&end_in_first_unit).is_err());
+        assert!(
+            std::panic::catch_unwind(|| TipAnchorRecord {
+                unit_end_hash: B256::ZERO,
+                ..a.clone()
+            }
+            .encode())
+            .is_err()
+        );
 
         let o = TipOriginRecord {
             roles: 0xdf,

@@ -566,6 +566,7 @@ fn decode_record(payload: &[u8]) -> Value {
             "unitEndHash": (r.unit_end_hash != B256::ZERO).then_some(r.unit_end_hash),
             "unitEnd": tip::unit_end_before(r.block),
             "pieceEnds": tip::anchor_piece_ends(r.block)
+                .unwrap_or_default()
                 .into_iter()
                 .zip(&r.piece_ends)
                 .map(|(block, hash)| json!({ "block": block, "hash": hash }))
@@ -582,15 +583,45 @@ fn decode_record(payload: &[u8]) -> Value {
     }
     // A bucket's entries are relative to its slice's first block, which only its descriptor
     // states; decoded here from the slice's grid start (the Address tab decodes it properly).
+    // A tip bucket has the same form: only the identifier it was read from (or its
+    // descriptor) tells the two apart, so one that decodes as both is shown as both.
+    let tip_bucket = tip_bucket_at_grid_start(payload);
     if let Ok(b) = BucketRecord::decode_at_grid_start(payload) {
+        return match tip_bucket {
+            Some(t) => json!({
+                "kind": "addrBucket",
+                "bucket": bucket_json(&b, None),
+                "tipBucket": bucket_json(&t, None),
+                "note": "a bucket does not say whether it belongs to a finalized slice or to a \
+                         tip slice, so it is decoded as both: as a finalized bucket from its \
+                         slice's grid start (in an index from a later block the slice the \
+                         start falls into starts later; use the Address tab), and as a tip \
+                         bucket (`tipBucket`) from the tip slice's first block",
+            }),
+            None => json!({
+                "kind": "addrBucket",
+                "bucket": bucket_json(&b, None),
+                "note": "entries decoded from the slice's grid start; in an index from a later \
+                         block the slice the start falls into starts later (use the Address tab)",
+            }),
+        };
+    }
+    if let Some(t) = tip_bucket {
         return json!({
-            "kind": "addrBucket",
-            "bucket": bucket_json(&b, None),
-            "note": "entries decoded from the slice's grid start; in an index from a later \
-                     block the slice the start falls into starts later (use the Address tab)",
+            "kind": "addrTipBucket",
+            "bucket": bucket_json(&t, None),
         });
     }
     json!({ "kind": "unknown" })
+}
+
+/// A payload decoded as a tip bucket: from its tip slice's first block, which its level and
+/// index fix (a tip slice holds all of its blocks).
+fn tip_bucket_at_grid_start(payload: &[u8]) -> Option<BucketRecord> {
+    let level = *payload.get(5)?;
+    let index = u32::from_be_bytes(payload.get(6..10)?.try_into().ok()?);
+    let first = (index as u64).checked_shl(level as u32)?;
+    BucketRecord::decode_tip(payload, first).ok()
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1820,6 +1851,48 @@ mod tests {
             let mut p = b"E2S\x01\x05".to_vec();
             p.resize(n, 0);
             let _ = decode_record(&p);
+        }
+
+        // Tip records: a tip slice and its bucket (shown as both kinds of bucket, since a
+        // bucket does not say which it is), an anchor and an origin.
+        let tip = crate::addr::slice::build_tip_slice(
+            (2, 6499),
+            &[crate::addr::detect::Appearance {
+                block: 6497,
+                slot: 1,
+                address: Address::repeat_byte(0x11),
+                roles: 1,
+            }],
+            B256::repeat_byte(2),
+            0xdf,
+        )
+        .unwrap();
+        assert_eq!(decode_record(&tip.record.encode())["kind"], "addrTipSlice");
+        let b = decode_record(&tip.buckets[0]);
+        assert_eq!(b["tipBucket"]["records"][0]["inline"][0]["block"], 6497);
+        let anchor = crate::addr::layout::TipAnchorRecord {
+            block: 6499,
+            hash: B256::repeat_byte(1),
+            unit_end_hash: B256::repeat_byte(2),
+            piece_ends: vec![B256::repeat_byte(3)],
+        };
+        let a = decode_record(&anchor.encode());
+        assert_eq!(a["kind"], "addrTipAnchor");
+        assert_eq!(a["unitEnd"], 6463);
+        assert_eq!(a["pieceEnds"][0]["block"], 6495);
+        let origin = crate::addr::layout::TipOriginRecord {
+            roles: 0xdf,
+            first_block: 6400,
+            block_secs: 12,
+        };
+        assert_eq!(decode_record(&origin.encode())["kind"], "addrTipOrigin");
+        // An anchor of a block beyond the format, from anyone on Swarm, must not panic.
+        for block in [u64::MAX, u64::MAX - 63, 1 << 32] {
+            let mut p = b"E2S\x01\x07".to_vec();
+            p.extend(block.to_be_bytes());
+            p.extend([1u8; 64]);
+            p.push(0);
+            assert_eq!(decode_record(&p)["kind"], "unknown");
         }
     }
 

@@ -302,12 +302,12 @@ impl SliceBuilder {
             "tip level {level} above {TIP_LEVEL_MAX}"
         );
         ensure!(
-            (last + 1).is_multiple_of(1 << level),
-            "a level-{level} tip slice cannot end at block {last}"
-        );
-        ensure!(
             last < 1 << 32,
             "tip slice ends at block {last}, beyond the format's u32 block numbers"
+        );
+        ensure!(
+            (last + 1).is_multiple_of(1 << level),
+            "a level-{level} tip slice cannot end at block {last}"
         );
         Ok(Self::with_range(
             (level, piece_index(piece)?),

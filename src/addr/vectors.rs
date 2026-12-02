@@ -633,7 +633,7 @@ fn render_tip_records() -> String {
     let h = |b: u64| keccak256(b.to_be_bytes());
     // In the first unit (no unit before), at a unit's end, and with the most piece ends.
     for block in [2, 26_499_903, 26_499_902] {
-        let ends = anchor_piece_ends(block);
+        let ends = anchor_piece_ends(block).unwrap();
         let a = TipAnchorRecord {
             block,
             hash: h(block),
