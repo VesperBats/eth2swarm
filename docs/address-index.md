@@ -922,11 +922,17 @@ block `b` it builds the tip slices that end at `b`: level 0, and every level `L 
 `(b + 1) mod 2^L = 0`. Each is uploaded buckets first and descriptor last, the larger ones
 before level 0, so that a client that finds the level-0 descriptor of `b` finds every tip
 slice ending at `b`. On a reorg it does the same for each new canonical block from the
-common ancestor on; it never deletes or rewrites anything.
+common ancestor on; it never deletes or rewrites anything. When it starts, restarts or
+falls behind, it first builds the tip slices of every block from the published finalized
+head's `N·U` up to `latest`, final blocks included: a client covers from that head, not
+from finality.
 
 Each block is held by one tip slice per level, seven in all, and the finalized slices hold
-it again once it is final. The tip slices only have to outlive the finalized head that
-covers their blocks, plus a grace period.
+it again once it is final. A tip slice is needed until the published finalized head covers
+its blocks, plus a **tip grace period** for the finalized importer being stopped or behind.
+It can be shorter than the lower levels' `--grace-days`: a client always reads the newest
+finalized head before it covers the rest with tip slices (*Reading*), so a client holding
+an old head does not need old tip slices.
 
 A tip slice needs only the block and its receipts (`eth_getBlockReceipts`), so any RPC
 node can feed it: no archive node, no tracer and no frame index.
@@ -937,16 +943,19 @@ The client needs the hashes of the blocks after the finalized head from a source
 already trusts for the chain's head: a beacon light client's optimistic header (signed by
 the sync committee), or an RPC node. Then, with the finalized head at `N` units:
 
-1. Read the finalized index as before, up to block `N·U − 1`.
+1. Find the newest finalized head (*Identifiers*) and read the finalized index as before,
+   up to block `N·U − 1`.
 2. Take the canonical blocks from `N·U` up to the newest block `t` that is at least `δ`
    old (`δ` covers the importer's build and upload time, about 30 s). Cover
    `[N·U, t]` like the finalized cover, but with tip levels 0–6: every complete
    64-block unit with level 6, then one slice for each set bit of the remaining length,
    highest first. Because the range starts on a unit boundary, every piece is aligned.
    Each piece is the tip slice named by the hash of its last block.
-3. Read the descriptors and buckets of those slices: at most about two unfinalized units
-   and six smaller pieces, so about 9 descriptors and 9 buckets, in two parallel round
-   trips. Each new block then costs one level-0 descriptor and one bucket.
+3. Read the descriptors and buckets of those slices. With the finalized head up to about
+   160 blocks behind, that is at most two level-6 slices and six smaller ones: 8
+   descriptors and 8 buckets, in two parallel round trips, and more round trips for a
+   spilled address or a paged bucket, as in a finalized slice. Each new block then costs
+   one level-0 descriptor and one bucket.
 4. Show these entries as **unconfirmed**. When a head arrives whose `N` covers them, drop
    the tip entries up to the new `N·U − 1` and show the finalized ones instead. A reorg
    changes the hashes the client covers with, so it simply reads other tip slices.
@@ -983,17 +992,23 @@ Adding `TRACE` to the tip later needs only an importer that traces each block; t
 ### Postage
 
 Tip slices are dead within an hour, but a batch cannot release single chunks, and Bee
-refuses a batch living a day or less. They therefore go to their own `--tip-batch`, one
-immutable batch bought per week that lives about eight days, never to the permanent or the
-lower batches. A mutable batch, which overwrites its oldest stamps, would fit the tip's
-access pattern, but the project refuses mutable batches (`.claude/agent/postage.md`).
+refuses a batch living a day or less. They therefore go to their own `--tip-batch`, never
+to the permanent or the lower batches: one immutable batch bought per week, which takes
+that week's tip slices and lives the week plus the tip grace period, about ten days with a
+grace period of three. A mutable batch, which overwrites its oldest stamps, would fit the
+tip's access pattern, but the project refuses mutable batches (`.claude/agent/postage.md`).
 
-Upper bound for Ethereum, all seven levels at level 0's 3.17 chunks per 1000 appearances
-and 1,901 appearances per block (larger slices are denser): about 44 chunks per block,
-320 K a day, 2.5 M per weekly batch. Its fullest bucket then needs depth 23, about
-25 BZZ per batch at the price of 2026-12-02 (211,170 PLUR per chunk per Gnosis block):
-**about 105 BZZ a month**, a few percent of the permanent and lower batches. Gnosis
-Chain has 2.4 times as many blocks a day, but far fewer appearances per block.
+An estimate for Ethereum, at 1,901 appearances per block, not measured yet: tip level 6 is
+a 64-block slice, measured at 3.17 chunks per 1000 appearances (*Measurements*); smaller
+tip levels are sparser, down to level 0, where each one-block slice carries a descriptor,
+a rounded-up bucket count and an address record for few entries: perhaps 7 chunks per
+block. All seven levels together come to about 45 chunks per block, 325 K a day and
+2.3 M per weekly batch. `stamps plan`'s rule (the fullest bucket at most half full, with
+the fullest bucket of the measured indexes about 2.5 times the mean) gives depth 24:
+about 61 BZZ per ten-day batch at the price of 2026-12-02 (211,170 PLUR per chunk per
+Gnosis block), **about 265 BZZ a month**, about a tenth of the permanent and lower batches.
+Gnosis Chain has 2.4 times as many blocks a day, but far fewer appearances per block.
+`addr-stats` on one-block slices would replace the estimate.
 
 ### Open points
 
