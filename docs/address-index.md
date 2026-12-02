@@ -123,7 +123,7 @@ These follow from how Swarm and the block store work; the discussion is in #5.
   index runs about 13–32 minutes behind the tip, plus the time to build and upload a small
   slice (large merges do not hold the head back, see *Writing*). The blocks after that are
   for the tip index, which names its slices by block hash (*Tip index (unfinalized
-  blocks)*, a design sketch).
+  blocks)*, being implemented).
 
 ## Appearances
 
@@ -931,13 +931,23 @@ as in *Identifiers*.
   `unit_blocks` = 1 and checks that `last_block_hash` is the hash it asked for.
 - `TipAnchorRecord` (kind 7, one per block `b`): `"E2S" ‖ 0x01 ‖ 0x07`, `block` (u64,
   `b`), `hash` (32 bytes, `h`), `unit_end_hash` (32 bytes: the hash of block
-  `U·⌊b/U⌋ − 1`, the last block of the previous unit), `count` (u8), then `count` hashes
+  `U·⌊b/U⌋ − 1`, the last block of the previous unit; all zero for a block of the first
+  unit, `b < U`, which has no previous unit), `count` (u8), then `count` hashes
   of 32 bytes: the last blocks of the pieces that cover `[U·⌊b/U⌋, b]` with tip levels
   0–6 (*Reading*, step 4), largest first, `b` itself excluded. A block's anchor is
   determined by `h`, so it stays write-once.
 - `TipOriginRecord` (kind 8, written once): `"E2S" ‖ 0x01 ‖ 0x08`, `roles` (u8, `<r>`),
   `first_block` (u64: the first block with tip slices), `block_secs` (u32: the chain's
   slot time, for the client's `δ`).
+
+A reader refuses, as the writer never writes:
+
+- an anchor whose `unit_end_hash` is zero for `b ≥ U`, or non-zero for `b < U`, or whose
+  `count` is not the number of pieces before `b` in its unit;
+- an anchor or a tip slice that ends beyond block `2^32 − 1`: entries hold block numbers
+  as u32 (a finalized slice is bounded there by its head, `units` ≤ 2^26);
+- a tip origin with `roles` = 0, a `first_block` off a unit boundary or beyond
+  `2^32 − 1`, or `block_secs` = 0.
 
 ### Writing
 
@@ -1231,7 +1241,7 @@ receipts on top for log roles.
   block ranges as they leave the devp2p window.
 - **Head of chain.** The index runs up to about 32 minutes behind. A wallet that needs "paid just
   now" uses RPC or a light client for the last blocks until the tip index (*Tip index
-  (unfinalized blocks)*, a design sketch) covers them.
+  (unfinalized blocks)*, being implemented) covers them.
 - **Privacy default.** `T` sets the k-anonymity of a single bucket request, but a whole
   lookup can be intersected across slices (see *Design constraints*). A wallet may fetch
   decoy buckets or use its own Bee node; how much that buys is open.

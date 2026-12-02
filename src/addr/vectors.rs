@@ -441,7 +441,7 @@ fn render() -> String {
         };
         let tip_last = ((index as u64 + 1) << level) - 1;
         let base = if tip.is_some() {
-            piece_first((level, tip_last))
+            piece_first((level, tip_last)).expect("a tip piece")
         } else {
             held_first_block(level, index, case.first_unit)
         };

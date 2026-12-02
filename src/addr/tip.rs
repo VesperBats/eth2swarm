@@ -17,9 +17,23 @@ pub const MAX_BLOCK: u64 = u32::MAX as u64;
 /// block's hash ([`super::layout::tip_slice_id`]).
 pub type TipPiece = (u8, u64);
 
-/// First block of the tip piece `(level, last)`.
-pub fn piece_first(piece: TipPiece) -> u64 {
-    piece.1 + 1 - (1 << piece.0)
+/// First block of the tip piece `(level, last)`; refuses a piece the grid does not have (a
+/// level above 6, a last block off the level's alignment or beyond the format's u32 blocks).
+pub fn piece_first(piece: TipPiece) -> Result<u64> {
+    let (level, last) = piece;
+    ensure!(
+        level <= TIP_LEVEL_MAX,
+        "tip level {level} above {TIP_LEVEL_MAX}"
+    );
+    ensure!(
+        last <= MAX_BLOCK,
+        "tip slice ends at block {last}, beyond the format's u32 block numbers"
+    );
+    ensure!(
+        (last + 1).is_multiple_of(1 << level),
+        "a level-{level} tip slice cannot end at block {last}"
+    );
+    Ok(last + 1 - (1 << level))
 }
 
 /// The grid index of the tip piece `(level, last)`: what its `SliceRecord` states.
@@ -95,6 +109,23 @@ mod tests {
     }
 
     #[test]
+    fn piece_first_refuses_what_the_grid_does_not_have() {
+        assert_eq!(piece_first((2, 6499)).unwrap(), 6496);
+        assert_eq!(piece_first((0, 0)).unwrap(), 0);
+        assert_eq!(piece_first((6, MAX_BLOCK)).unwrap(), MAX_BLOCK - 63);
+        // Unaligned (underflow at block 0), above level 6, beyond u32.
+        for bad in [
+            (1, 0),
+            (2, 6500),
+            (7, 127),
+            (0, MAX_BLOCK + 1),
+            (63, u64::MAX),
+        ] {
+            assert!(piece_first(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn cover_is_whole_units_then_the_bits_of_the_rest() {
         assert_eq!(cover(6400, 6399).unwrap(), []);
         assert_eq!(cover(6400, 6400).unwrap(), [(0, 6400)]);
@@ -138,7 +169,7 @@ mod tests {
                 for p in &pieces {
                     assert!(p.0 <= TIP_LEVEL_MAX);
                     assert!((p.1 + 1).is_multiple_of(1 << p.0), "{p:?} is aligned");
-                    assert_eq!(piece_first(*p), next);
+                    assert_eq!(piece_first(*p).unwrap(), next);
                     next = p.1 + 1;
                 }
                 assert_eq!(next, start + len);

@@ -277,6 +277,7 @@ function recordCard(r, verified) {
       kv([['records', r.bucket.paged ? `paged: ${r.bucket.count} records in ${r.bucket.pages} pages` : `${r.bucket.records.length}`]]));
   if (r.kind === 'addrBucket') return cardB(`Record: address-index bucket ${r.bucket.bucket} of (${r.bucket.level}, ${r.bucket.index})`, badge,
       kv([['records', r.bucket.paged ? `paged: ${r.bucket.count} records in ${r.bucket.pages} pages` : `${r.bucket.records.length}`],
+          r.tipBucket && ['as a tip bucket', r.tipBucket.paged ? `paged: ${r.tipBucket.count} records in ${r.tipBucket.pages} pages` : `${r.tipBucket.records.length} records`],
           ['note', esc(r.note)],
           ['open', addrLink(`bucket:${r.bucket.level}:${r.bucket.index}:${r.bucket.bucket}`, 'in the Address index tab')]]));
   return card('Record', '<span class="muted">Payload is not an eth2swarm record.</span>');

@@ -35,8 +35,8 @@ use anyhow::{Context, Result, ensure};
 use super::detect::Appearance;
 use super::layout::{
     AddressRecord, BUCKET_TARGET, BucketBody, BucketRecord, Entries, Entry, L_MAX, MAX_FILE,
-    PAGE_SIZE, SPILL_INLINE_MAX, SliceRecord, SpillPages, TIP_LEVEL_MAX, TIP_UNIT_BLOCKS,
-    UNIT_BLOCKS, bucket_pages_file, entries_len, held_first_block, last_block,
+    PAGE_SIZE, SPILL_INLINE_MAX, SliceRecord, SpillPages, TIP_UNIT_BLOCKS, UNIT_BLOCKS,
+    bucket_pages_file, entries_len, held_first_block, last_block,
 };
 use super::slice::{SliceId, bucket_of_prefix, held};
 use super::tip::{TipPiece, piece_first, piece_index};
@@ -293,26 +293,15 @@ impl SliceBuilder {
     }
 
     /// A builder for the tip slice `piece` (`docs/address-index.md`, *Tip index*): aligned on
-    /// single blocks, all of its blocks held, at most [`TIP_LEVEL_MAX`].
+    /// single blocks, all of its blocks held, at most [`super::layout::TIP_LEVEL_MAX`].
     #[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
     pub fn tip(piece: TipPiece, roles: u8, tmp_parent: &Path, buffer_bytes: usize) -> Result<Self> {
         let (level, last) = piece;
-        ensure!(
-            level <= TIP_LEVEL_MAX,
-            "tip level {level} above {TIP_LEVEL_MAX}"
-        );
-        ensure!(
-            last < 1 << 32,
-            "tip slice ends at block {last}, beyond the format's u32 block numbers"
-        );
-        ensure!(
-            (last + 1).is_multiple_of(1 << level),
-            "a level-{level} tip slice cannot end at block {last}"
-        );
+        let first = piece_first(piece)?;
         Ok(Self::with_range(
             (level, piece_index(piece)?),
             TIP_UNIT_BLOCKS,
-            (piece_first(piece), last),
+            (first, last),
             roles,
             tmp_parent,
             buffer_bytes,

@@ -82,7 +82,11 @@ fragment (`#block/97`, `#bytes/<ref>`, …) makes views bookmarkable.
     are still counted. A click looks the address up as of the head the count was made at. The
     index stores fingerprints, not addresses, so it cannot list its own.
   - The SOC tab decodes addr1 heads, slice descriptors and buckets too, with templates for
-    `eth:<chain>:addr1:origin` and `eth:<chain>:addr1:slice:<L>:<i>`.
+    `eth:<chain>:addr1:origin` and `eth:<chain>:addr1:slice:<L>:<i>`, and the tip index's
+    records: tip slice descriptors, anchors (with the blocks their piece ends name) and
+    origins. A bucket does not say which index it belongs to: read by an identifier string,
+    one with `:addr1:tip:` is decoded as a tip bucket and any other as a finalized one; read
+    by address or bare identifier, it is decoded as both.
 
 Leaving the anchor empty uses the owner's published anchor. The verdict is then shown as an
 amber warning rather than a green check, because it means trusting the publisher. Records

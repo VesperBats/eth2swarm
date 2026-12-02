@@ -506,7 +506,7 @@ async fn soc_inspect(st: &AppState, q: SocQuery) -> Result<Value> {
         "payloadLength": parsed.payload.len(),
         "payloadHex": hex0x(&parsed.payload),
     });
-    out["record"] = decode_record(&parsed.payload);
+    out["record"] = decode_record(&parsed.payload, derivation["identifierString"].as_str());
     // Verified = signature recovers to an owner whose SOC address is the one fetched, and
     // that owner is the configured one. Without an owner only the first half is checked.
     out["recordVerified"] =
@@ -514,8 +514,9 @@ async fn soc_inspect(st: &AppState, q: SocQuery) -> Result<Value> {
     Ok(out)
 }
 
-/// Decode an eth2swarm record payload into JSON (best effort).
-fn decode_record(payload: &[u8]) -> Value {
+/// Decode an eth2swarm record payload into JSON (best effort). `idstr` is the identifier
+/// string the SOC was read by, when known: it tells a tip bucket from a finalized one.
+fn decode_record(payload: &[u8], idstr: Option<&str>) -> Value {
     if let Ok(r) = HeaderRecord::decode(payload) {
         let hash = keccak256(&r.header_rlp);
         let header = Header::decode(&mut r.header_rlp.as_slice())
@@ -583,34 +584,47 @@ fn decode_record(payload: &[u8]) -> Value {
     }
     // A bucket's entries are relative to its slice's first block, which only its descriptor
     // states; decoded here from the slice's grid start (the Address tab decodes it properly).
-    // A tip bucket has the same form: only the identifier it was read from (or its
-    // descriptor) tells the two apart, so one that decodes as both is shown as both.
-    let tip_bucket = tip_bucket_at_grid_start(payload);
-    if let Ok(b) = BucketRecord::decode_at_grid_start(payload) {
-        return match tip_bucket {
-            Some(t) => json!({
+    // A tip bucket has the same form: only the identifier it was read by tells the two apart,
+    // so without one a bucket is decoded as both.
+    let tip_id = idstr.map(|s| s.contains(":addr1:tip:"));
+    let tip_bucket = if tip_id == Some(false) {
+        None
+    } else {
+        tip_bucket_at_grid_start(payload)
+    };
+    let bucket = if tip_id == Some(true) {
+        None
+    } else {
+        BucketRecord::decode_at_grid_start(payload).ok()
+    };
+    match (bucket, tip_bucket) {
+        (Some(b), Some(t)) => {
+            return json!({
                 "kind": "addrBucket",
                 "bucket": bucket_json(&b, None),
                 "tipBucket": bucket_json(&t, None),
-                "note": "a bucket does not say whether it belongs to a finalized slice or to a \
-                         tip slice, so it is decoded as both: as a finalized bucket from its \
-                         slice's grid start (in an index from a later block the slice the \
-                         start falls into starts later; use the Address tab), and as a tip \
-                         bucket (`tipBucket`) from the tip slice's first block",
-            }),
-            None => json!({
+                "note": "read by address or bare identifier, a bucket does not say whether it \
+                         belongs to a finalized slice or to a tip slice, so it is decoded as \
+                         both: as a finalized bucket from its slice's grid start (in an index \
+                         from a later block the slice the start falls into starts later; use \
+                         the Address tab), and as a tip bucket from the tip slice's first block",
+            });
+        }
+        (Some(b), None) => {
+            return json!({
                 "kind": "addrBucket",
                 "bucket": bucket_json(&b, None),
                 "note": "entries decoded from the slice's grid start; in an index from a later \
                          block the slice the start falls into starts later (use the Address tab)",
-            }),
-        };
-    }
-    if let Some(t) = tip_bucket {
-        return json!({
-            "kind": "addrTipBucket",
-            "bucket": bucket_json(&t, None),
-        });
+            });
+        }
+        (None, Some(t)) => {
+            return json!({
+                "kind": "addrTipBucket",
+                "bucket": bucket_json(&t, None),
+            });
+        }
+        (None, None) => {}
     }
     json!({ "kind": "unknown" })
 }
@@ -1371,7 +1385,7 @@ async fn block_inspect(st: &AppState, q: BlockQuery) -> Result<Value> {
         )?;
 
         let rec = HeaderRecord::decode(&parsed.payload)?;
-        out["record"] = decode_record(&parsed.payload);
+        out["record"] = decode_record(&parsed.payload, Some(&idstr));
         let hash = keccak256(&rec.header_rlp);
         let header = Header::decode(&mut rec.header_rlp.as_slice()).context("decoding header")?;
         steps.check(
@@ -1490,12 +1504,12 @@ async fn epoch_inspect(st: &AppState, q: EpochQuery) -> Result<Value> {
     if let Ok(raw) = bee.get_chunk(&addr).await {
         match soc::verify(&raw, &addr, &owner) {
             Ok(payload) => {
-                out["record"] = decode_record(&payload);
+                out["record"] = decode_record(&payload, None);
                 out["recordVerified"] = json!(true);
             }
             Err(_) => {
                 if let Ok(p) = soc::parse(&raw) {
-                    out["record"] = decode_record(&p.payload);
+                    out["record"] = decode_record(&p.payload, None);
                     out["recordVerified"] = json!(false);
                 }
             }
@@ -1825,7 +1839,7 @@ mod tests {
             last_block_timestamp: 1,
             pending: vec![],
         };
-        assert_eq!(decode_record(&head.encode())["kind"], "addrHead");
+        assert_eq!(decode_record(&head.encode(), None)["kind"], "addrHead");
         // A descriptor, an inline and a paged bucket, built by the slice builder.
         let apps: Vec<crate::addr::detect::Appearance> = (0..2000u64)
             .map(|i| crate::addr::detect::Appearance {
@@ -1836,21 +1850,30 @@ mod tests {
             })
             .collect();
         let built = crate::addr::slice::build_slice((0, 1), 0, &apps, B256::ZERO, 0x7f).unwrap();
-        assert_eq!(decode_record(&built.record.encode())["kind"], "addrSlice");
-        assert_eq!(decode_record(&built.buckets[0])["kind"], "addrBucket");
-        assert_eq!(decode_record(&built.buckets[0])["bucket"]["paged"], false);
+        assert_eq!(
+            decode_record(&built.record.encode(), None)["kind"],
+            "addrSlice"
+        );
+        assert_eq!(decode_record(&built.buckets[0], None)["kind"], "addrBucket");
+        assert_eq!(
+            decode_record(&built.buckets[0], None)["bucket"]["paged"],
+            false
+        );
         let mut paged = BucketRecord::decode(&built.buckets[0], 64).unwrap();
         paged.body = BucketBody::Paged {
             count: 2,
             pages: 1,
             pages_ref: B256::repeat_byte(7),
         };
-        assert_eq!(decode_record(&paged.encode())["bucket"]["paged"], true);
+        assert_eq!(
+            decode_record(&paged.encode(), None)["bucket"]["paged"],
+            true
+        );
         // A bucket header cut short must not panic: it is simply not a record.
         for n in 5..12 {
             let mut p = b"E2S\x01\x05".to_vec();
             p.resize(n, 0);
-            let _ = decode_record(&p);
+            let _ = decode_record(&p, None);
         }
 
         // Tip records: a tip slice and its bucket (shown as both kinds of bucket, since a
@@ -1867,16 +1890,29 @@ mod tests {
             0xdf,
         )
         .unwrap();
-        assert_eq!(decode_record(&tip.record.encode())["kind"], "addrTipSlice");
-        let b = decode_record(&tip.buckets[0]);
+        assert_eq!(
+            decode_record(&tip.record.encode(), None)["kind"],
+            "addrTipSlice"
+        );
+        // Read by address, a tip bucket is decoded as both kinds.
+        let b = decode_record(&tip.buckets[0], None);
+        assert_eq!(b["kind"], "addrBucket");
         assert_eq!(b["tipBucket"]["records"][0]["inline"][0]["block"], 6497);
+        // Read by its identifier, as the one it is.
+        let id = format!("eth:1:addr1:tip:223:2:0x{}:0", "02".repeat(32));
+        let b = decode_record(&tip.buckets[0], Some(&id));
+        assert_eq!(b["kind"], "addrTipBucket");
+        assert_eq!(b["bucket"]["records"][0]["inline"][0]["block"], 6497);
+        let b = decode_record(&built.buckets[0], Some("eth:1:addr1:bucket:0:0:0"));
+        assert_eq!(b["kind"], "addrBucket");
+        assert!(b.get("tipBucket").is_none());
         let anchor = crate::addr::layout::TipAnchorRecord {
             block: 6499,
             hash: B256::repeat_byte(1),
             unit_end_hash: B256::repeat_byte(2),
             piece_ends: vec![B256::repeat_byte(3)],
         };
-        let a = decode_record(&anchor.encode());
+        let a = decode_record(&anchor.encode(), None);
         assert_eq!(a["kind"], "addrTipAnchor");
         assert_eq!(a["unitEnd"], 6463);
         assert_eq!(a["pieceEnds"][0]["block"], 6495);
@@ -1885,14 +1921,17 @@ mod tests {
             first_block: 6400,
             block_secs: 12,
         };
-        assert_eq!(decode_record(&origin.encode())["kind"], "addrTipOrigin");
+        assert_eq!(
+            decode_record(&origin.encode(), None)["kind"],
+            "addrTipOrigin"
+        );
         // An anchor of a block beyond the format, from anyone on Swarm, must not panic.
         for block in [u64::MAX, u64::MAX - 63, 1 << 32] {
             let mut p = b"E2S\x01\x07".to_vec();
             p.extend(block.to_be_bytes());
             p.extend([1u8; 64]);
             p.push(0);
-            assert_eq!(decode_record(&p)["kind"], "unknown");
+            assert_eq!(decode_record(&p, None)["kind"], "unknown");
         }
     }
 

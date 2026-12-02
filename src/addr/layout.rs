@@ -652,8 +652,9 @@ impl SliceRecord {
                 && last == grid_last_block(unit_blocks, level, index),
             "slice ({level}, {index}) states blocks {first}..={last}"
         );
-        // The builder refuses a tip slice beyond the format's u32 block numbers (a finalized
-        // slice's index already bounds it).
+        // A tip slice beyond the format's u32 block numbers is refused here: no head bounds it.
+        // A finalized descriptor is not (its index allows a last block near 2^54 at level 16):
+        // the builder (`last < 1 << 32`) and the head's `MAX_UNITS` bound that one.
         ensure!(
             unit_blocks != TIP_UNIT_BLOCKS || last <= super::tip::MAX_BLOCK,
             "tip slice ends at block {last}, beyond the format's u32 block numbers"
@@ -813,7 +814,6 @@ impl BucketRecord {
     }
 
     /// Decodes a bucket of a tip slice whose first block is `base` (from its `SliceRecord`).
-    #[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
     pub fn decode_tip(buf: &[u8], base: u64) -> Result<Self> {
         Self::decode_in(buf, TIP_UNIT_BLOCKS, base)
     }
@@ -1114,6 +1114,11 @@ impl TipOriginRecord {
 
     #[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
     pub fn encode(&self) -> Vec<u8> {
+        // What the decoder refuses is never written: the origin is written once per role set,
+        // and a bad one would hide that role set's tip under this key for good.
+        if let Err(e) = self.check() {
+            panic!("{e}");
+        }
         let mut w = Writer::new(KIND_TIP_ORIGIN);
         w.u8(self.roles);
         w.u64(self.first_block);
@@ -1128,15 +1133,27 @@ impl TipOriginRecord {
             first_block: r.u64()?,
             block_secs: r.u32()?,
         };
-        ensure!(rec.roles != 0, "tip origin without roles");
-        ensure!(
-            rec.first_block.is_multiple_of(UNIT_BLOCKS),
-            "tip starting at block {}, not at a unit boundary",
-            rec.first_block
-        );
-        ensure!(rec.block_secs > 0, "tip origin with a slot time of 0 s");
+        rec.check()?;
         r.finish()?;
         Ok(rec)
+    }
+
+    /// The rules of the format: roles, a first block on a unit boundary within u32 block
+    /// numbers, and a slot time.
+    fn check(&self) -> Result<()> {
+        ensure!(self.roles != 0, "tip origin without roles");
+        ensure!(
+            self.first_block.is_multiple_of(UNIT_BLOCKS),
+            "tip starting at block {}, not at a unit boundary",
+            self.first_block
+        );
+        ensure!(
+            self.first_block <= super::tip::MAX_BLOCK,
+            "tip starting at block {}, beyond the format's u32 block numbers",
+            self.first_block
+        );
+        ensure!(self.block_secs > 0, "tip origin with a slot time of 0 s");
+        Ok(())
     }
 }
 
@@ -1803,8 +1820,18 @@ mod tests {
                 block_secs: 0,
                 ..o.clone()
             },
+            TipOriginRecord {
+                first_block: 1 << 40,
+                ..o.clone()
+            },
         ] {
-            assert!(TipOriginRecord::decode(&bad.encode()).is_err());
+            // The encoder refuses it; the same bytes, patched in, the decoder refuses too.
+            assert!(std::panic::catch_unwind(|| bad.encode()).is_err());
+            let mut p = enc.clone();
+            p[5] = bad.roles;
+            p[6..14].copy_from_slice(&bad.first_block.to_be_bytes());
+            p[14..18].copy_from_slice(&bad.block_secs.to_be_bytes());
+            assert!(TipOriginRecord::decode(&p).is_err(), "{bad:?}");
         }
     }
 
