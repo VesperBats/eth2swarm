@@ -29,7 +29,7 @@ already do for addr1. Both modes exist from the first milestone.
   partial base plus per-block slices) a local cluster holds hours to about a day of
   mainnet, not a week.
 - **The one-week dataset fits Swarm mainnet at modest cost.** Postage pays for every
-  slot of a batch until it expires, so the batches for a week come to about 110–200 M
+  slot of a batch until it expires, so the batches for a week come to about 115–205 M
   slots (*Postage*, below): about $80–145 a month, or $20–40 for an eight-day run, at
   the prices of 2026-12-02. bee-factory stays the place for development and CI, on Anvil
   and on short mainnet ranges.
@@ -42,7 +42,7 @@ readers and of Myotis's light-client core. Its trust anchor is a checkpoint in t
 for a first visit, carried forward by light-client updates that the follower publishes on
 Swarm (`lc1`), and after that the browser's own last verified state.
 
-Effort: about 160–260 hours over M0–M9, on top of parts 0–7 of the state plan (#52),
+Effort: about 170–270 hours over M0–M9, on top of parts 0–7 of the state plan (#52),
 which the balances depend on.
 
 ## Sizing and where it fits
@@ -53,11 +53,16 @@ window.
 
 | Dataset | Per block | One day | One week | Source |
 |---|---|---|---|---|
-| blocks1 + tx1 (header SOC, body, lean receipts, tx-hash slices) | about 74 chunks, never rewritten | 0.53 M | 3.7 M | blocks sizing (16 M chunks a month at the head), from *Verification data* in [address-index.md](address-index.md) |
+| blocks1 (header SOC, body, lean receipts) | about 72 chunks, never rewritten | 0.52 M | 3.6 M | derived below from *Verification data* in [address-index.md](address-index.md) |
+| tx1, finalized slices | about 2 at level 0, about 8 writes per block | 0.11 M written, about 0.02 M kept | 0.8 M written, about 0.1 M kept | estimate: addr1-style slices with one entry per transaction (280 per block) |
 | addr1, finalized slices | about 6 per level, about 8 writes per block | 0.34 M written, 0.04 M kept | 2.4 M written, 0.25 M kept | [address-index.md](address-index.md), *Measurements* (10.4 M written a month) |
 | state1 slices | 85 at the leaves, 2.6 M a day with merges | 2.6 M written | 18 M written, a few M kept | [state-on-swarm.md](state-on-swarm.md), *Upload* (estimate, not measured) |
 | state1 partial base | once per window | about 1–2 M | about 3–5 M | estimate: buckets and path chunks for the prefixes the window touches |
 | HTML, bee-js, wasm reader | once | < 0.001 M | < 0.001 M | |
+
+**blocks1 per block,** from the tip row of *Verification data*: the body (164 KB) is 41 data
+chunks and a root, the receipts (192 KB less the 41 % that is logs bloom, recomputed by
+the reader) are 28 and a root, and the header SOC is one: about 72.
 
 The state rows are the weakest. Part 0 of the state plan measures them; the window length
 is not fixed before it has.
@@ -67,16 +72,19 @@ is not fixed before it has.
 - Each node's reserve is `DefaultReserveCapacity = 1 << 22`, 4,194,304 chunks
   (`pkg/storer/storer.go`). `--reserve-capacity-doubling` allows at most one doubling, to
   8.4 M (`pkg/node/node.go`, `maxAllowedDoubling = 1`).
-- With 5 nodes the storage radius stays at 0, so every node is responsible for every chunk
-  and the cluster holds about one reserve in total. Not tested in a running cluster yet: M0.
+- With 5 nodes the storage radius starts at 0, so every node is responsible for every chunk
+  and the cluster holds about one reserve. When a reserve runs over, Bee raises the radius
+  and keeps its own neighbourhood, so five nodes may hold more than one reserve after the
+  first fill. Not tested in a running cluster yet: M0 records the radius after the fill.
 - Pinned chunks survive eviction: the chunk store counts references, and an upload with
   pinning adds one (`pkg/storer/uploadstore.go`, `pkg/storer/internal/chunkstore`). Whether
   the other nodes still retrieve a pinned chunk after their own reserves dropped it is not
   verified.
 - Bee evicts the chunks of expired batches first.
 
-**What follows:** bee-factory holds blocks1, tx1 and addr1 for about a week only without
-state1, and with state1 at mainnet scale only hours to a day. A one-week dataset with
+**What follows:** in a fixed week nothing written expires, so the written figures count.
+blocks1, tx1 and addr1 write about 0.97 M chunks a day and fill one reserve in about four
+days; with state1 at mainnet scale a local cluster holds hours to a day. A one-week dataset with
 balances belongs on Swarm mainnet through the DAppNode Bee, at roughly $0.72–1.44 per
 million batch slots a month. Batches are proposed to the owner and never bought
 (`.claude/agent/postage.md`).
@@ -131,9 +139,13 @@ considered and dropped: it would be a second format that disappears at full scal
 finalized blocks. For each new block it:
 
 1. Fetches the header, body and receipts from Erigon (`eth_getBlockByNumber`,
-   `eth_getBlockReceipts`), and the state changes from Erigon's change sets through the
-   state plan's export helper. Everything is checked against the header before use.
-2. Builds every dataset's chunks for that block in memory.
+   `eth_getBlockReceipts`), the traces for addr1's `TRACE` role (`trace_block`), and the
+   state changes from Erigon's change sets through the state plan's export helper; and
+   from a beacon node the beacon block and, when a period closes, its block roots
+   (*Verifying headers*). Everything is checked against the header before use.
+2. Builds every dataset's chunks for that block in memory. addr1 and tx1 publish per
+   64-block unit, as addr1 does today, so they publish on every 64th block: a transaction
+   is found by hash up to about 13 minutes after blocks1 has its block.
 3. Publishes in a fixed order: blocks1, then tx1, then addr1, then state1 slice buckets,
    and last each dataset's head or anchor record, which is saved in the state file before
    it is uploaded (*Resume*). Inside a dataset, buckets come before descriptors, as addr1
@@ -159,13 +171,15 @@ with unchanged output.
 The builders write to a chunk sink with two implementations from the start:
 
 - **Bee sink (default):** stamps and pushes each chunk or SOC to the node's API as it is
-  built. Nothing but the state file touches the disk.
+  built. Nothing but the state file and the sort runs below touches the disk.
 - **Directory sink (`--out <dir>`):** writes the same chunks and the export log, which a
   generalized `addr-upload` sends later, with its capacity check before the upload.
 
-Both produce identical chunks, so a test can compare them byte for byte. The large sort
-runs of the state base are the one exception that needs disk in every mode, as in the
-state plan's part 4.
+Both produce identical chunks, so a test can compare them byte for byte. Sort runs need
+disk in every mode: addr1's slice builder writes them to `--sort-dir` for every slice
+larger than one sort buffer (`src/addr/build.rs`), which with the nuc's 128 MB is every
+merge from level 5 up, and tx1 inherits that; the state base's build does the same (state
+plan, part 4). The chunks themselves never go to disk unless `--out` is given.
 
 ### Resume
 
@@ -186,8 +200,8 @@ different handling:
   byte-identical) and never rebuilds it. An `lc1` record is written ahead the same way,
   because the best update of a period depends on what the beacon node served.
 
-A restart therefore redoes at most one block's deterministic objects and the merges it
-lists, and re-uploads any prepared record unchanged.
+A restart therefore redoes at most one block's (for addr1 and tx1, one unit's)
+deterministic objects and the merges it lists, and re-uploads any prepared record unchanged.
 
 ### Which blocks it follows
 
@@ -203,24 +217,37 @@ lists, and re-uploads any prepared record unchanged.
 
 Balances are proven at whatever block the reader pins: the state root comes from that
 block's verified header, and the state1 head record for that block names the base and the
-slices that cover it. The explorer shows the balance at the newest published block and
-can show it at the block a page is about. Before Amsterdam, mainnet slices come from
+slices that cover it. The first explorer shows the balance at the newest published block
+only. A read at an older block needs the slices as they were then, which merges replace
+(state-on-swarm.md, *Options*); keeping every slice written in the window would make the
+kept state1 figure the 18 M written, so it is left for later. How a reader finds the newest
+published block without probing is open point 5 of the state plan's part 1. Before Amsterdam, mainnet slices come from
 Erigon's change sets rather than BALs, so the publisher needs the archive node (state
 plan, part 5).
 
 ### Verifying headers without a fixed accumulator
 
-The explorer verifies headers against the beacon chain:
+The explorer verifies headers against the beacon chain. The header record is published
+with its block; the proof that ties it to a closed period cannot be, because it exists only
+once the period's block roots are final, up to 27 hours later. So:
 
-- **Older than one beacon period (8,192 slots, about 27 hours):** the header record
-  carries a proof from the execution block hash to its beacon block root, and from there
-  to the period's entry in `historical_summaries`. That proof never changes, so it is
-  written once when the period closes. The light client provides `historical_summaries`
-  from a finalized beacon state.
+- **Period proof records.** When a period of 8,192 slots is final, the follower writes one
+  record per period, `eth:<chain>:blocks1:period:<p>`: for every block of the period the
+  branch from the execution block hash to its beacon block root, and the period's block
+  roots, whose root is the period's entry in `historical_summaries`. The reader knows which
+  periods are closed from the length of `historical_summaries` it verified (`lc1`), so it
+  only asks for records that exist. The source is the beacon node of decision 4 (beacon
+  blocks and the finalized state's `block_roots`); Erigon's RPC has neither.
 - **Within the open period:** the client walks parent hashes back from a header its light
   client verified. Recent blocks are what an explorer shows most, so the walk is usually
   short; a header file per 64 blocks, like the block store's epoch files, caps it at about
   128 fetches.
+- **Older eras.** `historical_summaries` starts at Capella. Blocks from the Merge to Capella
+  sit under the frozen `historical_roots`, and blocks before the Merge have no beacon anchor
+  at all (the block store's keccak accumulator, frozen like Portal's, serves them). So the
+  header record carries an anchor kind from the start: `historical_summaries`,
+  `historical_roots`, or the pre-Merge accumulator. The explorer week uses only the first;
+  the others are specified in M2 and built when the window reaches back.
 
 A light client holds finalized beacon headers but not `historical_summaries`, which live in
 the beacon state. The follower therefore publishes them with a Merkle proof against the
@@ -322,12 +349,13 @@ plan` sizes it:
 | Batch | Stamped in a week | Depth | Slots |
 |---|---|---|---|
 | state1 slices | about 18 M | 26 | 67 M |
-| blocks1 + tx1 (one batch each in practice) | about 3.7 M | 24 | 16.8 M |
+| blocks1 | about 3.6 M | 24 | 16.8 M |
+| tx1 | about 0.8 M | 22 | 4.2 M |
 | addr1 | about 2.4 M | 23–24 | 8.4–16.8 M |
 | state1 base, filtered | about 3–5 M | 24 | 16.8 M |
 | `lc1` | about 0.01 M | 21 | 2.1 M |
 
-About 110–200 M slots in all, with the full-base option far above that. At $0.72–1.44 per
+About 115–205 M slots in all, with the full-base option far above that. At $0.72–1.44 per
 million slots a month, that is roughly $80–145 a month, or about $20–40 for an eight-day
 run. The state1 rows are unmeasured estimates (state plan, part 0).
 
@@ -352,15 +380,18 @@ immutable batch returns `ErrBucketFull` instead.
 
 Hours exclude the state plan's own parts.
 
-- [ ] **M0. Capacity and throughput check** (8–12 h; depends on nothing). bee-factory
-  filled past one reserve: what is evicted, and whether pinned chunks are still
-  retrievable through the queen. Erigon → Bee chunks per second through the nuc's node.
+- [ ] **M0. Capacity and throughput check on bee-factory** (8–12 h; depends on nothing).
+  bee-factory filled past one reserve: what is evicted, the storage radius afterwards, and
+  whether pinned chunks are still retrievable through the queen. Erigon → Bee chunks per
+  second into bee-factory (exempt from the postage rules). The week needs about 45 chunks
+  a second sustained; Swarm mainnet's rate is measured in M9.
 - [ ] **M1. Shared follower and chunk sinks** (15–25 h; after M0). `ethswarm follow` with
   Bee and directory sinks, state file with records written ahead, in-order publication,
   one batch per index and the utilization check; addr1's publication moved into a shared
   module with unchanged output.
-- [ ] **M2. blocks1** (30–45 h; after M1). Spec and code: header records with beacon
-  proofs, body, lean receipts, origin record; a reader that checks a header from
+- [ ] **M2. blocks1** (35–50 h; after M1). Spec and code: header records with beacon
+  proofs, body, lean receipts, origin record, period proof records, the anchor kinds of all
+  three eras; a reader that checks a header from
   `historical_summaries` and by parent-hash walk.
 - [ ] **M3. tx1** (15–25 h; after M1). tx hash → (block, index) in addr1-style slices
   sharing `src/addr/slice.rs`; reader conformance vectors.
@@ -382,9 +413,13 @@ Hours exclude the state plan's own parts.
   from the HTML, IndexedDB trust state, the weak-subjectivity check, anchor shown in the
   UI and settable by URL parameter; pages for block by number, tx by hash, address
   history and balance, linked block → tx → address.
-- [ ] **M9. One-week run on Swarm mainnet** (10–15 h; after M8 and the owner's batch
-  approval). The follower runs a week on the nuc, the app is itself uploaded to Swarm and
-  reads through another node, batches proposed and recorded; `runbook.md` updated.
+- [ ] **M9. One-week run on Swarm mainnet** (15–25 h; after M8). First the node: the
+  DAppNode Bee is at 2.6.0 (`sepolia-notes.md`) against a network minimum of 2.8.0, and
+  `runbook.md` lists a mainnet node and its funding as open, so it is upgraded and funded
+  (xDAI and xBZZ are the owner's) and the docs are updated. Then a throughput test with a
+  small batch the owner approved, and the week itself: the follower runs on the nuc, the
+  app is uploaded to Swarm and reads through another node, batches proposed and recorded,
+  `runbook.md` updated.
 - [ ] **M10. Head following** (20–30 h, later, not in the total; after M9). Tip records by
   block hash for blocks1 and tx1, addr1's tip index, optimistic `lc1` updates, a reorg test
   on Anvil.
@@ -392,7 +427,7 @@ Hours exclude the state plan's own parts.
   length in the origin records of addr1, tx1 and blocks1, readers that derive the start
   from it, a merge-level cap; format notes in the docs first.
 
-**Total M0–M9: about 160–260 hours.** M2–M4 and M6 can run in parallel after M1. The app
+**Total M0–M9: about 170–270 hours.** M2–M4 and M6 can run in parallel after M1. The app
 can show blocks and transactions once M2, M3, M6 and M7's first readers work, and add
 balances last, so a block and transaction explorer can be shown early.
 
@@ -419,12 +454,17 @@ M0 ──▶ M1 ──┬──▶ M2 blocks1 ──┐
 3. **State for the week:** a full base (45–55 M chunks, the reader unchanged) or a filtered
    base (presence map and lazy upload, M5's upper end), decided after the state plan's
    part 0 has measured the sizes. Balances may also come after the first explorer.
-4. **Light-client source for `lc1`:** `roost` or the nuc's consensus client.
-5. **Generation length for the explorer run:** 2^16 blocks (about 9 days) as proposed, or
+4. **Beacon source** for `lc1` and the period proofs: `roost` or the nuc's consensus
+   client.
+5. **Erigon for the week:** the follower holds the nuc's one heavy-client slot
+   (`runbook.md`, step 0) for the whole week, alongside the month index follower and the
+   year build on the same node. Which of them pauses, or whether zbox serves the follower's
+   blocks and receipts (it has no traces, so addr1 would lose `TRACE`).
+6. **Generation length for the explorer run:** 2^16 blocks (about 9 days) as proposed, or
    shorter.
-6. **Head following:** whether finalized (about 15 minutes behind) is good enough for the
+7. **Head following:** whether finalized (about 15 minutes behind) is good enough for the
    first explorer, with M10 later.
-7. **Release cadence of the app:** a new build with a fresh anchor at least every 13
+8. **Release cadence of the app:** a new build with a fresh anchor at least every 13
    sync-committee periods (about two weeks), or first visits accept a pasted checkpoint
    once the shipped one is too old.
-8. **Batches** for every upload outside bee-factory (`.claude/agent/postage.md`): one set per dataset, sized as in *Postage*, bought before the run.
+9. **Batches** for every upload outside bee-factory (`.claude/agent/postage.md`): one set per dataset, sized as in *Postage*, bought before the run.
