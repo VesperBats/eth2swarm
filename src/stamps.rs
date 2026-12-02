@@ -74,8 +74,23 @@ pub async fn list(bee: &Bee, exports: &[PathBuf], states: &[PathBuf]) -> Result<
         })
         .collect::<Result<_>>()?;
     for dir in states {
-        let state = crate::addr::import::State::load(dir)?
-            .with_context(|| format!("no importer state in {}", dir.display()))?;
+        let Some(state) = crate::addr::import::State::load(dir)? else {
+            // A tip importer's state (addr-tip --state).
+            let tip = crate::addr::tip_import::TipState::load(dir)?.with_context(|| {
+                format!(
+                    "no importer state (addr-import or addr-tip) in {}",
+                    dir.display()
+                )
+            })?;
+            uses.push(IndexUse {
+                what: format!("the tip state {}", dir.display()),
+                owner: tip.owner,
+                chain_id: tip.chain_id,
+                current: None,
+                batches: tip.batches,
+            });
+            continue;
+        };
         ensure!(
             state.export_len.is_none(),
             "{} is the state of an index exported to a directory: its batches are in the \

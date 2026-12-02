@@ -90,19 +90,16 @@ pub fn origin_id(chain_id: u64) -> B256 {
 }
 
 /// A block hash as it appears in a tip identifier: `0x` and 64 lowercase hex digits.
-#[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
 fn tip_hash(h: &B256) -> String {
     format!("0x{}", hex::encode(h))
 }
 
 /// The tip origin of role set `roles`: whether an index has a tip for it.
-#[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
 pub fn tip_origin_id(chain_id: u64, roles: u8) -> B256 {
     keccak256(format!("eth:{chain_id}:addr1:tip:{roles}:origin"))
 }
 
 /// The tip anchor of the block with hash `block_hash`.
-#[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
 pub fn tip_anchor_id(chain_id: u64, roles: u8, block_hash: &B256) -> B256 {
     keccak256(format!(
         "eth:{chain_id}:addr1:tip:{roles}:{}",
@@ -111,7 +108,6 @@ pub fn tip_anchor_id(chain_id: u64, roles: u8, block_hash: &B256) -> B256 {
 }
 
 /// The descriptor of tip slice `level` ending at the block with hash `last_hash`.
-#[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
 pub fn tip_slice_id(chain_id: u64, roles: u8, level: u8, last_hash: &B256) -> B256 {
     keccak256(format!(
         "eth:{chain_id}:addr1:tip:{roles}:{level}:{}",
@@ -120,7 +116,6 @@ pub fn tip_slice_id(chain_id: u64, roles: u8, level: u8, last_hash: &B256) -> B2
 }
 
 /// Bucket `bucket` of tip slice `level` ending at the block with hash `last_hash`.
-#[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
 pub fn tip_bucket_id(chain_id: u64, roles: u8, level: u8, last_hash: &B256, bucket: u32) -> B256 {
     keccak256(format!(
         "eth:{chain_id}:addr1:tip:{roles}:{level}:{}:{bucket}",
@@ -596,7 +591,7 @@ impl SliceRecord {
     }
 
     /// Whether this is a tip slice (aligned on single blocks).
-    #[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
+    #[cfg_attr(not(test), allow(dead_code))] // Used by the tip reader (part 3 of feature/tip-index).
     pub fn is_tip(&self) -> bool {
         self.unit_blocks == TIP_UNIT_BLOCKS
     }
@@ -819,7 +814,7 @@ impl BucketRecord {
     }
 
     /// Decodes a bucket of the slice `rec` describes, finalized or tip.
-    #[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
+    #[cfg_attr(not(test), allow(dead_code))] // Used by the tip reader (part 3 of feature/tip-index).
     pub fn decode_for(buf: &[u8], rec: &SliceRecord) -> Result<Self> {
         Self::decode_in(buf, rec.unit_blocks, rec.first_block)
     }
@@ -1042,7 +1037,6 @@ pub struct TipAnchorRecord {
 }
 
 impl TipAnchorRecord {
-    #[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
     pub fn encode(&self) -> Vec<u8> {
         // What the decoder refuses is never written: an anchor is written once.
         let ends = super::tip::anchor_piece_ends(self.block)
@@ -1112,7 +1106,6 @@ impl TipOriginRecord {
     #[cfg_attr(not(test), allow(dead_code))]
     pub const LEN: usize = 18;
 
-    #[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
     pub fn encode(&self) -> Vec<u8> {
         // What the decoder refuses is never written: the origin is written once per role set,
         // and a bad one would hide that role set's tip under this key for good.

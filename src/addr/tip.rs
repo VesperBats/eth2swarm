@@ -3,9 +3,6 @@
 //! the hash of their last block. Which slices end at a block, which pieces cover a tip range,
 //! and which piece ends a block's anchor lists.
 
-// The importer (`addr-tip`, part 2 of feature/tip-index) and the reader use the rest.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use anyhow::{Result, ensure};
 
 use super::layout::{TIP_LEVEL_MAX, UNIT_BLOCKS};

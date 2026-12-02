@@ -20,7 +20,8 @@ Importer of Ethereum blocks into Ethereum Swarm.
   and deployments in
   [docs/address-index.md](docs/address-index.md), every command in order in
   [docs/runbook.md](docs/runbook.md); `appearances`, `addr-stats`, `addr-import`,
-  `addr-upload`, `addr-verify`, `addr-lookup`, `stamps` and `stamps plan` for postage batches
+  `addr-upload`, `addr-verify`, `addr-lookup`, `addr-tip` (the tip index), `stamps` and
+  `stamps plan` for postage batches
   (and `devnet-activity` for test traffic).
 - State on Swarm (design sketch, not implemented): accounts, storage and code on Swarm,
   read by a light client and checked against the state root, with no trust in the

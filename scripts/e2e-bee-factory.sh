@@ -186,6 +186,51 @@ LOCAL=$($BIN addr-slice 2 0 "${TRACE_FLAG[@]}" | awk '/buckets root:/ {print $3}
 rm -rf "$ADDR_STATE"
 echo "ok: address index published, resumed, merged and verified (slice (2, 0) root $LOCAL)"
 
+# Head 5 ends at block 319: the tip starts at 320 and crosses the unit boundary at 384.
+# Anvil makes a block per second (--slot-secs 1, --poll-secs 1), and the run waits for
+# --until. --grace-days 0: bee-factory's batch lives less than the default 3 days.
+TIP_UNTIL=390
+echo "== tip index (addr-tip): blocks 320..=$TIP_UNTIL after head 5, resumed, its state lost"
+TIP_STATE=$(mktemp -d)
+addr_tip() {
+  $BIN --bee "$UPLOAD_BEE" addr-tip --key "$ADDR_KEY" --slot-secs 1 --poll-secs 1 \
+    --grace-days 0 "$@"
+}
+# Without a state and without --init, a key without a tip origin is refused.
+expect_fail "addr-tip without --init or a tip origin" addr_tip --state "$(mktemp -d)" --until 330
+OUT=$(addr_tip --state "$TIP_STATE" --until "$TIP_UNTIL" --init) \
+  || { echo "FAIL: addr-tip --init --until $TIP_UNTIL"; echo "$OUT"; exit 1; }
+echo "$OUT" | head -1
+echo "$OUT" | grep -q "roles 0xdf, from block 320: $((TIP_UNTIL - 319)) blocks published" \
+  || { echo "FAIL: addr-tip did not publish blocks 320..=$TIP_UNTIL: $OUT"; exit 1; }
+TIP_HASH=$($BIN block "$TIP_UNTIL" | awk '/Hash:/ {print $2}')
+echo "$OUT" | grep -q "last block $TIP_UNTIL: $TIP_HASH" \
+  || { echo "FAIL: addr-tip's last block is not the chain's $TIP_HASH: $OUT"; exit 1; }
+# `stamps` names the batch the tip state recorded.
+OUT=$($BIN --bee "$UPLOAD_BEE" stamps --state "$TIP_STATE") || { echo "FAIL: stamps --state (tip)"; exit 1; }
+echo "$OUT" | grep -q "used by the tip state $TIP_STATE" \
+  || { echo "FAIL: stamps does not name the tip's batch: $OUT"; exit 1; }
+# A second run with the same state has nothing to do.
+OUT=$(addr_tip --state "$TIP_STATE" --until "$TIP_UNTIL") \
+  || { echo "FAIL: addr-tip resume"; echo "$OUT"; exit 1; }
+echo "$OUT" | grep -q ": 0 blocks published" \
+  || { echo "FAIL: a resumed addr-tip published again: $OUT"; exit 1; }
+# With the state lost, --init is refused (the origin exists); without it, addr-tip finds the
+# tip origin on Swarm (never writes another) and publishes the same records again from the
+# head on.
+rm -rf "$TIP_STATE"; TIP_STATE=$(mktemp -d)
+expect_fail "addr-tip --init over an existing tip origin" addr_tip --state "$(mktemp -d)" \
+  --until 330 --init
+OUT=$(addr_tip --state "$TIP_STATE" --until $((TIP_UNTIL + 2))) \
+  || { echo "FAIL: addr-tip without its state"; echo "$OUT"; exit 1; }
+echo "$OUT" | grep -q "from block 320: $((TIP_UNTIL + 2 - 319)) blocks published" \
+  || { echo "FAIL: addr-tip without its state: $OUT"; exit 1; }
+rm -rf "$TIP_STATE"
+# addr-tip refuses a key without a finalized index.
+expect_fail "addr-tip without a finalized index" $BIN --bee "$UPLOAD_BEE" addr-tip \
+  --key 0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n') --state "$(mktemp -d)" --until 330 --init
+echo "ok: tip index published, resumed and republished without its state"
+
 echo "== address index from block 64: a backfill stopped and resumed, a deferred merge the start falls into"
 LM_KEY=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
 LM_STATE=$(mktemp -d)
@@ -609,6 +654,20 @@ echo "ok: inspector verified block $BLOCK"
 FOREIGN=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "http://$INSPECTOR_ADDR/api/config")
 [ "$FOREIGN" = 403 ] || { echo "FAIL: inspector answered a foreign Host header with $FOREIGN"; exit 1; }
 echo "ok: inspector rejected a foreign Host header"
+# The tip records addr-tip wrote, read through the other node by identifier string: the anchor
+# of the last block, and a bucket of its level-0 tip slice, decoded as a tip bucket.
+soc_kind() {
+  curl -s "http://$INSPECTOR_ADDR/api/soc?node=read&owner=$ADDR_OWNER&idstr=$1" \
+    | python3 -c 'import json, sys; r = json.load(sys.stdin).get("record") or {}; print(r.get("kind"), r.get("block", ""))'
+}
+TIP_ID="eth:$CHAIN_ID:addr1:tip:223"
+KIND=$(soc_kind "$TIP_ID:$TIP_HASH")
+[ "$KIND" = "addrTipAnchor $TIP_UNTIL" ] || serve_fail "tip anchor of block $TIP_UNTIL read as '$KIND'"
+KIND=$(soc_kind "$TIP_ID:0:$TIP_HASH:0")
+[ "$KIND" = "addrTipBucket " ] || serve_fail "tip bucket of block $TIP_UNTIL read as '$KIND'"
+KIND=$(soc_kind "$TIP_ID:origin")
+[ "$KIND" = "addrTipOrigin " ] || serve_fail "tip origin read as '$KIND'"
+echo "ok: inspector decodes the tip's anchor, bucket and origin"
 if [ -n "${ACT_OWNER:-}" ]; then
   # The Address index tab's lookup finds what addr-lookup found for the busy address, and
   # the newest head by probing.

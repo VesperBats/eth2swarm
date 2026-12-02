@@ -294,7 +294,6 @@ impl SliceBuilder {
 
     /// A builder for the tip slice `piece` (`docs/address-index.md`, *Tip index*): aligned on
     /// single blocks, all of its blocks held, at most [`super::layout::TIP_LEVEL_MAX`].
-    #[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
     pub fn tip(piece: TipPiece, roles: u8, tmp_parent: &Path, buffer_bytes: usize) -> Result<Self> {
         let (level, last) = piece;
         let first = piece_first(piece)?;
