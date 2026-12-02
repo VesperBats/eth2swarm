@@ -65,8 +65,8 @@ mainnet nodes and their roles in the [README](../README.md#ethereum-mainnet-node
 - **Proofs of completeness:** a design sketch is proposed in PR #41 (open).
 - **The tip index** (blocks not final yet, named by block hash), *Tip index (unfinalized
   blocks)* below: being built on `feature/tip-index`. Its records, identifiers and slice
-  builder are there (`src/addr/tip.rs`, `src/addr/layout.rs`, with conformance vectors);
-  the importer (`addr-tip`) and the reader are not yet.
+  builder are there (`src/addr/tip.rs`, `src/addr/layout.rs`, with conformance vectors),
+  and the importer `addr-tip` (`src/addr/tip_import.rs`); the reader is not yet.
 
 **Readers outside this repository:**
 - **Myotis** (VesperBats/myotis#908, merged 2026-11-21): the address history in its Rust

@@ -96,7 +96,7 @@ pub const GRACE_DAYS: u64 = 7;
 
 /// How long a batch's TTL is trusted before it is asked again (it counts down, and the
 /// price can change).
-const REFRESH: Duration = Duration::from_secs(60);
+pub const REFRESH: Duration = Duration::from_secs(60);
 
 /// Refreshes in a row a lower batch's last known TTL is kept through when Bee cannot be
 /// asked (a reset connection, a server error): one failed request must not move a whole
@@ -112,11 +112,66 @@ struct Known {
     failures: u32,
 }
 
-/// The lower batches' TTLs, and when they were last refreshed.
+/// Batches' TTLs, and when they were last refreshed (the lower batches of an import, the
+/// tip's batches).
 #[derive(Default)]
-struct Ttls {
+pub struct Ttls {
     refreshed: Option<Instant>,
     known: BTreeMap<B256, Known>,
+}
+
+impl Ttls {
+    /// The remaining TTLs of `batches` (usable ones only), asked at most every `refresh` and
+    /// counted down in between. A batch Bee does not know (any more) or that is not usable is
+    /// left out; one Bee cannot be asked about keeps its last known TTL through
+    /// [`KEEP_THROUGH_FAILURES`] refreshes. `what` names the batches in warnings.
+    pub async fn current(
+        &mut self,
+        bee: &Bee,
+        batches: &[B256],
+        refresh: Duration,
+        what: &str,
+    ) -> Vec<(B256, u64)> {
+        if self.refreshed.is_none_or(|at| at.elapsed() >= refresh) {
+            for b in batches {
+                match bee.batch(b).await {
+                    Ok(Some(info)) if info.usable && info.ttl > 0 => {
+                        self.known.insert(
+                            *b,
+                            Known {
+                                at: Instant::now(),
+                                ttl: info.ttl as u64,
+                                failures: 0,
+                            },
+                        );
+                    }
+                    Ok(_) => {
+                        self.known.remove(b);
+                    }
+                    Err(e) => {
+                        let keep = self.known.get_mut(b).is_some_and(|k| {
+                            k.failures += 1;
+                            k.failures <= KEEP_THROUGH_FAILURES
+                        });
+                        if keep {
+                            warn!("{what} {b}: {e:#}; its last known TTL is kept");
+                        } else {
+                            self.known.remove(b);
+                            warn!("{what} {b} left out: {e:#}");
+                        }
+                    }
+                }
+            }
+            self.refreshed = Some(Instant::now());
+        }
+        // Counted down since it was asked: one at zero has expired, and is left out as a
+        // fresh answer of zero is (a record that needs 0 s more must not go to it).
+        self.known
+            .iter()
+            .map(|(b, k)| (*b, k.ttl.saturating_sub(k.at.elapsed().as_secs())))
+            .filter(|(_, ttl)| *ttl > 0)
+            .collect()
+    }
 }
 
 /// The batches of an import or an upload, and which records went where.
@@ -232,51 +287,13 @@ impl Stamps {
         Ok(batch)
     }
 
-    /// The lower batches' remaining TTLs (usable ones only), asked at most every refresh
-    /// interval and counted down in between. A batch Bee does not know (any more) or that is
-    /// not usable is left out; one Bee cannot be asked about keeps its last known TTL through
-    /// [`KEEP_THROUGH_FAILURES`] refreshes.
+    /// The lower batches' remaining TTLs ([`Ttls::current`]).
     async fn lower_ttls(&self) -> Vec<(B256, u64)> {
-        let mut ttls = self.ttls.lock().await;
-        if ttls.refreshed.is_none_or(|at| at.elapsed() >= self.refresh) {
-            for b in &self.lower {
-                match self.bee.batch(b).await {
-                    Ok(Some(info)) if info.usable && info.ttl > 0 => {
-                        ttls.known.insert(
-                            *b,
-                            Known {
-                                at: Instant::now(),
-                                ttl: info.ttl as u64,
-                                failures: 0,
-                            },
-                        );
-                    }
-                    Ok(_) => {
-                        ttls.known.remove(b);
-                    }
-                    Err(e) => {
-                        let keep = ttls.known.get_mut(b).is_some_and(|k| {
-                            k.failures += 1;
-                            k.failures <= KEEP_THROUGH_FAILURES
-                        });
-                        if keep {
-                            warn!("lower batch {b}: {e:#}; its last known TTL is kept");
-                        } else {
-                            ttls.known.remove(b);
-                            warn!("lower batch {b} left out: {e:#}");
-                        }
-                    }
-                }
-            }
-            ttls.refreshed = Some(Instant::now());
-        }
-        // Counted down since it was asked: one at zero has expired, and is left out as a
-        // fresh answer of zero is (a record that needs 0 s more must not go to it).
-        ttls.known
-            .iter()
-            .map(|(b, k)| (*b, k.ttl.saturating_sub(k.at.elapsed().as_secs())))
-            .filter(|(_, ttl)| *ttl > 0)
-            .collect()
+        self.ttls
+            .lock()
+            .await
+            .current(&self.bee, &self.lower, self.refresh, "lower batch")
+            .await
     }
 
     /// Records (slice descriptors, buckets, files, heads) per batch, for the summary.

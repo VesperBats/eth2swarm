@@ -206,6 +206,10 @@ echo "$OUT" | grep -q "roles 0xdf, from block 320: $((TIP_UNTIL - 319)) blocks p
 TIP_HASH=$($BIN block "$TIP_UNTIL" | awk '/Hash:/ {print $2}')
 echo "$OUT" | grep -q "last block $TIP_UNTIL: $TIP_HASH" \
   || { echo "FAIL: addr-tip's last block is not the chain's $TIP_HASH: $OUT"; exit 1; }
+# `stamps` names the batch the tip state recorded.
+OUT=$($BIN --bee "$UPLOAD_BEE" stamps --state "$TIP_STATE") || { echo "FAIL: stamps --state (tip)"; exit 1; }
+echo "$OUT" | grep -q "used by the tip state $TIP_STATE" \
+  || { echo "FAIL: stamps does not name the tip's batch: $OUT"; exit 1; }
 # A second run with the same state has nothing to do.
 OUT=$(addr_tip --state "$TIP_STATE" --until "$TIP_UNTIL") \
   || { echo "FAIL: addr-tip resume"; echo "$OUT"; exit 1; }

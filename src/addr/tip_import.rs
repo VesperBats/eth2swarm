@@ -36,9 +36,9 @@ use super::layout::{
     HeadRecord, TipAnchorRecord, TipOriginRecord, UNIT_BLOCKS, tip_anchor_id, tip_bucket_id,
     tip_origin_id, tip_slice_id,
 };
-use super::lookup::newest_head_by_probing;
+use super::lookup::{latest_head, newest_head_by_probing};
 use super::slice::build_tip_slice;
-use super::stamps::choose;
+use super::stamps::{REFRESH, Ttls, choose, record_batches};
 use super::tip::{TipPiece, anchor_piece_ends, levels_ending_at, piece_first, unit_end_before};
 use super::verify::IndexReader;
 use crate::swarm::{bee::Bee, soc};
@@ -50,9 +50,6 @@ pub const STATE_FILE: &str = "addr-tip.json";
 /// written, for the finalized importer being stopped or behind (`docs/address-index.md`,
 /// *Tip index*, "Writing").
 pub const TIP_GRACE_DAYS: u64 = 3;
-
-/// How long a batch's TTL is trusted before Bee is asked again.
-const TTL_REFRESH: Duration = Duration::from_secs(60);
 
 /// Blocks fetched per round while catching up: one unit.
 const FETCH_ROUND: u64 = UNIT_BLOCKS;
@@ -97,9 +94,9 @@ pub struct TipSummary {
 
 /// The importer's progress, saved after every block.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct TipState {
-    chain_id: u64,
-    owner: Address,
+pub struct TipState {
+    pub chain_id: u64,
+    pub owner: Address,
     roles: u8,
     /// The tip origin as written (or found on Swarm), once there is one.
     origin_first_block: Option<u64>,
@@ -108,10 +105,13 @@ struct TipState {
     head_update: u64,
     /// The hashes of the published chain, from the finalized head's last block on.
     chain: TipChain,
+    /// Every batch the tip stamped (`ethswarm stamps --state`).
+    #[serde(default)]
+    pub batches: Vec<B256>,
 }
 
 impl TipState {
-    fn load(dir: &Path) -> Result<Option<Self>> {
+    pub fn load(dir: &Path) -> Result<Option<Self>> {
         let path = dir.join(STATE_FILE);
         match std::fs::read(&path) {
             Ok(bytes) => Ok(Some(
@@ -208,14 +208,25 @@ impl UnitCache {
         self.0.retain(|n, _| (unit_start..b).contains(n));
     }
 
-    /// The appearances of the tip piece `piece`; every block of it must be here.
-    fn piece(&self, piece: TipPiece) -> Result<Vec<Appearance>> {
+    /// The appearances of the tip piece `piece` ending at the block with hash `last_hash`;
+    /// every block of it must be here, each with the hash `chain` published for it (a block
+    /// of another fork must never reach a write-once slice).
+    fn piece(&self, piece: TipPiece, chain: &TipChain, last_hash: B256) -> Result<Vec<Appearance>> {
         let mut out = Vec::new();
         for n in piece_first(piece)?..=piece.1 {
-            let (_, apps) = self
+            let (hash, apps) = self
                 .0
                 .get(&n)
                 .with_context(|| format!("block {n} of tip piece {piece:?} is not in memory"))?;
+            let want = if n == piece.1 {
+                last_hash
+            } else {
+                chain.hash(n)?
+            };
+            ensure!(
+                *hash == want,
+                "block {n} in memory has hash {hash}, the published chain {want}"
+            );
             out.extend_from_slice(apps);
         }
         Ok(out)
@@ -246,7 +257,7 @@ struct TipBatches {
     bee: Bee,
     batches: Vec<B256>,
     need_secs: u64,
-    ttls: Option<(Instant, Vec<(B256, u64)>)>,
+    ttls: Ttls,
     used: BTreeMap<B256, u64>,
 }
 
@@ -268,40 +279,23 @@ impl TipBatches {
             bee,
             batches,
             need_secs,
-            ttls: None,
+            ttls: Ttls::default(),
             used: BTreeMap::new(),
         })
     }
 
-    /// The batch for the next block's records.
+    /// The batch for the next block's records. A batch Bee cannot be asked about keeps its
+    /// last known TTL for a while ([`Ttls::current`]), as the finalized importer's do.
     async fn batch(&mut self) -> Result<B256> {
-        if self
+        let ttls = self
             .ttls
-            .as_ref()
-            .is_none_or(|(at, _)| at.elapsed() >= TTL_REFRESH)
-        {
-            let mut ttls = Vec::new();
-            for b in &self.batches {
-                match self.bee.batch(b).await {
-                    Ok(Some(info)) if info.usable && info.ttl > 0 => {
-                        ttls.push((*b, info.ttl as u64))
-                    }
-                    Ok(_) => {}
-                    Err(e) => warn!("tip batch {b}: {e:#}"),
-                }
-            }
-            self.ttls = Some((Instant::now(), ttls));
-        }
-        let (at, ttls) = self.ttls.as_ref().expect("refreshed above");
-        let elapsed = at.elapsed().as_secs();
-        let now: Vec<(B256, u64)> = ttls
-            .iter()
-            .map(|(b, t)| (*b, t.saturating_sub(elapsed)))
-            .collect();
-        choose(&now, self.need_secs).with_context(|| {
+            .current(&self.bee, &self.batches, REFRESH, "tip batch")
+            .await;
+        choose(&ttls, self.need_secs).with_context(|| {
             format!(
-                "no --tip-batch is usable and lives {} s more (--grace-days and one unit): \
-                 name a newer one",
+                "no --tip-batch is known to be usable and to live {} s more (--grace-days and \
+                 one unit): name a newer one, or see the warnings above if Bee could not be \
+                 asked",
                 self.need_secs
             )
         })
@@ -392,25 +386,68 @@ impl Publisher {
     }
 }
 
-/// The newest finalized head of the owner's index, searched from update `known`.
-async fn finalized_head(r: &IndexReader, known: u64) -> Result<(HeadRecord, u64)> {
+/// The newest finalized head of the owner's index and its update: searched from update
+/// `known`, or, from scratch (`known` = 0), aimed at by the node's finalized block, so that a
+/// transient miss costs an update, not a range. A search that settled below its aim says why.
+async fn finalized_head<P: Provider>(
+    provider: &P,
+    r: &IndexReader,
+    known: u64,
+) -> Result<(HeadRecord, u64)> {
     let origin = r
         .origin()
         .await
         .context("reading the index's origin: addr-tip continues a published finalized index")?;
-    let (head, _, _) = newest_head_by_probing(r, &origin, known).await?;
-    Ok((head.clone(), head.units - origin.units))
+    let finalized = if known == 0 {
+        provider
+            .get_block_by_number(BlockNumberOrTag::Finalized)
+            .await
+            .context("reading the finalized block")?
+            .map(|b| b.header.number)
+    } else {
+        None
+    };
+    let (head, miss) = match finalized {
+        Some(f) => latest_head(r, f).await?,
+        None => {
+            let (head, _, miss) = newest_head_by_probing(r, &origin, known).await?;
+            (head, miss)
+        }
+    };
+    if let Some(reason) = miss {
+        info!(
+            units = head.units,
+            "finalized head search settled at {} units ({reason})", head.units
+        );
+    }
+    let update = head.units - origin.units;
+    Ok((head, update))
 }
 
-/// The tip origin on Swarm, if the owner wrote one for `roles` (one read; a miss is an absent
-/// origin, or one Bee cannot retrieve now).
-async fn existing_origin(r: &IndexReader, roles: u8) -> Option<TipOriginRecord> {
-    let probe = IndexReader {
-        bee: r.bee.clone().with_retries(2),
-        ..r.clone()
+/// The tip origin of the owner for `roles` on Swarm. Only a failed retrieval is a miss (Bee
+/// answers a missing chunk and a failed retrieval alike); a chunk that is there but does not
+/// verify or decode as this role set's origin is an error naming it, never an absent origin
+/// that `--init` would write over.
+async fn existing_origin(r: &IndexReader, roles: u8) -> Result<Option<TipOriginRecord>> {
+    let address = soc::soc_address(&tip_origin_id(r.chain_id, roles), &r.owner);
+    let raw = match r.bee.clone().with_retries(2).get_chunk(&address).await {
+        Ok(raw) => raw,
+        Err(e) => {
+            info!("no tip origin found at {address}: {e:#}");
+            return Ok(None);
+        }
     };
-    let payload = probe.soc(tip_origin_id(r.chain_id, roles)).await.ok()?;
-    TipOriginRecord::decode(&payload).ok()
+    let origin = soc::verify(&raw, &address, &r.owner)
+        .and_then(|p| TipOriginRecord::decode(&p))
+        .with_context(|| {
+            format!("the tip origin at {address} is there, but this version cannot read it")
+        })?;
+    ensure!(
+        origin.roles == roles,
+        "the tip origin at {address} names roles {:#04x}, its identifier {roles:#04x}",
+        origin.roles
+    );
+    Ok(Some(origin))
 }
 
 /// Consecutive failed steps (an RPC or Bee error, a reorg met in the middle of a fetch) after
@@ -462,6 +499,7 @@ where
             origin_block_secs: None,
             head_update: 0,
             chain: TipChain::default(),
+            batches: Vec::new(),
         },
     };
 
@@ -471,9 +509,13 @@ where
         .saturating_add(UNIT_BLOCKS * opts.slot_secs);
     let batches = TipBatches::open(bee.clone(), opts.batches.clone(), need_secs).await?;
 
-    let (head, update) = finalized_head(&reader, state.head_update).await?;
+    let (head, update) = finalized_head(provider, &reader, state.head_update).await?;
     state.head_update = update;
     let start = head.units * UNIT_BLOCKS;
+    info!(
+        units = head.units,
+        update, "the tip continues the finalized head of {} units from block {start}", head.units
+    );
     check_head_on_chain(provider, &head).await?;
     if state.chain.rebase(start, head.last_block_hash) {
         warn!(
@@ -485,7 +527,7 @@ where
     // written after the first block, and only on --init. A read that fails looks like a miss,
     // so a run without a state never writes one on its own.
     if state.origin_first_block.is_none() {
-        match existing_origin(&reader, roles).await {
+        match existing_origin(&reader, roles).await? {
             Some(o) => {
                 ensure!(
                     !opts.init || !fresh,
@@ -575,6 +617,55 @@ where
     })
 }
 
+/// Where the published chain and the node part, as [`walk_back`] found it.
+#[derive(Debug, PartialEq, Eq)]
+enum WalkBack {
+    /// The last published block the node still has; `reorged` if later ones were dropped.
+    At { last: u64, reorged: bool },
+    /// The node lacks published block `n` (it is behind): nothing is concluded.
+    Behind { n: u64, reorged: bool },
+}
+
+/// Drops the published blocks the node no longer has, newest first, down to the head's last
+/// block (`start − 1`), asking `node(n)` for the node's hash of block `n`.
+async fn walk_back<F, Fut>(chain: &mut TipChain, start: u64, mut node: F) -> Result<WalkBack>
+where
+    F: FnMut(u64) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<B256>>>,
+{
+    let mut last = chain.last();
+    let mut reorged = false;
+    while last >= start {
+        match node(last).await? {
+            Some(h) if h == chain.hash(last)? => break,
+            Some(_) => {
+                warn!(block = last, "reorg: block {last} is no longer canonical");
+                reorged = true;
+                chain.truncate_from(last);
+                last -= 1;
+            }
+            None => return Ok(WalkBack::Behind { n: last, reorged }),
+        }
+    }
+    Ok(WalkBack::At { last, reorged })
+}
+
+/// The blocks read back for the unit cache that may go in: those, in order, whose hash is
+/// the published one, up to the first that is not (returned too: the chain forked there).
+fn accept_read_back(
+    chain: &TipChain,
+    got: Vec<BlockAppearances>,
+) -> (Vec<BlockAppearances>, Option<u64>) {
+    let mut ok = Vec::new();
+    for b in got {
+        if chain.0.get(&b.number) != Some(&b.hash) {
+            return (ok, Some(b.number));
+        }
+        ok.push(b);
+    }
+    (ok, None)
+}
+
 /// What [`Follower::step`] left to do.
 enum Flow {
     /// It made progress: step again.
@@ -640,30 +731,19 @@ impl Follower {
         let start = self.start();
         // Where to go on: after the last published block the node still has. A node without
         // the block is behind (another backend, a restart), which is no reorg: wait for it.
-        let mut last = self.state.chain.last();
-        let mut reorged = false;
-        while last >= start {
-            match block_hash(provider, last).await? {
-                Some(h) if h == self.state.chain.hash(last)? => break,
-                Some(_) => {
-                    warn!(block = last, "reorg: block {last} is no longer canonical");
-                    reorged = true;
-                    self.state.chain.truncate_from(last);
-                    last -= 1;
-                }
-                None => {
-                    warn!(
-                        block = last,
-                        "the node has no block {last} (behind?): waiting"
-                    );
-                    return Ok(Flow::Wait);
-                }
-            }
-        }
+        let walk = walk_back(&mut self.state.chain, start, |n| block_hash(provider, n)).await?;
+        let (WalkBack::At { reorged, .. } | WalkBack::Behind { reorged, .. }) = walk;
         if reorged {
             self.reorgs += 1;
             self.state.save(&self.dir)?;
         }
+        let last = match walk {
+            WalkBack::At { last, .. } => last,
+            WalkBack::Behind { n, .. } => {
+                warn!(block = n, "the node has no block {n} (behind?): waiting");
+                return Ok(Flow::Wait);
+            }
+        };
         if self.until.is_some_and(|u| last >= u) {
             return Ok(Flow::Done);
         }
@@ -682,23 +762,25 @@ impl Follower {
         self.cache.enter(next);
         let missing = (unit_start.max(start)..next).find(|n| !self.cache.0.contains_key(n));
         if let Some(from) = missing {
-            let (chain, cache) = (&self.state.chain, &mut self.cache);
-            let mut stale = None;
+            // Nothing goes in unless the whole read succeeds, and then only blocks with their
+            // published hashes.
+            let mut got = Vec::new();
             fetch_appearances(
                 provider,
                 from..=next - 1,
                 &Traces::Off,
                 self.concurrency,
                 |b| {
-                    if stale.is_none() && Some(b.hash) != chain.0.get(&b.number).copied() {
-                        stale = Some(b.number);
-                    }
-                    cache.0.insert(b.number, (b.hash, b.appearances));
+                    got.push(b);
                     Ok(())
                 },
             )
             .await
             .context("reading the unit's published blocks back")?;
+            let (ok, stale) = accept_read_back(&self.state.chain, got);
+            for b in ok {
+                self.cache.0.insert(b.number, (b.hash, b.appearances));
+            }
             if let Some(n) = stale {
                 warn!(block = n, "reorg while reading the unit back");
                 self.reorgs += 1;
@@ -745,9 +827,10 @@ impl Follower {
             .with_context(|| format!("publishing block {}", b.number))?;
             self.batches.count(batch, records);
             self.state.chain.push(b.number, b.hash)?;
-            self.stamp_origin(batch, start).await?;
-            self.state.save(&self.dir)?;
             self.published += 1;
+            self.stamp_origin(batch, start).await?;
+            record_batches(&mut self.state.batches, [batch]);
+            self.state.save(&self.dir)?;
             if b.number.is_multiple_of(UNIT_BLOCKS) || b.number == target {
                 info!(block = b.number, "tip published");
             }
@@ -792,7 +875,7 @@ async fn newer_head<P: Provider>(
     head: &HeadRecord,
     known: u64,
 ) -> Result<Option<(HeadRecord, u64)>> {
-    let (h, update) = finalized_head(reader, known).await?;
+    let (h, update) = finalized_head(provider, reader, known).await?;
     if h.units <= head.units {
         return Ok(None);
     }
@@ -815,7 +898,7 @@ async fn publish_block(
     for level in levels_ending_at(b.number) {
         let piece = (level, b.number);
         records += publisher
-            .publish_slice(batch, piece, cache.piece(piece)?, b.hash)
+            .publish_slice(batch, piece, cache.piece(piece, chain, b.hash)?, b.hash)
             .await
             .with_context(|| format!("tip slice of level {level}"))?;
     }
@@ -941,8 +1024,116 @@ mod tests {
             cache.0.keys().copied().collect::<Vec<_>>(),
             [6464, 6465, 6466, 6467]
         );
-        assert_eq!(cache.piece((2, 6467)).unwrap().len(), 4);
-        assert!(cache.piece((3, 6471)).is_err());
+        let chain = chain_to(6400, 6466);
+        assert_eq!(cache.piece((2, 6467), &chain, h(6467)).unwrap().len(), 4);
+        assert!(cache.piece((3, 6471), &chain, h(6471)).is_err());
+        // A block in memory under another hash than the published one (another fork) never
+        // reaches a slice, nor does a last block other than the one being published.
+        cache
+            .0
+            .insert(6465, (B256::repeat_byte(7), vec![app(6465)]));
+        assert!(cache.piece((2, 6467), &chain, h(6467)).is_err());
+        assert!(cache.piece((0, 6466), &chain, h(6466)).is_ok());
+        assert!(
+            cache
+                .piece((0, 6467), &chain, B256::repeat_byte(8))
+                .is_err()
+        );
+    }
+
+    fn block(n: u64, hash: B256) -> BlockAppearances {
+        BlockAppearances {
+            number: n,
+            hash,
+            parent_hash: h(n - 1),
+            timestamp: 0,
+            txs: 0,
+            appearances: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_read_back_takes_only_published_blocks() {
+        let chain = chain_to(6400, 6410);
+        let got = (6400..=6410).map(|n| block(n, h(n))).collect();
+        let (ok, stale) = accept_read_back(&chain, got);
+        assert_eq!((ok.len(), stale), (11, None));
+        // 6405 is from another fork: nothing from it on goes in.
+        let got = (6400..=6410)
+            .map(|n| {
+                block(
+                    n,
+                    if n == 6405 {
+                        B256::repeat_byte(5)
+                    } else {
+                        h(n)
+                    },
+                )
+            })
+            .collect();
+        let (ok, stale) = accept_read_back(&chain, got);
+        assert_eq!(ok.last().map(|b| b.number), Some(6404));
+        assert_eq!(stale, Some(6405));
+    }
+
+    /// `walk_back` against a node that answers from `node` (absent: it lacks the block).
+    fn walk(chain: &mut TipChain, node: &BTreeMap<u64, B256>) -> WalkBack {
+        let node = node.clone();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(walk_back(chain, 6400, |n| {
+                let r = node.get(&n).copied();
+                async move { Ok(r) }
+            }))
+            .unwrap()
+    }
+
+    #[test]
+    fn walk_back_finds_the_fork_and_waits_for_a_node_behind() {
+        let node: BTreeMap<u64, B256> = (6399..=6420).map(|n| (n, h(n))).collect();
+        // Nothing changed.
+        let mut c = chain_to(6400, 6420);
+        assert_eq!(
+            walk(&mut c, &node),
+            WalkBack::At {
+                last: 6420,
+                reorged: false
+            }
+        );
+        // The node replaced 6418..: the chain goes back to 6417.
+        let mut forked = node.clone();
+        for n in 6418..=6420 {
+            forked.insert(n, B256::repeat_byte(n as u8));
+        }
+        assert_eq!(
+            walk(&mut c, &forked),
+            WalkBack::At {
+                last: 6417,
+                reorged: true
+            }
+        );
+        assert_eq!(c.last(), 6417);
+        // A node that lacks 6417 is behind: nothing more is dropped.
+        let mut behind = node.clone();
+        behind.retain(|n, _| *n < 6417);
+        assert_eq!(
+            walk(&mut c, &behind),
+            WalkBack::Behind {
+                n: 6417,
+                reorged: false
+            }
+        );
+        assert_eq!(c.last(), 6417);
+        // A fork below everything published stops at the head's last block.
+        let other: BTreeMap<u64, B256> = (6400..=6420).map(|n| (n, B256::repeat_byte(1))).collect();
+        assert_eq!(
+            walk(&mut c, &other),
+            WalkBack::At {
+                last: 6399,
+                reorged: true
+            }
+        );
     }
 
     #[test]
@@ -955,6 +1146,7 @@ mod tests {
             origin_block_secs: Some(12),
             head_update: 3,
             chain: chain_to(6400, 6402),
+            batches: vec![B256::repeat_byte(4)],
         };
         let dir = std::env::temp_dir().join(format!("addr-tip-state-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -962,6 +1154,7 @@ mod tests {
         let back = TipState::load(&dir).unwrap().unwrap();
         assert_eq!(back.chain, s.chain);
         assert_eq!(back.origin_first_block, Some(6400));
+        assert_eq!(back.batches, s.batches);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -334,7 +334,8 @@ enum Command {
         #[arg(long = "export")]
         exports: Vec<std::path::PathBuf>,
         /// An importer state directory (`addr-import --state`) of an index uploaded straight
-        /// to Bee, to name the batches of (repeatable).
+        /// to Bee, or a tip importer's (`addr-tip --state`), to name the batches of
+        /// (repeatable).
         #[arg(long = "state")]
         states: Vec<std::path::PathBuf>,
     },
