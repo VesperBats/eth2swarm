@@ -183,8 +183,10 @@ tells a reader which update `n` holds which `N`. `S < N`.
 | 110 | `roles` | 1 | the role bits this importer detects (`0xDF` without traces, `0xFF` with) |
 
 `B = max(1, ⌈total bytes of the slice's address records / 2816⌉)`, the records encoded as in
-§4.5. Every bucket of a slice, its spill files and pages files are decoded relative to this
-descriptor's `first_block`, so a bucket is never read without its descriptor.
+§4.5. Every bucket of a slice and its pages file are decoded relative to this descriptor's
+`first_block`, and its spill files are checked against the descriptor's block range (a spill
+page counts from its own `first_block`, §4.6), so a bucket is never read without its
+descriptor.
 
 ### 4.5 `BucketRecord` (kind 5)
 
@@ -258,8 +260,9 @@ pages by `first_block`.
 
 A Swarm file of 4,096-byte pages, each `count (2) ‖ address records`, filled greedily in record
 order, zero-padded but the last. Records are encoded exactly as in an inline bucket, relative to
-the slice's `first_block`. A reader binary-searches pages by the fingerprint of their first
-record.
+the slice's `first_block`. A reader can binary-search pages by the fingerprint of their first
+record; neither `ethswarm` nor Myotis does yet: both read the file whole and check it against
+its canonical encoding.
 
 ### 4.8 Sizes
 
@@ -363,7 +366,7 @@ life    = max(0, dead_at − N)             # in units of 64 blocks
 
 Top-level slices (`L` = 16), heads and the origin are permanent (`FF…FF`). A deferred merge's
 lifetime counts from its own end, the first head that can use it. The level-0 slice written
-for a deferred merge (the only odd index ever written) gets 0: the grace period alone covers it.
+for a deferred merge (the only odd index written below the top level) gets 0: the grace period alone covers it.
 
 `addr-upload` turns units into seconds (`64 × --slot-secs`, default 12 s) plus `--grace-days`
 (default 7) and stamps the record with the `--lower-batch` that expires soonest after that, else
@@ -439,11 +442,11 @@ leave one behind; it is safe to delete.
 | `units` | units of the last head known to be published |
 | `schedule` | `pending`: merges listed in the last head; `built`: those built and uploaded since |
 | `unit_hashes` | last block hash of each published unit, as far back as a later slice can start: what that slice must continue or end with |
-| `prepared` | the next head, saved before it is uploaded (write-ahead); a run that finds it uploads exactly this record again (signatures are deterministic, so the SOC is byte-identical) |
-| `export_len` | for an export: the log length at this save (§5.4) |
+| `prepared` | `null`, or the next head, saved before it is uploaded (write-ahead); a run that finds it uploads exactly this record again (signatures are deterministic, so the SOC is byte-identical) |
+| `export_len` | for an export: the log length at this save (§5.4); `null` for a direct import |
 | `backfilling` | a backfill of `n0` units from `first_unit` started and not finished: repeated with exactly these values |
-| `trace_source` | `"index"` (A1TR files), `"trace_block"`, or absent without traces; fixed by the first run so that sources are never mixed in one index |
-| `batches` | for a direct import (no `--out`): every batch it stamped records with |
+| `trace_source` | `"index"` (A1TR files), `"trace_block"`, or `null` without traces (absent only in a state from before the field); fixed by the first run so that sources are never mixed in one index |
+| `batches` | for a direct import (no `--out`): every batch it stamped records with; the only field left out when empty |
 
 ### 6.2 Sort directory (temporary)
 
