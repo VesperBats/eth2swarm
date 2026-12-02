@@ -28,16 +28,21 @@ already do for addr1. Both modes exist from the first milestone.
   chunks a week, against a cluster capacity of about 4.2 M. With state1 at real scale (a
   partial base plus per-block slices) a local cluster holds hours to about a day of
   mainnet, not a week.
-- **The one-week dataset fits Swarm mainnet cheaply.** About 12–30 M chunk slots while
-  kept, roughly $10–45 a month at the prices of 2026-12-02. bee-factory stays the place
-  for development and CI, on Anvil and on short mainnet ranges.
+- **The one-week dataset fits Swarm mainnet at modest cost.** Postage pays for every
+  slot of a batch until it expires, so the batches for a week come to about 110–200 M
+  slots (*Postage*, below): about $80–145 a month, or $20–40 for an eight-day run, at
+  the prices of 2026-12-02. bee-factory stays the place for development and CI, on Anvil
+  and on short mainnet ranges.
+- **The first explorer does not roll.** It covers one week under one key, and its origin
+  records state a start that never moves, as addr1's do today. A rolling window needs a
+  change to the readers' contract and is a later milestone (M11).
 
 The web app verifies everything itself, in JavaScript around a wasm build of the Rust
 readers and of Myotis's light-client core. Its trust anchor is a checkpoint in the HTML
 for a first visit, carried forward by light-client updates that the follower publishes on
 Swarm (`lc1`), and after that the browser's own last verified state.
 
-Effort: about 150–240 hours over M0–M9, on top of parts 0–7 of the state plan (#52),
+Effort: about 160–260 hours over M0–M9, on top of parts 0–7 of the state plan (#52),
 which the balances depend on.
 
 ## Sizing and where it fits
@@ -68,13 +73,12 @@ is not fixed before it has.
   pinning adds one (`pkg/storer/uploadstore.go`, `pkg/storer/internal/chunkstore`). Whether
   the other nodes still retrieve a pinned chunk after their own reserves dropped it is not
   verified.
-- Bee evicts the chunks of expired batches first. Batches grouped by lifetime, as addr1
-  already does with `--lower-batch`, therefore turn a follower's window into a rolling one.
+- Bee evicts the chunks of expired batches first.
 
 **What follows:** bee-factory holds blocks1, tx1 and addr1 for about a week only without
 state1, and with state1 at mainnet scale only hours to a day. A one-week dataset with
 balances belongs on Swarm mainnet through the DAppNode Bee, at roughly $0.72–1.44 per
-million chunk slots a month. Batches are proposed to the owner and never bought
+million batch slots a month. Batches are proposed to the owner and never bought
 (`.claude/agent/postage.md`).
 
 ## How it relates to the existing datasets and the state plan
@@ -86,21 +90,35 @@ prototype. Every format is the full one; the window is a parameter.
 |---|---|---|
 | blocks1 | SOC block store: header SOC plus body file, keccak accumulator over a fixed range, no receipts | Receipts, identifiers under `eth:<chain>:blocks1:`, and headers anchored to the beacon chain instead of a fixed accumulator. The current accumulator cannot be extended without changing the anchor, so it cannot serve a follower. |
 | tx1 | nothing | tx hash → (block, index), in addr1-style slices that reuse `src/addr/slice.rs` and its cover math |
-| addr1 | on `main` since 2026-11-21: `addr-import --follow`, `--out`, `addr-upload`, state file and export log | Nothing new in the format. Its follower loop becomes the shared one. |
-| state1 | design sketch and plan (#52, parts 0–12) | Parts 0–7 of that plan, plus two parameters: a prefix filter on the base and a short generation |
+| addr1 | on `main` since 2026-11-21: `addr-import --follow`, `--out`, `addr-upload`, state file and export log | Nothing new in the format, as long as the window does not roll. Its per-unit publication becomes a dataset of the shared follower. |
+| state1 | design sketch and plan (#52, parts 0–12) | Parts 0–7 of that plan, a short generation, and a filtered base, which changes the reader (below) |
 
-**State1's two knobs.** The design already makes the bucket depths and the generation
-length parameters that the head record names. The explorer run uses them rather than a
-new format:
+**State1 for a week.** The design makes the bucket depths and the generation length
+parameters that the head record names, so a short generation is only a parameter. A base
+limited to part of the state is not:
 
-- **Partial base.** The base builder still needs the full flat state at block `S` to
-  compute hashes, but it uploads only the leaf buckets, path chunks and storage buckets
-  below prefixes the window touches, plus the crown. A lookup of an account outside them
-  misses, and the explorer says "not in this dataset". At full scale the filter is off.
 - **Short generation.** The design aligns `S` to 2^20 blocks (146 days), which would put
   up to 20 large slices between `S` and the window. A generation of 2^16 blocks (about
-  9 days) keeps the window inside one generation, and the handover rolls the base forward
-  with the window.
+  9 days) keeps the week inside one generation.
+- **Full base or filtered base.** A full mainnet base is 45–55 M chunks (estimate),
+  more than the rest of the week together. A filtered base uploads only the buckets below
+  some prefixes, and that changes three things the design takes for granted:
+    - *The reader would probe.* A base address is computed from the key alone, and the
+      design requires that every address a reader computes exists. A filtered base needs
+      a presence map the reader reads first: for 2^23 bucket prefixes, one bit each, a
+      1 MiB file named by the head record, of which a reader fetches one chunk. Without
+      it the reader cannot tell "not in this dataset" from a slow or lost chunk.
+    - *Which prefixes is known only afterwards.* The base is at `S`, the window after it.
+      A follower uploads a base bucket the first time a block of the window touches its
+      prefix, before that block's head record, and the presence map grows with the head
+      records. The base is then not written once, but each bucket still is.
+    - *"Touches" must cover the address page.* State changes alone leave out an address
+      that only received tokens (its own account unchanged), which has an addr1 history.
+      The proposal: every account that appears in addr1 for the window, plus every
+      account whose state changed.
+
+The filtered base is therefore more than a parameter: a presence map, a lazy base upload,
+and a reader that consults both. It is owner decision 3, and M5 grows to match.
 
 An `eth_getProof` snapshot of the touched accounts at the window's last block was
 considered and dropped: it would be a second format that disappears at full scale.
@@ -109,8 +127,8 @@ considered and dropped: it would be a second format that disappears at full scal
 
 ### One follower, one order
 
-`ethswarm follow --datasets blocks1,tx1,addr1,state1 --from <block>` replaces the separate
-importers. For each new block it:
+`ethswarm follow --datasets blocks1,tx1,addr1,state1,lc1 --from <block>` publishes new
+finalized blocks. For each new block it:
 
 1. Fetches the header, body and receipts from Erigon (`eth_getBlockByNumber`,
    `eth_getBlockReceipts`), and the state changes from Erigon's change sets through the
@@ -127,6 +145,14 @@ The in-order rule is what lets a reader trust existence: once a block's head rec
 exists, everything it names exists, so the reader never probes.
 
 Erigon's load rules apply (`runbook.md`, step 0): the follower is a heavy client.
+
+**`addr-import` stays.** The follower publishes new finalized blocks only. The backfill of
+history and `TRACE` from Erigon's frame index (`--trace-index`, which ends where its export
+ends) stay in `addr-import`, which built the one-year index that way. The follower takes
+`TRACE` from `trace_block`, as `addr-import --follow` does. It starts new indexes under the
+explorer's key and does not take over the state directories or exports of the indexes
+already deployed. M1 moves addr1's per-unit publication into a module both commands call,
+with unchanged output.
 
 ### Streaming by default, disk as an option
 
@@ -254,13 +280,56 @@ assembly) to `wasm32-unknown-unknown` is the step that has to be proven first, w
 Rust BLS crate as the fallback. The app drives I/O itself: bee-js fetches the chunks, and
 the wasm module only verifies.
 
-### The rolling window
+### A fixed week first, rolling later
 
-Postage does the rolling. The follower stamps each day's blocks1, tx1 and addr1 chunks
-with a batch that lives about eight days, so the oldest day expires as a new one starts.
-Bee drops expired batches' chunks first, on bee-factory and on Swarm mainnet alike.
-state1 rolls with its generation handover. The explorer reads each dataset's origin
-record to learn where its window starts and does not ask for blocks before it.
+The first explorer covers one week that does not move. Its origin records, like addr1's,
+state a start that is fixed for the life of the index, and a reader asks for every slice
+of the cover from that start (`resolve_after` in `src/addr/lookup.rs`). If old data simply
+expired, readers would time out on slices that the format promises, the cover would keep
+naming slices older than the window while they wait for their pair (a level-11 slice for
+18 days), and the importer would keep merging blocks the window no longer holds.
+
+A rolling window is therefore a format change, not a postage trick: for example a
+retention length in each origin record, from which readers derive the start, and a cap on
+the merge level. It is M11, after the fixed week works, with its own note in
+`address-index.md` and the same for blocks1 and tx1. Until then the follower stops at the
+end of its window, or keeps going only as long as its batches last.
+
+### Postage
+
+The rules of `.claude/agent/postage.md` apply unchanged:
+
+- **One batch per index.** Every dataset has its own batches: blocks1, tx1, addr1
+  (permanent and lower, as `addr-import` splits them), the state1 base, the state1 slices,
+  and `lc1`. Heads, anchors and origin records go to each dataset's longest-lived batch.
+- **The owner buys every batch.** For a fixed week that is one set, bought before the run.
+  The follower is given each batch with `--batch` and `--lower-batch` and never falls back
+  to a node's first usable batch.
+- **Lifetimes:** the week plus a grace period for all of them, so the dataset stays
+  readable for a while after the run. addr1's lower slices follow `addr-import`'s existing
+  rule (a lower batch whose TTL covers the slice's remaining life plus `--grace-days`,
+  else the permanent batch).
+- **Depth from the written count, not the kept count.** A batch pays for 2^depth slots
+  until it expires, and every chunk written takes one, merged-away slices included.
+- **A capacity check while streaming.** The directory sink has `addr-upload`'s check; the
+  Bee sink has none, and an immutable batch's full bucket stops the run. The follower
+  therefore reads each batch's utilization from the node (`/stamps`) as it goes and stops
+  cleanly, with the batch named, well before a bucket fills.
+
+Sized with the written figures above, the fullest bucket at most half full as `stamps
+plan` sizes it:
+
+| Batch | Stamped in a week | Depth | Slots |
+|---|---|---|---|
+| state1 slices | about 18 M | 26 | 67 M |
+| blocks1 + tx1 (one batch each in practice) | about 3.7 M | 24 | 16.8 M |
+| addr1 | about 2.4 M | 23–24 | 8.4–16.8 M |
+| state1 base, filtered | about 3–5 M | 24 | 16.8 M |
+| `lc1` | about 0.01 M | 21 | 2.1 M |
+
+About 110–200 M slots in all, with the full-base option far above that. At $0.72–1.44 per
+million slots a month, that is roughly $80–145 a month, or about $20–40 for an eight-day
+run. The state1 rows are unmeasured estimates (state plan, part 0).
 
 ### Immutable batches only
 
@@ -275,7 +344,7 @@ immutable batch returns `ErrBucketFull` instead.
   as the state plan's part 8 already plans, so #52 needs no change.
 - **A rolling block window:** a mutable batch sized to a week looks like a ring buffer,
   but the wrap is per bucket, not oldest first overall. Buckets fill unevenly, so parts of
-  recent blocks can go before older ones. Daily batches that expire are predictable.
+  recent blocks can go before older ones. Batches that expire whole are predictable (M11).
 - **Pointers** such as head records and `lc1` records are new SOCs under new identifiers
   and need no mutable batch either.
 
@@ -287,17 +356,19 @@ Hours exclude the state plan's own parts.
   filled past one reserve: what is evicted, and whether pinned chunks are still
   retrievable through the queen. Erigon → Bee chunks per second through the nuc's node.
 - [ ] **M1. Shared follower and chunk sinks** (15–25 h; after M0). `ethswarm follow` with
-  Bee and directory sinks, state file, in-order publication and batches by lifetime;
-  addr1 runs through it with unchanged output.
+  Bee and directory sinks, state file with records written ahead, in-order publication,
+  one batch per index and the utilization check; addr1's publication moved into a shared
+  module with unchanged output.
 - [ ] **M2. blocks1** (30–45 h; after M1). Spec and code: header records with beacon
   proofs, body, lean receipts, origin record; a reader that checks a header from
   `historical_summaries` and by parent-hash walk.
 - [ ] **M3. tx1** (15–25 h; after M1). tx hash → (block, index) in addr1-style slices
   sharing `src/addr/slice.rs`; reader conformance vectors.
-- [ ] **M4. addr1 in the follower** (5–10 h; after M1). Window start from the origin
-  record; old slices roll off by batch.
-- [ ] **M5. state1 for the window** (10–15 h; after M1 and state plan parts 0–7). Prefix
-  filter on the base and a short generation.
+- [ ] **M4. addr1 in the follower** (5–10 h; after M1). A new index from the window's
+  start, `TRACE` from `trace_block`, stopping at the window's end.
+- [ ] **M5. state1 for the window** (20–35 h; after M1 and state plan parts 0–7). A short
+  generation and, if the owner chooses a filtered base, the presence map, the lazy base
+  upload of touched prefixes, and the reader that consults the map first.
 - [ ] **M6. Light-client records (`lc1`)** (10–15 h; after M1). The follower publishes
   period updates, finality updates and `historical_summaries` with their proof, from a
   beacon node's light-client API; backfill of all periods since Altair; a reader check
@@ -317,8 +388,11 @@ Hours exclude the state plan's own parts.
 - [ ] **M10. Head following** (20–30 h, later, not in the total; after M9). Tip records by
   block hash for blocks1 and tx1, addr1's tip index, optimistic `lc1` updates, a reorg test
   on Anvil.
+- [ ] **M11. Rolling window** (20–30 h, later, not in the total; after M9). A retention
+  length in the origin records of addr1, tx1 and blocks1, readers that derive the start
+  from it, a merge-level cap; format notes in the docs first.
 
-**Total M0–M9: about 150–240 hours.** M2–M4 and M6 can run in parallel after M1. The app
+**Total M0–M9: about 160–260 hours.** M2–M4 and M6 can run in parallel after M1. The app
 can show blocks and transactions once M2, M3, M6 and M7's first readers work, and add
 balances last, so a block and transaction explorer can be shown early.
 
@@ -332,16 +406,25 @@ M0 ──▶ M1 ──┬──▶ M2 blocks1 ──┐
 
 ## Owner decisions this plan needs
 
-1. **Where the week runs:** Swarm mainnet through the DAppNode Bee (recommended), or a
+1. **How the plan lands** (`.claude/agent/multi-pr-plans.md`): M1–M9 are several PRs, so
+   they go through a feature branch, for example `feature/explorer`, and the owner says
+   whether the parts may be merged into it without them. The dependency on #52 needs one
+   of: the state plan's parts 0–7 cut into a releasable plan of their own that lands
+   first; the explorer's state1 milestone (M5) moved into the state plan's branch; or the
+   explorer shipping blocks and transactions first and adding balances after #52 has
+   landed on `main`. The last needs no rule change and is the one proposed.
+
+2. **Where the week runs:** Swarm mainnet through the DAppNode Bee (recommended), or a
    local node that pins everything and does not test network retrieval.
-2. **Window length:** fixed after the state plan's part 0 has measured slice sizes, or a
-   week of blocks1, tx1 and addr1 first, with state1 added when it is ready.
-3. **Light-client source for `lc1`:** `roost` or the nuc's consensus client.
-4. **Generation length for the explorer run:** 2^16 blocks (about 9 days) as proposed, or
+3. **State for the week:** a full base (45–55 M chunks, the reader unchanged) or a filtered
+   base (presence map and lazy upload, M5's upper end), decided after the state plan's
+   part 0 has measured the sizes. Balances may also come after the first explorer.
+4. **Light-client source for `lc1`:** `roost` or the nuc's consensus client.
+5. **Generation length for the explorer run:** 2^16 blocks (about 9 days) as proposed, or
    shorter.
-5. **Head following:** whether finalized (about 15 minutes behind) is good enough for the
+6. **Head following:** whether finalized (about 15 minutes behind) is good enough for the
    first explorer, with M10 later.
-6. **Release cadence of the app:** a new build with a fresh anchor at least every 13
+7. **Release cadence of the app:** a new build with a fresh anchor at least every 13
    sync-committee periods (about two weeks), or first visits accept a pasted checkpoint
    once the shipped one is too old.
-7. **Batches** for every upload outside bee-factory (`.claude/agent/postage.md`).
+8. **Batches** for every upload outside bee-factory (`.claude/agent/postage.md`): one set per dataset, sized as in *Postage*, bought before the run.
