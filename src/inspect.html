@@ -256,8 +256,28 @@ function recordCard(r, verified) {
       ['buckets root', hash(r.slice.bucketsRoot)],
       ['open', addrLink(slicePath(r.slice.level, r.slice.index), 'in the Address index tab')],
     ]));
+  if (r.kind === 'addrTipSlice') return cardB(`Record: address-index tip slice, level ${r.slice.level}`, badge, kv([
+      ['blocks', `${r.slice.firstBlock} – ${r.slice.lastBlock} (not final when written)`],
+      ['last block hash', hash(r.slice.lastBlockHash)],
+      ['buckets / addresses / appearances', `${r.slice.bucketCount} / ${r.slice.addresses} / ${r.slice.appearances}`],
+      ['buckets root', hash(r.slice.bucketsRoot)],
+      ['roles', esc(r.slice.roles)],
+    ]));
+  if (r.kind === 'addrTipAnchor') return cardB(`Record: address-index tip anchor of block ${r.block}`, badge, kv([
+      ['block hash', hash(r.hash)],
+      ['unit end', r.unitEnd === null ? 'none (first unit)' : `block ${r.unitEnd}: ${hash(r.unitEndHash)}`],
+      ['piece ends', r.pieceEnds.length ? r.pieceEnds.map(p => `block ${p.block}: ${hash(p.hash)}`).join('<br>') : 'none'],
+    ]));
+  if (r.kind === 'addrTipOrigin') return cardB('Record: address-index tip origin', badge, kv([
+      ['first block', `${r.firstBlock}`],
+      ['roles', esc(r.roles)],
+      ['slot time', `${r.blockSecs} s`],
+    ]));
+  if (r.kind === 'addrTipBucket') return cardB(`Record: address-index tip bucket ${r.bucket.bucket} of a level-${r.bucket.level} tip slice`, badge,
+      kv([['records', r.bucket.paged ? `paged: ${r.bucket.count} records in ${r.bucket.pages} pages` : `${r.bucket.records.length}`]]));
   if (r.kind === 'addrBucket') return cardB(`Record: address-index bucket ${r.bucket.bucket} of (${r.bucket.level}, ${r.bucket.index})`, badge,
       kv([['records', r.bucket.paged ? `paged: ${r.bucket.count} records in ${r.bucket.pages} pages` : `${r.bucket.records.length}`],
+          r.tipBucket && ['as a tip bucket', r.tipBucket.paged ? `paged: ${r.tipBucket.count} records in ${r.tipBucket.pages} pages` : `${r.tipBucket.records.length} records`],
           ['note', esc(r.note)],
           ['open', addrLink(`bucket:${r.bucket.level}:${r.bucket.index}:${r.bucket.bucket}`, 'in the Address index tab')]]));
   return card('Record', '<span class="muted">Payload is not an eth2swarm record.</span>');

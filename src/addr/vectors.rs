@@ -17,10 +17,12 @@ use alloy::primitives::{Address, B256, keccak256};
 use super::detect::{Appearance, ignored, role};
 use super::layout::{
     AddressRecord, BucketBody, BucketRecord, Entries, Entry, PAGE_SIZE, SPILL_INLINE_MAX,
-    SliceRecord, decode_bucket_page, decode_spill_page, entries_len, first_block, held_first_block,
-    pages, varint_len,
+    SliceRecord, TipAnchorRecord, TipOriginRecord, decode_bucket_page, decode_spill_page,
+    entries_len, first_block, held_first_block, pages, tip_anchor_id, tip_bucket_id, tip_origin_id,
+    tip_slice_id, varint_len,
 };
-use super::slice::{SliceId, bucket_of, build_slice, fingerprint};
+use super::slice::{SliceId, bucket_of, build_slice, build_tip_slice, fingerprint};
+use super::tip::{anchor_piece_ends, piece_first};
 use crate::swarm::file::file_reference;
 
 const PATH: &str = "testdata/addr1-reader-vectors.txt";
@@ -43,6 +45,8 @@ enum Edge {
     LateStart,
     /// Block numbers above 2^24 and block deltas of three and four bytes.
     MainnetHeight,
+    /// A tip slice (aligned on single blocks), named by the hash of its last block.
+    Tip(B256),
 }
 
 /// One case: a slice and the addresses it holds with their entries.
@@ -284,6 +288,41 @@ fn cases() -> Vec<Case> {
             ],
             edge: Edge::MainnetHeight,
         },
+        Case {
+            name: "tip-slice",
+            about: "tip slice of level 2, blocks 26499840..=26499843, named by the hash of \
+                    block 26499843: one address spilled",
+            slice: (2, 26_499_843 >> 2),
+            first_unit: 0,
+            addresses: vec![
+                (
+                    addr(10),
+                    vec![
+                        Entry {
+                            block: 26_499_840,
+                            slot: 0,
+                            roles: role::BLOCK,
+                        },
+                        Entry {
+                            block: 26_499_843,
+                            slot: 12,
+                            roles: role::FROM | role::TOPIC,
+                        },
+                    ],
+                ),
+                (
+                    addr(11),
+                    (0..100u32)
+                        .map(|j| Entry {
+                            block: 26_499_840 + (j / 25) as u64,
+                            slot: j % 25 + 1,
+                            roles: role::EMITTER,
+                        })
+                        .collect(),
+                ),
+            ],
+            edge: Edge::Tip(B256::repeat_byte(0x7a)),
+        },
     ]
 }
 
@@ -303,7 +342,7 @@ fn bucket_records(
     files: &HashMap<B256, Vec<u8>>,
 ) -> (bool, Vec<AddressRecord>) {
     let (first, last) = (rec.first_block, rec.last_block());
-    let b = BucketRecord::decode(payload, first).unwrap();
+    let b = BucketRecord::decode_for(payload, rec).unwrap();
     assert_eq!((b.level, b.index, b.bucket), (rec.level, rec.index, k));
     match b.body {
         BucketBody::Inline(r) => (false, r),
@@ -387,6 +426,8 @@ fn render() -> String {
          # references, every address's entries and forms.\n\
          #   case <name> <what it covers>\n\
          #   slice <level> <index> <first unit of the index> <SliceRecord payload>\n\
+         #   tip-slice <level> <last block> <last block hash> <SliceRecord payload>  (a tip slice\n\
+         #     instead of a slice; its buckets, files and addresses follow as for a slice)\n\
          #   bucket <k> <BucketRecord payload>  (every bucket of the slice)\n\
          #   file <reference> <data>  (every spill and pages file of the slice)\n\
          #   address <address> <record: inline|spilled> <bucket: inline|paged> <count> <block.slot.roles,…>\n\
@@ -394,7 +435,16 @@ fn render() -> String {
     );
     for case in cases() {
         let (level, index) = case.slice;
-        let base = held_first_block(level, index, case.first_unit);
+        let tip = match case.edge {
+            Edge::Tip(h) => Some(h),
+            _ => None,
+        };
+        let tip_last = ((index as u64 + 1) << level) - 1;
+        let base = if tip.is_some() {
+            piece_first((level, tip_last)).expect("a tip piece")
+        } else {
+            held_first_block(level, index, case.first_unit)
+        };
         assert!(
             case.addresses.iter().all(|(a, _)| !ignored(a)),
             "{}: an address detection never indexes",
@@ -412,17 +462,24 @@ fn render() -> String {
                 })
             })
             .collect();
-        let built = build_slice(
-            case.slice,
-            case.first_unit,
-            &apps,
-            B256::repeat_byte(index as u8 + level),
-            role::mask(false),
-        )
+        let built = match tip {
+            Some(h) => build_tip_slice((level, tip_last), &apps, h, role::mask(false)),
+            None => build_slice(
+                case.slice,
+                case.first_unit,
+                &apps,
+                B256::repeat_byte(index as u8 + level),
+                role::mask(false),
+            ),
+        }
         .unwrap();
         // Everything below reads the descriptor from its bytes, as a reader does.
         let encoded = built.record.encode();
-        let rec = SliceRecord::decode(&encoded).unwrap();
+        let rec = match tip {
+            Some(_) => SliceRecord::decode_tip(&encoded),
+            None => SliceRecord::decode(&encoded),
+        }
+        .unwrap();
         assert_eq!(rec, built.record);
         assert_eq!(
             (rec.level, rec.index, rec.first_block),
@@ -447,12 +504,20 @@ fn render() -> String {
         buckets.dedup();
 
         writeln!(out, "case {} {}", case.name, case.about).unwrap();
-        writeln!(
-            out,
-            "slice {level} {index} {} {}",
-            case.first_unit,
-            hex::encode(&encoded)
-        )
+        match tip {
+            Some(h) => writeln!(
+                out,
+                "tip-slice {level} {tip_last} {} {}",
+                hex::encode(h),
+                hex::encode(&encoded)
+            ),
+            None => writeln!(
+                out,
+                "slice {level} {index} {} {}",
+                case.first_unit,
+                hex::encode(&encoded)
+            ),
+        }
         .unwrap();
         // Every bucket, so a reader can recompute the descriptor's buckets root too.
         for (k, b) in built.buckets.iter().enumerate() {
@@ -542,11 +607,78 @@ fn render() -> String {
                 assert_eq!(deltas, [1, 1, 3, 4]);
                 assert_eq!(forms, [(false, false), (false, true)]);
             }
+            Edge::Tip(h) => {
+                assert!(rec.is_tip());
+                assert_eq!((rec.last_block(), rec.last_block_hash), (tip_last, h));
+                assert_eq!(forms, [(false, false), (false, true)]);
+            }
         }
         // A spilled record in a paged bucket.
         if case.name == "bucket-pages" {
             assert!(forms.contains(&(true, true)));
         }
+    }
+    out.push_str(&render_tip_records());
+    out
+}
+
+/// The tip's other records and its identifiers (`docs/address-index.md`, *Tip index*).
+fn render_tip_records() -> String {
+    let mut out = String::from(
+        "# Tip anchors, the tip origin and tip identifiers:\n\
+         #   tip-anchor <block> <TipAnchorRecord payload> <piece end blocks, largest first, or ->\n\
+         #   tip-origin <TipOriginRecord payload>\n\
+         #   tip-id <identifier string> <keccak256 of it>\n",
+    );
+    let h = |b: u64| keccak256(b.to_be_bytes());
+    // In the first unit (no unit before), at a unit's end, and with the most piece ends.
+    for block in [2, 26_499_903, 26_499_902] {
+        let ends = anchor_piece_ends(block).unwrap();
+        let a = TipAnchorRecord {
+            block,
+            hash: h(block),
+            unit_end_hash: block.checked_sub(block % 64 + 1).map_or(B256::ZERO, h),
+            piece_ends: ends.iter().map(|b| h(*b)).collect(),
+        };
+        let enc = a.encode();
+        assert_eq!(TipAnchorRecord::decode(&enc).unwrap(), a);
+        let ends = if ends.is_empty() {
+            "-".to_string()
+        } else {
+            ends.iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        writeln!(out, "tip-anchor {block} {} {ends}", hex::encode(&enc)).unwrap();
+    }
+    let o = TipOriginRecord {
+        roles: role::mask(false),
+        first_block: 26_499_840,
+        block_secs: 12,
+    };
+    let enc = o.encode();
+    assert_eq!(TipOriginRecord::decode(&enc).unwrap(), o);
+    writeln!(out, "tip-origin {}", hex::encode(&enc)).unwrap();
+    let (r, hash) = (role::mask(false), B256::repeat_byte(0x7a));
+    let hs = format!("0x{}", hex::encode(hash));
+    for (name, id) in [
+        (format!("eth:1:addr1:tip:{r}:origin"), tip_origin_id(1, r)),
+        (
+            format!("eth:1:addr1:tip:{r}:{hs}"),
+            tip_anchor_id(1, r, &hash),
+        ),
+        (
+            format!("eth:1:addr1:tip:{r}:2:{hs}"),
+            tip_slice_id(1, r, 2, &hash),
+        ),
+        (
+            format!("eth:1:addr1:tip:{r}:2:{hs}:0"),
+            tip_bucket_id(1, r, 2, &hash, 0),
+        ),
+    ] {
+        assert_eq!(keccak256(&name), id);
+        writeln!(out, "tip-id {name} {}", hex::encode(id)).unwrap();
     }
     out
 }

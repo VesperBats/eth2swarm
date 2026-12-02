@@ -8,7 +8,7 @@
 //! have been paged, empty spill or paged counts, non-zero padding. Whether a spill or pages
 //! file's content is canonical shows only when it is read.
 
-use alloy::primitives::{B256, keccak256};
+use alloy::primitives::{B256, hex, keccak256};
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::layout::{Reader, Writer};
@@ -31,6 +31,16 @@ pub const MAX_FILE: usize = 256 << 20;
 const KIND_SLICE: u8 = 4;
 const KIND_BUCKET: u8 = 5;
 const KIND_HEAD: u8 = 6;
+const KIND_TIP_ANCHOR: u8 = 7;
+const KIND_TIP_ORIGIN: u8 = 8;
+
+/// Highest tip level: a tip slice of `2^TIP_LEVEL_MAX` blocks is one unit
+/// (`docs/address-index.md`, *Tip index*).
+pub const TIP_LEVEL_MAX: u8 = 6;
+const _: () = assert!(1 << TIP_LEVEL_MAX == UNIT_BLOCKS);
+
+/// Blocks per grid step of a tip slice: tip slices are aligned on single blocks.
+pub const TIP_UNIT_BLOCKS: u64 = 1;
 
 /// First block of slice `(level, index)`.
 pub fn first_block(level: u8, index: u32) -> u64 {
@@ -77,6 +87,45 @@ pub fn head_id(chain_id: u64, n: u64) -> B256 {
 
 pub fn origin_id(chain_id: u64) -> B256 {
     keccak256(format!("eth:{chain_id}:addr1:origin"))
+}
+
+/// A block hash as it appears in a tip identifier: `0x` and 64 lowercase hex digits.
+#[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
+fn tip_hash(h: &B256) -> String {
+    format!("0x{}", hex::encode(h))
+}
+
+/// The tip origin of role set `roles`: whether an index has a tip for it.
+#[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
+pub fn tip_origin_id(chain_id: u64, roles: u8) -> B256 {
+    keccak256(format!("eth:{chain_id}:addr1:tip:{roles}:origin"))
+}
+
+/// The tip anchor of the block with hash `block_hash`.
+#[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
+pub fn tip_anchor_id(chain_id: u64, roles: u8, block_hash: &B256) -> B256 {
+    keccak256(format!(
+        "eth:{chain_id}:addr1:tip:{roles}:{}",
+        tip_hash(block_hash)
+    ))
+}
+
+/// The descriptor of tip slice `level` ending at the block with hash `last_hash`.
+#[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
+pub fn tip_slice_id(chain_id: u64, roles: u8, level: u8, last_hash: &B256) -> B256 {
+    keccak256(format!(
+        "eth:{chain_id}:addr1:tip:{roles}:{level}:{}",
+        tip_hash(last_hash)
+    ))
+}
+
+/// Bucket `bucket` of tip slice `level` ending at the block with hash `last_hash`.
+#[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
+pub fn tip_bucket_id(chain_id: u64, roles: u8, level: u8, last_hash: &B256, bucket: u32) -> B256 {
+    keccak256(format!(
+        "eth:{chain_id}:addr1:tip:{roles}:{level}:{}:{bucket}",
+        tip_hash(last_hash)
+    ))
 }
 
 /// Unsigned LEB128, shortest form.
@@ -521,6 +570,9 @@ pub fn decode_bucket_page(page: &[u8], base: u64, last: u64) -> Result<Vec<Addre
 /// Descriptor of slice `(level, index)` (kind 4, 111 bytes).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SliceRecord {
+    /// Blocks per grid step: [`UNIT_BLOCKS`] for a finalized slice, [`TIP_UNIT_BLOCKS`] for a
+    /// tip slice (which [`SliceRecord::decode`] refuses and [`SliceRecord::decode_tip`] reads).
+    pub unit_blocks: u64,
     pub level: u8,
     pub index: u32,
     /// The first block the slice holds: [`first_block`] of `(level, index)`, or the index's
@@ -540,19 +592,26 @@ impl SliceRecord {
     pub const LEN: usize = 111;
 
     pub fn last_block(&self) -> u64 {
-        last_block(self.level, self.index)
+        grid_last_block(self.unit_blocks, self.level, self.index)
+    }
+
+    /// Whether this is a tip slice (aligned on single blocks).
+    #[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
+    pub fn is_tip(&self) -> bool {
+        self.unit_blocks == TIP_UNIT_BLOCKS
     }
 
     pub fn encode(&self) -> Vec<u8> {
         assert!(
-            valid_first_block(self.level, self.index, self.first_block),
-            "slice ({}, {}) cannot start at block {}",
+            valid_in_grid(self.unit_blocks, self.level, self.index, self.first_block),
+            "slice ({}, {}) of {}-block units cannot start at block {}",
             self.level,
             self.index,
+            self.unit_blocks,
             self.first_block
         );
         let mut w = Writer::new(KIND_SLICE);
-        w.u32(UNIT_BLOCKS as u32);
+        w.u32(self.unit_blocks as u32);
         w.u8(self.level);
         w.u32(self.index);
         w.u64(self.first_block);
@@ -566,22 +625,42 @@ impl SliceRecord {
         w.0
     }
 
+    /// Decodes the descriptor of a finalized slice; a tip slice's is refused.
     pub fn decode(buf: &[u8]) -> Result<Self> {
+        Self::decode_in(buf, UNIT_BLOCKS)
+    }
+
+    /// Decodes the descriptor of a tip slice; a finalized slice's is refused.
+    pub fn decode_tip(buf: &[u8]) -> Result<Self> {
+        Self::decode_in(buf, TIP_UNIT_BLOCKS)
+    }
+
+    fn decode_in(buf: &[u8], unit_blocks: u64) -> Result<Self> {
         let mut r = Reader::new(buf, KIND_SLICE)?;
         let unit = r.u32()?;
         ensure!(
-            unit as u64 == UNIT_BLOCKS,
-            "slice unit is {unit} blocks, not {UNIT_BLOCKS}"
+            unit as u64 == unit_blocks,
+            "slice unit is {unit} blocks, not {unit_blocks}"
         );
         let level = r.u8()?;
-        ensure!(level <= L_MAX, "slice level {level} above {L_MAX}");
+        let max = level_max(unit_blocks);
+        ensure!(level <= max, "slice level {level} above {max}");
         let index = r.u32()?;
         let (first, last) = (r.u64()?, r.u64()?);
         ensure!(
-            valid_first_block(level, index, first) && last == last_block(level, index),
+            valid_in_grid(unit_blocks, level, index, first)
+                && last == grid_last_block(unit_blocks, level, index),
             "slice ({level}, {index}) states blocks {first}..={last}"
         );
+        // A tip slice beyond the format's u32 block numbers is refused here: no head bounds it.
+        // A finalized descriptor is not (its index allows a last block near 2^54 at level 16):
+        // the builder (`last < 1 << 32`) and the head's `MAX_UNITS` bound that one.
+        ensure!(
+            unit_blocks != TIP_UNIT_BLOCKS || last <= super::tip::MAX_BLOCK,
+            "tip slice ends at block {last}, beyond the format's u32 block numbers"
+        );
         let rec = Self {
+            unit_blocks,
             level,
             index,
             first_block: first,
@@ -603,6 +682,31 @@ impl SliceRecord {
 fn valid_first_block(level: u8, index: u32, first: u64) -> bool {
     first.is_multiple_of(UNIT_BLOCKS)
         && (first_block(level, index)..=last_block(level, index)).contains(&first)
+}
+
+/// The highest level of a grid: [`L_MAX`] for finalized slices, [`TIP_LEVEL_MAX`] for tip
+/// slices.
+fn level_max(unit_blocks: u64) -> u8 {
+    if unit_blocks == TIP_UNIT_BLOCKS {
+        TIP_LEVEL_MAX
+    } else {
+        L_MAX
+    }
+}
+
+/// Last block of slice `(level, index)` in a grid of `unit_blocks`-block steps.
+pub fn grid_last_block(unit_blocks: u64, level: u8, index: u32) -> u64 {
+    ((index as u64 + 1) << level) * unit_blocks - 1
+}
+
+/// [`valid_first_block`] in a grid of `unit_blocks`-block steps. A tip slice always holds all
+/// of its blocks: a tip covers from a unit boundary, where every tip piece starts whole.
+fn valid_in_grid(unit_blocks: u64, level: u8, index: u32, first: u64) -> bool {
+    match unit_blocks {
+        UNIT_BLOCKS => level <= L_MAX && valid_first_block(level, index, first),
+        TIP_UNIT_BLOCKS => level <= TIP_LEVEL_MAX && first == (index as u64) << level,
+        _ => false,
+    }
 }
 
 /// What a bucket holds: its address records, or the reference of the pages file with them.
@@ -706,6 +810,21 @@ impl BucketRecord {
 
     /// Decodes a bucket of a slice whose first block is `base` (from its `SliceRecord`).
     pub fn decode(buf: &[u8], base: u64) -> Result<Self> {
+        Self::decode_in(buf, UNIT_BLOCKS, base)
+    }
+
+    /// Decodes a bucket of a tip slice whose first block is `base` (from its `SliceRecord`).
+    pub fn decode_tip(buf: &[u8], base: u64) -> Result<Self> {
+        Self::decode_in(buf, TIP_UNIT_BLOCKS, base)
+    }
+
+    /// Decodes a bucket of the slice `rec` describes, finalized or tip.
+    #[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
+    pub fn decode_for(buf: &[u8], rec: &SliceRecord) -> Result<Self> {
+        Self::decode_in(buf, rec.unit_blocks, rec.first_block)
+    }
+
+    fn decode_in(buf: &[u8], unit_blocks: u64, base: u64) -> Result<Self> {
         ensure!(
             buf.len() <= PAGE_SIZE,
             "bucket of {} bytes (should have been paged)",
@@ -713,14 +832,15 @@ impl BucketRecord {
         );
         let mut r = Reader::new(buf, KIND_BUCKET)?;
         let level = r.u8()?;
-        ensure!(level <= L_MAX, "bucket level {level} above {L_MAX}");
+        let max = level_max(unit_blocks);
+        ensure!(level <= max, "bucket level {level} above {max}");
         let index = r.u32()?;
         let bucket = r.u32()?;
         ensure!(
-            valid_first_block(level, index, base),
+            valid_in_grid(unit_blocks, level, index, base),
             "bucket of slice ({level}, {index}) decoded from block {base}"
         );
-        let last = last_block(level, index);
+        let last = grid_last_block(unit_blocks, level, index);
         let body = match r.u8()? {
             0 => {
                 let count = r.u32()?;
@@ -907,6 +1027,136 @@ impl HeadRecord {
     }
 }
 
+/// The tip anchor of block `block` (kind 7): the hashes a client needs to cover the tip up to
+/// that block, from the block's own unit back to the unit before it (`docs/address-index.md`,
+/// *Tip index*). Determined by the block's hash, so it is written once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TipAnchorRecord {
+    pub block: u64,
+    pub hash: B256,
+    /// Hash of the last block of the previous unit, `U·⌊block/U⌋ − 1`; zero in the first unit.
+    pub unit_end_hash: B256,
+    /// Hashes of the last blocks of the pieces that cover `[U·⌊block/U⌋, block]`, largest
+    /// first, `block` itself excluded ([`super::tip::anchor_piece_ends`] gives their numbers).
+    pub piece_ends: Vec<B256>,
+}
+
+impl TipAnchorRecord {
+    #[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
+    pub fn encode(&self) -> Vec<u8> {
+        // What the decoder refuses is never written: an anchor is written once.
+        let ends = super::tip::anchor_piece_ends(self.block)
+            .unwrap_or_else(|e| panic!("anchor of block {}: {e}", self.block));
+        assert_eq!(
+            self.piece_ends.len(),
+            ends.len(),
+            "anchor of block {} with {} piece ends",
+            self.block,
+            self.piece_ends.len()
+        );
+        assert_eq!(
+            self.block >= UNIT_BLOCKS,
+            self.unit_end_hash != B256::ZERO,
+            "anchor of block {} with unit end hash {}",
+            self.block,
+            self.unit_end_hash
+        );
+        let mut w = Writer::new(KIND_TIP_ANCHOR);
+        w.u64(self.block);
+        w.hash(&self.hash);
+        w.hash(&self.unit_end_hash);
+        w.u8(self.piece_ends.len() as u8);
+        self.piece_ends.iter().for_each(|h| w.hash(h));
+        w.0
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(buf, KIND_TIP_ANCHOR)?;
+        let block = r.u64()?;
+        let hash = r.hash()?;
+        let unit_end_hash = r.hash()?;
+        ensure!(
+            (block >= UNIT_BLOCKS) == (unit_end_hash != B256::ZERO),
+            "anchor of block {block} with unit end hash {unit_end_hash}"
+        );
+        let n = r.u8()? as usize;
+        let want = super::tip::anchor_piece_ends(block)?.len();
+        ensure!(
+            n == want,
+            "anchor of block {block} with {n} piece ends, not {want}"
+        );
+        let piece_ends = (0..n).map(|_| r.hash()).collect::<Result<Vec<_>>>()?;
+        r.finish()?;
+        Ok(Self {
+            block,
+            hash,
+            unit_end_hash,
+            piece_ends,
+        })
+    }
+}
+
+/// The tip origin of a role set (kind 8, 18 bytes): written once, when an importer first
+/// publishes a tip for it. A client that does not find it shows no tip for that role set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TipOriginRecord {
+    /// The role set `<r>` of the tip's identifiers and slices.
+    pub roles: u8,
+    /// The first block with tip slices: a unit boundary.
+    pub first_block: u64,
+    /// The chain's slot time, from which a client times its reads (`δ`).
+    pub block_secs: u32,
+}
+
+impl TipOriginRecord {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub const LEN: usize = 18;
+
+    #[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
+    pub fn encode(&self) -> Vec<u8> {
+        // What the decoder refuses is never written: the origin is written once per role set,
+        // and a bad one would hide that role set's tip under this key for good.
+        if let Err(e) = self.check() {
+            panic!("{e}");
+        }
+        let mut w = Writer::new(KIND_TIP_ORIGIN);
+        w.u8(self.roles);
+        w.u64(self.first_block);
+        w.u32(self.block_secs);
+        w.0
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(buf, KIND_TIP_ORIGIN)?;
+        let rec = Self {
+            roles: r.u8()?,
+            first_block: r.u64()?,
+            block_secs: r.u32()?,
+        };
+        rec.check()?;
+        r.finish()?;
+        Ok(rec)
+    }
+
+    /// The rules of the format: roles, a first block on a unit boundary within u32 block
+    /// numbers, and a slot time.
+    fn check(&self) -> Result<()> {
+        ensure!(self.roles != 0, "tip origin without roles");
+        ensure!(
+            self.first_block.is_multiple_of(UNIT_BLOCKS),
+            "tip starting at block {}, not at a unit boundary",
+            self.first_block
+        );
+        ensure!(
+            self.first_block <= super::tip::MAX_BLOCK,
+            "tip starting at block {}, beyond the format's u32 block numbers",
+            self.first_block
+        );
+        ensure!(self.block_secs > 0, "tip origin with a slot time of 0 s");
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -956,6 +1206,7 @@ mod tests {
     #[test]
     fn records_roundtrip_and_sizes() {
         let s = SliceRecord {
+            unit_blocks: UNIT_BLOCKS,
             level: 3,
             index: 2,
             first_block: first_block(3, 2),
@@ -1185,6 +1436,7 @@ mod tests {
         }
         // A slice record whose blocks do not match its level and index.
         let mut s = SliceRecord {
+            unit_blocks: UNIT_BLOCKS,
             level: 0,
             index: 1,
             first_block: 64,
@@ -1288,6 +1540,7 @@ mod tests {
             SPILL_HEX
         );
         let slice = SliceRecord {
+            unit_blocks: UNIT_BLOCKS,
             level: 1,
             index: 3,
             first_block: base,
@@ -1395,6 +1648,191 @@ mod tests {
         buf.extend(5u64.to_be_bytes());
         assert_eq!(head_id(1, 5), keccak256(buf));
         assert_ne!(origin_id(1), head_id(1, 0));
+    }
+
+    #[test]
+    fn tip_identifiers() {
+        let h = B256::from_slice(
+            &hex::decode("00ab000000000000000000000000000000000000000000000000000000000cdE")
+                .unwrap(),
+        );
+        let hs = "0x00ab000000000000000000000000000000000000000000000000000000000cde";
+        assert_eq!(
+            tip_origin_id(1, 223),
+            keccak256("eth:1:addr1:tip:223:origin")
+        );
+        assert_eq!(
+            tip_anchor_id(1, 223, &h),
+            keccak256(format!("eth:1:addr1:tip:223:{hs}"))
+        );
+        assert_eq!(
+            tip_slice_id(100, 223, 6, &h),
+            keccak256(format!("eth:100:addr1:tip:223:6:{hs}"))
+        );
+        assert_eq!(
+            tip_bucket_id(100, 223, 0, &h, 3),
+            keccak256(format!("eth:100:addr1:tip:223:0:{hs}:3"))
+        );
+        // The role set is part of every tip identifier.
+        assert_ne!(tip_slice_id(1, 223, 0, &h), tip_slice_id(1, 255, 0, &h));
+        assert_ne!(tip_origin_id(1, 223), tip_origin_id(1, 255));
+    }
+
+    #[test]
+    fn tip_slices_are_their_own_grid() {
+        // A level-2 tip slice of blocks 6496..=6499.
+        let t = SliceRecord {
+            unit_blocks: TIP_UNIT_BLOCKS,
+            level: 2,
+            index: 6499 >> 2,
+            first_block: 6496,
+            last_block_hash: B256::repeat_byte(7),
+            bucket_count: 1,
+            addresses: 3,
+            appearances: 4,
+            buckets_root: B256::repeat_byte(9),
+            roles: 0xdf,
+        };
+        assert!(t.is_tip());
+        assert_eq!(t.last_block(), 6499);
+        let enc = t.encode();
+        assert_eq!(enc.len(), SliceRecord::LEN);
+        assert_eq!(SliceRecord::decode_tip(&enc).unwrap(), t);
+        // A finalized reader refuses a tip slice and a tip reader a finalized one.
+        assert!(SliceRecord::decode(&enc).is_err());
+        let f = SliceRecord {
+            unit_blocks: UNIT_BLOCKS,
+            index: 2,
+            first_block: first_block(2, 2),
+            ..t.clone()
+        };
+        assert!(SliceRecord::decode_tip(&f.encode()).is_err());
+        // Tip levels stop at a unit; a tip slice holds all of its blocks.
+        let mut bad = enc.clone();
+        bad[9] = TIP_LEVEL_MAX + 1;
+        assert!(SliceRecord::decode_tip(&bad).is_err());
+        let mut late = enc.clone();
+        late[14..22].copy_from_slice(&6497u64.to_be_bytes());
+        assert!(SliceRecord::decode_tip(&late).is_err());
+
+        let b = BucketRecord {
+            level: 2,
+            index: 6499 >> 2,
+            bucket: 0,
+            base: 6496,
+            body: BucketBody::Inline(vec![AddressRecord {
+                fp: [1; 8],
+                entries: Entries::Inline(vec![
+                    Entry {
+                        block: 6496,
+                        slot: 1,
+                        roles: 1,
+                    },
+                    Entry {
+                        block: 6499,
+                        slot: 0,
+                        roles: 0x40,
+                    },
+                ]),
+            }]),
+        };
+        let enc = b.encode();
+        assert_eq!(BucketRecord::decode_tip(&enc, 6496).unwrap(), b);
+        assert_eq!(BucketRecord::decode_for(&enc, &t).unwrap(), b);
+        // On the finalized grid, (2, 1624) is units 6496..=6499, not these blocks.
+        assert!(BucketRecord::decode(&enc, 6496).is_err());
+        // An entry after the tip slice's last block is refused.
+        let past = BucketRecord {
+            body: BucketBody::Inline(vec![AddressRecord {
+                fp: [1; 8],
+                entries: Entries::Inline(vec![Entry {
+                    block: 6500,
+                    slot: 1,
+                    roles: 1,
+                }]),
+            }]),
+            ..b
+        };
+        assert!(BucketRecord::decode_tip(&past.encode(), 6496).is_err());
+    }
+
+    #[test]
+    fn tip_anchor_and_origin() {
+        let a = TipAnchorRecord {
+            block: 6499,
+            hash: B256::repeat_byte(1),
+            unit_end_hash: B256::repeat_byte(2),
+            piece_ends: vec![B256::repeat_byte(3)],
+        };
+        let enc = a.encode();
+        assert_eq!(enc.len(), 5 + 8 + 32 + 32 + 1 + 32);
+        assert_eq!(TipAnchorRecord::decode(&enc).unwrap(), a);
+        // The count of piece ends follows from the block number.
+        let mut short = enc.clone();
+        short[77] = 0;
+        short.truncate(enc.len() - 32);
+        assert!(TipAnchorRecord::decode(&short).is_err());
+        let mut extra = enc.clone();
+        extra.push(0);
+        assert!(TipAnchorRecord::decode(&extra).is_err());
+        // A unit end hash exactly when there is a unit before.
+        let first = TipAnchorRecord {
+            block: 2,
+            hash: B256::repeat_byte(1),
+            unit_end_hash: B256::ZERO,
+            piece_ends: vec![B256::repeat_byte(5)],
+        };
+        assert_eq!(TipAnchorRecord::decode(&first.encode()).unwrap(), first);
+        // The encoder refuses both, so the bytes are patched.
+        let mut no_end = enc.clone();
+        no_end[45..77].fill(0);
+        assert!(TipAnchorRecord::decode(&no_end).is_err());
+        let mut end_in_first_unit = first.encode();
+        end_in_first_unit[45..77].fill(2);
+        assert!(TipAnchorRecord::decode(&end_in_first_unit).is_err());
+        assert!(
+            std::panic::catch_unwind(|| TipAnchorRecord {
+                unit_end_hash: B256::ZERO,
+                ..a.clone()
+            }
+            .encode())
+            .is_err()
+        );
+
+        let o = TipOriginRecord {
+            roles: 0xdf,
+            first_block: 6400,
+            block_secs: 12,
+        };
+        let enc = o.encode();
+        assert_eq!(enc.len(), TipOriginRecord::LEN);
+        assert_eq!(TipOriginRecord::decode(&enc).unwrap(), o);
+        for bad in [
+            TipOriginRecord {
+                roles: 0,
+                ..o.clone()
+            },
+            TipOriginRecord {
+                first_block: 6401,
+                ..o.clone()
+            },
+            TipOriginRecord {
+                block_secs: 0,
+                ..o.clone()
+            },
+            TipOriginRecord {
+                first_block: 1 << 40,
+                ..o.clone()
+            },
+        ] {
+            // The encoder refuses it; the same bytes, patched in, the decoder refuses too.
+            assert!(std::panic::catch_unwind(|| bad.encode()).is_err());
+            let mut p = enc.clone();
+            p[5] = bad.roles;
+            p[6..14].copy_from_slice(&bad.first_block.to_be_bytes());
+            p[14..18].copy_from_slice(&bad.block_secs.to_be_bytes());
+            assert!(TipOriginRecord::decode(&p).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

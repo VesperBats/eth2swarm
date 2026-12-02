@@ -9,6 +9,7 @@ use anyhow::Result;
 use super::build::{Output, SliceBuilder};
 use super::detect::Appearance;
 use super::layout::{L_MAX, SliceRecord};
+use super::tip::TipPiece;
 
 /// A slice `(level, index)`: units `[index·2^level, (index+1)·2^level)`.
 pub type SliceId = (u8, u32);
@@ -173,15 +174,43 @@ fn build(
     roles: u8,
     force_buckets: Option<u32>,
 ) -> Result<BuiltSlice> {
-    let mut b = SliceBuilder::new(
+    let b = SliceBuilder::new(
         slice,
         first_unit,
         roles,
         &std::env::temp_dir(),
         (appearances.len() + 1) * 64,
-    )?
+    )?;
+    build_with(b, appearances, last_block_hash, force_buckets)
+}
+
+/// Builds the tip slice `piece` (`docs/address-index.md`, *Tip index*) in memory from the
+/// appearances of its blocks. `last_block_hash` is the hash of its last block, which names
+/// it on Swarm; `roles` the role set of the tip.
+#[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
+pub fn build_tip_slice(
+    piece: TipPiece,
+    appearances: &[Appearance],
+    last_block_hash: B256,
+    roles: u8,
+) -> Result<BuiltSlice> {
+    let b = SliceBuilder::tip(
+        piece,
+        roles,
+        &std::env::temp_dir(),
+        (appearances.len() + 1) * 64,
+    )?;
+    build_with(b, appearances, last_block_hash, None)
+}
+
+fn build_with(
+    b: SliceBuilder,
+    appearances: &[Appearance],
+    last_block_hash: B256,
+    force_buckets: Option<u32>,
+) -> Result<BuiltSlice> {
     // Built in memory: every spill file is handed out whole, at any size.
-    .with_stream_file(usize::MAX);
+    let mut b = b.with_stream_file(usize::MAX);
     for a in appearances {
         b.push(a)?;
     }
@@ -375,6 +404,7 @@ mod tests {
 
         Ok(BuiltSlice {
             record: SliceRecord {
+                unit_blocks: UNIT_BLOCKS,
                 level,
                 index,
                 first_block: first,
@@ -486,6 +516,67 @@ mod tests {
             address: Address::repeat_byte(byte),
             roles,
         }
+    }
+
+    #[test]
+    fn build_tip_slices() {
+        // Level 0: one block; level 2: blocks 6496..=6499.
+        let one = build_tip_slice(
+            (0, 6499),
+            &[app(6499, 1, 0x11, 1), app(6499, 0, 0x22, 0x40)],
+            B256::repeat_byte(3),
+            0xdf,
+        )
+        .unwrap();
+        assert!(one.record.is_tip());
+        assert_eq!(
+            (one.record.level, one.record.index, one.record.first_block),
+            (0, 6499, 6499)
+        );
+        assert_eq!(one.record.last_block(), 6499);
+        assert_eq!(one.record.last_block_hash, B256::repeat_byte(3));
+        assert_eq!((one.record.addresses, one.record.appearances), (2, 2));
+        let rec = SliceRecord::decode_tip(&one.record.encode()).unwrap();
+        assert_eq!(rec, one.record);
+
+        let apps = [
+            app(6496, 1, 0x11, 1),
+            app(6497, 2, 0x11, 8),
+            app(6499, 1, 0x11, 2),
+        ];
+        let four = build_tip_slice((2, 6499), &apps, B256::repeat_byte(4), 0xdf).unwrap();
+        assert_eq!(
+            (
+                four.record.level,
+                four.record.index,
+                four.record.first_block
+            ),
+            (2, 1624, 6496)
+        );
+        let b = BucketRecord::decode_for(&four.buckets[0], &four.record).unwrap();
+        let BucketBody::Inline(recs) = b.body else {
+            panic!("inline expected")
+        };
+        assert_eq!(
+            recs[0].entries,
+            Entries::Inline(
+                apps.iter()
+                    .map(|a| Entry {
+                        block: a.block,
+                        slot: a.slot,
+                        roles: a.roles,
+                    })
+                    .collect()
+            )
+        );
+        // Not aligned, above a unit, outside the piece, or a role the tip does not hold.
+        assert!(build_tip_slice((2, 6498), &[], B256::ZERO, 0xdf).is_err());
+        assert!(build_tip_slice((7, 127), &[], B256::ZERO, 0xdf).is_err());
+        assert!(build_tip_slice((2, 6499), &[app(6495, 1, 1, 1)], B256::ZERO, 0xdf).is_err());
+        assert!(build_tip_slice((0, 6499), &[app(6499, 1, 1, 0x20)], B256::ZERO, 0xdf).is_err());
+        // An empty block still has its one, empty, bucket.
+        let empty = build_tip_slice((0, 7), &[], B256::ZERO, 0xdf).unwrap();
+        assert_eq!((empty.record.bucket_count, empty.buckets.len()), (1, 1));
     }
 
     #[test]
