@@ -636,6 +636,7 @@ mod tests {
         let file = spill_file(&entries);
         let (src, root) = store(&file);
         let rec = SliceRecord {
+            unit_blocks: crate::addr::layout::UNIT_BLOCKS,
             level: 16,
             index: 0,
             first_block: 0,

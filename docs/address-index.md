@@ -63,8 +63,10 @@ mainnet nodes and their roles in the [README](../README.md#ethereum-mainnet-node
 - **In the importer:** a backfill that resumes per slice (a stopped backfill starts over),
   and `--follow` with a frame index (a traced index is extended in steps instead).
 - **Proofs of completeness:** a design sketch is proposed in PR #41 (open).
-- **The tip index** (blocks not final yet, named by block hash): a design sketch, *Tip index
-  (unfinalized blocks)* below.
+- **The tip index** (blocks not final yet, named by block hash), *Tip index (unfinalized
+  blocks)* below: being built on `feature/tip-index`. Its records, identifiers and slice
+  builder are there (`src/addr/tip.rs`, `src/addr/layout.rs`, with conformance vectors);
+  the importer (`addr-tip`) and the reader are not yet.
 
 **Readers outside this repository:**
 - **Myotis** (VesperBats/myotis#908, merged 2026-11-21): the address history in its Rust
@@ -676,9 +678,10 @@ names its spill and pages files.
 built by the slice builder at the edges of these encodings (spill and pages files of several
 pages, pages filled to the last byte, inline entries of exactly 256 bytes and of 257, a bucket
 of exactly 4096 bytes inline and of 4097, paged, a spilled record in a paged bucket, a slice
-of an index that starts inside it, and a slice at mainnet height with block deltas of three
-and four bytes), with every bucket, every address's entries, read back from those bytes, and
-an address each slice has no record of. A test
+of an index that starts inside it, a slice at mainnet height with block deltas of three
+and four bytes, and a tip slice), with every bucket, every address's entries, read back from
+those bytes, and an address each slice has no record of; then tip anchors (in the first unit,
+at a unit's end, and with the most piece ends), a tip origin and the tip identifiers. A test
 (`src/addr/vectors.rs`) fails when the builder's output changes, so a format change shows up
 as a diff of that file.
 
@@ -877,7 +880,9 @@ Oldest first is the same in the opposite order.
 
 ## Tip index (unfinalized blocks)
 
-Status: **design sketch, not implemented.** Nothing below is in the importer or a reader yet.
+Status: **being implemented** on `feature/tip-index`. The records, identifiers, the tip
+grid (`src/addr/tip.rs`) and the slice builder for tip slices are done, with conformance
+vectors; the importer (`addr-tip`) and the reader are not yet.
 
 The finalized index runs about 13–32 minutes behind the chain (*Design constraints*). The
 tip index covers the blocks after it, up to the newest block, so that a wallet shows a

@@ -35,10 +35,11 @@ use anyhow::{Context, Result, ensure};
 use super::detect::Appearance;
 use super::layout::{
     AddressRecord, BUCKET_TARGET, BucketBody, BucketRecord, Entries, Entry, L_MAX, MAX_FILE,
-    PAGE_SIZE, SPILL_INLINE_MAX, SliceRecord, SpillPages, bucket_pages_file, entries_len,
-    held_first_block, last_block,
+    PAGE_SIZE, SPILL_INLINE_MAX, SliceRecord, SpillPages, TIP_LEVEL_MAX, TIP_UNIT_BLOCKS,
+    UNIT_BLOCKS, bucket_pages_file, entries_len, held_first_block, last_block,
 };
 use super::slice::{SliceId, bucket_of_prefix, held};
+use super::tip::{TipPiece, piece_first, piece_index};
 use crate::accumulator::{depth_for, root_of};
 use crate::swarm::file::{ChunkTree, chunk_wire, file_reference};
 
@@ -232,6 +233,9 @@ impl Drop for TempDir {
 /// Builds one slice from appearances pushed in any order.
 pub struct SliceBuilder {
     slice: SliceId,
+    /// Blocks per grid step: [`UNIT_BLOCKS`] for a finalized slice, [`TIP_UNIT_BLOCKS`] for a
+    /// tip slice.
+    unit_blocks: u64,
     first: u64,
     last: u64,
     roles: u8,
@@ -278,8 +282,54 @@ impl SliceBuilder {
             last < 1 << 32,
             "slice ({level}, {index}) ends at block {last}, beyond the format's u32 block numbers"
         );
-        Ok(Self {
+        Ok(Self::with_range(
             slice,
+            UNIT_BLOCKS,
+            (first, last),
+            roles,
+            tmp_parent,
+            buffer_bytes,
+        ))
+    }
+
+    /// A builder for the tip slice `piece` (`docs/address-index.md`, *Tip index*): aligned on
+    /// single blocks, all of its blocks held, at most [`TIP_LEVEL_MAX`].
+    #[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
+    pub fn tip(piece: TipPiece, roles: u8, tmp_parent: &Path, buffer_bytes: usize) -> Result<Self> {
+        let (level, last) = piece;
+        ensure!(
+            level <= TIP_LEVEL_MAX,
+            "tip level {level} above {TIP_LEVEL_MAX}"
+        );
+        ensure!(
+            (last + 1).is_multiple_of(1 << level),
+            "a level-{level} tip slice cannot end at block {last}"
+        );
+        ensure!(
+            last < 1 << 32,
+            "tip slice ends at block {last}, beyond the format's u32 block numbers"
+        );
+        Ok(Self::with_range(
+            (level, piece_index(piece)?),
+            TIP_UNIT_BLOCKS,
+            (piece_first(piece), last),
+            roles,
+            tmp_parent,
+            buffer_bytes,
+        ))
+    }
+
+    fn with_range(
+        slice: SliceId,
+        unit_blocks: u64,
+        (first, last): (u64, u64),
+        roles: u8,
+        tmp_parent: &Path,
+        buffer_bytes: usize,
+    ) -> Self {
+        Self {
+            slice,
+            unit_blocks,
             first,
             last,
             roles,
@@ -290,7 +340,7 @@ impl SliceBuilder {
             runs: Vec::new(),
             stream_file: STREAM_FILE,
             cancel: Arc::new(AtomicBool::new(false)),
-        })
+        }
     }
 
     /// Hands out spill files above `bytes` as chunks (default [`STREAM_FILE`]); a test hook
@@ -579,6 +629,7 @@ impl SliceBuilder {
         let buckets_root = root_of(leaves, depth);
         Ok(Built {
             record: SliceRecord {
+                unit_blocks: self.unit_blocks,
                 level,
                 index,
                 first_block: first,

@@ -8,9 +8,11 @@ use crate::accumulator::{self, root_from_proof};
 use crate::addr::detect::role;
 use crate::addr::layout::{
     AddressRecord, BucketBody, BucketRecord, Entries, Entry, HeadRecord, SliceRecord,
+    TipAnchorRecord, TipOriginRecord,
 };
 use crate::addr::lookup::{CONCURRENCY, lookup as addr_lookup, newest_head_by_probing, read_plan};
 use crate::addr::slice::{SliceId, bucket_of, fingerprint, held};
+use crate::addr::tip;
 use crate::addr::verify::IndexReader;
 use crate::chain::{Body, check_body, header_field_count};
 use crate::layout::{self, AnchorRecord, EpochRecord, Geometry, HeaderRecord};
@@ -552,6 +554,31 @@ fn decode_record(payload: &[u8]) -> Value {
     }
     if let Ok(r) = SliceRecord::decode(payload) {
         return json!({ "kind": "addrSlice", "slice": slice_json(&r) });
+    }
+    if let Ok(r) = SliceRecord::decode_tip(payload) {
+        return json!({ "kind": "addrTipSlice", "slice": slice_json(&r) });
+    }
+    if let Ok(r) = TipAnchorRecord::decode(payload) {
+        return json!({
+            "kind": "addrTipAnchor",
+            "block": r.block,
+            "hash": r.hash,
+            "unitEndHash": (r.unit_end_hash != B256::ZERO).then_some(r.unit_end_hash),
+            "unitEnd": tip::unit_end_before(r.block),
+            "pieceEnds": tip::anchor_piece_ends(r.block)
+                .into_iter()
+                .zip(&r.piece_ends)
+                .map(|(block, hash)| json!({ "block": block, "hash": hash }))
+                .collect::<Vec<_>>(),
+        });
+    }
+    if let Ok(r) = TipOriginRecord::decode(payload) {
+        return json!({
+            "kind": "addrTipOrigin",
+            "roles": role::names(r.roles),
+            "firstBlock": r.first_block,
+            "blockSecs": r.block_secs,
+        });
     }
     // A bucket's entries are relative to its slice's first block, which only its descriptor
     // states; decoded here from the slice's grid start (the Address tab decodes it properly).

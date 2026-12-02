@@ -1,0 +1,165 @@
+//! The tip index's grid (`docs/address-index.md`, *Tip index (unfinalized blocks)*): tip
+//! slices of `2^L` blocks for tip levels `0 ≤ L ≤ 6`, aligned on single blocks and named by
+//! the hash of their last block. Which slices end at a block, which pieces cover a tip range,
+//! and which piece ends a block's anchor lists.
+
+// The importer (`addr-tip`, part 2 of feature/tip-index) and the reader use the rest.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use anyhow::{Result, ensure};
+
+use super::layout::{TIP_LEVEL_MAX, UNIT_BLOCKS};
+
+/// A tip slice by position: its level and its last block. On Swarm it is named by that
+/// block's hash ([`super::layout::tip_slice_id`]).
+pub type TipPiece = (u8, u64);
+
+/// First block of the tip piece `(level, last)`.
+pub fn piece_first(piece: TipPiece) -> u64 {
+    piece.1 + 1 - (1 << piece.0)
+}
+
+/// The grid index of the tip piece `(level, last)`: what its `SliceRecord` states.
+pub fn piece_index(piece: TipPiece) -> Result<u32> {
+    Ok(u32::try_from(piece.1 >> piece.0)?)
+}
+
+/// The tip levels of the slices that end at block `b`, largest first: every `L ≤ 6` with
+/// `(b + 1) mod 2^L = 0`. Level 0 is always one of them.
+pub fn levels_ending_at(b: u64) -> Vec<u8> {
+    (0..=TIP_LEVEL_MAX)
+        .rev()
+        .filter(|l| (b + 1).is_multiple_of(1 << l))
+        .collect()
+}
+
+/// The pieces that cover blocks `[start, t]`, oldest first: every whole unit as a level-6
+/// piece, then one piece for each set bit of the rest, highest first. `start` is a unit
+/// boundary (a finalized head's `N·U`); empty if `t + 1 == start`.
+pub fn cover(start: u64, t: u64) -> Result<Vec<TipPiece>> {
+    ensure!(
+        start.is_multiple_of(UNIT_BLOCKS),
+        "a tip covers from a unit boundary, not from block {start}"
+    );
+    ensure!(
+        t.checked_add(1).is_some_and(|end| end >= start),
+        "tip range {start}..={t}"
+    );
+    let mut pieces = Vec::new();
+    let mut next = start;
+    while next + UNIT_BLOCKS <= t + 1 {
+        pieces.push((TIP_LEVEL_MAX, next + UNIT_BLOCKS - 1));
+        next += UNIT_BLOCKS;
+    }
+    let rest = t + 1 - next;
+    for l in (0..TIP_LEVEL_MAX).rev() {
+        if rest & (1 << l) != 0 {
+            pieces.push((l, next + (1 << l) - 1));
+            next += 1 << l;
+        }
+    }
+    debug_assert_eq!(next, t + 1);
+    Ok(pieces)
+}
+
+/// The last blocks of the pieces that cover `[U·⌊b/U⌋, b]`, largest first, `b` excluded:
+/// the piece ends block `b`'s anchor names by hash.
+pub fn anchor_piece_ends(b: u64) -> Vec<u64> {
+    let start = b - b % UNIT_BLOCKS;
+    let pieces = cover(start, b).expect("a unit boundary at or before b");
+    pieces[..pieces.len() - 1].iter().map(|p| p.1).collect()
+}
+
+/// The last block of the unit before block `b`'s, whose hash `b`'s anchor carries; `None` in
+/// the first unit.
+pub fn unit_end_before(b: u64) -> Option<u64> {
+    (b - b % UNIT_BLOCKS).checked_sub(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn levels_ending_at_follow_the_trailing_ones() {
+        assert_eq!(levels_ending_at(0), [0]);
+        assert_eq!(levels_ending_at(1), [1, 0]);
+        assert_eq!(levels_ending_at(6), [0]);
+        assert_eq!(levels_ending_at(7), [3, 2, 1, 0]);
+        assert_eq!(levels_ending_at(6499), [2, 1, 0]);
+        assert_eq!(levels_ending_at(63), [6, 5, 4, 3, 2, 1, 0]);
+        // Level 6 is the cap: block 127 ends a 128-block range, but no level-7 slice.
+        assert_eq!(levels_ending_at(127), [6, 5, 4, 3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn cover_is_whole_units_then_the_bits_of_the_rest() {
+        assert_eq!(cover(6400, 6399).unwrap(), []);
+        assert_eq!(cover(6400, 6400).unwrap(), [(0, 6400)]);
+        // The example of the review: N·U = 6400, t = 6499.
+        assert_eq!(
+            cover(6400, 6499).unwrap(),
+            [(6, 6463), (5, 6495), (2, 6499)]
+        );
+        assert_eq!(cover(0, 63).unwrap(), [(6, 63)]);
+        assert_eq!(
+            cover(0, 190).unwrap(),
+            [
+                (6, 63),
+                (6, 127),
+                (5, 159),
+                (4, 175),
+                (3, 183),
+                (2, 187),
+                (1, 189),
+                (0, 190)
+            ]
+        );
+        assert!(cover(6401, 6500).is_err());
+        assert!(cover(6400, 6398).is_err());
+    }
+
+    #[test]
+    fn every_piece_is_aligned_and_the_pieces_are_contiguous() {
+        for start in [0, 64, 6400] {
+            for len in 0..300u64 {
+                let Some(t) = (start + len).checked_sub(1) else {
+                    continue;
+                };
+                let pieces = cover(start, t).unwrap();
+                let mut next = start;
+                for p in &pieces {
+                    assert!(p.0 <= TIP_LEVEL_MAX);
+                    assert!((p.1 + 1).is_multiple_of(1 << p.0), "{p:?} is aligned");
+                    assert_eq!(piece_first(*p), next);
+                    next = p.1 + 1;
+                }
+                assert_eq!(next, start + len);
+                // At most the whole units plus six smaller pieces.
+                assert!(pieces.len() as u64 <= len / UNIT_BLOCKS + 6);
+            }
+        }
+    }
+
+    #[test]
+    fn anchors_name_the_piece_ends_before_their_block() {
+        assert_eq!(anchor_piece_ends(6400), Vec::<u64>::new());
+        assert_eq!(anchor_piece_ends(6463), Vec::<u64>::new());
+        // Block 6499 is in the unit from 6464: 36 blocks, pieces ending at 6495 and 6499.
+        assert_eq!(anchor_piece_ends(6499), [6495]);
+        assert_eq!(anchor_piece_ends(6402), [6401]);
+        assert_eq!(anchor_piece_ends(6462), [6431, 6447, 6455, 6459, 6461]);
+        assert_eq!(unit_end_before(6400), Some(6399));
+        assert_eq!(unit_end_before(63), None);
+        // A level-6 piece ends where a unit ends: its own anchor names nothing below it, and
+        // the anchor after it names it as the unit end.
+        assert_eq!(unit_end_before(6464), Some(6463));
+    }
+
+    #[test]
+    fn indices_of_pieces() {
+        assert_eq!(piece_index((0, 26_000_000)).unwrap(), 26_000_000);
+        assert_eq!(piece_index((6, 6463)).unwrap(), 100);
+        assert!(piece_index((0, 1 << 33)).is_err());
+    }
+}
