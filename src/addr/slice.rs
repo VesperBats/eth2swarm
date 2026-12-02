@@ -187,7 +187,6 @@ fn build(
 /// Builds the tip slice `piece` (`docs/address-index.md`, *Tip index*) in memory from the
 /// appearances of its blocks. `last_block_hash` is the hash of its last block, which names
 /// it on Swarm; `roles` the role set of the tip.
-#[cfg_attr(not(test), allow(dead_code))] // Used by `addr-tip` (part 2 of feature/tip-index).
 pub fn build_tip_slice(
     piece: TipPiece,
     appearances: &[Appearance],

@@ -237,6 +237,48 @@ enum Command {
         #[arg(long, default_value_t = 16)]
         concurrency: usize,
     },
+    /// Publish the tip index (docs/address-index.md, *Tip index*): the blocks after the
+    /// published finalized head, up to the newest one, block by block, named by block hash,
+    /// without TRACE. Follows the chain until stopped (or --until), resuming from --state. The
+    /// key's finalized index (addr-import) must exist: the tip continues its head.
+    AddrTip {
+        /// Private key of the SOC owner: the key of the finalized index.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
+        key: PrivateKeySigner,
+        /// Directory for the tip importer's state file (not addr-import's).
+        #[arg(long)]
+        state: std::path::PathBuf,
+        /// Immutable postage batch for the tip's records (repeatable): each block goes to the
+        /// one that expires soonest after --grace-days and a unit. Required unless the Bee
+        /// node is bee-factory (GET /wallet reports chain 1337), where it defaults to the
+        /// node's first usable immutable batch. Batches are never bought or topped up.
+        #[arg(long = "tip-batch")]
+        tip_batches: Vec<B256>,
+        /// Days a tip record must outlive its upload: the finalized importer being stopped or
+        /// behind.
+        #[arg(long, default_value_t = addr::tip_import::TIP_GRACE_DAYS)]
+        grace_days: u64,
+        /// Seconds per block of the chain, written into the tip origin.
+        #[arg(long, default_value_t = addr::stamps::SLOT_SECS, value_parser = clap::value_parser!(u64).range(1..=u32::MAX as u64))]
+        slot_secs: u64,
+        /// Seconds between two looks at the newest block (default: --slot-secs).
+        #[arg(long)]
+        poll_secs: Option<u64>,
+        /// Seconds between two looks for a newer finalized head (default: one unit).
+        #[arg(long)]
+        head_secs: Option<u64>,
+        /// Publish up to this block, then stop (default: follow the chain until stopped).
+        #[arg(long)]
+        until: Option<u64>,
+        /// Start the tip (first run, no state yet): write its origin once the first block is
+        /// out. Refused if the key already has a tip origin; a run without a state and without
+        /// --init continues the tip whose origin it finds.
+        #[arg(long)]
+        init: bool,
+        /// Blocks fetched, and chunks uploaded, in parallel.
+        #[arg(long, default_value_t = 16)]
+        concurrency: usize,
+    },
     /// Dev chains only: send traffic that exercises every kind of appearance (ETH transfers,
     /// a contract, `Transfer` logs, a busy address that spills, an EIP-7702 authorization).
     DevnetActivity {
@@ -604,6 +646,50 @@ async fn main() -> Result<()> {
                 s.owner, s.chain_id, s.units, s.head_index
             );
             print_batches(&s.batches, s.fell_back, "slices and heads", "lower slices");
+        }
+        Command::AddrTip {
+            key,
+            state,
+            tip_batches,
+            grace_days,
+            slot_secs,
+            poll_secs,
+            head_secs,
+            until,
+            init,
+            concurrency,
+        } => {
+            let opts = addr::tip_import::TipOptions {
+                state_dir: state,
+                batches: tip_batches,
+                grace_days,
+                slot_secs,
+                poll_secs: poll_secs.unwrap_or(slot_secs),
+                head_secs: head_secs.unwrap_or(slot_secs * addr::layout::UNIT_BLOCKS),
+                until,
+                concurrency,
+                init,
+            };
+            let s = addr::tip_import::run(&provider, &bee, &key, opts).await?;
+            println!(
+                "Tip index of owner {} on chain {}, roles {:#04x}, {}: {} blocks published, {} \
+                 reorgs, finalized head at {} units",
+                s.owner,
+                s.chain_id,
+                s.roles,
+                s.origin
+                    .map_or("no tip origin yet".to_string(), |o| format!(
+                        "from block {}",
+                        o.first_block
+                    )),
+                s.blocks,
+                s.reorgs,
+                s.head_units
+            );
+            if let Some((n, h)) = s.last {
+                println!("  last block {n}: {h}");
+            }
+            print_batches(&s.batches, 0, "records", "");
         }
         Command::DevnetActivity {
             key,

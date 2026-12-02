@@ -881,8 +881,9 @@ Oldest first is the same in the opposite order.
 ## Tip index (unfinalized blocks)
 
 Status: **being implemented** on `feature/tip-index`. The records, identifiers, the tip
-grid (`src/addr/tip.rs`) and the slice builder for tip slices are done, with conformance
-vectors; the importer (`addr-tip`) and the reader are not yet.
+grid (`src/addr/tip.rs`), the slice builder for tip slices (with conformance vectors) and
+the importer `ethswarm addr-tip` (`src/addr/tip_import.rs`, *Writing*) are done; the reader
+is not yet.
 
 The finalized index runs about 13–32 minutes behind the chain (*Design constraints*). The
 tip index covers the blocks after it, up to the newest block, so that a wallet shows a
@@ -962,7 +963,9 @@ On a reorg it does the same for each new canonical block from the common ancesto
 never deletes or rewrites anything. When it starts, restarts or falls behind, it first
 builds the blocks from the published finalized head's `N·U` up to `latest` in the same
 order, final blocks included: a client covers from that head, not from finality. It
-writes the tip origin once, when it first starts.
+writes the tip origin once, after the anchor of the first block it publishes, and stamps
+that same origin again on each batch it moves to, so that the origin outlives the tip's
+short-lived batches.
 
 Each block is held by one tip slice per level, seven in all, plus its anchor, and the
 finalized slices hold it again once it is final. A tip slice is needed until the published

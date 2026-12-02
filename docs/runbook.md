@@ -248,6 +248,30 @@ systemd-run --user --unit addr1-<name>-upload -p MemoryHigh=1G -p MemoryMax=2G \
     sleep 600; done'
 ```
 
+The tip index (`docs/address-index.md`, *Tip index*) covers the blocks after the published
+finalized head, block by block, without `TRACE`. It is a third process, under the same key,
+with a state directory of its own. It reads the finalized head from Swarm, so the upload
+loop above must be running, and catches up from that head whenever it starts. The first
+run takes `--init`, which writes the tip origin; later runs, and a run whose state was lost,
+go without it and continue the tip whose origin they find:
+
+```sh
+systemd-run --user --unit addr1-<name>-tip -p MemoryHigh=1G -p MemoryMax=2G \
+  --working-directory="$PWD" sh -c 'ETH2SWARM_KEY=$(cat key) exec ~/bin/ethswarm \
+    --rpc http://127.0.0.1:8645 --bee http://localhost:1735 addr-tip --state tip-state \
+    --tip-batch <this week'"'"'s batch> --tip-batch <next week'"'"'s batch> --concurrency 4 \
+    >> tip.log 2>&1'
+```
+
+Ask the owner for the tip batches (`.claude/agent/postage.md`): immutable, one per week,
+each living the week plus the tip grace period (`--grace-days`, default 3). A block's
+records go to the batch that expires soonest but still lives the grace period and one unit
+more; when none does, `addr-tip` stops with an error naming that: name the next batch and
+restart it. Errors of the node or of Bee are retried, and stop it after ten in a row.
+Gnosis passes `--slot-secs 5`, written into the tip origin. Stopping it publishes nothing
+wrong: clients only find no tip anchor for the blocks after the last one
+it published.
+
 `--follow` is refused with `--trace-index`: the files end where their export ended. A traced
 index can be extended in steps instead:
 1. Export the new blocks into the same directory, `--from <the previous --to + 1>`. A file
