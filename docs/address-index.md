@@ -30,7 +30,11 @@ mainnet nodes and their roles in the [README](../README.md#ethereum-mainnet-node
   block's body and receipts are checked against its header (`fetch.rs`). `TRACE` comes from
   Erigon's call-frame index (`tools/erigon-trace-export`, A1TR files, `--trace-index`) or
   from `trace_block` (`--traces`). Receipts before Byzantium come from a second node
-  (`--receipts-rpc`), since Erigon 3 drops their state root.
+  (`--receipts-rpc`), since Erigon 3 drops their state root. Gnosis Chain's blocks before
+  the Merge (up to 25,349,536) are sealed by AuRa: their header carries the step and the
+  signature (`auraStep`, `auraSeal`) where Ethereum's has `mixHash` and `nonce`, and is
+  hashed with them (`chain::aura_header_hash`); the seal is asked for only when a header
+  does not hash as Ethereum's.
 - **Building** (`layout.rs`, `slice.rs`, `build.rs`): the record formats, the cover math,
   slices of every level up to `L_max` with bounded memory (*Building large slices*), and
   merges deferred to the background.

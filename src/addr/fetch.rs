@@ -1,7 +1,8 @@
 //! Reading what appearance detection needs from an execution-layer JSON-RPC endpoint.
 //!
 //! Everything except the traces is verified against the block hash the node reports: the
-//! header re-hashes to it, the body matches the header's roots (`chain::fetch_verified_block`),
+//! header re-hashes to it (with its AuRa seal on Gnosis Chain before the Merge), the body
+//! matches the header's roots (`chain::fetch_verified_block`),
 //! the receipts match `receiptsRoot`, and senders are recovered from the signatures rather
 //! than taken from the node. Traces cannot be verified without re-executing the block; they
 //! are only checked to belong to this block and its transactions.
@@ -632,15 +633,7 @@ mod tests {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
-    fn mocked(responses: &[serde_json::Value]) -> alloy::providers::DynProvider {
-        let asserter = alloy::transports::mock::Asserter::new();
-        for r in responses {
-            asserter.push_success(r);
-        }
-        alloy::providers::ProviderBuilder::new()
-            .connect_mocked_client(asserter)
-            .erased()
-    }
+    use crate::chain::mocked;
 
     #[tokio::test]
     async fn receipts_before_byzantium_come_from_the_early_node() {
