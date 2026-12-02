@@ -263,16 +263,16 @@ async fn fetch_block_data_with(
                 .unwrap_or(0),
         };
         let hint = root_hint(number, byzantium, &consensus_receipts, early.is_some());
-        let e = anyhow::anyhow!(
+        let msg = format!(
             "block {number}: receipts root {receipts_root}{source} != header {}{hint}",
             block.header.receipts_root
         );
         // Without a hint the node may have answered wrong receipts only this once (Erigon 3
         // re-executes old blocks for their receipts): asking again is worth it.
         return Err(if hint.is_empty() {
-            e.context(TransientRoot)
+            anyhow::Error::new(TransientRoot(msg))
         } else {
-            e
+            anyhow::Error::msg(msg)
         });
     }
 
@@ -341,26 +341,30 @@ async fn fetch_block_data_with(
 /// Attempts per block before [`fetch_appearances`] gives up.
 const ATTEMPTS: u32 = 4;
 
-/// Whether an error is a transport failure (connection, timeout, a body that broke off), the
-/// only kind a retry can fix. Error responses, missing methods (no `trace_block`), failed
-/// verification and rejected traces fail every attempt alike.
-/// Marks a receipts-root mismatch that a second answer of the node may not have: every
-/// mismatch except the pre-Byzantium status case, which repeats (`root_hint`).
+/// A receipts-root mismatch that a second answer of the node may not have: every mismatch
+/// except the pre-Byzantium status case, which repeats (`root_hint`). Its text is the
+/// mismatch's own.
 #[derive(Debug)]
-struct TransientRoot;
+struct TransientRoot(String);
 
 impl std::fmt::Display for TransientRoot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("receipts that do not match the header (asked again)")
+        f.write_str(&self.0)
     }
 }
+
+impl std::error::Error for TransientRoot {}
 
 /// Whether [`fetch_with_retry`] asks again: a transport failure, or receipts that did not
 /// match the header root. The answer that is kept is still checked against the header.
 fn is_retryable(e: &anyhow::Error) -> bool {
-    is_transport_failure(e) || e.downcast_ref::<TransientRoot>().is_some()
+    is_transport_failure(e) || e.chain().any(|c| c.is::<TransientRoot>())
 }
 
+/// Whether an error is a transport failure (connection, timeout, a body that broke off).
+/// Error responses, missing methods (no `trace_block`), failed verification and rejected
+/// traces fail every attempt alike; of the rest only a receipts-root mismatch is asked again
+/// ([`is_retryable`]).
 fn is_transport_failure(e: &anyhow::Error) -> bool {
     e.chain().any(|c| {
         matches!(
@@ -748,8 +752,9 @@ mod tests {
 
     #[test]
     fn a_receipts_root_mismatch_without_hint_is_retried() {
-        let transient = anyhow::anyhow!("receipts root mismatch").context(TransientRoot);
-        assert!(is_retryable(&transient.context("block 7")));
+        let transient = anyhow::Error::new(TransientRoot("block 7: receipts root …".into()));
+        assert_eq!(transient.to_string(), "block 7: receipts root …");
+        assert!(is_retryable(&transient.context("slice (16, 10)")));
         assert!(!is_retryable(&anyhow::anyhow!(
             "receipts root mismatch. The node answered receipts from before Byzantium"
         )));

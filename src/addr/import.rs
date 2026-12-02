@@ -1020,11 +1020,14 @@ where
     let mut state = match existing {
         Some(s) => {
             if s.backfilling {
-                info!(
-                    units = s.n0,
-                    first_block = s.first_unit * UNIT_BLOCKS,
-                    "resuming the unfinished backfill as it started"
-                );
+                // With progress, `backfill` says where it continues instead.
+                if s.backfill_progress.is_none() {
+                    info!(
+                        units = s.n0,
+                        first_block = s.first_unit * UNIT_BLOCKS,
+                        "resuming the unfinished backfill as it started"
+                    );
+                }
                 backfill(&ctx, s.n0, roles, dir, Some(s)).await?
             } else {
                 s
@@ -1222,6 +1225,8 @@ async fn backfill<P: Provider + Clone + 'static>(
                     ctx.first_unit
                 );
                 info!(
+                    units = target,
+                    first_block = ctx.first_unit * UNIT_BLOCKS,
                     done = p.slices,
                     of = slices.len(),
                     level = p.last_slice.0,
