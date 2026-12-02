@@ -308,6 +308,32 @@ ETH2SWARM_ADDR_SORT_BUFFER_BYTES=180 $BIN --bee http://127.0.0.1:9 addr-import \
 rm -rf "$ONE_DIR"
 echo "ok: an index exported without a Bee node, through two crashes, uploads, resumes its upload and verifies (slice (2, 0) root $EXPORTED)"
 
+echo "== an exported backfill stopped after each slice continues there and writes the same log"
+# 7 units: a backfill of three slices, (2, 0), (1, 2) and (0, 6). The same key exports them
+# once without a stop and once stopped after the first and second slice, with the records of
+# a slice cut off mid-way after the second stop: the logs must be byte for byte the same.
+BF_KEY=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+BF_ROOT=$(mktemp -d)
+bf_import() {
+  $BIN --bee http://127.0.0.1:9 addr-import --key "$BF_KEY" --state "$BF_ROOT/$1-state" \
+    --out "$BF_ROOT/$1-out" --units 7 "${TRACE_FLAG[@]}" "${@:2}"
+}
+bf_import whole --init >/dev/null || { echo "FAIL: backfill export without a stop"; exit 1; }
+if ETH2SWARM_ADDR_FAILPOINT=backfill-slice bf_import stopped --init >/dev/null 2>&1; then
+  echo "FAIL: failpoint backfill-slice did not stop the exported backfill"; exit 1
+fi
+OUT=$(ETH2SWARM_ADDR_FAILPOINT=backfill-slice RUST_LOG=info bf_import stopped 2>&1) \
+  && { echo "FAIL: failpoint backfill-slice did not stop the resumed backfill"; exit 1; }
+echo "$OUT" | sed 's/\x1b\[[0-9;]*m//g' | grep -q "continuing the backfill after its last finished slice.*done=1" \
+  || { echo "FAIL: the resumed backfill did not continue after its first slice: $OUT"; exit 1; }
+head -c 1500 /dev/urandom >> "$BF_ROOT/stopped-out/addr1.log"
+OUT=$(RUST_LOG=info bf_import stopped 2>&1) || { echo "FAIL: finishing the stopped backfill"; echo "$OUT"; exit 1; }
+echo "$OUT" | sed 's/\x1b\[[0-9;]*m//g' | grep -q "continuing the backfill.*done=2" || { echo "FAIL: the backfill did not continue after its second slice: $OUT"; exit 1; }
+cmp "$BF_ROOT/whole-out/addr1.log" "$BF_ROOT/stopped-out/addr1.log" \
+  || { echo "FAIL: the resumed backfill's export differs from the one never stopped"; exit 1; }
+rm -rf "$BF_ROOT"
+echo "ok: the exported backfill continued after each finished slice and wrote the same log"
+
 if [ "$CHAIN_ID" = 1337 ] || [ "$CHAIN_ID" = 31337 ]; then
   echo "== address index with traffic: devnet-activity, import, lookups checked against the chain"
   # Public Foundry dev keys #0 (sender) and #2 (EIP-7702 authority), dev chains only.

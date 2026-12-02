@@ -60,8 +60,7 @@ mainnet nodes and their roles in the [README](../README.md#ethereum-mainnet-node
 - **In the reader:** the page search of a paged bucket, stopping a lookup when the screen
   is full, and the time-based head estimate. Spill files are read whole up to 256 MB and
   page by page above it.
-- **In the importer:** a backfill that resumes per slice (a stopped backfill starts over),
-  and `--follow` with a frame index (a traced index is extended in steps instead).
+- **In the importer:** `--follow` with a frame index (a traced index is extended in steps instead).
 - **Proofs of completeness:** a design sketch is proposed in PR #41 (open).
 - **The tip index** (blocks not final yet, named by block hash): a design sketch, *Tip index
   (unfinalized blocks)* below.
@@ -420,8 +419,11 @@ covers and merges; only the slices that hold nothing are left out:
   does too. `N0 > S`.
 - The backfill writes the slices of the cover of `[0, N0)` that end after `S`; every later
   unit and merge proceeds as above. The importer records `S` and `N0` before the first
-  upload, and a backfill that fails is repeated with exactly those: the slice the start
-  falls into depends on `S`, its identifiers do not, and they are written once. A merge the start falls into holds its units from `S`
+  upload, and a backfill that fails is continued with exactly those: the slice the start
+  falls into depends on `S`, its identifiers do not, and they are written once. The
+  importer saves its state after every slice of the backfill, and a run after a failure
+  continues after the last slice it finished; the records of a slice it stopped in are
+  written again, identically. A merge the start falls into holds its units from `S`
   on, so it still holds exactly the entries of the slices it replaces.
 - A client reads what an incremental sync from unit `S` would read: the slices of the
   resolved cover that end after `S`. It reports the blocks before `S·U` as **not covered**,

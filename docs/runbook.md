@@ -33,8 +33,8 @@ Replace them elsewhere.
 - **Disk:** a full run peaks at about 1.3 TB (the export directory, sort runs, the frame
   index). Check `df -h ~` first.
 - **User units outlive a logout only with lingering on.** Without it, every `--user` unit
-  below stops with the last session, and the full backfill starts over. On the nuc it is on
-  (`loginctl show-user $USER -p Linger` says `Linger=yes`); elsewhere run
+  below stops with the last session, and the backfill loses the slice it was building. On
+  the nuc it is on (`loginctl show-user $USER -p Linger` says `Linger=yes`); elsewhere run
   `loginctl enable-linger $USER` once.
 - **A failed unit keeps its name.** A unit that exited with an error, or was killed at
   `MemoryMax`, stays loaded as *failed*, and `systemd-run --unit` with the same name is
@@ -167,9 +167,12 @@ off the command line systemd records.
 - **Timing:** about 35–40 blocks/s at concurrency 4 on today's nuc. A month takes about
   1 h 45 min. The full history takes about 4–8 days, likely less with 64 GB and a higher
   concurrency.
-- **The backfill saves no progress per slice.** A run that stops, from a reboot or a kill,
-  repeats the whole backfill when it resumes: "resuming the unfinished backfill as it
-  started". Plan the full run so it is not interrupted.
+- **The backfill resumes per slice.** The state is saved after every slice, and the export
+  committed up to its end. A run that stops, from a reboot, a kill or a failed block, loses
+  only the slice it was building: the next run logs "continuing the backfill after its last
+  finished slice" and truncates the export to that slice's end. A level-16 slice takes
+  1 to 27 hours on the nuc. A state from an importer before this has no slice progress, so
+  its backfill still starts over once.
 - **Progress:** `tail -f import.log` shows one line per backfill slice, then one per head.
 - **Without traces:** leave out `--trace-index` (and `--receipts-rpc` if the start is after
   Byzantium). `--traces` would read `trace_block` instead, which is exact for everything
@@ -356,7 +359,6 @@ curl -s localhost:1735/wallet | python3 -c 'import json,sys; print(json.load(sys
 
 ## Open, as of 2026-11-22
 
-- **Per-slice resume for the backfill,** so a multi-day import survives an interruption.
 - **`--follow` with a frame index** (an export that keeps up, and an import that re-reads
   its files).
 - **A Bee node on Swarm mainnet,** and its funding, for publishing the full index.

@@ -145,6 +145,11 @@ pub struct State {
     /// the start falls into depends on the start, and its identifiers do not.
     #[serde(default)]
     pub backfilling: bool,
+    /// How far that backfill got: a run after a failure continues after the last slice it
+    /// finished instead of starting over. `None` in a state from before this was recorded
+    /// (that backfill starts over) and outside a backfill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backfill_progress: Option<BackfillProgress>,
     /// Where the index's `TRACE` comes from ([`trace_source`]), fixed by the first run: slices
     /// from different sources (or from `trace_block` under the earlier `TRACE` rule, which
     /// left out failed creations) must not be mixed in one index.
@@ -156,6 +161,19 @@ pub struct State {
     /// them).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub batches: Vec<B256>,
+}
+
+/// The slices of an unfinished backfill published so far ([`State::backfill_progress`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackfillProgress {
+    /// How many slices of the backfill's cover ([`backfill_slices`]) are published, from its
+    /// first on.
+    pub slices: usize,
+    /// The last of them, checked against the cover on resume.
+    pub last_slice: SliceId,
+    /// Its last block: the parent the next slice must continue, and head 0's block.
+    pub last_hash: B256,
+    pub last_timestamp: u64,
 }
 
 /// The name a state records for a `TRACE` source: `None` without traces.
@@ -256,8 +274,8 @@ impl StateLock {
 }
 
 /// Test hook: `ETH2SWARM_ADDR_FAILPOINT=before-head-upload` or `after-head-upload` makes a run
-/// stop around a head upload, `backfill-slice` after the first slice of a backfill, as a crash
-/// would (used by `scripts/e2e-bee-factory.sh`).
+/// stop around a head upload, `backfill-slice` after a backfill's next slice is saved, as a
+/// crash would (used by `scripts/e2e-bee-factory.sh`).
 fn failpoint(name: &str) -> Result<()> {
     match std::env::var("ETH2SWARM_ADDR_FAILPOINT") {
         Ok(v) if v == name => bail!("failpoint {name}"),
@@ -1007,7 +1025,7 @@ where
                     first_block = s.first_unit * UNIT_BLOCKS,
                     "resuming the unfinished backfill as it started"
                 );
-                backfill(&ctx, s.n0, roles, dir, s.batches.clone()).await?
+                backfill(&ctx, s.n0, roles, dir, Some(s)).await?
             } else {
                 s
             }
@@ -1020,7 +1038,7 @@ where
                  this key has not published another one",
                 signer.address()
             );
-            backfill(&ctx, target, roles, dir, Vec::new()).await?
+            backfill(&ctx, target, roles, dir, None).await?
         }
         None => {
             // An origin under this key means an index exists: a second backfill would write
@@ -1050,7 +1068,7 @@ where
                     signer.address()
                 ),
             }
-            backfill(&ctx, target, roles, dir, Vec::new()).await?
+            backfill(&ctx, target, roles, dir, None).await?
         }
     };
     // A head saved but perhaps not uploaded (the previous run stopped in between).
@@ -1164,17 +1182,19 @@ fn backfill_slices(target: u64, first_unit: u64, max_level: u8) -> Result<Vec<Sl
 /// First run: publishes the slices of the cover of `[0, target)` that hold units from the
 /// index's start on (every other past slice would never be read), then head update 0 and the
 /// origin, written ahead like every head. The start and `target` are saved before the first
-/// upload, and a run after a failure resumes with them ([`State::backfilling`]), keeping the
-/// `batches` the failed run recorded.
+/// upload, and the state again after every slice (for an export, this commits its log up to
+/// the slice's end). A run after a failure passes the saved state as `resumed`: it keeps the
+/// start, `target` and `batches`, and continues after the last slice it finished
+/// ([`State::backfill_progress`]); records of a slice it stopped in are written again.
 async fn backfill<P: Provider + Clone + 'static>(
     ctx: &Ctx<P>,
     target: u64,
     roles: u8,
     dir: &Path,
-    batches: Vec<B256>,
+    resumed: Option<State>,
 ) -> Result<State> {
     let slices = backfill_slices(target, ctx.first_unit, ctx.max_level)?;
-    let mut state = State {
+    let fresh = |batches| State {
         chain_id: ctx.chain_id,
         owner: ctx.signer.address(),
         roles,
@@ -1186,25 +1206,61 @@ async fn backfill<P: Provider + Clone + 'static>(
         prepared: None,
         export_len: None,
         backfilling: true,
+        backfill_progress: None,
         trace_source: trace_source(&ctx.traces),
         batches,
     };
+    let mut state = match resumed {
+        Some(s) => match &s.backfill_progress {
+            Some(p) => {
+                ensure!(
+                    (1..=slices.len()).contains(&p.slices) && slices[p.slices - 1] == p.last_slice,
+                    "the state's backfill finished {} slices up to {:?}, which is not where the \
+                     cover of {target} units from unit {} has one",
+                    p.slices,
+                    p.last_slice,
+                    ctx.first_unit
+                );
+                info!(
+                    done = p.slices,
+                    of = slices.len(),
+                    level = p.last_slice.0,
+                    index = p.last_slice.1,
+                    "continuing the backfill after its last finished slice"
+                );
+                s
+            }
+            None => fresh(s.batches),
+        },
+        None => fresh(Vec::new()),
+    };
     ctx.save(&mut state, dir)?;
-    let (mut parent, mut last) = (None, None);
-    for s in slices {
+    let (done, mut last) = match &state.backfill_progress {
+        Some(p) => (
+            p.slices,
+            Some(Published {
+                last_hash: p.last_hash,
+                last_timestamp: p.last_timestamp,
+            }),
+        ),
+        None => (0, None),
+    };
+    for (i, s) in slices.into_iter().enumerate().skip(done) {
         info!(level = s.0, index = s.1, "backfill");
+        let parent = last.as_ref().map(|l| l.last_hash);
         let f = ctx.publish(s, parent, None, target).await?;
-        failpoint("backfill-slice")?;
-        parent = Some(f.last_hash);
         state.unit_hashes.insert(units(s).end - 1, f.last_hash);
+        state.backfill_progress = Some(BackfillProgress {
+            slices: i + 1,
+            last_slice: s,
+            last_hash: f.last_hash,
+            last_timestamp: f.last_timestamp,
+        });
+        // The slice survives a failure: with a Bee node, the batches it was stamped with are
+        // recorded; an export's log is synced and committed up to its end.
+        ctx.save(&mut state, dir)?;
+        failpoint("backfill-slice")?;
         last = Some(f);
-        if let Sink::Bee { stamps, .. } = &ctx.sink {
-            // The batches this slice was stamped with survive a failure: a resumed backfill
-            // starts again from the state's start and target, and keeps its batches. (An
-            // export is saved only at the end: saving commits its log.)
-            record_batches(&mut state.batches, stamps.used().into_keys());
-            state.save(dir)?;
-        }
     }
     let last = last.expect("a cover of at least one unit");
     state.prepared = Some(HeadRecord {
@@ -1215,6 +1271,7 @@ async fn backfill<P: Provider + Clone + 'static>(
         pending: Vec::new(),
     });
     state.backfilling = false;
+    state.backfill_progress = None;
     // From here on the origin's N0 is fixed: a later run publishes this head, never another.
     ctx.save(&mut state, dir)?;
     info!(
@@ -1388,6 +1445,7 @@ mod tests {
             }),
             export_len: None,
             backfilling: false,
+            backfill_progress: None,
             trace_source: None,
             batches: vec![B256::repeat_byte(3)],
         };
@@ -1453,5 +1511,52 @@ mod tests {
         s3.prune(130);
         assert!(s3.unit_hash(127).is_ok());
         assert!(s3.unit_hash(4).is_err());
+    }
+
+    #[test]
+    fn backfill_progress_is_saved_and_an_older_state_has_none() {
+        let dir = std::env::temp_dir().join(format!("addr-progress-test-{}", std::process::id()));
+        let mut s = State {
+            chain_id: 100,
+            owner: Address::repeat_byte(1),
+            roles: 0xff,
+            first_unit: 0,
+            n0: 773_817,
+            units: 773_817,
+            schedule: Schedule::default(),
+            unit_hashes: BTreeMap::new(),
+            prepared: None,
+            export_len: Some(46_890_741_812),
+            backfilling: true,
+            backfill_progress: Some(BackfillProgress {
+                slices: 10,
+                last_slice: (16, 9),
+                last_hash: B256::repeat_byte(4),
+                last_timestamp: 1_700_000_000,
+            }),
+            trace_source: Some("index".into()),
+            batches: vec![],
+        };
+        s.save(&dir).unwrap();
+        assert_eq!(State::load(&dir).unwrap(), Some(s.clone()));
+
+        // A state written before progress was recorded loads without it: that backfill
+        // starts over, as it did then. Outside a backfill the field is not written.
+        s.backfill_progress = None;
+        s.save(&dir).unwrap();
+        let json = std::fs::read_to_string(dir.join(STATE_FILE)).unwrap();
+        assert!(!json.contains("backfill_progress"), "{json}");
+        assert_eq!(State::load(&dir).unwrap(), Some(s));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_cover_a_resumed_backfill_checks_its_progress_against() {
+        // The full Gnosis export: 773,817 units from genesis, level 16 at most.
+        let slices = backfill_slices(773_817, 0, 16).unwrap();
+        assert_eq!(&slices[..2], &[(16, 0), (16, 1)]);
+        assert_eq!(slices[10], (16, 10));
+        // The same arguments give the same cover, which a resumed run relies on.
+        assert_eq!(slices, backfill_slices(773_817, 0, 16).unwrap());
     }
 }
