@@ -240,12 +240,14 @@ async fn fetch_block_data_with(
     let (receipts, traces) = tokio::try_join!(receipts_fut, traces_fut)?;
 
     let txs = &block.body.transactions;
-    ensure!(
-        txs.len() == receipts.len(),
-        "block {number}: {} transactions but {} receipts",
-        txs.len(),
-        receipts.len()
-    );
+    if txs.len() != receipts.len() {
+        // As a wrong root: an answer the node may not give again.
+        return Err(anyhow::Error::new(WrongReceipts(format!(
+            "block {number}: {} transactions but {} receipts{source}",
+            txs.len(),
+            receipts.len()
+        ))));
+    }
     let consensus_receipts: Vec<_> = receipts
         .iter()
         .map(|r| r.inner.clone().into_primitives_receipt())
@@ -270,7 +272,7 @@ async fn fetch_block_data_with(
         // Without a hint the node may have answered wrong receipts only this once (Erigon 3
         // re-executes old blocks for their receipts): asking again is worth it.
         return Err(if hint.is_empty() {
-            anyhow::Error::new(TransientRoot(msg))
+            anyhow::Error::new(WrongReceipts(msg))
         } else {
             anyhow::Error::msg(msg)
         });
@@ -338,33 +340,60 @@ async fn fetch_block_data_with(
     })
 }
 
-/// Attempts per block before [`fetch_appearances`] gives up.
+/// Attempts per block before [`fetch_appearances`] gives up after transport failures, with
+/// pauses of 1, 2 and 4 s: a dropped connection.
 const ATTEMPTS: u32 = 4;
 
-/// A receipts-root mismatch that a second answer of the node may not have: every mismatch
-/// except the pre-Byzantium status case, which repeats (`root_hint`). Its text is the
-/// mismatch's own.
-#[derive(Debug)]
-struct TransientRoot(String);
+/// Attempts per block after receipts that do not match the block ([`WrongReceipts`]), with
+/// pauses of 10, 20, 40, 80 and 160 s: about 5 minutes. A node that answers them while it
+/// catches up after a stall (Erigon 3 at Gnosis block 44,690,782, 2026-12-02, about three
+/// minutes behind) may do so for more than one answer; a pause costs nothing next to the
+/// slice a failure loses.
+const RECEIPT_ATTEMPTS: u32 = 6;
+const RECEIPT_PAUSE_SECS: u64 = 10;
 
-impl std::fmt::Display for TransientRoot {
+/// Receipts a second answer of the node may not have: a receipts-root mismatch (every one
+/// except the pre-Byzantium status case, which repeats: `root_hint`) or a receipt count that
+/// is not the block's. A missing answer ("no receipts for block") is not one: a node that
+/// does not keep the block answers it every time. Its text is the mismatch's own.
+#[derive(Debug)]
+struct WrongReceipts(String);
+
+impl std::fmt::Display for WrongReceipts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl std::error::Error for TransientRoot {}
+impl std::error::Error for WrongReceipts {}
 
 /// Whether [`fetch_with_retry`] asks again: a transport failure, or receipts that did not
-/// match the header root. The answer that is kept is still checked against the header.
+/// match the block ([`WrongReceipts`]). The answer that is kept is still checked against the
+/// header.
 fn is_retryable(e: &anyhow::Error) -> bool {
-    is_transport_failure(e) || e.chain().any(|c| c.is::<TransientRoot>())
+    is_transport_failure(e) || is_wrong_receipts(e)
+}
+
+fn is_wrong_receipts(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<WrongReceipts>())
+}
+
+/// The attempts allowed for error `e` and the pause after attempt `attempt` (from 1).
+fn retry_policy(e: &anyhow::Error, attempt: u32) -> (u32, std::time::Duration) {
+    if is_wrong_receipts(e) {
+        (
+            RECEIPT_ATTEMPTS,
+            std::time::Duration::from_secs(RECEIPT_PAUSE_SECS << (attempt - 1)),
+        )
+    } else {
+        (ATTEMPTS, std::time::Duration::from_secs(1 << (attempt - 1)))
+    }
 }
 
 /// Whether an error is a transport failure (connection, timeout, a body that broke off).
 /// Error responses, missing methods (no `trace_block`), failed verification and rejected
-/// traces fail every attempt alike; of the rest only a receipts-root mismatch is asked again
-/// ([`is_retryable`]).
+/// traces fail every attempt alike; of the rest only receipts that do not match the block are
+/// asked again ([`is_retryable`]).
 fn is_transport_failure(e: &anyhow::Error) -> bool {
     e.chain().any(|c| {
         matches!(
@@ -374,10 +403,10 @@ fn is_transport_failure(e: &anyhow::Error) -> bool {
     })
 }
 
-/// [`fetch_block_data`], retried with growing pauses (1, 2, 4 s) after a transport failure
-/// or receipts that do not match the header root ([`is_retryable`]), so that one dropped
-/// connection or one wrong answer of a busy node does not lose a window of thousands of
-/// blocks. Any other error is returned at once.
+/// [`fetch_block_data`], retried with growing pauses after a transport failure (1, 2, 4 s) or
+/// receipts that do not match the block (10 s up to 160 s, [`retry_policy`]), so that one
+/// dropped connection or a few wrong answers of a busy node do not lose a window of thousands
+/// of blocks. Any other error is returned at once.
 async fn fetch_with_retry<P: Provider>(
     provider: &P,
     number: u64,
@@ -387,9 +416,10 @@ async fn fetch_with_retry<P: Provider>(
     loop {
         match fetch_block_data(provider, number, traces).await {
             Ok(data) => return Ok(data),
-            Err(e) if attempt < ATTEMPTS && is_retryable(&e) => {
-                tracing::warn!("block {number}, attempt {attempt}/{ATTEMPTS}: {e:#}");
-                tokio::time::sleep(std::time::Duration::from_secs(1 << (attempt - 1))).await;
+            Err(e) if is_retryable(&e) && attempt < retry_policy(&e, attempt).0 => {
+                let (max, pause) = retry_policy(&e, attempt);
+                tracing::warn!("block {number}, attempt {attempt}/{max}: {e:#}");
+                tokio::time::sleep(pause).await;
                 attempt += 1;
             }
             Err(e) => return Err(e),
@@ -693,6 +723,35 @@ mod tests {
             e.contains("pass --receipts-rpc") && !e.contains("from --receipts-rpc"),
             "{e}"
         );
+        // That mismatch repeats on every answer: not asked again.
+        let main = mocked(&[block.clone(), erigon.clone(), serde_json::json!("0x1")]);
+        let e = fetch_block_data_with(&main, None, 999_425, false)
+            .await
+            .unwrap_err();
+        assert!(!is_retryable(&e), "{e:#}");
+        // The same answer on a chain without blocks before Byzantium (Gnosis): no hint, so
+        // wrong receipts the node may not give again, asked again; the text is the mismatch.
+        let main = mocked(&[block.clone(), erigon.clone(), serde_json::json!("0x64")]);
+        let e = fetch_block_data_with(&main, None, 999_425, false)
+            .await
+            .unwrap_err();
+        assert!(is_retryable(&e), "{e:#}");
+        assert!(
+            e.to_string().starts_with("block 999425: receipts root"),
+            "{e}"
+        );
+        // A receipt missing from the answer: asked again too.
+        let mut short = erigon.clone();
+        short.as_array_mut().unwrap().clear();
+        let main = mocked(&[block.clone(), short]);
+        let e = fetch_block_data_with(&main, None, 999_425, false)
+            .await
+            .unwrap_err();
+        assert!(is_retryable(&e), "{e:#}");
+        assert!(
+            e.to_string().contains("1 transactions but 0 receipts"),
+            "{e}"
+        );
         // The early node drops the roots too: named, and told to be another node.
         let main = mocked(std::slice::from_ref(&block));
         let e = format!(
@@ -728,7 +787,7 @@ mod tests {
     }
 
     #[test]
-    fn only_transport_failures_are_retried() {
+    fn what_is_a_transport_failure() {
         let local: anyhow::Error = anyhow::Error::from(TransportError::<
             Box<serde_json::value::RawValue>,
         >::UnsupportedFeature("x"));
@@ -751,13 +810,27 @@ mod tests {
     }
 
     #[test]
-    fn a_receipts_root_mismatch_without_hint_is_retried() {
-        let transient = anyhow::Error::new(TransientRoot("block 7: receipts root …".into()));
-        assert_eq!(transient.to_string(), "block 7: receipts root …");
-        assert!(is_retryable(&transient.context("slice (16, 10)")));
-        assert!(!is_retryable(&anyhow::anyhow!(
-            "receipts root mismatch. The node answered receipts from before Byzantium"
-        )));
+    fn wrong_receipts_are_retried_longer() {
+        let wrong = anyhow::Error::new(WrongReceipts("block 7: receipts root …".into()));
+        assert_eq!(wrong.to_string(), "block 7: receipts root …");
+        let wrong = wrong.context("slice (16, 10)");
+        assert!(is_retryable(&wrong));
+        assert_eq!(
+            retry_policy(&wrong, 1),
+            (6, std::time::Duration::from_secs(10))
+        );
+        assert_eq!(
+            retry_policy(&wrong, 5),
+            (6, std::time::Duration::from_secs(160))
+        );
+        let dropped: anyhow::Error = TransportError::<Box<serde_json::value::RawValue>>::Transport(
+            alloy::transports::TransportErrorKind::BackendGone,
+        )
+        .into();
+        assert_eq!(
+            retry_policy(&dropped, 3),
+            (4, std::time::Duration::from_secs(4))
+        );
     }
     use alloy::consensus::{SignableTransaction, Signed, TxLegacy};
     use alloy::primitives::{Signature, TxKind, U256};

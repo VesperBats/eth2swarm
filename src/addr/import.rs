@@ -141,8 +141,9 @@ pub struct State {
     #[serde(default)]
     pub export_len: Option<u64>,
     /// A backfill of `n0` units from `first_unit` has started and not finished. Saved before
-    /// its first upload, so that a run after a failure repeats exactly that backfill: a slice
-    /// the start falls into depends on the start, and its identifiers do not.
+    /// its first upload, so that a run after a failure continues exactly that backfill
+    /// ([`Self::backfill_progress`]): a slice the start falls into depends on the start, and
+    /// its identifiers do not.
     #[serde(default)]
     pub backfilling: bool,
     /// How far that backfill got: a run after a failure continues after the last slice it
@@ -274,8 +275,9 @@ impl StateLock {
 }
 
 /// Test hook: `ETH2SWARM_ADDR_FAILPOINT=before-head-upload` or `after-head-upload` makes a run
-/// stop around a head upload, `backfill-slice` after a backfill's next slice is saved, as a
-/// crash would (used by `scripts/e2e-bee-factory.sh`).
+/// stop around a head upload, `backfill-slice` after a backfill's next slice is saved and
+/// `backfill-slice-unsaved` after it is written but before it is saved, as a crash would (used
+/// by `scripts/e2e-bee-factory.sh`).
 fn failpoint(name: &str) -> Result<()> {
     match std::env::var("ETH2SWARM_ADDR_FAILPOINT") {
         Ok(v) if v == name => bail!("failpoint {name}"),
@@ -759,8 +761,8 @@ async fn finalized_units(provider: &impl Provider) -> Result<(u64, u64)> {
 
 /// With `TRACE` from a frame index: refuses the run unless the files cover the blocks of
 /// units `first_unit..units` without a gap, before anything is fetched (a block found
-/// uncovered only when it is reached would end a backfill after days, and the next run would
-/// repeat it). `done` units are imported already: a smaller `--units` cannot help those.
+/// uncovered only when it is reached would end a backfill after days, and lose the slice it
+/// was in). `done` units are imported already: a smaller `--units` cannot help those.
 fn check_coverage(index: &TraceIndex, first_unit: u64, units: u64, done: u64) -> Result<()> {
     // Adjoining files as one run: a mainnet export has hundreds of files and few gaps.
     let mut runs: Vec<(u64, u64)> = Vec::new();
@@ -1182,6 +1184,36 @@ fn backfill_slices(target: u64, first_unit: u64, max_level: u8) -> Result<Vec<Sl
     Ok(slices)
 }
 
+/// Where a resumed backfill continues: the index in its cover `slices` after the last slice
+/// `progress` says is done. Refused unless that slice is where the cover has it, and the
+/// state's `unit_hashes` hold the same last block for it (a damaged or edited state is caught
+/// before the next slice is fetched, not after).
+fn resume_at(
+    slices: &[SliceId],
+    progress: &BackfillProgress,
+    unit_hashes: &BTreeMap<u64, B256>,
+) -> Result<usize> {
+    let p = progress;
+    ensure!(
+        (1..=slices.len()).contains(&p.slices) && slices[p.slices - 1] == p.last_slice,
+        "the state's backfill finished {} slices up to {:?}, which is not where its cover of \
+         {} slices has one",
+        p.slices,
+        p.last_slice,
+        slices.len()
+    );
+    let unit = units(p.last_slice).end - 1;
+    ensure!(
+        unit_hashes.get(&unit) == Some(&p.last_hash),
+        "the state's backfill ends slice {:?} in block {}, its unit hashes say {:?} for unit \
+         {unit}",
+        p.last_slice,
+        p.last_hash,
+        unit_hashes.get(&unit)
+    );
+    Ok(p.slices)
+}
+
 /// First run: publishes the slices of the cover of `[0, target)` that hold units from the
 /// index's start on (every other past slice would never be read), then head update 0 and the
 /// origin, written ahead like every head. The start and `target` are saved before the first
@@ -1216,14 +1248,8 @@ async fn backfill<P: Provider + Clone + 'static>(
     let mut state = match resumed {
         Some(s) => match &s.backfill_progress {
             Some(p) => {
-                ensure!(
-                    (1..=slices.len()).contains(&p.slices) && slices[p.slices - 1] == p.last_slice,
-                    "the state's backfill finished {} slices up to {:?}, which is not where the \
-                     cover of {target} units from unit {} has one",
-                    p.slices,
-                    p.last_slice,
-                    ctx.first_unit
-                );
+                resume_at(&slices, p, &s.unit_hashes)
+                    .with_context(|| format!("resuming the backfill of {target} units"))?;
                 info!(
                     units = target,
                     first_block = ctx.first_unit * UNIT_BLOCKS,
@@ -1254,6 +1280,7 @@ async fn backfill<P: Provider + Clone + 'static>(
         info!(level = s.0, index = s.1, "backfill");
         let parent = last.as_ref().map(|l| l.last_hash);
         let f = ctx.publish(s, parent, None, target).await?;
+        failpoint("backfill-slice-unsaved")?;
         state.unit_hashes.insert(units(s).end - 1, f.last_hash);
         state.backfill_progress = Some(BackfillProgress {
             slices: i + 1,
@@ -1556,12 +1583,34 @@ mod tests {
     }
 
     #[test]
-    fn the_cover_a_resumed_backfill_checks_its_progress_against() {
+    fn a_resumed_backfill_continues_only_after_a_slice_of_its_cover() {
         // The full Gnosis export: 773,817 units from genesis, level 16 at most.
         let slices = backfill_slices(773_817, 0, 16).unwrap();
         assert_eq!(&slices[..2], &[(16, 0), (16, 1)]);
-        assert_eq!(slices[10], (16, 10));
-        // The same arguments give the same cover, which a resumed run relies on.
-        assert_eq!(slices, backfill_slices(773_817, 0, 16).unwrap());
+        let at = |n: usize, last: SliceId, hash: B256, hashes: &[(u64, B256)]| {
+            let p = BackfillProgress {
+                slices: n,
+                last_slice: last,
+                last_hash: hash,
+                last_timestamp: 0,
+            };
+            resume_at(&slices, &p, &hashes.iter().copied().collect())
+        };
+        let h = B256::repeat_byte(7);
+        let end = |s: SliceId| units(s).end - 1;
+        // The two ends: after the first slice, and after the last (only head 0 is left).
+        assert_eq!(at(1, (16, 0), h, &[(end((16, 0)), h)]).unwrap(), 1);
+        let last = *slices.last().unwrap();
+        assert_eq!(
+            at(slices.len(), last, h, &[(end(last), h)]).unwrap(),
+            slices.len()
+        );
+        // Refused: nothing done, past the cover, another slice, a hash the units disagree on
+        // or do not have.
+        assert!(at(0, (16, 0), h, &[(end((16, 0)), h)]).is_err());
+        assert!(at(slices.len() + 1, last, h, &[(end(last), h)]).is_err());
+        assert!(at(2, (16, 0), h, &[(end((16, 0)), h)]).is_err());
+        assert!(at(1, (16, 0), h, &[(end((16, 0)), B256::ZERO)]).is_err());
+        assert!(at(1, (16, 0), h, &[]).is_err());
     }
 }

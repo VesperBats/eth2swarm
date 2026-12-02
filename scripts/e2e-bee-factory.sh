@@ -196,12 +196,18 @@ lm_import() {
 lm_verify() {
   $BIN --bee "$READ_BEE" addr-verify --owner "$LM_OWNER" --chain-id "$CHAIN_ID" --units "$1"
 }
-# The backfill stops after its first and only slice is saved; the next run, without
-# --from-block, must finish the same backfill from block 64 (head 0 and the origin), not start
-# another from genesis. Continuing after a slice is checked with an export below.
-if ETH2SWARM_ADDR_FAILPOINT=backfill-slice lm_import --init --from-block 64 --units 2 >/dev/null 2>&1; then
-  echo "FAIL: failpoint backfill-slice did not stop the backfill"; exit 1
+# The backfill stops inside its first and only slice (written, not saved): the next run,
+# without --from-block, must start the same backfill again from block 64, not another from
+# genesis. It stops after that slice is saved, and the run after it publishes head 0 and the
+# origin from the saved slice. Continuing after a slice is checked with an export below.
+if ETH2SWARM_ADDR_FAILPOINT=backfill-slice-unsaved lm_import --init --from-block 64 --units 2 >/dev/null 2>&1; then
+  echo "FAIL: failpoint backfill-slice-unsaved did not stop the backfill"; exit 1
 fi
+OUT=$(ETH2SWARM_ADDR_FAILPOINT=backfill-slice RUST_LOG=info lm_import --init --units 2 2>&1 | sed 's/\x1b\[[0-9;]*m//g') || true
+echo "$OUT" | grep -q "resuming the unfinished backfill as it started.*first_block=64" \
+  || { echo "FAIL: the backfill stopped in its first slice did not start again from block 64: $OUT"; exit 1; }
+echo "$OUT" | grep -q "failpoint backfill-slice" \
+  || { echo "FAIL: failpoint backfill-slice did not stop the backfill: $OUT"; exit 1; }
 OUT=$(lm_import --init --units 2) || { echo "FAIL: resuming the stopped backfill"; echo "$OUT"; exit 1; }
 LM_OWNER=$(echo "$OUT" | awk '/^Address index of owner/ {print $5}')
 # Unit 4 defers (2, 0), which holds units 1..4 here and is built with no parent; unit 5's
@@ -311,9 +317,9 @@ echo "ok: an index exported without a Bee node, through two crashes, uploads, re
 
 echo "== an exported backfill stopped after each slice continues there and writes the same log"
 # 5 units (all the script waits to be final): a backfill of two slices, (2, 0) and (0, 4).
-# The same key exports them once without a stop and once stopped after each slice, with the
-# records of a slice cut off mid-way after the first stop: the logs must be byte for byte the
-# same.
+# The same key exports them once without a stop, and once stopped inside the first slice
+# (before any progress is saved: the export starts over from 0), after each slice, and with
+# the records of a slice cut off mid-way: the logs must be byte for byte the same.
 BF_KEY=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
 BF_ROOT=$(mktemp -d)
 bf_import() {
@@ -321,12 +327,19 @@ bf_import() {
     --out "$BF_ROOT/$1-out" --units 5 "${TRACE_FLAG[@]}" "${@:2}"
 }
 bf_import whole --init >/dev/null || { echo "FAIL: backfill export without a stop"; exit 1; }
-if ETH2SWARM_ADDR_FAILPOINT=backfill-slice bf_import stopped --init >/dev/null 2>&1; then
-  echo "FAIL: failpoint backfill-slice did not stop the exported backfill"; exit 1
+if ETH2SWARM_ADDR_FAILPOINT=backfill-slice-unsaved bf_import stopped --init >/dev/null 2>&1; then
+  echo "FAIL: failpoint backfill-slice-unsaved did not stop the exported backfill"; exit 1
 fi
+bf_log() { RUST_LOG=info bf_import stopped "$@" 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
+OUT=$(ETH2SWARM_ADDR_FAILPOINT=backfill-slice bf_log --init) || true
+echo "$OUT" | grep -q "resuming the unfinished backfill as it started" \
+  || { echo "FAIL: the backfill stopped in its first slice did not start over: $OUT"; exit 1; }
+echo "$OUT" | grep -q "truncating the export to the importer's state.* to=0" \
+  || { echo "FAIL: the backfill stopped in its first slice kept its records: $OUT"; exit 1; }
+echo "$OUT" | grep -q "failpoint backfill-slice" \
+  || { echo "FAIL: failpoint backfill-slice did not stop the exported backfill: $OUT"; exit 1; }
 # What a stop in the middle of (0, 4) leaves: records after the last saved slice.
 head -c 1500 /dev/urandom >> "$BF_ROOT/stopped-out/addr1.log"
-bf_log() { RUST_LOG=info bf_import stopped 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
 OUT=$(ETH2SWARM_ADDR_FAILPOINT=backfill-slice bf_log) || true
 echo "$OUT" | grep -q "failpoint backfill-slice" \
   || { echo "FAIL: failpoint backfill-slice did not stop the resumed backfill: $OUT"; exit 1; }
@@ -340,7 +353,7 @@ echo "$OUT" | grep -q "continuing the backfill.*done=2" \
 cmp "$BF_ROOT/whole-out/addr1.log" "$BF_ROOT/stopped-out/addr1.log" \
   || { echo "FAIL: the resumed backfill's export differs from the one never stopped"; exit 1; }
 rm -rf "$BF_ROOT"
-echo "ok: the exported backfill continued after each finished slice and wrote the same log"
+echo "ok: the exported backfill started over from inside its first slice, continued after each finished slice and wrote the same log"
 
 if [ "$CHAIN_ID" = 1337 ] || [ "$CHAIN_ID" = 31337 ]; then
   echo "== address index with traffic: devnet-activity, import, lookups checked against the chain"
