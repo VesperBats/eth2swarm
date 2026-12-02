@@ -32,7 +32,12 @@ already do for addr1. Both modes exist from the first milestone.
   kept, roughly $10–45 a month at the prices of 2026-12-02. bee-factory stays the place
   for development and CI, on Anvil and on short mainnet ranges.
 
-Effort: about 125–200 hours over M0–M7, on top of parts 0–7 of the state plan (#52),
+The web app verifies everything itself, in JavaScript around a wasm build of the Rust
+readers and of Myotis's light-client core. Its trust anchor is a checkpoint in the HTML
+for a first visit, carried forward by light-client updates that the follower publishes on
+Swarm (`lc1`), and after that the browser's own last verified state.
+
+Effort: about 150–240 hours over M0–M9, on top of parts 0–7 of the state plan (#52),
 which the balances depend on.
 
 ## Sizing and where it fits
@@ -148,7 +153,7 @@ A restart therefore redoes at most one block and the merges it lists.
 - **Finalized (first version).** blocks1 and tx1 name records by block number, and addr1's
   finalized slices by position, so they may only hold final blocks. Finality lags the head
   by about 13–19 minutes.
-- **Head (later, M8).** Reaching the head needs names by block hash, so that a reorg
+- **Head (later, M10).** Reaching the head needs names by block hash, so that a reorg
   replaces nothing. addr1's *Tip index* design does this, and state1 slices are named by
   the hash of their last block already. blocks1 and tx1 get tip records named by block
   hash in the same way.
@@ -176,6 +181,64 @@ The explorer verifies headers against the beacon chain:
   short; a header file per 64 blocks, like the block store's epoch files, caps it at about
   128 fetches.
 
+A light client holds finalized beacon headers but not `historical_summaries`, which live in
+the beacon state. The follower therefore publishes them with a Merkle proof against the
+state root of a finalized beacon header (`lc1`, below), and the client checks that proof
+against a header its light client verified.
+
+### Trust anchor in the browser
+
+The app verifies everything in the browser: SOC signatures and chunk addresses, headers,
+bodies, receipts, index entries and state proofs. What it cannot derive is where the chain
+is, so it needs one trusted value to start from.
+
+- **First visit: a checkpoint in the HTML.** The app ships with a finalized beacon block
+  root, and verifies a `LightClientBootstrap` against it. This is less odd than it looks:
+  the user already trusts the HTML, because its code does all the verifying, and loaded
+  from Swarm by content hash (or through ENS naming one) the anchor is exactly as trusted
+  as the code. The real problem is staleness, which the update records solve.
+- **Moving forward: light-client updates on Swarm.** The follower publishes one
+  `LightClientUpdate` per sync-committee period (8,192 slots, about 27 hours) and the latest
+  finality and optimistic updates. The client walks forward from its anchor, checking each
+  update's aggregate signature with the committee it already trusts. The records are
+  untrusted input, so anyone may publish them, and a second publisher needs no
+  coordination.
+- **Returning visits: the browser's own state.** After each sync the app keeps its latest
+  verified committee and finalized header in IndexedDB. A returning user then trusts their
+  own last state, not the anchor of a newer release. Only a first visit, or an absence
+  longer than the weak-subjectivity bound, depends on the shipped anchor.
+- **Weak subjectivity.** Myotis bounds an anchor's age at 13 periods (about 14.7 days) on
+  mainnet (`WeakSubjectivity.DEFAULT_BOUND_PERIODS`, derived from the spec's 3,532 epochs
+  for 262,144 validators or more), and much shorter on Gnosis Chain. The app refuses an
+  older stored state or shipped anchor and asks for a fresh one, so a release must be
+  rebuilt within that bound to bootstrap new users on its own.
+- **Escape hatches.** The UI shows the anchor in use, and a user can paste a checkpoint
+  root they trust or pass one as a URL parameter.
+
+**`lc1` records.** They follow the repository's identifier style rather than a feed with a
+moving index, so that a client computes every address from the clock and never probes:
+
+| Object | Identifier | Payload |
+|---|---|---|
+| Period update | `keccak256("eth:<chain>:lc1:update:<p>")` | the best `LightClientUpdate` of sync-committee period `p`, written once the period is over |
+| Finality update | `keccak256("eth:<chain>:lc1:finality:<slot>")` | `LightClientFinalityUpdate`, written when finality advances to `slot` |
+| Optimistic update | `keccak256("eth:<chain>:lc1:optimistic:<slot>")` | `LightClientOptimisticUpdate` per slot (later, with head following) |
+| Historical summaries | `keccak256("eth:<chain>:lc1:summaries:<slot>")` | `historical_summaries` with its branch to the state root of the finalized header at `slot` |
+
+An update is about 25 KB, so all periods since Altair (about 1,600) are some 11,000 chunks:
+negligible next to the datasets, and kept on a long-lived batch. Sources are a beacon
+node's light-client REST API (`/eth/v1/beacon/light_client/…`): Myotis's `roost`, or the
+nuc's consensus client.
+
+**Myotis in wasm.** Myotis's verification core is Rust and sans-I/O:
+`myotis-consensus` (SSZ, merkleization, sync-committee verification) is `no_std` capable,
+`myotis-addr1` already reads the address index, and the workspace has a wasm32 build in
+its `no-std-canary` workflow, which self-skips in CI because the runner has no wasm32
+target. BLS goes through `blst` with the `portable` feature; compiling `blst` (C and
+assembly) to `wasm32-unknown-unknown` is the step that has to be proven first, with a pure
+Rust BLS crate as the fallback. The app drives I/O itself: bee-js fetches the chunks, and
+the wasm module only verifies.
+
 ### The rolling window
 
 Postage does the rolling. The follower stamps each day's blocks1, tx1 and addr1 chunks
@@ -183,6 +246,23 @@ with a batch that lives about eight days, so the oldest day expires as a new one
 Bee drops expired batches' chunks first, on bee-factory and on Swarm mainnet alike.
 state1 rolls with its generation handover. The explorer reads each dataset's origin
 record to learn where its window starts and does not ask for blocks before it.
+
+### Immutable batches only
+
+Every batch the follower uses is immutable, as `.claude/agent/postage.md` already requires.
+Checked in Bee v2.8.3 (`pkg/postage/stampissuer.go`, `increment`): when a bucket of a
+mutable batch is full, its counter wraps to 0 and the next chunk takes the stamp slot of
+that bucket's oldest chunk, which the reserve then drops in favour of the newer stamp. An
+immutable batch returns `ErrBucketFull` instead.
+
+- **State:** cold trie buckets are old but still current. In a mutable batch, fresh churn
+  would silently push them out and break reads. Lifetimes come from batches that expire,
+  as the state plan's part 8 already plans, so #52 needs no change.
+- **A rolling block window:** a mutable batch sized to a week looks like a ring buffer,
+  but the wrap is per bucket, not oldest first overall. Buckets fill unevenly, so parts of
+  recent blocks can go before older ones. Daily batches that expire are predictable.
+- **Pointers** such as head records and `lc1` records are new SOCs under new identifiers
+  and need no mutable batch either.
 
 ## Milestones
 
@@ -203,23 +283,35 @@ Hours exclude the state plan's own parts.
   record; old slices roll off by batch.
 - [ ] **M5. state1 for the window** (10–15 h; after M1 and state plan parts 0–7). Prefix
   filter on the base and a short generation.
-- [ ] **M6. Web app** (30–50 h; after M2–M5). HTML plus bee-js, the Rust readers compiled
-  to wasm; pages for block by number, tx by hash, address history and balance, linked
-  block → tx → address.
-- [ ] **M7. One-week run on Swarm mainnet** (10–15 h; after M6 and the owner's batch
-  approval). The follower runs a week on the nuc, the app reads through another node,
-  batches proposed and recorded; `runbook.md` updated.
-- [ ] **M8. Head following** (20–30 h, later, not in the total; after M7). Tip records by
-  block hash for blocks1 and tx1, addr1's tip index, a reorg test on Anvil.
+- [ ] **M6. Light-client records (`lc1`)** (10–15 h; after M1). The follower publishes
+  period updates, finality updates and `historical_summaries` with their proof, from a
+  beacon node's light-client API; backfill of all periods since Altair; a reader check
+  that walks from a checkpoint to the newest finalized header.
+- [ ] **M7. Wasm verifier** (20–35 h; after M2–M6). First prove `blst` (or a pure Rust BLS
+  fallback) on `wasm32-unknown-unknown`; then one wasm module with `myotis-consensus`, the
+  blocks1, tx1, addr1 and state1 readers, and the `historical_summaries` check, exposing
+  only "verify this" calls to JavaScript. Myotis-side changes go through Myotis's own
+  review rules.
+- [ ] **M8. Web app** (25–40 h; after M7). HTML plus bee-js around the wasm module: anchor
+  from the HTML, IndexedDB trust state, the weak-subjectivity check, anchor shown in the
+  UI and settable by URL parameter; pages for block by number, tx by hash, address
+  history and balance, linked block → tx → address.
+- [ ] **M9. One-week run on Swarm mainnet** (10–15 h; after M8 and the owner's batch
+  approval). The follower runs a week on the nuc, the app is itself uploaded to Swarm and
+  reads through another node, batches proposed and recorded; `runbook.md` updated.
+- [ ] **M10. Head following** (20–30 h, later, not in the total; after M9). Tip records by
+  block hash for blocks1 and tx1, addr1's tip index, optimistic `lc1` updates, a reorg test
+  on Anvil.
 
-**Total M0–M7: about 125–200 hours.** M2, M3 and M4 can run in parallel after M1. M6 can
-start on blocks1 and tx1 before state1 is ready and add balances last, so a block and
-transaction explorer can be shown early.
+**Total M0–M9: about 150–240 hours.** M2–M4 and M6 can run in parallel after M1. The app
+can show blocks and transactions once M2, M3, M6 and M7's first readers work, and add
+balances last, so a block and transaction explorer can be shown early.
 
 ```text
 M0 ──▶ M1 ──┬──▶ M2 blocks1 ──┐
             ├──▶ M3 tx1 ──────┤
-            ├──▶ M4 addr1 ────┼──▶ M6 web app ──▶ M7 week on Swarm mainnet ──▶ M8 head
+            ├──▶ M4 addr1 ────┤
+            ├──▶ M6 lc1 ──────┼──▶ M7 wasm verifier ──▶ M8 web app ──▶ M9 week on Swarm ──▶ M10 head
 #52 0–7 ────┴──▶ M5 state1 ───┘
 ```
 
@@ -229,10 +321,12 @@ M0 ──▶ M1 ──┬──▶ M2 blocks1 ──┐
    local node that pins everything and does not test network retrieval.
 2. **Window length:** fixed after the state plan's part 0 has measured slice sizes, or a
    week of blocks1, tx1 and addr1 first, with state1 added when it is ready.
-3. **Myotis and the browser:** whether Myotis's light client can run in the web app (wasm)
-   and provide verified headers and `historical_summaries`, or the app needs its own.
+3. **Light-client source for `lc1`:** `roost` or the nuc's consensus client.
 4. **Generation length for the explorer run:** 2^16 blocks (about 9 days) as proposed, or
    shorter.
 5. **Head following:** whether finalized (about 15 minutes behind) is good enough for the
-   first explorer, with M8 later.
-6. **Batches** for every upload outside bee-factory (`.claude/agent/postage.md`).
+   first explorer, with M10 later.
+6. **Release cadence of the app:** a new build with a fresh anchor at least every 13
+   sync-committee periods (about two weeks), or first visits accept a pasted checkpoint
+   once the shipped one is too old.
+7. **Batches** for every upload outside bee-factory (`.claude/agent/postage.md`).
