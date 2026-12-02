@@ -59,6 +59,8 @@ mainnet nodes and their roles in the [README](../README.md#ethereum-mainnet-node
 - **In the importer:** a backfill that resumes per slice (a stopped backfill starts over),
   and `--follow` with a frame index (a traced index is extended in steps instead).
 - **Proofs of completeness:** a design sketch is proposed in PR #41 (open).
+- **The tip index** (blocks not final yet, named by block hash): a design sketch, *Tip index
+  (unfinalized blocks)* below.
 
 **Readers outside this repository:**
 - **Myotis** (VesperBats/myotis#908, merged 2026-11-21): the address history in its Rust
@@ -113,7 +115,9 @@ These follow from how Swarm and the block store work; the discussion is in #5.
   still be reorganized. A unit of 64 blocks is about two beacon-chain epochs. Units are not
   aligned to epochs, and a block is finalized up to about three epochs after it, so the
   index runs about 13–32 minutes behind the tip, plus the time to build and upload a small
-  slice (large merges do not hold the head back, see *Writing*).
+  slice (large merges do not hold the head back, see *Writing*). The blocks after that are
+  for the tip index, which names its slices by block hash (*Tip index (unfinalized
+  blocks)*, a design sketch).
 
 ## Appearances
 
@@ -867,6 +871,139 @@ Oldest first is the same in the opposite order.
   check this). Importers with different starts are compared on the slices that hold the
   same units in both: those that begin at or after both starts.
 
+## Tip index (unfinalized blocks)
+
+Status: **design sketch, not implemented.** Nothing below is in the importer or a reader yet.
+
+The finalized index runs about 13–32 minutes behind the chain (*Design constraints*). The
+tip index covers the blocks after it, up to the newest block, so that a wallet shows a
+transaction a few seconds after its block instead of half an hour later. It keeps every
+constraint above: nothing is overwritten, a client never asks for a chunk it cannot know to
+exist, and entries are found by bucket, not by address.
+
+### Naming by block hash
+
+The finalized index names a slice by its position (`L`, `i`), which is why its blocks must be
+final: a slice built from a block that a reorg later replaces would keep that name forever.
+A tip slice is named by the **hash of its last block** instead. A block hash fixes the
+block and, through the parent hashes, every block before it, so a tip slice's content is
+determined by its name, whatever happens to the chain later:
+
+- after a reorg, the new canonical blocks have other hashes and get their own tip slices;
+  nothing is replaced;
+- the slices of orphaned blocks are never read again and expire with their batch.
+
+Tip slices are aligned like the finalized ones, but on single blocks: tip slice `(L, h)`
+covers the `2^L` blocks ending at the block with hash `h`, whose number `b` satisfies
+`(b + 1) mod 2^L = 0`, for tip levels `0 ≤ L ≤ 6`. Level 6 is 64 blocks, one unit: the
+tip index stops where the finalized index takes over.
+
+| Object | Identifier | Payload |
+|---|---|---|
+| Tip slice descriptor | `keccak256("eth:<chain>:addr1:tip:<L>:<h>")` | `SliceRecord` |
+| Tip bucket | `keccak256("eth:<chain>:addr1:tip:<L>:<h>:<k>")` | `BucketRecord` |
+
+`<h>` is the block hash as `0x` and 64 lowercase hex digits; the other numbers are decimal,
+as in *Identifiers*. The records are the finalized ones, unchanged, with these fields set:
+
+- `SliceRecord`: `unit_blocks` = 1 (a finalized slice has 64), `level` = `L`,
+  `index` = `b >> L`, `first_block` = `b + 1 − 2^L`, `last_block` = `b`,
+  `last_block_hash` = `h`, `roles` = `0xDF` (every role but `TRACE`, below).
+- Buckets, spill files and bucket pages: as in a finalized slice of the same blocks, with
+  `T` and the spill threshold unchanged.
+
+A reader tells a tip slice by `unit_blocks` = 1 and checks that `last_block_hash` is the
+hash it asked for.
+
+### Writing
+
+The importer follows the newest block (`latest`), not the finalized one. For every new
+block `b` it builds the tip slices that end at `b`: level 0, and every level `L ≤ 6` with
+`(b + 1) mod 2^L = 0`. Each is uploaded buckets first and descriptor last, the larger ones
+before level 0, so that a client that finds the level-0 descriptor of `b` finds every tip
+slice ending at `b`. On a reorg it does the same for each new canonical block from the
+common ancestor on; it never deletes or rewrites anything.
+
+Each block is held by one tip slice per level, seven in all, and the finalized slices hold
+it again once it is final. The tip slices only have to outlive the finalized head that
+covers their blocks, plus a grace period.
+
+A tip slice needs only the block and its receipts (`eth_getBlockReceipts`), so any RPC
+node can feed it: no archive node, no tracer and no frame index.
+
+### Reading
+
+The client needs the hashes of the blocks after the finalized head from a source it
+already trusts for the chain's head: a beacon light client's optimistic header (signed by
+the sync committee), or an RPC node. Then, with the finalized head at `N` units:
+
+1. Read the finalized index as before, up to block `N·U − 1`.
+2. Take the canonical blocks from `N·U` up to the newest block `t` that is at least `δ`
+   old (`δ` covers the importer's build and upload time, about 30 s). Cover
+   `[N·U, t]` like the finalized cover, but with tip levels 0–6: every complete
+   64-block unit with level 6, then one slice for each set bit of the remaining length,
+   highest first. Because the range starts on a unit boundary, every piece is aligned.
+   Each piece is the tip slice named by the hash of its last block.
+3. Read the descriptors and buckets of those slices: at most about two unfinalized units
+   and six smaller pieces, so about 9 descriptors and 9 buckets, in two parallel round
+   trips. Each new block then costs one level-0 descriptor and one bucket.
+4. Show these entries as **unconfirmed**. When a head arrives whose `N` covers them, drop
+   the tip entries up to the new `N·U − 1` and show the finalized ones instead. A reorg
+   changes the hashes the client covers with, so it simply reads other tip slices.
+
+A miss (the importer is behind, or `δ` was too short) costs a timeout on the newest
+pieces only; the client backs off as it does for the head (*Identifiers*). If finality
+stalls, the range in step 2 grows by one level-6 slice per unit; an hour without finality
+adds about five.
+
+### No `TRACE` in tip slices
+
+Tip slices carry every role except `TRACE` (internal calls, creations and self-destructs);
+their `roles` byte is `0xDF` and says so. This is a decision, not a limitation of the tip:
+`trace_block` keeps up with one block every 12 seconds. It is left out because wallets
+are not expected to show `TRACE`-only appearances (Punicus is expected to stop showing
+them), and without it the tip importer works with any RPC node.
+
+What a reader sees as a result:
+
+- An appearance that has another role besides `TRACE` shows up in the tip without the
+  `TRACE` bit, and gains it once the finalized slice replaces the tip slice. It is the same
+  transaction, with more roles.
+- An appearance whose only role is `TRACE` shows up only once its block is final, about
+  13–32 minutes later. That includes **internal ETH transfers**: a withdrawal paid out by
+  a contract, a multisig payout or a DEX swap paying out ETH changes the recipient's
+  balance with no other role for that address. Token transfers are not affected: they are
+  `TOPIC` appearances, in the tip as well.
+- A reader that ignores `TRACE`-only appearances sees the same entries in the tip as in
+  the finalized index.
+
+Adding `TRACE` to the tip later needs only an importer that traces each block; the
+`roles` byte tells readers which tip slices have it.
+
+### Postage
+
+Tip slices are dead within an hour, but a batch cannot release single chunks, and Bee
+refuses a batch living a day or less. They therefore go to their own `--tip-batch`, one
+immutable batch bought per week that lives about eight days, never to the permanent or the
+lower batches. A mutable batch, which overwrites its oldest stamps, would fit the tip's
+access pattern, but the project refuses mutable batches (`.claude/agent/postage.md`).
+
+Upper bound for Ethereum, all seven levels at level 0's 3.17 chunks per 1000 appearances
+and 1,901 appearances per block (larger slices are denser): about 44 chunks per block,
+320 K a day, 2.5 M per weekly batch. Its fullest bucket then needs depth 23, about
+25 BZZ per batch at the price of 2026-12-02 (211,170 PLUR per chunk per Gnosis block):
+**about 105 BZZ a month**, a few percent of the permanent and lower batches. Gnosis
+Chain has 2.4 times as many blocks a day, but far fewer appearances per block.
+
+### Open points
+
+- **`δ` and the client's clock.** How long after a block the client asks for its tip
+  slice, and how it backs off; the importer's latency on mainnet is not measured yet.
+- **Long non-finality.** Hours without finality make the tip range long; tip levels above 6
+  would shorten the cover, at the cost of more writes.
+- **Several importers.** Tip slices are as deterministic as finalized ones, so the
+  comparison under *Verification* applies to them as well.
+
 ## Measurements
 
 The index tables below were measured on 2026-11-20 and 21 with `addr-stats`, under the
@@ -1022,7 +1159,8 @@ receipts on top for log roles.
   transaction when it is opened. If post-merge history expiry follows, Swarm takes over
   block ranges as they leave the devp2p window.
 - **Head of chain.** The index runs up to about 32 minutes behind. A wallet that needs "paid just
-  now" uses RPC or a light client for the last blocks.
+  now" uses RPC or a light client for the last blocks until the tip index (*Tip index
+  (unfinalized blocks)*, a design sketch) covers them.
 - **Privacy default.** `T` sets the k-anonymity of a single bucket request, but a whole
   lookup can be intersected across slices (see *Design constraints*). A wallet may fetch
   decoy buckets or use its own Bee node; how much that buys is open.
