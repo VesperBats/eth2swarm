@@ -267,7 +267,8 @@ record.
 | slice descriptor | 111 |
 | bucket | 19 + records, about 2,816 on average, at most 4,096 |
 | spill or pages page | 4,096 (the last shorter) |
-| address record | 8 + 1 (count, below 64 entries) + 3–4 per entry inline, or 8 + 1–5 + 32 spilled |
+| address record | 8 + 1 (count, below 64 entries) + the entries inline, or 8 + 1–5 + 32 spilled |
+| entry | 3 at least (delta, slot, roles); typically 3–4; up to 8 when a delta needs a 4-byte varint (a record's first entry in a top slice) and a slot of 128 or more needs 2–3 |
 
 ### 4.9 What readers reject
 
@@ -300,7 +301,7 @@ come at upload.
 
 A new export needs an empty directory, or one holding only what an earlier attempt for the same
 chain and owner left before its first record (the metadata, an empty log, `committed` = 0, the
-locks, an empty sort directory).
+locks, and the `ethswarm-sort` directory, whose contents are not checked).
 
 ### 5.2 `addr1.log`
 
@@ -318,7 +319,7 @@ The header is 45 bytes in layouts 2 and 3, 37 in layout 1.
 
 | Kind | `key` | `data` | Uploaded as |
 |---|---|---|---|
-| `01` FILE | the file's reference (§3.3) | the **whole file**: a spill or bucket pages file of up to 1 MiB | `POST /bytes`, Bee chunks it |
+| `01` FILE | the file's reference (§3.3) | the **whole file**: a spill file of up to 1 MiB, or a bucket pages file of any size | `POST /bytes`, Bee chunks it |
 | `02` SOC | the SOC's address | the SOC in wire form, `identifier ‖ signature ‖ span ‖ payload` (§3.2): a bucket or slice descriptor | `POST /soc/…` |
 | `03` HEAD | the SOC's address | the same, for a head update or the origin | `POST /soc/…`, as a barrier |
 | `04` CHUNK | the chunk's address | one chunk of a spill file over 1 MiB in wire form, `span ‖ payload` (§3.1) | `POST /chunks` |
@@ -329,8 +330,9 @@ being the reference its bucket names. Every other file is one FILE record.
 
 **Order.** Records come in the order a direct import would upload them:
 
-- a slice's spill and pages files (FILE or CHUNK records) as they are made, then its buckets in
-  bucket order, then its descriptor;
+- a slice's spill files (FILE or CHUNK records) as the records pass makes them, before any of
+  its buckets; then its buckets in bucket order, each paged bucket right after its pages file
+  (FILE); then its descriptor;
 - a head only after every record it makes readers read; the head is a **barrier**:
   `addr-upload` sends the records between two heads in parallel, a head only after all of them;
 - a backfill's slices, then head 0, then the origin;
@@ -508,14 +510,15 @@ A bucket holding that record and six others, slice (0,0), bucket 0, starts:
 …                   the records
 ```
 
-In the export it is one SOC record:
+In the export it is one SOC record. The sizes below are illustrative: they assume the seven
+records take 177 bytes, so the payload is 19 + 177 = 196 bytes.
 
 ```text
 02                  kind SOC
 <32 bytes>          key: keccak256(identifier ‖ owner)
 00 00 00 00 00 00 00 01   life: 1 unit (slice (0,0) leaves the cover at N = 2, written at N = 1)
-00 00 01 2D         len: 32 + 65 + 8 + payload (here a 196-byte payload: 301 bytes)
-<identifier 32> <signature 65> <span 8, LE> <payload>
+00 00 01 2D         len: 32 + 65 + 8 + 196 = 301
+<identifier 32> <signature 65> <span 8, LE: C4 00 00 00 00 00 00 00> <payload 196>
 ```
 
 where the identifier is `keccak256("eth:1:addr1:bucket:0:0:0")`. On Swarm the same
