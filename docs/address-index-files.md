@@ -24,8 +24,8 @@ code (`src/addr/`, `src/swarm/`) is right and this file is a bug.
 |---|---|---|---|
 | Swarm | heads, origin, slice descriptors, buckets: one single-owner chunk (SOC) each | §3.2, §4 | yes: readers depend on it (`addr1` namespace) |
 | Swarm | spill files and bucket pages files: content-addressed files | §3.3, §4.6, §4.7 | yes |
-| export directory (`addr-import --out`) | `addr1.log` and its bookkeeping files | §5 | yes, between `addr-import` and `addr-upload`, which may be different builds on different machines (versioned: layouts 1–3) |
-| state directory (`addr-import --state`) | `addr-import.json`, a lock | §6.1 | between runs of `addr-import` only |
+| export directory (`addr-import --out`) | `addr1.log` and its bookkeeping files | §5 | yes, between `addr-import`, `addr-upload` and `ethswarm stamps` (which reads the log, `addr1-export.json` and `uploaded.json`), which may be different builds on different machines (versioned: layouts 1–3) |
+| state directory (`addr-import --state`) | `addr-import.json`, a lock | §6.1 | between runs of `addr-import`; `ethswarm stamps --state` reads its batches |
 | sort directory (`--sort-dir`, default: the state directory) | a lock, and sort runs and a spool while one slice is built | §6.2 | no: the runs and spool are deleted when the slice is done |
 | trace directory (`addr-import --trace-index`) | A1TR files from `tools/erigon-trace-export` | §7 | yes, between the Go tool and the importer (versioned) |
 
