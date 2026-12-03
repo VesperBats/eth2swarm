@@ -71,10 +71,11 @@ pub struct TxState {
 }
 
 impl TxState {
-    /// A new index from the first complete unit at or after `from_block`.
+    /// A new index from the unit of `from_block` (as addr1's in the follower: the window's
+    /// datasets start at the same unit).
     pub fn new(from_block: u64) -> Self {
         Self {
-            first_unit: from_block.div_ceil(UNIT_BLOCKS),
+            first_unit: from_block / UNIT_BLOCKS,
             done: 0,
             schedule: Schedule::default(),
         }
@@ -628,8 +629,8 @@ mod tests {
         let (work, out) = (root.join("work"), root.join("out"));
         std::fs::create_dir_all(&out).unwrap();
         let sink = sink(&out);
-        // From block 300: the index starts at unit 5; defer merges from level 2.
-        let mut index = TxIndex::open(opts(&root, 2), &work, None, 300).unwrap();
+        // From block 330: the index starts at unit 5; defer merges from level 2.
+        let mut index = TxIndex::open(opts(&root, 2), &work, None, 330).unwrap();
         assert_eq!(index.resume_from(), 320);
         feed(&mut index, &sink, 300..320 + 64 * 27).await;
         index.finish(&sink).await.unwrap();
