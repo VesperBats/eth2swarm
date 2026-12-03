@@ -281,6 +281,11 @@ impl VectorTree {
 
     /// The siblings of element `index`, bottom up.
     pub fn branch(&self, index: usize) -> Vec<B256> {
+        assert!(
+            index < self.levels[0].len(),
+            "element {index} of a vector of {}",
+            self.levels[0].len()
+        );
         let mut i = index;
         self.levels[..self.levels.len() - 1]
             .iter()

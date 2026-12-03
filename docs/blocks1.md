@@ -385,9 +385,10 @@ itself is the plan's owner decision 4. The follower checks each beacon block's
 `execution_payload.block_hash` against the header it published for that slot, and the
 period's `block_roots` against the finalized state's, before it writes anything.
 
-**Resume.** The state file keeps the last block published, the last group and the last
-period, and whether the dataset is ending (a stop for good was asked for, and the last
-period and the end record are still owed) or has ended. Everything is deterministic, so a
+**Resume.** The state file keeps the origin, the last block published, the headers of the
+open group and the last period, and whether the dataset is ending (a stop for good was asked
+for, and the last period and the end record are still owed) or has ended. The state after a
+block is saved only once all of its objects are stored. Everything is deterministic, so a
 resumed run starts at the block after the last saved one and uploads any object of that
 block again unchanged; an ending dataset resumes as ending, and an ended one publishes
 nothing.

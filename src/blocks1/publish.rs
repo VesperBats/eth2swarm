@@ -50,6 +50,13 @@ pub struct State {
     pub group: Vec<Bytes>,
 }
 
+/// A block's objects and the state to save once every one of them is stored.
+#[derive(Debug)]
+pub struct Planned {
+    pub stages: Stages,
+    pub state: State,
+}
+
 /// blocks1's publisher for one chain.
 pub struct Publisher {
     chain_id: u64,
@@ -70,15 +77,17 @@ impl Publisher {
         &self.state
     }
 
-    /// The objects of the next block, in stages. The block's body and receipts must be the
-    /// header's; they are checked again here, as a dataset checks what it publishes. The state
-    /// advances only when this succeeds.
+    /// The objects of the next block, in stages, and the state after it. The block's body and
+    /// receipts must be the header's; they are checked again here, as a dataset checks what it
+    /// publishes. Nothing changes until the caller has stored every stage and calls
+    /// [`Publisher::commit`] with the planned state, which it saves: a crash before leaves
+    /// the block to be planned again.
     pub fn block(
-        &mut self,
+        &self,
         header: &Header,
         body: &Body,
         receipts: &[ReceiptEnvelope],
-    ) -> Result<Stages> {
+    ) -> Result<Planned> {
         let number = header.number;
         let header_rlp = alloy::rlp::encode(header);
         let hash = keccak256(&header_rlp);
@@ -156,8 +165,12 @@ impl Publisher {
             state.group.clear();
         }
         state.last = Some((number, hash));
+        Ok(Planned { stages, state })
+    }
+
+    /// Takes the state a [`Publisher::block`] planned, once its objects are stored.
+    pub fn commit(&mut self, state: State) {
         self.state = state;
-        Ok(stages)
     }
 
     /// The objects of closed period `period`: its proofs file, then its record. `entries`
@@ -182,6 +195,17 @@ impl Publisher {
             self.state.last.is_some_and(|(last, _)| last >= blocks.1),
             "period {period}'s record before its last block {}",
             blocks.1
+        );
+        ensure!(
+            blocks.0 <= blocks.1 && self.state.origin.is_some_and(|(o, _)| o <= blocks.0),
+            "period {period}: blocks {} to {} are not blocks the dataset holds",
+            blocks.0,
+            blocks.1
+        );
+        let last_slot = (period + 1) * SLOTS_PER_PERIOD - 1;
+        ensure!(
+            self.spec.fork_at(last_slot) < Some(super::beacon::Fork::Gloas),
+            "period {period} reaches into Gloas, which blocks1 does not verify yet"
         );
         let mut data = Vec::with_capacity(ENTRY_SIZE * entries.len());
         for (i, entry) in entries.iter().enumerate() {
@@ -250,6 +274,13 @@ mod tests {
         (header, body, hash)
     }
 
+    /// Plans a block and commits it, as the follower does once its stages are stored.
+    pub(crate) fn run(p: &mut Publisher, h: &Header, b: &Body) -> Result<Stages> {
+        let planned = p.block(h, b, &[])?;
+        p.commit(planned.state);
+        Ok(planned.stages)
+    }
+
     fn socs(stage: &[Obj]) -> Vec<B256> {
         stage
             .iter()
@@ -269,7 +300,7 @@ mod tests {
         let mut headers = Vec::new();
         for n in first..first + 3 {
             let (h, b, hash) = block(n, parent);
-            let stages = p.block(&h, &b, &[]).unwrap();
+            let stages = run(&mut p, &h, &b).unwrap();
             // Body and receipts, then the header record.
             assert_eq!(stages[0].len(), 2);
             assert_eq!(socs(&stages[1]), [header_id(1, n)]);
@@ -327,15 +358,15 @@ mod tests {
     fn a_gap_or_another_parent_is_refused() {
         let mut p = Publisher::new(1, State::default()).unwrap();
         let (h, b, hash) = block(20_000_100, B256::ZERO);
-        p.block(&h, &b, &[]).unwrap();
+        run(&mut p, &h, &b).unwrap();
         let (h, b, _) = block(20_000_102, hash);
-        assert!(p.block(&h, &b, &[]).is_err());
+        assert!(run(&mut p, &h, &b).is_err());
         let (h, b, _) = block(20_000_101, B256::repeat_byte(1));
-        assert!(p.block(&h, &b, &[]).is_err());
+        assert!(run(&mut p, &h, &b).is_err());
         // A failed block leaves the state as it was.
         assert_eq!(p.state().last.unwrap(), (20_000_100, hash));
         let (h, b, _) = block(20_000_101, hash);
-        p.block(&h, &b, &[]).unwrap();
+        run(&mut p, &h, &b).unwrap();
     }
 
     #[test]
@@ -349,7 +380,7 @@ mod tests {
             if n == 20_000_062 {
                 saved = Some(serde_json::to_string(a.state()).unwrap());
             }
-            let stages = a.block(&h, &b, &[]).unwrap();
+            let stages = run(&mut a, &h, &b).unwrap();
             if n >= 20_000_062 {
                 want.push(stages);
             }
@@ -363,7 +394,7 @@ mod tests {
         };
         for (i, n) in (20_000_062..20_000_070).enumerate() {
             let (h, b, hash) = block(n, parent);
-            assert_eq!(b2.block(&h, &b, &[]).unwrap(), want[i], "block {n}");
+            assert_eq!(run(&mut b2, &h, &b).unwrap(), want[i], "block {n}");
             parent = hash;
         }
     }
@@ -373,7 +404,7 @@ mod tests {
         let mut p = Publisher::new(1, State::default()).unwrap();
         let (mut h, b, _) = block(15_537_000, B256::ZERO);
         h.timestamp = 0;
-        let e = p.block(&h, &b, &[]).unwrap_err().to_string();
+        let e = run(&mut p, &h, &b).unwrap_err().to_string();
         assert!(e.contains("Accumulator"), "{e}");
         assert!(p.period(757, &vec![None; 8192], (1, 1)).is_err());
     }
@@ -382,7 +413,21 @@ mod tests {
     fn a_period_waits_for_its_last_block() {
         let mut p = Publisher::new(1, State::default()).unwrap();
         let (h, b, _) = block(20_000_000, B256::ZERO);
-        p.block(&h, &b, &[]).unwrap();
+        // Planned but not committed: the block is not the dataset's yet.
+        let planned = p.block(&h, &b, &[]).unwrap();
+        assert!(
+            p.period(1_100, &vec![None; 8192], (20_000_000, 20_000_000))
+                .is_err()
+        );
+        p.commit(planned.state);
+        assert!(
+            p.period(1_100, &vec![None; 8192], (20_000_001, 20_000_000))
+                .is_err()
+        );
+        assert!(
+            p.period(1_100, &vec![None; 8192], (19_999_999, 20_000_000))
+                .is_err()
+        );
         // Its file and record are built in `read`'s tests, which verify blocks from them.
         let e = p.period(1_100, &vec![None; 8192], (20_000_000, 20_000_001));
         assert!(e.unwrap_err().to_string().contains("before its last block"));

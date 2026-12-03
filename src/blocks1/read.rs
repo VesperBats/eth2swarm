@@ -23,7 +23,10 @@ const MAX_FILE: u64 = 64 << 20;
 
 /// What the light client (`lc1`) has verified, which every check ends at.
 pub struct Trusted<'a> {
-    /// The newest finalized execution block: its number and hash.
+    /// A finalized execution block the light client verified, by number and hash, that
+    /// blocks1 already holds: the walk starts from its header record. The follower lags
+    /// finality by a few blocks, so a caller whose newest finalized block is not published yet
+    /// waits, or passes an earlier finalized block its light client verified.
     pub finalized: (u64, B256),
     /// `block_summary_root` of every `historical_summaries` entry, from Capella's period on.
     pub block_summary_roots: &'a [B256],
@@ -131,10 +134,11 @@ impl<S: ChunkSource> Reader<S> {
             let period = slot / SLOTS_PER_PERIOD;
             let index = period - self.spec.capella_period;
             if let Some(root) = trusted.block_summary_roots.get(index as usize) {
-                // A period record not written yet (or not retrievable) is not a failure: the
-                // walk below still verifies the block.
-                if let Ok(rec) = self.period_record(period).await {
-                    self.check_entry(&rec, n, &hash, slot, root).await?;
+                // A period record or proof not written yet, or not retrievable, is not a
+                // failure: the walk below still verifies the block. A proof that is there and
+                // does not hold is.
+                if let Ok((rec, leaf)) = self.period_entry(period, slot).await {
+                    self.check_entry(&rec, &leaf, n, &hash, slot, root)?;
                     return Ok(Verified {
                         hash,
                         header,
@@ -158,18 +162,32 @@ impl<S: ChunkSource> Reader<S> {
         })
     }
 
-    async fn period_record(&self, period: u64) -> Result<PeriodRecord> {
-        PeriodRecord::decode(&self.soc(period_id(self.chain_id, period)).await?, period)
+    /// Period record `period` and the leaf of its proofs file that holds `slot`'s entry:
+    /// retrieval only, nothing verified.
+    async fn period_entry(&self, period: u64, slot: u64) -> Result<(PeriodRecord, Vec<u8>)> {
+        let rec = PeriodRecord::decode(&self.soc(period_id(self.chain_id, period)).await?, period)?;
+        let offset = (slot % SLOTS_PER_PERIOD) as usize * ENTRY_SIZE;
+        let leaf = read_leaf(&self.src, rec.proofs_ref, (offset / CHUNK_SIZE) as u64)
+            .await
+            .with_context(|| format!("period {period} proofs"))?;
+        Ok((rec, leaf))
     }
 
-    async fn check_entry(
+    fn check_entry(
         &self,
         rec: &PeriodRecord,
+        leaf: &[u8],
         n: u64,
         hash: &B256,
         slot: u64,
         block_summary_root: &B256,
     ) -> Result<()> {
+        ensure!(
+            rec.anchor == Anchor::HistoricalSummaries,
+            "period {} names anchor {:?}, its era's is historical summaries",
+            rec.period,
+            rec.anchor
+        );
         ensure!(
             (rec.first_block..=rec.last_block).contains(&n),
             "period {} holds blocks {} to {}, not {n}",
@@ -177,11 +195,7 @@ impl<S: ChunkSource> Reader<S> {
             rec.first_block,
             rec.last_block
         );
-        let offset = (slot % SLOTS_PER_PERIOD) as usize * ENTRY_SIZE;
-        let leaf = read_leaf(&self.src, rec.proofs_ref, (offset / CHUNK_SIZE) as u64)
-            .await
-            .with_context(|| format!("period {} proofs", rec.period))?;
-        let at = offset % CHUNK_SIZE;
+        let at = (slot % SLOTS_PER_PERIOD) as usize * ENTRY_SIZE % CHUNK_SIZE;
         ensure!(
             leaf.len() >= at + ENTRY_SIZE,
             "period {} proofs file too short",
@@ -204,7 +218,9 @@ impl<S: ChunkSource> Reader<S> {
     pub async fn walk(&self, from: (u64, B256), n: u64) -> Result<B256> {
         let (mut at, want) = from;
         ensure!(n <= at, "a walk from block {at} back to {n}");
-        let (_, header, hash) = self.record(at).await?;
+        let (_, header, hash) = self.record(at).await.with_context(|| {
+            format!("block {at}, where the walk starts, is not in blocks1 (yet)")
+        })?;
         ensure!(
             hash == want,
             "header record {at} hashes to {hash}, the trusted hash is {want}"
@@ -412,9 +428,11 @@ mod tests {
         let mut hashes = Vec::new();
         for i in 0..200 {
             let (h, b) = block(24_000_030 + i, SLOT0 + i, parent);
-            for stage in p.block(&h, &b, &[]).unwrap() {
+            let planned = p.block(&h, &b, &[]).unwrap();
+            for stage in planned.stages {
                 stage.into_iter().for_each(|o| store.put(&signer, o));
             }
+            p.commit(planned.state);
             parent = keccak256(alloy::rlp::encode(&h));
             hashes.push(parent);
         }
@@ -463,8 +481,8 @@ mod tests {
         let (store, signer, hashes) = chain();
         let first = 24_000_030;
         let (h, b) = block(first + 10, SLOT0 + 10, B256::repeat_byte(1));
-        let mut p = Publisher::new(1, State::default()).unwrap();
-        for stage in p.block(&h, &b, &[]).unwrap() {
+        let p = Publisher::new(1, State::default()).unwrap();
+        for stage in p.block(&h, &b, &[]).unwrap().stages {
             stage.into_iter().for_each(|o| store.put(&signer, o));
         }
         // The owner signed a header record for block 10 that is not the chain's: the record
