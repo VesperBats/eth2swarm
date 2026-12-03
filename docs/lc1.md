@@ -20,10 +20,17 @@ publish a second copy under their own key.
    the committee and finalized header it kept in IndexedDB instead.
 2. **Walk the periods.** From the wall clock it computes the current period `P`. For every
    period `p` from its own up to `P − 1` it reads `update:<p>` and applies it: the update is
-   signed by committee `p`, which it trusts, and names committee `p + 1`.
+   signed by committee `p`, which it trusts, and names committee `p + 1`. `update:<P − 1>`
+   is written one epoch after period `P − 1` ends, so during the first epoch of `P` it may
+   not be there yet: the reader then stops the walk at `P − 2` and reads it again on its
+   next sync.
 3. **Freshness.** It computes the current epoch `E` and reads `finality:<E − 1>`; if that is
    not there yet, `E − 2`, and so on for at most 8 epochs, after which it reports the
-   publisher as behind. The record is signed by the committee of its signature slot.
+   publisher as behind. The record is signed by the committee of its signature slot. A
+   record it cannot verify yet (signed in period `P` while it has no `update:<P − 1>`) is
+   stepped back over like a missing one: the records of the last epochs of `P − 1` were
+   signed by committee `P − 1`, so a reader stays current through the grace epoch, at
+   most one epoch behind, and keeps the newest finalized header it verified.
 4. **Closed periods.** When blocks1 needs a period proof, it reads `summaries:<P>` (or the
    newest one it can verify), checks the finality update inside it, and the branch from
    `historical_summaries` to that update's finalized `state_root`. The list's length says
@@ -41,7 +48,7 @@ owned by the publisher's key (the explorer's key for the first publisher).
 
 | Record | Identifier | Kind | Holds | Written |
 |---|---|---|---|---|
-| Period update | `eth:<chain>:lc1:update:<p>` | 16 | the best `LightClientUpdate` whose attested header is in period `p` | once, one epoch after period `p` ends |
+| Period update | `eth:<chain>:lc1:update:<p>` | 16 | the best `LightClientUpdate` whose attested header **and** signature slot are in period `p`, so that committee `p` alone verifies it | once, one epoch after period `p` ends |
 | Finality update | `eth:<chain>:lc1:finality:<e>` | 17 | the newest `LightClientFinalityUpdate` once epoch `e` is over, signed in epoch `e` or later | once per epoch, after epoch `e` ends, **also when finality did not move** |
 | Optimistic update | `eth:<chain>:lc1:optimistic:<s>` | 18 | the `LightClientOptimisticUpdate` with `signature_slot = s` | M10 (head following); reserved here |
 | Summaries proof | `eth:<chain>:lc1:summaries:<p>` | 19 | a finality update whose finalized header is in period `p`, the `historical_summaries` of that header's state, and the branch | once, when finality first reaches period `p` |
@@ -87,7 +94,7 @@ that `fork_version` names. Kind 19 has no beacon API type and is defined here:
 | `update_length` | 4 | length of the next field |
 | `finality_update` | `update_length` | SSZ `LightClientFinalityUpdate`, its finalized header in period `p` |
 | `depth` | 1 | branch depth, from the state's field count: 5 for Capella to Deneb, 6 from Electra; 5 to 8 are valid, for later forks that add fields |
-| `branch` | 32 · `depth` | the Merkle branch from `hash_tree_root(historical_summaries)` to the finalized header's `state_root`, at the field index of `historical_summaries` (27) |
+| `branch` | 32 · `depth` | the Merkle branch from `hash_tree_root(historical_summaries)` to the finalized header's `state_root`, at the field index of `historical_summaries` (27), Capella to Fulu |
 | `count` | 4 | entries |
 | `summaries` | 64 · `count` | `block_summary_root ‖ state_summary_root` per entry |
 
@@ -201,6 +208,10 @@ Each step is a PR into the explorer's integration branch:
 1. The backfill's start: an anchor 16 periods before the run (proposed), not Altair.
 2. Gnosis: the same records with its parameters (16-slot epochs, Capella at period 1,267);
    Myotis supports Gnosis's light client, but no Gnosis Lodestar source has been checked.
-3. lc1 acts when the follower hands it a block. Finalized blocks stop while finality
+3. Gloas: its `BeaconState` is a progressive container (EIP-7688), so the branch of a
+   Gloas state does not follow from field index 27 and a depth. The summaries record of a
+   Gloas state needs its generalized index specified first; until then the publisher
+   writes none for a finalized header in Gloas, and a reader refuses one.
+4. lc1 acts when the follower hands it a block. Finalized blocks stop while finality
    stalls, and so would lc1's finality records; a clock of lc1's own is the fix if that
    matters before head following (M10).
