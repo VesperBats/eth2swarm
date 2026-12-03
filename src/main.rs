@@ -218,6 +218,10 @@ enum Command {
         /// immutable batch refuses the chunk that overflows a bucket, mid-block.
         #[arg(long, default_value_t = 0.9)]
         max_fill: f64,
+        /// A beacon node's REST API (e.g. http://localhost:5052), for the datasets that read
+        /// the consensus layer: blocks1's period proofs and lc1.
+        #[arg(long, env = "ETH2SWARM_BEACON")]
+        beacon: Option<Url>,
     },
     /// Publish the address index to Swarm (docs/address-index.md): a backfill on the first
     /// run, then one slice and one head update per finalized unit, resuming from --state.
@@ -626,6 +630,7 @@ async fn main() -> Result<()> {
             concurrency,
             traces,
             max_fill,
+            beacon,
         } => {
             let args = follow::FollowArgs {
                 datasets,
@@ -640,6 +645,7 @@ async fn main() -> Result<()> {
                 concurrency,
                 traces,
                 max_fill,
+                beacon,
             };
             let s = follow::cli(&provider, &bee, &key, args).await?;
             println!(

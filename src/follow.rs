@@ -445,6 +445,9 @@ pub struct FollowArgs {
     pub traces: bool,
     /// Stop once a batch's fullest bucket is this full (0 to 1).
     pub max_fill: f64,
+    /// A beacon node's REST API, for the datasets that read the consensus layer (blocks1's
+    /// period proofs, lc1).
+    pub beacon: Option<alloy::transports::http::reqwest::Url>,
 }
 
 /// What a dataset is opened with: its saved state (none for a new index), its own work
@@ -460,6 +463,9 @@ pub struct OpenDataset<'a, P> {
     pub saved: Option<serde_json::Value>,
     /// `<state dir>/<dataset>/`, created.
     pub work_dir: PathBuf,
+    /// `--beacon`: a beacon node's REST API.
+    #[expect(dead_code, reason = "read by blocks1 and lc1 (explorer M2, M6)")]
+    pub beacon: Option<&'a alloy::transports::http::reqwest::Url>,
     pub concurrency: usize,
 }
 
@@ -640,6 +646,7 @@ pub async fn cli<P: Provider + Clone + 'static>(
                 from: state.from,
                 saved: saved.map(|d| d.state.clone()),
                 work_dir,
+                beacon: args.beacon.as_ref(),
                 concurrency: args.concurrency,
             },
             &sink,

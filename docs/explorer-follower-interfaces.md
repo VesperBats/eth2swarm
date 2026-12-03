@@ -91,7 +91,8 @@ pub trait Dataset: Send {
 ```
 
 Each dataset is constructed (`follow::open_dataset`) from an `OpenDataset`: the provider,
-the Bee node (`None` for an export), chain id, signer, the window's first block, its saved
+the Bee node (`None` for an export), the beacon node of `--beacon` (one flag for every
+dataset that reads the consensus layer), chain id, signer, the window's first block, its saved
 `state()` (or none, for a new index), and a work directory of its own, `<state dir>/<name>/`, for whatever it keeps between blocks (tx1's
 entry log for its merges) and for its sort runs unless `--sort-dir` is given.
 
