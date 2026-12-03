@@ -8,6 +8,7 @@ mod import;
 mod inspect;
 mod layout;
 mod node_view;
+mod sink;
 mod stamps;
 mod swarm;
 
