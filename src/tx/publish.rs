@@ -26,6 +26,8 @@ use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use alloy::primitives::B256;
 use anyhow::{Context, Result, ensure};
@@ -101,10 +103,15 @@ pub struct TxIndex {
     state: TxState,
     log: BufWriter<File>,
     units_file: File,
-    /// Ends of the complete units, from `S` on.
-    ends: Vec<UnitEnd>,
+    /// Ends of the complete units, from `S` on (shared with a running merge).
+    ends: Arc<Vec<UnitEnd>>,
     /// The next block expected.
     next: u64,
+    /// The hash of the block before it, once known: the next block's parent.
+    last_hash: Option<B256>,
+    /// Set by a failed [`TxIndex::block`]: what it had done of the block is not undone, so
+    /// the index refuses every further block and must be opened again from the saved state.
+    failed: bool,
     merges: MergeQueue,
 }
 
@@ -163,12 +170,14 @@ impl TxIndex {
         let merges = MergeQueue::new(state.schedule.unbuilt());
         Ok(Self {
             next: state.units() * UNIT_BLOCKS,
+            last_hash: ends.last().map(|e| e.hash),
+            failed: false,
             opts,
             dir: dir.to_path_buf(),
             state,
             log,
             units_file,
-            ends,
+            ends: Arc::new(ends),
             merges,
         })
     }
@@ -182,25 +191,56 @@ impl TxIndex {
         self.state.units() * UNIT_BLOCKS
     }
 
-    /// Takes block `number` (hash, timestamp, its transaction hashes in body order). On the
-    /// last block of a unit, publishes the unit's slice and returns the head (and on the first
-    /// head the origin) to write ahead.
+    /// Takes block `number` (its hash, its parent's, its timestamp, and its transaction hashes
+    /// in body order), each block once and in order from [`TxIndex::resume_from`]; blocks
+    /// before the index's first unit are ignored. On the last block of a unit, publishes the
+    /// unit's slice and returns the head (and on the first head the origin) to write ahead.
+    /// After an error the index takes no more blocks: open it again from the saved state.
     pub async fn block(
         &mut self,
         number: u64,
         hash: B256,
+        parent_hash: B256,
         timestamp: u64,
         txs: &[B256],
         sink: &Sink,
     ) -> Result<Vec<Record>> {
-        if number < self.next {
+        ensure!(
+            !self.failed,
+            "tx1 failed on an earlier block: open it again from the saved state"
+        );
+        if number < self.state.first_unit * UNIT_BLOCKS {
             return Ok(Vec::new());
         }
+        self.failed = true;
+        let records = self
+            .take_block(number, hash, parent_hash, timestamp, txs, sink)
+            .await?;
+        self.failed = false;
+        Ok(records)
+    }
+
+    async fn take_block(
+        &mut self,
+        number: u64,
+        hash: B256,
+        parent_hash: B256,
+        timestamp: u64,
+        txs: &[B256],
+        sink: &Sink,
+    ) -> Result<Vec<Record>> {
         ensure!(
             number == self.next,
             "tx1 expected block {}, got {number}",
             self.next
         );
+        if let Some(last) = self.last_hash {
+            ensure!(
+                parent_hash == last,
+                "block {number}: parent {parent_hash} is not block {}'s hash {last}",
+                number - 1
+            );
+        }
         for (position, t) in txs.iter().enumerate() {
             let mut item = [0u8; ITEM];
             item[..32].copy_from_slice(t.as_slice());
@@ -209,8 +249,10 @@ impl TxIndex {
             self.log.write_all(&item)?;
         }
         self.next += 1;
+        self.last_hash = Some(hash);
         // A merge that failed fails the run here, at the next block.
         self.merges.collect(&mut self.state.schedule, false).await?;
+        self.kick(sink);
         if !self.next.is_multiple_of(UNIT_BLOCKS) {
             return Ok(Vec::new());
         }
@@ -239,7 +281,7 @@ impl TxIndex {
         rec.extend(timestamp.to_be_bytes());
         self.units_file.write_all(&rec)?;
         self.units_file.sync_data()?;
-        self.ends.push(end);
+        Arc::make_mut(&mut self.ends).push(end);
 
         let (now, deferred) = match unit_work(n, self.opts.defer_level) {
             UnitWork::Build(s) => (s, None),
@@ -250,8 +292,8 @@ impl TxIndex {
             self.state.schedule.defer(merge);
             self.merges.queue.push_back(merge);
         }
-        self.merges.kick(&self.job(), sink, &self.state);
         self.merges.collect(&mut self.state.schedule, false).await?;
+        self.kick(sink);
         self.state.done += 1;
 
         let head = HeadRecord {
@@ -274,11 +316,27 @@ impl TxIndex {
     /// the pending list goes into the next head).
     pub async fn finish(&mut self, sink: &Sink) -> Result<()> {
         loop {
-            self.merges.kick(&self.job(), sink, &self.state);
+            self.kick(sink);
             if self.merges.running.is_empty() {
                 return Ok(());
             }
             self.merges.collect(&mut self.state.schedule, true).await?;
+        }
+    }
+
+    /// Starts the next deferred merge if none is running and its units are logged.
+    fn kick(&mut self, sink: &Sink) {
+        if !self.merges.running.is_empty() {
+            return;
+        }
+        let logged = self.state.first_unit + self.ends.len() as u64;
+        if let Some(slice) = self.merges.next(&self.state.schedule, logged) {
+            let (job, sink) = (self.job(), sink.clone());
+            // Its own end is the earliest head it is read from: the longest lifetime it needs.
+            self.merges.running.spawn(async move {
+                job.publish(slice, units(slice).end, &sink).await?;
+                Ok(slice)
+            });
         }
     }
 
@@ -302,7 +360,17 @@ struct Job {
     opts: Options,
     entries: PathBuf,
     first_unit: u64,
-    ends: Vec<UnitEnd>,
+    ends: Arc<Vec<UnitEnd>>,
+}
+
+/// Sets a build's cancel flag when dropped: however publishing ends (an error, or the merge
+/// task aborted with its queue), the build on the blocking thread stops at its next look.
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Job {
@@ -332,6 +400,7 @@ impl Job {
             &self.opts.sort_dir,
             self.opts.sort_buffer,
         )?;
+        let _cancel = CancelOnDrop(builder.cancel_flag());
         let path = self.entries.clone();
         let chain_id = self.opts.chain_id;
 
@@ -401,31 +470,21 @@ impl MergeQueue {
         }
     }
 
-    /// Starts the next queued merge if none is running and its units are logged.
-    fn kick(&mut self, job: &Job, sink: &Sink, state: &TxState) {
-        if !self.running.is_empty() {
-            return;
-        }
-        let unbuilt = state.schedule.unbuilt();
-        let logged = state.first_unit + job.ends.len() as u64;
+    /// Takes the next queued merge to build, if its units are logged; drops merges a finished
+    /// one made obsolete.
+    fn next(&mut self, schedule: &Schedule, logged: u64) -> Option<SliceId> {
+        let unbuilt = schedule.unbuilt();
         while let Some(&slice) = self.queue.front() {
             if !unbuilt.contains(&slice) {
-                // A finished merge made it obsolete.
                 self.queue.pop_front();
                 continue;
             }
             if units(slice).end > logged {
-                return;
+                return None;
             }
-            self.queue.pop_front();
-            let (job, sink) = (job.clone(), sink.clone());
-            // Its own end is the earliest head it is read from: the longest lifetime it needs.
-            self.running.spawn(async move {
-                job.publish(slice, units(slice).end, &sink).await?;
-                Ok(slice)
-            });
-            return;
+            return self.queue.pop_front();
         }
+        None
     }
 
     /// Records a finished merge. With `wait`, waits for the running one.
@@ -508,7 +567,14 @@ mod tests {
     async fn feed(index: &mut TxIndex, sink: &Sink, blocks: std::ops::Range<u64>) {
         for n in blocks {
             for (id, payload) in index
-                .block(n, block_hash(n), n * 12, &txs_of(n), sink)
+                .block(
+                    n,
+                    block_hash(n),
+                    block_hash(n.wrapping_sub(1)),
+                    n * 12,
+                    &txs_of(n),
+                    sink,
+                )
                 .await
                 .unwrap()
             {
@@ -587,6 +653,39 @@ mod tests {
         };
         check_index(&socs, &last);
         check_index(&socs, heads.last().unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_broken_chain_stops_the_index_until_it_is_opened_again() {
+        let root = tmp("chain");
+        let (work, out) = (root.join("work"), root.join("out"));
+        std::fs::create_dir_all(&out).unwrap();
+        let sink = sink(&out);
+        let mut index = TxIndex::open(opts(&root, 3), &work, None, 0).unwrap();
+        feed(&mut index, &sink, 0..64).await;
+        let saved = index.state().clone();
+        feed(&mut index, &sink, 64..70).await;
+        // Block 70 from another fork.
+        let err = index
+            .block(70, block_hash(70), B256::repeat_byte(1), 0, &[], &sink)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("parent"), "{err}");
+        let err = index
+            .block(70, block_hash(70), block_hash(69), 0, &[], &sink)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("open it again"), "{err}");
+        // A block fed twice is an error too, not skipped.
+        let mut index = TxIndex::open(opts(&root, 3), &work, Some(saved), 0).unwrap();
+        feed(&mut index, &sink, 64..70).await;
+        assert!(
+            index
+                .block(65, block_hash(65), block_hash(64), 0, &[], &sink)
+                .await
+                .is_err()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
