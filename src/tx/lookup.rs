@@ -11,6 +11,7 @@ use super::layout::{
 };
 use crate::addr::layout::{HeadRecord, PAGE_SIZE};
 use crate::addr::slice::{SliceId, bucket_of, held, resolve};
+use crate::swarm::file::file_reference;
 
 /// The slices a lookup reads for head `head`, newest first: the resolved cover (pending
 /// merges expanded), without the slices that end before the index's start.
@@ -36,7 +37,11 @@ pub enum BucketHit {
     Candidates(Vec<(u64, u32)>),
     /// The records are in a pages file: search its pages ([`page_candidates`],
     /// [`page_first_fp`]).
-    Paged { pages: u32, pages_ref: B256 },
+    Paged {
+        count: u32,
+        pages: u32,
+        pages_ref: B256,
+    },
 }
 
 /// Decodes bucket `payload` of slice `slice`, checks that it is the bucket `t` belongs to,
@@ -60,8 +65,14 @@ pub fn bucket_candidates(slice: &TxSliceRecord, payload: &[u8], t: &B256) -> Res
     Ok(match b.body {
         TxBucketBody::Inline(records) => BucketHit::Candidates(matching(&records, t)),
         TxBucketBody::Paged {
-            pages, pages_ref, ..
-        } => BucketHit::Paged { pages, pages_ref },
+            count,
+            pages,
+            pages_ref,
+        } => BucketHit::Paged {
+            count,
+            pages,
+            pages_ref,
+        },
     })
 }
 
@@ -82,10 +93,13 @@ fn matching(records: &[TxRecord], t: &B256) -> Vec<(u64, u32)> {
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn page_first_fp(page: &[u8]) -> Result<[u8; 8]> {
     ensure!(page.len() >= 2 + 8, "bucket page truncated");
+    ensure!(page[..2] != [0, 0], "empty bucket page");
     Ok(page[2..10].try_into().unwrap())
 }
 
 /// The candidates one page of a paged bucket of slice `slice` gives for `t`.
+// For the reader against Bee, which comes in a later part of M3.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn page_candidates(slice: &TxSliceRecord, page: &[u8], t: &B256) -> Result<Vec<(u64, u32)>> {
     let records = decode_page(page, slice.first_block, slice.last_block())?;
     Ok(matching(&records, t))
@@ -93,7 +107,9 @@ pub fn page_candidates(slice: &TxSliceRecord, page: &[u8], t: &B256) -> Result<V
 
 /// Every candidate for `t` in a slice held in memory: its bucket payloads (index = bucket
 /// number) and the pages files they name, by reference. For tools and tests; a client reads
-/// one bucket and, for a paged one, a few pages.
+/// one bucket and, for a paged one, a few pages. A pages file is checked whole: its
+/// reference, its page count, the bucket order across pages, the record count, and that its
+/// records would not have fit inline.
 pub fn find(
     slice: &TxSliceRecord,
     buckets: &[Vec<u8>],
@@ -109,22 +125,49 @@ pub fn find(
     let k = bucket(slice, t) as usize;
     match bucket_candidates(slice, &buckets[k], t)? {
         BucketHit::Candidates(c) => Ok(c),
-        BucketHit::Paged { pages, pages_ref } => {
+        BucketHit::Paged {
+            count,
+            pages,
+            pages_ref,
+        } => {
             let (_, file) = files
                 .iter()
                 .find(|(r, _)| *r == pages_ref)
                 .ok_or_else(|| anyhow::anyhow!("pages file {pages_ref} missing"))?;
+            ensure!(
+                file_reference(file) == pages_ref,
+                "pages file is not {pages_ref}"
+            );
             let chunks: Vec<&[u8]> = file.chunks(PAGE_SIZE).collect();
             ensure!(
                 chunks.len() == pages as usize,
                 "pages file of {} pages, bucket says {pages}",
                 chunks.len()
             );
-            let mut out = Vec::new();
+            let mut records = Vec::new();
             for page in chunks {
-                out.extend(page_candidates(slice, page, t)?);
+                let recs = decode_page(page, slice.first_block, slice.last_block())?;
+                ensure!(
+                    records.last().is_none_or(|prev| prev < &recs[0]),
+                    "pages not in bucket order across a page boundary"
+                );
+                records.extend(recs);
             }
-            Ok(out)
+            ensure!(
+                records.len() == count as usize,
+                "pages hold {} records, bucket says {count}",
+                records.len()
+            );
+            let inline = TxBucketRecord::INLINE_HEADER
+                + records
+                    .iter()
+                    .map(|r| TxRecord::encoded_len(r.block, r.position, slice.first_block))
+                    .sum::<usize>();
+            ensure!(
+                inline > PAGE_SIZE,
+                "a paged bucket of {inline} bytes, which fits inline"
+            );
+            Ok(matching(&records, t))
         }
     }
 }
@@ -161,7 +204,24 @@ mod tests {
                 position: i,
             })
             .collect();
-        assert_eq!(page_first_fp(&pages_file(&records, 0)).unwrap(), [7; 8]);
+        let file = pages_file(&records, 0);
+        assert_eq!(page_first_fp(&file).unwrap(), [7; 8]);
+        let slice = TxSliceRecord {
+            level: 0,
+            index: 0,
+            first_block: 0,
+            last_block_hash: B256::ZERO,
+            bucket_count: 1,
+            transactions: 3,
+            buckets_root: B256::ZERO,
+        };
+        let mut t = [0u8; 32];
+        t[4..12].copy_from_slice(&[8; 8]);
+        assert_eq!(
+            page_candidates(&slice, &file, &B256::from(t)).unwrap(),
+            vec![(1, 1)]
+        );
         assert!(page_first_fp(&[0, 1, 2]).is_err());
+        assert!(page_first_fp(&[0; 12]).is_err(), "an empty page");
     }
 }

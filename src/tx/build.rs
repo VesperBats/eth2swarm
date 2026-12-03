@@ -90,6 +90,13 @@ impl TxSliceBuilder {
         })
     }
 
+    /// A flag that, once set, makes the build stop at its next look (every
+    /// [`CANCEL_EVERY`] items or buckets): for the follower's background merges.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
+
     /// Adds transaction `t` at `position` in block `block`.
     pub fn push(&mut self, t: &B256, block: u64, position: u32) -> Result<()> {
         let (level, index) = self.slice;
@@ -123,7 +130,7 @@ impl TxSliceBuilder {
             Some(b) => b,
             None => u32::try_from(self.total.div_ceil(BUCKET_TARGET).max(1))?,
         };
-        let cancel = self.cancel;
+        let (cancel, pushed) = (self.cancel, self.transactions);
         let mut sorted = self.sort.finish()?;
 
         let mut leaves = Vec::with_capacity(bucket_count as usize);
@@ -199,6 +206,10 @@ impl TxSliceBuilder {
             group_k += 1;
         }
         drop(emit_bucket);
+        ensure!(
+            items == pushed,
+            "slice ({level}, {index}): {pushed} transactions pushed, {items} sorted"
+        );
         debug_assert_eq!(last, last_block(level, index));
         let depth = depth_for(leaves.len());
         Ok(Built {
@@ -317,6 +328,16 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_cancelled_build_stops() {
+        let mut b = TxSliceBuilder::new((0, 0), 0, &std::env::temp_dir(), 1 << 20).unwrap();
+        b.push(&hash(1), 0, 0).unwrap();
+        b.cancel_flag()
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let err = b.finish(B256::ZERO, None, &mut |_| Ok(())).unwrap_err();
+        assert!(err.to_string().contains("cancelled"), "{err}");
     }
 
     #[test]

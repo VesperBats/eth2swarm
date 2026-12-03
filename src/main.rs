@@ -375,6 +375,9 @@ enum Command {
     },
     /// Build one slice of the transaction-hash index (docs/tx-index.md) from the node's
     /// blocks, read every transaction back from it, and report its sizes. Nothing is uploaded.
+    /// For samples: the read-back holds every transaction and the built slice in memory,
+    /// about 60 bytes per transaction (a level-9 slice at the tip, about 9 M transactions,
+    /// takes about 540 MB), whatever --sort-memory-mb says.
     TxSlice {
         /// Slice level (0 = one unit of 64 blocks).
         level: u8,
@@ -387,7 +390,8 @@ enum Command {
         /// Blocks fetched at once.
         #[arg(long, default_value_t = 8)]
         concurrency: usize,
-        /// Sort buffer; a slice with more transactions sorts through runs on disk.
+        /// The builder's sort buffer; a slice with more transactions sorts through runs on
+        /// disk (the read-back check is held in memory regardless).
         #[arg(long, default_value_t = 128)]
         sort_memory_mb: usize,
         /// Where sort runs go.

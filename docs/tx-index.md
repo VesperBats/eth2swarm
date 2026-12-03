@@ -1,6 +1,7 @@
 # Transaction-hash index `tx1` (design)
 
-Status: **spec, not implemented** (2026-12-03). Milestone M3 of
+Status: **records, slice builder, reader and conformance vectors implemented** (`src/tx/`,
+2026-12-03); publishing through the follower pending. Milestone M3 of
 [explorer-follower-plan.md](explorer-follower-plan.md). Figures are estimates unless a
 source says *measured*.
 
@@ -161,7 +162,9 @@ bucket order, zero-padded except the last; page `p` is the `p`-th data chunk of 
 uploaded with Bee's default chunker, unencrypted, redundancy level 0. A client
 binary-searches the pages by the fingerprint of their first record. Paging is rare by chance
 and needs about 340 included transactions whose hashes share `t[0..4]` to force; it keeps
-every bucket SOC one chunk.
+every bucket SOC one chunk. A reader of a whole pages file checks that its records continue
+the bucket order across pages, that there are `count` of them, and that they would not have
+fit inline.
 
 ## Client lookup
 
@@ -231,18 +234,25 @@ An index from genesis and the explorer's week answer the same way; only `S` diff
 
 ## Sizes
 
-At about 280 transactions per block (mainnet, late 2026; estimate), a unit has about 18,000
-transactions:
+A mainnet unit has about 18,000 transactions (*measured*, below):
 
 | | Per unit | Per block | Source |
 |---|---|---|---|
-| level-0 slice | about 190 KB of records: about 70 buckets, a descriptor | about 1.1 chunks | 10.7 bytes per record at level 0 |
+| level-0 slice | about 197 KB of records: 70 buckets, a descriptor | 1.11 chunks | measured |
 | written over all levels | about 10 slices' worth (levels 0–15 half the time, 16 once) | about 8–12 chunks | addr1's rule, *Writing: one slice per unit* |
 | kept | the cover only: one copy of every entry | about 1.2 chunks | 12–14 bytes per record at the higher levels |
 
 For the explorer's week (50,400 blocks, 787 units, no merge above level 9): about 0.4–0.6 M
 chunks written and about 0.06 M kept, within the plan's estimate (0.8 M and 0.1 M). M0's
 and M9's measurements replace these figures.
+
+**Measured** with `ethswarm tx-slice` against geth, 2026-12-03 (every transaction read back
+from the slice):
+
+| Slice | Blocks | Transactions | Buckets (paged) | Largest bucket | Bytes per transaction | Chunks per block |
+|---|---|---|---|---|---|---|
+| (0, 414820) | 26,548,480–26,548,543 | 18,476 | 70 (0) | 3,301 | 10.64 | 1.11 |
+| (2, 103704) | 26,548,224–26,548,479 | 71,622 | 281 (0) | 3,307 | 11.11 | 1.10 |
 
 ## Conformance vectors
 
