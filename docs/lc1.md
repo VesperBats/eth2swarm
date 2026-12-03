@@ -1,7 +1,8 @@
 # lc1: light-client records on Swarm (spec)
 
-Status: **built up to the follower** (`src/lc1/`): records, sources, verification, the
-publisher and `lc1-check`; publishing waits for M1's `ethswarm follow` (2026-12-03). Milestone M6 of
+Status: **built** (`src/lc1/`, 2026-12-03): records, sources, verification, the publisher
+as a dataset of `ethswarm follow --datasets lc1 --beacon <url> --lc1-anchor <root>`, and
+`lc1-check`. Not yet run against a Bee node. Milestone M6 of
 [explorer-follower-plan.md](explorer-follower-plan.md). Figures marked *measured* were
 taken on 2026-12-03 from a public Lodestar v2.0.0 mainnet node; the rest are derived from
 the consensus specs.
@@ -120,7 +121,10 @@ begin on a period boundary). A state in period `p` holds entries up to period `p
 The follower (`ethswarm follow --datasets lc1`, M1's command) runs the lc1 dataset on its own
 clock, not per execution block: on each finalized block and on the follower's tick while it
 waits for one (once a slot), at most once a slot. Finality stalling stops the blocks but not
-the tick. Due at the clock slot:
+the tick. lc1 reads no execution blocks, so it can run alone (`--datasets lc1`, after the
+other datasets have stopped): the follower then fetches no blocks and only ticks (owner's
+decision, 2026-12-04: lc1 keeps publishing after the explorer week, about 260 chunks a
+day). Due at the clock slot:
 
 - **Every epoch:** once epoch `e` is over, it fetches the newest finality update and
   publishes `finality:<e>`. The update must be attested in epoch `e` or later (the
@@ -146,7 +150,7 @@ verify is logged and retried, never written.
 uploaded, then marked published. A resumed run re-uploads exactly the saved record,
 because the best update depends on what the beacon node served.
 
-**Backfill.** The follower is started with a trusted block root, the finalized
+**Backfill.** Period updates go 16 to a step, so the follower saves between batches. The follower is started with a trusted block root, the finalized
 epoch-boundary block it verifies everything from, and publishes `update:<p>` for every
 period from that block's on. It cannot verify an update older than its anchor, so the
 anchor sets how far back the dataset reaches. A reader only walks from an anchor within the

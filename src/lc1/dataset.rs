@@ -1,0 +1,169 @@
+//! lc1 as a dataset of the explorer follower (`crate::follow`): the light-client records of
+//! [docs/lc1.md](../../docs/lc1.md).
+//!
+//! lc1's records follow the beacon chain's clock, not the execution blocks. On every block
+//! the follower hands it, and on every tick while the follower waits for one, it runs its
+//! [`Publisher`] for the wall-clock slot, at most once a slot (more often while it backfills
+//! period updates), stores the files the due records name, and returns the records to write
+//! ahead. The follower polls once a slot, so lc1 keeps publishing while finality stalls. Since the
+//! follower saves lc1's state together with those records, a crash either loses both (the
+//! next run fetches them again) or keeps both (the follower publishes the saved records).
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use alloy::primitives::B256;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+
+use super::publish::{self, Publisher};
+use super::source::BeaconApi;
+use crate::follow::{Block, BoxFuture, Dataset, OpenDataset, Prepared};
+use crate::sink::{Object, Sink};
+
+/// What the follower saves for lc1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Saved {
+    publisher: publish::State,
+    /// The next block lc1 needs: a resumed run starts there.
+    next_block: u64,
+    /// The block root the store was started from.
+    anchor: B256,
+}
+
+pub struct Lc1 {
+    publisher: Publisher,
+    next_block: u64,
+    anchor: B256,
+    /// The clock slot of the last step: lc1 steps at most once a slot.
+    last_step: Option<u64>,
+}
+
+impl Lc1 {
+    /// Opens lc1 on the follower's beacon node (`--beacon`; Lodestar, for the summaries).
+    /// `anchor`, on a first run: the trusted finalized block the light-client store starts
+    /// from, whose period is the first one with a published update.
+    pub async fn open<P>(o: OpenDataset<'_, P>, anchor: Option<B256>) -> Result<Self> {
+        let beacon = o
+            .beacon
+            .context("lc1 needs --beacon <beacon node URL> (Lodestar)")?
+            .to_string();
+        let api = || BeaconApi::new(&beacon);
+        let spec = api()?.chain_spec().await?;
+        ensure!(
+            spec.chain_id == o.chain_id,
+            "the beacon node {} is on chain {}, the follower on chain {}",
+            beacon,
+            spec.chain_id,
+            o.chain_id
+        );
+        match o.saved {
+            None | Some(serde_json::Value::Null) => {
+                let anchor =
+                    anchor.context("lc1's first run needs --lc1-anchor <finalized block root>")?;
+                Ok(Lc1 {
+                    publisher: Publisher::start(api()?, &spec, anchor).await?,
+                    next_block: o.from,
+                    anchor,
+                    last_step: None,
+                })
+            }
+            Some(v) => {
+                let saved: Saved =
+                    serde_json::from_value(v).context("reading lc1's saved state")?;
+                ensure!(
+                    anchor.is_none_or(|a| a == saved.anchor),
+                    "lc1 was started from block {}; --lc1-anchor names another, and a \
+                     started dataset keeps its anchor",
+                    saved.anchor
+                );
+                Ok(Lc1 {
+                    publisher: Publisher::resume(api()?, &spec, saved.publisher)?,
+                    next_block: saved.next_block,
+                    anchor: saved.anchor,
+                    last_step: None,
+                })
+            }
+        }
+    }
+
+    async fn step(&mut self, sink: &Sink) -> Result<Vec<Prepared>> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let slot = self
+            .publisher
+            .spec()
+            .slot_at(now)
+            .context("the beacon chain has not started")?;
+        if self.last_step.is_some_and(|s| s >= slot) && !self.publisher.behind(slot) {
+            return Ok(Vec::new());
+        }
+        self.last_step = Some(slot);
+        let publications = self.publisher.step(slot).await?;
+        if publications.iter().all(|p| p.files.is_empty()) {
+            return Ok(publications.into_iter().map(prepared).collect());
+        }
+        // Files first, all of them stored before any record that names them is saved.
+        let mut writer = sink.writer(sink.stamp(None).await?);
+        for p in &publications {
+            for (reference, data) in &p.files {
+                writer
+                    .put(Object::File {
+                        reference: *reference,
+                        data: data.clone(),
+                    })
+                    .await?;
+            }
+        }
+        writer.finish().await?;
+        Ok(publications.into_iter().map(prepared).collect())
+    }
+}
+
+fn prepared(p: publish::Publication) -> Prepared {
+    Prepared {
+        identifier: p.identifier,
+        payload: p.payload,
+    }
+}
+
+impl Dataset for Lc1 {
+    fn name(&self) -> &'static str {
+        "lc1"
+    }
+
+    fn resume_from(&self) -> u64 {
+        self.next_block
+    }
+
+    fn block<'a>(
+        &'a mut self,
+        block: &'a Block,
+        sink: &'a Sink,
+    ) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+        Box::pin(async move {
+            self.next_block = self.next_block.max(block.block.header.number + 1);
+            self.step(sink).await
+        })
+    }
+
+    fn finish<'a>(&'a mut self, _sink: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn tick<'a>(&'a mut self, sink: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+        Box::pin(self.step(sink))
+    }
+
+    /// lc1 follows the beacon chain's clock: run alone, it needs no execution blocks.
+    fn needs_blocks(&self) -> bool {
+        false
+    }
+
+    fn state(&self) -> serde_json::Value {
+        serde_json::to_value(Saved {
+            publisher: self.publisher.state().clone(),
+            next_block: self.next_block,
+            anchor: self.anchor,
+        })
+        .expect("lc1's state serializes")
+    }
+}

@@ -104,6 +104,11 @@ pub trait Dataset: Send {
     fn tick<'a>(&'a mut self, _sink: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
         Box::pin(async { Ok(Vec::new()) })
     }
+    /// Whether it reads the execution blocks. A run whose datasets all say no (lc1 alone,
+    /// which follows the beacon chain's clock) fetches no blocks and only ticks.
+    fn needs_blocks(&self) -> bool {
+        true
+    }
 }
 
 /// One dataset's part of the state file.
@@ -379,7 +384,22 @@ where
     let mut last = state.last;
     tokio::pin!(stop);
     let prefetch = opts.prefetch.max(1);
+    // Datasets that follow only the clock: no block is fetched, the tick is all they get.
+    let clock_only = sets.iter().all(|p| !p.dataset.needs_blocks());
+    ensure!(
+        !(clock_only && opts.to.is_some()),
+        "datasets {names:?} read no blocks, so a run of them does not end at a block: drop \
+         --to and stop it with Ctrl-C"
+    );
     'follow: loop {
+        if clock_only {
+            tick(&mut state, &mut sets, dir).await?;
+            tokio::select! {
+                _ = &mut stop => break,
+                _ = tokio::time::sleep(POLL) => {}
+            }
+            continue;
+        }
         let head = finalized(provider).await?;
         let target = match opts.to {
             Some(to) => to.min(head),
@@ -485,6 +505,8 @@ pub struct FollowArgs {
     /// A beacon node's REST API, for the datasets that read the consensus layer (blocks1's
     /// period proofs, lc1).
     pub beacon: Option<alloy::transports::http::reqwest::Url>,
+    /// lc1, first run: the trusted finalized block its light-client store starts from.
+    pub lc1_anchor: Option<alloy::primitives::B256>,
 }
 
 /// What a dataset is opened with: its saved state (none for a new index), its own work
@@ -501,7 +523,6 @@ pub struct OpenDataset<'a, P> {
     /// `<state dir>/<dataset>/`, created.
     pub work_dir: PathBuf,
     /// `--beacon`: a beacon node's REST API.
-    #[expect(dead_code, reason = "read by blocks1 and lc1 (explorer M2, M6)")]
     pub beacon: Option<&'a alloy::transports::http::reqwest::Url>,
     pub concurrency: usize,
 }
@@ -517,6 +538,9 @@ async fn open_dataset<P: Provider + Clone + 'static>(
     match name {
         "addr1" => Ok(Box::new(
             crate::addr::dataset::Addr1::open(o, sink, args.traces).await?,
+        )),
+        "lc1" => Ok(Box::new(
+            crate::lc1::dataset::Lc1::open(o, args.lc1_anchor).await?,
         )),
         _ => bail!("dataset {name} is not in this build yet"),
     }
@@ -739,6 +763,108 @@ mod tests {
         };
         let err = checked("lc1", vec![big]).unwrap_err();
         assert!(format!("{err:#}").contains("a record of lc1"), "{err:#}");
+    }
+
+    /// A dataset that reads no blocks and writes one record on its first tick, then asks
+    /// the run to stop.
+    struct ClockOnly {
+        stop: Option<tokio::sync::oneshot::Sender<()>>,
+        ticks: u64,
+    }
+
+    impl Dataset for ClockOnly {
+        fn name(&self) -> &'static str {
+            "lc1"
+        }
+        fn resume_from(&self) -> u64 {
+            0
+        }
+        fn block<'a>(
+            &'a mut self,
+            _: &'a Block,
+            _: &'a Sink,
+        ) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { panic!("a clock-only run fetched a block") })
+        }
+        fn finish<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn state(&self) -> serde_json::Value {
+            serde_json::json!({ "ticks": self.ticks })
+        }
+        fn tick<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async move {
+                self.ticks += 1;
+                if let Some(stop) = self.stop.take() {
+                    let _ = stop.send(());
+                }
+                Ok(vec![Prepared::new(B256::repeat_byte(4), vec![1, 2, 3])?])
+            })
+        }
+        fn needs_blocks(&self) -> bool {
+            false
+        }
+    }
+
+    /// lc1 alone: no execution node is asked anything (the provider points nowhere), the
+    /// tick's record is saved and published, and `--to` is refused.
+    #[tokio::test]
+    async fn a_clock_only_run_ticks_without_blocks() {
+        let dir = std::env::temp_dir().join(format!("follow-clock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let signer = alloy::signers::local::PrivateKeySigner::random();
+        let meta = crate::addr::export::ExportMeta::new(1, signer.address());
+        let open = |stop, sub: &str| {
+            let log = crate::addr::export::ExportLog::open(&dir.join(sub), &meta, None).unwrap();
+            vec![Published {
+                dataset: Box::new(ClockOnly { stop, ticks: 0 }) as Box<dyn Dataset>,
+                sink: Sink::dir(log, signer.clone()),
+            }]
+        };
+        let provider = alloy::providers::ProviderBuilder::new()
+            .connect_http("http://127.0.0.1:9".parse().unwrap());
+        let state = State {
+            chain_id: 1,
+            owner: signer.address(),
+            from: 100,
+            last: None,
+            datasets: BTreeMap::new(),
+        };
+        let mut opts = FollowOptions {
+            state_dir: dir.clone(),
+            to: None,
+            prefetch: 1,
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let end = run(
+            &provider,
+            state.clone(),
+            open(Some(tx), "lc1"),
+            &opts,
+            async {
+                let _ = rx.await;
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(end.last, None);
+        let lc1 = &end.datasets["lc1"];
+        assert_eq!(lc1.state, serde_json::json!({ "ticks": 1 }));
+        assert!(lc1.prepared.is_empty(), "the record was published");
+        assert!(lc1.export_len.is_some_and(|n| n > 0));
+
+        opts.to = Some(200);
+        let err = run(
+            &provider,
+            state,
+            open(None, "lc1-to"),
+            &opts,
+            std::future::pending(),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("drop --to"), "{err:#}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
