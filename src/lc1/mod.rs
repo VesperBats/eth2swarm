@@ -7,3 +7,4 @@
 
 pub mod record;
 pub mod source;
+pub mod verify;
