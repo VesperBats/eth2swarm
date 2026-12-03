@@ -98,7 +98,7 @@ prefix that differs per entry point.
 | `#/` | home: the newest 10 blocks | |
 | `#/block/<n>` | block `n`: header, transactions | |
 | `#/tx/<hash>` | transaction | `b=<n>&i=<i>`: block and position, a hint the page checks |
-| `#/address/<addr>` | address: its appearances, newest first | `before=<n>` (paging), `roles=tx\|all` |
+| `#/address/<addr>` | address: its appearances, newest first | `before=<n>.<slot>` (paging, exclusive), `roles=tx\|all` |
 | `#/settings` | data node, anchor in use, cache | |
 
 Global parameters, on any route: `node=<url>` (the data node) and `anchor=<period>:<root>`
@@ -141,6 +141,10 @@ header: block number `F`, its hash and timestamp.
 
 1. From the clock: epoch `E`. Read `lc1` `finality:<E − 1>`, stepping back to `E − 2`, …
    at most 8 epochs (lc1, *What a reader does with it*). One chunk, usually no miss.
+   lc1's spec (PR #56, `docs/lc1.md`, *Changes from the plan's table*) names finality
+   records by the clock epoch they were taken in and summaries records by period, where
+   the follower plan's table named both by finalized slot: a finalized slot cannot be
+   computed from the clock, so a reader would have to probe. This plan follows lc1's spec.
 2. `F` and its hash are now verified. Nothing else is needed to name the reads below.
 
 ### Home: the newest 10 blocks
@@ -186,7 +190,11 @@ something else; the page then tries tx1.
 **Without it:** tx1 (tx-index.md, *Client lookup*):
 
 1. Head: `n = ⌊(F + 1) / 64⌋ − N0` with `N0` from tx1's origin record (read once, cached
-   forever). tx1 lags blocks1 by up to one unit; on a miss, try `n − 1`, at most twice.
+   forever), as an aim: tx1 lags blocks1 by up to one unit, and by more after the
+   follower was down, while it catches up. From the aim the reader searches back as
+   `addr-lookup` does (`newest_update` in `src/addr/lookup.rs`: `n − 1`, `n − 2`, `n − 4`,
+   …, then bisecting the last gap), with retries for a retrieval that fails. A record that
+   arrives but fails its SOC or format check is an error, not a miss.
 2. The cover of the head's `[S, N)` and its pending slices (`resolve`); every slice
    descriptor in parallel (cached forever), then the bucket of each.
 3. The candidates `(block, position)` whose fingerprint matches, newest first; each is
@@ -205,7 +213,7 @@ descriptors (cached forever) and 10 buckets.
 ### Address
 
 addr1 (address-index.md, *Client lookup*), with tx1's head arithmetic for its head
-(`⌊(F + 1) / 64⌋ − N0`, addr1's own `N0`):
+(`⌊(F + 1) / 64⌋ − N0`, addr1's own `N0`, and the same backward search):
 
 1. Read the head, compute the cover from its `S` and pending merges, read the descriptors
    (cached forever) and the address's bucket in each slice, newest first, spill files for
@@ -217,7 +225,9 @@ addr1 (address-index.md, *Client lookup*), with tx1's head arithmetic for its he
    each needs its block's header and body (and receipts for log roles), which then also
    gives the transaction hash for the row's link. `TRACE` entries cannot be verified from
    the block and stay marked as the importer's claim.
-4. `before=<n>` pages back; descriptors and buckets are already cached.
+4. `before=<n>.<slot>` pages back from entry `(n, slot)`, exclusive: entries are ordered
+   by `(block, slot)`, so a page boundary inside a busy block neither skips nor repeats a
+   row. Descriptors and buckets are already cached.
 
 The balance needs state1 (M5); until then the page shows history only.
 
@@ -256,10 +266,14 @@ As the follower plan's *Trust anchor in the browser*, with lc1's record names:
   its header root is `r`, then apply `update:<a>` … `update:<P − 1>` (period `P` from the
   clock) and the newest finality record. At most 13 periods (the weak-subjectivity bound):
   13 updates of about 9 chunks each, fetched in parallel, verified in order, about 0.1 s of
-  BLS each in the worker (M7 spike). An anchor older than 13 periods is refused with the
-  paste-a-checkpoint dialog.
-- **Returning visit:** start from the committee and finalized header in IndexedDB, apply the
-  updates since, then the finality record. Same period: one chunk.
+  BLS each in the worker (M7 spike). An anchor older than the chain's bound is refused
+  with the paste-a-checkpoint dialog.
+- **Returning visit:** first check the stored state's age against the chain's
+  weak-subjectivity bound (from the wasm module's chain table: 13 periods on mainnet, much
+  shorter on Gnosis). State older than that is not used: the app starts over from the
+  shipped anchor, if that is within the bound, or asks for a checkpoint. Otherwise it
+  starts from the stored committee and finalized header, applies the updates since, then the
+  finality record. Same period: one chunk.
 - **Every page:** the finality record of the newest epoch, at most once per epoch (6.4
   minutes); between those `F` is cached.
 
@@ -310,7 +324,9 @@ For block `n` with slot `s` (from its timestamp) and period `p = s / 8192`
 (blocks1, *Reading a header*):
 
 - **Closed period** (`p − 758 < len(historical_summaries)`): read `summaries:<P>` once per
-  period (21 chunks, cached), then `period:<p>` and the one 4 KB leaf of its proofs file with
+  period (21 chunks, cached), and verify it through the finality update it carries (signed
+  by a committee the light client holds) and the branch to that update's finalized
+  `state_root`, then `period:<p>` and the one 4 KB leaf of its proofs file with
   the path above it (three chunks, read with `/chunks` and verified link by link, because the
   file is 8 MiB and only one entry is needed). Two branches end at
   `historical_summaries[p − 758].block_summary_root`.
@@ -364,7 +380,7 @@ beyond the page view.
 | `summaries` | (chain, period) | verified `historical_summaries` | the newest |
 | `files` | Swarm reference | bodies, receipts, group files, verified by their reference | LRU, 100 MB |
 | `index` | SOC address | tx1 and addr1 descriptors, origins, buckets, verified by SOC signature | descriptors and origins forever, buckets LRU (they are immutable, so a cached bucket is never wrong) |
-| `heads` | (dataset) | the newest head read | replaced as it moves |
+| `heads` | (chain, dataset, owner) | the newest head read | replaced as it moves; a release with another owner or chain never sees another index's head |
 | `settings` | key | data node, role filter | always |
 
 The app asks for persistent storage (`navigator.storage.persist()`), so the browser keeps
@@ -376,7 +392,12 @@ transaction pages of the same block share the cached body and receipts.
 - **Main thread:** routing, rendering, the settings panel and the Local Network Access
   prompt.
 - **One Web Worker:** bee-js for the reads (`/chunks`, `/bytes`), a request queue with at
-  most 16 in flight, IndexedDB, and the wasm module. The page sends "show block `n`" and
+  most 16 in flight and a byte budget: each response is read as a stream and dropped once
+  it passes its object's cap (4,104 bytes for a chunk; for a file the size the reader
+  expects of its kind, e.g. 16 MiB for a body or receipts file, as `get_bytes`'s
+  `max_len` in `src/swarm/bee.rs`), and at most 64 MiB is in flight over all requests,
+  so an oversized answer cannot exhaust the worker before its reference is checked. The
+  worker also holds IndexedDB and the wasm module. The page sends "show block `n`" and
   gets back verified values only.
 - **The wasm module** exposes verify calls and pure computations: `lc_bootstrap`,
   `lc_apply_update`, `lc_apply_finality`, `soc_address`, `verify_soc`, `file_reference`,
