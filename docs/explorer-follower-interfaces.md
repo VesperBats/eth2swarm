@@ -32,23 +32,23 @@ Rules every dataset keeps:
   descriptors); `writer.finish()` between the two.
 - **Batches**: one batch set per dataset, given with `--batch`/`--lower-batch` per dataset,
   never a node's first usable batch; every batch immutable (`Stamps::open` refuses others).
-  The Bee sink will also stop cleanly before a batch's fullest bucket fills (M1, next part).
+  The follower's Bee sinks stop cleanly, naming the batch, once a batch's fullest bucket is
+  `--max-fill` full (default 0.9), checked when a batch is chosen, at most once a minute.
 
-## Dataset (`crate::follow`, coming in M1)
+## Dataset (`crate::follow`)
 
 The follower fetches each finalized block once, checks it against its header, and hands it
 to every dataset in the fixed order blocks1, tx1, addr1, state1, lc1:
 
 ```rust
-/// One finalized execution block, checked against its header (hash, transactions root,
-/// receipts root) before any dataset sees it.
+/// One finalized execution block (`addr::fetch::FullBlock`): the header re-hashes to the
+/// block hash the node reports (AuRa seal included on Gnosis), the body matches the header's
+/// transactions, ommers and withdrawals roots, and the receipts match `receiptsRoot` and the
+/// transactions one by one.
 pub struct Block {
-    pub number: u64,
-    pub hash: B256,
-    pub header: alloy::rpc::types::Header,       // `eth_getBlockByNumber`, full
-    pub transactions: Vec<alloy::rpc::types::Transaction>,
-    pub receipts: Vec<alloy::rpc::types::TransactionReceipt>, // `eth_getBlockReceipts`
-    // addr1's traces and state1's change sets are added by M4 and M5.
+    pub block: chain::VerifiedBlock, // hash, consensus `Header`, `Body` (TxEnvelope), aura
+    pub receipts: Vec<alloy::rpc::types::TransactionReceipt>,
+    // addr1's traces and state1's change sets are fetched by those datasets (M4, M5).
 }
 
 /// A record to write ahead: built, saved in the follower's state, then `put_record`.
@@ -86,8 +86,9 @@ pub trait Dataset: Send {
 }
 ```
 
-Each dataset is constructed with its saved `state()` (or none, for a new index) and a work
-directory of its own, `<state dir>/<name>/`, for whatever it keeps between blocks (tx1's
+Each dataset is constructed (`follow::open_dataset`) from an `OpenDataset`: the provider,
+the Bee node (`None` for an export), chain id, signer, the window's first block, its saved
+`state()` (or none, for a new index), and a work directory of its own, `<state dir>/<name>/`, for whatever it keeps between blocks (tx1's
 entry log for its merges) and for its sort runs unless `--sort-dir` is given.
 
 A period-driven dataset (lc1, blocks1's period proof records) decides inside `block` whether

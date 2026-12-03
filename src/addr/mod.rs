@@ -1,6 +1,7 @@
 //! Address → transaction index (`docs/address-index.md`).
 
 pub mod build;
+pub mod dataset;
 pub mod detect;
 pub mod export;
 pub mod fetch;

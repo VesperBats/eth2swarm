@@ -4,6 +4,7 @@ mod chain;
 mod checkpoints;
 mod client;
 mod devnet;
+mod follow;
 mod import;
 mod inspect;
 mod layout;
@@ -169,6 +170,54 @@ enum Command {
     Block {
         /// Block number.
         number: u64,
+    },
+    /// Publish the explorer's datasets block by block (docs/explorer-follower-plan.md):
+    /// every finalized block from --from on, streamed to Bee, or with --out written to one
+    /// export per dataset for a later upload. Resumes from --state.
+    Follow {
+        /// Private key of the SOC owner.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
+        key: PrivateKeySigner,
+        /// Directory for the follower's state file and each dataset's work directory.
+        #[arg(long)]
+        state: std::path::PathBuf,
+        /// Datasets to publish, comma-separated (blocks1, tx1, addr1, state1, lc1). Fixed for
+        /// the window: a later run names the same ones.
+        #[arg(long, value_delimiter = ',', required = true)]
+        datasets: Vec<String>,
+        /// Start a new window at this block (first run only).
+        #[arg(long)]
+        from: Option<u64>,
+        /// Stop after this block. Without it, follow the finalized chain until Ctrl-C.
+        #[arg(long)]
+        to: Option<u64>,
+        /// Write each dataset to <OUT>/<dataset> instead of uploading (no Bee node needed);
+        /// `addr-upload` sends each directory later.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// A dataset's permanent batch, as <dataset>=<batch id> (repeatable, one per
+        /// dataset). Required for every dataset unless the node is bee-factory.
+        #[arg(long = "batch")]
+        batches: Vec<follow::DatasetBatch>,
+        /// A dataset's batch for records that die, as <dataset>=<batch id> (repeatable).
+        #[arg(long = "lower-batch")]
+        lower_batches: Vec<follow::DatasetBatch>,
+        /// Days a lower batch must outlive the records it stamps.
+        #[arg(long, default_value_t = addr::stamps::GRACE_DAYS)]
+        grace_days: u64,
+        /// Seconds per block of the chain, for lifetimes.
+        #[arg(long, default_value_t = addr::stamps::SLOT_SECS)]
+        slot_secs: u64,
+        /// Blocks fetched ahead, and chunks uploaded, in parallel.
+        #[arg(long, default_value_t = 16)]
+        concurrency: usize,
+        /// addr1: also read `trace_block` for its TRACE role (fixed for the window).
+        #[arg(long)]
+        traces: bool,
+        /// Stop cleanly once a batch's fullest bucket is this full (a share, 0 to 1): an
+        /// immutable batch refuses the chunk that overflows a bucket, mid-block.
+        #[arg(long, default_value_t = 0.9)]
+        max_fill: f64,
     },
     /// Publish the address index to Swarm (docs/address-index.md): a backfill on the first
     /// run, then one slice and one head update per finalized unit, resuming from --state.
@@ -562,6 +611,49 @@ async fn main() -> Result<()> {
             println!("Timestamp:  {}", block.header.timestamp);
             println!("Txs:        {}", block.transactions.len());
             println!("Gas used:   {}", block.header.gas_used);
+        }
+        Command::Follow {
+            key,
+            state,
+            datasets,
+            from,
+            to,
+            out,
+            batches,
+            lower_batches,
+            grace_days,
+            slot_secs,
+            concurrency,
+            traces,
+            max_fill,
+        } => {
+            let args = follow::FollowArgs {
+                datasets,
+                state_dir: state,
+                init_from: from,
+                to,
+                out,
+                batches,
+                lower_batches,
+                grace_days,
+                slot_secs,
+                concurrency,
+                traces,
+                max_fill,
+            };
+            let s = follow::cli(&provider, &bee, &key, args).await?;
+            println!(
+                "Follower of owner {} on chain {}: blocks {}..={}",
+                s.owner,
+                s.chain_id,
+                s.from,
+                s.last.map_or("(none yet)".into(), |(n, _)| n.to_string())
+            );
+            for (name, d) in &s.datasets {
+                if !d.batches.is_empty() {
+                    println!("  {name} batches: {:?}", d.batches);
+                }
+            }
         }
         Command::AddrImport {
             key,

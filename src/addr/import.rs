@@ -179,7 +179,7 @@ pub struct BackfillProgress {
 }
 
 /// The name a state records for a `TRACE` source: `None` without traces.
-fn trace_source(traces: &Traces) -> Option<String> {
+pub(crate) fn trace_source(traces: &Traces) -> Option<String> {
     match traces {
         Traces::Off => None,
         Traces::Rpc => Some("trace_block".into()),
@@ -324,9 +324,12 @@ pub struct ImportOptions {
 
 /// What the importer needs to build and upload slices, cloned into background tasks.
 #[derive(Clone)]
-struct Ctx<P> {
+pub(crate) struct Ctx<P> {
     provider: P,
     sink: Sink,
+    /// Whether [`Ctx::save`] writes the state (and commits an export): `addr-import`'s own
+    /// state file. The follower saves the state of every dataset itself, so there it does not.
+    persist: bool,
     signer: PrivateKeySigner,
     chain_id: u64,
     /// The first unit the index covers.
@@ -360,6 +363,50 @@ struct Published {
 }
 
 impl<P: Provider + Clone + 'static> Ctx<P> {
+    /// The context of an address index the follower publishes (`super::dataset`): its sink,
+    /// and sort runs in `sort_dir` (created, locked and cleaned as `addr-import`'s). The
+    /// follower saves the state itself, so [`Ctx::save`] does nothing here.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn for_follower(
+        provider: P,
+        sink: Sink,
+        signer: PrivateKeySigner,
+        chain_id: u64,
+        first_unit: u64,
+        traces: Traces,
+        concurrency: usize,
+        sort_dir: PathBuf,
+        sort_buffer: usize,
+    ) -> Result<Self> {
+        ensure!(
+            sink.owner() == signer.address(),
+            "the sink signs as {}, the index is {}'s",
+            sink.owner(),
+            signer.address()
+        );
+        let lock = prepare_sort_dir(&sort_dir)?;
+        let stream_file = if sink.export_format()?.is_some_and(|f| f < 3) {
+            usize::MAX
+        } else {
+            STREAM_FILE
+        };
+        Ok(Self {
+            provider,
+            sink,
+            persist: false,
+            signer,
+            chain_id,
+            first_unit,
+            traces,
+            max_level: L_MAX,
+            concurrency,
+            sort_dir,
+            _sort_lock: std::sync::Arc::new(lock),
+            sort_buffer,
+            stream_file,
+        })
+    }
+
     /// Builds slice `slice` and publishes it as it is built: its blocks go into a
     /// [`SliceBuilder`] (sort runs on disk under the sort directory), then every file and
     /// bucket goes to the sink as it is made, the descriptor last. With `parent`, the slice's
@@ -494,6 +541,9 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
     /// Saves the state. For an export, the log is synced first and its length recorded in
     /// the state; only after the state is saved may the uploader read that far.
     fn save(&self, state: &mut State, dir: &Path) -> Result<()> {
+        if !self.persist {
+            return Ok(());
+        }
         self.sink.save(|saved| {
             saved.record(&mut state.export_len, &mut state.batches);
             state.save(dir)
@@ -546,7 +596,7 @@ fn sort_dir(opts: &ImportOptions) -> Result<(PathBuf, std::fs::File)> {
 }
 
 /// Creates, locks and cleans the sort directory `dir` (see [`sort_dir`]).
-fn prepare_sort_dir(dir: &Path) -> Result<std::fs::File> {
+pub(crate) fn prepare_sort_dir(dir: &Path) -> Result<std::fs::File> {
     let dir = dir.to_path_buf();
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join("sort.lock");
@@ -593,25 +643,29 @@ fn check_level(slice: SliceId, first_unit: u64, max_level: u8) -> Result<()> {
 }
 
 /// Builds deferred merges one at a time, in the order they were deferred.
-struct MergeWorker {
+pub(crate) struct MergeWorker {
     queue: std::collections::VecDeque<SliceId>,
     running: tokio::task::JoinSet<Result<SliceId>>,
 }
 
 impl MergeWorker {
-    fn new(queue: Vec<SliceId>) -> Self {
+    pub(crate) fn new(queue: Vec<SliceId>) -> Self {
         Self {
             queue: queue.into(),
             running: tokio::task::JoinSet::new(),
         }
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.queue.len() + self.running.len()
     }
 
     /// Starts the next queued merge if none is running.
-    fn kick<P: Provider + Clone + 'static>(&mut self, ctx: &Ctx<P>, state: &State) -> Result<()> {
+    pub(crate) fn kick<P: Provider + Clone + 'static>(
+        &mut self,
+        ctx: &Ctx<P>,
+        state: &State,
+    ) -> Result<()> {
         if !self.running.is_empty() {
             return Ok(());
         }
@@ -632,7 +686,7 @@ impl MergeWorker {
     }
 
     /// Records a finished merge and starts the next. With `wait`, waits for one to finish.
-    async fn collect<P: Provider + Clone + 'static>(
+    pub(crate) async fn collect<P: Provider + Clone + 'static>(
         &mut self,
         ctx: &Ctx<P>,
         state: &mut State,
@@ -904,6 +958,7 @@ where
     let ctx = Ctx {
         provider: provider.clone(),
         sink,
+        persist: true,
         signer: signer.clone(),
         chain_id,
         first_unit,
@@ -950,33 +1005,8 @@ where
             backfill(&ctx, target, roles, dir, None).await?
         }
         None => {
-            // An origin under this key means an index exists: a second backfill would write
-            // another origin and other heads under the same write-once identifiers. The read
-            // is best effort: Bee 2.8.3 answers a missing chunk and a failed retrieval alike
-            // (500), so only finding the origin is conclusive; --init is the guard. Any SOC of
-            // this owner there counts, also one that no longer decodes (an earlier format).
-            let address = soc::soc_address(&origin_id(chain_id), &signer.address());
-            match bee.get_chunk(&address).await {
-                Ok(raw) => {
-                    let what = match soc::verify(&raw, &address, &signer.address())
-                        .and_then(|p| HeadRecord::decode(&p))
-                    {
-                        Ok(origin) => format!("origin at {} units", origin.units),
-                        Err(e) => format!("an origin this version cannot read: {e:#}"),
-                    };
-                    bail!(
-                        "owner {} already published an index on chain {chain_id} ({what}); \
-                         restore its state directory instead of starting over, or use another \
-                         key",
-                        signer.address()
-                    )
-                }
-                Err(e) => tracing::warn!(
-                    "no origin found for owner {} on chain {chain_id}, starting a new index \
-                     ({e:#})",
-                    signer.address()
-                ),
-            }
+            // An origin under this key means an index exists.
+            refuse_published_origin(bee, chain_id, signer.address()).await?;
             backfill(&ctx, target, roles, dir, None).await?
         }
     };
@@ -1024,6 +1054,39 @@ where
     })
 }
 
+/// Refuses a new index for `owner` on `chain_id` if Bee holds an origin under that key: a
+/// second backfill would write another origin and other heads under the same write-once
+/// identifiers. The read is best effort: Bee 2.8.3 answers a missing chunk and a failed
+/// retrieval alike (500), so only finding the origin is conclusive; --init is the guard. Any
+/// SOC of this owner there counts, also one that no longer decodes (an earlier format).
+pub(crate) async fn refuse_published_origin(
+    bee: &Bee,
+    chain_id: u64,
+    owner: Address,
+) -> Result<()> {
+    let address = soc::soc_address(&origin_id(chain_id), &owner);
+    match bee.get_chunk(&address).await {
+        Ok(raw) => {
+            let what =
+                match soc::verify(&raw, &address, &owner).and_then(|p| HeadRecord::decode(&p)) {
+                    Ok(origin) => format!("origin at {} units", origin.units),
+                    Err(e) => format!("an origin this version cannot read: {e:#}"),
+                };
+            bail!(
+                "owner {owner} already published an index on chain {chain_id} ({what}); restore \
+                 its state directory instead of starting over, or use another key"
+            )
+        }
+        Err(e) => {
+            tracing::warn!(
+                "no origin found for owner {owner} on chain {chain_id}, starting a new index \
+                 ({e:#})"
+            );
+            Ok(())
+        }
+    }
+}
+
 /// Publishes the unit that completes `n` units: its slice (or level-0 slice and a deferred
 /// merge), then its head, written ahead.
 async fn import_unit<P: Provider + Clone + 'static>(
@@ -1033,14 +1096,31 @@ async fn import_unit<P: Provider + Clone + 'static>(
     n: u64,
     opts: &ImportOptions,
 ) -> Result<()> {
+    prepare_unit(ctx, state, merges, n, opts.defer_level, opts.max_level).await?;
+    ctx.save(state, &opts.state_dir)?;
+    ctx.publish_prepared(state, &opts.state_dir).await
+}
+
+/// Publishes the slices of the unit that completes `n` units (or its level-0 slice, with
+/// the merge deferred) and prepares its head in `state.prepared`, unsaved and unpublished:
+/// `addr-import` saves and publishes it next, the follower writes it ahead with the other
+/// datasets' records.
+pub(crate) async fn prepare_unit<P: Provider + Clone + 'static>(
+    ctx: &Ctx<P>,
+    state: &mut State,
+    merges: &mut MergeWorker,
+    n: u64,
+    defer_level: u8,
+    max_level: u8,
+) -> Result<()> {
     merges.collect(ctx, state, false).await?;
-    let (now, deferred) = match unit_work(n, opts.defer_level) {
+    let (now, deferred) = match unit_work(n, defer_level) {
         UnitWork::Build(s) => (s, None),
         UnitWork::Defer { level0, merge } => (level0, Some(merge)),
     };
     // A merge listed as pending must be buildable: fail before a head lists it.
     for s in [Some(now), deferred].into_iter().flatten() {
-        check_level(s, state.first_unit, opts.max_level)
+        check_level(s, state.first_unit, max_level)
             .with_context(|| format!("publishing unit {}", n - 1))?;
     }
     let parent = state.parent_of(held(now, state.first_unit).start)?;
@@ -1063,14 +1143,13 @@ async fn import_unit<P: Provider + Clone + 'static>(
         pending: state.schedule.next_head_pending(),
     });
     state.prune(n);
-    ctx.save(state, &opts.state_dir)?;
-    ctx.publish_prepared(state, &opts.state_dir).await
+    Ok(())
 }
 
 /// The slices a backfill of `target` units from `first_unit` writes: what a client reads for
 /// head update 0, the cover's slices after the start. Refused if there is nothing to import
 /// or a slice is above `max_level`.
-fn backfill_slices(target: u64, first_unit: u64, max_level: u8) -> Result<Vec<SliceId>> {
+pub(crate) fn backfill_slices(target: u64, first_unit: u64, max_level: u8) -> Result<Vec<SliceId>> {
     ensure!(
         target > first_unit,
         "nothing to import: {target} complete units, the index starts at unit {first_unit} \
@@ -1122,7 +1201,7 @@ fn resume_at(
 /// the slice's end). A run after a failure passes the saved state as `resumed`: it keeps the
 /// start, `target` and `batches`, and continues after the last slice it finished
 /// ([`State::backfill_progress`]); records of a slice it stopped in are written again.
-async fn backfill<P: Provider + Clone + 'static>(
+pub(crate) async fn backfill<P: Provider + Clone + 'static>(
     ctx: &Ctx<P>,
     target: u64,
     roles: u8,

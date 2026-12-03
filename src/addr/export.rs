@@ -110,14 +110,35 @@ pub struct ExportMeta {
     pub format: u32,
     pub chain_id: u64,
     pub owner: Address,
+    /// The dataset the export holds (`ethswarm follow` writes one export per dataset):
+    /// `addr1` when absent, as in every export `addr-import` writes.
+    #[serde(default = "addr1", skip_serializing_if = "is_addr1")]
+    pub dataset: String,
 }
+
+fn addr1() -> String {
+    ADDR1.into()
+}
+
+fn is_addr1(d: &str) -> bool {
+    d == ADDR1
+}
+
+/// The address index's dataset name.
+const ADDR1: &str = "addr1";
 
 impl ExportMeta {
     pub fn new(chain_id: u64, owner: Address) -> Self {
+        Self::for_dataset(ADDR1, chain_id, owner)
+    }
+
+    /// The export of `dataset` (`blocks1`, `tx1`, …) by `owner` on chain `chain_id`.
+    pub fn for_dataset(dataset: &str, chain_id: u64, owner: Address) -> Self {
         Self {
             format: FORMAT,
             chain_id,
             owner,
+            dataset: dataset.into(),
         }
     }
 
@@ -187,11 +208,15 @@ impl ExportLog {
             Some(_) => {
                 let found = ExportMeta::read(dir)?;
                 ensure!(
-                    (found.chain_id, found.owner) == (meta.chain_id, meta.owner),
-                    "{} is an export for chain {}, owner {}; this run is for chain {}, owner {}",
+                    (found.chain_id, found.owner, &found.dataset)
+                        == (meta.chain_id, meta.owner, &meta.dataset),
+                    "{} is an export of {} for chain {}, owner {}; this run is of {} for chain \
+                     {}, owner {}",
                     dir.display(),
+                    found.dataset,
                     found.chain_id,
                     found.owner,
+                    meta.dataset,
                     meta.chain_id,
                     meta.owner
                 );
@@ -899,8 +924,9 @@ pub async fn upload(
             ),
         }
     }
-    // Before a fresh upload sends anything: the key must not have published another index.
-    if progress.last_head.is_none() {
+    // Before a fresh upload sends anything: the key must not have published another address
+    // index. (The follower's other datasets check their own origins when they are built.)
+    if progress.last_head.is_none() && is_addr1(&meta.dataset) {
         check_origin(bee, dir, &meta, committed).await?;
     }
     if committed > progress.offset && !batches.skip_capacity_check {

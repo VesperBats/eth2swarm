@@ -1,0 +1,681 @@
+//! `ethswarm follow`: one follower that publishes the explorer's datasets block by block
+//! (`docs/explorer-follower-plan.md`, "One follower, one order";
+//! `docs/explorer-follower-interfaces.md`).
+//!
+//! Each finalized block is fetched once, checked against its hash ([`fetch_full_block`]),
+//! and handed to every dataset in a fixed order. A dataset publishes its deterministic
+//! objects through its own [`Sink`] and returns the records to write ahead. The follower then
+//! saves every dataset's state with those records as prepared, publishes them, and marks the
+//! block done. A run that finds prepared records publishes exactly those again before it
+//! fetches anything, so a stop anywhere redoes at most one block's deterministic objects.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+
+use alloy::eips::BlockNumberOrTag;
+use alloy::primitives::{Address, B256};
+use alloy::providers::Provider;
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use tracing::info;
+
+use crate::addr::fetch::{FullBlock, fetch_full_block};
+use crate::addr::io::write_atomic;
+use crate::sink::Sink;
+
+/// Name of the follower's state file in its state directory.
+pub const STATE_FILE: &str = "follow.json";
+
+/// The order datasets publish in, which is also the order of their records: a reader trusts
+/// a dataset's record only once those before it in this list are complete for the block.
+pub const ORDER: [&str; 5] = ["blocks1", "tx1", "addr1", "state1", "lc1"];
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// One finalized block, checked against its hash, as every dataset sees it.
+pub type Block = FullBlock;
+
+/// A record to write ahead: saved in the state file before it is published, and published
+/// again unchanged by a run that finds it there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prepared {
+    pub identifier: B256,
+    #[serde(with = "alloy::hex::serde")]
+    pub payload: Vec<u8>,
+}
+
+/// A dataset the follower publishes (`docs/explorer-follower-interfaces.md`, "Dataset").
+pub trait Dataset: Send {
+    /// "blocks1", "tx1", …: its section of the state file and its export subdirectory.
+    fn name(&self) -> &'static str;
+    /// The first block it still needs: blocks before it are not handed to it.
+    fn resume_from(&self) -> u64;
+    /// Publishes the deterministic objects `block` adds and returns the records to write
+    /// ahead for it. Its objects are stored when the future resolves, except those of a
+    /// background merge the dataset tracks itself.
+    fn block<'a>(
+        &'a mut self,
+        block: &'a Block,
+        sink: &'a Sink,
+    ) -> BoxFuture<'a, Result<Vec<Prepared>>>;
+    /// On a clean stop: waits for its background work and returns any records it makes due.
+    fn finish<'a>(&'a mut self, sink: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>>;
+    /// Its progress, saved with its records and handed back to its constructor on resume.
+    fn state(&self) -> serde_json::Value;
+}
+
+/// One dataset's part of the state file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DatasetState {
+    /// What [`Dataset::state`] returned at the last save.
+    pub state: serde_json::Value,
+    /// Records saved and not yet known to be published, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prepared: Vec<Prepared>,
+    /// For an export (`--out`): the length of its log at the last save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_len: Option<u64>,
+    /// Streaming to Bee: every batch its objects were stamped with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batches: Vec<B256>,
+}
+
+/// The follower's state file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    pub chain_id: u64,
+    pub owner: Address,
+    /// The first block of the window, fixed by the first run.
+    pub from: u64,
+    /// The last block every dataset has published, with its hash: the next block must be
+    /// its child. `None` before the first block.
+    pub last: Option<(u64, B256)>,
+    pub datasets: BTreeMap<String, DatasetState>,
+}
+
+impl State {
+    pub fn load(dir: &Path) -> Result<Option<Self>> {
+        let path = dir.join(STATE_FILE);
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(Some(
+                serde_json::from_slice(&bytes)
+                    .with_context(|| format!("reading {}", path.display()))?,
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    /// Writes the state durably (a synced temporary file renamed over the old one).
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        write_atomic(&dir.join(STATE_FILE), &serde_json::to_vec_pretty(self)?)
+    }
+
+    /// The next block to fetch: the block after the last one done, or the window's start.
+    fn next_block(&self) -> u64 {
+        self.last.map_or(self.from, |(n, _)| n + 1)
+    }
+}
+
+/// Holds the state directory for one run: two followers on one directory would write the
+/// same records from diverging states.
+pub struct StateLock(#[allow(dead_code)] std::fs::File);
+
+impl StateLock {
+    pub fn acquire(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let path = dir.join("follow.lock");
+        let f =
+            std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+        f.try_lock().map_err(|_| {
+            anyhow::anyhow!(
+                "another follower holds {} (one follower per state directory)",
+                path.display()
+            )
+        })?;
+        Ok(Self(f))
+    }
+}
+
+/// A dataset with its sink.
+pub struct Published {
+    pub dataset: Box<dyn Dataset>,
+    pub sink: Sink,
+}
+
+pub struct FollowOptions {
+    pub state_dir: PathBuf,
+    /// Stop after this block (inclusive); without it, follow the chain until stopped.
+    pub to: Option<u64>,
+    /// Blocks fetched ahead of the one being published.
+    pub prefetch: usize,
+}
+
+/// How long the follower waits between looks for a newly finalized block (one slot).
+const POLL: std::time::Duration = std::time::Duration::from_secs(12);
+
+/// Test hook: `ETH2SWARM_FOLLOW_FAILPOINT=before-records` or `after-records` stops a run
+/// around the publication of a block's records, as a crash would.
+fn failpoint(name: &str) -> Result<()> {
+    match std::env::var("ETH2SWARM_FOLLOW_FAILPOINT") {
+        Ok(v) if v == name => bail!("failpoint {name}"),
+        _ => Ok(()),
+    }
+}
+
+/// The last finalized block.
+async fn finalized(provider: &impl Provider) -> Result<u64> {
+    Ok(provider
+        .get_block_by_number(BlockNumberOrTag::Finalized)
+        .await
+        .context("querying the finalized block")?
+        .context("the node reports no finalized block")?
+        .header
+        .number)
+}
+
+/// Saves the state with every sink checkpointed first and committed after: an export's log
+/// is synced before the state records its length, and released to the uploader only after.
+fn save(state: &mut State, sets: &[Published], dir: &Path) -> Result<()> {
+    let mut saved = Vec::with_capacity(sets.len());
+    for p in sets {
+        let s = p.sink.checkpoint()?;
+        let d = state.datasets.entry(p.dataset.name().into()).or_default();
+        d.state = p.dataset.state();
+        s.record(&mut d.export_len, &mut d.batches);
+        saved.push(s);
+    }
+    state.save(dir)?;
+    for (p, s) in sets.iter().zip(&saved) {
+        p.sink.commit(s)?;
+    }
+    Ok(())
+}
+
+/// Publishes every prepared record of `state`, in dataset order, then saves it without them.
+async fn publish_prepared(state: &mut State, sets: &[Published], dir: &Path) -> Result<()> {
+    let mut any = false;
+    for p in sets {
+        let records = state
+            .datasets
+            .get(p.dataset.name())
+            .map(|d| d.prepared.clone())
+            .unwrap_or_default();
+        for r in records {
+            p.sink.put_record(r.identifier, r.payload).await?;
+            any = true;
+        }
+    }
+    if any {
+        failpoint("after-records")?;
+        for d in state.datasets.values_mut() {
+            d.prepared.clear();
+        }
+        save(state, sets, dir)?;
+    }
+    Ok(())
+}
+
+/// Hands `block` to every dataset that still needs it, then writes its records ahead and
+/// publishes them, and records the block as done.
+async fn publish_block(
+    state: &mut State,
+    sets: &mut [Published],
+    block: &Block,
+    dir: &Path,
+) -> Result<()> {
+    let number = block.block.header.number;
+    for p in sets.iter_mut() {
+        if number < p.dataset.resume_from() {
+            continue;
+        }
+        let records = p
+            .dataset
+            .block(block, &p.sink)
+            .await
+            .with_context(|| format!("{} at block {number}", p.dataset.name()))?;
+        state
+            .datasets
+            .entry(p.dataset.name().into())
+            .or_default()
+            .prepared
+            .extend(records);
+    }
+    // A block before the last one done (a per-unit dataset reading its unit again) does not
+    // move the follower back.
+    if state.last.is_none_or(|(n, _)| number > n) {
+        state.last = Some((number, block.block.hash));
+    }
+    // Written ahead: the records and the block's end are saved before any record is sent.
+    save(state, sets, dir)?;
+    if state.datasets.values().any(|d| !d.prepared.is_empty()) {
+        failpoint("before-records")?;
+    }
+    publish_prepared(state, sets, dir).await
+}
+
+/// Calls every dataset's [`Dataset::finish`] and publishes what they return.
+async fn finish(state: &mut State, sets: &mut [Published], dir: &Path) -> Result<()> {
+    for p in sets.iter_mut() {
+        let records = p
+            .dataset
+            .finish(&p.sink)
+            .await
+            .with_context(|| format!("finishing {}", p.dataset.name()))?;
+        state
+            .datasets
+            .entry(p.dataset.name().into())
+            .or_default()
+            .prepared
+            .extend(records);
+    }
+    save(state, sets, dir)?;
+    publish_prepared(state, sets, dir).await
+}
+
+/// Runs the follower over `sets` (in [`ORDER`]) from `state`, until `opts.to` or until
+/// `stop` resolves (Ctrl-C), and returns the state it ends with.
+pub async fn run<P>(
+    provider: &P,
+    mut state: State,
+    mut sets: Vec<Published>,
+    opts: &FollowOptions,
+    stop: impl Future<Output = ()>,
+) -> Result<State>
+where
+    P: Provider + Clone + 'static,
+{
+    let dir = &opts.state_dir;
+    let names: Vec<&str> = sets.iter().map(|p| p.dataset.name()).collect();
+    let ordered: Vec<&str> = ORDER
+        .iter()
+        .copied()
+        .filter(|n| names.contains(n))
+        .collect();
+    ensure!(
+        names == ordered && names.len() == sets.len(),
+        "datasets {names:?} are not in the follower's order {ORDER:?}, or not ones it knows"
+    );
+    // Records saved but perhaps not published (the previous run stopped in between).
+    publish_prepared(&mut state, &sets, dir).await?;
+    // A per-unit dataset may need blocks before the last one done.
+    let mut next = sets
+        .iter()
+        .map(|p| p.dataset.resume_from())
+        .min()
+        .unwrap_or(state.next_block())
+        .min(state.next_block())
+        .max(state.from);
+    let mut last = state.last;
+    tokio::pin!(stop);
+    let prefetch = opts.prefetch.max(1);
+    'follow: loop {
+        let head = finalized(provider).await?;
+        let target = match opts.to {
+            Some(to) => to.min(head),
+            None => head,
+        };
+        let mut ahead = std::collections::VecDeque::new();
+        while next <= target {
+            while ahead.len() < prefetch && next + (ahead.len() as u64) <= target {
+                let n = next + ahead.len() as u64;
+                let p = provider.clone();
+                ahead.push_back(tokio::spawn(async move { fetch_full_block(&p, n).await }));
+            }
+            let fetched = tokio::select! {
+                biased;
+                _ = &mut stop => break 'follow,
+                f = ahead.pop_front().expect("one block ahead") => f,
+            };
+            let block = fetched.context("fetch task panicked")??;
+            let header = &block.block.header;
+            // Blocks already done are handed again only to datasets that need them, and must
+            // be the same blocks.
+            if let Some((n, hash)) = last.filter(|(n, _)| *n + 1 == next) {
+                ensure!(
+                    header.parent_hash == hash,
+                    "block {next}'s parent is {}, not block {n} as published ({hash}): another \
+                     chain?",
+                    header.parent_hash
+                );
+            }
+            if let Some((n, hash)) = state.last.filter(|(n, _)| *n == next) {
+                ensure!(
+                    block.block.hash == hash,
+                    "block {n} is {}, not {hash} as published: another chain?",
+                    block.block.hash
+                );
+            }
+            publish_block(&mut state, &mut sets, &block, dir).await?;
+            last = Some((next, block.block.hash));
+            if next % 64 == 63 {
+                info!(block = next, "published");
+            }
+            next += 1;
+        }
+        if opts.to.is_some_and(|to| next > to) {
+            break;
+        }
+        tokio::select! {
+            _ = &mut stop => break,
+            _ = tokio::time::sleep(POLL) => {}
+        }
+    }
+    finish(&mut state, &mut sets, dir).await?;
+    info!(last = ?state.last.map(|(n, _)| n), "follower stopped");
+    Ok(state)
+}
+
+/// A batch named for one dataset on the command line: `<dataset>=<batch id>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatasetBatch {
+    pub dataset: String,
+    pub batch: B256,
+}
+
+impl std::str::FromStr for DatasetBatch {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let (dataset, batch) = s
+            .split_once('=')
+            .with_context(|| format!("{s}: expected <dataset>=<batch id>, e.g. blocks1=0x…"))?;
+        ensure!(
+            ORDER.contains(&dataset),
+            "{dataset}: not a dataset of the follower ({ORDER:?})"
+        );
+        Ok(Self {
+            dataset: dataset.into(),
+            batch: batch
+                .parse()
+                .with_context(|| format!("{s}: not a batch id"))?,
+        })
+    }
+}
+
+/// What `ethswarm follow` was asked for.
+pub struct FollowArgs {
+    pub datasets: Vec<String>,
+    pub state_dir: PathBuf,
+    /// A first run: the window starts at this block.
+    pub init_from: Option<u64>,
+    pub to: Option<u64>,
+    /// Write each dataset to `<out>/<dataset>` instead of uploading.
+    pub out: Option<PathBuf>,
+    pub batches: Vec<DatasetBatch>,
+    pub lower_batches: Vec<DatasetBatch>,
+    pub grace_days: u64,
+    pub slot_secs: u64,
+    pub concurrency: usize,
+    /// addr1: `TRACE` from `trace_block`.
+    pub traces: bool,
+    /// Stop once a batch's fullest bucket is this full (0 to 1).
+    pub max_fill: f64,
+}
+
+/// What a dataset is opened with: its saved state (none for a new index), its own work
+/// directory, and what the follower knows of the run.
+pub struct OpenDataset<'a, P> {
+    pub provider: &'a P,
+    /// The Bee node the dataset streams to; `None` for an export.
+    pub bee: Option<&'a crate::swarm::bee::Bee>,
+    pub chain_id: u64,
+    pub signer: &'a alloy::signers::local::PrivateKeySigner,
+    /// The window's first block.
+    pub from: u64,
+    pub saved: Option<serde_json::Value>,
+    /// `<state dir>/<dataset>/`, created.
+    pub work_dir: PathBuf,
+    pub concurrency: usize,
+}
+
+/// The datasets this build publishes. Each milestone adds its own (M2 blocks1, M3 tx1, M5
+/// state1, M6 lc1; addr1 is here since M1, M4 completes it).
+async fn open_dataset<P: Provider + Clone + 'static>(
+    name: &str,
+    o: OpenDataset<'_, P>,
+    sink: &Sink,
+    args: &FollowArgs,
+) -> Result<Box<dyn Dataset>> {
+    match name {
+        "addr1" => Ok(Box::new(
+            crate::addr::dataset::Addr1::open(o, sink, args.traces).await?,
+        )),
+        _ => bail!("dataset {name} is not in this build yet"),
+    }
+}
+
+/// The sink of dataset `name`: its own export under `out`, or the Bee node with its own
+/// batches.
+async fn open_sink(
+    name: &str,
+    args: &FollowArgs,
+    bee: &crate::swarm::bee::Bee,
+    signer: &alloy::signers::local::PrivateKeySigner,
+    chain_id: u64,
+    saved: Option<&DatasetState>,
+) -> Result<Sink> {
+    let own = |list: &[DatasetBatch]| -> Vec<B256> {
+        list.iter()
+            .filter(|b| b.dataset == name)
+            .map(|b| b.batch)
+            .collect()
+    };
+    let (batch, lower) = (own(&args.batches), own(&args.lower_batches));
+    let exported = saved.and_then(|d| d.export_len);
+    let streamed =
+        saved.is_some_and(|d| d.export_len.is_none() && d.state != serde_json::Value::Null);
+    match &args.out {
+        Some(out) => {
+            ensure!(
+                batch.is_empty() && lower.is_empty(),
+                "--batch and --lower-batch are for uploading; an export takes them at its upload"
+            );
+            ensure!(
+                !streamed,
+                "{name} in {} uploads to a Bee node; it cannot switch to --out",
+                args.state_dir.display()
+            );
+            let meta =
+                crate::addr::export::ExportMeta::for_dataset(name, chain_id, signer.address());
+            let log = crate::addr::export::ExportLog::open(&out.join(name), &meta, exported)?;
+            Ok(Sink::dir(log, signer.clone()))
+        }
+        None => {
+            ensure!(
+                exported.is_none(),
+                "{name} in {} is exported to a directory: pass its --out",
+                args.state_dir.display()
+            );
+            ensure!(batch.len() <= 1, "more than one --batch for {name}");
+            let permanent = match batch.first() {
+                Some(b) => *b,
+                None => {
+                    ensure!(
+                        lower.is_empty(),
+                        "--lower-batch {name}=… needs the permanent batch named with --batch"
+                    );
+                    bee.default_batch(&format!("follow needs --batch {name}=<batch id>"))
+                        .await?
+                }
+            };
+            let stamps = crate::addr::stamps::Stamps::open(
+                bee.clone(),
+                permanent,
+                lower,
+                args.grace_days,
+                args.slot_secs,
+            )
+            .await?;
+            Ok(Sink::bee_with_fill_limit(
+                bee.clone(),
+                std::sync::Arc::new(stamps),
+                signer.clone(),
+                args.concurrency,
+                args.max_fill,
+            ))
+        }
+    }
+}
+
+/// `ethswarm follow`: opens (or, with `init_from`, starts) the follower's state, a sink and a
+/// dataset for each name, and runs until `args.to` or Ctrl-C.
+pub async fn cli<P: Provider + Clone + 'static>(
+    provider: &P,
+    bee: &crate::swarm::bee::Bee,
+    signer: &alloy::signers::local::PrivateKeySigner,
+    args: FollowArgs,
+) -> Result<State> {
+    let dir = &args.state_dir;
+    ensure!(
+        args.max_fill > 0.0 && args.max_fill <= 1.0,
+        "--max-fill {} is not a share between 0 and 1",
+        args.max_fill
+    );
+    let _lock = StateLock::acquire(dir)?;
+    let chain_id = provider.get_chain_id().await.context("querying chain id")?;
+    let mut names: Vec<String> = Vec::new();
+    for n in &args.datasets {
+        ensure!(
+            ORDER.contains(&n.as_str()),
+            "{n}: not a dataset of the follower ({ORDER:?})"
+        );
+        ensure!(!names.contains(n), "{n} named twice");
+        names.push(n.clone());
+    }
+    names.sort_by_key(|n| ORDER.iter().position(|o| o == n));
+    for b in args.batches.iter().chain(&args.lower_batches) {
+        ensure!(
+            names.contains(&b.dataset),
+            "a batch for {}, which this run does not publish",
+            b.dataset
+        );
+    }
+    let state = match (State::load(dir)?, args.init_from) {
+        (Some(s), None) => {
+            ensure!(
+                s.chain_id == chain_id && s.owner == signer.address(),
+                "the state in {} is for chain {}, owner {}; this run is for chain {chain_id}, \
+                 owner {}",
+                dir.display(),
+                s.chain_id,
+                s.owner,
+                signer.address()
+            );
+            let had: Vec<&String> = s.datasets.keys().collect();
+            let mut want: Vec<&String> = names.iter().collect();
+            want.sort();
+            ensure!(
+                had == want,
+                "the state in {} publishes {had:?}; this run asks for {want:?}. A dataset \
+                 cannot join or leave a window",
+                dir.display()
+            );
+            s
+        }
+        (None, Some(from)) => State {
+            chain_id,
+            owner: signer.address(),
+            from,
+            last: None,
+            datasets: BTreeMap::new(),
+        },
+        (Some(_), Some(_)) => bail!(
+            "{} holds a follower's state already: --from starts a new window only",
+            dir.display()
+        ),
+        (None, None) => bail!(
+            "no follower state in {}: pass --from <block> to start a new window",
+            dir.display()
+        ),
+    };
+    let mut sets = Vec::new();
+    for name in &names {
+        let saved = state.datasets.get(name);
+        let sink = open_sink(name, &args, bee, signer, chain_id, saved).await?;
+        let work_dir = dir.join(name);
+        std::fs::create_dir_all(&work_dir)
+            .with_context(|| format!("creating {}", work_dir.display()))?;
+        let dataset = open_dataset(
+            name,
+            OpenDataset {
+                provider,
+                bee: args.out.is_none().then_some(bee),
+                chain_id,
+                signer,
+                from: state.from,
+                saved: saved.map(|d| d.state.clone()),
+                work_dir,
+                concurrency: args.concurrency,
+            },
+            &sink,
+            &args,
+        )
+        .await?;
+        ensure!(
+            dataset.name() == name,
+            "dataset {name} opened as {}",
+            dataset.name()
+        );
+        sets.push(Published { dataset, sink });
+    }
+    let opts = FollowOptions {
+        state_dir: dir.clone(),
+        to: args.to,
+        prefetch: args.concurrency,
+    };
+    let stop = async {
+        if let Err(e) = tokio::signal::ctrl_c().await {
+            // Without a handler, only the end of the window stops the run.
+            tracing::warn!("Ctrl-C cannot be caught ({e}); stop the follower with a kill");
+            std::future::pending::<()>().await;
+        }
+        info!(
+            "stopping after the block being published and the merges running; Ctrl-C again \
+             stops at once (a resumed run redoes what was cut off)"
+        );
+        tokio::spawn(async {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                tracing::warn!("stopped at once");
+                std::process::exit(130);
+            }
+        });
+    };
+    run(provider, state, sets, &opts, stop).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepared_records_survive_a_save() {
+        let dir = std::env::temp_dir().join(format!("follow-state-{}", std::process::id()));
+        let mut state = State {
+            chain_id: 1,
+            owner: Address::repeat_byte(1),
+            from: 100,
+            last: Some((105, B256::repeat_byte(5))),
+            datasets: BTreeMap::new(),
+        };
+        state.datasets.insert(
+            "tx1".into(),
+            DatasetState {
+                state: serde_json::json!({"unit": 1}),
+                prepared: vec![Prepared {
+                    identifier: B256::repeat_byte(9),
+                    payload: vec![1, 2, 3],
+                }],
+                export_len: Some(42),
+                batches: vec![],
+            },
+        );
+        state.save(&dir).unwrap();
+        assert_eq!(State::load(&dir).unwrap(), Some(state.clone()));
+        assert_eq!(state.next_block(), 106);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

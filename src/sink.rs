@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use alloy::primitives::{Address, B256};
 use alloy::signers::local::PrivateKeySigner;
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use tokio::task::JoinSet;
 
 use crate::addr::export::{self, ExportLog};
@@ -93,8 +93,95 @@ impl Saved {
 }
 
 enum Target {
-    Bee { bee: Bee, stamps: Arc<Stamps> },
+    Bee {
+        bee: Bee,
+        stamps: Arc<Stamps>,
+        fill: Option<FillCheck>,
+    },
     Dir(Mutex<ExportLog>),
+}
+
+/// Stops publishing before a batch's fullest bucket fills (`docs/explorer-follower-plan.md`,
+/// "A capacity check while streaming"): an immutable batch refuses the chunk that would
+/// overflow a bucket, part way through a group. Bee's `/stamps/{id}` reports the fullest
+/// bucket as `utilization`. A batch is asked when a group is stamped, at most every
+/// [`FILL_EVERY`]; it must keep `1 - limit` of a bucket free and at least [`MIN_FREE`]
+/// chunks, room for the groups stamped until the next look. Once a batch fails, every later
+/// stamp on it fails too.
+struct FillCheck {
+    /// The share of a bucket at which publishing stops.
+    limit: f64,
+    /// When each batch last passed.
+    passed: Mutex<std::collections::BTreeMap<B256, std::time::Instant>>,
+    /// The batches that failed, with why.
+    full: Mutex<std::collections::BTreeMap<B256, String>>,
+}
+
+/// How often one batch's fill is asked at most.
+const FILL_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+/// Chunks a bucket must have free at least, whatever the limit: what the groups of
+/// [`FILL_EVERY`] may add to one bucket (a block's or a slice's chunks spread over 65,536
+/// buckets).
+const MIN_FREE: u64 = 16;
+
+impl FillCheck {
+    fn new(limit: f64) -> Self {
+        Self {
+            limit,
+            passed: Mutex::new(Default::default()),
+            full: Mutex::new(Default::default()),
+        }
+    }
+
+    async fn check(&self, bee: &Bee, batch: B256) -> Result<()> {
+        if let Some(why) = self
+            .full
+            .lock()
+            .map_err(|_| anyhow!("poisoned"))?
+            .get(&batch)
+        {
+            bail!("{why}");
+        }
+        let recent = self
+            .passed
+            .lock()
+            .map_err(|_| anyhow!("poisoned"))?
+            .get(&batch)
+            .is_some_and(|t| t.elapsed() < FILL_EVERY);
+        if recent {
+            return Ok(());
+        }
+        let info = bee
+            .batch(&batch)
+            .await?
+            .with_context(|| format!("Bee no longer knows batch {batch}"))?;
+        let cap = info.bucket_capacity();
+        let free = ((cap as f64 * (1.0 - self.limit)).ceil() as u64).max(MIN_FREE);
+        if info.utilization.saturating_add(free) > cap {
+            let why = format!(
+                "batch {batch} ({}) has a bucket with {} of {cap} chunks: less than {free} \
+                 free (--max-fill {}). Publishing stopped cleanly before the batch overflows; \
+                 name a new batch for this dataset (`ethswarm stamps plan`) and resume",
+                if info.label.is_empty() {
+                    "no label"
+                } else {
+                    &info.label
+                },
+                info.utilization,
+                self.limit
+            );
+            self.full
+                .lock()
+                .map_err(|_| anyhow!("poisoned"))?
+                .insert(batch, why.clone());
+            bail!("{why}");
+        }
+        self.passed
+            .lock()
+            .map_err(|_| anyhow!("poisoned"))?
+            .insert(batch, std::time::Instant::now());
+        Ok(())
+    }
 }
 
 /// One dataset's sink. Cheap to clone: background tasks (a deferred merge) share it.
@@ -116,7 +203,31 @@ impl Sink {
         concurrency: usize,
     ) -> Self {
         Self {
-            target: Arc::new(Target::Bee { bee, stamps }),
+            target: Arc::new(Target::Bee {
+                bee,
+                stamps,
+                fill: None,
+            }),
+            signer,
+            concurrency: concurrency.max(1),
+        }
+    }
+
+    /// [`Sink::bee`] that stops (an error naming the batch) once a batch's fullest bucket is
+    /// `limit` full (0 to 1), checked when a group is stamped ([`FillCheck`]).
+    pub fn bee_with_fill_limit(
+        bee: Bee,
+        stamps: Arc<Stamps>,
+        signer: PrivateKeySigner,
+        concurrency: usize,
+        limit: f64,
+    ) -> Self {
+        Self {
+            target: Arc::new(Target::Bee {
+                bee,
+                stamps,
+                fill: Some(FillCheck::new(limit)),
+            }),
             signer,
             concurrency: concurrency.max(1),
         }
@@ -162,7 +273,13 @@ impl Sink {
     /// node the batch is chosen now and stays chosen for every object given this stamp.
     pub async fn stamp(&self, life: Option<u64>) -> Result<Stamp> {
         match &*self.target {
-            Target::Bee { stamps, .. } => Ok(Stamp::Batch(stamps.batch_for(life).await?)),
+            Target::Bee { bee, stamps, fill } => {
+                let batch = stamps.batch_for(life).await?;
+                if let Some(f) = fill {
+                    f.check(bee, batch).await?;
+                }
+                Ok(Stamp::Batch(batch))
+            }
             Target::Dir(_) => Ok(Stamp::Life(life)),
         }
     }
@@ -189,7 +306,9 @@ impl Sink {
     pub async fn put_record(&self, identifier: B256, payload: Vec<u8>) -> Result<()> {
         let soc = soc::sign(&self.signer, identifier, payload)?;
         match &*self.target {
-            Target::Bee { bee, stamps } => {
+            // No fill check: a record is one chunk, and a saved one must go out before the
+            // follower goes on, however full the batch is.
+            Target::Bee { bee, stamps, .. } => {
                 let batch = stamps.batch_for(None).await?;
                 upload_soc(bee, batch, self.owner(), soc).await
             }
@@ -271,7 +390,7 @@ impl Writer {
             (Target::Bee { .. }, Stamp::Life(_)) => {
                 bail!("a stamp for an export, given to a Bee node's sink")
             }
-            (Target::Bee { bee, stamps }, Stamp::Batch(batch)) => {
+            (Target::Bee { bee, stamps, .. }, Stamp::Batch(batch)) => {
                 // A batch of another dataset, or one the sink never chose, would serve two
                 // indexes or go unrecorded (`.claude/agent/postage.md`).
                 ensure!(
@@ -429,6 +548,56 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("no batches"), "{err:#}");
+    }
+
+    /// A Bee stub answering each connection with the next of `bodies` as `GET /stamps/{id}`.
+    fn stamps_stub(bodies: Vec<String>) -> Bee {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for body in bodies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+                     {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        Bee::new(url.parse().unwrap()).unwrap()
+    }
+
+    fn batch_json(utilization: u64) -> String {
+        // Depth 22 in 2^16 buckets: 64 chunks a bucket.
+        format!(
+            r#"{{"batchID":"{}","usable":true,"batchTTL":86400,"immutableFlag":true,"depth":22,"bucketDepth":16,"utilization":{utilization},"label":"test"}}"#,
+            alloy::hex::encode(B256::repeat_byte(3))
+        )
+    }
+
+    #[tokio::test]
+    async fn the_fill_check_keeps_room_and_stays_failed() {
+        let batch = B256::repeat_byte(3);
+        // 64 a bucket at --max-fill 0.9: at least 16 free (MIN_FREE), so 48 passes, 49 not.
+        let bee = stamps_stub(vec![batch_json(48)]);
+        FillCheck::new(0.9).check(&bee, batch).await.unwrap();
+        let bee = stamps_stub(vec![batch_json(49)]);
+        let check = FillCheck::new(0.9);
+        let err = check.check(&bee, batch).await.unwrap_err().to_string();
+        assert!(
+            err.contains("49 of 64") && err.contains("less than 16"),
+            "{err}"
+        );
+        // Not asked again (the stub has no second answer): the batch stays full.
+        let again = check.check(&bee, batch).await.unwrap_err().to_string();
+        assert_eq!(again, err);
+        // A lower limit asks for more room: 1 - 0.5 of 64 is 32 free.
+        let bee = stamps_stub(vec![batch_json(33)]);
+        assert!(FillCheck::new(0.5).check(&bee, batch).await.is_err());
     }
 
     /// A temporary directory, removed when dropped (also when a test fails).
