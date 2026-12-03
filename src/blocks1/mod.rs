@@ -7,4 +7,5 @@
 
 pub mod beacon;
 pub mod layout;
+pub mod publish;
 pub mod receipts;

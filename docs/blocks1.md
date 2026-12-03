@@ -106,7 +106,8 @@ About 750 bytes at Prague: one chunk.
 | `first_block` | u64 | the first block the dataset holds, the same for the life of the dataset |
 | `first_block_hash` | 32 bytes | its hash |
 
-Written before the first header record. As with addr1, the first explorer covers a fixed
+Written right after the first block's header record, so a reader that finds the origin also
+finds that block. As with addr1, the first explorer covers a fixed
 window: `first_block` never moves (a rolling window is M11). Groups and periods that start
 before `first_block` are published from it: their files hold nothing for blocks before it
 (below).
@@ -175,7 +176,7 @@ publishes the `historical_summaries` that cover it.
 **A dataset ends on a period boundary.** When the follower is told to stop for good (not on a
 crash or a restart), blocks1 publishes on to the last block of the period it is in, as usual.
 When it is handed the first block of the next period, it builds the last period's proofs
-file and record (*Publishing*, step 5), does not publish that block, and puts the end record
+file and record (*Publishing*, step 6), does not publish that block, and puts the end record
 after the period record. Stopping takes up to one period (27 hours) and the time for that
 period to be finalized; `lc1` keeps publishing meanwhile and after (the owner's decision 4
 for the first explorer week, explorer-app-plan.md). Because the end record is a record put
@@ -356,13 +357,15 @@ blocks only.
 
 For each new finalized block `n`, in the follower's order (plan, *One follower, one order*):
 
-1. Fetch the block and its receipts from Erigon and check them against the header
-   (`chain::fetch_verified_block`, the receipts check of `addr::fetch`).
-2. Upload the body file and the lean receipts file (chunks, leaves first).
-3. Upload header record `n` (`put_record`).
-4. If `n` is the last block of a group: upload the group file, then the group record
+1. Fetch the block and its receipts from Erigon and check them against the header (the
+   follower does this once for every dataset).
+2. Upload the body file and the lean receipts file (objects, in any order).
+3. Upload header record `n` (`put_record`), after both.
+4. For the dataset's first block: upload the origin record (`put_record`), right after its
+   header record.
+5. If `n` is the last block of a group: upload the group file, then the group record
    (`put_record`).
-5. When `n` is the first block of period `p + 1` (the last slot of `p` is then finalized):
+6. When `n` is the first block of period `p + 1` (the last slot of `p` is then finalized):
    before step 3, build every entry of period `p`'s proofs file from the beacon node, upload
    the file, then the period record (`put_record`). The build reads every beacon block of
    the period and holds the block for that long (minutes, once every 27 hours). Nothing
@@ -371,10 +374,10 @@ For each new finalized block `n`, in the follower's order (plan, *One follower, 
 
 When the follower stops for good, blocks1 ends on a period boundary (*`EndRecord`*): it
 publishes on to the last block of the current period, and when it is handed the first block
-of the next one it does step 5 for the last period, publishes nothing of that block, and puts
+of the next one it does step 6 for the last period, publishes nothing of that block, and puts
 the end record (`put_record`).
 
-**Beacon source.** Step 5 needs every beacon block of the period by slot (the beacon API's
+**Beacon source.** Step 6 needs every beacon block of the period by slot (the beacon API's
 `/eth/v2/beacon/blocks/<slot>`, SSZ), hashed into the branches above. That means hash tree
 roots of every fork's `BeaconBlockBody`. The choice of SSZ code (an existing crate, or
 Myotis's `myotis-consensus` grown to full block bodies) is made in the code PR; the beacon node
