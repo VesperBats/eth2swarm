@@ -353,12 +353,15 @@ fn body(fork: Fork) -> Ty {
 /// Index of `execution_payload` in the body, and of `block_hash` in the payload.
 const PAYLOAD_FIELD: usize = 9;
 const BLOCK_HASH_FIELD: usize = 12;
+const BLOCK_NUMBER_FIELD: usize = 6;
 
 /// A beacon block, hashed: its root, and the branch from its execution block hash to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HashedBlock {
     pub slot: u64,
     pub root: B256,
+    /// The payload's block number and hash (zeros before the Merge).
+    pub execution_block_number: u64,
     pub execution_block_hash: B256,
     /// Bottom up, as [`super::beacon::branch_root`] takes it at the fork's
     /// [`Fork::execution_gindex`].
@@ -437,6 +440,7 @@ pub fn hash_signed_block(fork: Fork, ssz: &[u8]) -> Result<HashedBlock> {
     Ok(HashedBlock {
         slot,
         root: block_root,
+        execution_block_number: u64::from_le_bytes(payload[BLOCK_NUMBER_FIELD].try_into()?),
         execution_block_hash: B256::from_slice(payload[BLOCK_HASH_FIELD]),
         execution_branch,
     })
