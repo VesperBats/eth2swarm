@@ -23,9 +23,6 @@
 //! files to that and starts again at the next unit's first block, so a crash redoes at most
 //! one unit. Merges still listed as pending are built again.
 
-// The follower (M1's `crate::follow`) constructs the index; until it lands only the tests do.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};

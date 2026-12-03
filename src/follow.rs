@@ -518,6 +518,7 @@ async fn open_dataset<P: Provider + Clone + 'static>(
         "addr1" => Ok(Box::new(
             crate::addr::dataset::Addr1::open(o, sink, args.traces).await?,
         )),
+        "tx1" => Ok(Box::new(crate::tx::dataset::Tx1::open(o).await?)),
         _ => bail!("dataset {name} is not in this build yet"),
     }
 }
