@@ -13,6 +13,10 @@ Every object is deterministic: its bytes follow from the chain and the publisher
 alone. A crashed run uploads byte-identical chunks again, so blocks1 needs no records written
 ahead (plan, *Resume*).
 
+**Chains.** The first version knows mainnet's beacon clock and forks only. Gnosis Chain (5 s
+slots, its own genesis and fork epochs, AuRa before its Merge) needs its own entry in the
+reader's chain table; nothing in the format changes.
+
 ## What a block costs
 
 | Object | Per block | Source |
@@ -209,7 +213,8 @@ With ePBS a beacon block commits to a builder's bid, not to a revealed payload, 
 block hash alone does not show that the block became canonical. Before Gloas reaches
 mainnet, blocks1 needs a rule for that: for example that the reader also checks the next
 block, whose `parent_hash` names it, or a branch to the payload availability the beacon state
-records. Until then the follower refuses Gloas slots rather than publish a weaker proof.
+records. Until then the follower refuses Gloas slots rather than publish a weaker proof, and a
+reader refuses a Gloas entry from any publisher.
 
 ### Between the Merge and Capella (kind 2)
 
@@ -250,11 +255,15 @@ kind 3, a verified `historical_summaries` and a verified finalized execution hea
 `lc1`.
 
 1. Read header record `n`, check the SOC, decode it, and compute the block hash `h`.
-2. Compute the anchor kind from `n` and refuse a record that names another.
+2. Compute the anchor kind from `n` and the header's timestamp, and refuse a record that names
+   another.
 3. **Kind 3, period closed** (`p − 758 < len(historical_summaries)`): read period record `p`,
    check `first_block ≤ n ≤ last_block`, read the entry of slot `s`, refuse an all-zero
    entry, and check the execution branch from `h` and the roots branch to
    `historical_summaries[p − 758].block_summary_root`.
+   The follower writes the record some time after the period closes (it reads every beacon
+   block of the period first), so a missing period record is not a failure: the reader walks as
+   in step 4.
 4. **Kind 3, period open:** walk parent hashes from the newest finalized execution header the
    light client verified (`F`, with its hash). Each step back from a block it has verified:
    - if the block before is in a group whose record exists (the group is complete), read

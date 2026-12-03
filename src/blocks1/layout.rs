@@ -134,7 +134,8 @@ impl GroupRecord {
         w.0
     }
 
-    pub fn decode(buf: &[u8]) -> Result<Self> {
+    /// The record of group `group`: refused if it describes another.
+    pub fn decode(buf: &[u8], group: u64) -> Result<Self> {
         let mut r = Reader::new(buf, KIND_GROUP)?;
         let rec = Self {
             first_block: r.u64()?,
@@ -153,11 +154,12 @@ impl GroupRecord {
             rec.first_block,
             rec.count
         );
+        ensure!(
+            rec.first_block / GROUP_BLOCKS == group,
+            "group {group}'s record starts at block {}",
+            rec.first_block
+        );
         Ok(rec)
-    }
-
-    pub fn group(&self) -> u64 {
-        self.first_block / GROUP_BLOCKS
     }
 }
 
@@ -183,7 +185,8 @@ impl PeriodRecord {
         w.0
     }
 
-    pub fn decode(buf: &[u8]) -> Result<Self> {
+    /// The record of period `period`: refused if it describes another.
+    pub fn decode(buf: &[u8], period: u64) -> Result<Self> {
         let mut r = Reader::new(buf, KIND_PERIOD)?;
         let rec = Self {
             anchor: Anchor::decode(r.u8()?)?,
@@ -199,6 +202,11 @@ impl PeriodRecord {
             rec.period,
             rec.first_block,
             rec.last_block
+        );
+        ensure!(
+            rec.period == period,
+            "period {period}'s record describes period {}",
+            rec.period
         );
         Ok(rec)
     }
@@ -230,8 +238,8 @@ mod tests {
             count: 64,
             headers_ref: keccak256(b"headers"),
         };
-        assert_eq!(GroupRecord::decode(&g.encode()).unwrap(), g);
-        assert_eq!(g.group(), 375_000);
+        assert_eq!(GroupRecord::decode(&g.encode(), 375_000).unwrap(), g);
+        assert!(GroupRecord::decode(&g.encode(), 375_001).is_err());
 
         let p = PeriodRecord {
             anchor: Anchor::HistoricalSummaries,
@@ -240,7 +248,8 @@ mod tests {
             last_block: 24_008_000,
             proofs_ref: keccak256(b"proofs"),
         };
-        assert_eq!(PeriodRecord::decode(&p.encode()).unwrap(), p);
+        assert_eq!(PeriodRecord::decode(&p.encode(), 1_600).unwrap(), p);
+        assert!(PeriodRecord::decode(&p.encode(), 1_601).is_err());
     }
 
     #[test]
@@ -281,11 +290,11 @@ mod tests {
             .encode()
         };
         // The dataset's first group may be short, if it ends on the boundary.
-        assert!(GroupRecord::decode(&enc(130, 62)).is_ok());
-        assert!(GroupRecord::decode(&enc(130, 64)).is_err());
-        assert!(GroupRecord::decode(&enc(128, 63)).is_err());
-        assert!(GroupRecord::decode(&enc(128, 0)).is_err());
-        assert!(GroupRecord::decode(&enc(128, 65)).is_err());
+        assert!(GroupRecord::decode(&enc(130, 62), 2).is_ok());
+        assert!(GroupRecord::decode(&enc(130, 64), 2).is_err());
+        assert!(GroupRecord::decode(&enc(128, 63), 2).is_err());
+        assert!(GroupRecord::decode(&enc(128, 0), 2).is_err());
+        assert!(GroupRecord::decode(&enc(128, 65), 2).is_err());
     }
 
     #[test]

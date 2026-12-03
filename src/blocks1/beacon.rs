@@ -112,14 +112,33 @@ impl ChainSpec {
             .map(|(f, _)| *f)
     }
 
-    /// The anchor a block must be verified against.
-    pub fn anchor_for(&self, number: u64, slot: Option<u64>) -> Anchor {
-        match slot {
-            _ if number < self.merge_block => Anchor::Accumulator,
-            Some(s) if s / SLOTS_PER_PERIOD >= self.capella_period => Anchor::HistoricalSummaries,
-            _ => Anchor::HistoricalRoots,
+    /// The anchor a block must be verified against, from its number and timestamp.
+    pub fn anchor_for(&self, number: u64, timestamp: u64) -> Result<Anchor> {
+        if number < self.merge_block {
+            return Ok(Anchor::Accumulator);
         }
+        let period = self.slot_of(timestamp)? / SLOTS_PER_PERIOD;
+        Ok(if period >= self.capella_period {
+            Anchor::HistoricalSummaries
+        } else {
+            Anchor::HistoricalRoots
+        })
     }
+}
+
+/// The lengths of an entry's two branches under `anchor` at `fork`. Gloas is refused until
+/// blocks1 has a rule that a bid's payload was revealed (`docs/blocks1.md`, "Gloas").
+fn branch_lengths(anchor: Anchor, fork: Fork) -> Result<(usize, usize)> {
+    ensure!(
+        fork != Fork::Gloas,
+        "Gloas slots are not verified yet: a bid's block hash does not show that its payload \
+         was revealed"
+    );
+    let roots = match anchor {
+        Anchor::HistoricalSummaries => ROOTS_BRANCH_SUMMARIES,
+        a => bail!("no period entries for anchor {a:?}"),
+    };
+    Ok((roots, depth(fork.execution_gindex()) as usize))
 }
 
 fn sha256_pair(a: &B256, b: &B256) -> B256 {
@@ -157,7 +176,16 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn encode(&self) -> [u8; ENTRY_SIZE] {
+    /// The entry's bytes, for a slot of `fork` under `anchor`: refused if a branch is not as
+    /// long as they make it.
+    pub fn encode(&self, anchor: Anchor, fork: Fork) -> Result<[u8; ENTRY_SIZE]> {
+        let (roots, exec) = branch_lengths(anchor, fork)?;
+        ensure!(
+            self.roots_branch.len() == roots && self.execution_branch.len() == exec,
+            "entry with branches of {} and {}, {fork:?} under {anchor:?} needs {roots} and {exec}",
+            self.roots_branch.len(),
+            self.execution_branch.len()
+        );
         let mut out = [0u8; ENTRY_SIZE];
         let hashes = std::iter::once(&self.beacon_block_root)
             .chain(&self.roots_branch)
@@ -165,7 +193,7 @@ impl Entry {
         for (i, h) in hashes.enumerate() {
             out[32 * i..32 * (i + 1)].copy_from_slice(h.as_slice());
         }
-        out
+        Ok(out)
     }
 
     /// The entry for a slot of `fork` under `anchor`; `None` for an all-zero entry (no block
@@ -175,11 +203,7 @@ impl Entry {
         if buf.iter().all(|&b| b == 0) {
             return Ok(None);
         }
-        let roots = match anchor {
-            Anchor::HistoricalSummaries => ROOTS_BRANCH_SUMMARIES,
-            a => bail!("no period entries for anchor {a:?}"),
-        };
-        let exec = depth(fork.execution_gindex()) as usize;
+        let (roots, exec) = branch_lengths(anchor, fork)?;
         let used = 32 * (1 + roots + exec);
         ensure!(
             buf[used..].iter().all(|&b| b == 0),
@@ -202,6 +226,7 @@ impl Entry {
         fork: Fork,
         block_summary_root: &B256,
     ) -> Result<()> {
+        branch_lengths(Anchor::HistoricalSummaries, fork)?;
         let beacon = branch_root(block_hash, &self.execution_branch, fork.execution_gindex())?;
         ensure!(
             beacon == self.beacon_block_root,
@@ -270,13 +295,16 @@ mod tests {
         assert_eq!(m.fork_at(6_209_536), Some(Fork::Capella));
         assert_eq!(m.fork_at(6_209_535), Some(Fork::Bellatrix));
         assert_eq!(m.fork_at(0), None);
-        assert_eq!(m.anchor_for(15_537_393, None), Anchor::Accumulator);
+        assert_eq!(m.anchor_for(15_537_393, 0).unwrap(), Anchor::Accumulator);
         assert_eq!(
-            m.anchor_for(15_537_394, Some(4_700_013)),
+            m.anchor_for(15_537_394, 1_663_224_179).unwrap(),
             Anchor::HistoricalRoots
         );
+        // A post-Merge block needs a timestamp on a slot.
+        assert!(m.anchor_for(15_537_394, 1_663_224_180).is_err());
         assert_eq!(
-            m.anchor_for(17_034_870, Some(6_209_536)),
+            m.anchor_for(17_034_870, m.genesis_time + 12 * 6_209_536)
+                .unwrap(),
             Anchor::HistoricalSummaries
         );
         assert_eq!(6_209_536 / SLOTS_PER_PERIOD, m.capella_period);
@@ -314,7 +342,7 @@ mod tests {
             (13_164_544 + 8191, Fork::Fulu),
         ] {
             let (hash, entry, root) = period(slot, fork);
-            let bytes = entry.encode();
+            let bytes = entry.encode(Anchor::HistoricalSummaries, fork).unwrap();
             let decoded = Entry::decode(&bytes, Anchor::HistoricalSummaries, fork)
                 .unwrap()
                 .unwrap();
@@ -344,12 +372,39 @@ mod tests {
         let none = Entry::decode(&[0; ENTRY_SIZE], Anchor::HistoricalSummaries, Fork::Deneb);
         assert_eq!(none.unwrap(), None);
         let (_, entry, _) = period(8_626_176, Fork::Deneb);
-        let mut bytes = entry.encode();
+        let mut bytes = entry
+            .encode(Anchor::HistoricalSummaries, Fork::Deneb)
+            .unwrap();
         bytes[ENTRY_SIZE - 1] = 1;
         assert!(Entry::decode(&bytes, Anchor::HistoricalSummaries, Fork::Deneb).is_err());
         // Read as a fork with a shorter branch, the last sibling is in the padding.
-        let bytes = entry.encode();
+        // Encoded for the wrong fork: refused.
+        assert!(
+            entry
+                .encode(Anchor::HistoricalSummaries, Fork::Capella)
+                .is_err()
+        );
+        let bytes = entry
+            .encode(Anchor::HistoricalSummaries, Fork::Deneb)
+            .unwrap();
         assert!(Entry::decode(&bytes, Anchor::HistoricalSummaries, Fork::Capella).is_err());
         assert!(Entry::decode(&bytes, Anchor::HistoricalRoots, Fork::Deneb).is_err());
+    }
+
+    #[test]
+    fn gloas_is_refused_until_it_has_a_rule() {
+        let (hash, entry, root) = period(8_626_176, Fork::Deneb);
+        let e = Entry::decode(&[1; ENTRY_SIZE], Anchor::HistoricalSummaries, Fork::Gloas);
+        assert!(format!("{:#}", e.unwrap_err()).contains("Gloas"));
+        assert!(
+            entry
+                .encode(Anchor::HistoricalSummaries, Fork::Gloas)
+                .is_err()
+        );
+        assert!(
+            entry
+                .verify_summaries(&hash, 8_626_176, Fork::Gloas, &root)
+                .is_err()
+        );
     }
 }
