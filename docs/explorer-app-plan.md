@@ -37,6 +37,10 @@ Pages: **home** (the newest 10 blocks) → **block** → **transaction** → **a
   from a slow follower, a verified row of an address list costs a whole block body, no
   lookup by block hash, and addr1 and tx1 cannot prove a miss. Each is a proposal for the
   owner; none changes a dataset branch here.
+- **Push is optional:** Swarm pubsub (BPS) can announce new lc1 records the moment they are
+  written, verified like the Swarm copy, but it needs a WSS broker the public gateway does
+  not offer and stores nothing. Proposed with head following (M10); BALs are a future
+  blocks1 file once Glamsterdam ships.
 
 ## Where the app runs
 
@@ -259,6 +263,47 @@ As the follower plan's *Trust anchor in the browser*, with lc1's record names:
 - **Every page:** the finality record of the newest epoch, at most once per epoch (6.4
   minutes); between those `F` is cached.
 
+### Push as an option: Swarm pubsub (BPS)
+
+[pubsub-js](https://github.com/ethersphere/pubsub-js) (package `swarm-pubsub`) lets a
+browser subscribe to a channel `(owner, topic)` on a **broker**, a Bee node that relays
+signed messages of up to 4,096 bytes. It could tell the app the moment a new lc1 record is
+written, instead of the app asking once per epoch. Read on 2026-12-03: the repository was
+created that day, its code is on two open PRs (v1.0.0 and v2.0.0), and it needs
+Bee 2.8.4, which is at its second release candidate (BPS merged as bee#5626).
+
+What it needs:
+
+- **A broker:** Bee 2.8.4 or newer started with `bps-broker: true`, reachable from
+  browsers over `wss://` (Bee's AutoTLS, or a WebSocket bridge behind TLS). It is a
+  libp2p connection, not the Bee HTTP API: the public gateway does not offer it (its
+  `/bps/feeds/subscribe/…` answered `404` on 2026-12-03), and the example broker in the
+  README is a third party's. Ours would be the DAppNode Bee, upgraded for M9 anyway, with
+  its WSS port open. A local Bee 2.8.4 also serves a WebSocket at
+  `/bps/feeds/subscribe/{principal}/{topic}` on its HTTP API.
+- **A publisher:** the follower is Rust and pubsub-js is TypeScript, so a small Node
+  sidecar fed by the follower, or a Rust BPS-lite client (SWIP-74).
+- **Limits** of a default broker: 100 light clients, 1,024 subscribers a channel. Every
+  browser over that falls back to polling.
+
+What it would carry, under the lc1 owner's channel `eth:<chain>:lc1:push`:
+
+| Message | Size | The app then |
+|---|---|---|
+| a finality record's payload | 2,126 bytes (the 2,104-byte update and lc1's 22-byte header) | verifies it like the Swarm copy: BLS against the committee it holds |
+| "`update:<p>` / `summaries:<p>` written" | the identifier | reads the record from Swarm (both are files, over 4,096 bytes) |
+| "blocks1 `hdr:<n>` written", "tx1 / addr1 head `n`" | the number | reads it from Swarm, no miss |
+
+**It adds no trust and replaces nothing.** Every pushed object is checked exactly as if it
+came from Swarm, so the broker and the publisher key can drop messages but not mislead.
+Nothing is stored: a first visit, a returning visit and a dropped connection still read
+the records from Swarm, and polling stays the fallback. What it buys is latency, a new
+finalized block in under a second rather than up to an epoch, and no read that misses.
+For the finalized first explorer that is a nicety; it matters at head following (M10),
+where optimistic updates come every slot and polling Swarm every 12 s for every visitor
+is the wrong shape. Proposed: not in M8; built with M10, once Bee 2.8.4 and pubsub-js
+are released.
+
 ### Verifying a header
 
 For block `n` with slot `s` (from its timestamp) and period `p = s / 8192`
@@ -360,12 +405,36 @@ Proposals only: the dataset branches belong to M2, M3, M4 and M6.
 | G7 | **lc1 finality records stop while finality stalls** (lc1 open point 3). | `F` stops; the app keeps showing the last finalized blocks, and says how old they are. | lc1's own clock, as lc1 proposes, if it matters before M10. |
 | G8 | **Balances need state1** (M5). | The address page shows history only. | As planned: balances after the block and transaction explorer. |
 | G9 | **The readers are not wasm-ready.** | M7 has nothing to build from for blocks1 and tx1. | Decision 3. |
+| G10 | **No block-level access lists (BALs, EIP-7928) yet.** Glamsterdam brings them; on Sepolia since 2026-10-06, mainnet expected in 2026 Q4, not scheduled. | Nothing now. | Future, *BALs*, below. |
 
 addr1 does cover the per-account transaction list: every entry is a (block, slot, roles)
 appearance, slot `i + 1` for transaction `i`, so `FROM` and `TO` give the classic "normal
 transactions" list and the other roles add token transfers and calls an explorer usually
 shows on other tabs. What it does not give is the transaction hash or value without the
 block body (G2).
+
+### BALs (future)
+
+From Glamsterdam a header carries `block_access_list_hash`, the keccak256 of the block's
+access list: every account and storage slot the block touched, with the new balances,
+nonces, code and slot values. [state-on-swarm.md](state-on-swarm.md) already builds state1
+on them (a slice per block from its BAL, reads carried to the head by applying BALs). For
+the explorer they would be:
+
+- **A blocks1 file per block,** referenced from a later header record version, verified by
+  its hash against the header like the body. About 92 KiB compressed, some 23 chunks a block
+  (state-on-swarm.md, *Measurements*), a third on top of blocks1.
+- **Balances at the head:** state1 read at a block a few behind, then the BALs up to the
+  newest block applied in wasm, each checked against its header.
+- **A live address page:** a watched address that appears in a new block's BAL gets its new
+  balance and nonce at once, ahead of addr1's unit (up to 13 minutes). A BAL lists state
+  touched, not every appearance (no log topics or words), so it complements addr1, not
+  replaces it.
+- **Over pubsub:** a BAL is larger than a message, so the push carries "block `n`'s BAL is
+  written" and the app reads it from Swarm.
+
+A format proposal for blocks1 once Glamsterdam's mainnet date is set; nothing for the
+first explorer.
 
 ## Steps
 
@@ -394,6 +463,8 @@ Within M7 and M8 of the follower plan:
 4. **Dataset proposals G1–G3:** G1 for the first week run (proposed: without it, the app
    cannot tell an ended week), G2 after it, G3 not now.
 5. **Releases:** one ENS contenthash update per release (proposed), or a feed manifest.
+6. **Push over Swarm pubsub:** with M10 (proposed), or already in M8 with a broker on the
+   DAppNode Bee once Bee 2.8.4 is released.
 
 ## Sources
 
@@ -402,5 +473,10 @@ Within M7 and M8 of the follower plan:
   `Access-Control-Allow-Origin: *`, in 0.37 s and 0.53 s for the two that were timed.
 - eth.limo: [What is eth.limo?](https://eth-limo.gitbook.io/documentation/introduction/what-is-eth.limo)
   lists Swarm; headers taken from a `GET` of `vitalik.eth.limo`.
+- pubsub-js: `ethersphere/pubsub-js` branches `feat/v1.0.0`, `feat/v2.0.0` (PRs 1 and 2,
+  open), README and `package.json` (`swarm-pubsub` 2.0.0), read 2026-12-03; Bee's BPS in
+  ethersphere/bee#5626, first in `v2.8.4-rc1`.
+- Glamsterdam: [ethereum.org roadmap](https://ethereum.org/roadmap/glamsterdam/)
+  (mainnet expected 2026 Q4, date not set).
 - Chrome's Local Network Access prompt:
   [developer.chrome.com/blog/local-network-access](https://developer.chrome.com/blog/local-network-access).
