@@ -34,7 +34,11 @@ pub struct BeaconApi {
 }
 
 impl BeaconApi {
-    pub fn new(base: Url, spec: ChainSpec) -> Result<Self> {
+    pub fn new(mut base: Url, spec: ChainSpec) -> Result<Self> {
+        // `join` replaces the last path segment of a base without a trailing slash.
+        if !base.path().ends_with('/') {
+            base.set_path(&format!("{}/", base.path()));
+        }
         Ok(Self {
             base,
             http: reqwest::Client::builder()
@@ -43,30 +47,42 @@ impl BeaconApi {
             spec,
         })
     }
-}
 
-impl BeaconSource for BeaconApi {
-    async fn block(&self, slot: u64) -> Result<Option<HashedBlock>> {
+    async fn fetch(&self, slot: u64) -> Result<Option<HashedBlock>> {
         let url = self.base.join(&format!("eth/v2/beacon/blocks/{slot}"))?;
         let resp = self
             .http
             .get(url)
             .header("Accept", "application/octet-stream")
             .send()
-            .await
-            .with_context(|| format!("beacon block {slot}"))?;
+            .await?;
         if resp.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let resp = resp
-            .error_for_status()
-            .with_context(|| format!("beacon block {slot}"))?;
-        let ssz = resp.bytes().await?;
+        let resp = resp.error_for_status()?;
         let fork = self
             .spec
             .fork_at(slot)
             .with_context(|| format!("slot {slot} before Bellatrix"))?;
-        let h = hash_signed_block(fork, &ssz).with_context(|| format!("beacon block {slot}"))?;
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        };
+        let (kind, version) = (header("content-type"), header("eth-consensus-version"));
+        ensure!(
+            kind.starts_with("application/octet-stream"),
+            "the node answered {kind:?}, not SSZ"
+        );
+        ensure!(
+            version == fork.name(),
+            "the node says slot {slot} is {version:?}, this build has it in {}",
+            fork.name()
+        );
+        let ssz = resp.bytes().await?;
+        let h = hash_signed_block(fork, &ssz)?;
         ensure!(
             h.slot == slot,
             "asked for slot {slot}, got a block of slot {}",
@@ -76,8 +92,30 @@ impl BeaconSource for BeaconApi {
     }
 }
 
+/// Tries for each beacon block before a period is given up.
+const ATTEMPTS: u32 = 6;
+
+impl BeaconSource for BeaconApi {
+    async fn block(&self, slot: u64) -> Result<Option<HashedBlock>> {
+        let mut wait = std::time::Duration::from_secs(2);
+        for attempt in 1.. {
+            match self.fetch(slot).await {
+                Ok(b) => return Ok(b),
+                Err(e) if attempt < ATTEMPTS => {
+                    tracing::warn!("beacon block {slot}, attempt {attempt}/{ATTEMPTS}: {e:#}");
+                    tokio::time::sleep(wait).await;
+                    wait *= 2;
+                }
+                Err(e) => return Err(e.context(format!("beacon block {slot}"))),
+            }
+        }
+        unreachable!()
+    }
+}
+
 /// The entries of period `period`, one per slot, for the blocks the dataset holds (`held`:
-/// number → hash, every block of the dataset in the period), and the first and last of them.
+/// number → hash, every block of the dataset in the period, all after the Merge), and the
+/// first and last of them.
 pub async fn build(
     src: &impl BeaconSource,
     period: u64,
@@ -85,39 +123,51 @@ pub async fn build(
     held: &BTreeMap<u64, B256>,
 ) -> Result<(Vec<Option<Entry>>, (u64, u64))> {
     let first_slot = period * SLOTS_PER_PERIOD;
-    // `block_roots[i]` is the root of the newest block at or before slot `first_slot + i`: a
-    // missed first slot repeats the newest block before the period.
-    let mut newest = None;
-    for back in 1..=LOOK_BACK.min(first_slot) {
-        if let Some(b) = src.block(first_slot - back).await? {
-            newest = Some(b.root);
-            break;
-        }
-    }
     let mut roots = Vec::with_capacity(SLOTS_PER_PERIOD as usize);
     let mut blocks: Vec<Option<HashedBlock>> = Vec::with_capacity(SLOTS_PER_PERIOD as usize);
+    // `block_roots[i]` is the root of the newest block at or before slot `first_slot + i`: a
+    // missed first slot repeats the newest block before the period, looked for only then.
+    let mut newest = None;
     for i in 0..SLOTS_PER_PERIOD {
         let b = src.block(first_slot + i).await?;
-        if let Some(b) = &b {
-            newest = Some(b.root);
+        match &b {
+            Some(b) => newest = Some(b.root),
+            None if newest.is_none() => {
+                for back in 1..=LOOK_BACK.min(first_slot) {
+                    if let Some(b) = src.block(first_slot - back).await? {
+                        newest = Some(b.root);
+                        break;
+                    }
+                }
+            }
+            None => {}
         }
         roots.push(newest.with_context(|| {
             format!("no beacon block in the {LOOK_BACK} slots before period {period}")
         })?);
         blocks.push(b);
     }
+    ensure!(
+        blocks.iter().any(Option::is_some),
+        "period {period}: the beacon node has no block of it (pruned, not backfilled, or a \
+         wrong URL?)"
+    );
     let tree = VectorTree::new(&roots);
     ensure!(
         tree.root() == *block_summary_root,
         "period {period}: the beacon node's blocks give block roots {}, historical_summaries \
-         says {block_summary_root}",
+         says {block_summary_root} (a node missing some of the period's blocks answers them as \
+         missed slots)",
         tree.root()
     );
 
     let mut entries = vec![None; SLOTS_PER_PERIOD as usize];
     let mut found = BTreeMap::new();
     for (i, b) in blocks.iter().enumerate() {
-        let Some(b) = b else { continue };
+        // A block before the Merge has an empty payload.
+        let Some(b) = b.as_ref().filter(|b| !b.execution_block_hash.is_zero()) else {
+            continue;
+        };
         let Some(hash) = held.get(&b.execution_block_number) else {
             continue;
         };

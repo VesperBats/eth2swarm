@@ -2,9 +2,10 @@
 //! the follower needs to build an execution block's branch to its beacon block root
 //! (`docs/blocks1.md`, "Publishing", step 6).
 //!
-//! Only hashing: the bytes come from a beacon node, and every root computed here is checked
-//! against the root the node gives for the block (`/eth/v1/beacon/headers/<slot>`) before a
-//! branch is used, so a schema error stops the follower rather than publish a wrong proof.
+//! Only hashing: the bytes come from a beacon node, untrusted. `period::build` checks the roots
+//! of a whole period against its `block_summary_root` before a branch is used, so a schema
+//! error stops the follower rather than publish a wrong proof. A caller outside it must check
+//! the roots it computes itself.
 
 use alloy::primitives::B256;
 use anyhow::{Result, bail, ensure};

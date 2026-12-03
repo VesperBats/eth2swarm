@@ -27,6 +27,18 @@ pub enum Fork {
 }
 
 impl Fork {
+    /// The name beacon nodes give it (`Eth-Consensus-Version`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Fork::Bellatrix => "bellatrix",
+            Fork::Capella => "capella",
+            Fork::Deneb => "deneb",
+            Fork::Electra => "electra",
+            Fork::Fulu => "fulu",
+            Fork::Gloas => "gloas",
+        }
+    }
+
     /// Generalized index of the execution block hash in `BeaconBlock`: `body` is field 4 of
     /// five (index 12), then the path in the body (`docs/blocks1.md`, the table under
     /// "Historical summaries").
