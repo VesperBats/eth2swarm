@@ -1,0 +1,618 @@
+//! Publishing tx1 block by block through a [`Sink`] (`docs/tx-index.md`, "Building and
+//! publishing"): the follower's tx1 dataset.
+//!
+//! Every block's transactions go to an append-only entry log in the dataset's work
+//! directory. When a unit of 64 blocks is complete, its slice is built from the log and
+//! published (buckets and pages files, then the descriptor), and the head for it is returned
+//! as a record to write ahead. A merge of a level at or above `defer_level` is deferred: the
+//! unit's level-0 slice is published instead, the merge is listed as pending in the heads and
+//! built from the log in the background, one at a time, as `addr-import` does. Merges never
+//! fetch blocks again.
+//!
+//! Work directory:
+//! - `entries.bin`: 44-byte items `t ‖ block (u64) ‖ position (u32)`, in block order, from the
+//!   index's first block on.
+//! - `units.bin`: one 48-byte record per complete unit from the index's start: the log's
+//!   length at the unit's end (u64), the hash of its last block, its timestamp (u64).
+//!
+//! The state ([`TxState`]) says how many units are complete; a resumed index truncates both
+//! files to that and starts again at the next unit's first block, so a crash redoes at most
+//! one unit. Merges still listed as pending are built again.
+
+// The follower (M1's `crate::follow`) constructs the index; until it lands only the tests do.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use alloy::primitives::B256;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use tokio::task::JoinSet;
+
+use super::build::{Output, TxSliceBuilder};
+use super::layout::{bucket_id, head_id, origin_id, slice_id};
+use crate::addr::import::{Schedule, UnitWork, unit_work};
+use crate::addr::layout::{HeadRecord, L_MAX, MAX_UNITS, UNIT_BLOCKS};
+use crate::addr::slice::{SliceId, held, units};
+use crate::addr::stamps::life_units;
+use crate::sink::{Object, Sink};
+
+const ENTRIES: &str = "entries.bin";
+const UNITS: &str = "units.bin";
+const ITEM: usize = 44;
+const UNIT_RECORD: usize = 48;
+
+/// How the index is built.
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub chain_id: u64,
+    /// Merges of this level and above are deferred (built in the background).
+    pub defer_level: u8,
+    /// Where sort runs go.
+    pub sort_dir: PathBuf,
+    /// Sort buffer per slice build.
+    pub sort_buffer: usize,
+}
+
+/// The dataset's progress, saved in the follower's state file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TxState {
+    /// `S`: the first unit the index holds.
+    pub first_unit: u64,
+    /// Complete units logged and published, from `S` on: the head announces `S + done`.
+    pub done: u64,
+    /// Deferred merges.
+    pub schedule: Schedule,
+}
+
+impl TxState {
+    /// A new index from the first complete unit at or after `from_block`.
+    pub fn new(from_block: u64) -> Self {
+        Self {
+            first_unit: from_block.div_ceil(UNIT_BLOCKS),
+            done: 0,
+            schedule: Schedule::default(),
+        }
+    }
+
+    fn units(&self) -> u64 {
+        self.first_unit + self.done
+    }
+}
+
+/// One complete unit as `units.bin` records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UnitEnd {
+    log_end: u64,
+    hash: B256,
+    timestamp: u64,
+}
+
+/// A write-ahead record: identifier and payload.
+pub type Record = (B256, Vec<u8>);
+
+/// The tx1 index the follower publishes.
+pub struct TxIndex {
+    opts: Options,
+    dir: PathBuf,
+    state: TxState,
+    log: BufWriter<File>,
+    units_file: File,
+    /// Ends of the complete units, from `S` on.
+    ends: Vec<UnitEnd>,
+    /// The next block expected.
+    next: u64,
+    merges: MergeQueue,
+}
+
+impl TxIndex {
+    /// Opens the index in work directory `dir` with its saved state (none for a new index
+    /// from `from_block`).
+    pub fn open(
+        opts: Options,
+        dir: &Path,
+        saved: Option<TxState>,
+        from_block: u64,
+    ) -> Result<Self> {
+        ensure!(opts.defer_level <= L_MAX, "defer level above {L_MAX}");
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let state = saved.unwrap_or_else(|| TxState::new(from_block));
+        let open = |name: &str| {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(dir.join(name))
+                .with_context(|| format!("opening {}", dir.join(name).display()))
+        };
+        let (entries, mut units_file) = (open(ENTRIES)?, open(UNITS)?);
+        // Keep what the saved state covers; a unit after it is redone.
+        let units_len = state.done * UNIT_RECORD as u64;
+        ensure!(
+            units_file.metadata()?.len() >= units_len,
+            "{} holds fewer units than the state's {}",
+            dir.join(UNITS).display(),
+            state.done
+        );
+        units_file.set_len(units_len)?;
+        let mut raw = Vec::new();
+        units_file.seek(SeekFrom::Start(0))?;
+        units_file.read_to_end(&mut raw)?;
+        let ends: Vec<UnitEnd> = raw
+            .chunks(UNIT_RECORD)
+            .map(|r| UnitEnd {
+                log_end: u64::from_be_bytes(r[..8].try_into().unwrap()),
+                hash: B256::from_slice(&r[8..40]),
+                timestamp: u64::from_be_bytes(r[40..48].try_into().unwrap()),
+            })
+            .collect();
+        let log_len = ends.last().map_or(0, |e| e.log_end);
+        ensure!(
+            entries.metadata()?.len() >= log_len,
+            "{} is shorter than its units say",
+            dir.join(ENTRIES).display()
+        );
+        entries.set_len(log_len)?;
+        let mut log = BufWriter::with_capacity(1 << 20, entries);
+        log.seek(SeekFrom::End(0))?;
+        units_file.seek(SeekFrom::End(0))?;
+        let merges = MergeQueue::new(state.schedule.unbuilt());
+        Ok(Self {
+            next: state.units() * UNIT_BLOCKS,
+            opts,
+            dir: dir.to_path_buf(),
+            state,
+            log,
+            units_file,
+            ends,
+            merges,
+        })
+    }
+
+    pub fn state(&self) -> &TxState {
+        &self.state
+    }
+
+    /// The first block the index still needs.
+    pub fn resume_from(&self) -> u64 {
+        self.state.units() * UNIT_BLOCKS
+    }
+
+    /// Takes block `number` (hash, timestamp, its transaction hashes in body order). On the
+    /// last block of a unit, publishes the unit's slice and returns the head (and on the first
+    /// head the origin) to write ahead.
+    pub async fn block(
+        &mut self,
+        number: u64,
+        hash: B256,
+        timestamp: u64,
+        txs: &[B256],
+        sink: &Sink,
+    ) -> Result<Vec<Record>> {
+        if number < self.next {
+            return Ok(Vec::new());
+        }
+        ensure!(
+            number == self.next,
+            "tx1 expected block {}, got {number}",
+            self.next
+        );
+        for (position, t) in txs.iter().enumerate() {
+            let mut item = [0u8; ITEM];
+            item[..32].copy_from_slice(t.as_slice());
+            item[32..40].copy_from_slice(&number.to_be_bytes());
+            item[40..44].copy_from_slice(&u32::try_from(position)?.to_be_bytes());
+            self.log.write_all(&item)?;
+        }
+        self.next += 1;
+        // A merge that failed fails the run here, at the next block.
+        self.merges.collect(&mut self.state.schedule, false).await?;
+        if !self.next.is_multiple_of(UNIT_BLOCKS) {
+            return Ok(Vec::new());
+        }
+        self.unit_complete(hash, timestamp, sink).await
+    }
+
+    async fn unit_complete(
+        &mut self,
+        hash: B256,
+        timestamp: u64,
+        sink: &Sink,
+    ) -> Result<Vec<Record>> {
+        let n = self.next / UNIT_BLOCKS;
+        ensure!(n <= MAX_UNITS, "tx1 beyond {MAX_UNITS} units");
+        // The log is durable before anything is published from it.
+        self.log.flush()?;
+        self.log.get_ref().sync_data()?;
+        let end = UnitEnd {
+            log_end: self.log.get_ref().metadata()?.len(),
+            hash,
+            timestamp,
+        };
+        let mut rec = Vec::with_capacity(UNIT_RECORD);
+        rec.extend(end.log_end.to_be_bytes());
+        rec.extend_from_slice(hash.as_slice());
+        rec.extend(timestamp.to_be_bytes());
+        self.units_file.write_all(&rec)?;
+        self.units_file.sync_data()?;
+        self.ends.push(end);
+
+        let (now, deferred) = match unit_work(n, self.opts.defer_level) {
+            UnitWork::Build(s) => (s, None),
+            UnitWork::Defer { level0, merge } => (level0, Some(merge)),
+        };
+        self.publish(now, n, sink).await?;
+        if let Some(merge) = deferred {
+            self.state.schedule.defer(merge);
+            self.merges.queue.push_back(merge);
+        }
+        self.merges.kick(&self.job(), sink, &self.state);
+        self.merges.collect(&mut self.state.schedule, false).await?;
+        self.state.done += 1;
+
+        let head = HeadRecord {
+            first_unit: self.state.first_unit,
+            units: n,
+            last_block_hash: hash,
+            last_block_timestamp: timestamp,
+            pending: self.state.schedule.next_head_pending(),
+        };
+        let payload = head.encode();
+        let update = n - (self.state.first_unit + 1);
+        let mut out = vec![(head_id(self.opts.chain_id, update), payload.clone())];
+        if update == 0 {
+            out.push((origin_id(self.opts.chain_id), payload));
+        }
+        Ok(out)
+    }
+
+    /// On a clean stop: waits for every queued merge and returns nothing (their removal from
+    /// the pending list goes into the next head).
+    pub async fn finish(&mut self, sink: &Sink) -> Result<()> {
+        loop {
+            self.merges.kick(&self.job(), sink, &self.state);
+            if self.merges.running.is_empty() {
+                return Ok(());
+            }
+            self.merges.collect(&mut self.state.schedule, true).await?;
+        }
+    }
+
+    fn job(&self) -> Job {
+        Job {
+            opts: self.opts.clone(),
+            entries: self.dir.join(ENTRIES),
+            first_unit: self.state.first_unit,
+            ends: self.ends.clone(),
+        }
+    }
+
+    async fn publish(&self, slice: SliceId, head_units: u64, sink: &Sink) -> Result<()> {
+        self.job().publish(slice, head_units, sink).await
+    }
+}
+
+/// What building one slice from the log needs; cloned into a background merge.
+#[derive(Clone)]
+struct Job {
+    opts: Options,
+    entries: PathBuf,
+    first_unit: u64,
+    ends: Vec<UnitEnd>,
+}
+
+impl Job {
+    /// Builds `slice` from the log and publishes it: pages files and buckets, then the
+    /// descriptor. `head_units` is the head it is first read from, for its lifetime.
+    async fn publish(&self, slice: SliceId, head_units: u64, sink: &Sink) -> Result<()> {
+        let (level, index) = slice;
+        let r = held(slice, self.first_unit);
+        ensure!(
+            !r.is_empty(),
+            "slice ({level}, {index}) ends before the index starts"
+        );
+        let (from, to) = (r.start - self.first_unit, r.end - self.first_unit);
+        ensure!(
+            to as usize <= self.ends.len(),
+            "slice ({level}, {index}) ends after the logged units"
+        );
+        let start = if from == 0 {
+            0
+        } else {
+            self.ends[from as usize - 1].log_end
+        };
+        let end = self.ends[to as usize - 1];
+        let mut builder = TxSliceBuilder::new(
+            slice,
+            self.first_unit,
+            &self.opts.sort_dir,
+            self.opts.sort_buffer,
+        )?;
+        let path = self.entries.clone();
+        let chain_id = self.opts.chain_id;
+
+        // Reading the log, sorting and building run on a blocking thread; files and buckets
+        // come back through a channel and are signed and sent here as they come.
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Output>(256);
+        let build = tokio::task::spawn_blocking(move || {
+            let mut f = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
+            f.seek(SeekFrom::Start(start))?;
+            let mut r = BufReader::with_capacity(1 << 20, f.take(end.log_end - start));
+            let mut item = [0u8; ITEM];
+            loop {
+                match r.read_exact(&mut item) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                    Err(e) => return Err(e.into()),
+                }
+                builder.push(
+                    &B256::from_slice(&item[..32]),
+                    u64::from_be_bytes(item[32..40].try_into().unwrap()),
+                    u32::from_be_bytes(item[40..44].try_into().unwrap()),
+                )?;
+            }
+            builder.finish(end.hash, None, &mut |out| {
+                tx.blocking_send(out)
+                    .map_err(|_| anyhow::anyhow!("publishing stopped"))
+            })
+        });
+        let stamp = sink.stamp(life_units(slice, head_units)).await?;
+        let mut writer = sink.writer(stamp);
+        while let Some(out) = rx.recv().await {
+            writer
+                .put(match out {
+                    Output::File(reference, data) => Object::File { reference, data },
+                    Output::Bucket(k, payload) => Object::Soc {
+                        identifier: bucket_id(chain_id, level, index, k),
+                        payload,
+                    },
+                })
+                .await?;
+        }
+        let built = build.await.context("slice build panicked")??;
+        writer.finish().await?;
+        // The descriptor last: once it is there, the slice is complete.
+        sink.put(
+            Object::Soc {
+                identifier: slice_id(chain_id, level, index),
+                payload: built.record.encode(),
+            },
+            stamp,
+        )
+        .await
+    }
+}
+
+/// Deferred merges, built one at a time in the order they were deferred.
+struct MergeQueue {
+    queue: VecDeque<SliceId>,
+    running: JoinSet<Result<SliceId>>,
+}
+
+impl MergeQueue {
+    fn new(queue: Vec<SliceId>) -> Self {
+        Self {
+            queue: queue.into(),
+            running: JoinSet::new(),
+        }
+    }
+
+    /// Starts the next queued merge if none is running and its units are logged.
+    fn kick(&mut self, job: &Job, sink: &Sink, state: &TxState) {
+        if !self.running.is_empty() {
+            return;
+        }
+        let unbuilt = state.schedule.unbuilt();
+        let logged = state.first_unit + job.ends.len() as u64;
+        while let Some(&slice) = self.queue.front() {
+            if !unbuilt.contains(&slice) {
+                // A finished merge made it obsolete.
+                self.queue.pop_front();
+                continue;
+            }
+            if units(slice).end > logged {
+                return;
+            }
+            self.queue.pop_front();
+            let (job, sink) = (job.clone(), sink.clone());
+            // Its own end is the earliest head it is read from: the longest lifetime it needs.
+            self.running.spawn(async move {
+                job.publish(slice, units(slice).end, &sink).await?;
+                Ok(slice)
+            });
+            return;
+        }
+    }
+
+    /// Records a finished merge. With `wait`, waits for the running one.
+    async fn collect(&mut self, schedule: &mut Schedule, wait: bool) -> Result<()> {
+        let done = if wait {
+            self.running.join_next().await
+        } else {
+            self.running.try_join_next()
+        };
+        if let Some(done) = done {
+            schedule.merge_done(done.context("merge task panicked")??);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use alloy::primitives::keccak256;
+    use alloy::signers::local::PrivateKeySigner;
+
+    use super::*;
+    use crate::addr::export::{self, ExportLog, ExportMeta, Records};
+    use crate::tx::build::build_slice;
+    use crate::tx::layout::TxSliceRecord;
+    use crate::tx::lookup::{find, slices};
+
+    const CHAIN: u64 = 31337;
+
+    fn block_hash(n: u64) -> B256 {
+        keccak256(format!("block-{n}"))
+    }
+
+    fn txs_of(n: u64) -> Vec<B256> {
+        (0..(n % 7) * 3)
+            .map(|p| keccak256(format!("tx-{n}-{p}")))
+            .collect()
+    }
+
+    fn opts(dir: &Path, defer_level: u8) -> Options {
+        Options {
+            chain_id: CHAIN,
+            defer_level,
+            sort_dir: dir.to_path_buf(),
+            // Small: merges sort through runs on disk.
+            sort_buffer: 44 * 50,
+        }
+    }
+
+    fn sink(dir: &Path) -> Sink {
+        let signer = PrivateKeySigner::from_bytes(&B256::repeat_byte(7)).unwrap();
+        let meta = ExportMeta::new(CHAIN, signer.address());
+        Sink::dir(ExportLog::open(dir, &meta, None).unwrap(), signer)
+    }
+
+    /// Every SOC of the export by identifier, and the heads (SOCs of HEAD records) in order.
+    fn read_export(dir: &Path, sink: &Sink) -> (HashMap<B256, Vec<u8>>, Vec<HeadRecord>) {
+        let saved = sink.checkpoint().unwrap();
+        sink.commit(&saved).unwrap();
+        let crate::sink::Saved::Dir { export_len } = saved else {
+            unreachable!()
+        };
+        let mut r = Records::open(dir, export::FORMAT, 0, export_len).unwrap();
+        let (mut socs, mut heads) = (HashMap::new(), Vec::new());
+        while let Some(rec) = r.next_record().unwrap() {
+            if rec.kind == export::SOC || rec.kind == export::HEAD {
+                let soc = crate::swarm::soc::parse(&rec.data).unwrap();
+                if rec.kind == export::HEAD && soc.identifier != origin_id(CHAIN) {
+                    heads.push(HeadRecord::decode(&soc.payload).unwrap());
+                }
+                socs.insert(soc.identifier, soc.payload);
+            }
+        }
+        (socs, heads)
+    }
+
+    /// Feeds blocks `from..to` and publishes the records it returns, as the follower would.
+    async fn feed(index: &mut TxIndex, sink: &Sink, blocks: std::ops::Range<u64>) {
+        for n in blocks {
+            for (id, payload) in index
+                .block(n, block_hash(n), n * 12, &txs_of(n), sink)
+                .await
+                .unwrap()
+            {
+                sink.put_record(id, payload).await.unwrap();
+            }
+        }
+    }
+
+    /// The last head's cover holds every transaction of the index, in slices equal to the
+    /// ones built in memory.
+    fn check_index(socs: &HashMap<B256, Vec<u8>>, head: &HeadRecord) {
+        let s = head.first_unit;
+        for slice in slices(head) {
+            let (level, index) = slice;
+            let desc = TxSliceRecord::decode(&socs[&slice_id(CHAIN, level, index)]).unwrap();
+            let r = held(slice, s);
+            let all: Vec<(B256, u64, u32)> = (r.start * UNIT_BLOCKS..r.end * UNIT_BLOCKS)
+                .flat_map(|b| {
+                    txs_of(b)
+                        .into_iter()
+                        .enumerate()
+                        .map(move |(p, t)| (t, b, p as u32))
+                })
+                .collect();
+            let want = build_slice(slice, s, &all, block_hash(r.end * UNIT_BLOCKS - 1)).unwrap();
+            assert_eq!(desc, want.record, "slice {slice:?}");
+            let buckets: Vec<Vec<u8>> = (0..desc.bucket_count)
+                .map(|k| socs[&bucket_id(CHAIN, level, index, k)].clone())
+                .collect();
+            assert_eq!(buckets, want.buckets, "slice {slice:?}");
+            for (t, b, p) in &all {
+                assert!(
+                    find(&desc, &buckets, &want.files, t)
+                        .unwrap()
+                        .contains(&(*b, *p))
+                );
+            }
+        }
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("tx1-publish-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn publishes_units_merges_and_heads() {
+        let root = tmp("run");
+        let (work, out) = (root.join("work"), root.join("out"));
+        std::fs::create_dir_all(&out).unwrap();
+        let sink = sink(&out);
+        // From block 300: the index starts at unit 5; defer merges from level 2.
+        let mut index = TxIndex::open(opts(&root, 2), &work, None, 300).unwrap();
+        assert_eq!(index.resume_from(), 320);
+        feed(&mut index, &sink, 300..320 + 64 * 27).await;
+        index.finish(&sink).await.unwrap();
+        let (socs, heads) = read_export(&out, &sink);
+        assert_eq!(heads.len(), 27);
+        assert_eq!(heads[0].units, 6);
+        assert_eq!(socs[&origin_id(CHAIN)], heads[0].encode());
+        assert!(
+            heads.iter().any(|h| !h.pending.is_empty()),
+            "no merge was deferred"
+        );
+        for (i, h) in heads.iter().enumerate() {
+            assert_eq!(h.first_unit, 5);
+            assert_eq!(h.units, 6 + i as u64);
+            assert_eq!(h.last_block_hash, block_hash(h.units * UNIT_BLOCKS - 1));
+        }
+        // Every merge is built by now: the cover without its pending list is complete.
+        let last = HeadRecord {
+            pending: vec![],
+            ..heads.last().unwrap().clone()
+        };
+        check_index(&socs, &last);
+        check_index(&socs, heads.last().unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_resumed_index_redoes_the_unit_and_publishes_the_same() {
+        let root = tmp("resume");
+        let (work, out) = (root.join("work"), root.join("out"));
+        std::fs::create_dir_all(&out).unwrap();
+        let sink = sink(&out);
+        let mut index = TxIndex::open(opts(&root, 3), &work, None, 0).unwrap();
+        feed(&mut index, &sink, 0..64 * 9).await;
+        let saved = index.state().clone();
+        // Half a unit more, then a crash: the state is the one saved after unit 9.
+        feed(&mut index, &sink, 64 * 9..64 * 9 + 30).await;
+        drop(index);
+        let mut index = TxIndex::open(opts(&root, 3), &work, Some(saved), 0).unwrap();
+        assert_eq!(index.resume_from(), 64 * 9);
+        feed(&mut index, &sink, 64 * 9..64 * 20).await;
+        index.finish(&sink).await.unwrap();
+        let (socs, heads) = read_export(&out, &sink);
+        assert_eq!(heads.len(), 20);
+        let last = HeadRecord {
+            pending: vec![],
+            ..heads.last().unwrap().clone()
+        };
+        check_index(&socs, &last);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
