@@ -271,7 +271,13 @@ impl Writer {
             (Target::Bee { .. }, Stamp::Life(_)) => {
                 bail!("a stamp for an export, given to a Bee node's sink")
             }
-            (Target::Bee { bee, .. }, Stamp::Batch(batch)) => {
+            (Target::Bee { bee, stamps }, Stamp::Batch(batch)) => {
+                // A batch of another dataset, or one the sink never chose, would serve two
+                // indexes or go unrecorded (`.claude/agent/postage.md`).
+                ensure!(
+                    stamps.holds(&batch),
+                    "batch {batch} is not one of this dataset's batches"
+                );
                 if self.running.len() >= self.sink.concurrency {
                     join_one(&mut self.running).await?;
                 }
@@ -404,7 +410,6 @@ mod tests {
                 export_len: end.unwrap()
             })
         );
-        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[tokio::test]
@@ -424,10 +429,26 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("no batches"), "{err:#}");
-        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
-    fn tempdir() -> std::path::PathBuf {
+    /// A temporary directory, removed when dropped (also when a test fails).
+    struct TempDir(std::path::PathBuf);
+
+    impl std::ops::Deref for TempDir {
+        type Target = std::path::Path;
+
+        fn deref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn tempdir() -> TempDir {
         let d = std::env::temp_dir().join(format!(
             "ethswarm-sink-{}-{}",
             std::process::id(),
@@ -437,6 +458,6 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&d).unwrap();
-        d
+        TempDir(d)
     }
 }

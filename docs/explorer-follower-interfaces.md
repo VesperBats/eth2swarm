@@ -102,7 +102,8 @@ Per block the follower runs:
 4. saves the state again with the block done and no record prepared.
 
 A resumed run first puts every prepared record of the state, unchanged, then continues from
-the smallest `resume_from()`. So a crash redoes at most one block's deterministic objects.
+the smallest `resume_from()`. So a crash redoes at most one block's deterministic objects,
+or for a per-unit dataset (tx1, addr1) the objects of the unit it stopped in.
 
 ## Record kinds
 
