@@ -83,6 +83,10 @@ pub trait Dataset: Send {
     /// The dataset's own progress, saved in the follower's state file with the records it
     /// returned, and handed back to its constructor on resume.
     fn state(&self) -> serde_json::Value;
+    /// Called once per poll while the follower waits for the next finalized block: records
+    /// that come due without a block (an `lc1` update while finality stalls). Saved and
+    /// published like a block's. Defaults to none.
+    fn tick<'a>(&'a mut self, sink: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>>;
 }
 ```
 

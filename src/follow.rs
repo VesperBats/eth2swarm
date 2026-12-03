@@ -64,6 +64,12 @@ pub trait Dataset: Send {
     fn finish<'a>(&'a mut self, sink: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>>;
     /// Its progress, saved with its records and handed back to its constructor on resume.
     fn state(&self) -> serde_json::Value;
+    /// Called while the follower waits for the next finalized block (once per poll, after
+    /// every finalized block is published): records that come due without a block, such as
+    /// a light-client update while finality stalls. Saved and published like a block's.
+    fn tick<'a>(&'a mut self, _sink: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 /// One dataset's part of the state file.
@@ -257,6 +263,30 @@ async fn publish_block(
     publish_prepared(state, sets, dir).await
 }
 
+/// Calls every dataset's [`Dataset::tick`], and saves and publishes the records it returns.
+async fn tick(state: &mut State, sets: &mut [Published], dir: &Path) -> Result<()> {
+    let mut any = false;
+    for p in sets.iter_mut() {
+        let records = p
+            .dataset
+            .tick(&p.sink)
+            .await
+            .with_context(|| format!("{} while waiting", p.dataset.name()))?;
+        any |= !records.is_empty();
+        state
+            .datasets
+            .entry(p.dataset.name().into())
+            .or_default()
+            .prepared
+            .extend(records);
+    }
+    if any {
+        save(state, sets, dir)?;
+        publish_prepared(state, sets, dir).await?;
+    }
+    Ok(())
+}
+
 /// Calls every dataset's [`Dataset::finish`] and publishes what they return.
 async fn finish(state: &mut State, sets: &mut [Published], dir: &Path) -> Result<()> {
     for p in sets.iter_mut() {
@@ -359,6 +389,7 @@ where
         if opts.to.is_some_and(|to| next > to) {
             break;
         }
+        tick(&mut state, &mut sets, dir).await?;
         tokio::select! {
             _ = &mut stop => break,
             _ = tokio::time::sleep(POLL) => {}
