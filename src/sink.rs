@@ -64,9 +64,14 @@ pub enum Object {
 }
 
 /// Where an object goes: a batch chosen on a Bee node, or for an export the lifetime the log
-/// records (units of 64 blocks, `None`: permanent).
+/// records (units of 64 blocks, `None`: permanent). Opaque: only [`Sink::stamp`] makes one,
+/// so every batch an object is stamped with was chosen, and counted, by the sink's
+/// [`Stamps`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stamp {
+pub struct Stamp(Kind);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
     Batch(B256),
     Life(Option<u64>),
 }
@@ -162,8 +167,8 @@ impl Sink {
     /// node the batch is chosen now and stays chosen for every object given this stamp.
     pub async fn stamp(&self, life: Option<u64>) -> Result<Stamp> {
         match &*self.target {
-            Target::Bee { stamps, .. } => Ok(Stamp::Batch(stamps.batch_for(life).await?)),
-            Target::Dir(_) => Ok(Stamp::Life(life)),
+            Target::Bee { stamps, .. } => Ok(Stamp(Kind::Batch(stamps.batch_for(life).await?))),
+            Target::Dir(_) => Ok(Stamp(Kind::Life(life))),
         }
     }
 
@@ -248,14 +253,21 @@ impl Writer {
     /// the sink's concurrency is taken; in an export it is appended before this returns.
     pub async fn put(&mut self, object: Object) -> Result<()> {
         let owner = self.sink.owner();
-        match (&*self.sink.target, self.stamp) {
-            (Target::Dir(log), Stamp::Life(life)) => {
+        match (&*self.sink.target, self.stamp.0) {
+            (Target::Dir(log), Kind::Life(life)) => {
                 let mut log = lock(log)?;
                 match object {
                     Object::File { reference, data } => {
                         log.append(export::FILE, &reference, life, &data)
                     }
                     Object::Chunk { address, wire } => {
+                        // A reader of an earlier layout refuses the record, and the export
+                        // would be unreadable from there on.
+                        ensure!(
+                            log.format() >= 3,
+                            "an export in layout {} has no chunk records (layout 3 and later)",
+                            log.format()
+                        );
                         log.append(export::CHUNK, &address, life, &wire)
                     }
                     Object::Soc {
@@ -267,13 +279,13 @@ impl Writer {
                     }
                 }
             }
-            (Target::Dir(_), Stamp::Batch(_)) => bail!("an export has no batches"),
-            (Target::Bee { .. }, Stamp::Life(_)) => {
+            (Target::Dir(_), Kind::Batch(_)) => bail!("a Bee node's stamp, given to an export"),
+            (Target::Bee { .. }, Kind::Life(_)) => {
                 bail!("a stamp for an export, given to a Bee node's sink")
             }
-            (Target::Bee { bee, stamps }, Stamp::Batch(batch)) => {
-                // A batch of another dataset, or one the sink never chose, would serve two
-                // indexes or go unrecorded (`.claude/agent/postage.md`).
+            (Target::Bee { bee, stamps }, Kind::Batch(batch)) => {
+                // A stamp of another dataset's sink: its batch would serve two indexes and
+                // go unrecorded here (`.claude/agent/postage.md`).
                 ensure!(
                     stamps.holds(&batch),
                     "batch {batch} is not one of this dataset's batches"
@@ -361,7 +373,7 @@ mod tests {
         let meta = export::ExportMeta::new(1, s.address());
         let sink = Sink::dir(ExportLog::open(&tmp, &meta, None).unwrap(), s.clone());
         let stamp = sink.stamp(Some(5)).await.unwrap();
-        assert_eq!(stamp, Stamp::Life(Some(5)));
+        assert_eq!(stamp, Stamp(Kind::Life(Some(5))));
         let data = b"hello".to_vec();
         let reference = crate::swarm::file::file_reference(&data);
         let mut w = sink.writer(stamp);
@@ -424,11 +436,31 @@ mod tests {
                     identifier: B256::ZERO,
                     payload: vec![],
                 },
-                Stamp::Batch(B256::ZERO),
+                Stamp(Kind::Batch(B256::ZERO)),
             )
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("no batches"), "{err:#}");
+        assert!(err.to_string().contains("given to an export"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn an_export_before_layout_3_refuses_a_chunk() {
+        let tmp = tempdir();
+        let s = signer();
+        let mut meta = export::ExportMeta::new(1, s.address());
+        meta.format = 2;
+        let sink = Sink::dir(ExportLog::open(&tmp, &meta, None).unwrap(), s);
+        let stamp = sink.stamp(None).await.unwrap();
+        let wire = crate::swarm::file::chunk_wire(1, &[7]);
+        let address = crate::swarm::bmt::cac_address(1, &[7]);
+        let err = sink
+            .put(Object::Chunk { address, wire }, stamp)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("layout 2"), "{err:#}");
+        // Nothing was appended.
+        sink.save(|_| Ok(())).unwrap();
+        assert!(records(&tmp).is_empty());
     }
 
     /// A temporary directory, removed when dropped (also when a test fails).
