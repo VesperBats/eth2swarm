@@ -1,7 +1,7 @@
 # lc1: light-client records on Swarm (spec)
 
-Status: **spec; the record layout is built** (`src/lc1/record.rs`), nothing publishes yet
-(2026-12-03). Milestone M6 of
+Status: **built up to the follower** (`src/lc1/`): records, sources, verification, the
+publisher and `lc1-check`; publishing waits for M1's `ethswarm follow` (2026-12-03). Milestone M6 of
 [explorer-follower-plan.md](explorer-follower-plan.md). Figures marked *measured* were
 taken on 2026-12-03 from a public Lodestar v2.0.0 mainnet node; the rest are derived from
 the consensus specs.

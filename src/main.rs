@@ -331,6 +331,23 @@ enum Command {
         #[arg(long, default_value_t = 16, requires = "against_chain")]
         concurrency: usize,
     },
+    /// Walk a publisher's light-client records (lc1, docs/lc1.md) the way the explorer app
+    /// will: from a trusted anchor through the period updates to the newest finality record,
+    /// then the newest historical summaries and their bootstrap, verifying every signature
+    /// and branch.
+    Lc1Check {
+        /// Address of the SOC owner (the publisher's key).
+        #[arg(long, env = "ETH2SWARM_OWNER")]
+        owner: Address,
+        /// The trusted anchor, `<period>:<block root>`: the block of a `summaries:<period>`
+        /// record, as an app release ships it.
+        #[arg(long, value_parser = parse_lc1_anchor)]
+        anchor: (u64, B256),
+        /// A beacon node, read for the chain's parameters only (forks, genesis, slot times):
+        /// a wrong answer makes the walk fail, never pass.
+        #[arg(long, env = "ETH2SWARM_BEACON")]
+        beacon: Url,
+    },
     /// Read the published address index back and check what one head makes a client read:
     /// every slice's buckets against its descriptor, every file against its reference, and
     /// every slice's last block against the chain (--rpc).
@@ -710,6 +727,37 @@ async fn main() -> Result<()> {
                 against_chain.then_some((trace_index.as_deref(), concurrency)),
             )
             .await?;
+        }
+        Command::Lc1Check {
+            owner,
+            anchor,
+            beacon,
+        } => {
+            let spec = lc1::source::BeaconApi::new(beacon.as_str())?
+                .chain_spec()
+                .await?;
+            let reader = lc1::read::Reader {
+                bee: bee.clone(),
+                owner,
+                chain_id: spec.chain_id,
+            };
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs();
+            let now_slot = spec.slot_at(now).context("the chain has not started")?;
+            let walk = lc1::read::check(&reader, &spec, anchor, now_slot, &mut |line| {
+                println!("{line}")
+            })
+            .await?;
+            println!(
+                "lc1 of {owner} on chain {} verified: {} period updates, finalized slot {} \
+                 (block {}), {} closed periods",
+                spec.chain_id,
+                walk.updates,
+                walk.finalized_slot,
+                walk.finalized_root,
+                walk.closed_periods
+            );
         }
         Command::AddrVerify {
             owner,
@@ -1235,4 +1283,12 @@ async fn trace_compare<P: Provider>(
         missing.join("; ")
     );
     Ok(s)
+}
+
+/// `<period>:<block root>`, the anchor of `lc1-check`.
+fn parse_lc1_anchor(s: &str) -> Result<(u64, B256)> {
+    let (period, root) = s
+        .split_once(':')
+        .context("expected <period>:<block root>")?;
+    Ok((period.parse()?, root.parse()?))
 }
