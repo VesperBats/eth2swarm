@@ -379,44 +379,16 @@ mod tests {
     }
 
     #[test]
-    fn a_period_in_stages() {
+    fn a_period_waits_for_its_last_block() {
         let mut p = Publisher::new(1, State::default()).unwrap();
         let (h, b, _) = block(20_000_000, B256::ZERO);
         p.block(&h, &b, &[]).unwrap();
-        let mut entries = vec![None; 8192];
-        entries[5] = Some(Entry {
-            beacon_block_root: B256::repeat_byte(1),
-            roots_branch: vec![B256::repeat_byte(2); 13],
-            execution_branch: vec![B256::repeat_byte(3); 12],
-        });
-        // Period 1,100 is in Deneb (from slot 8,626,176).
-        let stages = p.period(1_100, &entries, (20_000_000, 20_000_000)).unwrap();
-        let Obj::File { reference, data } = &stages[0][0] else {
-            panic!()
-        };
-        assert_eq!(data.len(), 8 << 20);
-        assert_eq!(
-            Entry::decode(
-                &data[5 * ENTRY_SIZE..6 * ENTRY_SIZE],
-                Anchor::HistoricalSummaries,
-                super::super::beacon::Fork::Deneb
-            )
-            .unwrap(),
-            entries[5]
+        // Its file and record are built in `read`'s tests, which verify blocks from them.
+        let e = p.period(1_100, &vec![None; 8192], (20_000_000, 20_000_001));
+        assert!(e.unwrap_err().to_string().contains("before its last block"));
+        assert!(
+            p.period(1_100, &vec![None; 8191], (20_000_000, 20_000_000))
+                .is_err()
         );
-        let Obj::Soc {
-            identifier,
-            payload,
-        } = &stages[1][0]
-        else {
-            panic!()
-        };
-        assert_eq!(*identifier, period_id(1, 1_100));
-        assert_eq!(
-            PeriodRecord::decode(payload, 1_100).unwrap().proofs_ref,
-            *reference
-        );
-        // Not before the dataset has the period's last block.
-        assert!(p.period(1_100, &entries, (20_000_000, 20_000_001)).is_err());
     }
 }
