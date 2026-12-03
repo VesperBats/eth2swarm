@@ -35,7 +35,11 @@ stage-NN/tracers.jsonl (address, pinned), and stages.jsonl (one record per
 probed stage). A run that stops resumes where it stopped: a stage whose
 uploads finished is settled and probed again; a stage whose uploads did not
 is uploaded again, and the filler of the interrupted attempt is not counted
-(filler_total is then a lower bound; the record says so).
+(filler_total is then a lower bound; the record says so). A filler file
+whose upload keeps timing out (Bee can stall on one once the reserves are
+full) is counted under failed_files and the stage goes on; some of its
+chunks may have arrived, so filler_total is again a lower bound. A refusal
+(HTTP 4xx, such as a full batch) still ends the run.
 Python 3 standard library only.
 """
 import argparse
@@ -94,6 +98,10 @@ def get_json(url):
     return json.loads(body)
 
 
+class UploadStalled(RuntimeError):
+    """Every attempt timed out or got a server error; not a refusal."""
+
+
 def upload(data, batch, pin=False):
     headers = {
         "Content-Type": "application/octet-stream",
@@ -113,7 +121,7 @@ def upload(data, batch, pin=False):
         if status is not None and status < 500:
             raise RuntimeError(f"upload refused: HTTP {status} {body[:300]!r}")
         time.sleep(2 ** attempt)
-    raise RuntimeError(f"upload failed after retries: {status} {body[:300]!r}")
+    raise UploadStalled(f"upload failed after retries: {status} {body[:300]!r}")
 
 
 def upload_all(count, make, workers, progress=None):
@@ -257,14 +265,31 @@ def upload_stage(sd, stage, args, restarted):
             print(f"  {i}/{files} files, {i * per_file / (time.monotonic() - start):,.0f} chunks/s",
                   flush=True)
 
-    upload_all(files, lambda _: upload(os.urandom(FILE_BYTES), args.batch), args.workers, progress)
+    def filler(_):
+        try:
+            upload(os.urandom(FILE_BYTES), args.batch)
+            return True
+        except UploadStalled as e:
+            print(f"  a filler file failed, counted and skipped: {e}", flush=True)
+            return False
+
+    ok = upload_all(files, filler, args.workers, progress)
+    failed = ok.count(False)
     upload_secs = time.monotonic() - start
-    refs = upload_all(TRACERS, lambda _: upload(os.urandom(4096), args.batch), args.workers)
-    tracers += [{"address": r, "pinned": False} for r in refs]
+    def tracer(_):
+        try:
+            return upload(os.urandom(4096), args.batch)
+        except UploadStalled as e:
+            print(f"  a tracer failed, skipped: {e}", flush=True)
+            return None
+
+    refs = upload_all(TRACERS, tracer, args.workers)
+    tracers += [{"address": r, "pinned": False} for r in refs if r]
     with (sd / "tracers.jsonl").open("w") as f:
         f.writelines(json.dumps(t) + "\n" for t in tracers)
-    uploaded = {"filler_chunks": files * per_file, "upload_secs": round(upload_secs, 1),
-                "chunks_per_sec": round(files * per_file / upload_secs),
+    uploaded = {"filler_chunks": (files - failed) * per_file, "failed_files": failed,
+                "upload_secs": round(upload_secs, 1),
+                "chunks_per_sec": round((files - failed) * per_file / upload_secs),
                 "workers": args.workers, "after_interrupted_upload": restarted}
     tmp = sd / "uploaded.json.tmp"
     tmp.write_text(json.dumps(uploaded))
@@ -298,7 +323,8 @@ def run(args):
             "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             **uploaded,
             "filler_total": total,
-            "filler_total_is_lower_bound": any(u["after_interrupted_upload"] for u in done),
+            "filler_total_is_lower_bound": any(
+                u["after_interrupted_upload"] or u.get("failed_files") for u in done),
             "settled": settled,
             "settle_secs": round(settle_secs),
             "nodes": status,
