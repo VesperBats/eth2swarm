@@ -60,19 +60,35 @@ pub struct Prepared {
 pub trait Dataset: Send {
     /// "blocks1", "tx1", …: its section of the state file and its export subdirectory.
     fn name(&self) -> &'static str;
+    /// The first block it still needs. A per-unit dataset (tx1, addr1) that stopped inside a
+    /// unit returns the unit's first block, so it sees the whole unit again; the follower
+    /// fetches from the smallest over all datasets and hands a block only to the datasets
+    /// that still need it.
+    fn resume_from(&self) -> u64;
     /// Publishes the deterministic objects `block` adds, through `sink`, and returns the
     /// records to write ahead for it (often none: tx1 and addr1 publish per 64-block unit).
-    /// All its objects must be stored when the future resolves.
+    /// Its objects must be stored when the future resolves, except a background merge's,
+    /// which the dataset tracks itself (in its `pending` lists) and whose failure it returns
+    /// from the next call.
     fn block<'a>(
         &'a mut self,
         block: &'a Block,
         sink: &'a Sink,
     ) -> BoxFuture<'a, Result<Vec<Prepared>>>;
+    /// On a clean stop (the end of a bounded run, Ctrl-C): waits for its background merges
+    /// and returns any records they make due. A crash or a kill abandons them instead, and
+    /// the resumed dataset builds every merge still listed as pending again, as
+    /// `addr-import` does.
+    fn finish<'a>(&'a mut self, sink: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>>;
     /// The dataset's own progress, saved in the follower's state file with the records it
     /// returned, and handed back to its constructor on resume.
     fn state(&self) -> serde_json::Value;
 }
 ```
+
+Each dataset is constructed with its saved `state()` (or none, for a new index) and a work
+directory of its own, `<state dir>/<name>/`, for whatever it keeps between blocks (tx1's
+entry log for its merges) and for its sort runs unless `--sort-dir` is given.
 
 A period-driven dataset (lc1, blocks1's period proof records) decides inside `block` whether
 the block closes a period or advances finality, and reads its beacon node itself.
@@ -85,8 +101,8 @@ Per block the follower runs:
 3. `put_record` for each prepared record, in dataset order;
 4. saves the state again with the block done and no record prepared.
 
-A resumed run first puts every prepared record of the state, unchanged, then continues with
-the next block. So a crash redoes at most one block's deterministic objects.
+A resumed run first puts every prepared record of the state, unchanged, then continues from
+the smallest `resume_from()`. So a crash redoes at most one block's deterministic objects.
 
 ## Record kinds
 
