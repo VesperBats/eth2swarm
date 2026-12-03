@@ -1,6 +1,7 @@
 # lc1: light-client records on Swarm (spec)
 
-Status: **spec, nothing built** (2026-12-03). Milestone M6 of
+Status: **spec; the record layout is built** (`src/lc1/record.rs`), nothing publishes yet
+(2026-12-03). Milestone M6 of
 [explorer-follower-plan.md](explorer-follower-plan.md). Figures marked *measured* were
 taken on 2026-12-03 from a public Lodestar v2.0.0 mainnet node; the rest are derived from
 the consensus specs.
