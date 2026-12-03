@@ -87,13 +87,14 @@ unless they are varints, and a varint is unsigned LEB128 in its shortest form, a
 `address-index.md`, *Record formats*. Encodings are canonical: the same blocks give
 byte-identical records and pages files, so two importers' slices are equal byte for byte.
 
-Record kinds in use: 1–3 the block store, 4–6 addr1, **7 and 8 tx1**.
+Record kinds: 1–3 the block store, 4–6 addr1, 7 and 8 addr1's tip index (designed, M10),
+**9 and 10 tx1**, from 11 blocks1 (M2), 16–20 `lc1` (M6).
 
-### `TxSliceRecord` (kind 7), 106 bytes
+### `TxSliceRecord` (kind 9), 106 bytes
 
 | Field | Type | Meaning |
 |---|---|---|
-| header | 5 bytes | `"E2S" ‖ 0x01 ‖ 0x07` |
+| header | 5 bytes | `"E2S" ‖ 0x01 ‖ 0x09` |
 | `unit_blocks` | u32 | `U` (64) |
 | `level` | u8 | `L` |
 | `index` | u32 | `i` |
@@ -110,11 +111,11 @@ dev chain, or early mainnet) still has one, empty, bucket.
 addr1's `addresses` and `roles` have no counterpart: every entry is its own record, and
 there are no roles to detect. So two honest importers always agree on every field.
 
-### `TxBucketRecord` (kind 8)
+### `TxBucketRecord` (kind 10)
 
 | Field | Type | Meaning |
 |---|---|---|
-| header | 5 bytes | `"E2S" ‖ 0x01 ‖ 0x08` |
+| header | 5 bytes | `"E2S" ‖ 0x01 ‖ 0x0a` |
 | `level` | u8 | `L` |
 | `index` | u32 | `i` |
 | `bucket` | u32 | `k` |
@@ -145,10 +146,9 @@ Transaction record:
 Unlike addr1's entries, the delta is not chained from the previous record: records are in
 hash order, not block order.
 
-**Bucket order:** ascending by `(fp, t, block, position)`. The importer knows `t`, the
-record does not carry it, so a decoder checks only that fingerprints do not decrease.
-Records with the same fingerprint are adjacent, and a client takes all of them as
-candidates.
+**Bucket order:** strictly ascending by `(fp, block, position)`. No two records are equal,
+because a block has one transaction at each position, so a decoder checks the order in full.
+Records with the same fingerprint are adjacent, and a client takes all of them as candidates.
 
 **Size.** A record is 10 to 14 bytes: 8 for `fp`, 1–4 for the delta (up to 64 blocks at
 level 0, 4,194,304 at level 16) and 1–2 for the position. A bucket of `T` bytes holds about
@@ -218,10 +218,10 @@ An index from genesis and the explorer's week answer the same way; only `S` diff
   and before addr1, so a hit always names a block a client can already fetch. Like addr1 it
   appears up to one unit, about 13 minutes, after blocks1.
 - **Bounded memory.** A merge is built again from the blocks, as addr1's are. Each entry
-  becomes a 44-byte sort item `t ‖ block (u64) ‖ position (u32)`, whose byte order is the
-  bucket order; full sort buffers go to disk as runs (`--sort-memory-mb`, `--sort-dir`), and
-  one pass over their merge writes the buckets in order, since `(t[0..4]·B) >> 32` never
-  decreases along it. `B` needs the total record size first: the builder sums it while the
+  becomes a 44-byte sort item `t ‖ block (u64) ‖ position (u32)`; full sort buffers go to
+  disk as runs (`--sort-memory-mb`, `--sort-dir`), and one pass over their merge writes the
+  buckets in order, since `(t[0..4]·B) >> 32` never decreases along it. Each bucket is put
+  in bucket order in memory before it is written. `B` needs the total record size first: the builder sums it while the
   items come in (a record's size follows from its own entry alone), so tx1 needs no spool.
   Memory is the sort buffer, one bucket and 32 bytes per bucket; disk 44 bytes per entry of
   the slice. A level-9 slice of the explorer week (32,768 blocks, about 9 M transactions)
@@ -257,8 +257,8 @@ output changes, so a format change shows up as a diff of that file.
 
 ## Open points
 
-1. **Record kinds** 7 and 8 are proposed here; blocks1 (M2) and `lc1` (M6) take numbers
-   after them.
+1. **Record kinds** 9 and 10, as agreed with the blocks1 (M2) and `lc1` (M6) work: 7 and 8
+   are addr1's tip-index records.
 2. **Fingerprint length.** 8 bytes mirrors addr1. Six would do for a lookup that verifies
    every candidate (a false candidate in about one lookup in 10^11, at 250 records a
    bucket and 10 slices) and save about 18 % of the chunks; addr1's reasoning about chosen collisions does not
