@@ -444,9 +444,10 @@ leave one behind; it is safe to delete.
 | `unit_hashes` | last block hash of each published unit, as far back as a later slice can start: what that slice must continue or end with |
 | `prepared` | `null`, or the next head, saved before it is uploaded (write-ahead); a run that finds it uploads exactly this record again (signatures are deterministic, so the SOC is byte-identical) |
 | `export_len` | for an export: the log length at this save (§5.4); `null` for a direct import |
-| `backfilling` | a backfill of `n0` units from `first_unit` started and not finished: repeated with exactly these values |
+| `backfilling` | a backfill of `n0` units from `first_unit` started and not finished: a run after a failure continues it with exactly these values, after `backfill_progress` (from its first slice without it) |
+| `backfill_progress` | during a backfill, from its first saved slice on: `slices` (how many slices of its cover are published, from the first), `last_slice` (the last of them, `[level, index]`), `last_hash` and `last_timestamp` (that slice's last block: the next slice's parent, and head 0's block). Checked on resume against the cover and against `unit_hashes`; for an export the log is committed up to that slice's end, and a resumed run truncates it there. Left out when absent (before the first slice is saved, after the backfill, and in a state from before the field: that backfill starts over once) |
 | `trace_source` | `"index"` (A1TR files), `"trace_block"`, or `null` without traces (absent only in a state from before the field); fixed by the first run so that sources are never mixed in one index |
-| `batches` | for a direct import (no `--out`): every batch it stamped records with; the only field left out when empty |
+| `batches` | for a direct import (no `--out`): every batch it stamped records with; left out when empty |
 
 ### 6.2 Sort directory (temporary)
 
