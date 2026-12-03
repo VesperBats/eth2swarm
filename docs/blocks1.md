@@ -163,8 +163,8 @@ receipts trie root over the canonical receipts, keyed by `rlp(index)`, equals
 `receipts_root`, and the OR of all blooms equals `logs_bloom`.
 
 The encoding is canonical: an importer that follows it gives the same bytes, and a decoder
-refuses a type above 0x7f, a type that the header's fork does not know, and an encoding that is
-not the shortest.
+refuses a transaction type it does not know and an encoding that is not the shortest. A known
+type the block's fork did not have yet fails the receipts root.
 
 Out of scope: chains whose receipts carry more fields (OP stack deposit receipts). Gnosis
 Chain's receipts are Ethereum's.
