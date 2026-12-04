@@ -41,6 +41,9 @@ none treated as optional or "only if asked"**. Full text: `.claude/agent/workflo
    worktree, at `medium` or higher; the PR description says level, range and findings. A later
    push is reviewed on the commits it adds, never on a merged range of the base.
 3. **PR** — open it without being asked. Base is `main` for a single-PR item, the feature branch for a part of a multi-PR plan.
+   Rebase onto the base first, so it opens without a conflict: a conflicting PR runs no `pull_request`
+   workflow and never gets its claude-review (owner's decision, 2026-12-04, after PR 69). Never rebase
+   an open PR's branch or `feature/<topic>`: merge the base in, then close and reopen.
 4. **Wait for review comments** — and switch PR monitoring on for that PR right after `gh pr create`, without asking (desktop app: `mcp__ccd_pr__set_monitor` with `auto_fix` and `address_comments` true; cloud session: `subscribe_pr_activity`; otherwise whatever the host offers).
 5. **Address the PR comments** — drive the PR to green, answer every comment, keep watching until merged or closed.
 

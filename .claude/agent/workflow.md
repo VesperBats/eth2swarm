@@ -38,6 +38,18 @@ step skipped and none treated as optional or "only if asked"**:
    below: English, the session link as the last line.) Its base is `main` for a
    single-PR work item, and the feature branch for a part of a multi-PR plan
    (next section).
+   **Rebase onto the base before opening** (owner's decision, 2026-12-04,
+   after PR 69): `git fetch origin <base> && git rebase origin/<base>`, so
+   the PR opens without a conflict. GitHub runs no `pull_request` workflow
+   while a PR conflicts with its base, and a later push is no event
+   `claude-review` runs on, so a PR opened with a conflict never gets its
+   review. A conflict the rebase resolves is new code: review it like step
+   2 before opening. Only a branch that is no PR's head yet is rebased
+   (`git push --force-with-lease` if it was pushed before): never a
+   `feature/<topic>` branch, never an open PR's branch. An open PR that
+   conflicts, a draft before it is marked ready included, gets the base
+   merged in instead, and is then closed and reopened for its review
+   (`pull-requests.md`).
 4. **Wait for review comments** — and make sure they REACH you. In the desktop
    app, immediately after `gh pr create` returns, switch the app's PR monitor
    on for that PR: `mcp__ccd_pr__set_monitor` with the PR's URL, `auto_fix:
