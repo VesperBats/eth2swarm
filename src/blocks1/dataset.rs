@@ -154,7 +154,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
     /// scheduled since the start stops blocks1 at the boundary before it.
     async fn read_forks(&mut self, chain_id: u64) -> Result<()> {
         // The block that opens a period is the last point a stop can be applied at: it is
-        // never skipped. The node is needed for the period record moments later anyway.
+        // never skipped, and the node is waited for as for the period record.
         let spec = chain_spec(&self.beacon()?.api, true).await?;
         // Against blocks1's own eras, not the ones a stop has changed.
         if let Some(slot) = check_eras(&BeaconEras::for_chain(chain_id)?, &spec, chain_id)? {
@@ -398,27 +398,23 @@ fn check_boundary(eras: &BeaconEras, to: u64, period: u64, next_time: u64) -> Re
 }
 
 /// The chain spec of `--beacon`. At a period close (`patient`) a node that does not answer, or
-/// answers 5xx or 429, is asked again for [`SPEC_TRIES`] polls (the period record needs it
-/// moments later anyway); at start-up, and on any other failure, it fails at once.
+/// answers 5xx or 429, is waited for up to [`WAIT`], as the period record waits for it. At
+/// start-up, and on any other failure, it fails at once: a supervisor restarts the run.
 async fn chain_spec(api: &BeaconApi, patient: bool) -> Result<ChainSpec> {
-    let mut tries = 1;
+    let until = tokio::time::Instant::now() + WAIT;
     loop {
         match api.chain_spec().await {
             Ok(spec) => return Ok(spec),
-            Err(e) if patient && HttpStatus::transient(&e) && tries < SPEC_TRIES => {
-                warn!(
-                    "blocks1: reading the chain spec of --beacon, try {tries}/{SPEC_TRIES}: {e:#}"
-                );
+            Err(e)
+                if patient && HttpStatus::transient(&e) && tokio::time::Instant::now() < until =>
+            {
+                warn!("blocks1: reading the chain spec of --beacon: {e:#} (waiting)");
                 tokio::time::sleep(POLL).await;
-                tries += 1;
             }
             Err(e) => return Err(e.context("reading the chain spec of --beacon")),
         }
     }
 }
-
-/// Reads of the chain spec at a period close, [`POLL`] apart.
-const SPEC_TRIES: u32 = 10;
 
 /// The finalized block's number, a failed query retried.
 async fn finalized(provider: &impl Provider) -> Result<u64> {

@@ -728,7 +728,7 @@ fn ctrl_c_watch(tx: tokio::sync::watch::Sender<bool>) -> impl Drop {
         }
         info!(
             "stopping after the block being published and the merges running (blocks1 closing \
-             a period may wait up to an hour for the beacon node; one ending gives up); \
+             a period may wait an hour or two for the beacon node; one ending gives up); \
              Ctrl-C again stops at once (a resumed run redoes what was cut off)"
         );
         let _ = tx.send(true);

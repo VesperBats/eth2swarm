@@ -137,11 +137,11 @@ impl BeaconSource for BeaconBlocks {
     }
 }
 
-/// Whether a failed fetch may succeed when tried again: a timeout, a failed connection, a
-/// request or body cut off, or a 5xx or 429 answer. A block that fails a check (its fork, content type, slot or SSZ) fails
-/// the same way every time.
+/// Whether a failed fetch may succeed when tried again: blocks1's one rule for beacon
+/// requests ([`crate::lc1::source::HttpStatus::transient`], over the whole chain: a body cut
+/// off mid-read is a reqwest error under `read_capped`'s). A block that fails a check (its
+/// fork, content type, slot or SSZ) fails the same way every time.
 fn transient(e: &anyhow::Error) -> bool {
-    // The whole chain: a body cut off mid-read is a reqwest error under `read_capped`'s.
     crate::lc1::source::HttpStatus::transient(e)
 }
 

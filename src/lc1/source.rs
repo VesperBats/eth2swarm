@@ -247,11 +247,10 @@ impl HttpStatus {
                         let message = serde_json::from_str::<Value>(body)
                             .ok()
                             .and_then(|v| v.get("message")?.as_str().map(str::to_owned));
-                        let message = message.as_deref().unwrap_or(body).trim().to_lowercase();
-                        let message = message.trim_end_matches('.');
+                        let message = message.as_deref().unwrap_or(body).trim();
                         message.is_empty()
-                            || (message.starts_with("route ") && message.ends_with(" not found"))
-                            || matches!(message, "not_found" | "not found" | "404 page not found")
+                            || (message.starts_with("Route ") && message.ends_with(" not found"))
+                            || matches!(message, "NOT_FOUND" | "Not found" | "404 page not found")
                     }
                     _ => false,
                 })
@@ -297,7 +296,8 @@ mod tests {
             r#"{"code":404,"message":"NOT_FOUND"}"#
         )));
         assert!(HttpStatus::unserved(&e(404, "404 page not found")));
-        assert!(HttpStatus::unserved(&e(404, r#"{"message":"Not Found."}"#)));
+        // A proxy's own page is not one of them.
+        assert!(!HttpStatus::unserved(&e(404, "Not Found")));
         assert!(!HttpStatus::unserved(&e(
             404,
             r#"{"code":404,"message":"NOT_FOUND: beacon state for slot 1"}"#
