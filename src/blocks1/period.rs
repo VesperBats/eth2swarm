@@ -17,7 +17,7 @@ use reqwest::{StatusCode, Url};
 
 use super::beacon::{BeaconEras, Entry, Fork, SLOTS_PER_PERIOD, VectorTree};
 use super::ssz::{HashedBlock, hash_signed_block, state_summaries};
-use crate::swarm::bee::read_capped;
+use crate::swarm::bee::{ReadError, read_capped};
 
 /// The most bytes read for one block: above the 10 MiB a block may have on the wire. The node
 /// is untrusted, so no body is read whole.
@@ -151,6 +151,23 @@ impl BeaconBlocks {
         header_slot(&v)
     }
 
+    /// Whether the node says it is synced (`/eth/v1/node/syncing`).
+    pub async fn synced(&self) -> Result<bool> {
+        let url = self.base.join("eth/v1/node/syncing")?;
+        let v: serde_json::Value = self
+            .http
+            .get(url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        v["data"]["is_syncing"]
+            .as_bool()
+            .map(|syncing| !syncing)
+            .context("a sync status without is_syncing")
+    }
+
     /// The slot and the `block_summary_root`s of the finalized state's `historical_summaries`,
     /// from its SSZ (`/eth/v2/debug/beacon/states/finalized`, which every client serves).
     pub async fn finalized_summaries(&self) -> Result<(u64, Vec<B256>)> {
@@ -204,7 +221,10 @@ impl BeaconBlocks {
             ))
             .into());
         };
-        let ssz = read_capped(resp, STATE_MAX).await?;
+        let ssz = read_capped(resp, STATE_MAX).await.map_err(|e| match e {
+            ReadError::TooLarge(max) => Unreadable(format!("a state above {max} bytes")).into(),
+            e => anyhow::Error::new(e),
+        })?;
         let (slot, roots) =
             state_summaries(fork, &ssz).map_err(|e| Unreadable(format!("{e:#}")))?;
         if self.spec.fork_at(slot) != Some(fork) {
@@ -217,6 +237,11 @@ impl BeaconBlocks {
         }
         Ok((slot, roots))
     }
+}
+
+/// Whether `e` is, or was caused by, an [`Unreadable`] state: the caller stops.
+pub fn refused(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<Unreadable>())
 }
 
 /// Whether `e` is a 404: at a period close a state not there yet, at start-up (when a synced
@@ -530,8 +555,8 @@ mod tests {
     async fn the_finalized_state_is_read_or_refused() {
         let api = |r: Vec<Vec<u8>>| BeaconBlocks::new(serve(r).0, BeaconEras::mainnet()).unwrap();
         // Refused for good: JSON, a fork without a layout, an unparseable SSZ, a 406; waited
-        // for: a 404, a 408, a 429 or a 503.
-        for (answer, refused) in [
+        // for: a 404, a 408, a 425, a 429 or a 503.
+        for (answer, refused_now) in [
             (http("200 OK", "application/json", "fulu", b"{}"), true),
             (
                 http("200 OK", "application/octet-stream", "gloas", b"x"),
@@ -546,6 +571,7 @@ mod tests {
                 http("408 Request Timeout", "text/plain", "", b"slow"),
                 false,
             ),
+            (http("425 Too Early", "text/plain", "", b"soon"), false),
             (
                 http("429 Too Many Requests", "text/plain", "", b"later"),
                 false,
@@ -556,9 +582,22 @@ mod tests {
                 false,
             ),
         ] {
+            let is_404 = answer.starts_with(b"HTTP/1.1 404");
             let e = api(vec![answer]).finalized_summaries().await.unwrap_err();
-            assert_eq!(e.is::<Unreadable>(), refused, "{e:#}");
+            assert_eq!(refused(&e), refused_now, "{e:#}");
+            assert_eq!(not_found(&e), is_404, "{e:#}");
         }
+        let synced = |syncing: &str| {
+            let body = format!(r#"{{"data":{{"is_syncing":{syncing}}}}}"#);
+            api(vec![http(
+                "200 OK",
+                "application/json",
+                "",
+                body.as_bytes(),
+            )])
+        };
+        assert!(synced("false").synced().await.unwrap());
+        assert!(!synced("true").synced().await.unwrap());
         let v = |slot: serde_json::Value| serde_json::json!({"data": {"header": {"message": {"slot": slot}}}});
         assert_eq!(header_slot(&v("15799488".into())).unwrap(), 15_799_488);
         assert_eq!(header_slot(&v(7.into())).unwrap(), 7);

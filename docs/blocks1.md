@@ -414,7 +414,7 @@ At start-up the follower checks blocks1's table of the chain (`BeaconEras`: gene
 slot length, Capella's period, each fork's first slot) against the beacon node's
 `/eth/v1/config/spec` and `/eth/v1/beacon/genesis`, and reads the finalized state once, so
 that a node answering it in a form blocks1 cannot read (not SSZ, a fork it has no layout
-for, a 404 because it has no debug API, or a 4xx such as 401 or 406 that waiting does not
+for, a 404 from a node that says it is synced and so has no debug API, or a 4xx such as 401 or 406 that waiting does not
 change) is refused before anything is published; a node still syncing is only warned about.
 At a period close the same answers stop the run, except a 404, which is waited for. At a
 period close it asks for the small finalized header first and for the state only once that

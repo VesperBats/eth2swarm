@@ -20,7 +20,7 @@ use tracing::{info, warn};
 
 use super::beacon::{BeaconEras, Fork, SLOTS_PER_PERIOD};
 use super::layout::{OriginRecord, origin_id};
-use super::period::{self, BeaconBlocks, Unreadable};
+use super::period::{self, BeaconBlocks};
 use super::publish::{File, Planned, Publisher, Record, State};
 use crate::addr::fetch::{with_retry, with_retry_of};
 use crate::follow::{Block, BoxFuture, Dataset, OpenDataset, Prepared};
@@ -104,18 +104,23 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         let blocks = BeaconBlocks::new(base.clone(), eras.clone())?;
         // The finalized state a period record needs, read now rather than at the first period
         // close: a node that answers it in a form blocks1 cannot read is refused before
-        // anything is published, and so is a 404, which a synced node gives only without the
-        // debug API. Any other failure (a node still syncing, an outage) is only warned
-        // about: the period close waits for it.
+        // anything is published, and so is a 404 from a node that says it is synced, which
+        // has a finalized state and so no debug API. Any other failure (a node still syncing,
+        // an outage) is only warned about: the period close waits for it.
         match blocks.finalized_summaries().await {
             Ok((slot, roots)) => info!(
                 "blocks1: --beacon's finalized state (slot {slot}) holds {} summaries",
                 roots.len()
             ),
-            Err(e) if e.is::<Unreadable>() || period::not_found(&e) => bail!(
-                "--beacon's finalized state (/eth/v2/debug/beacon/states/finalized), which \
-                 blocks1's period records need: {e:#}"
-            ),
+            Err(e)
+                if period::refused(&e)
+                    || period::not_found(&e) && blocks.synced().await.unwrap_or(false) =>
+            {
+                bail!(
+                    "--beacon's finalized state (/eth/v2/debug/beacon/states/finalized), which \
+                     blocks1's period records need: {e:#}"
+                )
+            }
             Err(e) => {
                 warn!("blocks1: --beacon's finalized state: {e:#} (read again at a period close)")
             }
@@ -265,7 +270,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             };
             match read {
                 Ok(root) => return Ok(root),
-                Err(e) if e.is::<Unreadable>() => {
+                Err(e) if period::refused(&e) => {
                     bail!("period {period}: --beacon's finalized state: {e:#}")
                 }
                 // Anything else may pass: a lagging state, an outage, a state moved under the
