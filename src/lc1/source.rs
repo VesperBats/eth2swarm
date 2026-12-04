@@ -7,13 +7,13 @@
 use std::time::Duration;
 
 use alloy::primitives::B256;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use reqwest::header::{ACCEPT, HeaderValue};
 
 pub use ethswarm_verify::chain::ChainSpec;
 pub use ethswarm_verify::lc1::split_updates;
 
-use crate::swarm::bee::{error_body, read_capped};
+use crate::swarm::bee::{ReadError, error_body, read_capped};
 use serde_json::Value;
 
 const SSZ: &str = "application/octet-stream";
@@ -76,6 +76,28 @@ impl StateSummaries {
     }
 }
 
+/// A body that could not be read: cut off or timed out is no answer, too large is the
+/// content's.
+fn body_error(path: &str, e: ReadError) -> anyhow::Error {
+    let message = format!("GET {path}");
+    match e {
+        ReadError::Transport(_) => anyhow::Error::new(e).context(NoAnswer(message)),
+        ReadError::TooLarge(_) => anyhow::Error::new(e).context(message),
+    }
+}
+
+/// The beacon node was not reached, or answered a request with an error status.
+#[derive(Debug)]
+pub struct NoAnswer(String);
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
 /// A beacon node's REST API.
 pub struct BeaconApi {
     http: reqwest::Client,
@@ -94,18 +116,28 @@ impl BeaconApi {
         })
     }
 
+    /// A request the node could not be reached for or answered with an error status is a
+    /// [`NoAnswer`]: what an outage looks like, unlike an answer that does not verify.
     async fn get(&self, path: &str, accept: &'static str) -> Result<reqwest::Response> {
         let url = format!("{}{path}", self.base);
-        let resp = self
+        let resp = match self
             .http
             .get(&url)
             .header(ACCEPT, HeaderValue::from_static(accept))
             .send()
             .await
-            .with_context(|| format!("GET {url}"))?;
+        {
+            Ok(resp) => resp,
+            Err(e) => {
+                return Err(anyhow::Error::new(e).context(NoAnswer(format!("GET {url}"))));
+            }
+        };
         let status = resp.status();
         if !status.is_success() {
-            bail!("GET {url}: {status} {}", error_body(resp).await);
+            return Err(anyhow::Error::new(NoAnswer(format!(
+                "GET {url}: {status} {}",
+                error_body(resp).await
+            ))));
         }
         Ok(resp)
     }
@@ -124,14 +156,14 @@ impl BeaconApi {
         );
         read_capped(resp, max)
             .await
-            .with_context(|| format!("GET {path}"))
+            .map_err(|e| body_error(path, e))
     }
 
     async fn data(&self, path: &str) -> Result<Value> {
         let resp = self.get(path, "application/json").await?;
         let body = read_capped(resp, JSON_MAX)
             .await
-            .with_context(|| format!("GET {path}"))?;
+            .map_err(|e| body_error(path, e))?;
         let mut v: Value = serde_json::from_slice(&body).with_context(|| format!("GET {path}"))?;
         Ok(v.get_mut("data").context("no data in the response")?.take())
     }
@@ -204,5 +236,34 @@ mod tests {
         );
         assert_eq!(s.branch, vec![B256::repeat_byte(3)]);
         assert!(StateSummaries::from_json(&serde_json::json!({"slot": "1"})).is_err());
+    }
+
+    /// A node that is down and one that answers with an error status are both no answer
+    /// (what counts toward a stalled lc1 run); an answer that is not SSZ is not.
+    #[tokio::test]
+    async fn an_outage_is_no_answer() {
+        let down = BeaconApi::new("http://127.0.0.1:9").unwrap();
+        let e = down.finality_update().await.unwrap_err();
+        assert!(e.is::<NoAnswer>(), "{e:#}");
+
+        let app = axum::Router::new()
+            .route(
+                "/eth/v1/beacon/light_client/finality_update",
+                axum::routing::get(|| async {
+                    (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "no")
+                }),
+            )
+            .route(
+                "/eth/v1/beacon/light_client/bootstrap/{root}",
+                axum::routing::get(|| async { "json, not ssz" }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let api = BeaconApi::new(&url).unwrap();
+        let e = api.finality_update().await.unwrap_err();
+        assert!(e.is::<NoAnswer>(), "{e:#}");
+        let e = api.bootstrap(&B256::ZERO).await.unwrap_err();
+        assert!(!e.is::<NoAnswer>(), "{e:#}");
     }
 }

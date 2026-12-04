@@ -146,6 +146,19 @@ const FILL_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 /// buckets).
 const MIN_FREE: u64 = 16;
 
+/// A batch too full to stamp more: the clean stop of `--max-fill`. Retrying cannot help;
+/// the owner names a new batch.
+#[derive(Debug)]
+pub struct BatchFull(String);
+
+impl std::fmt::Display for BatchFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BatchFull {}
+
 /// The floor of free chunks for a bucket of `cap`: [`MIN_FREE`], but at most half the
 /// bucket, so that a small batch (bee-factory's depth 17, two chunks a bucket) stays usable
 /// and `--max-fill` decides from depth 21 on (32 a bucket: 16 free is half).
@@ -169,7 +182,7 @@ impl FillCheck {
             .map_err(|_| anyhow!("poisoned"))?
             .get(&batch)
         {
-            bail!("{why}");
+            return Err(BatchFull(why.clone()).into());
         }
         let recent = self
             .passed
@@ -203,7 +216,7 @@ impl FillCheck {
                 .lock()
                 .map_err(|_| anyhow!("poisoned"))?
                 .insert(batch, why.clone());
-            bail!("{why}");
+            return Err(BatchFull(why).into());
         }
         self.passed
             .lock()
@@ -667,8 +680,12 @@ mod tests {
             "{err}"
         );
         // Not asked again (the stub has no second answer): the batch stays full.
-        let again = check.check(&bee, batch).await.unwrap_err().to_string();
-        assert_eq!(again, err);
+        let again = check.check(&bee, batch).await.unwrap_err();
+        assert!(
+            again.is::<BatchFull>(),
+            "a clean stop, not a hitch: {again:#}"
+        );
+        assert_eq!(again.to_string(), err);
         // A lower limit asks for more room: 1 - 0.5 of 64 is 32 free.
         let bee = stamps_stub(vec![batch_json(33)]);
         assert!(FillCheck::new(0.5).check(&bee, batch).await.is_err());

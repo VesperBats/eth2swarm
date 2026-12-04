@@ -111,8 +111,22 @@ pub trait Dataset: Send {
     /// that come due without a block (an `lc1` update while finality stalls). Saved and
     /// published like a block's. Defaults to none.
     fn tick<'a>(&'a mut self, sink: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>>;
+    /// Whether it reads the execution blocks. Defaults to yes. A run whose datasets all say
+    /// no (lc1 alone, after the other datasets stop) fetches no blocks, only ticks, and
+    /// retries a failed tick a slot later (an hour of failures in a row stops it). Saying no
+    /// commits the dataset to leaving itself as it was when its `tick` fails.
+    fn needs_blocks(&self) -> bool;
+    /// Why its last tick published nothing although what it tried failed, for a dataset
+    /// that logs such failures instead of returning them (lc1: a beacon node that gives no answer).
+    /// A clock-only run counts such a tick as failed. Defaults to `None`.
+    fn stalled(&self) -> Option<String>;
 }
 ```
+
+A window's datasets are fixed, with one exception (M6, owner's decision of 2026-12-04):
+`--datasets lc1` may go on alone on the window's state directory. The follower checks only
+that the other datasets have no saved record left to publish (that they reached the
+window's end is the operator's to see). Their part of the state is kept unchanged.
 
 Each dataset is constructed (`follow::open_dataset`) from an `OpenDataset`: the provider,
 the Bee node (`None` for an export), the beacon node of `--beacon` (one flag for every

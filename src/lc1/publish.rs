@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 
 use super::record::{Kind, Object, Record, SummariesProof, identifier};
-use super::source::{BeaconApi, ChainSpec};
+use super::source::{BeaconApi, ChainSpec, NoAnswer};
 use super::verify::{Finality, Verifier};
 
 /// One record to publish: its files (already chunked by [`Record::build`]'s rule, stored
@@ -69,10 +69,16 @@ pub struct State {
     pub last_summaries: Option<u64>,
 }
 
+/// Period updates fetched in one step at most: a backfill of many periods is published, and
+/// saved, a batch at a time.
+pub const UPDATES_PER_STEP: u64 = 16;
+
 pub struct Publisher {
     api: BeaconApi,
     verifier: Verifier,
     state: State,
+    /// Why the last step published nothing although something held it up.
+    stall: Option<String>,
 }
 
 impl Publisher {
@@ -92,6 +98,7 @@ impl Publisher {
             api,
             verifier,
             state,
+            stall: None,
         })
     }
 
@@ -103,11 +110,42 @@ impl Publisher {
             api,
             verifier,
             state,
+            stall: None,
         })
+    }
+
+    /// Set when the last [`Self::step`] published nothing and was held up: a period update
+    /// that failed in any way (not served, refused: every later record waits for it), or a
+    /// finality record the beacon node gave no answer for ([`NoAnswer`]: a node that is
+    /// down). A finality update that is served but not new enough (finality stalling) is no
+    /// stall. The error it logged last.
+    pub fn stalled(&self) -> Option<&str> {
+        self.stall.as_deref()
+    }
+
+    /// The first period whose update is not due yet at the clock slot `now`.
+    pub fn due_period(&self, now: u64) -> u64 {
+        let spec = self.spec();
+        spec.period_of(now.saturating_sub(spec.slots_per_epoch))
+    }
+
+    /// Whether period updates due at `now` are still to be published (a backfill).
+    pub fn behind(&self, now: u64) -> bool {
+        self.state.next_update < self.due_period(now)
     }
 
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// Puts the publisher back to a [`State`] it had (as [`Self::state`] gave it after a
+    /// step): its store and its progress.
+    pub fn reset(&mut self, state: State) -> Result<()> {
+        let store = alloy::hex::decode(&state.store).context("the saved store is not hex")?;
+        let spec = self.spec().clone();
+        self.verifier = Verifier::restore(&spec, &store)?;
+        self.state = state;
+        Ok(())
     }
 
     pub fn spec(&self) -> &ChainSpec {
@@ -121,11 +159,14 @@ impl Publisher {
     /// the next step; nothing of it is returned.
     pub async fn step(&mut self, now: u64) -> Result<Vec<Publication>> {
         let mut out = Vec::new();
+        let mut failed = None;
         let spec = self.spec().clone();
 
         // Period updates: due once no signature slot of the period is left, plus an epoch.
-        let due = spec.period_of(now.saturating_sub(spec.slots_per_epoch));
-        while self.state.next_update < due {
+        // A backfill goes in batches, so that the follower saves between them.
+        let due = self.due_period(now);
+        let batch_end = due.min(self.state.next_update + UPDATES_PER_STEP);
+        while self.state.next_update < batch_end {
             let p = self.state.next_update;
             match self.update(p).await {
                 Ok(publication) => {
@@ -134,6 +175,7 @@ impl Publisher {
                 }
                 Err(e) => {
                     warn!("lc1: the update of period {p} is not ready: {e:#}");
+                    failed = Some(format!("update:{p}: {e:#}"));
                     break;
                 }
             }
@@ -150,11 +192,17 @@ impl Publisher {
                     out.append(&mut publications);
                     self.state.last_finality = Some(e);
                 }
-                Err(e) => warn!("lc1: no finality record this epoch: {e:#}"),
+                Err(err) => {
+                    warn!("lc1: no finality record this epoch: {err:#}");
+                    if err.is::<NoAnswer>() {
+                        failed = Some(format!("finality:{e}: {err:#}"));
+                    }
+                }
             }
         }
 
         self.state.store = alloy::hex::encode(self.verifier.save());
+        self.stall = failed.filter(|_| out.is_empty());
         Ok(out)
     }
 
