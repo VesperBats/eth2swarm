@@ -387,6 +387,10 @@ where
     );
     // Records saved but perhaps not published (the previous run stopped in between).
     publish_prepared(&mut state, &sets, dir).await?;
+    // Saved once before the first block, so that a new window has a state file (and every
+    // dataset its saved state) before a dataset writes into its work directory: a first
+    // block that fails after that leaves a window a restart continues.
+    save(&mut state, &sets, dir)?;
     // A per-unit dataset may need blocks before the last one done.
     let mut next = sets
         .iter()
