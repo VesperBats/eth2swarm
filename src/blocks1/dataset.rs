@@ -248,15 +248,22 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         let holds = (period + 1) * SLOTS_PER_PERIOD;
         let until = tokio::time::Instant::now() + WAIT;
         // A failed state read is tried again after a pause that doubles: each is a few
-        // hundred MB the node loads and sends.
+        // hundred MB the node loads and sends. A 404 (a state not there yet) is polled.
         let mut pause = POLL;
-        // The finalized slot whose state was read and did not hold the summary: not read again
-        // until the header moves on.
-        let mut lacked = None;
+        // The finalized slot whose state was read and did not hold the summary, and why: not
+        // read again until the header moves on.
+        let mut lacked: Option<(u64, String)> = None;
+        // Whether the header failed last time: an outage is warned about once.
+        let mut header_down = false;
         loop {
             // The header first, a few hundred bytes: the state (hundreds of MB) only once the
             // finalized slot has reached the one that holds the summary.
-            let (wait, why) = match blocks.finalized_slot().await {
+            let header = blocks.finalized_slot().await;
+            let was_down = std::mem::replace(&mut header_down, header.is_err());
+            if header.is_ok() && was_down {
+                info!("blocks1: period {period}: --beacon's finalized header is back");
+            }
+            let (wait, why) = match header {
                 Ok(slot) if slot < holds => {
                     let why = format!(
                         "finalized at slot {slot}, period {period}'s summary is in the state \
@@ -265,27 +272,40 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                     info!("blocks1: period {period}: {why}: waiting");
                     (POLL, why)
                 }
-                Ok(slot) if lacked == Some(slot) => {
-                    let why = format!("finalized still at slot {slot}, whose state was read");
-                    (POLL, why)
-                }
+                Ok(slot) if lacked.as_ref().is_some_and(|(s, _)| *s == slot) => (
+                    POLL,
+                    lacked
+                        .as_ref()
+                        .map(|(_, why)| why.clone())
+                        .unwrap_or_default(),
+                ),
                 Ok(slot) => match blocks.finalized_summaries().await {
-                    Ok((at, roots)) => match roots.get(index) {
-                        Some(root) => return Ok(*root),
-                        None => {
-                            lacked = Some(slot);
-                            let why = format!(
-                                "the finalized state (slot {at}) holds {} summaries, period \
-                                 {period} needs {}",
-                                roots.len(),
-                                index + 1
-                            );
-                            info!("blocks1: period {period}: {why}: waiting");
-                            (POLL, why)
+                    Ok((at, roots)) => {
+                        pause = POLL;
+                        match roots.get(index) {
+                            Some(root) => return Ok(*root),
+                            None => {
+                                let why = format!(
+                                    "the finalized state (slot {at}) holds {} summaries, \
+                                     period {period} needs {}",
+                                    roots.len(),
+                                    index + 1
+                                );
+                                info!("blocks1: period {period}: {why}: waiting");
+                                // A state older than the header may be followed by its own.
+                                lacked = (at >= slot).then(|| (slot, why.clone()));
+                                (POLL, why)
+                            }
                         }
-                    },
+                    }
                     Err(e) if period::refused(&e) => {
                         bail!("period {period}: --beacon's finalized state: {e:#}")
+                    }
+                    Err(e) if period::not_found(&e) => {
+                        info!(
+                            "blocks1: period {period}: --beacon's finalized state: {e:#}: waiting"
+                        );
+                        (POLL, format!("{e:#}"))
                     }
                     Err(e) => {
                         let wait = pause;
@@ -298,9 +318,13 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                         (wait, format!("{e:#}"))
                     }
                 },
-                // An outage, or a node restarting: waited for like the lag.
+                // An outage, or a node restarting: polled like the lag, warned about once.
                 Err(e) => {
-                    warn!("blocks1: period {period}: --beacon's finalized header: {e:#}: waiting");
+                    if !was_down {
+                        warn!(
+                            "blocks1: period {period}: --beacon's finalized header: {e:#}: waiting"
+                        );
+                    }
                     (POLL, format!("{e:#}"))
                 }
             };

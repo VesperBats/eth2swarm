@@ -147,14 +147,17 @@ impl BeaconBlocks {
 
     /// A small JSON answer, read up to [`SMALL_MAX`] bytes.
     async fn small_json(&self, path: &str) -> Result<serde_json::Value> {
-        let resp = self
-            .http
-            .get(self.base.join(path)?)
-            .send()
-            .await?
-            .error_for_status()?;
-        let body = read_capped(resp, SMALL_MAX).await?;
-        serde_json::from_slice(&body).with_context(|| format!("GET {path}: not JSON"))
+        let read = async {
+            let resp = self
+                .http
+                .get(self.base.join(path)?)
+                .send()
+                .await?
+                .error_for_status()?;
+            let body = read_capped(resp, SMALL_MAX).await?;
+            serde_json::from_slice::<serde_json::Value>(&body).context("not JSON")
+        };
+        read.await.with_context(|| format!("GET {path}"))
     }
 
     /// Whether the node says it is synced (`/eth/v1/node/syncing`).
