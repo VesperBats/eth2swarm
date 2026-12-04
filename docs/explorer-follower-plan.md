@@ -1,6 +1,7 @@
 # One-week explorer dataset with a block follower (plan)
 
-Status: **plan, nothing started** (2026-12-02). Figures are estimates unless a source
+Status: **in progress** (2026-12-04): M1 in review (#57 merged, #63), M2, M3 and M6
+being written on `feature/explorer-week`. Figures are estimates unless a source
 says *measured*. Hours are the owner's time to steer and review each milestone, since
 the code is mostly generated; they are rough.
 

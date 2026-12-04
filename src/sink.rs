@@ -123,9 +123,13 @@ enum Target {
 /// "A capacity check while streaming"): an immutable batch refuses the chunk that would
 /// overflow a bucket, part way through a group. Bee's `/stamps/{id}` reports the fullest
 /// bucket as `utilization`. A batch is asked when a group is stamped, at most every
-/// [`FILL_EVERY`]; it must keep `1 - limit` of a bucket free and at least [`MIN_FREE`]
+/// [`FILL_EVERY`]; it must keep `1 - limit` of a bucket free and at least [`min_free`]
 /// chunks, room for the groups stamped until the next look. Once a batch fails, every later
 /// stamp on it fails too.
+///
+/// Best effort for a large group: the check runs when the group is stamped, so a deferred
+/// merge (one stamp for its whole upload) that is larger than the room left can still
+/// overflow a bucket part way, and the upload then fails there.
 struct FillCheck {
     /// The share of a bucket at which publishing stops.
     limit: f64,
@@ -154,6 +158,13 @@ impl std::fmt::Display for BatchFull {
 }
 
 impl std::error::Error for BatchFull {}
+
+/// The floor of free chunks for a bucket of `cap`: [`MIN_FREE`], but at most half the
+/// bucket, so that a small batch (bee-factory's depth 17, two chunks a bucket) stays usable
+/// and `--max-fill` decides from depth 21 on (32 a bucket: 16 free is half).
+fn min_free(cap: u64) -> u64 {
+    MIN_FREE.min(cap / 2)
+}
 
 impl FillCheck {
     fn new(limit: f64) -> Self {
@@ -187,7 +198,7 @@ impl FillCheck {
             .await?
             .with_context(|| format!("Bee no longer knows batch {batch}"))?;
         let cap = info.bucket_capacity();
-        let free = ((cap as f64 * (1.0 - self.limit)).ceil() as u64).max(MIN_FREE);
+        let free = ((cap as f64 * (1.0 - self.limit)).ceil() as u64).max(min_free(cap));
         if info.utilization.saturating_add(free) > cap {
             let why = format!(
                 "batch {batch} ({}) has a bucket with {} of {cap} chunks: less than {free} \
@@ -678,6 +689,26 @@ mod tests {
         // A lower limit asks for more room: 1 - 0.5 of 64 is 32 free.
         let bee = stamps_stub(vec![batch_json(33)]);
         assert!(FillCheck::new(0.5).check(&bee, batch).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_small_batch_keeps_at_most_half_a_bucket_free() {
+        assert_eq!(
+            [17, 20, 21, 22].map(|d| min_free(1 << (d - 16))),
+            [1, 8, 16, 16]
+        );
+        let batch = B256::repeat_byte(3);
+        // Depth 17: two chunks a bucket, one must stay free, at --max-fill 0.9 as at 1.
+        let small = |utilization: u64| {
+            format!(
+                r#"{{"batchID":"{}","usable":true,"batchTTL":86400,"immutableFlag":true,"depth":17,"bucketDepth":16,"utilization":{utilization},"label":"test"}}"#,
+                alloy::hex::encode(batch)
+            )
+        };
+        let bee = stamps_stub(vec![small(1)]);
+        FillCheck::new(0.9).check(&bee, batch).await.unwrap();
+        let bee = stamps_stub(vec![small(2)]);
+        assert!(FillCheck::new(1.0).check(&bee, batch).await.is_err());
     }
 
     const BATCH_OK: &str = r#"{"usable":true,"batchTTL":100000,"immutableFlag":true}"#;

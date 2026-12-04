@@ -40,10 +40,20 @@ Rules every dataset keeps:
   blocks1's period proof) is a file put in `block` plus a record that names it. The follower
   checks the size when a `Prepared` is made, before it is written ahead, so an oversized
   record stops the run before it is saved.
+- **Write-once records in an export**: a dataset built for `--out` gets no Bee node, so it
+  cannot check that its key has not published the same records already. `addr-upload`
+  checks addr1's origin before a fresh upload and nothing else yet: a dataset whose records
+  are write-once (an origin, heads by index) adds its own check there in the PR that adds
+  the dataset.
 - **Batches**: one batch set per dataset, given with `--batch`/`--lower-batch` per dataset,
-  never a node's first usable batch; every batch immutable (`Stamps::open` refuses others).
+  never a node's first usable batch (on bee-factory alone a missing `--batch` takes it, for
+  one dataset at most); a batch named for two datasets is refused; every batch immutable
+  (`Stamps::open` refuses others).
   The follower's Bee sinks stop cleanly, naming the batch, once a batch's fullest bucket is
-  `--max-fill` full (default 0.9), checked when a batch is chosen, at most once a minute.
+  `--max-fill` full (default 0.9), or has fewer than 16 chunks free (at most half a
+  bucket, so a small batch stays usable), checked when a batch is chosen, at most every
+  10 s. A large group (a deferred merge, one stamp for its whole upload) is checked once
+  before it starts, so the check is best effort for it.
 
 ## Dataset (`crate::follow`)
 
@@ -106,7 +116,9 @@ Each dataset is constructed (`follow::open_dataset`) from an `OpenDataset`: the 
 the Bee node (`None` for an export), the beacon node of `--beacon` (one flag for every
 dataset that reads the consensus layer), chain id, signer, the window's first block, its saved
 `state()` (or none, for a new index), and a work directory of its own, `<state dir>/<name>/`, for whatever it keeps between blocks (tx1's
-entry log for its merges) and for its sort runs unless `--sort-dir` is given.
+entry log for its merges) and for its sort runs. (`follow` has no `--sort-dir` and no
+sort-buffer flag yet: addr1 sorts in its work directory with `addr-import`'s defaults, a
+512 MiB buffer and merges from level 6 in the background; M4 makes them flags.)
 
 A period-driven dataset (lc1, blocks1's period proof records) decides inside `block` whether
 the block closes a period or advances finality, and reads its beacon node itself.

@@ -218,7 +218,8 @@ enum Command {
         #[arg(long)]
         traces: bool,
         /// Stop cleanly once a batch's fullest bucket is this full (a share, 0 to 1): an
-        /// immutable batch refuses the chunk that overflows a bucket, mid-block.
+        /// immutable batch refuses the chunk that overflows a bucket, mid-block. A bucket
+        /// also keeps at least 16 chunks free (at most half of it, for a small batch).
         #[arg(long, default_value_t = 0.9)]
         max_fill: f64,
         /// A beacon node's REST API (e.g. http://localhost:5052), for the datasets that read

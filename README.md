@@ -25,7 +25,7 @@ Importer of Ethereum blocks into Ethereum Swarm.
 - State on Swarm (design sketch, not implemented): accounts, storage and code on Swarm,
   read by a light client and checked against the state root, with no trust in the
   publisher — see [docs/state-on-swarm.md](docs/state-on-swarm.md).
-- One-week explorer dataset with a block follower (plan, not started): one `ethswarm follow`
+- One-week explorer dataset with a block follower (in progress): one `ethswarm follow`
   that publishes blocks, a tx-hash index, the address index and state block by block, in the
   full-scale formats with only the window smaller — see
   [docs/explorer-follower-plan.md](docs/explorer-follower-plan.md).
