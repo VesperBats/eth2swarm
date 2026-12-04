@@ -401,8 +401,11 @@ where
                 publish_prepared(&mut state, &sets, dir).await?;
                 tick(&mut state, &mut sets, dir).await
             };
-            if let Err(e) = ticked.await {
-                tracing::warn!("{e:#}; trying again in a slot");
+            match ticked.await {
+                Ok(()) => {}
+                // A full batch is a stop, not a hitch: the owner names a new one.
+                Err(e) if e.is::<crate::sink::BatchFull>() => return Err(e),
+                Err(e) => tracing::warn!("{e:#}; trying again in a slot"),
             }
             tokio::select! {
                 _ = &mut stop => break,
