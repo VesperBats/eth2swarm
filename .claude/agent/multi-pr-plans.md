@@ -42,10 +42,10 @@ tag cut from its head at any moment must not ship half a feature. So a work item
      internal review addressed, the automated review POSTED on the PR and its
      findings handled, every review comment answered on its thread, and no open
      changes-requested review. A green `claude-review` job alone is not a
-     review: the action skips and still goes green when the copy of
-     `claude-review.yml` that runs — the PR's base branch's — differs from
-     `main`'s, so a feature branch lagging `main` on that file is enough (see
-     the file's header). Nor is a review of a head
+     review: with the Claude GitHub App's token the action skipped and still
+     went green when the copy of `claude-review.yml` that runs — the PR's
+     merge commit's — differed from `main`'s (see the file's header; the
+     run's own token, used today, has no such skip). Nor is a review of a head
      that has since moved beyond fixes for its findings and the other review
      comments: it runs once per PR (not on push), and a re-run replays the
      original commit, so it describes code that is no longer there. A part
@@ -114,5 +114,7 @@ Releases are unaffected: whatever is still on a feature branch is simply not in
 a release cut from `main`. This rests on the `pull_request` trigger of
 `claude-review.yml` being unscoped (any base branch), which is what gives part
 PRs the Claude review; do not narrow it to `main`. That trigger runs the copy
-in the PR's merge commit, so a feature branch gets the review only while it
-carries `main`'s current workflow: merge `main` into it after a change there.
+in the PR's merge commit, so a part PR is reviewed by the feature branch's
+copy of the workflow, not `main`'s, and gets no review while that copy is
+still on `pull_request_target`: merge `main` into the feature branch after a
+change to the workflow there, then close and reopen its open part PRs.

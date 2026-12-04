@@ -140,9 +140,10 @@ mechanics below.
   behaviour; the merge queue always runs it) and `claude-review`. Run the
   cargo checks locally before opening a PR too. Until the owner has added the `CLAUDE_CODE_OAUTH_TOKEN` secret, `claude-review`'s
   fallback job is red with no review: state that as the blocker. A PR whose
-  merge with its base has no `claude-review.yml`, or that conflicts with its
-  base, gets no review run at all: say so (a conflicting one gets its review
-  by a close/reopen once the conflict is resolved); otherwise it is reviewed
-  by hand.
+  merge with its base has no `claude-review.yml` on the `pull_request`
+  trigger gets no review run at all: say so, it is reviewed by hand. Nor does
+  one that conflicts with its base: resolve the conflict, then close and
+  reopen it for its review. A PR that edits `.github/workflows/` runs its own
+  copy of the reviewer: say so, and leave that diff to the owner.
 - **External / fork PRs are reviewed MANUALLY**: never wire them into the CI
   reviewer, and never build or run a fork tree locally.

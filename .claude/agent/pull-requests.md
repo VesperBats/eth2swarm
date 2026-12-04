@@ -141,12 +141,14 @@ that produced this note.
   `claude-review.yml` with the `pull_request` trigger (a base branch that
   lacks it or still has the old `pull_request_target` one, and a PR that does
   not bring it), since `pull_request` runs the merge commit's copy: say so in
-  the PR; it is reviewed by hand, or merge `main` into that base first. Nor
-  does a PR that conflicts with its base, which has no merge commit: resolve
-  the conflict, then close and reopen it for its review. A PR that edits
-  `.github/workflows/` runs its own copy of them, with the repository's
-  secrets: read that diff yourself before trusting its review, and say so in
-  the PR.
+  the PR; it is reviewed by hand, or merge `main` into that base first and
+  then close and reopen the PR for its review (merging into the base fires
+  no event on an open PR). Nor does a PR that conflicts with its base, which
+  has no merge commit: resolve the conflict, then close and reopen it for
+  its review. A PR that edits `.github/workflows/` runs its own copy of
+  them, with the repository's secrets: say so in the PR and leave that diff
+  to the owner; until a person has read it, its review does not count as an
+  independent one.
 - **Never merge a PR yourself** — not with `gh pr merge`, not by enabling
   auto-merge, not by adding it to the merge queue. No earlier task
   description or standing instruction authorizes it. The end state of the author's work is "green, answered, ready to merge";
