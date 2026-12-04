@@ -41,6 +41,9 @@ pub struct Lc1 {
     /// The last step published period updates and more are due: the next one may come
     /// within the same slot.
     backfilling: bool,
+    /// The last call's step tried something, all of it failed and nothing went out
+    /// ([`Publisher::stalled`]); `None` after a call that did not step.
+    stall: Option<String>,
 }
 
 impl Lc1 {
@@ -75,6 +78,7 @@ impl Lc1 {
                     anchor,
                     last_step: None,
                     backfilling: false,
+                    stall: None,
                 })
             }
             Some(v) => {
@@ -92,6 +96,7 @@ impl Lc1 {
                     anchor: saved.anchor,
                     last_step: None,
                     backfilling: false,
+                    stall: None,
                 })
             }
         }
@@ -104,20 +109,27 @@ impl Lc1 {
             .spec()
             .slot_at(now)
             .context("the beacon chain has not started")?;
-        // Once a slot; a backfill that is moving goes on at once. One that is stuck (an
-        // update not served, or refused) waits for the next slot like any step.
+        // Once a slot; a backfill that is moving goes on at the next call (the next block,
+        // or the next poll when lc1 runs alone: 16 periods per 12 s). One that is stuck
+        // (an update not served, or refused) waits for the next slot like any step.
+        self.stall = None;
         if self.last_step.is_some_and(|s| s >= slot) && !self.backfilling {
             return Ok(Vec::new());
         }
         self.last_step = Some(slot);
         let before = self.publisher.state().clone();
         let publications = self.publisher.step(slot).await?;
-        self.backfilling = publications.iter().any(|p| p.label.starts_with("update:"))
+        self.stall = self.publisher.stalled().map(str::to_owned);
+        // Moving: a whole batch went out and more is due (a batch cut short is stuck).
+        self.backfilling = self.publisher.state().next_update - before.next_update
+            == publish::UPDATES_PER_STEP
             && self.publisher.behind(slot);
         // Records go back only once their files are stored. If that fails, the publisher
         // is put back, so the same records come due again at the next step.
         if let Err(e) = store_files(sink, &publications).await {
-            self.publisher.reset(before)?;
+            self.publisher
+                .reset(before)
+                .with_context(|| format!("putting lc1 back after: {e:#}"))?;
             self.backfilling = false;
             return Err(e);
         }
@@ -145,8 +157,9 @@ async fn store_files(sink: &Sink, publications: &[publish::Publication]) -> Resu
 }
 
 /// lc1's records are write-once: a first run under a key that already publishes lc1 (a
-/// lost state directory, a second window) would write a second version of them. Its first
-/// record is the update of the anchor's period, so that one is looked for. Only a 404 lets
+/// lost state directory, a second window) would write a second version of them. Looked
+/// for: the update of the anchor's period (this run's first record) and the two newest
+/// due ones (what a key publishing from an older anchor has written last). Only 404s let
 /// the run start.
 async fn refuse_published(
     bee: &crate::swarm::bee::Bee,
@@ -154,22 +167,35 @@ async fn refuse_published(
     owner: alloy::primitives::Address,
     publisher: &Publisher,
 ) -> Result<()> {
-    let p = publisher.state().next_update;
+    let first = publisher.state().next_update;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let due = publisher
+        .spec()
+        .slot_at(now)
+        .map_or(first, |slot| publisher.due_period(slot));
+    let mut periods = vec![first];
+    periods.extend((due.saturating_sub(2)..due).filter(|&p| p > first));
     let reader = Reader {
         bee: bee.clone(),
         owner,
         chain_id,
     };
-    match reader.object(Kind::Update, p).await {
-        Ok(_) => bail!(
-            "owner {owner} already publishes lc1 on chain {chain_id} (update:{p} is there); \
-             restore its state directory instead of starting over, or use another key"
-        ),
-        Err(e) if e.is::<Missing>() => Ok(()),
-        Err(e) => Err(e.context(format!(
-            "looking for an lc1 update:{p} of owner {owner} before a first run"
-        ))),
+    for p in periods {
+        match reader.object(Kind::Update, p).await {
+            Ok(_) => bail!(
+                "owner {owner} already publishes lc1 on chain {chain_id} (update:{p} is \
+                 there); restore its state directory instead of starting over, or use \
+                 another key"
+            ),
+            Err(e) if e.is::<Missing>() => {}
+            Err(e) => {
+                return Err(e.context(format!(
+                    "looking for an lc1 update:{p} of owner {owner} before a first run"
+                )));
+            }
+        }
     }
+    Ok(())
 }
 
 fn prepared(p: publish::Publication) -> Prepared {
@@ -210,6 +236,10 @@ impl Dataset for Lc1 {
     /// lc1 follows the beacon chain's clock: run alone, it needs no execution blocks.
     fn needs_blocks(&self) -> bool {
         false
+    }
+
+    fn stalled(&self) -> Option<String> {
+        self.stall.clone()
     }
 
     fn state(&self) -> serde_json::Value {

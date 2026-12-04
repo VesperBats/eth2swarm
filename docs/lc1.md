@@ -125,9 +125,12 @@ The follower (`ethswarm follow --datasets lc1`, M1's command) runs the lc1 datas
 clock, not per execution block: on each finalized block and on the follower's tick while it
 waits for one (once a slot), at most once a slot. Finality stalling stops the blocks but not
 the tick. lc1 reads no execution blocks, so it can run alone: `--datasets lc1` on the window's
-state directory, once the other datasets have stopped with nothing left to publish, goes
-on with lc1's saved state. The follower then fetches no blocks and only ticks, retrying a
-failed tick a slot later instead of stopping (owner's
+state directory goes on with lc1's saved state. The follower checks only that the other
+datasets have no saved record left to publish; that they reached the window's end is the
+operator's to see. It then fetches no blocks and only ticks (a backfill: 16 periods per
+12 s poll), retrying a failed tick a slot later instead of stopping. A tick in which
+everything lc1 tried failed (a beacon node that is down) counts as failed too, so an hour
+of that in a row ends the run; a record that cannot be published ends it at once (owner's
 decision, 2026-12-04: lc1 keeps publishing after the explorer week, about 260 chunks a
 day). Due at the clock slot:
 
@@ -161,7 +164,9 @@ period from that block's on. It cannot verify an update older than its anchor, s
 anchor sets how far back the dataset reaches. A reader only walks from an anchor within the
 weak-subjectivity bound (13 periods on mainnet), so the proposal is an anchor 16 periods
 before the run. A first run (no state directory) writing to a Bee node refuses to start
-when its key already has `update:<p>` of the anchor's period there: the records are
+when its key already has `update:<p>` there, for the anchor's period or one of the two
+newest due ones (a key publishing from an older anchor; one that stopped more than two
+periods before, short of the anchor, is not found): the records are
 write-once, so a lost state directory is restored, never started over. An export run is
 not checked. Before Capella the light-client header has no
 execution part and Myotis's verifier (`LcFork::PreGloas` starts at Capella) does not read

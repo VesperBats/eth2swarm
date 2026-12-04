@@ -76,10 +76,23 @@ impl Prepared {
 fn checked(dataset: &str, records: Vec<Prepared>) -> Result<Vec<Prepared>> {
     for r in &records {
         r.check()
-            .with_context(|| format!("a record of {dataset}"))?;
+            .map_err(|e| BadRecord(format!("a record of {dataset}: {e:#}")))?;
     }
     Ok(records)
 }
+
+/// A record a dataset returned that cannot be published. The dataset has already moved
+/// past it, so a retry would skip it: it ends even a clock-only run.
+#[derive(Debug)]
+struct BadRecord(String);
+
+impl std::fmt::Display for BadRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BadRecord {}
 
 /// A dataset the follower publishes (`docs/explorer-follower-interfaces.md`, "Dataset").
 pub trait Dataset: Send {
@@ -112,6 +125,13 @@ pub trait Dataset: Send {
     /// `Publisher::reset`), so that the retry neither skips nor repeats a record.
     fn needs_blocks(&self) -> bool {
         true
+    }
+    /// Why its last tick published nothing although what it tried failed (lc1: a beacon
+    /// node that is down), for a dataset that logs such failures instead of returning
+    /// them. A clock-only run counts such a tick as failed, so that an outage that lasts
+    /// ends the run.
+    fn stalled(&self) -> Option<String> {
+        None
     }
 }
 
@@ -421,10 +441,23 @@ where
                 }
                 tick(&mut state, &mut sets, dir).await
             };
-            match ticked.await {
+            let ticked = ticked.await.and_then(|()| {
+                match sets.iter().find_map(|p| {
+                    p.dataset
+                        .stalled()
+                        .map(|why| format!("{}: {why}", p.dataset.name()))
+                }) {
+                    Some(why) => Err(anyhow::anyhow!("nothing published: {why}")),
+                    None => Ok(()),
+                }
+            });
+            match ticked {
                 Ok(()) => failed_polls = 0,
-                // A full batch is a stop, not a hitch: the owner names a new one.
-                Err(e) if e.is::<crate::sink::BatchFull>() => return Err(e),
+                // A full batch is a stop, not a hitch: the owner names a new one. A record
+                // that cannot be published would be skipped by a retry.
+                Err(e) if e.is::<crate::sink::BatchFull>() || e.is::<BadRecord>() => {
+                    return Err(e);
+                }
                 // What does not heal within TICK_FAILURES slots (an expired batch, a broken
                 // export) ends the run, so that a supervisor sees it.
                 Err(e) if failed_polls + 1 >= TICK_FAILURES => {
@@ -1046,6 +1079,11 @@ mod tests {
         ticks: u64,
         /// The tick that asks the run to stop.
         stop_at: u64,
+        /// A directory its first tick makes read-only (the state directory: the run's first
+        /// save has gone through, every later one fails).
+        lock: Option<std::path::PathBuf>,
+        /// Its records are larger than a record may be.
+        oversized: bool,
     }
 
     impl Dataset for ClockOnly {
@@ -1076,6 +1114,16 @@ mod tests {
                 {
                     let _ = stop.send(());
                 }
+                if let Some(dir) = self.lock.take() {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))?;
+                }
+                if self.oversized {
+                    return Ok(vec![Prepared {
+                        identifier: B256::repeat_byte(4),
+                        payload: vec![0; crate::sink::RECORD_MAX + 1],
+                    }]);
+                }
                 Ok(vec![Prepared::new(B256::repeat_byte(4), vec![1, 2, 3])?])
             })
         }
@@ -1099,6 +1147,8 @@ mod tests {
                     stop,
                     ticks: 0,
                     stop_at: 1,
+                    lock: None,
+                    oversized: false,
                 }) as Box<dyn Dataset>,
                 sink: Sink::dir(log, signer.clone()),
             }]
@@ -1149,53 +1199,108 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A clock-only run whose state cannot be saved publishes nothing: a record goes out
-    /// only once a state holding it is on disk.
-    #[tokio::test]
-    async fn a_clock_only_run_sends_no_record_it_could_not_save() {
+    /// A clock-only run with one ClockOnly dataset over an export in `dir`.
+    struct ClockRun {
+        dir: std::path::PathBuf,
+        state_dir: std::path::PathBuf,
+        log: std::path::PathBuf,
+        sets: Vec<Published>,
+        state: State,
+        opts: FollowOptions,
+    }
+
+    fn clock_run(name: &str, lock: bool, oversized: bool) -> ClockRun {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("follow-unsaved-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = std::env::temp_dir().join(format!("follow-{name}-{}", std::process::id()));
         let state_dir = dir.join("state");
+        // Left read-only by a run that panicked.
+        let _ = std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&state_dir).unwrap();
         let signer = alloy::signers::local::PrivateKeySigner::random();
         let meta = crate::addr::export::ExportMeta::new(1, signer.address());
         let log_dir = dir.join("lc1");
         let log = crate::addr::export::ExportLog::open(&log_dir, &meta, None).unwrap();
-        let log_len = || std::fs::metadata(log_dir.join("addr1.log")).map_or(0, |m| m.len());
+        ClockRun {
+            sets: vec![Published {
+                dataset: Box::new(ClockOnly {
+                    stop: None,
+                    ticks: 0,
+                    stop_at: u64::MAX,
+                    lock: lock.then(|| state_dir.clone()),
+                    oversized,
+                }) as Box<dyn Dataset>,
+                sink: Sink::dir(log, signer.clone()),
+            }],
+            state: State {
+                chain_id: 1,
+                owner: signer.address(),
+                from: 100,
+                last: None,
+                datasets: BTreeMap::new(),
+            },
+            opts: FollowOptions {
+                state_dir: state_dir.clone(),
+                to: None,
+                prefetch: 1,
+            },
+            log: log_dir.join("addr1.log"),
+            dir,
+            state_dir,
+        }
+    }
+
+    /// A clock-only run whose state cannot be saved publishes nothing: a record goes out
+    /// only once a state holding it is on disk. The run's first save goes through; the
+    /// dataset's first tick then makes the state directory read-only, so the tick's save
+    /// and the next iteration's write-ahead save of the records left in memory fail.
+    #[tokio::test]
+    async fn a_clock_only_run_sends_no_record_it_could_not_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let r = clock_run("unsaved", true, false);
+        let log_len = || std::fs::metadata(&r.log).map_or(0, |m| m.len());
         let before = log_len();
-        let sets = vec![Published {
-            dataset: Box::new(ClockOnly {
-                stop: None,
-                ticks: 0,
-                stop_at: u64::MAX,
-            }) as Box<dyn Dataset>,
-            sink: Sink::dir(log, signer.clone()),
-        }];
         let provider = alloy::providers::ProviderBuilder::new()
             .connect_http("http://127.0.0.1:9".parse().unwrap());
-        let state = State {
-            chain_id: 1,
-            owner: signer.address(),
-            from: 100,
-            last: None,
-            datasets: BTreeMap::new(),
-        };
-        let opts = FollowOptions {
-            state_dir: state_dir.clone(),
-            to: None,
-            prefetch: 1,
-        };
-        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         // Stopped after the second iteration, which starts with the first tick's records
         // still in memory, unsaved.
         let stop = tokio::time::sleep(POLL + std::time::Duration::from_secs(2));
-        let ended = run(&provider, state, sets, &opts, stop).await;
-        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // The stop's own save fails too; what counts is that nothing was sent.
-        assert!(ended.is_err());
-        assert_eq!(log_len(), before, "a record went out unsaved");
-        std::fs::remove_dir_all(&dir).unwrap();
+        let ended = run(&provider, r.state.clone(), r.sets, &r.opts, stop).await;
+        // Root writes to a read-only directory: then the test shows nothing.
+        let root = std::fs::write(r.state_dir.join("probe"), b"").is_ok();
+        std::fs::set_permissions(&r.state_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if root {
+            eprintln!("skipped: a read-only directory does not stop this user's writes");
+        } else {
+            // The stop's own save fails too; what counts is that nothing was sent.
+            assert!(ended.is_err());
+            assert_eq!(log_len(), before, "a record went out unsaved");
+        }
+        std::fs::remove_dir_all(&r.dir).unwrap();
+    }
+
+    /// A record that cannot be published ends a clock-only run at once: a retry would
+    /// skip it, the dataset having moved past it.
+    #[tokio::test]
+    async fn a_clock_only_run_stops_on_a_record_it_cannot_publish() {
+        let r = clock_run("oversized", false, true);
+        let provider = alloy::providers::ProviderBuilder::new()
+            .connect_http("http://127.0.0.1:9".parse().unwrap());
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run(
+                &provider,
+                r.state.clone(),
+                r.sets,
+                &r.opts,
+                std::future::pending(),
+            ),
+        )
+        .await
+        .expect("the run went on")
+        .unwrap_err();
+        assert!(err.is::<BadRecord>(), "{err:#}");
+        std::fs::remove_dir_all(&r.dir).unwrap();
     }
 
     #[test]

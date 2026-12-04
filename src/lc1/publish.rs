@@ -77,6 +77,8 @@ pub struct Publisher {
     api: BeaconApi,
     verifier: Verifier,
     state: State,
+    /// Why the last step published nothing although something it tried failed.
+    stall: Option<String>,
 }
 
 impl Publisher {
@@ -96,6 +98,7 @@ impl Publisher {
             api,
             verifier,
             state,
+            stall: None,
         })
     }
 
@@ -107,11 +110,18 @@ impl Publisher {
             api,
             verifier,
             state,
+            stall: None,
         })
     }
 
+    /// Set when the last [`Self::step`] tried something, all of it failed and nothing was
+    /// published (a beacon node that is down): the error it logged last.
+    pub fn stalled(&self) -> Option<&str> {
+        self.stall.as_deref()
+    }
+
     /// The first period whose update is not due yet at the clock slot `now`.
-    fn due_period(&self, now: u64) -> u64 {
+    pub fn due_period(&self, now: u64) -> u64 {
         let spec = self.spec();
         spec.period_of(now.saturating_sub(spec.slots_per_epoch))
     }
@@ -146,6 +156,7 @@ impl Publisher {
     /// the next step; nothing of it is returned.
     pub async fn step(&mut self, now: u64) -> Result<Vec<Publication>> {
         let mut out = Vec::new();
+        let mut failed = None;
         let spec = self.spec().clone();
 
         // Period updates: due once no signature slot of the period is left, plus an epoch.
@@ -161,6 +172,7 @@ impl Publisher {
                 }
                 Err(e) => {
                     warn!("lc1: the update of period {p} is not ready: {e:#}");
+                    failed = Some(format!("update:{p}: {e:#}"));
                     break;
                 }
             }
@@ -177,11 +189,15 @@ impl Publisher {
                     out.append(&mut publications);
                     self.state.last_finality = Some(e);
                 }
-                Err(e) => warn!("lc1: no finality record this epoch: {e:#}"),
+                Err(err) => {
+                    warn!("lc1: no finality record this epoch: {err:#}");
+                    failed = Some(format!("finality:{e}: {err:#}"));
+                }
             }
         }
 
         self.state.store = alloy::hex::encode(self.verifier.save());
+        self.stall = failed.filter(|_| out.is_empty());
         Ok(out)
     }
 
