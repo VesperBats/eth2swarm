@@ -457,10 +457,115 @@ pub fn hash_signed_block(fork: Fork, ssz: &[u8]) -> Result<HashedBlock> {
     })
 }
 
+/// The slot and the `block_summary_root`s of `historical_summaries` of a `BeaconState` in SSZ
+/// (`/eth/v2/debug/beacon/states/<id>`, which every client serves), from Capella to Fulu. Only
+/// read, not hashed: it is taken from `--beacon` as is
+/// (`docs/blocks1.md`, *Beacon source*). The layout is checked through the first offset, which
+/// must be the fork's fixed size.
+pub fn state_summaries(fork: Fork, ssz: &[u8]) -> Result<(u64, Vec<B256>)> {
+    // The fixed part up to `historical_summaries`' offset (field 27), Capella's fields:
+    // genesis_time, genesis_validators_root, slot, fork, latest_block_header, block_roots,
+    // state_roots, historical_roots (offset), eth1_data, eth1_data_votes (offset),
+    // eth1_deposit_index, validators, balances (offsets), randao_mixes, slashings, the two
+    // participations (offsets), justification_bits, three checkpoints, inactivity_scores
+    // (offset), the two sync committees, latest_execution_payload_header (offset),
+    // next_withdrawal_index, next_withdrawal_validator_index.
+    const BEFORE: [usize; 27] = [
+        8, 32, 8, 16, 112, 262_144, 262_144, 4, 72, 4, 8, 4, 4, 2_097_152, 65_536, 4, 4, 1, 40, 40,
+        40, 4, 24_624, 24_624, 4, 8, 8,
+    ];
+    let at: usize = BEFORE.iter().sum();
+    // Electra adds six u64s, then three lists (pending deposits, withdrawals and
+    // consolidations); Fulu `proposer_lookahead` (64 u64s).
+    let (fixed, next) = match fork {
+        Fork::Capella | Fork::Deneb => (at + 4, None),
+        Fork::Electra => (at + 4 + 48 + 12, Some(at + 4 + 48)),
+        Fork::Fulu => (at + 4 + 48 + 12 + 512, Some(at + 4 + 48)),
+        f => bail!("a {} state: blocks1 reads Capella to Fulu", f.name()),
+    };
+    ensure!(
+        ssz.len() >= fixed,
+        "a state of {} bytes, shorter than its fixed part",
+        ssz.len()
+    );
+    let u32_at = |i: usize| u32::from_le_bytes(ssz[i..i + 4].try_into().expect("4 bytes")) as usize;
+    // `historical_roots`, the first variable field: its offset is the fixed part's size.
+    ensure!(
+        u32_at(BEFORE[..7].iter().sum()) == fixed,
+        "not a {} state: its first offset is not {fixed}",
+        fork.name()
+    );
+    let start = u32_at(at);
+    let end = next.map_or(ssz.len(), u32_at);
+    ensure!(
+        fixed <= start && start <= end && end <= ssz.len() && (end - start) % 64 == 0,
+        "a state whose historical_summaries are not in its bytes ({start}..{end} of {})",
+        ssz.len()
+    );
+    let slot = u64::from_le_bytes(ssz[40..48].try_into().expect("8 bytes"));
+    let roots = ssz[start..end]
+        .as_chunks::<64>()
+        .0
+        .iter()
+        .map(|s| B256::from_slice(&s[..32]))
+        .collect();
+    Ok((slot, roots))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::super::beacon::branch_root;
     use super::*;
+
+    /// A state with only the parts `state_summaries` reads: its slot, the first offset and
+    /// the summaries (two of them) between their offset and the next.
+    fn fake_state(fork: Fork, fixed: usize, at: usize, next: Option<usize>) -> Vec<u8> {
+        let mut s = vec![0u8; fixed + 128];
+        s[40..48].copy_from_slice(&7u64.to_le_bytes());
+        let first: usize = [8, 32, 8, 16, 112, 262_144, 262_144].iter().sum();
+        s[first..first + 4].copy_from_slice(&(fixed as u32).to_le_bytes());
+        s[at..at + 4].copy_from_slice(&(fixed as u32).to_le_bytes());
+        if let Some(n) = next {
+            s[n..n + 4].copy_from_slice(&((fixed + 128) as u32).to_le_bytes());
+        }
+        s[fixed..fixed + 32].copy_from_slice(&[1; 32]);
+        s[fixed + 64..fixed + 96].copy_from_slice(&[2; 32]);
+        let _ = fork;
+        s
+    }
+
+    #[test]
+    fn a_states_summaries_are_read_per_fork() {
+        let at = 2_736_649;
+        for (fork, fixed, next) in [
+            (Fork::Deneb, at + 4, None),
+            (Fork::Electra, at + 64, Some(at + 52)),
+            (Fork::Fulu, at + 576, Some(at + 52)),
+        ] {
+            let s = fake_state(fork, fixed, at, next);
+            let (slot, roots) = state_summaries(fork, &s).unwrap();
+            assert_eq!(slot, 7);
+            assert_eq!(
+                roots,
+                [B256::repeat_byte(1), B256::repeat_byte(2)],
+                "{}",
+                fork.name()
+            );
+            // Read as another fork, the first offset does not match.
+            let other = if fork == Fork::Fulu {
+                Fork::Electra
+            } else {
+                Fork::Fulu
+            };
+            assert!(state_summaries(other, &s).is_err());
+        }
+        // Cut off, or summaries that are not whole.
+        let s = fake_state(Fork::Fulu, at + 576, at, Some(at + 52));
+        assert!(state_summaries(Fork::Fulu, &s[..at]).is_err());
+        let mut bad = s.clone();
+        bad[at + 52..at + 56].copy_from_slice(&((at + 576 + 100) as u32).to_le_bytes());
+        assert!(state_summaries(Fork::Fulu, &bad).is_err());
+    }
 
     #[test]
     fn zero_padding_matches_zero_hashes() {

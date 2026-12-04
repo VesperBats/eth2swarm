@@ -15,8 +15,8 @@ use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, TryStreamExt, stream};
 use reqwest::{StatusCode, Url};
 
-use super::beacon::{BeaconEras, Entry, SLOTS_PER_PERIOD, VectorTree};
-use super::ssz::{HashedBlock, hash_signed_block};
+use super::beacon::{BeaconEras, Entry, Fork, SLOTS_PER_PERIOD, VectorTree};
+use super::ssz::{HashedBlock, hash_signed_block, state_summaries};
 use crate::swarm::bee::read_capped;
 
 /// The most bytes read for one block: above the 10 MiB a block may have on the wire. The node
@@ -113,6 +113,50 @@ impl BeaconBlocks {
             h.slot
         );
         Ok(Some(h))
+    }
+}
+
+/// The largest beacon state read (mainnet's is about 340 MB at the end of 2026).
+const STATE_MAX: usize = 1 << 30;
+
+impl BeaconBlocks {
+    /// The slot and the `block_summary_root`s of the finalized state's `historical_summaries`,
+    /// from its SSZ (`/eth/v2/debug/beacon/states/finalized`, which every client serves).
+    pub async fn finalized_summaries(&self) -> Result<(u64, Vec<B256>)> {
+        let url = self.base.join("eth/v2/debug/beacon/states/finalized")?;
+        let resp = self
+            .http
+            .get(url)
+            .header("Accept", "application/octet-stream")
+            // A few hundred MB: more than a block's minute.
+            .timeout(std::time::Duration::from_secs(900))
+            .send()
+            .await?
+            .error_for_status()?;
+        if let Some(n) = resp.content_length() {
+            ensure!(
+                n <= STATE_MAX as u64,
+                "a state of {n} bytes, above {STATE_MAX}"
+            );
+        }
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        };
+        let (kind, version) = (header("content-type"), header("eth-consensus-version"));
+        ensure!(
+            kind.starts_with("application/octet-stream"),
+            "the node answered {kind:?}, not SSZ"
+        );
+        let fork = [Fork::Capella, Fork::Deneb, Fork::Electra, Fork::Fulu]
+            .into_iter()
+            .find(|f| f.name() == version)
+            .with_context(|| format!("a finalized state of fork {version:?}"))?;
+        let ssz = read_capped(resp, STATE_MAX).await?;
+        state_summaries(fork, &ssz)
     }
 }
 

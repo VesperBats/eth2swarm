@@ -395,9 +395,13 @@ never be proven by it.
 means hash tree roots of every fork's `BeaconBlockBody`, from a schema per fork
 (`src/blocks1/ssz.rs`, the owner's choice of 2026-12-03 over an existing crate or Myotis's
 `myotis-consensus` grown to full block bodies), checked against one mainnet block of each
-fork. The beacon node is the follower's `--beacon`, which blocks1 needs, and
-it must serve Lodestar's `/eth/v1/lodestar/states/finalized/historical_summaries`, as for
-`lc1` (the plan's owner decision 4). The follower checks each beacon block's
+fork. The beacon node is the follower's `--beacon`, which blocks1 needs: any client, since
+blocks1 reads `historical_summaries` out of the finalized state's SSZ
+(`/eth/v2/debug/beacon/states/finalized`, about 340 MB on mainnet at the end of 2026, once a
+period), not from Lodestar's own endpoint (owner, 2026-12-04: the zbox Nimbus stays, Roost
+depends on it). blocks1 trusts `--beacon` for that state's `block_summary_root`s, as it
+would trust Lodestar's endpoint; verifying them through a light-client header, as `lc1`
+does, is an open point. The follower checks each beacon block's
 `execution_payload.block_hash` against the hash of the block it published there (read back
 from the execution node, the last one checked against the state), and the period's
 `block_roots` against the finalized state's `block_summary_root`, before it writes anything.
@@ -408,8 +412,8 @@ node fails the run at once.
 
 At start-up the follower checks blocks1's table of the chain (`BeaconEras`: genesis time,
 slot length, Capella's period, each fork's first slot) against the beacon node's
-`/eth/v1/config/spec` and `/eth/v1/beacon/genesis`, and asks for `historical_summaries` once,
-so that a node without the route is refused before anything is published. A fork blocks1 does
+`/eth/v1/config/spec` and `/eth/v1/beacon/genesis`, and reads the finalized state once, so
+that a node that cannot serve it is refused before anything is published. A fork blocks1 does
 not hash yet (Gloas, or any after Fulu) that the node schedules is not refused: blocks1 stops at
 the period boundary before it (it takes no block of the period the fork starts in, and a run
 with `--to` that boundary's last block and `--end` ends it). The schedule is read again at

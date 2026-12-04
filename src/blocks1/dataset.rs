@@ -101,18 +101,22 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             eras.stop_before(slot);
             publisher.stop_before(slot);
         }
-        // The route a period record needs, asked now rather than at the first period close.
-        if let Err(e) = api.historical_summaries("finalized").await {
-            if HttpStatus::unserved(&e) {
-                bail!(
-                    "--beacon does not serve /eth/v1/lodestar/states/finalized/\
-                     historical_summaries, which blocks1's period records need (Lodestar \
-                     serves it): {e:#}"
-                );
+        let blocks = BeaconBlocks::new(base.clone(), eras.clone())?;
+        // The finalized state a period record needs, read now rather than at the first period
+        // close: a node that cannot serve it is refused before anything is published.
+        match blocks.finalized_summaries().await {
+            Ok((slot, roots)) => info!(
+                "blocks1: --beacon's finalized state (slot {slot}) holds {} summaries",
+                roots.len()
+            ),
+            Err(e) if HttpStatus::transient(&e) => {
+                warn!("blocks1: --beacon's finalized state: {e:#} (read again at a period close)")
             }
-            warn!(
-                "blocks1: --beacon's historical_summaries: {e:#} (asked again at a period close)"
-            );
+            Err(e) => bail!(
+                "--beacon does not serve its finalized state as SSZ \
+                 (/eth/v2/debug/beacon/states/finalized), which blocks1's period records need: \
+                 {e:#}"
+            ),
         }
         // `--to` with `--end` off a boundary is found out now, when the block after it is
         // finalized already, rather than after a whole run.
@@ -132,10 +136,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         }
         Ok(Self {
             provider: o.provider.clone(),
-            beacon: Some(Beacon {
-                api,
-                blocks: BeaconBlocks::new(base.clone(), eras.clone())?,
-            }),
+            beacon: Some(Beacon { api, blocks }),
             eras,
             from: o.from,
             end: o.end,
@@ -235,20 +236,18 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             as usize;
         let until = tokio::time::Instant::now() + WAIT;
         loop {
-            match self.beacon()?.api.historical_summaries("finalized").await {
-                Ok(s) if s.summaries.len() > index => return Ok(s.summaries[index].0),
-                Ok(s) => info!(
-                    "blocks1: the finalized state (slot {}) holds {} summaries, period {period} \
-                     needs {}: waiting",
-                    s.slot,
-                    s.summaries.len(),
+            match self.beacon()?.blocks.finalized_summaries().await {
+                Ok((_, roots)) if roots.len() > index => return Ok(roots[index]),
+                Ok((slot, roots)) => info!(
+                    "blocks1: the finalized state (slot {slot}) holds {} summaries, period \
+                     {period} needs {}: waiting",
+                    roots.len(),
                     index + 1
                 ),
-                Err(e) if HttpStatus::unserved(&e) => bail!(
-                    "--beacon no longer serves historical_summaries, which period {period}'s \
-                     record needs: {e:#}"
-                ),
-                Err(e) => warn!("blocks1: historical_summaries: {e:#}"),
+                Err(e) if HttpStatus::transient(&e) => {
+                    warn!("blocks1: the finalized state: {e:#}")
+                }
+                Err(e) => bail!("period {period}: reading the finalized state: {e:#}"),
             }
             ensure!(
                 tokio::time::Instant::now() < until,
@@ -654,7 +653,7 @@ mod tests {
 
     /// An ended export of mainnet blocks, read back from its end record and verified block by
     /// block through its period record: `ETH2SWARM_BLOCKS1_EXPORT=<out>/blocks1
-    /// ETH2SWARM_BEACON=<Lodestar URL> cargo test -- --ignored an_ended_export_verifies`.
+    /// ETH2SWARM_BEACON=<beacon node URL> cargo test -- --ignored an_ended_export_verifies`.
     #[tokio::test]
     #[ignore]
     async fn an_ended_export_verifies() {
@@ -663,15 +662,9 @@ mod tests {
         let meta: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("addr1-export.json")).unwrap()).unwrap();
         let owner: Address = meta["owner"].as_str().unwrap().parse().unwrap();
-        let beacon = BeaconApi::new(&std::env::var("ETH2SWARM_BEACON").unwrap()).unwrap();
-        let roots: Vec<B256> = beacon
-            .historical_summaries("finalized")
-            .await
-            .unwrap()
-            .summaries
-            .iter()
-            .map(|(b, _)| *b)
-            .collect();
+        let url = std::env::var("ETH2SWARM_BEACON").unwrap().parse().unwrap();
+        let beacon = BeaconBlocks::new(url, BeaconEras::mainnet()).unwrap();
+        let (_, roots) = beacon.finalized_summaries().await.unwrap();
         let r = Reader::new(load(dir), owner, 1).unwrap();
         let last = r.ended(&roots).await.unwrap();
         let trusted = r.trusted(last, true, &roots).await.unwrap();
