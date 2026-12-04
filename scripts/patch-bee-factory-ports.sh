@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Patch bee-factory to run on non-default ports so it coexists with other
-# blockchain containers (e.g. a Gnosis nethermind on :8545 or a DAppNode Bee
-# on :1634). Never edits the global npm package in place — it copies the
+# blockchain services (e.g. a Gnosis nethermind on :8545 or the nuc's
+# standalone mainnet Bee on :1633). Never edits the global npm package in place — it copies the
 # package to ~/tools/bee-factory-patched, patches the copy, and installs a
 # shim at $(npm prefix -g)/bin/bee-factory.
 #

@@ -224,10 +224,10 @@ recorded under `.claude/agent/postage.md` before any upload outside bee-factory.
 Each step is a PR into the explorer's integration branch:
 
 1. This spec.
-2. `src/lc1/record.rs`: identifiers, the record layout above, encode and decode, conformance
+2. `src/lc1/record.rs` (since M7 `crates/verify/src/lc1/record.rs`, shared with the wasm module): identifiers, the record layout above, encode and decode, conformance
    vectors. Pure, no I/O.
 3. `src/lc1/source.rs`: the beacon API client and Lodestar's summaries endpoint.
-4. `src/lc1/verify.rs`: the `myotis-consensus` dependency and the verifier.
+4. `src/lc1/verify.rs` (since M7 `crates/verify/src/lc1/verify.rs`): the `myotis-consensus` dependency and the verifier.
 5. `src/lc1/publish.rs` and `src/lc1/read.rs`: what is due when, verified, as records to
    write ahead; and `lc1-check`.
 6. The lc1 dataset in `ethswarm follow` on M1's sinks, after M1.

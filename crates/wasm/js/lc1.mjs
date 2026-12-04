@@ -1,0 +1,188 @@
+// Syncing a light client from lc1's records on Swarm, as docs/lc1.md's reader does
+// (*What a reader does with it*, steps 1 to 4). The module verifies; this file decides
+// what to read next. `src` is the I/O, supplied by the caller:
+//
+//   src.chunk(address)            -> Uint8Array | null   GET /chunks/<address>; null when not found
+//   src.bytes(reference, length)  -> Uint8Array | null   GET /bytes/<reference>, at most `length` bytes
+//
+// Nothing `src` returns is trusted: every chunk is checked against the owner and the
+// address it was asked for, every file against its reference.
+
+import { hex } from './e2s.mjs';
+
+export const KIND = { update: 16, finality: 17, optimistic: 18, summaries: 19, bootstrap: 20 };
+
+/** How many epochs the freshness step steps back over before calling the publisher behind. */
+export const FINALITY_LOOKBACK = 8;
+
+/** A record that is not there (yet). */
+export class Missing extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'Missing';
+  }
+}
+
+/** An anchor or a stored state older than the chain's weak-subjectivity bound. */
+export class Stale extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'Stale';
+  }
+}
+
+const equal = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** The verified object of the lc1 record `kind` with `key`; throws `Missing` if it is not there. */
+export async function readObject(e2s, src, { chainId, owner }, kind, key) {
+  const id = e2s.lc1Identifier(chainId, kind, key);
+  const address = e2s.socAddress(id, owner);
+  const raw = await src.chunk(address);
+  const name = `lc1 ${Object.keys(KIND).find((k) => KIND[k] === kind)}:${key}`;
+  if (!raw) throw new Missing(`${name} is not there`);
+  const record = e2s.lc1Record(e2s.verifySoc(raw, address, owner), kind, key);
+  if (record.object) return record.object;
+  const data = await src.bytes(record.reference, record.length);
+  if (!data) throw new Missing(`the file of ${name} (${hex(record.reference)}) is not there`);
+  if (data.length !== record.length || !equal(e2s.fileReference(data), record.reference)) {
+    throw new Error(`the file of ${name} is not the one its record names`);
+  }
+  return data;
+}
+
+/** The clock of `spec` (from `E2S.chain`) at unix time `now` (seconds). */
+export function clock(spec, now) {
+  if (!Number.isFinite(now)) throw new TypeError(`the clock is not a number: ${now}`);
+  if (now < spec.genesisTime) throw new Error('the clock is before genesis');
+  const slot = Math.floor((now - spec.genesisTime) / spec.secondsPerSlot);
+  return {
+    slot,
+    epoch: Math.floor(slot / spec.slotsPerEpoch),
+    period: Math.floor(slot / spec.slotsPerPeriod),
+  };
+}
+
+/**
+ * Brings a light client to the newest finalized header lc1 holds.
+ *
+ * - `anchor`: `{period, root}` from the HTML (or pasted by the user), used when there is no
+ *   usable `saved` state.
+ * - `saved`: bytes from an earlier `LightClient.save()` (IndexedDB), or nothing.
+ * - `now`: unix seconds.
+ *
+ * Returns `{client, state, from, finality, behind, walked}`: `from` says which start was
+ * used (`saved` or `anchor`), `finality` the finality record applied (or null), `behind`
+ * that no finality record verified within `FINALITY_LOOKBACK` epochs (publisher behind, or
+ * finality stalled); the client then holds the newest header it could verify. `walked` is
+ * the state after the period walk, before the finality record: what `checkSummaries`
+ * checks with.
+ */
+export async function sync(e2s, src, { chainId, owner, anchor, saved, now }) {
+  const spec = e2s.chain(chainId);
+  const bound = spec.weakSubjectivityPeriods;
+  if (bound === null) throw new Error(`no weak-subjectivity bound for chain ${chainId}`);
+  const t = clock(spec, now);
+  const ctx = { chainId, owner };
+
+  // 1. Start: the stored state if it is within the bound, else the anchor.
+  let client = null;
+  let from = 'saved';
+  if (saved) {
+    try {
+      client = e2s.restore(chainId, saved);
+      if (t.period - client.state().period > bound) {
+        client.drop();
+        client = null;
+      }
+    } catch (e) {
+      // A state that does not restore is not used; anything else (a trapped module) is
+      // not a reason to fall back.
+      if (e.name !== 'VerifyError') throw e;
+      if (client) client.drop();
+      client = null;
+    }
+  }
+  if (!client) {
+    from = 'anchor';
+    if (!anchor) throw new Error('no stored state and no anchor');
+    if (t.period - anchor.period > bound) {
+      throw new Stale(
+        `the anchor of period ${anchor.period} is ${t.period - anchor.period} periods old, ` +
+          `past the weak-subjectivity bound of ${bound}`,
+      );
+    }
+    const boot = await readObject(e2s, src, ctx, KIND.bootstrap, anchor.period);
+    client = e2s.bootstrap(chainId, anchor.root, boot);
+    // The age was judged by the anchor's period: it must be the block's.
+    const period = client.state().period;
+    if (period !== anchor.period) {
+      client.drop();
+      throw new Error(`the bootstrap of period ${anchor.period} is for a block in period ${period}`);
+    }
+  }
+
+  try {
+    // 2. Walk the periods up to P − 1. `update:<P − 1>` is written one epoch into P, so
+    // only its absence may end the walk early.
+    let s = client.state();
+    for (let p = s.nextKnown ? s.period + 1 : s.period; p < t.period; p++) {
+      let u;
+      try {
+        u = await readObject(e2s, src, ctx, KIND.update, p);
+      } catch (e) {
+        if (e instanceof Missing && p === t.period - 1) break;
+        throw e;
+      }
+      client.applyUpdate(p, u);
+    }
+
+    // The summaries are checked on the store as the period walk left it: the newest
+    // finality record may rotate it to a committee that no longer verifies the records of
+    // the period before (as `lc1-check` does, src/lc1/read.rs).
+    const walked = client.save();
+
+    // 3. Freshness: the newest finality record that verifies, stepping back over missing
+    // ones and ones the light client cannot verify (yet), at most FINALITY_LOOKBACK
+    // epochs. A record that is not the owner's SOC, or a file that is not the one it
+    // names, is an error of the node that served it, not a late publisher: it is thrown.
+    let finality = null;
+    for (let k = 1; k <= FINALITY_LOOKBACK && t.epoch - k >= 0; k++) {
+      const e = t.epoch - k;
+      let f;
+      try {
+        f = await readObject(e2s, src, ctx, KIND.finality, e);
+      } catch (err) {
+        if (err instanceof Missing) continue;
+        throw err;
+      }
+      try {
+        finality = { epoch: e, ...client.applyFinality(e, t.slot, f) };
+        break;
+      } catch (err) {
+        if (err.name !== 'VerifyError') throw err;
+      }
+    }
+    return { client, state: client.state(), from, finality, behind: finality === null, walked };
+  } catch (e) {
+    client.drop();
+    throw e;
+  }
+}
+
+/**
+ * 4. The `historical_summaries` for the finalized header `sync()` reached: reads and checks
+ * `summaries:<q>`, `q` the period of that header, on a light client restored from
+ * `synced.walked` (dropped afterwards). Returns the module's answer (`summaries` is the
+ * number of closed periods since Capella).
+ */
+export async function checkSummaries(e2s, src, synced, { chainId, owner }) {
+  const spec = e2s.chain(chainId);
+  const q = Math.floor(synced.state.finalizedSlot / spec.slotsPerPeriod);
+  const object = await readObject(e2s, src, { chainId, owner }, KIND.summaries, q);
+  const walked = e2s.restore(chainId, synced.walked);
+  try {
+    return { period: q, ...walked.checkSummaries(q, object) };
+  } finally {
+    walked.drop();
+  }
+}
