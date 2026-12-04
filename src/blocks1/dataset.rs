@@ -16,7 +16,7 @@ use alloy::primitives::{Address, B256};
 use alloy::providers::Provider;
 use anyhow::{Context, Result, bail, ensure};
 use futures::{StreamExt, TryStreamExt, stream};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::beacon::{BeaconEras, Fork, SLOTS_PER_PERIOD};
 use super::layout::{OriginRecord, origin_id};
@@ -35,6 +35,8 @@ use crate::swarm::soc;
 const WAIT: Duration = Duration::from_secs(60 * 60);
 /// Between two looks while waiting: one slot.
 const POLL: Duration = Duration::from_secs(12);
+/// The longest pause between two failed reads of the finalized state.
+const PAUSE_MAX: Duration = Duration::from_secs(10 * 60);
 /// Execution headers fetched at once for a period's hashes.
 const CONCURRENCY: usize = 16;
 
@@ -101,18 +103,29 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             eras.stop_before(slot);
             publisher.stop_before(slot);
         }
-        // The route a period record needs, asked now rather than at the first period close.
-        if let Err(e) = api.historical_summaries("finalized").await {
-            if HttpStatus::unserved(&e) {
-                bail!(
-                    "--beacon does not serve /eth/v1/lodestar/states/finalized/\
-                     historical_summaries, which blocks1's period records need (Lodestar \
-                     serves it): {e:#}"
-                );
+        let blocks = BeaconBlocks::new(base.clone(), eras.clone())?;
+        // The finalized state a period record needs, read now rather than at the first period
+        // close: a node that answers it in a form blocks1 cannot read is refused before
+        // anything is published, and so is a 404 from a node that says it is synced, which
+        // has a finalized state and so no debug API. Any other failure (a node still syncing,
+        // an outage) is only warned about: the period close waits for it.
+        match blocks.finalized_summaries().await {
+            Ok((slot, roots)) => info!(
+                "blocks1: --beacon's finalized state (slot {slot}) holds {} summaries",
+                roots.len()
+            ),
+            Err(e) if period::refused(&e) => bail!(
+                "--beacon's finalized state (/eth/v2/debug/beacon/states/finalized), which \
+                 blocks1's period records need: {e:#}"
+            ),
+            Err(e) if period::not_found(&e) && blocks.synced().await.unwrap_or(false) => bail!(
+                "--beacon says it is synced but has no finalized state \
+                 (/eth/v2/debug/beacon/states/finalized), which blocks1's period records need: \
+                 it most likely serves no debug API ({e:#})"
+            ),
+            Err(e) => {
+                warn!("blocks1: --beacon's finalized state: {e:#} (read again at a period close)")
             }
-            warn!(
-                "blocks1: --beacon's historical_summaries: {e:#} (asked again at a period close)"
-            );
         }
         // `--to` with `--end` off a boundary is found out now, when the block after it is
         // finalized already, rather than after a whole run.
@@ -132,10 +145,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         }
         Ok(Self {
             provider: o.provider.clone(),
-            beacon: Some(Beacon {
-                api,
-                blocks: BeaconBlocks::new(base.clone(), eras.clone())?,
-            }),
+            beacon: Some(Beacon { api, blocks }),
             eras,
             from: o.from,
             end: o.end,
@@ -233,30 +243,143 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             .checked_sub(self.eras.capella_period)
             .with_context(|| format!("period {period} is before Capella"))?
             as usize;
+        let blocks = &self.beacon()?.blocks;
+        // The summary is in the state from the next period's first slot on.
+        let holds = (period + 1) * SLOTS_PER_PERIOD;
         let until = tokio::time::Instant::now() + WAIT;
+        // Each state read is a few hundred MB the node loads and sends, so one that failed
+        // is not repeated every poll. A failed transfer is tried again after `pause`, which
+        // doubles and starts again whenever the node answers.
+        let mut pause = POLL;
+        // A state that was read and lacked the summary: the finalized slot it was read at,
+        // why, and when it is read again while that slot stays (never, for a state as new as
+        // the header; after `stale`, which doubles, for an older one).
+        let mut lacked: Option<(u64, String, tokio::time::Instant)> = None;
+        let mut stale = POLL;
+        // Whether the header failed last time, and whether the state's last answer (a 404 or
+        // a state; other failures leave it) was a 404: a streak of either is warned about
+        // once.
+        let mut header_down = false;
+        let mut state_missing = false;
         loop {
-            match self.beacon()?.api.historical_summaries("finalized").await {
-                Ok(s) if s.summaries.len() > index => return Ok(s.summaries[index].0),
-                Ok(s) => info!(
-                    "blocks1: the finalized state (slot {}) holds {} summaries, period {period} \
-                     needs {}: waiting",
-                    s.slot,
-                    s.summaries.len(),
-                    index + 1
-                ),
-                Err(e) if HttpStatus::unserved(&e) => bail!(
-                    "--beacon no longer serves historical_summaries, which period {period}'s \
-                     record needs: {e:#}"
-                ),
-                Err(e) => warn!("blocks1: historical_summaries: {e:#}"),
+            let now = tokio::time::Instant::now();
+            // The header first, a few hundred bytes: the state (hundreds of MB) only once the
+            // finalized slot has reached the one that holds the summary.
+            let header = blocks.finalized_slot().await;
+            let was_down = std::mem::replace(&mut header_down, header.is_err());
+            if header.is_ok() && was_down {
+                info!("blocks1: period {period}: --beacon's finalized header is back");
             }
-            ensure!(
-                tokio::time::Instant::now() < until,
-                "period {period}: the beacon node's finalized state has not held it for {} \
-                 minutes",
-                WAIT.as_secs() / 60
-            );
-            tokio::time::sleep(POLL).await;
+            let (wait, why) = match header {
+                Ok(slot) if slot < holds => {
+                    let why = format!(
+                        "finalized at slot {slot}, period {period}'s summary is in the state \
+                         from slot {holds}"
+                    );
+                    info!("blocks1: period {period}: {why}: waiting");
+                    (POLL, why)
+                }
+                Ok(slot)
+                    if lacked
+                        .as_ref()
+                        .is_some_and(|(s, _, at)| *s == slot && now < *at) =>
+                {
+                    (
+                        POLL,
+                        lacked.as_ref().map(|l| l.1.clone()).unwrap_or_default(),
+                    )
+                }
+                Ok(slot) => {
+                    if lacked.as_ref().is_some_and(|(s, _, _)| *s != slot) {
+                        stale = POLL;
+                    }
+                    let read = blocks.finalized_summaries().await;
+                    let missing = read.as_ref().is_err_and(period::not_found);
+                    // A streak of 404s ends with a state read, not with another failure.
+                    let was_missing = state_missing;
+                    if missing || read.is_ok() {
+                        state_missing = missing;
+                    }
+                    if was_missing && read.is_ok() {
+                        info!(
+                            "blocks1: period {period}: --beacon serves its finalized state again"
+                        );
+                    }
+                    match read {
+                        Ok((at, roots)) => {
+                            pause = POLL;
+                            if let Some(root) = roots.get(index) {
+                                return Ok(*root);
+                            }
+                            let why = format!(
+                                "the finalized state (slot {at}) holds {} summaries, \
+                                 period {period} needs {}",
+                                roots.len(),
+                                index + 1
+                            );
+                            info!("blocks1: period {period}: {why}: waiting");
+                            // A state older than its header may soon be followed by the
+                            // header's own: read again after a growing pause.
+                            let again = if at >= slot {
+                                until
+                            } else {
+                                // From the read's end: it may take longer than `stale`.
+                                let again = tokio::time::Instant::now() + stale;
+                                stale = (stale * 2).min(PAUSE_MAX);
+                                again
+                            };
+                            lacked = Some((slot, why.clone(), again));
+                            (POLL, why)
+                        }
+                        Err(e) if period::refused(&e) => {
+                            bail!("period {period}: --beacon's finalized state: {e:#}")
+                        }
+                        Err(e) if missing => {
+                            pause = POLL;
+                            if !was_missing {
+                                warn!(
+                                    "blocks1: period {period}: --beacon has no finalized state \
+                                     ({e:#}): waiting; it may not be there yet, or the node \
+                                     serves no debug API"
+                                );
+                            } else {
+                                debug!("blocks1: period {period}: {e:#}: waiting");
+                            }
+                            (POLL, format!("{e:#}"))
+                        }
+                        Err(e) => {
+                            let wait = pause;
+                            pause = (pause * 2).min(PAUSE_MAX);
+                            warn!(
+                                "blocks1: period {period}: --beacon's finalized state: {e:#}: \
+                                 trying again in {} s",
+                                wait.min(
+                                    until.saturating_duration_since(tokio::time::Instant::now())
+                                )
+                                .as_secs()
+                            );
+                            (wait, format!("{e:#}"))
+                        }
+                    }
+                }
+                // An outage, or a node restarting: polled like the lag, warned about once.
+                Err(e) => {
+                    if !was_down {
+                        warn!(
+                            "blocks1: period {period}: --beacon's finalized header: {e:#}: waiting"
+                        );
+                    }
+                    (POLL, format!("{e:#}"))
+                }
+            };
+            let now = tokio::time::Instant::now();
+            if now >= until {
+                bail!(
+                    "period {period}: no finalized state with its summary in {} minutes: {why}",
+                    WAIT.as_secs() / 60
+                );
+            }
+            tokio::time::sleep(wait.min(until - now)).await;
         }
     }
 
@@ -654,7 +777,7 @@ mod tests {
 
     /// An ended export of mainnet blocks, read back from its end record and verified block by
     /// block through its period record: `ETH2SWARM_BLOCKS1_EXPORT=<out>/blocks1
-    /// ETH2SWARM_BEACON=<Lodestar URL> cargo test -- --ignored an_ended_export_verifies`.
+    /// ETH2SWARM_BEACON=<beacon node URL> cargo test -- --ignored an_ended_export_verifies`.
     #[tokio::test]
     #[ignore]
     async fn an_ended_export_verifies() {
@@ -663,15 +786,9 @@ mod tests {
         let meta: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("addr1-export.json")).unwrap()).unwrap();
         let owner: Address = meta["owner"].as_str().unwrap().parse().unwrap();
-        let beacon = BeaconApi::new(&std::env::var("ETH2SWARM_BEACON").unwrap()).unwrap();
-        let roots: Vec<B256> = beacon
-            .historical_summaries("finalized")
-            .await
-            .unwrap()
-            .summaries
-            .iter()
-            .map(|(b, _)| *b)
-            .collect();
+        let url = std::env::var("ETH2SWARM_BEACON").unwrap().parse().unwrap();
+        let beacon = BeaconBlocks::new(url, BeaconEras::mainnet()).unwrap();
+        let (_, roots) = beacon.finalized_summaries().await.unwrap();
         let r = Reader::new(load(dir), owner, 1).unwrap();
         let last = r.ended(&roots).await.unwrap();
         let trusted = r.trusted(last, true, &roots).await.unwrap();

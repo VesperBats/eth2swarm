@@ -395,26 +395,38 @@ never be proven by it.
 means hash tree roots of every fork's `BeaconBlockBody`, from a schema per fork
 (`src/blocks1/ssz.rs`, the owner's choice of 2026-12-03 over an existing crate or Myotis's
 `myotis-consensus` grown to full block bodies), checked against one mainnet block of each
-fork. The beacon node is the follower's `--beacon`, which blocks1 needs, and
-it must serve Lodestar's `/eth/v1/lodestar/states/finalized/historical_summaries`, as for
-`lc1` (the plan's owner decision 4). The follower checks each beacon block's
-`execution_payload.block_hash` against the hash of the block it published there (read back
-from the execution node, the last one checked against the state), and the period's
-`block_roots` against the finalized state's `block_summary_root`, before it writes anything.
-The state may lag the block that closes the period by a few epochs; the follower waits for it
-(an hour at most, then it stops and a restart tries again). It waits as long for a
-node that does not answer the chain spec it reads again at a period close; at start-up such a
-node fails the run at once.
+fork. The beacon node is the follower's `--beacon`, which blocks1 needs: any client, since
+blocks1 reads `historical_summaries` out of the finalized state's SSZ
+(`/eth/v2/debug/beacon/states/finalized`, about 340 MB on mainnet at the end of 2026, once a
+period), not from Lodestar's own endpoint (owner, 2026-12-04: the zbox Nimbus stays, Roost
+depends on it). blocks1 trusts `--beacon` for that state's `block_summary_root`s, as it
+would trust Lodestar's endpoint; verifying them through a light-client header, as `lc1`
+does, is an open point (5 below). This holds for blocks1 alone: `lc1` still reads its
+summaries records from Lodestar's route through the same `--beacon`, so a follower with both
+needs a node that serves it, until lc1 reads the state too. The follower checks each beacon
+block's `execution_payload.block_hash` against the hash of the block it published there
+(read back from the execution node, the last one checked against the state), and the
+period's `block_roots` against the finalized state's `block_summary_root`, before it writes
+anything. The state may lag the block that closes the period by a few epochs; the follower
+waits for it (an hour at most, then it stops and a restart tries again). It waits as long
+for a node that does not answer the chain spec it reads again at a period close; at start-up
+such a node fails the run at once.
 
 At start-up the follower checks blocks1's table of the chain (`BeaconEras`: genesis time,
 slot length, Capella's period, each fork's first slot) against the beacon node's
-`/eth/v1/config/spec` and `/eth/v1/beacon/genesis`, and asks for `historical_summaries` once,
-so that a node without the route is refused before anything is published. A fork blocks1 does
-not hash yet (Gloas, or any after Fulu) that the node schedules is not refused: blocks1 stops at
-the period boundary before it (it takes no block of the period the fork starts in, and a run
-with `--to` that boundary's last block and `--end` ends it). The schedule is read again at
-every period close, so a node upgraded under a running follower is seen. An ended blocks1
-reads no beacon node and needs no `--beacon`.
+`/eth/v1/config/spec` and `/eth/v1/beacon/genesis`, and reads the finalized state once, so
+that a node answering it in a form blocks1 cannot read (not SSZ, a fork it has no layout
+for, a 404 from a node that says it is synced and so has no debug API, or a 4xx such as 401
+or 406 that waiting does not change) is refused before anything is published; a node still
+syncing is only warned about. At a period close the same answers stop the run, except a 404,
+which is waited for; errors of the finalized header are always waited for. It asks for the
+small finalized header first and for the state only once that header has reached the slot
+whose state holds the period's summary. A fork blocks1 does not hash yet (Gloas, or any
+after Fulu) that the node schedules is not refused: blocks1 stops at the period boundary
+before it (it takes no block of the period the fork starts in, and a run with `--to` that
+boundary's last block and `--end` ends it). The schedule is read again at every period
+close, so a node upgraded under a running follower is seen. An ended blocks1 reads no beacon
+node and needs no `--beacon`.
 
 **Ending a window.** The stop for good is asked for explicitly: `--to` names the last block
 and `--end` says the window ends there (a bounded run without `--end` is only a stop, so that
@@ -458,7 +470,15 @@ week. The origin, group, period and end records go to it too.
    node's schedule, read at start-up and at every period close. A schedule that puts Gloas
    inside the period blocks1 is in, learned only after that period started, still leaves it
    unable to close that period: the node's schedule is read once a period, and a release is
-   announced weeks ahead.
+   announced weeks ahead. The summary of the last period before Gloas is first held by a Gloas
+   state, whose layout this build does not read yet: closing that period, and so ending a
+   window there, needs Gloas's state layout too. Once the node's finalized state is Gloas,
+   blocks1 cannot start at all, even with older periods still to close, and a window that
+   holds blocks1 cannot start either, its other datasets included: a window cannot drop a
+   dataset (`same_datasets`; only lc1 may go on alone). So Gloas's state layout is needed
+   before the first finalized Gloas epoch of the chain a window follows (Sepolia since
+   2026-10-06, Hoodi from 2026-12-15, mainnet not scheduled yet). A window started without
+   blocks1 is not affected.
 2. **A single transaction without the whole body.** Reading one transaction verified reads the
    whole body (about 42 chunks at the tip), and one receipt the whole receipts file. Offsets
    and trie nodes would bring that to about 11–23 KB each (address-index.md, *Verification
@@ -467,3 +487,6 @@ week. The origin, group, period and end records go to it too.
 3. **Older eras** (kinds 1 and 2) are specified, not built.
 4. **Portal's containers** for kind 1 are taken from its specification when built; the
    lengths above are sizing only.
+5. **The summaries' trust.** blocks1 takes each period's `block_summary_root` from
+   `--beacon`'s finalized state as is. Checking it against a light-client header, as lc1
+   does, would let any node serve it.

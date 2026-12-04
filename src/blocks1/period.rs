@@ -15,13 +15,16 @@ use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, TryStreamExt, stream};
 use reqwest::{StatusCode, Url};
 
-use super::beacon::{BeaconEras, Entry, SLOTS_PER_PERIOD, VectorTree};
-use super::ssz::{HashedBlock, hash_signed_block};
-use crate::swarm::bee::read_capped;
+use super::beacon::{BeaconEras, Entry, Fork, SLOTS_PER_PERIOD, VectorTree};
+use super::ssz::{HashedBlock, hash_signed_block, state_summaries};
+use crate::swarm::bee::{ReadError, read_capped};
 
 /// The most bytes read for one block: above the 10 MiB a block may have on the wire. The node
 /// is untrusted, so no body is read whole.
 const BLOCK_MAX: usize = 16 << 20;
+
+/// The most bytes read for a finalized header or a sync status (a few hundred bytes each).
+const SMALL_MAX: usize = 64 << 10;
 
 /// How far back before a period a beacon block is looked for, when the period's first slots
 /// are missed.
@@ -114,6 +117,184 @@ impl BeaconBlocks {
         );
         Ok(Some(h))
     }
+}
+
+/// The largest beacon state read (mainnet's is about 340 MB at the end of 2026).
+const STATE_MAX: usize = 1 << 30;
+
+/// A finalized state blocks1 cannot read: of a fork it has no layout for or another than its
+/// own table has, not SSZ, larger than [`STATE_MAX`], or refused with a 4xx that waiting does
+/// not change (all but 404, 408, 425 and 429: no SSZ, no access, a malformed request). The
+/// caller stops on it. A 404 may be a state not there yet, or a node without the debug API;
+/// see [`not_found`].
+#[derive(Debug)]
+pub struct Unreadable(pub String);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
+impl BeaconBlocks {
+    /// The slot of the finalized block header (`/eth/v1/beacon/headers/finalized`): a small
+    /// answer, asked before the state is.
+    pub async fn finalized_slot(&self) -> Result<u64> {
+        header_slot(&self.small_json("eth/v1/beacon/headers/finalized").await?)
+    }
+
+    /// A small JSON answer, read up to [`SMALL_MAX`] bytes.
+    async fn small_json(&self, path: &str) -> Result<serde_json::Value> {
+        let read = async {
+            let resp = self
+                .http
+                .get(self.base.join(path)?)
+                .send()
+                .await?
+                .error_for_status()?;
+            let body = read_capped(resp, SMALL_MAX).await?;
+            serde_json::from_slice::<serde_json::Value>(&body).context("not JSON")
+        };
+        read.await.with_context(|| format!("GET {path}"))
+    }
+
+    /// Whether the node says it is synced (`/eth/v1/node/syncing`).
+    pub async fn synced(&self) -> Result<bool> {
+        let v = self.small_json("eth/v1/node/syncing").await?;
+        v["data"]["is_syncing"]
+            .as_bool()
+            .map(|syncing| !syncing)
+            .context("a sync status without is_syncing")
+    }
+
+    /// The slot and the `block_summary_root`s of the finalized state's `historical_summaries`,
+    /// from its SSZ (`/eth/v2/debug/beacon/states/finalized`, which every client serves).
+    pub async fn finalized_summaries(&self) -> Result<(u64, Vec<B256>)> {
+        let url = self.base.join("eth/v2/debug/beacon/states/finalized")?;
+        let resp = self
+            .http
+            .get(url)
+            .header("Accept", "application/octet-stream")
+            // A few hundred MB: more than a block's minute.
+            .timeout(std::time::Duration::from_secs(900))
+            .send()
+            .await?;
+        let status = resp.status();
+        if status.is_client_error()
+            && ![
+                StatusCode::NOT_FOUND,
+                StatusCode::REQUEST_TIMEOUT,
+                StatusCode::TOO_EARLY,
+                StatusCode::TOO_MANY_REQUESTS,
+            ]
+            .contains(&status)
+        {
+            return Err(Unreadable(format!("the node answered {status}")).into());
+        }
+        let resp = resp.error_for_status()?;
+        if let Some(n) = resp.content_length()
+            && n > STATE_MAX as u64
+        {
+            return Err(Unreadable(format!("a state of {n} bytes, above {STATE_MAX}")).into());
+        }
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        };
+        let (kind, version) = (header("content-type"), header("eth-consensus-version"));
+        if !kind.starts_with("application/octet-stream") {
+            return Err(
+                Unreadable(format!("the node answered its state as {kind:?}, not SSZ")).into(),
+            );
+        }
+        const READ: [Fork; 4] = [Fork::Capella, Fork::Deneb, Fork::Electra, Fork::Fulu];
+        // Gloas's state layout is not known to this build (`docs/blocks1.md`, open point 1).
+        let unknown = |fork: &str| {
+            Unreadable(format!(
+                "a finalized state of fork {fork:?}, which blocks1 does not read yet"
+            ))
+        };
+        // The fork the node names; a proxy that drops the header leaves it to the state's slot.
+        let named = match version.as_str() {
+            "" => None,
+            v @ ("phase0" | "altair" | "bellatrix") => {
+                return Err(Unreadable(format!(
+                    "the node names its finalized state's fork {v:?}, before any fork blocks1 reads"
+                ))
+                .into());
+            }
+            v => Some(
+                READ.into_iter()
+                    .find(|f| f.name() == v)
+                    .ok_or_else(|| unknown(v))?,
+            ),
+        };
+        let ssz = read_capped(resp, STATE_MAX).await.map_err(|e| match e {
+            ReadError::TooLarge(max) => Unreadable(format!("a state above {max} bytes")).into(),
+            e => anyhow::Error::new(e),
+        })?;
+        let fork = match named {
+            Some(fork) => fork,
+            None => {
+                // BeaconState's slot, after genesis_time and genesis_validators_root.
+                let slot = ssz
+                    .get(40..48)
+                    .map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")))
+                    .ok_or_else(|| Unreadable(format!("a state of {} bytes", ssz.len())))?;
+                match self.spec.fork_at(slot) {
+                    Some(fork) if READ.contains(&fork) => fork,
+                    Some(fork) if fork > Fork::Fulu => return Err(unknown(fork.name()).into()),
+                    _ => {
+                        return Err(Unreadable(format!(
+                            "a state of slot {slot}, before any fork blocks1 reads"
+                        ))
+                        .into());
+                    }
+                }
+            }
+        };
+        let (slot, roots) =
+            state_summaries(fork, &ssz).map_err(|e| Unreadable(format!("{e:#}")))?;
+        // Only a check when the node named the fork; one taken from the slot passes it.
+        if self.spec.fork_at(slot) != Some(fork) {
+            return Err(Unreadable(format!(
+                "the node says its state of slot {slot} is {}, this build has it in {:?}",
+                fork.name(),
+                self.spec.fork_at(slot).map(Fork::name)
+            ))
+            .into());
+        }
+        Ok((slot, roots))
+    }
+}
+
+/// Whether `e` is, or was caused by, an [`Unreadable`] state: the caller stops.
+pub fn refused(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<Unreadable>())
+}
+
+/// Whether `e` is a 404: at a period close a state not there yet, at start-up (when a synced
+/// node has a finalized state) most likely a node without the debug API.
+pub fn not_found(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<reqwest::Error>()
+            .and_then(reqwest::Error::status)
+            == Some(StatusCode::NOT_FOUND)
+    })
+}
+
+/// The slot of a `/eth/v1/beacon/headers/<id>` answer, a decimal string (or a number).
+fn header_slot(v: &serde_json::Value) -> Result<u64> {
+    let slot = &v["data"]["header"]["message"]["slot"];
+    slot.as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| slot.as_u64())
+        .context("a finalized header without a slot")
 }
 
 /// Tries for each beacon block before a period is given up.
@@ -403,6 +584,81 @@ mod tests {
     }
 
     const FULU_SLOT: u64 = 13_164_600;
+
+    #[tokio::test]
+    async fn the_finalized_state_is_read_or_refused() {
+        let api = |r: Vec<Vec<u8>>| BeaconBlocks::new(serve(r).0, BeaconEras::mainnet()).unwrap();
+        // Refused for good: JSON, a fork without a layout, an unparseable SSZ, a 406; waited
+        // for: a 404, a 408, a 425, a 429 or a 503.
+        for (answer, refused_now) in [
+            (http("200 OK", "application/json", "fulu", b"{}"), true),
+            (
+                http("200 OK", "application/octet-stream", "gloas", b"x"),
+                true,
+            ),
+            (
+                http("200 OK", "application/octet-stream", "fulu", b"short"),
+                true,
+            ),
+            (http("406 Not Acceptable", "text/plain", "", b"no"), true),
+            (
+                http("408 Request Timeout", "text/plain", "", b"slow"),
+                false,
+            ),
+            (http("425 Too Early", "text/plain", "", b"soon"), false),
+            (
+                http("429 Too Many Requests", "text/plain", "", b"later"),
+                false,
+            ),
+            (http("404 Not Found", "application/json", "", b"{}"), false),
+            (
+                http("503 Service Unavailable", "text/plain", "", b"busy"),
+                false,
+            ),
+        ] {
+            let is_404 = answer.starts_with(b"HTTP/1.1 404");
+            let e = api(vec![answer]).finalized_summaries().await.unwrap_err();
+            assert_eq!(refused(&e), refused_now, "{e:#}");
+            assert_eq!(not_found(&e), is_404, "{e:#}");
+        }
+        // A Fulu state, read with the fork the node names or, without the header, from its slot.
+        let at = 2_736_649;
+        let mut state = super::super::ssz::tests::fake_state(at + 576, at, Some(at + 52));
+        let slot7 = state.clone();
+        state[40..48].copy_from_slice(&FULU_SLOT.to_le_bytes());
+        for version in ["fulu", ""] {
+            let answer = http("200 OK", "application/octet-stream", version, &state);
+            let (slot, roots) = api(vec![answer]).finalized_summaries().await.unwrap();
+            assert_eq!((slot, roots.len()), (FULU_SLOT, 2), "{version:?}");
+        }
+        // Refused by the layout, by a slot before any fork read, and by the schedule: a Fulu
+        // layout the node names, at a slot this build has in no fork.
+        for (version, ssz, why) in [
+            ("electra", &state, "offset"),
+            ("", &slot7, "before any fork"),
+            ("fulu", &slot7, "this build has it in"),
+        ] {
+            let answer = http("200 OK", "application/octet-stream", version, ssz);
+            let e = api(vec![answer]).finalized_summaries().await.unwrap_err();
+            assert!(refused(&e), "{version:?}: {e:#}");
+            assert!(format!("{e:#}").contains(why), "{version:?}: {e:#}");
+        }
+        let synced = |syncing: &str| {
+            let body = format!(r#"{{"data":{{"is_syncing":{syncing}}}}}"#);
+            api(vec![http(
+                "200 OK",
+                "application/json",
+                "",
+                body.as_bytes(),
+            )])
+        };
+        assert!(synced("false").synced().await.unwrap());
+        assert!(!synced("true").synced().await.unwrap());
+        let v = |slot: serde_json::Value| serde_json::json!({"data": {"header": {"message": {"slot": slot}}}});
+        assert_eq!(header_slot(&v("15799488".into())).unwrap(), 15_799_488);
+        assert_eq!(header_slot(&v(7.into())).unwrap(), 7);
+        assert!(header_slot(&serde_json::json!({"data": {}})).is_err());
+    }
 
     #[tokio::test]
     async fn the_beacon_api_client_checks_what_it_reads() {
