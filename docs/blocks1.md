@@ -415,8 +415,8 @@ waits for block `--to + 1` to be finalized. If that block is in a later period, 
 step 6 for the last period and puts the end record. If not, `--to` is not a period's last
 block: blocks1 publishes nothing of the end and stays resumable, and the run fails (after the
 other datasets have finished) naming the first slot of the next period, so that a run with a
-later `--to` ends it. So does `--end` with a `--to` that blocks1 has published past. Ctrl-C
-cuts these waits short. An ended dataset is handed no
+later `--to` ends it. So does `--end` with a `--to` that blocks1 has published past. A second
+Ctrl-C stops these waits at once. An ended dataset is handed no
 more blocks.
 
 **Write-once.** A new blocks1 streamed to Bee is refused when the key's origin record exists

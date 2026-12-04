@@ -261,7 +261,7 @@ async fn publish_prepared_except(
     failed: &[&str],
 ) -> Result<()> {
     let mut any = false;
-    for p in sets {
+    for p in sets.iter().filter(|p| !failed.contains(&p.dataset.name())) {
         let records = state
             .datasets
             .get(p.dataset.name())
@@ -274,8 +274,10 @@ async fn publish_prepared_except(
     }
     if any {
         failpoint("after-records")?;
-        for d in state.datasets.values_mut() {
-            d.prepared.clear();
+        for (name, d) in state.datasets.iter_mut() {
+            if !failed.contains(&name.as_str()) {
+                d.prepared.clear();
+            }
         }
         save_except(state, sets, dir, failed)?;
     }
@@ -374,8 +376,10 @@ async fn finish(state: &mut State, sets: &mut [Published], dir: &Path) -> Result
             }
         }
     }
-    save_except(state, sets, dir, &names)?;
-    let published = publish_prepared_except(state, sets, dir, &names).await;
+    let published = match save_except(state, sets, dir, &names) {
+        Ok(()) => publish_prepared_except(state, sets, dir, &names).await,
+        Err(e) => Err(e),
+    };
     match (failed, published) {
         (None, r) => r,
         (Some(e), Ok(())) => Err(e),
@@ -821,22 +825,31 @@ pub async fn cli<P: Provider + Clone + 'static>(
         to: args.to,
         prefetch: args.concurrency,
     };
-    let stop = async {
+    // A task of its own, not a future `run` polls between blocks: a Ctrl-C while a block or
+    // a dataset's `finish` waits (blocks1 waits up to an hour for the beacon node) is seen, and
+    // the second one stops at once wherever the run is.
+    let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
         if let Err(e) = tokio::signal::ctrl_c().await {
             // Without a handler, only the end of the window stops the run.
             tracing::warn!("Ctrl-C cannot be caught ({e}); stop the follower with a kill");
-            std::future::pending::<()>().await;
+            return;
         }
         info!(
             "stopping after the block being published and the merges running; Ctrl-C again \
              stops at once (a resumed run redoes what was cut off)"
         );
-        tokio::spawn(async {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                tracing::warn!("stopped at once");
-                std::process::exit(130);
-            }
-        });
+        let _ = stopping.send(());
+        if tokio::signal::ctrl_c().await.is_ok() {
+            tracing::warn!("stopped at once");
+            std::process::exit(130);
+        }
+    });
+    let stop = async {
+        // A dropped sender (no handler) never stops the run.
+        if stopped.await.is_err() {
+            std::future::pending::<()>().await;
+        }
     };
     run(provider, state, sets, &opts, stop).await
 }
