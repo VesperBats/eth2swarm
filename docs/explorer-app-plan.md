@@ -575,6 +575,32 @@ Within M7 and M8 of the follower plan:
    the HTML, the bundle, the wasm module of about 33 KB gzipped). The follower plan's batch
    table has no row for it yet.
 
+### Testing the end of a window on bee-factory
+
+The after-the-week behaviour (G1) can be tested on bee-factory, where the postage rules do
+not apply, with a window of mainnet blocks rather than Anvil's: lc1 needs a beacon chain,
+which Anvil does not have, and the reader runs on the wall clock, so the window has to be
+real, recent blocks.
+
+1. Run the follower on a short window, for example two units (128 blocks, about 26
+   minutes), with blocks1, tx1 and lc1, and let it stop at the window's end. It writes the
+   end record naming the last block and the epoch `e` whose `finality:<e>` finalizes it.
+2. lc1 keeps running on its own clock. More than 8 epochs (51 minutes) later, check with
+   the reader (`lc1-check` and the blocks1 reader until the wasm app exists, the app itself
+   after M8) that it finds no finality record naming a published block, reads the end
+   record, reads `finality:<e>` by name, verifies the last block's hash through it, and
+   walks the open period back from there; and that tx1's and addr1's heads follow from the
+   end record's block, with no probing past it.
+3. Once the window's last period is final (up to 27 hours; a window ending just before a
+   period boundary shortens the wait), check that blocks1 has written its `period:<p>`
+   record and that the reader now verifies every block of the window through it.
+4. Stop lc1 as well and check the other branch: after 8 epochs a new visitor gets the
+   "ended dataset" message instead of a failure, and a returning one keeps its last state
+   until the weak-subjectivity bound.
+
+Steps 1 and 2 fit in about an hour and belong in the bee-factory end-to-end test once the
+follower has them; 3 and 4 are a manual run. bee-factory has to be up for any of it.
+
 ## Owner decisions
 
 1. **Routing:** hash routes. *Decided 2026-12-04 (owner).*
@@ -583,9 +609,10 @@ Within M7 and M8 of the follower plan:
    (owner).*
 3. **Where the wasm readers live:** a new no-I/O crate in this repository. *Decided
    2026-12-04 (owner): here for now; it may move to Myotis once it has matured.*
-4. **Dataset proposals G1–G3:** G1 for the first week run (proposed: lc1 kept running
-   after the week, for as long as the explorer should open, and the end record; without
-   them the week is unreadable within an hour of the stop), G2 after it, G3 not now.
+4. **Dataset proposals G1–G3:** G1 (a) lc1 keeps publishing after the week, for as long
+   as the explorer should open, and (b) the blocks1 end record, both for the first week
+   run. *Decided 2026-12-04 (owner): yes to both.* G2 after the run, G3 not now (proposed,
+   open).
 5. **Releases:** one ENS contenthash update per release (proposed), or a feed manifest,
    which eth.limo resolves (`justdeploy.eth` is one) at the cost of trusting the feed's key
    for the code.
