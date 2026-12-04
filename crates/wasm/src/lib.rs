@@ -423,7 +423,12 @@ pub unsafe extern "C" fn lc_apply_finality(
 /// # Safety
 /// See the module's calling convention.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lc_check_summaries(h: u32, period: u64, ptr: *const u8, len: usize) -> i32 {
+pub unsafe extern "C" fn lc_check_summaries(
+    h: u32,
+    period: u64,
+    ptr: *const u8,
+    len: usize,
+) -> i32 {
     // SAFETY: the caller's input.
     let bytes = unsafe { input(ptr, len) };
     finish(with_client(h, |v| {

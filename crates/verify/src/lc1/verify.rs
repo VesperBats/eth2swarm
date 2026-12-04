@@ -11,7 +11,8 @@ use anyhow::{Context, Result, bail, ensure};
 use myotis_consensus::fork::{ForkSchedule, LcFork};
 use myotis_consensus::store::{FinalityOutcome, LightClientProcessor, LightClientStore};
 use myotis_consensus::types::{
-    BeaconBlockHeader, HeaderExecution, LightClientBootstrap, LightClientFinalityUpdate, LightClientUpdate, SszError,
+    BeaconBlockHeader, HeaderExecution, LightClientBootstrap, LightClientFinalityUpdate,
+    LightClientUpdate, SszError,
 };
 
 use super::record::SummariesProof;

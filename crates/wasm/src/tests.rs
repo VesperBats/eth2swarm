@@ -86,7 +86,10 @@ fn socs() -> Vec<(B256, Vec<u8>)> {
         .map(|(kind, key, object)| {
             let r = Record::build(kind, key, FULU, object, &mut |_, _, _| Ok(())).unwrap();
             let id = identifier(1, kind, key);
-            (soc::soc_address(&id, &owner()), sign(id, &r.encode().unwrap()))
+            (
+                soc::soc_address(&id, &owner()),
+                sign(id, &r.encode().unwrap()),
+            )
         })
         .collect()
 }
@@ -151,9 +154,10 @@ fn walks_from_the_anchor_to_the_summaries_through_the_exports() {
         let address = call(unsafe { soc_address(id.as_ptr(), owner.as_ptr()) }).unwrap();
         let (a, wire) = &socs[i];
         assert_eq!(a.as_slice(), &address[..]);
-        let payload =
-            call(unsafe { verify_soc(wire.as_ptr(), wire.len(), address.as_ptr(), owner.as_ptr()) })
-                .unwrap();
+        let payload = call(unsafe {
+            verify_soc(wire.as_ptr(), wire.len(), address.as_ptr(), owner.as_ptr())
+        })
+        .unwrap();
         object_of(&payload, kind, key, &files)
     };
 
@@ -215,8 +219,15 @@ fn refuses_what_is_not_what_was_asked_for() {
     );
     let (elsewhere, _) = &socs[2];
     assert!(
-        call(unsafe { verify_soc(wire.as_ptr(), wire.len(), elsewhere.as_ptr(), owner.as_ptr()) })
-            .is_err()
+        call(unsafe {
+            verify_soc(
+                wire.as_ptr(),
+                wire.len(),
+                elsewhere.as_ptr(),
+                owner.as_ptr(),
+            )
+        })
+        .is_err()
     );
     let mut bad = wire.clone();
     *bad.last_mut().unwrap() ^= 1;

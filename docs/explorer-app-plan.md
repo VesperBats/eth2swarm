@@ -469,8 +469,9 @@ transaction pages of the same block share the cached body and receipts.
 
 The record codecs and cover math live in this repository's binary crate today, with
 alloy, tokio and reqwest. M7 needs them in a crate that builds for `wasm32-unknown-unknown`
-without I/O, next to `myotis-consensus` and Myotis's `myotis-addr1`; where that crate lives
-is decision 3.
+without I/O, next to `myotis-consensus` and Myotis's `myotis-addr1`. Decision 3 (owner,
+2026-12-04): in this repository for now, `crates/verify`, with the module in `crates/wasm`
+([wasm-verifier.md](wasm-verifier.md)); it may move to Myotis once it has matured.
 
 ## Gaps and proposed dataset changes
 
