@@ -66,8 +66,8 @@ step skipped and none treated as optional or "only if asked"**:
    ```bash
    scripts/pr-feedback.sh <n>
    ```
-   It prints the newest `claude-review` runs on the PR's branch with the
-   commit each one read (the review runs when the PR is opened or reopened,
+   It prints the newest `claude-review` runs for the PR with the commit
+   each one read and the jobs of any that did not succeed (the review runs when the PR is opened or reopened,
    never on a push, so its check is not on a later head), every unresolved
    review thread whose newest comment is not yours, and every top-level
    comment or submitted review body by someone else, marking `new` those
@@ -76,20 +76,20 @@ step skipped and none treated as optional or "only if asked"**:
    points (`pull-requests.md`), so a summary you never quoted waits for
    you, as does any item marked `new` (a question from the owner too). A
    reply by anyone else, the reviewer included, answers nothing. Sessions
-   here post under the owner's own login, so the script cannot tell the
-   owner's comments from yours: its last section lists the newest comments
-   under that login, flagging those without the Claude Code footer or
-   session link. One you did not write is the owner's and waits for you.
+   here post under the owner's own login: when some of your comments carry
+   the Claude Code footer or a session link, only those count as yours,
+   and the script's last section lists every unmarked comment under that
+   login newer than your last marked one. One you did not write is the
+   owner's and waits for you.
    Resolved threads whose newest comment is not yours are listed before it,
    marked `new` when that comment is newer than your own last comment:
    answer one you never answered or that was continued after it was
    resolved (GitHub does not say when it was resolved). If anything waits
    for you, step 5 starts now, in this turn. If the newest run for the PR
-   is still in progress, the turn may end, saying so: the next wake, whatever it is,
-   begins with the script. A run that completed but posted neither inline
-   comments nor a summary, or one whose `Fallback review` job is red (the
-   script names the jobs of a run that did not succeed), is a blocker
-   (below).
+   is still in progress, the turn may end, saying so: the next wake,
+   whatever it is, begins with the script. A run that completed but posted neither inline
+   comments nor a summary, or one whose `Fallback review` job is red, is a
+   blocker (below).
 5. **Address the PR comments** — drive the PR to green and answer every review
    comment per the rules below, then keep watching until it is merged or closed.
    **MERGING IS THE OWNER'S ACTION — NEVER MERGE A PR YOURSELF** (owner ruling,

@@ -3,26 +3,29 @@
 #
 #   scripts/pr-feedback.sh <pr-number> [owner/repo]
 #
-# Prints the newest `claude-review` runs on the PR's branch (each with the
-# commit it read: a push starts no new review), then every unresolved review
-# thread whose newest comment is not yours, then every top-level comment and
-# submitted review body by someone else, newest last, marking `new` those
-# created or edited after your last top-level comment. A thread listed, an
-# item marked `new`, and a review summary you never quoted get an answer.
-# Resolved threads whose newest comment is not yours come last, marked `new`
-# when that comment is newer than your own last comment anywhere on the PR:
-# GitHub does not say when a thread was resolved, so the script cannot tell
-# one settled without a reply from one continued after it was resolved.
+# Prints the newest `claude-review` runs for this PR (each with the commit
+# it read: a push starts no review) and the jobs of any that did not
+# succeed, then every unresolved review thread whose newest comment is not
+# yours, then every top-level comment and submitted review body by someone
+# else, newest last, marking `new` those created or edited after your last
+# top-level comment. A thread listed, an item marked `new`, and a review
+# summary you never quoted get an answer. Resolved threads whose newest
+# comment is not yours come next, marked `new` when that comment is newer
+# than your own last comment anywhere on the PR: GitHub does not say when a
+# thread was resolved, so the script cannot tell one settled without a reply
+# from one continued after it was resolved.
 # `.claude/agent/workflow.md`, step 4, says when to run it.
 #
 # "You" is the login the session posts as (GraphQL `viewer`); where that is
 # refused (an installation token), the PR's author. Here sessions post under
-# the owner's own login, so the script cannot tell the owner's comments from
-# yours: the last section lists the newest comments under your login, with
-# those that carry no Claude Code marker flagged. One you did not write is
-# the owner's and waits for you. Reads the last 100 threads, comments and
-# reviews, and warns, naming the list, when there are more. Needs `gh` and
-# `jq`; `scripts/test-pr-feedback.sh` runs it against a stubbed `gh`.
+# the owner's own login. When some of your comments carry a Claude Code
+# marker (a "[Claude Code](https://claude.com/claude-code)" footer or a
+# session link), only those count as yours for the `new` marks, and the
+# last section lists every unmarked comment under your login newer than
+# your last marked one: perhaps the owner's. Reads the last 100 threads,
+# comments and reviews, and warns, naming the list, when there are more.
+# Needs `gh` and `jq`; `scripts/test-pr-feedback.sh` runs it against a
+# stubbed `gh`.
 set -euo pipefail
 
 command -v jq >/dev/null || { echo "pr-feedback.sh needs jq, which is not installed" >&2; exit 1; }
@@ -71,27 +74,39 @@ echo "== claude-review runs for this PR (as $me; head $(jq -r '.data.repository.
 branch=$(jq -r '.data.repository.pullRequest.headRefName' "$tmp/pr.json")
 gh api "$api/actions/workflows/claude-review.yml/runs?event=pull_request&per_page=20" \
   -f branch="$branch" -X GET > "$tmp/runs.json"
+# GitHub fills a run's pull_requests only for a PR from this repository;
+# a fork PR's runs are not tied to it (and a fork PR gets no review here).
 jq -r --argjson n "$n" '
-  [.workflow_runs[] | select(any(.pull_requests[]; .number == $n))] | .[0:3]
-  | if length == 0 then "(no claude-review run for this PR: see pull-requests.md, a merge commit without the workflow gets none)"
-    else .[] | "\(.created_at) read \(.head_sha[0:8]) \(.status) \(.conclusion // "-") \(.id) \(.html_url)" end' "$tmp/runs.json"
-# A run that did not succeed: name its jobs, so a red `Fallback review` shows.
+  [.workflow_runs[] | select(any(.pull_requests[]; .number == $n))] as $mine
+  | if ($mine | length) > 0 then $mine[0:3][] | "\(.created_at) read \(.head_sha[0:8]) \(.status) \(.conclusion // "-") \(.id) \(.html_url)"
+    elif (.workflow_runs | length) > 0 then "(runs on this branch, none tied to this PR: a fork PR, or one opened again from a reused branch)"
+    else "(no claude-review run for this PR: see pull-requests.md, a merge commit without the workflow gets none)" end' "$tmp/runs.json"
+# The jobs of a run that has not succeeded, finished or not, so a red
+# `Fallback review` shows by name.
 for id in $(jq -r --argjson n "$n" '[.workflow_runs[] | select(any(.pull_requests[]; .number == $n))] | .[0:3][]
-             | select(.status == "completed" and .conclusion != "success" and .conclusion != "skipped") | .id' "$tmp/runs.json"); do
-  gh api "$api/actions/runs/$id/jobs" --jq '.jobs[] | "  run \(.run_id) job \(.name): \(.conclusion // .status)"'
+             | select(.conclusion != "success" and .conclusion != "skipped") | .id' "$tmp/runs.json"); do
+  gh api "$api/actions/runs/$id/jobs" --jq '.jobs[] | "  run \(.run_id) job \(.name): \(.conclusion // .status)"' \
+    || echo "  run $id: its jobs could not be read"
 done
 
 jq -r --arg me "$me" '
   def who: (.author.login // "ghost") | sub("\\[bot\\]$"; "");
   def first_line: split("\n")[0] | gsub("[[:cntrl:]]"; " ") | .[0:70];
-  def marked: (.body // "") | test("_.*Claude Code\\]\\(https://claude\\.com/claude-code\\)_\\s*$|`claude://[^`]*`\\s*$");
+  def marked: (.body // "") | test("\\[Claude Code\\]\\(https://claude\\.com/claude-code\\)|claude://claude\\.ai/|https://claude\\.ai/code/session_");
   .data.repository.pullRequest as $pr
   | ($pr.reviewThreads.nodes | map(.last.nodes[0] + {thread: .})) as $threads
   | ([$pr.comments.nodes[] | {who: who, at: .createdAt, seen: ([.createdAt, .lastEditedAt // ""] | max), body}]
      + [$pr.reviews.nodes[] | select((.body // "") != "")
         | {who: who, at: .submittedAt, seen: ([.submittedAt, .lastEditedAt // ""] | max), body}]) as $top
-  | ([$top[] | select(.who == $me) | .at] | max // "") as $mine_top
-  | ([($top[] | select(.who == $me) | .at), ($threads[] | select(who == $me) | .createdAt)] | max // "") as $mine_any
+  | ([($top[] | select(.who == $me) | {at, marked: marked, where: "top-level", body}),
+      ($pr.reviewThreads.nodes[] | .last.nodes[0] as $l | select(($l | who) == $me)
+         | {at: $l.createdAt, marked: ($l | marked), where: "\(.first.nodes[0].databaseId) \(.path)", body: $l.body})]
+     | sort_by(.at)) as $own_all
+  # With any marked comment, only marked ones are yours: an unmarked one
+  # under your login may be from the owner and must not hide what came before.
+  | (if any($own_all[]; .marked) then [$own_all[] | select(.marked)] else $own_all end) as $own
+  | ([$own[] | select(.where == "top-level") | .at] | max // "") as $mine_top
+  | ([$own[] | .at] | max // "") as $mine_any
   | def thread_line($new):
       .thread as $t
       | "\(if $new and .createdAt > $mine_any then "new " else "" end)\($t.first.nodes[0].databaseId) \($t.path)\(($t.line // $t.originalLine) as $l | if $l then ":\($l)" else "" end)\(if $t.isOutdated then " (outdated)" else "" end) last by \(who) at \(.createdAt): \(.body | first_line)";
@@ -106,11 +121,9 @@ jq -r --arg me "$me" '
      | "\(if .seen > $mine_top then "new " else "    " end)\(.seen) \(.who): \(.body | first_line)"),
   "== resolved review threads whose newest comment is not yours (new = after your last comment anywhere)",
   ($threads[] | select(.thread.isResolved and who != $me) | thread_line(true)),
-  "== newest comments under your login (unmarked = no Claude Code marker: did you write it?)",
-  ([($top[] | select(.who == $me) | {at, marked: marked, where: "top-level", body}),
-    ($pr.reviewThreads.nodes[] | .thread = . | .last.nodes[0] as $l
-       | select(($l | who) == $me)
-       | {at: $l.createdAt, marked: ($l | marked), where: "\(.first.nodes[0].databaseId) \(.path)", body: $l.body})]
-   | sort_by(.at) | .[-5:][]
-   | "\(if .marked then "        " else "unmarked" end) \(.at) \(.where): \(.body | first_line)")
+  "== unmarked comments under your login after your last marked one (perhaps the owner)",
+  (if any($own_all[]; .marked) then
+     ([$own_all[] | select(.marked) | .at] | max) as $last
+     | $own_all[] | select((.marked | not) and .at > $last) | "\(.at) \(.where): \(.body | first_line)"
+   else "(none of your comments carries a marker: the script cannot tell yours from those of the owner)" end)
 ' "$tmp/pr.json"
