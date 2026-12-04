@@ -17,11 +17,9 @@ use alloy::primitives::{B256, keccak256};
 use anyhow::{Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
+use crate::layout::{Reader as LayoutReader, Writer};
 use crate::swarm::bmt::CHUNK_SIZE;
 use crate::swarm::file::{ChunkSink, file_tree};
-
-const MAGIC: &[u8; 3] = b"E2S";
-const VERSION: u8 = 1;
 
 /// Bytes before the object: header (5), key (8), fork version (4), storage (1), length (4).
 pub const PREFIX_LEN: usize = 22;
@@ -136,10 +134,9 @@ impl Record {
     }
 
     pub fn encode(&self) -> Result<Vec<u8>> {
-        let mut out = Vec::with_capacity(CHUNK_SIZE);
-        out.extend_from_slice(MAGIC);
-        out.push(VERSION);
-        out.push(self.kind as u8);
+        // The common header of every dataset's records (`crate::layout`).
+        let mut out = Writer::new(self.kind as u8).0;
+        out.reserve(CHUNK_SIZE - out.len());
         out.extend_from_slice(&self.key.to_be_bytes());
         out.extend_from_slice(&self.fork_version);
         match &self.object {
@@ -169,11 +166,9 @@ impl Record {
             "lc1 record too short: {} bytes",
             buf.len()
         );
-        ensure!(
-            &buf[..3] == MAGIC && buf[3] == VERSION,
-            "not a version-{VERSION} E2S record"
-        );
         let kind = Kind::from_byte(buf[4])?;
+        // Magic and version of the common header (`crate::layout`).
+        LayoutReader::new(buf, kind as u8)?;
         let key = u64::from_be_bytes(buf[5..13].try_into()?);
         let fork_version: [u8; 4] = buf[13..17].try_into()?;
         let length = u32::from_be_bytes(buf[18..22].try_into()?);
@@ -271,21 +266,19 @@ impl SummariesProof {
     }
 
     pub fn decode(buf: &[u8]) -> Result<Self> {
-        let mut r = Reader(buf);
+        let mut r = LayoutReader(buf);
         let update_len = r.u32()? as usize;
         let finality_update = r.take(update_len)?.to_vec();
         ensure!(
             !finality_update.is_empty(),
             "summaries record without a finality update"
         );
-        let depth = r.take(1)?[0];
+        let depth = r.u8()?;
         ensure!(
             BRANCH_DEPTHS.contains(&(depth as usize)),
             "summaries branch depth {depth}, expected {BRANCH_DEPTHS:?}"
         );
-        let branch = (0..depth)
-            .map(|_| r.take(32).map(B256::from_slice))
-            .collect::<Result<_>>()?;
+        let branch = (0..depth).map(|_| r.hash()).collect::<Result<_>>()?;
         let count = r.u32()? as usize;
         ensure!(
             count <= 1 << SUMMARIES_LIMIT_DEPTH,
@@ -349,21 +342,6 @@ impl SummariesProof {
             self.summaries.len()
         );
         Ok(())
-    }
-}
-
-struct Reader<'a>(&'a [u8]);
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        ensure!(self.0.len() >= n, "summaries record truncated");
-        let (head, tail) = self.0.split_at(n);
-        self.0 = tail;
-        Ok(head)
-    }
-
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_be_bytes(self.take(4)?.try_into()?))
     }
 }
 

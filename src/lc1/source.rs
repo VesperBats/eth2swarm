@@ -9,9 +9,20 @@ use std::time::Duration;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::header::{ACCEPT, HeaderValue};
+
+use crate::swarm::bee::{error_body, read_capped};
 use serde_json::Value;
 
 const SSZ: &str = "application/octet-stream";
+
+/// The most bytes read for one light-client object: an update or a bootstrap is about
+/// 27 KB, a finality update about 2 KB. The node is untrusted, so no body is read whole.
+const OBJECT_MAX: usize = 1 << 16;
+/// The most period updates asked for in one request.
+const UPDATES_MAX: u64 = 128;
+/// The most bytes of a JSON answer: the chain spec is about 9 KB; the summaries are under
+/// 200 bytes an entry, one entry a period (1,169 on mainnet in 2026), so 16 MiB is centuries.
+const JSON_MAX: usize = 16 << 20;
 
 /// The consensus forks in order. A name not listed (a fork newer than this code) ranks
 /// after all of them.
@@ -131,9 +142,15 @@ impl ChainSpec {
             spec.slots_per_epoch,
             spec.epochs_per_period
         );
+        // `historical_summaries` grows one entry per SLOTS_PER_HISTORICAL_ROOT slots; the
+        // count a summaries record must have (period minus Capella's period) holds only if
+        // that is the sync-committee period's length, as on mainnet, Gnosis and minimal.
+        let historical_root = num(config, "SLOTS_PER_HISTORICAL_ROOT")?;
         ensure!(
-            spec.capella_epoch.is_multiple_of(spec.epochs_per_period),
-            "Capella does not start a sync-committee period"
+            historical_root == spec.slots_per_period(),
+            "SLOTS_PER_HISTORICAL_ROOT is {historical_root}, a sync-committee period {} slots: \
+             lc1's summaries count assumes they are equal",
+            spec.slots_per_period()
         );
         Ok(spec)
     }
@@ -268,16 +285,12 @@ impl BeaconApi {
             .with_context(|| format!("GET {url}"))?;
         let status = resp.status();
         if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            bail!(
-                "GET {url}: {status} {}",
-                text.chars().take(200).collect::<String>()
-            );
+            bail!("GET {url}: {status} {}", error_body(resp).await);
         }
         Ok(resp)
     }
 
-    async fn ssz(&self, path: &str) -> Result<Vec<u8>> {
+    async fn ssz(&self, path: &str, max: usize) -> Result<Vec<u8>> {
         let resp = self.get(path, SSZ).await?;
         let kind = resp
             .headers()
@@ -289,11 +302,17 @@ impl BeaconApi {
             kind.starts_with(SSZ),
             "{path}: the node answered with {kind}, not SSZ"
         );
-        Ok(resp.bytes().await?.to_vec())
+        read_capped(resp, max)
+            .await
+            .with_context(|| format!("GET {path}"))
     }
 
     async fn data(&self, path: &str) -> Result<Value> {
-        let mut v: Value = self.get(path, "application/json").await?.json().await?;
+        let resp = self.get(path, "application/json").await?;
+        let body = read_capped(resp, JSON_MAX)
+            .await
+            .with_context(|| format!("GET {path}"))?;
+        let mut v: Value = serde_json::from_slice(&body).with_context(|| format!("GET {path}"))?;
         Ok(v.get_mut("data").context("no data in the response")?.take())
     }
 
@@ -305,23 +324,29 @@ impl BeaconApi {
 
     /// The best `LightClientUpdate` of each period from `start`, as SSZ.
     pub async fn updates(&self, start: u64, count: u64) -> Result<Vec<Vec<u8>>> {
+        ensure!(
+            (1..=UPDATES_MAX).contains(&count),
+            "{count} updates in one request, at most {UPDATES_MAX}"
+        );
         let body = self
-            .ssz(&format!(
-                "/eth/v1/beacon/light_client/updates?start_period={start}&count={count}"
-            ))
+            .ssz(
+                &format!("/eth/v1/beacon/light_client/updates?start_period={start}&count={count}"),
+                (OBJECT_MAX + 12) * count as usize,
+            )
             .await?;
         split_updates(&body)
     }
 
     pub async fn finality_update(&self) -> Result<Vec<u8>> {
-        self.ssz("/eth/v1/beacon/light_client/finality_update")
+        self.ssz("/eth/v1/beacon/light_client/finality_update", OBJECT_MAX)
             .await
     }
 
     pub async fn bootstrap(&self, block_root: &B256) -> Result<Vec<u8>> {
-        self.ssz(&format!(
-            "/eth/v1/beacon/light_client/bootstrap/{block_root}"
-        ))
+        self.ssz(
+            &format!("/eth/v1/beacon/light_client/bootstrap/{block_root}"),
+            OBJECT_MAX,
+        )
         .await
     }
 
@@ -399,7 +424,7 @@ mod tests {
             "DENEB_FORK_VERSION": "0x05000000", "DENEB_FORK_EPOCH": "256",
             "GLOAS_FORK_VERSION": "0x07000000", "GLOAS_FORK_EPOCH": "18446744073709551615",
             "DEPOSIT_CHAIN_ID": "1337", "SECONDS_PER_SLOT": "2", "SLOTS_PER_EPOCH": "32",
-            "EPOCHS_PER_SYNC_COMMITTEE_PERIOD": "256",
+            "EPOCHS_PER_SYNC_COMMITTEE_PERIOD": "256", "SLOTS_PER_HISTORICAL_ROOT": "8192",
         });
         let genesis = serde_json::json!({
             "genesis_time": "0",
@@ -418,6 +443,13 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("overflows"), "{err}");
+        // A history root of another length than the period breaks the summaries count.
+        let mut other = config.clone();
+        other["SLOTS_PER_HISTORICAL_ROOT"] = "4096".into();
+        let err = ChainSpec::from_json(&other, &genesis)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("SLOTS_PER_HISTORICAL_ROOT"), "{err}");
     }
 
     #[test]

@@ -26,19 +26,27 @@ publish a second copy under their own key.
    next sync.
 3. **Freshness.** It computes the current epoch `E` and reads `finality:<E − 1>`; if that is
    not there yet, `E − 2`, and so on for at most 8 epochs, after which it reports the
-   publisher as behind. The record is signed by the committee of its signature slot. A
+   publisher as behind (or finality as stalled, see *Publication*), showing the newest
+   finalized header it has and its age. The record is signed by the committee of its
+   signature slot, and its signature slot must be in epoch `e` or later and not after the
+   reader's own clock: an old update put under a new epoch would show an old finalized
+   header as the newest, so a record that fails this counts as missing. A
    record it cannot verify yet (signed in period `P` while it has no `update:<P − 1>`) is
    stepped back over like a missing one: the records of the last epochs of `P − 1` were
    signed by committee `P − 1`, so a reader stays current through the grace epoch, at
    most one epoch behind, and keeps the newest finalized header it verified.
-4. **Closed periods.** When blocks1 needs a period proof, it reads `summaries:<P>` (or the
-   newest one it can verify), checks the finality update inside it, and the branch from
-   `historical_summaries` to that update's finalized `state_root`. The list's length says
-   which periods are closed: the reader asks blocks1 only for period records that exist.
+4. **Closed periods.** When blocks1 needs a period proof, it reads `summaries:<p>` for the
+   period `p` of the finalized header it verified in step 3 (not the clock's period, which
+   finality reaches only a few epochs in). It checks the finality update inside and the
+   branch from `historical_summaries` to that update's finalized `state_root`. The list's
+   length says which periods are closed, up to `p − 1`: the reader asks blocks1 only for
+   period records that exist.
 
-Every identifier follows from the clock, the anchor and the chain's parameters, so the
-reader never lists or probes, except the bounded step back in 3, which absorbs a
-publisher that is a little late.
+Every identifier follows from the clock, the anchor, the chain's parameters and what the
+reader has verified, so the reader never lists or probes, except the bounded step back in
+3, which absorbs a publisher that is a little late. `summaries:<p>` exists whenever a
+finality record with a finalized header in `p` does: the publisher writes it first
+(*Publication*).
 
 ## Identifiers
 
@@ -49,7 +57,7 @@ owned by the publisher's key (the explorer's key for the first publisher).
 | Record | Identifier | Kind | Holds | Written |
 |---|---|---|---|---|
 | Period update | `eth:<chain>:lc1:update:<p>` | 16 | the best `LightClientUpdate` whose attested header **and** signature slot are in period `p`, so that committee `p` alone verifies it | once, one epoch after period `p` ends |
-| Finality update | `eth:<chain>:lc1:finality:<e>` | 17 | the newest `LightClientFinalityUpdate` once epoch `e` is over, signed in epoch `e` or later | once per epoch, after epoch `e` ends, **also when finality did not move** |
+| Finality update | `eth:<chain>:lc1:finality:<e>` | 17 | the newest `LightClientFinalityUpdate` once epoch `e` is over, signed in epoch `e` or later | once per epoch, after epoch `e` ends, also when finality did not move, if the source signs anew (open point 4) |
 | Optimistic update | `eth:<chain>:lc1:optimistic:<s>` | 18 | the `LightClientOptimisticUpdate` with `signature_slot = s` | M10 (head following); reserved here |
 | Summaries proof | `eth:<chain>:lc1:summaries:<p>` | 19 | a finality update whose finalized header is in period `p`, the `historical_summaries` of that header's state, and the branch | once, when finality first reaches period `p` |
 | Bootstrap | `eth:<chain>:lc1:bootstrap:<p>` | 20 | `LightClientBootstrap` for the finalized header inside `summaries:<p>` | once, with `summaries:<p>` |
@@ -107,15 +115,19 @@ begin on a period boundary). A state in period `p` holds entries up to period `p
 ## Publication
 
 The follower (`ethswarm follow --datasets lc1`, M1's command) runs the lc1 dataset on its own
-clock, not per execution block:
+clock, not per execution block: on each finalized block and on the follower's tick while it
+waits for one (once a slot), at most once a slot. Finality stalling stops the blocks but not
+the tick. Due at the clock slot:
 
 - **Every epoch:** once epoch `e` is over, it fetches the newest finality update and
   publishes `finality:<e>`. The update must be signed in epoch `e` or later; an older one
   means the beacon node is behind, and nothing is written for `e`. An epoch the follower
   missed (stopped, or its node behind) stays without a record: a reader steps back past it.
 - **On the first finality update whose finalized header is in period `p`:** `summaries:<p>`
-  and `bootstrap:<p>`, from that update's finalized header. The app's anchor for a release
-  is such a pair, `(p, block)`.
+  and `bootstrap:<p>`, from that update's finalized header, **before** any `finality:<e>`
+  record whose finalized header is in `p`. If the summaries cannot be had yet, that
+  epoch's finality record waits with them. The app's anchor for a release is such a pair,
+  `(p, block)`.
 - **One epoch after period `p` ends:** `update:<p>` from `updates?start_period=p&count=1`.
   The best update is final once no signature slot of period `p` is left, and the epoch of
   margin lets late attestations in.
@@ -182,7 +194,8 @@ and the bytes do not say which shape they are in. The verifier decodes in both a
 the one whose header slot belongs to that shape's forks.
 
 `lc1-check --anchor <period>:<root>` walks bootstrap → period updates → the newest
-finality record, then checks `summaries:<P>`, printing each step. Against bee-factory it is
+finality record, then checks `summaries:<p>` for its finalized header's period, printing
+each step. Against bee-factory it is
 the end-to-end test of the dataset.
 
 ## Postage
@@ -212,6 +225,11 @@ Each step is a PR into the explorer's integration branch:
    Gloas state does not follow from field index 27 and a depth. The summaries record of a
    Gloas state needs its generalized index specified first; until then the publisher
    writes none for a finalized header in Gloas, and a reader refuses one.
-4. lc1 acts when the follower hands it a block. Finalized blocks stop while finality
-   stalls, and so would lc1's finality records; a clock of lc1's own is the fix if that
-   matters before head following (M10).
+4. Finality records during a stall. A record needs an update signed in its epoch or later.
+   A source that signs a new finality update each slot while finality does not move (as
+   the light-client spec's server does) keeps them coming, carrying the stalled finalized
+   header, so a reader can tell a stall from a dead publisher. A source that replaces its
+   finality update only when the finalized header moves gives none, and a reader then
+   sees "stalled or behind". Not yet observed for Lodestar during a real stall; the
+   Lodestar node on 2026-12-03 served one update for 5 minutes between two finality steps,
+   which fits either.
