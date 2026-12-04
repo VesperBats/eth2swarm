@@ -7,6 +7,8 @@
 
 pub mod beacon;
 pub mod layout;
+pub mod period;
 pub mod publish;
 pub mod read;
 pub mod receipts;
+pub mod ssz;

@@ -1,7 +1,8 @@
 # blocks1: blocks and receipts on Swarm (spec)
 
-Status: **records, lean receipts, beacon branch checks, the publisher and the reader built**
-(2026-12-04); the period builder and blocks1 as a follower dataset follow in later parts. Milestone M2 of the
+Status: **records, lean receipts, beacon branch checks, the publisher, the reader and the
+period builder built** (2026-12-04); blocks1 as a follower dataset follows in the last part.
+Milestone M2 of the
 [explorer plan](explorer-follower-plan.md). Figures are estimates unless marked *measured*.
 
 blocks1 stores every block's header, body and receipts on Swarm, so that a client finds a
@@ -391,9 +392,10 @@ never be proven by it.
 
 **Beacon source.** Step 6 needs every beacon block of the period by slot (the beacon API's
 `/eth/v2/beacon/blocks/<slot>`, SSZ), hashed into the branches above. That means hash tree
-roots of every fork's `BeaconBlockBody`. The choice of SSZ code (an existing crate, or
-Myotis's `myotis-consensus` grown to full block bodies) is made in the code PR; the beacon node
-itself is the plan's owner decision 4. The follower checks each beacon block's
+roots of every fork's `BeaconBlockBody`: a schema-driven SSZ hasher of its own
+(`src/blocks1/ssz.rs`, the owner's choice of 2026-12-03 over an existing crate or Myotis's
+`myotis-consensus` grown to full block bodies), checked against one mainnet block of each
+fork. The beacon node itself is the plan's owner decision 4. The follower checks each beacon block's
 `execution_payload.block_hash` against the header it published for that slot, and the
 period's `block_roots` against the finalized state's, before it writes anything.
 
