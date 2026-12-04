@@ -457,8 +457,8 @@ manifest and a new ENS contenthash, so a transaction by the name's owner at leas
 periods (follower plan, decision 8). An ENS contenthash that names a Swarm feed manifest
 would let a release go out without an ENS transaction, at the cost of trusting the feed's
 key for the code; eth.limo resolves feed manifests (`justdeploy.eth.limo` answers with
-`swarm-feed-index`, 2026-12-04). Proposed: one ENS
-update per release, as the simpler trust story.
+`swarm-feed-index`, 2026-12-04). The owner chose one ENS
+update per release for now (decision 5).
 
 ## Caching in IndexedDB
 
@@ -613,9 +613,9 @@ follower has them; 3 and 4 are a manual run. bee-factory has to be up for any of
    as the explorer should open, and (b) the blocks1 end record, both for the first week
    run. *Decided 2026-12-04 (owner): yes to both.* G2 after the run, G3 not now (proposed,
    open).
-5. **Releases:** one ENS contenthash update per release (proposed), or a feed manifest,
-   which eth.limo resolves (`justdeploy.eth` is one) at the cost of trusting the feed's key
-   for the code.
+5. **Releases:** one ENS contenthash update per release. *Decided 2026-12-04 (owner), for
+   now;* a feed manifest, which eth.limo resolves (`justdeploy.eth` is one), stays the
+   alternative, at the cost of trusting the feed's key for the code.
 6. **Push over Swarm pubsub:** with M10 (proposed), or already in M8 with a broker on the
    nuc's Bee once Bee 2.8.4 is released.
 
