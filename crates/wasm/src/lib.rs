@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use ethswarm_verify::alloy_primitives::{Address, B256, keccak256};
 use ethswarm_verify::chain::ChainSpec;
 use ethswarm_verify::file::{checked_chunk, file_reference};
-use ethswarm_verify::lc1::record::{Kind, Object, Record, SummariesProof, identifier};
+use ethswarm_verify::lc1::record::{Kind, Object, Record, SummariesProof, identifier, object_max};
 use ethswarm_verify::lc1::verify::{Finality, Verifier};
 use ethswarm_verify::soc;
 use serde_json::{Value, json};
@@ -275,7 +275,9 @@ pub extern "C" fn lc1_identifier(chain_id: u64, kind_byte: u8, key: u64) -> i32 
 /// Decodes a verified SOC payload as the lc1 record `kind` with `key`, refusing any
 /// other. Returns `storage (1) ‖ fork_version (4) ‖ length (u32 LE) ‖ rest`: storage 0
 /// with the object itself, or storage 1 with the 32-byte reference of the file holding
-/// the object, whose size must be `length` (check it with [`file_reference_of`]).
+/// the object, whose size must be `length` (check it with [`file_reference_of`]). A file
+/// longer than an object of its kind can be (`object_max`) is refused here, before the
+/// caller fetches it.
 ///
 /// # Safety
 /// See the module's calling convention.
@@ -283,7 +285,8 @@ pub extern "C" fn lc1_identifier(chain_id: u64, kind_byte: u8, key: u64) -> i32 
 pub unsafe extern "C" fn lc1_record(ptr: *const u8, len: usize, kind_byte: u8, key: u64) -> i32 {
     finish((|| {
         // SAFETY: the caller's input.
-        let r = Record::decode_expected(unsafe { input(ptr, len) }, kind(kind_byte)?, key)?;
+        let kind = kind(kind_byte)?;
+        let r = Record::decode_expected(unsafe { input(ptr, len) }, kind, key)?;
         let mut out = Vec::new();
         match r.object {
             Object::Inline(data) => {
@@ -293,6 +296,14 @@ pub unsafe extern "C" fn lc1_record(ptr: *const u8, len: usize, kind_byte: u8, k
                 out.extend(data);
             }
             Object::File { reference, length } => {
+                // The publisher's word: refused before the caller fetches the file.
+                let max = object_max(kind);
+                anyhow::ensure!(
+                    length as usize <= max,
+                    "lc1 {}:{key} names a file of {length} bytes, more than the {max} an \
+                     object of its kind can have",
+                    kind.label()
+                );
                 out.push(1);
                 out.extend(r.fork_version);
                 out.extend(length.to_le_bytes());

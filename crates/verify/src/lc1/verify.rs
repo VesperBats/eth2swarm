@@ -521,4 +521,41 @@ mod tests {
         assert_eq!(v.period(), 1926);
         assert_eq!(v.finalized_slot(), 15_777_792);
     }
+
+    /// A summaries record checked on a store that already holds its finalized header (the
+    /// app's usual case: the newest finality record came first). Myotis verifies the
+    /// signature and the branches before it calls an update stale
+    /// (`process_finality_update`, then `FinalityOutcome::Stale`), so a stale update is
+    /// still a verified one, and a forged one is refused, not waved through as stale.
+    #[test]
+    fn a_summaries_record_behind_the_store_is_still_verified() {
+        let updates = split_updates(&testdata("updates-mainnet-1925-1926.bin")).unwrap();
+        let mut v = start();
+        v.apply_update(1925, &updates[0]).unwrap();
+        v.apply_update(1926, &updates[1]).unwrap();
+        let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
+        assert!(v.apply_finality(&proof.finality_update).unwrap().advanced);
+        // The genuine record passes, as a stale update.
+        let f = v.check_summaries(1927, &proof).unwrap();
+        assert!(!f.advanced);
+        // A flipped bit of the aggregate signature (the 96 bytes before the signature
+        // slot, the last 8 bytes of the fixed part where the attested header begins).
+        let at = u32::from_le_bytes(proof.finality_update[..4].try_into().unwrap()) as usize;
+        let mut forged = proof.clone();
+        forged.finality_update[at - 8 - 50] ^= 1;
+        let err = v.check_summaries(1927, &forged).unwrap_err().to_string();
+        assert!(err.contains("does not verify"), "{err}");
+        // An invented finalized state root, with summaries and a branch that hash to it:
+        // the finality branch no longer holds.
+        let fin = u32::from_le_bytes(proof.finality_update[4..8].try_into().unwrap()) as usize;
+        let mut forged = proof.clone();
+        forged.summaries[0].0 = B256::repeat_byte(0xee);
+        let root = forged.state_root();
+        // The finalized header: slot, proposer index, parent root, then the state root.
+        forged.finality_update[fin + 48..fin + 80].copy_from_slice(root.as_slice());
+        assert_eq!(forged.state_root(), root);
+        let err = v.check_summaries(1927, &forged).unwrap_err().to_string();
+        assert!(err.contains("does not verify"), "{err}");
+        assert_eq!(v.finalized_slot(), 15_788_992);
+    }
 }

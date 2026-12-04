@@ -52,6 +52,7 @@ export async function readObject(e2s, src, { chainId, owner }, kind, key) {
 
 /** The clock of `spec` (from `E2S.chain`) at unix time `now` (seconds). */
 export function clock(spec, now) {
+  if (!Number.isFinite(now)) throw new TypeError(`the clock is not a number: ${now}`);
   if (now < spec.genesisTime) throw new Error('the clock is before genesis');
   const slot = Math.floor((now - spec.genesisTime) / spec.secondsPerSlot);
   return {
@@ -69,14 +70,17 @@ export function clock(spec, now) {
  * - `saved`: bytes from an earlier `LightClient.save()` (IndexedDB), or nothing.
  * - `now`: unix seconds.
  *
- * Returns `{client, state, from, finality, behind}`: `from` says which start was used
- * (`saved` or `anchor`), `finality` the finality record applied (or null), `behind` that no
- * finality record verified within `FINALITY_LOOKBACK` epochs (publisher behind, or finality
- * stalled); the client then holds the newest header it could verify.
+ * Returns `{client, state, from, finality, behind, walked}`: `from` says which start was
+ * used (`saved` or `anchor`), `finality` the finality record applied (or null), `behind`
+ * that no finality record verified within `FINALITY_LOOKBACK` epochs (publisher behind, or
+ * finality stalled); the client then holds the newest header it could verify. `walked` is
+ * the state after the period walk, before the finality record: what `checkSummaries`
+ * checks with.
  */
 export async function sync(e2s, src, { chainId, owner, anchor, saved, now }) {
   const spec = e2s.chain(chainId);
   const bound = spec.weakSubjectivityPeriods;
+  if (bound === null) throw new Error(`no weak-subjectivity bound for chain ${chainId}`);
   const t = clock(spec, now);
   const ctx = { chainId, owner };
 
@@ -86,7 +90,7 @@ export async function sync(e2s, src, { chainId, owner, anchor, saved, now }) {
   if (saved) {
     try {
       client = e2s.restore(chainId, saved);
-      if (bound !== null && t.period - client.state().period > bound) {
+      if (t.period - client.state().period > bound) {
         client.drop();
         client = null;
       }
@@ -101,7 +105,7 @@ export async function sync(e2s, src, { chainId, owner, anchor, saved, now }) {
   if (!client) {
     from = 'anchor';
     if (!anchor) throw new Error('no stored state and no anchor');
-    if (bound !== null && t.period - anchor.period > bound) {
+    if (t.period - anchor.period > bound) {
       throw new Stale(
         `the anchor of period ${anchor.period} is ${t.period - anchor.period} periods old, ` +
           `past the weak-subjectivity bound of ${bound}`,
@@ -109,6 +113,12 @@ export async function sync(e2s, src, { chainId, owner, anchor, saved, now }) {
     }
     const boot = await readObject(e2s, src, ctx, KIND.bootstrap, anchor.period);
     client = e2s.bootstrap(chainId, anchor.root, boot);
+    // The age was judged by the anchor's period: it must be the block's.
+    const period = client.state().period;
+    if (period !== anchor.period) {
+      client.drop();
+      throw new Error(`the bootstrap of period ${anchor.period} is for a block in period ${period}`);
+    }
   }
 
   try {
@@ -125,6 +135,11 @@ export async function sync(e2s, src, { chainId, owner, anchor, saved, now }) {
       }
       client.applyUpdate(p, u);
     }
+
+    // The summaries are checked on the store as the period walk left it: the newest
+    // finality record may rotate it to a committee that no longer verifies the records of
+    // the period before (as `lc1-check` does, src/lc1/read.rs).
+    const walked = client.save();
 
     // 3. Freshness: the newest finality record that verifies, stepping back over missing
     // ones and ones the light client cannot verify (yet), at most FINALITY_LOOKBACK
@@ -147,7 +162,7 @@ export async function sync(e2s, src, { chainId, owner, anchor, saved, now }) {
         if (err.name !== 'VerifyError') throw err;
       }
     }
-    return { client, state: client.state(), from, finality, behind: finality === null };
+    return { client, state: client.state(), from, finality, behind: finality === null, walked };
   } catch (e) {
     client.drop();
     throw e;
@@ -155,13 +170,19 @@ export async function sync(e2s, src, { chainId, owner, anchor, saved, now }) {
 }
 
 /**
- * 4. The `historical_summaries` for the client's finalized header: reads and checks
- * `summaries:<q>`, `q` the period of that header. Returns the module's answer
- * (`summaries` is the number of closed periods since Capella).
+ * 4. The `historical_summaries` for the finalized header `sync()` reached: reads and checks
+ * `summaries:<q>`, `q` the period of that header, on a light client restored from
+ * `synced.walked` (dropped afterwards). Returns the module's answer (`summaries` is the
+ * number of closed periods since Capella).
  */
-export async function checkSummaries(e2s, src, client, { chainId, owner }) {
+export async function checkSummaries(e2s, src, synced, { chainId, owner }) {
   const spec = e2s.chain(chainId);
-  const q = Math.floor(client.state().finalizedSlot / spec.slotsPerPeriod);
+  const q = Math.floor(synced.state.finalizedSlot / spec.slotsPerPeriod);
   const object = await readObject(e2s, src, { chainId, owner }, KIND.summaries, q);
-  return { period: q, ...client.checkSummaries(q, object) };
+  const walked = e2s.restore(chainId, synced.walked);
+  try {
+    return { period: q, ...walked.checkSummaries(q, object) };
+  } finally {
+    walked.drop();
+  }
 }

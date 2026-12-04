@@ -18,9 +18,9 @@ use serde_json::Value;
 
 const SSZ: &str = "application/octet-stream";
 
-/// The most bytes read for one light-client object: an update or a bootstrap is about
-/// 27 KB, a finality update about 2 KB. The node is untrusted, so no body is read whole.
-pub(crate) const OBJECT_MAX: usize = 1 << 16;
+// The most bytes read for one light-client object. The node is untrusted, so no body is
+// read whole.
+use ethswarm_verify::lc1::record::OBJECT_MAX;
 /// The most period updates asked for in one request.
 const UPDATES_MAX: u64 = 128;
 /// The most bytes of a JSON answer: the chain spec is about 9 KB; the summaries are under

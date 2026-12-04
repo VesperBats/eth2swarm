@@ -34,7 +34,7 @@ while (fixture.length - at > 20) {
   at += 36 + len;
 }
 const owner = fixture.slice(at);
-assert.equal(chunks.size, 5);
+assert.equal(chunks.size, 6);
 
 // The files the records name, served by their reference, as `GET /bytes` does.
 function splitUpdates(body) {
@@ -117,7 +117,7 @@ test('a first visit walks from the anchor to the newest finality record', async 
   assert.equal(r.state.finalizedSlot, 15_788_992);
   assert.equal(r.state.finalizedRoot, ROOT_1927);
   assert.ok(r.state.blockNumber > 24_000_000);
-  const s = await checkSummaries(e2s, source(), r.client, opts);
+  const s = await checkSummaries(e2s, source(), r, opts);
   assert.equal(s.period, 1927);
   assert.equal(s.summaries, 1927 - 758);
   r.client.drop();
@@ -158,7 +158,25 @@ test('anything not signed by the owner at its address is refused', async () => {
   await assert.rejects(readObject(e2s, wrong, opts, KIND.update, 1925), VerifyError);
 });
 
-test('an anchor past the weak-subjectivity bound is refused', async () => {
+test('an anchor past the weak-subjectivity bound is refused, and so is a clock that is not one', async () => {
   const late = opts.now + 14 * 8192 * 12;
   await assert.rejects(sync(e2s, source(), { ...opts, now: late }), Stale);
+  await assert.rejects(sync(e2s, source(), { ...opts, now: undefined }), TypeError);
+  // An anchor whose period is not its block's: the age it was judged by would be wrong.
+  await assert.rejects(
+    sync(e2s, source(), { ...opts, anchor: { period: 1926, root: ROOT_1925 } }),
+    /is for a block in period 1925/,
+  );
+});
+
+test('a file longer than an object of its kind is refused before it is fetched', () => {
+  // A finality record (inline) is fine; a record naming a 1 MiB update file is not.
+  const payload = new Uint8Array(22 + 32);
+  payload.set([0x45, 0x32, 0x53, 1, KIND.update]);
+  new DataView(payload.buffer).setBigUint64(5, 1925n);
+  payload[17] = 1;
+  new DataView(payload.buffer).setUint32(18, 1 << 20);
+  assert.throws(() => e2s.lc1Record(payload, KIND.update, 1925), /more than the 65536/);
+  new DataView(payload.buffer).setUint32(18, 30000);
+  assert.equal(e2s.lc1Record(payload, KIND.update, 1925).length, 30000);
 });

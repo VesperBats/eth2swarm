@@ -36,6 +36,7 @@ on:
     # same list as a regex: change both together.
     paths:
       - "src/**"
+      - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -105,7 +106,7 @@ jobs:
           git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"
           tr '\0' '\n' < "$RUNNER_TEMP/changed"
           if grep -zqE \
-              '^(src/|ci/bee-factory/|\.github/actions/rust-toolchain/)|^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|scripts/e2e-bee-factory\.sh|\.github/workflows/integration\.yml)$' "$RUNNER_TEMP/changed"; then
+              '^(src/|crates/|ci/bee-factory/|\.github/actions/rust-toolchain/)|^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|scripts/e2e-bee-factory\.sh|\.github/workflows/integration\.yml)$' "$RUNNER_TEMP/changed"; then
             echo "e2e=true" >> "$GITHUB_OUTPUT"
           else
             echo "e2e=false" >> "$GITHUB_OUTPUT"

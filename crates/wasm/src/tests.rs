@@ -80,6 +80,9 @@ fn socs() -> Vec<(B256, Vec<u8>)> {
         (Kind::Update, 1926, &o.updates[1]),
         (Kind::Finality, o.epoch, &o.finality),
         (Kind::Summaries, 1927, &o.summaries),
+        // Mislabelled: period 1,925's bootstrap filed under 1,926 (the Node test's anchor
+        // whose period is not its block's).
+        (Kind::Bootstrap, 1926, &o.bootstrap),
     ];
     records
         .into_iter()

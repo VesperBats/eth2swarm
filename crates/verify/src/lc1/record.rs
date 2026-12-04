@@ -27,6 +27,24 @@ pub const PREFIX_LEN: usize = 22;
 /// The largest object that is stored inline: a SOC payload holds at most one chunk.
 pub const INLINE_MAX: usize = CHUNK_SIZE - PREFIX_LEN;
 
+/// The most a reader fetches for a light-client object (an update or a bootstrap is about
+/// 27 KB, a finality update about 2 KB).
+pub const OBJECT_MAX: usize = 1 << 16;
+
+/// The largest summaries object a reader fetches: some 65,000 periods of entries, against
+/// about 1,200 on mainnet today.
+pub const SUMMARIES_MAX: usize = 4 << 20;
+
+/// The most a reader fetches for an object of `kind`. A record's `length` is the
+/// publisher's word, and publishers are untrusted: a few equal chunks make a file of any
+/// span, so a reader checks `length` against this before it reads the file.
+pub fn object_max(kind: Kind) -> usize {
+    match kind {
+        Kind::Summaries => SUMMARIES_MAX,
+        _ => OBJECT_MAX,
+    }
+}
+
 /// The index of `historical_summaries` among `BeaconState`'s fields, Capella to Fulu. The
 /// branch's path follows from it and the depth only while `BeaconState` is a plain
 /// container: Gloas makes it a progressive one (EIP-7688), which moves the generalized
