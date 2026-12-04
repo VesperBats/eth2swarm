@@ -925,7 +925,9 @@ pub async fn upload(
         }
     }
     // Before a fresh upload sends anything: the key must not have published another address
-    // index. (The follower's other datasets check their own origins when they are built.)
+    // index. Only addr1 is checked here: a dataset with write-once records of its own adds its
+    // check with the dataset (`docs/explorer-follower-interfaces.md`, "Rules"), since a
+    // dataset built for an export has no Bee node to check against.
     if progress.last_head.is_none() && is_addr1(&meta.dataset) {
         check_origin(bee, dir, &meta, committed).await?;
     }

@@ -3,7 +3,8 @@
 //! `docs/explorer-follower-interfaces.md`).
 //!
 //! Each finalized block is fetched once, checked against its hash ([`fetch_full_block`]),
-//! and handed to every dataset in a fixed order. A dataset publishes its deterministic
+//! and handed to every dataset in a fixed order. (addr1 still fetches its unit's blocks
+//! again itself, through `addr-import`'s slice builder, until M4 builds it from these.) A dataset publishes its deterministic
 //! objects through its own [`Sink`] and returns the records to write ahead. The follower then
 //! saves every dataset's state with those records as prepared, publishes them, and marks the
 //! block done. A run that finds prepared records publishes exactly those again before it
@@ -19,7 +20,7 @@ use alloy::primitives::{Address, B256};
 use alloy::providers::Provider;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::addr::fetch::{FullBlock, fetch_full_block};
 use crate::addr::io::write_atomic;
@@ -196,6 +197,8 @@ pub struct FollowOptions {
 
 /// How long the follower waits between looks for a newly finalized block (one slot).
 const POLL: std::time::Duration = std::time::Duration::from_secs(12);
+/// Polls of the finalized block that may fail in a row (about 5 minutes) before the run stops.
+const POLL_FAILURES: u32 = 25;
 
 /// Test hook: `ETH2SWARM_FOLLOW_FAILPOINT=before-records` or `after-records` stops a run
 /// around the publication of a block's records, as a crash would.
@@ -379,8 +382,28 @@ where
     let mut last = state.last;
     tokio::pin!(stop);
     let prefetch = opts.prefetch.max(1);
+    let mut failed_polls = 0;
     'follow: loop {
-        let head = finalized(provider).await?;
+        // A dropped connection or a node restart costs a poll, not the run: only a failure
+        // that repeats for POLL_FAILURES polls in a row stops it.
+        let head = match finalized(provider).await {
+            Ok(head) => {
+                failed_polls = 0;
+                head
+            }
+            Err(e) if failed_polls + 1 < POLL_FAILURES => {
+                failed_polls += 1;
+                warn!("poll {failed_polls}/{POLL_FAILURES} failed: {e:#}");
+                tokio::select! {
+                    _ = &mut stop => break,
+                    _ = tokio::time::sleep(POLL) => {}
+                }
+                continue;
+            }
+            Err(e) => {
+                return Err(e.context(format!("{POLL_FAILURES} polls in a row failed")));
+            }
+        };
         let target = match opts.to {
             Some(to) => to.min(head),
             None => head,
@@ -595,6 +618,47 @@ async fn open_sink(
     }
 }
 
+/// The batches named on the command line, against the datasets `names` the run publishes.
+fn check_batches(
+    names: &[String],
+    batches: &[DatasetBatch],
+    lower: &[DatasetBatch],
+    export: bool,
+) -> Result<()> {
+    // A batch serves one index only (`.claude/agent/postage.md`): this is the one place that
+    // sees every dataset's batches together.
+    let mut owner_of: BTreeMap<B256, &str> = BTreeMap::new();
+    for b in batches.iter().chain(lower) {
+        ensure!(
+            names.contains(&b.dataset),
+            "a batch for {}, which this run does not publish",
+            b.dataset
+        );
+        if let Some(other) = owner_of.insert(b.batch, &b.dataset)
+            && other != b.dataset
+        {
+            bail!(
+                "batch {} is named for {other} and for {}: a batch serves one dataset only",
+                b.batch,
+                b.dataset
+            );
+        }
+    }
+    // Without --batch a dataset takes the node's default batch (bee-factory only), which two
+    // datasets would share.
+    if !export {
+        let unnamed: Vec<&String> = names
+            .iter()
+            .filter(|n| !batches.iter().any(|b| &b.dataset == *n))
+            .collect();
+        ensure!(
+            unnamed.len() <= 1,
+            "{unnamed:?} have no --batch: a node's default batch can serve one dataset only"
+        );
+    }
+    Ok(())
+}
+
 /// `ethswarm follow`: opens (or, with `init_from`, starts) the follower's state, a sink and a
 /// dataset for each name, and runs until `args.to` or Ctrl-C.
 pub async fn cli<P: Provider + Clone + 'static>(
@@ -621,15 +685,15 @@ pub async fn cli<P: Provider + Clone + 'static>(
         names.push(n.clone());
     }
     names.sort_by_key(|n| ORDER.iter().position(|o| o == n));
-    for b in args.batches.iter().chain(&args.lower_batches) {
-        ensure!(
-            names.contains(&b.dataset),
-            "a batch for {}, which this run does not publish",
-            b.dataset
-        );
-    }
+    check_batches(
+        &names,
+        &args.batches,
+        &args.lower_batches,
+        args.out.is_some(),
+    )?;
     let state = match (State::load(dir)?, args.init_from) {
-        (Some(s), None) => {
+        // The same --from again (a supervisor restarting the first command line) continues.
+        (Some(s), from) if from.is_none_or(|f| f == s.from) => {
             ensure!(
                 s.chain_id == chain_id && s.owner == signer.address(),
                 "the state in {} is for chain {}, owner {}; this run is for chain {chain_id}, \
@@ -657,9 +721,12 @@ pub async fn cli<P: Provider + Clone + 'static>(
             last: None,
             datasets: BTreeMap::new(),
         },
-        (Some(_), Some(_)) => bail!(
-            "{} holds a follower's state already: --from starts a new window only",
-            dir.display()
+        (Some(s), from) => bail!(
+            "{} holds a follower's state for the window from block {}: --from {} would \
+             start another (use a new state directory)",
+            dir.display(),
+            s.from,
+            from.unwrap_or_default()
         ),
         (None, None) => bail!(
             "no follower state in {}: pass --from <block> to start a new window",
@@ -725,6 +792,152 @@ pub async fn cli<P: Provider + Clone + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dataset whose idle tick returns the records queued in it.
+    struct Stub(Vec<Prepared>);
+
+    impl Dataset for Stub {
+        fn name(&self) -> &'static str {
+            "lc1"
+        }
+        fn resume_from(&self) -> u64 {
+            0
+        }
+        fn block<'a>(
+            &'a mut self,
+            _: &'a Block,
+            _: &'a Sink,
+        ) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn finish<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn state(&self) -> serde_json::Value {
+            serde_json::json!({"queued": self.0.len()})
+        }
+        fn tick<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(std::mem::take(&mut self.0)) })
+        }
+    }
+
+    /// The `HEAD` records an export holds up to its committed length: SOC address and length
+    /// (identifier, signature, span and payload).
+    fn heads(dir: &Path) -> Vec<(B256, usize)> {
+        use crate::addr::export;
+        let committed: u64 = std::fs::read_to_string(dir.join("committed"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut r = export::Records::open(dir, export::FORMAT, 0, committed).unwrap();
+        std::iter::from_fn(|| r.next_record().unwrap())
+            .filter(|r| r.kind == export::HEAD)
+            .map(|r| (r.key, r.data.len()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_record_is_saved_before_it_is_sent_and_sent_once_after_a_crash() {
+        use crate::addr::export::{ExportLog, ExportMeta};
+        let root = std::env::temp_dir().join(format!("follow-wal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, out) = (root.join("state"), root.join("out"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let signer =
+            alloy::signers::local::PrivateKeySigner::from_bytes(&B256::repeat_byte(7)).unwrap();
+        let meta = ExportMeta::new(1, signer.address());
+        let sink = |resume| {
+            Sink::dir(
+                ExportLog::open(&out, &meta, resume).unwrap(),
+                signer.clone(),
+            )
+        };
+        let record = |b| Prepared::new(B256::repeat_byte(b), vec![b; 10]).unwrap();
+        let head = |b| {
+            let address = crate::swarm::soc::soc_address(&B256::repeat_byte(b), &signer.address());
+            (address, 32 + 65 + 8 + 10)
+        };
+        let mut state = State {
+            chain_id: 1,
+            owner: signer.address(),
+            from: 0,
+            last: None,
+            datasets: BTreeMap::new(),
+        };
+
+        // A clean tick: saved, sent, then saved again without it.
+        let mut sets = vec![Published {
+            dataset: Box::new(Stub(vec![record(1)])),
+            sink: sink(None),
+        }];
+        tick(&mut state, &mut sets, &dir).await.unwrap();
+        assert!(
+            State::load(&dir).unwrap().unwrap().datasets["lc1"]
+                .prepared
+                .is_empty()
+        );
+        assert_eq!(heads(&out), [head(1)]);
+
+        // A crash between the save and the send: the record is in the state, not in the export.
+        state
+            .datasets
+            .get_mut("lc1")
+            .unwrap()
+            .prepared
+            .push(record(2));
+        save(&mut state, &sets, &dir).unwrap();
+        drop(sets);
+        assert_eq!(heads(&out).len(), 1);
+
+        // The resumed run opens the export at the saved length and sends exactly that record.
+        let mut state = State::load(&dir).unwrap().unwrap();
+        let len = state.datasets["lc1"].export_len;
+        let sets = vec![Published {
+            dataset: Box::new(Stub(vec![])),
+            sink: sink(len),
+        }];
+        publish_prepared(&mut state, &sets, &dir).await.unwrap();
+        assert_eq!(heads(&out), [head(1), head(2)]);
+        assert!(
+            State::load(&dir).unwrap().unwrap().datasets["lc1"]
+                .prepared
+                .is_empty()
+        );
+        // Nothing left to send: a second resume sends nothing again.
+        publish_prepared(&mut state, &sets, &dir).await.unwrap();
+        assert_eq!(heads(&out).len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_batch_serves_one_dataset_only() {
+        let names = ["tx1".to_string(), "addr1".to_string()];
+        let b = |d: &str, x: u8| DatasetBatch {
+            dataset: d.into(),
+            batch: B256::repeat_byte(x),
+        };
+        check_batches(
+            &names,
+            &[b("tx1", 1), b("addr1", 2)],
+            &[b("addr1", 3)],
+            false,
+        )
+        .unwrap();
+        for (batches, lower) in [
+            (vec![b("tx1", 1), b("addr1", 1)], vec![]),
+            (vec![b("tx1", 1), b("addr1", 2)], vec![b("addr1", 1)]),
+        ] {
+            let err = check_batches(&names, &batches, &lower, false).unwrap_err();
+            assert!(err.to_string().contains("one dataset only"), "{err:#}");
+        }
+        // Two datasets on the node's default batch: refused unless both are exported.
+        assert!(check_batches(&names, &[], &[], false).is_err());
+        assert!(check_batches(&names, &[], &[], true).is_ok());
+        assert!(check_batches(&names, &[b("tx1", 1)], &[], false).is_ok());
+        // A batch for a dataset the run does not publish.
+        assert!(check_batches(&names, &[b("lc1", 1)], &[], true).is_err());
+    }
 
     #[test]
     fn a_record_larger_than_a_soc_is_refused_before_it_is_saved() {
