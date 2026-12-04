@@ -287,7 +287,7 @@ ethswarm --bee http://localhost:1733 --rpc http://127.0.0.1:8645 addr-lookup <ad
   --against-chain --trace-index ~/erigon-data/a1tr/mainnet-month --concurrency 4
 
 # The inspector: heads, slices, buckets and lookups in a browser. Name the nodes: the default
-# list has the unpatched ports, which on the nuc are the DAppNode Bee, not bee-factory
+# list has the unpatched ports, which on the nuc are the standalone mainnet Bee (`bee-mainnet`), not bee-factory
 ethswarm --rpc http://127.0.0.1:8645 serve --owner <owner> --node queen=http://localhost:1733 \
   --node worker1=http://localhost:1735 [--tailscale]
 ```
