@@ -36,14 +36,15 @@ Every change goes through this sequence, in order, with **no step skipped and
 none treated as optional or "only if asked"**. Full text: `.claude/agent/workflow.md`.
 
 1. **Code** — on the designated branch (an embargoed security fix: a local branch, never pushed; see below).
-2. **Review** — run the internal code review on the diff (`/code-review`) and address its findings:
+2. **Review** — first rebase onto the base, so the PR opens without a conflict (a conflicting PR runs
+   no `pull_request` workflow and never gets its claude-review; owner's decision, 2026-12-04, after
+   PR 69). Never rebase an open PR's branch or `feature/<topic>`, nor a branch holding other merges:
+   merge the base in (an open PR: then close and reopen it, or mark a draft ready). Then
+   run the internal code review on the diff (`/code-review`) and address its findings:
    the PR's whole diff against its base (`/code-review medium <base>...HEAD`), from the PR's own
    worktree, at `medium` or higher; the PR description says level, range and findings. A later
    push is reviewed on the commits it adds, never on a merged range of the base.
 3. **PR** — open it without being asked. Base is `main` for a single-PR item, the feature branch for a part of a multi-PR plan.
-   Rebase onto the base first, so it opens without a conflict: a conflicting PR runs no `pull_request`
-   workflow and never gets its claude-review (owner's decision, 2026-12-04, after PR 69). Never rebase
-   an open PR's branch or `feature/<topic>`: merge the base in, then close and reopen.
 4. **Wait for review comments** — and switch PR monitoring on for that PR right after `gh pr create`, without asking (desktop app: `mcp__ccd_pr__set_monitor` with `auto_fix` and `address_comments` true; cloud session: `subscribe_pr_activity`; otherwise whatever the host offers).
 5. **Address the PR comments** — drive the PR to green, answer every comment, keep watching until merged or closed.
 
