@@ -3,50 +3,81 @@
 #
 #   scripts/pr-feedback.sh <pr-number> [owner/repo]
 #
-# Prints the state of the `review` checks, then every review thread whose
-# newest comment is not the author's, then every top-level comment and
-# submitted review body by someone else that is newer (created or edited)
-# than the author's last top-level comment. Nothing listed under the last
-# two headings means nothing waits for an answer. `.claude/agent/workflow.md`,
-# step 4, says when to run it.
+# Prints the state of the `review` checks, then every unresolved review
+# thread whose newest comment is not yours, then every top-level comment and
+# submitted review body by someone else, newest last, marking `new` those
+# created or edited after your last top-level comment. A review summary
+# marked `new`, or one you have not answered yet, gets its answer.
+# `.claude/agent/workflow.md`, step 4, says when to run it.
 #
-# "The author" is the login the session posts as (`gh api user`); where that
-# endpoint is refused (an installation token), the PR's author. A reply the
-# owner posts under that same login counts as the author's: read the threads
-# when the owner may have written in them.
+# "You" is the login the session posts as (GraphQL `viewer`); where that is
+# refused (an installation token), the PR's author. A reply the owner posts
+# under that same login counts as yours: read the threads when the owner may
+# have written in them. Shows the first 100 threads, comments and reviews.
 set -euo pipefail
 
 n=${1:?usage: scripts/pr-feedback.sh <pr-number> [owner/repo]}
 repo=${2:-VesperBats/eth2swarm}
-api="repos/$repo"
+owner=${repo%/*}
+name=${repo#*/}
 
-me=$(gh api user --jq .login 2>/dev/null || true)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# One GraphQL query, so every login is spelled the same way (a bot is
+# `github-actions` here, `github-actions[bot]` in REST).
+gh api graphql -F owner="$owner" -F name="$name" -F n="$n" -f query='
+query($owner: String!, $name: String!, $n: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $n) {
+      author { login }
+      comments(last: 100) { nodes { author { login } createdAt updatedAt body } }
+      reviews(last: 100) { nodes { author { login } submittedAt body } }
+      reviewThreads(first: 100) {
+        nodes {
+          isResolved isOutdated path line originalLine
+          first: comments(first: 1) { nodes { databaseId } }
+          last: comments(last: 1) { nodes { author { login } createdAt body } }
+        }
+      }
+    }
+  }
+}' > "$tmp/pr.json"
+
+me=$(gh api graphql -f query='{ viewer { login } }' --jq .data.viewer.login 2>/dev/null || true)
 if [ -z "$me" ]; then
-  me=$(gh pr view "$n" -R "$repo" --json author --jq .author.login)
+  me=$(jq -r '.data.repository.pullRequest.author.login // empty' "$tmp/pr.json")
 fi
 : "${me:?could not tell which login the session posts as}"
 
 echo "== review checks (as $me)"
-# `gh pr checks` exits non-zero while a check is pending or failing.
-checks=$(gh pr checks "$n" -R "$repo" 2>/dev/null || true)
+# `gh pr checks` exits 8 while a check is pending and 1 when one failed;
+# anything else, or no output at all, is an error of its own.
+set +e
+checks=$(gh pr checks "$n" -R "$repo" 2>"$tmp/checks.err")
+rc=$?
+set -e
+if [ -z "$checks" ] && [ "$rc" -ne 0 ] && [ "$rc" -ne 8 ]; then
+  echo "gh pr checks failed ($rc):" >&2
+  cat "$tmp/checks.err" >&2
+  exit 1
+fi
 grep -i review <<<"$checks" || echo "(no review check on the head yet)"
 
-echo "== review threads whose newest comment is not yours"
-gh api "$api/pulls/$n/comments?per_page=100" --paginate --slurp | jq -r --arg me "$me" '
-  add // []
-  | group_by(.in_reply_to_id // .id)
-  | .[]
-  | (sort_by(.created_at)) as $t
-  | select($t[-1].user.login != $me)
-  | ($t[0]) as $root
-  | "\($root.id) \($root.path):\($root.line // $root.original_line) last by \($t[-1].user.login) at \($t[-1].created_at): \($t[-1].body | split("\n")[0] | .[0:70])"'
+echo "== unresolved review threads whose newest comment is not yours"
+jq -r --arg me "$me" '
+  .data.repository.pullRequest.reviewThreads.nodes[]
+  | select(.isResolved | not)
+  | .last.nodes[0] as $l
+  | select(($l.author.login // "ghost") != $me)
+  | "\(.first.nodes[0].databaseId) \(.path):\(.line // .originalLine)\(if .isOutdated then " (outdated)" else "" end) last by \($l.author.login // "ghost") at \($l.createdAt): \($l.body | split("\n")[0] | .[0:70])"' "$tmp/pr.json"
 
-echo "== top-level comments and review bodies newer than your last top-level comment"
-issues=$(gh api "$api/issues/$n/comments?per_page=100" --paginate --slurp)
-reviews=$(gh api "$api/pulls/$n/reviews?per_page=100" --paginate --slurp)
-jq -rn --arg me "$me" --argjson i "$issues" --argjson r "$reviews" '
-  ([$i | add // [] | .[] | {who: .user.login, at: ([.created_at, .updated_at] | max), body}]
-   + [$r | add // [] | .[] | select((.body // "") != "") | {who: .user.login, at: .submitted_at, body}]) as $all
+echo "== top-level comments and review bodies by others (new = after your last top-level comment)"
+jq -r --arg me "$me" '
+  .data.repository.pullRequest as $pr
+  | ([$pr.comments.nodes[] | {who: (.author.login // "ghost"), at: .createdAt, seen: ([.createdAt, .updatedAt] | max), body}]
+     + [$pr.reviews.nodes[] | select((.body // "") != "")
+        | {who: (.author.login // "ghost"), at: .submittedAt, seen: .submittedAt, body}]) as $all
   | ([$all[] | select(.who == $me) | .at] | max // "") as $mine
-  | $all[] | select(.who != $me and .at > $mine)
-  | "\(.at) \(.who): \(.body | split("\n")[0] | .[0:70])"'
+  | $all | sort_by(.seen) | .[] | select(.who != $me)
+  | "\(if .seen > $mine then "new " else "    " end)\(.seen) \(.who): \(.body | split("\n")[0] | .[0:70])"' "$tmp/pr.json"

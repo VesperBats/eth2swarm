@@ -66,14 +66,16 @@ step skipped and none treated as optional or "only if asked"**:
    ```bash
    scripts/pr-feedback.sh <n>
    ```
-   It prints the `review` checks, every review thread whose newest comment
-   is not yours, and every top-level comment or submitted review body by
-   someone else that is newer, created or edited, than your last top-level
-   comment: the reviewer's summary among them, which gets one top-level
-   answer quoting each of its points (`pull-requests.md`). A reply by anyone
-   else, the reviewer included, answers nothing; one the owner posts under
-   your login looks like yours, so read the threads where the owner may
-   have written. If anything is listed, step 5 starts now, in this turn. If
+   It prints the `review` checks, every unresolved review thread whose
+   newest comment is not yours, and every top-level comment or submitted
+   review body by someone else, marking `new` those created or edited after
+   your last top-level comment. The reviewer's summary is among them; it
+   gets one top-level answer quoting each of its points (`pull-requests.md`),
+   so a summary marked `new`, or one you never quoted, waits for you. A
+   reply by anyone else, the reviewer included, answers nothing; one the
+   owner posts under your login looks like yours, so read the threads where
+   the owner may have written. If a thread or a summary waits for you,
+   step 5 starts now, in this turn. If
    the `review` check is still running, the turn may end, saying so: the
    next wake, whatever it is, begins with the script. A review that
    finished and posted neither inline comments nor a summary, or whose
