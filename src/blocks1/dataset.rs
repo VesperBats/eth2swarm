@@ -230,7 +230,10 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
     async fn end(&mut self, sink: &Sink) -> Result<Vec<Prepared>> {
         let mut stop = self.stop.clone();
         tokio::select! {
-            // First: one that has nothing to wait for returns before a Ctrl-C is looked at.
+            // First: an end with nothing to do (no --end, ended, stopped before --to) returns
+            // before a Ctrl-C is looked at. Any real end asks the node first, so a Ctrl-C
+            // pressed before it abandons it: the user asked to stop. Dropped mid-store, a Bee
+            // writer warns that its uploads stopped.
             biased;
             r = self.end_now(sink) => r,
             Ok(_) = stop.wait_for(|s| *s) => {

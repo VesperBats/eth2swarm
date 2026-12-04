@@ -116,8 +116,8 @@ Each dataset is constructed (`follow::open_dataset`) from an `OpenDataset`: the 
 the Bee node (`None` for an export), the beacon node of `--beacon` (one flag for every
 dataset that reads the consensus layer), chain id, signer, the window's first block, the
 block the window ends after for good (`--to` with `--end`, for a dataset that ends there in
-its `finish`: blocks1's end record), the follower's Ctrl-C flag (a dataset waiting in its
-`finish` gives up on it), its saved
+its `finish`: blocks1's end record), the follower's Ctrl-C flag (a dataset may cut its
+`finish` short on it: blocks1 abandons its end, before or during it), its saved
 `state()` (or none, for a new index), and a work directory of its own, `<state dir>/<name>/`, for whatever it keeps between blocks (tx1's
 entry log for its merges) and for its sort runs. (`follow` has no `--sort-dir` and no
 sort-buffer flag yet: addr1 sorts in its work directory with `addr-import`'s defaults, a
