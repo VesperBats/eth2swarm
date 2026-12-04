@@ -1,7 +1,7 @@
 # Transaction-hash index `tx1` (design)
 
-Status: **records, slice builder, reader and conformance vectors implemented** (`src/tx/`,
-2026-12-03); publishing through the follower pending. Milestone M3 of
+Status: **records, slice builder, reader, conformance vectors and publishing through the
+follower (`ethswarm follow --datasets tx1`) implemented** (`src/tx/`, 2026-12-04). Milestone M3 of
 [explorer-follower-plan.md](explorer-follower-plan.md). Figures are estimates unless a
 source says *measured*.
 
@@ -223,7 +223,11 @@ An index from genesis and the explorer's week answer the same way; only `S` diff
   (`address-index.md`, *Slices and covers*; the follower's *Resume*).
 - **In the follower** (M1), tx1 is published per unit after blocks1 has the unit's blocks
   and before addr1, so a hit always names a block a client can already fetch. Like addr1 it
-  appears up to one unit, about 13 minutes, after blocks1.
+  appears up to one unit, about 13 minutes, after blocks1. One exception: a window whose
+  `--from` lies inside a unit. tx1 starts at that unit (`S·U`) and fetches its blocks before
+  `--from` itself, while blocks1 starts at `--from`. So for up to 63 blocks a hit names a
+  block blocks1 does not hold, and a reader that drops it sees a miss. The plan's windows
+  start on a unit boundary, where the two starts agree; addr1's backfill behaves the same.
 - **Bounded memory.** `tx-slice` builds a slice from the blocks. The follower keeps the
   entries of every block it took in an append-only log in its work directory and builds
   units and merges from that log, without fetching blocks again; the log takes 44 bytes per

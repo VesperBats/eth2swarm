@@ -586,6 +586,49 @@ echo "$OUT" | tail -1 | grep -q "from block 64 " || { echo "FAIL: the followed i
 rm -rf "$FW_ROOT" "$FW_STATE"
 echo "ok: the follower streamed addr1 to Bee, and the index verifies through $READ_BEE"
 
+echo "== explorer follower: tx1 from inside a unit, beside addr1, and its origin guards"
+# tx1 from block 64 and from block 84, inside unit 1: the lead-in fetches blocks 64..=83
+# itself, so the two exports are equal. Then tx1 and addr1 in one window: each export equals
+# the one its dataset writes alone. Exports only, no Bee node.
+TX_KEY=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+TX_ROOT=$(mktemp -d)
+tx() {
+  $BIN --bee http://127.0.0.1:9 follow --key "$TX_KEY" --state "$TX_ROOT/$1-state" \
+    --out "$TX_ROOT/$1-out" --to 191 "${@:2}"
+}
+tx_same() {
+  for f in "$TX_ROOT/$1-out/$3"/*; do
+    cmp -s "$f" "$TX_ROOT/$2-out/$3/$(basename "$f")" \
+      || { echo "FAIL: the $3 export of $2 differs from $1's in $(basename "$f")"; exit 1; }
+  done
+}
+OUT=$(tx unit --datasets tx1 --from 64 2>&1) || { echo "FAIL: follow tx1 from 64"; echo "$OUT"; exit 1; }
+OUT=$(tx inside --datasets tx1 --from 84 2>&1) || { echo "FAIL: follow tx1 from 84"; echo "$OUT"; exit 1; }
+tx_same unit inside tx1
+OUT=$(tx both --datasets tx1,addr1 --from 64 "${TRACE_FLAG[@]}" 2>&1) \
+  || { echo "FAIL: follow tx1,addr1"; echo "$OUT"; exit 1; }
+tx_same unit both tx1
+OUT=$(tx addr --datasets addr1 --from 64 "${TRACE_FLAG[@]}" 2>&1) \
+  || { echo "FAIL: follow addr1 (tx1's neighbour)"; echo "$OUT"; exit 1; }
+tx_same addr both addr1
+echo "ok: tx1 from inside a unit equals tx1 from its start, and tx1 beside addr1 equals each alone"
+# Streamed to Bee, then two refusals under the same key: a new tx1 index on Bee (its origin
+# is there), and the upload of a tx1 export of another window (another origin).
+OUT=$($BIN --bee "$UPLOAD_BEE" follow --key "$TX_KEY" --state "$TX_ROOT/bee-state" --datasets tx1 \
+  --from 64 --to 191 2>&1) || { echo "FAIL: follow tx1 to $UPLOAD_BEE"; echo "$OUT"; exit 1; }
+if OUT=$($BIN --bee "$UPLOAD_BEE" follow --key "$TX_KEY" --state "$TX_ROOT/bee2-state" \
+  --datasets tx1 --from 128 --to 191 2>&1); then
+  echo "FAIL: a second tx1 index under the same key was started on Bee"; exit 1
+fi
+echo "$OUT" | grep -q "already published a tx1 index" || { echo "FAIL: unexpected refusal: $OUT"; exit 1; }
+OUT=$(tx other --datasets tx1 --from 128 2>&1) || { echo "FAIL: follow tx1 from 128"; echo "$OUT"; exit 1; }
+if OUT=$($BIN --bee "$UPLOAD_BEE" addr-upload "$TX_ROOT/other-out/tx1" 2>&1); then
+  echo "FAIL: addr-upload sent a tx1 export with another origin"; exit 1
+fi
+echo "$OUT" | grep -q "with another origin" || { echo "FAIL: unexpected refusal: $OUT"; exit 1; }
+rm -rf "$TX_ROOT"
+echo "ok: tx1 streamed to Bee; a second tx1 index and another window's tx1 export under its key are refused"
+
 echo "== postage batches by lifetime: lower slices go to the batch that expires soonest after them"
 # Two lower batches on the upload node: one at the minimum validity (about 17,500 s on
 # bee-factory) and a long one. A dev chain is short, so --slot-secs 78 stretches a unit to
