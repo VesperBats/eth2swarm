@@ -3,7 +3,18 @@
 //! finalized header the light client verified; then its body and receipts against it.
 //!
 //! The reader never probes: it reads a period or group record only once a record put after
-//! it is known to exist (a header record of a later period or group, or the end record).
+//! it is known to exist (a header record of a later period or group, or the end record). One
+//! read rests on less: the origin, read with the trusted block's header record. The origin is
+//! put right after the first header record, so while the trusted block is the dataset's first
+//! block, the origin may be missing for the time of one `put_record`; that read fails, and the
+//! caller tries again.
+//!
+//! Every header verified, by either path, is kept (number, hash and parent hash) for the
+//! reader's lifetime, and a later walk starts from the nearest one above its block instead of
+//! from the trusted block: verifying the newest blocks one by one walks each block once.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 use alloy::consensus::{Header, ReceiptEnvelope};
 use alloy::primitives::{Address, B256, keccak256};
@@ -32,6 +43,8 @@ pub struct Trusted<'a> {
     /// verified (`F_k` of `docs/blocks1.md`, *No head record*), or the last block of an ended
     /// dataset ([`Reader::ended`]).
     finalized: (u64, B256),
+    /// The parent hash its header names: where a walk from it goes on.
+    finalized_parent: B256,
     /// `block_summary_root` of every `historical_summaries` entry, from Capella's period on.
     block_summary_roots: &'a [B256],
     /// Every period up to this one has its record out (`None`: none known yet).
@@ -64,7 +77,12 @@ pub struct Reader<S> {
     owner: Address,
     chain_id: u64,
     eras: BeaconEras,
+    /// Headers verified so far: number → (hash, parent hash).
+    verified: Mutex<BTreeMap<u64, (B256, B256)>>,
 }
+
+/// The most headers a reader keeps verified; past it, it starts over.
+const VERIFIED_MAX: usize = 1 << 16;
 
 impl<S: ChunkSource> Reader<S> {
     pub fn new(src: S, owner: Address, chain_id: u64) -> Result<Self> {
@@ -73,7 +91,17 @@ impl<S: ChunkSource> Reader<S> {
             owner,
             chain_id,
             eras: BeaconEras::for_chain(chain_id)?,
+            verified: Mutex::default(),
         })
+    }
+
+    /// Keeps a verified header.
+    fn keep(&self, n: u64, hash: B256, parent: B256) {
+        let mut v = self.verified.lock().expect("not poisoned");
+        if v.len() >= VERIFIED_MAX {
+            v.clear();
+        }
+        v.insert(n, (hash, parent));
     }
 
     /// The payload of the owner's SOC `id`, its signature checked.
@@ -154,8 +182,10 @@ impl<S: ChunkSource> Reader<S> {
         // and the trusted block's own once the dataset has ended.
         let at = self.period_of(&header)?;
         let periods_known = if ended { Some(at) } else { at.checked_sub(1) };
+        self.keep(finalized.0, hash, header.parent_hash);
         Ok(Trusted {
             finalized,
+            finalized_parent: header.parent_hash,
             block_summary_roots,
             periods_known,
             first_block: self.origin().await?.first_block,
@@ -232,6 +262,7 @@ impl<S: ChunkSource> Reader<S> {
                     })?;
                 let (rec, leaf) = self.period_entry(period, slot).await?;
                 self.check_entry(&rec, &leaf, n, &hash, slot, root)?;
+                self.keep(n, hash, header.parent_hash);
                 return Ok(Verified {
                     hash,
                     header,
@@ -240,12 +271,8 @@ impl<S: ChunkSource> Reader<S> {
                 });
             }
         }
-        let walked = self.walk(trusted.finalized, n).await?;
-        ensure!(
-            walked == hash,
-            "block {n}: header record hashes to {hash}, the chain from the finalized block \
-             says {walked}"
-        );
+        self.walk(trusted, n, hash).await?;
+        self.keep(n, hash, header.parent_hash);
         Ok(Verified {
             hash,
             header,
@@ -304,21 +331,25 @@ impl<S: ChunkSource> Reader<S> {
             .with_context(|| format!("block {n}"))
     }
 
-    /// The hash of block `n`, from walking parent hashes back from `from` (a number and a hash
-    /// the caller trusts), through group files where the group is complete and header records
-    /// elsewhere.
-    pub async fn walk(&self, from: (u64, B256), n: u64) -> Result<B256> {
-        let (mut at, want) = from;
-        ensure!(n <= at, "a walk from block {at} back to {n}");
-        let (_, header, hash) = self.record(at).await.with_context(|| {
-            format!("block {at}, where the walk starts, is not in blocks1 (yet)")
-        })?;
+    /// Checks that block `n` (between the dataset's first block and the trusted one) is
+    /// `want`, walking parent hashes back from the nearest verified header above it (the
+    /// trusted block at the latest), through group files where the group is complete and
+    /// header records elsewhere. Every header passed is kept as verified.
+    async fn walk(&self, trusted: &Trusted<'_>, n: u64, want: B256) -> Result<()> {
+        let (top, top_hash) = trusted.finalized;
         ensure!(
-            hash == want,
-            "header record {at} hashes to {hash}, the trusted hash is {want}"
+            (trusted.first_block..=top).contains(&n),
+            "a walk from block {top} back to {n}"
         );
-        // The hash of block `at`, and the parent hash it names.
-        let (mut hash, mut parent) = (hash, header.parent_hash);
+        let start = self
+            .verified
+            .lock()
+            .expect("not poisoned")
+            .range(n..)
+            .next()
+            .map(|(m, (h, p))| (*m, *h, *p));
+        let (mut at, mut hash, mut parent) =
+            start.unwrap_or((top, top_hash, trusted.finalized_parent));
         while at > n {
             let before = at - 1;
             let group = before / GROUP_BLOCKS;
@@ -341,11 +372,14 @@ impl<S: ChunkSource> Reader<S> {
                              {parent}"
                         );
                         (at, hash, parent) = (number, h_hash, h.0.parent_hash);
+                        self.keep(at, hash, parent);
                         if at == n {
                             break;
                         }
                     }
                 }
+                // Block `n`'s own record is the caller's: compared, not read again.
+                None if before == n => (at, hash) = (n, parent),
                 None => {
                     let (_, header, h) = self.record(before).await?;
                     ensure!(
@@ -353,10 +387,16 @@ impl<S: ChunkSource> Reader<S> {
                         "header record {before} hashes to {h}, its child names {parent}"
                     );
                     (at, hash, parent) = (before, h, header.parent_hash);
+                    self.keep(at, hash, parent);
                 }
             }
         }
-        Ok(hash)
+        ensure!(
+            hash == want,
+            "block {n}: header record hashes to {want}, the chain from the finalized block \
+             says {hash}"
+        );
+        Ok(())
     }
 
     /// The headers of group `group`, oldest first, with their hashes; numbered as the record
@@ -528,11 +568,11 @@ mod tests {
         p: &mut Publisher,
     ) -> B256 {
         let (entries, root) = period(hashes);
-        let planned = p.period(1_700, &entries).unwrap();
-        p.commit(planned.state.clone());
-        store.put(signer, planned);
         let n = FIRST + hashes.len() as u64;
         let (h, b) = block(n, SLOT0 + SLOTS_PER_PERIOD, *hashes.last().unwrap());
+        let planned = p.period(&h, 1_700, &entries).unwrap();
+        p.commit(planned.state.clone());
+        store.put(signer, planned);
         let planned = p.block(&h, &b, &[]).unwrap();
         p.commit(planned.state.clone());
         store.put(signer, planned);
@@ -543,8 +583,19 @@ mod tests {
     #[tokio::test]
     async fn walks_through_groups_and_records() {
         let (store, signer, hashes, _) = chain();
-        let r = reader(&store, &signer);
         let top = (FIRST + 199, hashes[199]);
+        // A group record known to exist and missing is a failure, not a reason to probe on.
+        let gone = Store(Arc::new(Mutex::new(store.0.lock().unwrap().clone())));
+        gone.remove_soc(signer.address(), group_id(1, (FIRST + 100) / GROUP_BLOCKS));
+        let r = reader(&gone, &signer);
+        let trusted = r.trusted(top, false, &[]).await.unwrap();
+        assert!(r.verify(FIRST + 40, &trusted).await.is_err());
+        // Above the missing group: header records only.
+        let v = r.verify(FIRST + 170, &trusted).await.unwrap();
+        assert_eq!((v.hash, v.by), (hashes[170], By::Walk));
+
+        let r = reader(&store, &signer);
+        let trusted = r.trusted(top, false, &[]).await.unwrap();
         for n in [
             FIRST + 199,
             FIRST + 150,
@@ -553,18 +604,18 @@ mod tests {
             FIRST + 33,
             FIRST,
         ] {
-            let got = r.walk(top, n).await.unwrap();
-            assert_eq!(got, hashes[(n - FIRST) as usize], "block {n}");
+            let v = r.verify(n, &trusted).await.unwrap();
+            assert_eq!(v.hash, hashes[(n - FIRST) as usize], "block {n}");
         }
-        // A group record known to exist and missing is a failure, not a reason to probe on.
-        store.remove_soc(signer.address(), group_id(1, (FIRST + 100) / GROUP_BLOCKS));
-        assert!(r.walk(top, FIRST + 40).await.is_err());
-        // From a hash the record does not have.
-        assert!(r.walk((top.0, B256::ZERO), FIRST).await.is_err());
-        let trusted = r.trusted(top, false, &[]).await.unwrap();
-        // Above the missing group: header records only.
-        let v = r.verify(FIRST + 170, &trusted).await.unwrap();
-        assert_eq!((v.hash, v.by), (hashes[170], By::Walk));
+        // Every header passed is kept: with the groups gone now, the blocks walked before
+        // still verify.
+        for g in 0..4 {
+            store.remove_soc(signer.address(), group_id(1, FIRST / GROUP_BLOCKS + g));
+        }
+        assert_eq!(
+            r.verify(FIRST + 40, &trusted).await.unwrap().hash,
+            hashes[40]
+        );
         assert!(r.body(&v).await.unwrap().transactions.is_empty());
         assert!(r.receipts(&v).await.unwrap().is_empty());
         assert_eq!(r.origin().await.unwrap().first_block, FIRST);
@@ -653,10 +704,10 @@ mod tests {
         let (entries, root) = period(&hashes);
         let summaries = summaries(root);
         assert!(r.ended(&summaries).await.is_err());
-        let planned = p.period(1_700, &entries).unwrap();
+        let (next, _) = block(FIRST + 200, SLOT0 + SLOTS_PER_PERIOD, hashes[199]);
+        let planned = p.period(&next, 1_700, &entries).unwrap();
         p.commit(planned.state.clone());
         store.put(&signer, planned);
-        let (next, _) = block(FIRST + 200, SLOT0 + SLOTS_PER_PERIOD, hashes[199]);
         store.put(&signer, p.end(&next).unwrap());
 
         // Not usable until the light client lists the last period as closed.
