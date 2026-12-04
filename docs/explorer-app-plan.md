@@ -53,7 +53,8 @@ Pages: **home** (the newest 10 blocks) → **block** → **transaction** → **a
 | ENS through eth.limo | `https://eth2swarm.eth.limo/` | An origin of its own. eth.limo resolves the name's Swarm contenthash and serves the manifest: `justdeploy.eth.limo`, a Swarm site, came back `200`, `text/html`, with a CSP of `frame-ancestors 'self'` only, so wasm and cross-origin fetches are not restricted, and with `swarm-feed-index`, so eth.limo resolves a feed manifest too (*measured* 2026-12-04). |
 | A Bee node's `/bzz` | `http://localhost:1633/bzz/<ref>/` | The manifest's index document is `index.html`. The page sits below a path, not at the root, and **on the node's origin, shared with every other Swarm site** opened through it (*Shared origins*). |
 | The public gateway's `/bzz` | `https://api.gateway.ethswarm.org/bzz/<ref>/` | Not usable until the site is reviewed: for an unreviewed site the gateway answers `302` to `https://bzz.link/forbidden?hash=<ref>` (*measured* with `justdeploy.eth`'s manifest, 2026-12-04). Shared origin as above once allowed. |
-| ENS-aware browsers | `eth2swarm.eth` | Native `.eth` resolution in browsers is mostly for IPFS; Swarm support is not assumed. `ens://` is not a scheme any browser handles. |
+| Freedom Browser | `bzz://eth2swarm.eth/` | Loaded through Freedom's own Swarm node (Ant, since Freedom 0.8.0). The origin stays `bzz://eth2swarm.eth`, the app's own across releases, so IndexedDB is kept (*Freedom Browser*). |
+| Other ENS-aware browsers | `eth2swarm.eth` | Native `.eth` resolution in browsers is mostly for IPFS; Swarm support is not assumed. `ens://` is not a scheme any browser handles. |
 | A dev server | `http://localhost:<port>/` | For development. `file:` does not work: Chrome refuses module scripts and `new Worker()` from `file:` without a flag. |
 
 The manifest holds `index.html`, the JavaScript bundle, the wasm module and a favicon, all
@@ -82,12 +83,47 @@ verified data lasts one page session.
 The site's origin is not necessarily a Bee API (eth.limo serves the site but is not assumed
 to proxy `/chunks`). The app chooses its data node in this order:
 
+0. In Freedom Browser (`window.swarm?.isFreedomBrowser === true`), the browser's own
+   node through `window.swarm` (*Freedom Browser*, below), falling back to the steps
+   below while it refuses.
 1. The setting saved in IndexedDB (on an origin of its own), or a `node=` URL parameter
    the user has accepted for this session (*Routes*).
 2. The page's own origin, if it was loaded from `…/bzz/<ref>/` (a Bee node or a gateway
    that serves `/bzz` usually serves `/chunks` and `/bytes` too): one `GET /health` (or a
    known chunk) decides.
 3. The public gateway, `https://api.gateway.ethswarm.org` (bee-js's `SWARM_GATEWAY_URL`).
+
+### Freedom Browser
+
+[Freedom Browser](https://github.com/solardev-xyz/freedom-browser) runs its own Swarm node
+(Ant, a Rust light node, bundled since 0.8.0) and serves `bzz://<name or ref>/` through it.
+Read from its `docs/swarm-provider-api.md` and `docs/protocols/swarm.md` at `177df66`
+(2026-12-03):
+
+- **The page cannot reach the node's HTTP API.** Requests from web content to
+  `localhost:1633` and to Ant's own port (11633) are blocked, and `bzz://` serves only
+  `GET`/`HEAD` of a manifest's paths, not `/chunks` or `/bytes`. So the app does not use Ant
+  by itself: it has to ask for it.
+- **`window.swarm` is the way in.** Its read methods need no grant and show no prompt:
+  `swarm_readChunk` (a content-addressed chunk, checked against its address),
+  `swarm_readSingleOwnerChunk` (returns payload, span, owner, identifier and signature, the
+  signature checked), and `swarm_readData` (a whole file, as `/bytes`). The wasm module
+  checks what they return again, as it does for any node, so trust is unchanged.
+- **It must be switched on:** with *Settings → Advanced → Enable Identity & Wallet* off,
+  every call fails with `4900`. The app then reads from the gateway and says that
+  enabling it would read through the user's own node.
+- **Read budget per origin and 60 s:** 120 requests and 512 KiB without a connection,
+  600 requests and 5 MiB once the origin is connected (`swarm_requestAccess`, one prompt per
+  origin). A block page reads about 280 KB of body and receipts, so without a connection
+  the budget holds about one block page a minute. The app therefore asks for the connection
+  once, from the settings panel or on the first `rate_limited`, and while a window is spent
+  it reads from the gateway.
+
+So: in Freedom the app reads through Ant by default, with no gateway and no Local Network
+Access prompt, as long as Identity & Wallet is on; with more than a block page a minute it
+needs the one connection prompt.
+
+### Local nodes
 
 A local node (`http://localhost:1633`, Bee or `antd`) is **opt-in** from the settings
 panel, not probed on load: Chrome's Local Network Access asks the user before a public
@@ -542,11 +578,11 @@ Within M7 and M8 of the follower plan:
 ## Owner decisions
 
 1. **Routing:** hash routes. *Decided 2026-12-04 (owner).*
-2. **Default data node:** the public gateway, with a local node opt-in (proposed), or a
-   local node first, with the gateway as fallback.
-3. **Where the wasm readers live:** a new no-I/O crate in this repository (proposed: the
-   formats are specified and tested here), or in Myotis next to `myotis-addr1`, under
-   Myotis's review rules.
+2. **Default data node:** the public gateway, with a local node opt-in; in Freedom
+   Browser its own node through `window.swarm` (*Freedom Browser*). *Decided 2026-12-04
+   (owner).*
+3. **Where the wasm readers live:** a new no-I/O crate in this repository. *Decided
+   2026-12-04 (owner): here for now; it may move to Myotis once it has matured.*
 4. **Dataset proposals G1–G3:** G1 for the first week run (proposed: lc1 kept running
    after the week, for as long as the explorer should open, and the end record; without
    them the week is unreadable within an hour of the stop), G2 after it, G3 not now.
