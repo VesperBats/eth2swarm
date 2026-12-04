@@ -370,7 +370,7 @@ impl std::error::Error for WrongReceipts {}
 /// Whether [`fetch_with_retry`] asks again: a transport failure, or receipts that did not
 /// match the block ([`WrongReceipts`]). The answer that is kept is still checked against the
 /// header.
-fn is_retryable(e: &anyhow::Error) -> bool {
+pub(crate) fn is_retryable(e: &anyhow::Error) -> bool {
     is_transport_failure(e) || is_wrong_receipts(e)
 }
 
@@ -379,7 +379,7 @@ fn is_wrong_receipts(e: &anyhow::Error) -> bool {
 }
 
 /// The attempts allowed for error `e` and the pause after attempt `attempt` (from 1).
-fn retry_policy(e: &anyhow::Error, attempt: u32) -> (u32, std::time::Duration) {
+pub(crate) fn retry_policy(e: &anyhow::Error, attempt: u32) -> (u32, std::time::Duration) {
     if is_wrong_receipts(e) {
         (
             RECEIPT_ATTEMPTS,

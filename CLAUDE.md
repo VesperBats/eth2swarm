@@ -13,7 +13,8 @@ A rule is changed or added in its `.claude/agent/` file AND in its summary here,
 in the same commit; an edit to only one of the two is incomplete. The files
 live under `.claude/` because `claude-review` restores that tree, like this
 file, from the PR's base branch: a PR cannot edit the rules it is reviewed
-against. Do not move them out of `.claude/`, and not into `.claude/rules/`
+against, unless it also edits `.github/workflows/`, whose diff a person reads
+before trusting the review. Do not move them out of `.claude/`, and not into `.claude/rules/`
 (loaded on every request).
 
 | Before you…                                                                 | Read in full                      |
@@ -139,7 +140,10 @@ mechanics below.
   behaviour; the merge queue always runs it) and `claude-review`. Run the
   cargo checks locally before opening a PR too. Until the owner has added the `CLAUDE_CODE_OAUTH_TOKEN` secret, `claude-review`'s
   fallback job is red with no review: state that as the blocker. A PR whose
-  base branch has no `claude-review.yml` gets no review run at all: say so,
-  it is reviewed by hand.
+  merge with its base has no `claude-review.yml` on the `pull_request`
+  trigger gets no review run at all: say so, it is reviewed by hand. Nor does
+  one that conflicts with its base: resolve the conflict, then close and
+  reopen it for its review. A PR that edits `.github/workflows/` runs its own
+  copy of the reviewer: say so, and leave that diff to the owner.
 - **External / fork PRs are reviewed MANUALLY**: never wire them into the CI
   reviewer, and never build or run a fork tree locally.

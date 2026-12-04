@@ -457,7 +457,7 @@ impl Bee {
 }
 
 #[derive(Debug)]
-enum ReadError {
+pub(crate) enum ReadError {
     TooLarge(usize),
     Transport(reqwest::Error),
 }
@@ -481,7 +481,10 @@ impl std::error::Error for ReadError {
 }
 
 /// Read a response body, refusing more than `max` bytes.
-async fn read_capped(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, ReadError> {
+pub(crate) async fn read_capped(
+    mut resp: reqwest::Response,
+    max: usize,
+) -> Result<Vec<u8>, ReadError> {
     let mut body = Vec::new();
     while let Some(part) = resp.chunk().await.map_err(ReadError::Transport)? {
         if body.len() + part.len() > max {
@@ -494,7 +497,7 @@ async fn read_capped(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>,
 
 /// At most [`ERROR_BODY_MAX`] bytes of an error response's body, for a message; the rest is
 /// never read (dropping the response closes the connection).
-async fn error_body(mut resp: reqwest::Response) -> String {
+pub(crate) async fn error_body(mut resp: reqwest::Response) -> String {
     let mut body = Vec::new();
     while body.len() < ERROR_BODY_MAX {
         match resp.chunk().await {
