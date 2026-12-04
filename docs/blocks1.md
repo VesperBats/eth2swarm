@@ -1,8 +1,7 @@
 # blocks1: blocks and receipts on Swarm (spec)
 
-Status: **records, lean receipts, beacon branch checks, the publisher, the reader and the
-period builder built** (2026-12-04); blocks1 as a follower dataset follows in the last part.
-Milestone M2 of the
+Status: **built** (2026-12-04): records, lean receipts, beacon branch checks, the publisher,
+the reader, the period builder and blocks1 as a dataset of `ethswarm follow`. Milestone M2 of the
 [explorer plan](explorer-follower-plan.md). Figures are estimates unless marked *measured*.
 
 blocks1 stores every block's header, body and receipts on Swarm, so that a client finds a
@@ -391,13 +390,32 @@ hand, never earlier: it is permanent, and a block of the period published after 
 never be proven by it.
 
 **Beacon source.** Step 6 needs every beacon block of the period by slot (the beacon API's
-`/eth/v2/beacon/blocks/<slot>`, SSZ), hashed into the branches above. That means hash tree
-roots of every fork's `BeaconBlockBody`: a schema-driven SSZ hasher of its own
+`/eth/v2/beacon/blocks/<slot>`, SSZ, 16 at a time), hashed into the branches above. That
+means hash tree roots of every fork's `BeaconBlockBody`, from a schema per fork
 (`src/blocks1/ssz.rs`, the owner's choice of 2026-12-03 over an existing crate or Myotis's
 `myotis-consensus` grown to full block bodies), checked against one mainnet block of each
-fork. The beacon node itself is the plan's owner decision 4. The follower checks each beacon block's
-`execution_payload.block_hash` against the header it published for that slot, and the
-period's `block_roots` against the finalized state's, before it writes anything.
+fork. The beacon node is the follower's `--beacon`, which blocks1 needs, and
+it must serve Lodestar's `/eth/v1/lodestar/states/finalized/historical_summaries`, as for
+`lc1` (the plan's owner decision 4). The follower checks each beacon block's
+`execution_payload.block_hash` against the hash of the block it published there (read back
+from the execution node, the last one checked against the state), and the period's
+`block_roots` against the finalized state's `block_summary_root`, before it writes anything.
+The state may lag the block that closes the period by a few epochs; the follower waits for it
+(an hour at most, then it stops and a restart tries again).
+
+At start-up the follower checks blocks1's table of the chain (`BeaconEras`: genesis time,
+slot length, Capella's period, each fork's first slot) against the beacon node's
+`/eth/v1/config/spec` and `/eth/v1/beacon/genesis`, and refuses a node that schedules a fork
+blocks1 does not hash yet (Gloas, or any after Fulu).
+
+**Ending a window.** The stop for good is a bounded run: `--to` names the last block. After
+publishing it, blocks1 waits for block `--to + 1` to be finalized. If that block is in a later
+period, blocks1 does step 6 for the last period and puts the end record; if not, `--to` is
+not a period's last block, and the run stops with an error naming the first slot of the next
+period, so that a run with a later `--to` ends it. An ended dataset is handed no more blocks.
+
+**Write-once.** A new blocks1 streamed to Bee is refused when the key's origin record exists
+already; an export is checked the same way by `addr-upload` before its first upload.
 
 **Resume.** The state file keeps the origin; the last block published, with its hash and
 period; the headers of the open group; the first block and the slots of the blocks the

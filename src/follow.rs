@@ -528,9 +528,11 @@ pub struct OpenDataset<'a, P> {
     /// `<state dir>/<dataset>/`, created.
     pub work_dir: PathBuf,
     /// `--beacon`: a beacon node's REST API.
-    #[expect(dead_code, reason = "read by blocks1 and lc1 (explorer M2, M6)")]
     pub beacon: Option<&'a alloy::transports::http::reqwest::Url>,
     pub concurrency: usize,
+    /// `--to`: a bounded run's last block. A dataset that ends for good there (blocks1's end
+    /// record) does so in its `finish` once it has published this block.
+    pub to: Option<u64>,
 }
 
 /// The datasets this build publishes. Each milestone adds its own (M2 blocks1, M3 tx1, M5
@@ -542,6 +544,7 @@ async fn open_dataset<P: Provider + Clone + 'static>(
     args: &FollowArgs,
 ) -> Result<Box<dyn Dataset>> {
     match name {
+        "blocks1" => Ok(Box::new(crate::blocks1::dataset::Blocks1::open(o).await?)),
         "addr1" => Ok(Box::new(
             crate::addr::dataset::Addr1::open(o, sink, args.traces).await?,
         )),
@@ -756,6 +759,7 @@ pub async fn cli<P: Provider + Clone + 'static>(
                 work_dir,
                 beacon: args.beacon.as_ref(),
                 concurrency: args.concurrency,
+                to: args.to,
             },
             &sink,
             &args,

@@ -529,16 +529,33 @@ fn check(rec: &Record, owner: &Address) -> Result<Option<SignedSoc>> {
     }
 }
 
+/// The identifier of a dataset's origin record, for the datasets whose records are
+/// write-once (`docs/explorer-follower-interfaces.md`, "Rules"); `None` for the others.
+fn origin_identifier(meta: &ExportMeta) -> Option<B256> {
+    match meta.dataset.as_str() {
+        ADDR1 => Some(origin_id(meta.chain_id)),
+        "blocks1" => Some(crate::blocks1::layout::origin_id(meta.chain_id)),
+        _ => None,
+    }
+}
+
 /// Refuses an export whose key already published another index: if Bee has a chunk at the
 /// origin's address, it must be this export's origin (a repeated upload). Bee 2.8.3 answers a
 /// missing and an unretrievable chunk alike, so only a chunk that comes back is conclusive.
-async fn check_origin(bee: &Bee, dir: &Path, meta: &ExportMeta, committed: u64) -> Result<()> {
-    let address = soc_address(&origin_id(meta.chain_id), &meta.owner);
+async fn check_origin(
+    bee: &Bee,
+    dir: &Path,
+    meta: &ExportMeta,
+    identifier: B256,
+    committed: u64,
+) -> Result<()> {
+    let address = soc_address(&identifier, &meta.owner);
     let published = match bee.clone().with_retries(2).get_chunk(&address).await {
         Ok(raw) => raw,
         Err(e) => {
             tracing::warn!(
-                "no origin found for owner {} on chain {}: uploading a new index ({e:#})",
+                "no {} origin found for owner {} on chain {}: uploading a new index ({e:#})",
+                meta.dataset,
                 meta.owner,
                 meta.chain_id
             );
@@ -548,9 +565,10 @@ async fn check_origin(bee: &Bee, dir: &Path, meta: &ExportMeta, committed: u64) 
     let ours = find_record(dir, meta.format, committed, HEAD, &address)?;
     ensure!(
         ours.as_deref() == Some(&published[..]),
-        "owner {} already published an index on chain {} with another origin: this export \
+        "owner {} already published {} on chain {} with another origin: this export \
          would write other records under the same identifiers. Export under another key.",
         meta.owner,
+        meta.dataset,
         meta.chain_id
     );
     Ok(())
@@ -924,12 +942,14 @@ pub async fn upload(
             ),
         }
     }
-    // Before a fresh upload sends anything: the key must not have published another address
-    // index. Only addr1 is checked here: a dataset with write-once records of its own adds its
-    // check with the dataset (`docs/explorer-follower-interfaces.md`, "Rules"), since a
-    // dataset built for an export has no Bee node to check against.
-    if progress.last_head.is_none() && is_addr1(&meta.dataset) {
-        check_origin(bee, dir, &meta, committed).await?;
+    // Before a fresh upload sends anything: the key must not have published another index
+    // of this dataset. Each dataset with write-once records names its origin here
+    // (`docs/explorer-follower-interfaces.md`, "Rules"), since a dataset built for an export
+    // has no Bee node to check against.
+    if progress.last_head.is_none()
+        && let Some(identifier) = origin_identifier(&meta)
+    {
+        check_origin(bee, dir, &meta, identifier, committed).await?;
     }
     if committed > progress.offset && !batches.skip_capacity_check {
         // Sent again from the start with no lower batch, into the one batch that holds every

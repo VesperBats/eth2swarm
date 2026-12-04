@@ -457,7 +457,6 @@ where
 /// datasets.
 pub struct FullBlock {
     pub block: crate::chain::VerifiedBlock,
-    #[expect(dead_code, reason = "read by blocks1 and tx1 (explorer M2, M3)")]
     pub receipts: Vec<alloy::rpc::types::TransactionReceipt>,
 }
 
