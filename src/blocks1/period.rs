@@ -211,20 +211,39 @@ impl BeaconBlocks {
                 Unreadable(format!("the node answered its state as {kind:?}, not SSZ")).into(),
             );
         }
-        let Some(fork) = [Fork::Capella, Fork::Deneb, Fork::Electra, Fork::Fulu]
-            .into_iter()
-            .find(|f| f.name() == version)
-        else {
-            // Gloas's state layout is not known to this build (`docs/blocks1.md`, open point 1).
-            return Err(Unreadable(format!(
-                "a finalized state of fork {version:?}, which blocks1 does not read yet"
+        const READ: [Fork; 4] = [Fork::Capella, Fork::Deneb, Fork::Electra, Fork::Fulu];
+        // Gloas's state layout is not known to this build (`docs/blocks1.md`, open point 1).
+        let unknown = |fork: &str| {
+            Unreadable(format!(
+                "a finalized state of fork {fork:?}, which blocks1 does not read yet"
             ))
-            .into());
+        };
+        // The fork the node names; a proxy that drops the header leaves it to the state's slot.
+        let named = match version.as_str() {
+            "" => None,
+            v => Some(
+                READ.into_iter()
+                    .find(|f| f.name() == v)
+                    .ok_or_else(|| unknown(v))?,
+            ),
         };
         let ssz = read_capped(resp, STATE_MAX).await.map_err(|e| match e {
             ReadError::TooLarge(max) => Unreadable(format!("a state above {max} bytes")).into(),
             e => anyhow::Error::new(e),
         })?;
+        let fork = match named {
+            Some(fork) => fork,
+            None => {
+                // BeaconState's slot, after genesis_time and genesis_validators_root.
+                let slot = ssz
+                    .get(40..48)
+                    .map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")))
+                    .ok_or_else(|| Unreadable(format!("a state of {} bytes", ssz.len())))?;
+                let fork = self.spec.fork_at(slot);
+                fork.filter(|f| READ.contains(f))
+                    .ok_or_else(|| unknown(fork.map_or("unknown", Fork::name)))?
+            }
+        };
         let (slot, roots) =
             state_summaries(fork, &ssz).map_err(|e| Unreadable(format!("{e:#}")))?;
         if self.spec.fork_at(slot) != Some(fork) {
@@ -586,6 +605,21 @@ mod tests {
             let e = api(vec![answer]).finalized_summaries().await.unwrap_err();
             assert_eq!(refused(&e), refused_now, "{e:#}");
             assert_eq!(not_found(&e), is_404, "{e:#}");
+        }
+        // A Fulu state, read with the fork the node names or, without the header, from its slot.
+        let at = 2_736_649;
+        let mut state = super::super::ssz::tests::fake_state(at + 576, at, Some(at + 52));
+        let slot7 = state.clone();
+        state[40..48].copy_from_slice(&FULU_SLOT.to_le_bytes());
+        for version in ["fulu", ""] {
+            let answer = http("200 OK", "application/octet-stream", version, &state);
+            let (slot, roots) = api(vec![answer]).finalized_summaries().await.unwrap();
+            assert_eq!((slot, roots.len()), (FULU_SLOT, 2), "{version:?}");
+        }
+        for (version, ssz) in [("electra", &state), ("", &slot7)] {
+            let answer = http("200 OK", "application/octet-stream", version, ssz);
+            let e = api(vec![answer]).finalized_summaries().await.unwrap_err();
+            assert!(refused(&e), "{version:?}: {e:#}");
         }
         let synced = |syncing: &str| {
             let body = format!(r#"{{"data":{{"is_syncing":{syncing}}}}}"#);

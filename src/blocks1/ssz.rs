@@ -519,7 +519,9 @@ pub(crate) mod tests {
 
     /// A state with only the parts `state_summaries` reads: its slot, the first offset and
     /// the summaries (two of them) between their offset and the next.
-    fn fake_state(fixed: usize, at: usize, next: Option<usize>) -> Vec<u8> {
+    /// A state of `fixed` bytes of fixed part, slot 7, whose `historical_summaries` offset is
+    /// at `at` and holds two summaries (block roots 1… and 2…).
+    pub(crate) fn fake_state(fixed: usize, at: usize, next: Option<usize>) -> Vec<u8> {
         let mut s = vec![0u8; fixed + 128];
         s[40..48].copy_from_slice(&7u64.to_le_bytes());
         let first: usize = [8, 32, 8, 16, 112, 262_144, 262_144].iter().sum();

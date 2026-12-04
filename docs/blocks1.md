@@ -416,14 +416,15 @@ slot length, Capella's period, each fork's first slot) against the beacon node's
 that a node answering it in a form blocks1 cannot read (not SSZ, a fork it has no layout
 for, a 404 from a node that says it is synced and so has no debug API, or a 4xx such as 401
 or 406 that waiting does not change) is refused before anything is published; a node still
-syncing is only warned about. At a period close the same answers stop the run, except a
-404, which is waited for; errors of the finalized header are always waited for. It asks for the small finalized header first and for the state only once that
-header has reached the slot whose state holds the period's summary. A fork blocks1 does
-not hash yet (Gloas, or any after Fulu) that the node schedules is not refused: blocks1 stops at
-the period boundary before it (it takes no block of the period the fork starts in, and a run
-with `--to` that boundary's last block and `--end` ends it). The schedule is read again at
-every period close, so a node upgraded under a running follower is seen. An ended blocks1
-reads no beacon node and needs no `--beacon`.
+syncing is only warned about. At a period close the same answers stop the run, except a 404,
+which is waited for; errors of the finalized header are always waited for. It asks for the
+small finalized header first and for the state only once that header has reached the slot
+whose state holds the period's summary. A fork blocks1 does not hash yet (Gloas, or any
+after Fulu) that the node schedules is not refused: blocks1 stops at the period boundary
+before it (it takes no block of the period the fork starts in, and a run with `--to` that
+boundary's last block and `--end` ends it). The schedule is read again at every period
+close, so a node upgraded under a running follower is seen. An ended blocks1 reads no beacon
+node and needs no `--beacon`.
 
 **Ending a window.** The stop for good is asked for explicitly: `--to` names the last block
 and `--end` says the window ends there (a bounded run without `--end` is only a stop, so that
@@ -469,7 +470,9 @@ week. The origin, group, period and end records go to it too.
    unable to close that period: the node's schedule is read once a period, and a release is
    announced weeks ahead. The summary of the last period before Gloas is first held by a Gloas
    state, whose layout this build does not read yet: closing that period, and so ending a
-   window there, needs Gloas's state layout too.
+   window there, needs Gloas's state layout too. Once the node's finalized state is Gloas,
+   blocks1 cannot start at all, even with older periods still to close: a follower of the
+   other datasets then runs without blocks1 in `--datasets` until that layout is added.
 2. **A single transaction without the whole body.** Reading one transaction verified reads the
    whole body (about 42 chunks at the tip), and one receipt the whole receipts file. Offsets
    and trie nodes would bring that to about 11–23 KB each (address-index.md, *Verification
