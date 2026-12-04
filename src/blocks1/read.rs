@@ -15,8 +15,9 @@
 //! verifying the newest blocks one by one walks each block once per `Trusted` (a new one, for
 //! a newer finalized block, walks again). A kept header was checked along the chain to the
 //! trusted block; one is never taken from another `Trusted`. Blocks proven by their period
-//! record are not kept: no walk can start from them, since a walk stays above the periods
-//! whose records are known.
+//! record are not kept: no walk can start from them, since a walk of a kind 3 block stays
+//! above the periods whose records are known (older eras, kinds 1 and 2, are not published
+//! yet; when they are, their walk will want those as starts).
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -63,8 +64,9 @@ pub struct Trusted<'a> {
     chain_id: u64,
 }
 
-/// The most headers a [`Trusted`] keeps; past it, the lowest go, so a walk further down than
-/// that keeps none of its headers (a week of blocks is about 50,400).
+/// The most headers a [`Trusted`] keeps (a week of blocks is about 50,400); past it, the lowest
+/// go first, so a walk that goes below them keeps its upper headers until the bound and loses
+/// its lowest, and a later walk down there starts again from the lowest one still kept.
 const VERIFIED_MAX: usize = 1 << 16;
 
 impl Trusted<'_> {
