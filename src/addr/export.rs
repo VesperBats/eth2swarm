@@ -128,11 +128,12 @@ fn is_addr1(d: &str) -> bool {
 const ADDR1: &str = "addr1";
 
 /// The identifier of `dataset`'s origin, for the datasets that write one (an origin and heads,
-/// as addr1 and tx1 do).
+/// as addr1, tx1 and blocks1 do).
 fn origin_of(dataset: &str, chain_id: u64) -> Option<B256> {
     match dataset {
         ADDR1 => Some(origin_id(chain_id)),
         "tx1" => Some(crate::tx::layout::origin_id(chain_id)),
+        "blocks1" => Some(crate::blocks1::layout::origin_id(chain_id)),
         _ => None,
     }
 }
@@ -554,7 +555,8 @@ async fn check_origin(
         Ok(raw) => raw,
         Err(e) => {
             tracing::warn!(
-                "no origin found for owner {} on chain {}: uploading a new index ({e:#})",
+                "no {} origin found for owner {} on chain {}: uploading a new index ({e:#})",
+                meta.dataset,
                 meta.owner,
                 meta.chain_id
             );
@@ -564,9 +566,10 @@ async fn check_origin(
     let ours = find_record(dir, meta.format, committed, HEAD, &address)?;
     ensure!(
         ours.as_deref() == Some(&published[..]),
-        "owner {} already published an index on chain {} with another origin: this export \
+        "owner {} already published an index of {} on chain {} with another origin: this export \
          would write other records under the same identifiers. Export under another key.",
         meta.owner,
+        meta.dataset,
         meta.chain_id
     );
     Ok(())
@@ -1498,6 +1501,12 @@ mod tests {
         assert_eq!(origin_of("addr1", 1), Some(origin_id(1)));
         assert_eq!(origin_of("tx1", 1), Some(crate::tx::layout::origin_id(1)));
         assert_ne!(origin_of("tx1", 1), origin_of("addr1", 1));
+        assert_eq!(
+            origin_of("blocks1", 1),
+            Some(crate::blocks1::layout::origin_id(1))
+        );
+        assert_ne!(origin_of("blocks1", 1), origin_of("addr1", 1));
+        assert_ne!(origin_of("blocks1", 1), origin_of("tx1", 1));
         assert_eq!(origin_of("lc1", 1), None);
     }
 }

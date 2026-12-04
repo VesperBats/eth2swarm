@@ -42,7 +42,7 @@ Rules every dataset keeps:
   record stops the run before it is saved.
 - **Write-once records in an export**: a dataset built for `--out` gets no Bee node, so it
   cannot check that its key has not published the same records already. `addr-upload`
-  checks the origin of addr1 and tx1 before a fresh upload (`origin_of` in
+  checks the origin of addr1, tx1 and blocks1 before a fresh upload (`origin_of` in
   `src/addr/export.rs`): a dataset whose records are write-once (an origin, heads by index)
   adds its origin there in the PR that adds the dataset.
 - **Batches**: one batch set per dataset, given with `--batch`/`--lower-batch` per dataset,
@@ -87,7 +87,8 @@ pub trait Dataset: Send {
     /// fetches from the smallest over all datasets, never before the window's first block,
     /// and hands a block only to the datasets that still need it. A new window that starts
     /// inside a unit: the dataset fetches that unit's earlier blocks itself (addr1's
-    /// backfill, tx1's lead-in).
+    /// backfill, tx1's lead-in). `u64::MAX` once it has ended for good (blocks1's end
+    /// record): the follower stops when every dataset of the window has ended.
     fn resume_from(&self) -> u64;
     /// Publishes the deterministic objects `block` adds, through `sink`, and returns the
     /// records to write ahead for it (often none: tx1 and addr1 publish per 64-block unit).
@@ -130,7 +131,10 @@ window's end is the operator's to see). Their part of the state is kept unchange
 
 Each dataset is constructed (`follow::open_dataset`) from an `OpenDataset`: the provider,
 the Bee node (`None` for an export), the beacon node of `--beacon` (one flag for every
-dataset that reads the consensus layer), chain id, signer, the window's first block, its saved
+dataset that reads the consensus layer), chain id, signer, the window's first block, the
+block the window ends after for good (`--to` with `--end`, for a dataset that ends there in
+its `finish`: blocks1's end record), the follower's Ctrl-C flag (a dataset may cut its
+`finish` short on it: blocks1 abandons its end, before or during it), its saved
 `state()` (or none, for a new index), and a work directory of its own, `<state dir>/<name>/`, for whatever it keeps between blocks (tx1's
 entry log for its merges) and for its sort runs. (`follow` has no `--sort-dir` and no
 sort-buffer flag yet: addr1 sorts in its work directory with `addr-import`'s defaults, a

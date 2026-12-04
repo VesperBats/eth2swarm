@@ -211,6 +211,8 @@ mod tests {
             work_dir: work_dir.to_path_buf(),
             beacon: None,
             concurrency: 1,
+            end: None,
+            stop: tokio::sync::watch::channel(false).1,
         }
     }
 

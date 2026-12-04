@@ -1,8 +1,7 @@
 # blocks1: blocks and receipts on Swarm (spec)
 
-Status: **records, lean receipts, beacon branch checks, the publisher, the reader and the
-period builder built** (2026-12-04); blocks1 as a follower dataset follows in the last part.
-Milestone M2 of the
+Status: **built** (2026-12-04): records, lean receipts, beacon branch checks, the publisher,
+the reader, the period builder and blocks1 as a dataset of `ethswarm follow`. Milestone M2 of the
 [explorer plan](explorer-follower-plan.md). Figures are estimates unless marked *measured*.
 
 blocks1 stores every block's header, body and receipts on Swarm, so that a client finds a
@@ -174,11 +173,12 @@ G1). The end record names the last block, and that block is proven through its p
 record like any block of a closed period, so the dataset stays readable for as long as `lc1`
 publishes the `historical_summaries` that cover it.
 
-**A dataset ends on a period boundary.** When the follower is told to stop for good (not on a
-crash or a restart), blocks1 publishes on to the last block of the period it is in, as usual.
-When it is handed the first block of the next period, it builds the last period's proofs
-file and record (*Publishing*, step 6), does not publish that block, and puts the end record
-after the period record. Stopping takes up to one period (27 hours) and the time for that
+**A dataset ends on a period boundary.** It is told to stop for good with `--to` the last
+block of a period and `--end` (*Ending a window*, below; not on a crash or a restart). It
+then waits for the first block of the next period, builds the last period's proofs file and
+record (*Publishing*, step 6), does not publish that block, and puts the end record after
+the period record. It does not run on to the boundary by itself: a `--to` inside a period
+ends nothing. Stopping takes up to one period (27 hours) and the time for that
 period to be finalized; `lc1` keeps publishing meanwhile and after (the owner's decision 4
 for the first explorer week, explorer-app-plan.md). Because the end record is a record put
 after `period:<last_period>`, a reader that has read the end record knows that period record
@@ -383,27 +383,67 @@ For each new finalized block `n`, in the follower's order (plan, *One follower, 
    orders this against `lc1`'s `summaries` records; the reader does not need it to
    (*Reading a header*, step 3).
 
-When the follower stops for good, blocks1 ends on a period boundary (*`EndRecord`*): it
-publishes on to the last block of the current period, and when it is handed the first block
-of the next one it does step 6 for the last period, publishes nothing of that block, and puts
-the end record (`put_record`). The period record is planned only with that later block in
+When the follower stops for good (`--to` a period's last block, with `--end`), blocks1 ends
+on that period boundary (*`EndRecord`*): with the first block of the next period in hand it
+does step 6 for the last period, publishes nothing of that block, and puts the end record
+(`put_record`). The period record is planned only with that later block in
 hand, never earlier: it is permanent, and a block of the period published after it could
 never be proven by it.
 
 **Beacon source.** Step 6 needs every beacon block of the period by slot (the beacon API's
-`/eth/v2/beacon/blocks/<slot>`, SSZ), hashed into the branches above. That means hash tree
-roots of every fork's `BeaconBlockBody`: a schema-driven SSZ hasher of its own
+`/eth/v2/beacon/blocks/<slot>`, SSZ, 16 at a time), hashed into the branches above. That
+means hash tree roots of every fork's `BeaconBlockBody`, from a schema per fork
 (`src/blocks1/ssz.rs`, the owner's choice of 2026-12-03 over an existing crate or Myotis's
 `myotis-consensus` grown to full block bodies), checked against one mainnet block of each
-fork. The beacon node itself is the plan's owner decision 4. The follower checks each beacon block's
-`execution_payload.block_hash` against the header it published for that slot, and the
-period's `block_roots` against the finalized state's, before it writes anything.
+fork. The beacon node is the follower's `--beacon`, which blocks1 needs, and
+it must serve Lodestar's `/eth/v1/lodestar/states/finalized/historical_summaries`, as for
+`lc1` (the plan's owner decision 4). The follower checks each beacon block's
+`execution_payload.block_hash` against the hash of the block it published there (read back
+from the execution node, the last one checked against the state), and the period's
+`block_roots` against the finalized state's `block_summary_root`, before it writes anything.
+The state may lag the block that closes the period by a few epochs; the follower waits for it
+(an hour at most, then it stops and a restart tries again). It waits as long for a
+node that does not answer the chain spec it reads again at a period close; at start-up such a
+node fails the run at once.
+
+At start-up the follower checks blocks1's table of the chain (`BeaconEras`: genesis time,
+slot length, Capella's period, each fork's first slot) against the beacon node's
+`/eth/v1/config/spec` and `/eth/v1/beacon/genesis`, and asks for `historical_summaries` once,
+so that a node without the route is refused before anything is published. A fork blocks1 does
+not hash yet (Gloas, or any after Fulu) that the node schedules is not refused: blocks1 stops at
+the period boundary before it (it takes no block of the period the fork starts in, and a run
+with `--to` that boundary's last block and `--end` ends it). The schedule is read again at
+every period close, so a node upgraded under a running follower is seen. An ended blocks1
+reads no beacon node and needs no `--beacon`.
+
+**Ending a window.** The stop for good is asked for explicitly: `--to` names the last block
+and `--end` says the window ends there (a bounded run without `--end` is only a stop, so that
+catching up in chunks never ends the dataset by chance). After publishing that block, blocks1
+waits for block `--to + 1` to be finalized. If that block is in a later period, blocks1 does
+step 6 for the last period and puts the end record. If not, `--to` is not a period's last
+block: blocks1 publishes nothing of the end and stays resumable, and the run fails (after the
+other datasets have finished) naming the first slot of the next period, so that a run with a
+later `--to` ends it. So does `--end` with a `--to` that blocks1 has published past. Ctrl-C, before
+or during the end, cuts it short: blocks1 fails unchanged, the other datasets still finish,
+and a run with the same `--to` and `--end` ends it. An ended dataset is handed no
+more blocks.
+
+The period's last block is not known ahead (slots can be missed), so ending a live window is
+three steps: stop, look the block up (the one before the first block at or after the next
+period's first slot), and run again with `--to` it and `--end`. When block `--to + 1` is
+finalized already at start-up, a `--to` off a boundary is refused then, before anything is
+published; otherwise it is found out only at the end of the run, and the next boundary is up
+to a period (27 hours of every dataset's data and postage) later.
+
+**Write-once.** A new blocks1 streamed to Bee is refused when the key's origin record exists
+already; an export is checked the same way by `addr-upload` before its first upload.
 
 **Resume.** The state file keeps the origin; the last block published, with its hash and
 period; the headers of the open group; the first block and the slots of the blocks the
 dataset holds in the last block's period (where its proofs file has entries); the last period
 whose record is out; and whether the dataset has ended. Whether it is ending is not kept: it
-is the run's stop for good, asked for again by a resumed run (the follower's `--to`). The
+is the run's stop for good, asked for again by a resumed run (the follower's `--to` and
+`--end`). The
 state after a block is saved only once all of its objects are stored. Everything is
 deterministic, so a resumed run starts at the block after the last saved one and uploads
 any object of that block again unchanged; an ended dataset publishes nothing.
@@ -414,10 +454,11 @@ week. The origin, group, period and end records go to it too.
 ## Open points
 
 1. **Gloas** (above): the rule that a bid's block was revealed, before Gloas reaches mainnet.
-   Until then blocks1 stops before the first period that reaches into Gloas, and a window
-   is ended (its end record out) before a release that schedules Gloas inside a period
-   blocks1 has blocks in: from that period's next block on it could neither publish nor
-   close it.
+   Until then blocks1 stops before the first period that reaches into Gloas, from the beacon
+   node's schedule, read at start-up and at every period close. A schedule that puts Gloas
+   inside the period blocks1 is in, learned only after that period started, still leaves it
+   unable to close that period: the node's schedule is read once a period, and a release is
+   announced weeks ahead.
 2. **A single transaction without the whole body.** Reading one transaction verified reads the
    whole body (about 42 chunks at the tip), and one receipt the whole receipts file. Offsets
    and trie nodes would bring that to about 11–23 KB each (address-index.md, *Verification

@@ -112,7 +112,9 @@ impl std::error::Error for NotPutBack {}
 pub trait Dataset: Send {
     /// "blocks1", "tx1", …: its section of the state file and its export subdirectory.
     fn name(&self) -> &'static str;
-    /// The first block it still needs: blocks before it are not handed to it.
+    /// The first block it still needs: blocks before it are not handed to it. `u64::MAX` once
+    /// it has ended for good (blocks1's end record): it is handed no block, and the follower
+    /// stops when every dataset of the window has ended.
     fn resume_from(&self) -> u64;
     /// Publishes the deterministic objects `block` adds and returns the records to write
     /// ahead for it. Its objects are stored when the future resolves, except those of a
@@ -269,8 +271,18 @@ async fn finalized(provider: &impl Provider) -> Result<u64> {
 /// Saves the state with every sink checkpointed first and committed after: an export's log
 /// is synced before the state records its length, and released to the uploader only after.
 fn save(state: &mut State, sets: &[Published], dir: &Path) -> Result<()> {
+    save_except(state, sets, dir, &[])
+}
+
+/// [`save`], but the datasets named in `failed` keep the state and sink they last saved:
+/// a `finish` that failed may have left its state half changed.
+fn save_except(state: &mut State, sets: &[Published], dir: &Path, failed: &[&str]) -> Result<()> {
+    let sets: Vec<&Published> = sets
+        .iter()
+        .filter(|p| !failed.contains(&p.dataset.name()))
+        .collect();
     let mut saved = Vec::with_capacity(sets.len());
-    for p in sets {
+    for p in &sets {
         let s = p.sink.checkpoint()?;
         let d = state.datasets.entry(p.dataset.name().into()).or_default();
         d.state = p.dataset.state();
@@ -286,8 +298,18 @@ fn save(state: &mut State, sets: &[Published], dir: &Path) -> Result<()> {
 
 /// Publishes every prepared record of `state`, in dataset order, then saves it without them.
 async fn publish_prepared(state: &mut State, sets: &[Published], dir: &Path) -> Result<()> {
+    publish_prepared_except(state, sets, dir, &[]).await
+}
+
+/// [`publish_prepared`], saving with [`save_except`].
+async fn publish_prepared_except(
+    state: &mut State,
+    sets: &[Published],
+    dir: &Path,
+    failed: &[&str],
+) -> Result<()> {
     let mut any = false;
-    for p in sets {
+    for p in sets.iter().filter(|p| !failed.contains(&p.dataset.name())) {
         let records = state
             .datasets
             .get(p.dataset.name())
@@ -300,10 +322,12 @@ async fn publish_prepared(state: &mut State, sets: &[Published], dir: &Path) -> 
     }
     if any {
         failpoint("after-records")?;
-        for d in state.datasets.values_mut() {
-            d.prepared.clear();
+        for (name, d) in state.datasets.iter_mut() {
+            if !failed.contains(&name.as_str()) {
+                d.prepared.clear();
+            }
         }
-        save(state, sets, dir)?;
+        save_except(state, sets, dir, failed)?;
     }
     Ok(())
 }
@@ -372,24 +396,43 @@ async fn tick(state: &mut State, sets: &mut [Published], dir: &Path) -> Result<(
     Ok(())
 }
 
-/// Calls every dataset's [`Dataset::finish`] and publishes what they return.
+/// Calls every dataset's [`Dataset::finish`] and publishes what they return. One that fails
+/// does not keep the others from finishing: its error is returned after the rest are saved
+/// and published.
 async fn finish(state: &mut State, sets: &mut [Published], dir: &Path) -> Result<()> {
+    let mut failed: Option<anyhow::Error> = None;
+    let mut names = Vec::new();
     for p in sets.iter_mut() {
+        let name = p.dataset.name();
         let records = p
             .dataset
             .finish(&p.sink)
             .await
-            .with_context(|| format!("finishing {}", p.dataset.name()))?;
-        let records = checked(p.dataset.name(), records)?;
-        state
-            .datasets
-            .entry(p.dataset.name().into())
-            .or_default()
-            .prepared
-            .extend(records);
+            .and_then(|r| checked(name, r))
+            .with_context(|| format!("finishing {name}"));
+        match records {
+            Ok(records) => state
+                .datasets
+                .entry(name.into())
+                .or_default()
+                .prepared
+                .extend(records),
+            Err(e) => {
+                warn!("{e:#}");
+                names.push(name);
+                failed.get_or_insert(e);
+            }
+        }
     }
-    save(state, sets, dir)?;
-    publish_prepared(state, sets, dir).await
+    let published = match save_except(state, sets, dir, &names) {
+        Ok(()) => publish_prepared_except(state, sets, dir, &names).await,
+        Err(e) => Err(e),
+    };
+    match (failed, published) {
+        (None, r) => r,
+        (Some(e), Ok(())) => Err(e),
+        (Some(e), Err(p)) => Err(p.context(format!("after {e:#}"))),
+    }
 }
 
 /// Runs the follower over `sets` (in [`ORDER`]) from `state`, until `opts.to` or until
@@ -441,6 +484,11 @@ where
     let prefetch = opts.prefetch.max(1);
     let mut failed_polls = 0;
     'follow: loop {
+        // A dataset that has ended for good (blocks1's end record) needs no block.
+        if sets.iter().all(|p| p.dataset.resume_from() == u64::MAX) {
+            info!("every dataset of the window has ended: nothing to follow");
+            break;
+        }
         if clock_only {
             // Run alone and unattended (lc1 after the explorer week): a failed tick is
             // logged and tried again a slot later, records left from it first. A dataset
@@ -604,6 +652,8 @@ pub struct FollowArgs {
     /// A first run: the window starts at this block.
     pub init_from: Option<u64>,
     pub to: Option<u64>,
+    /// `--end`: the window ends for good after `to`.
+    pub end: bool,
     /// Write each dataset to `<out>/<dataset>` instead of uploading.
     pub out: Option<PathBuf>,
     pub batches: Vec<DatasetBatch>,
@@ -638,6 +688,57 @@ pub struct OpenDataset<'a, P> {
     /// `--beacon`: a beacon node's REST API.
     pub beacon: Option<&'a alloy::transports::http::reqwest::Url>,
     pub concurrency: usize,
+    /// `--to` with `--end`: the window ends for good after this block. A dataset that ends
+    /// (blocks1's end record) does so in its `finish` once it has published it.
+    pub end: Option<u64>,
+    /// Turns true on the first Ctrl-C. The follower stops after the block it is publishing;
+    /// a dataset may cut its `finish` short on it with an error (blocks1 abandons its end,
+    /// before or during it), and the others still finish.
+    pub stop: tokio::sync::watch::Receiver<bool>,
+}
+
+/// Watches for Ctrl-C in a task of its own, not in a future `run` polls between blocks, so
+/// that one is seen wherever the run is: the first sets `tx`, the second stops at once. On
+/// unix one signal stream serves both, so that a quick second press is not lost. The task
+/// ends when the returned guard is dropped.
+fn ctrl_c_watch(tx: tokio::sync::watch::Sender<bool>) -> impl Drop {
+    struct Abort(tokio::task::AbortHandle);
+    impl Drop for Abort {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let task = tokio::spawn(async move {
+        #[cfg(unix)]
+        let mut signals =
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
+                Ok(s) => s,
+                Err(e) => {
+                    // Without a handler, only the end of the window stops the run.
+                    tracing::warn!("Ctrl-C cannot be caught ({e}); stop the follower with a kill");
+                    return std::future::pending::<()>().await;
+                }
+            };
+        #[cfg(unix)]
+        let mut next = async || signals.recv().await.is_some();
+        #[cfg(not(unix))]
+        let next = async || tokio::signal::ctrl_c().await.is_ok();
+        if !next().await {
+            return std::future::pending::<()>().await;
+        }
+        info!(
+            "stopping after the block being published and the merges running (blocks1 closing \
+             a period may wait an hour or two for the beacon node; one ending gives up); \
+             Ctrl-C again stops at once (a resumed run redoes what was cut off)"
+        );
+        let _ = tx.send(true);
+        if next().await {
+            tracing::warn!("stopped at once");
+            std::process::exit(130);
+        }
+        std::future::pending::<()>().await
+    });
+    Abort(task.abort_handle())
 }
 
 /// The datasets this build publishes. Each milestone adds its own (M2 blocks1, M3 tx1, M5
@@ -649,6 +750,7 @@ async fn open_dataset<P: Provider + Clone + 'static>(
     args: &FollowArgs,
 ) -> Result<Box<dyn Dataset>> {
     match name {
+        "blocks1" => Ok(Box::new(crate::blocks1::dataset::Blocks1::open(o).await?)),
         "addr1" => Ok(Box::new(
             crate::addr::dataset::Addr1::open(o, sink, args.traces).await?,
         )),
@@ -823,6 +925,12 @@ pub async fn cli<P: Provider + Clone + 'static>(
         names.push(n.clone());
     }
     names.sort_by_key(|n| ORDER.iter().position(|o| o == n));
+    // Only blocks1 has an end yet: --end without it would end nothing.
+    ensure!(
+        !args.end || names.iter().any(|n| n == "blocks1"),
+        "--end ends blocks1, which is not among --datasets {names:?}: no dataset of this run \
+         has an end yet"
+    );
     check_batches(
         &names,
         &args.batches,
@@ -870,6 +978,8 @@ pub async fn cli<P: Provider + Clone + 'static>(
             dir.display()
         ),
     };
+    // Set by Ctrl-C only once the datasets are open: until then a Ctrl-C kills the run.
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut sets = Vec::new();
     for name in &names {
         let saved = state.datasets.get(name);
@@ -889,6 +999,8 @@ pub async fn cli<P: Provider + Clone + 'static>(
                 work_dir,
                 beacon: args.beacon.as_ref(),
                 concurrency: args.concurrency,
+                end: args.to.filter(|_| args.end),
+                stop: stop_rx.clone(),
             },
             &sink,
             &args,
@@ -906,22 +1018,13 @@ pub async fn cli<P: Provider + Clone + 'static>(
         to: args.to,
         prefetch: args.concurrency,
     };
-    let stop = async {
-        if let Err(e) = tokio::signal::ctrl_c().await {
-            // Without a handler, only the end of the window stops the run.
-            tracing::warn!("Ctrl-C cannot be caught ({e}); stop the follower with a kill");
+    let _watching = ctrl_c_watch(stop_tx);
+    let mut stopped = stop_rx;
+    let stop = async move {
+        // A dropped sender (no handler) never stops the run.
+        if stopped.wait_for(|s| *s).await.is_err() {
             std::future::pending::<()>().await;
         }
-        info!(
-            "stopping after the block being published and the merges running; Ctrl-C again \
-             stops at once (a resumed run redoes what was cut off)"
-        );
-        tokio::spawn(async {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                tracing::warn!("stopped at once");
-                std::process::exit(130);
-            }
-        });
     };
     run(provider, state, sets, &opts, stop).await
 }
@@ -1044,6 +1147,128 @@ mod tests {
         // Nothing left to send: a second resume sends nothing again.
         publish_prepared(&mut state, &sets, &dir).await.unwrap();
         assert_eq!(heads(&out).len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A dataset whose `finish` changes its state, then fails.
+    struct Failing(u32);
+
+    impl Dataset for Failing {
+        fn name(&self) -> &'static str {
+            "blocks1"
+        }
+        fn resume_from(&self) -> u64 {
+            0
+        }
+        fn block<'a>(
+            &'a mut self,
+            _: &'a Block,
+            _: &'a Sink,
+        ) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn finish<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async {
+                self.0 += 1;
+                bail!("not ended")
+            })
+        }
+        fn state(&self) -> serde_json::Value {
+            serde_json::json!({"changes": self.0})
+        }
+        fn tick<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+    }
+
+    /// lc1's own `finish` record, the stub's queue being what its tick returns.
+    struct Finishing(Vec<Prepared>);
+
+    impl Dataset for Finishing {
+        fn name(&self) -> &'static str {
+            "lc1"
+        }
+        fn resume_from(&self) -> u64 {
+            0
+        }
+        fn block<'a>(
+            &'a mut self,
+            _: &'a Block,
+            _: &'a Sink,
+        ) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn finish<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(std::mem::take(&mut self.0)) })
+        }
+        fn state(&self) -> serde_json::Value {
+            serde_json::json!({})
+        }
+        fn tick<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_finish_keeps_its_state_and_the_others_finish() {
+        use crate::addr::export::{ExportLog, ExportMeta};
+        let root = std::env::temp_dir().join(format!("follow-finish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("state");
+        std::fs::create_dir_all(&dir).unwrap();
+        let signer =
+            alloy::signers::local::PrivateKeySigner::from_bytes(&B256::repeat_byte(7)).unwrap();
+        let meta = ExportMeta::new(1, signer.address());
+        let sink = |name: &str| {
+            Sink::dir(
+                ExportLog::open(&root.join(name), &meta, None).unwrap(),
+                signer.clone(),
+            )
+        };
+        let mut state = State {
+            chain_id: 1,
+            owner: signer.address(),
+            from: 0,
+            last: None,
+            datasets: BTreeMap::new(),
+        };
+        let record = Prepared::new(B256::repeat_byte(1), vec![1; 10]).unwrap();
+        let mut sets = vec![
+            Published {
+                dataset: Box::new(Failing(0)),
+                sink: sink("blocks1"),
+            },
+            Published {
+                dataset: Box::new(Finishing(vec![record])),
+                sink: sink("lc1"),
+            },
+        ];
+        save(&mut state, &sets, &dir).unwrap();
+        // A record blocks1 prepared before: it stays prepared, with the state it came with.
+        let kept = Prepared::new(B256::repeat_byte(2), vec![2; 10]).unwrap();
+        let blocks1 = state.datasets.get_mut("blocks1").unwrap();
+        blocks1.prepared.push(kept);
+        save(&mut state, &sets, &dir).unwrap();
+
+        let err = finish(&mut state, &mut sets, &dir).await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("finishing blocks1: not ended"),
+            "{err:#}"
+        );
+        // lc1, after blocks1 in the order, still finished and published its record.
+        assert_eq!(heads(&root.join("lc1")).len(), 1);
+        // blocks1's half-changed state was not saved.
+        let saved = State::load(&dir).unwrap().unwrap();
+        assert_eq!(
+            saved.datasets["blocks1"].state,
+            serde_json::json!({"changes": 0})
+        );
+        assert_eq!(saved.datasets["blocks1"].prepared.len(), 1);
+        assert_eq!(
+            saved.datasets["blocks1"].prepared[0].identifier,
+            B256::repeat_byte(2)
+        );
+        assert!(heads(&root.join("blocks1")).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

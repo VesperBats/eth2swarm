@@ -134,10 +134,11 @@ impl BeaconApi {
         };
         let status = resp.status();
         if !status.is_success() {
-            return Err(anyhow::Error::new(NoAnswer(format!(
-                "GET {url}: {status} {}",
-                error_body(resp).await
-            ))));
+            // The status stays typed below the outage marker, so that a caller can tell a
+            // route the node does not serve ([`HttpStatus::unserved`]).
+            let body = error_body(resp).await;
+            return Err(anyhow::Error::new(HttpStatus(status, body))
+                .context(NoAnswer(format!("GET {url}"))));
         }
         Ok(resp)
     }
@@ -214,9 +215,106 @@ impl BeaconApi {
     }
 }
 
+/// A beacon node's answer other than success, kept typed in the error chain so that a caller
+/// can tell a route the node does not serve ([`HttpStatus::unserved`]) from one that failed.
+#[derive(Debug)]
+pub struct HttpStatus(pub reqwest::StatusCode, pub String);
+
+impl std::fmt::Display for HttpStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)?;
+        if !self.1.is_empty() {
+            write!(f, " {}", self.1)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for HttpStatus {}
+
+impl HttpStatus {
+    /// Whether `e` says the node has no such route: 405 or 501, or a 404 with one of the
+    /// unknown-route answers of the clients (no body: Nimbus; "Route GET:… not found":
+    /// Lodestar; "NOT_FOUND": Lighthouse; "Not found": Teku; "404 page not found": Prysm). Any
+    /// other 404 (a state not available yet, a proxy's page) is not.
+    pub fn unserved(e: &anyhow::Error) -> bool {
+        e.chain().any(|c| {
+            c.downcast_ref::<Self>()
+                .is_some_and(|s| match s.0.as_u16() {
+                    405 | 501 => true,
+                    404 => {
+                        let body = s.1.trim();
+                        let message = serde_json::from_str::<Value>(body)
+                            .ok()
+                            .and_then(|v| v.get("message")?.as_str().map(str::to_owned));
+                        let message = message.as_deref().unwrap_or(body).trim();
+                        message.is_empty()
+                            || (message.starts_with("Route ") && message.ends_with(" not found"))
+                            || matches!(message, "NOT_FOUND" | "Not found" | "404 page not found")
+                    }
+                    _ => false,
+                })
+        })
+    }
+
+    /// Whether `e` may pass on a retry: a 5xx or 429 answer, or none (a timeout, a refused
+    /// connection, a request or a body cut off). A bad URL or a decoding error is not.
+    pub fn transient(e: &anyhow::Error) -> bool {
+        e.chain().any(|c| {
+            let status = |s: reqwest::StatusCode| s.is_server_error() || s.as_u16() == 429;
+            c.downcast_ref::<Self>().is_some_and(|s| status(s.0))
+                || c.downcast_ref::<reqwest::Error>()
+                    .is_some_and(|e| match e.status() {
+                        Some(s) => status(s),
+                        None => e.is_timeout() || e.is_connect() || e.is_request() || e.is_body(),
+                    })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unserved_route_is_told_from_a_missing_state() {
+        let e = |code: u16, body: &str| {
+            anyhow::Error::new(HttpStatus(
+                reqwest::StatusCode::from_u16(code).unwrap(),
+                body.into(),
+            ))
+            .context("GET …")
+        };
+        assert!(HttpStatus::unserved(&e(404, "")));
+        assert!(HttpStatus::unserved(&e(
+            404,
+            r#"{"code":404,"message":"Route GET:/eth/v1/x not found"}"#
+        )));
+        assert!(HttpStatus::unserved(&e(405, "")));
+        assert!(HttpStatus::unserved(&e(
+            404,
+            r#"{"code":404,"message":"NOT_FOUND"}"#
+        )));
+        assert!(HttpStatus::unserved(&e(404, "404 page not found")));
+        // A proxy's own page is not one of them.
+        assert!(!HttpStatus::unserved(&e(404, "Not Found")));
+        assert!(!HttpStatus::unserved(&e(
+            404,
+            r#"{"code":404,"message":"NOT_FOUND: beacon state for slot 1"}"#
+        )));
+        assert!(!HttpStatus::unserved(&e(404, "<html>404 Not Found</html>")));
+        assert!(HttpStatus::transient(&e(503, "")));
+        assert!(!HttpStatus::transient(&e(404, "")));
+        assert!(!HttpStatus::transient(&anyhow::anyhow!("bad spec")));
+        assert!(!HttpStatus::unserved(&e(
+            404,
+            r#"{"message":"State not found"}"#
+        )));
+        assert!(!HttpStatus::unserved(&e(500, "")));
+        assert!(!HttpStatus::unserved(&anyhow::anyhow!(
+            "connection refused"
+        )));
+    }
 
     #[test]
     fn reads_lodestar_summaries() {

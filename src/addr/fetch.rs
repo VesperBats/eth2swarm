@@ -431,7 +431,16 @@ async fn fetch_with_retry<P: Provider>(
 }
 
 /// Runs `fetch` for block `number` again after the failures [`fetch_with_retry`] retries.
-async fn with_retry<T, F, Fut>(number: u64, mut fetch: F) -> Result<T>
+pub(crate) async fn with_retry<T, F, Fut>(number: u64, fetch: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    with_retry_of(&format!("block {number}"), fetch).await
+}
+
+/// [`with_retry`] for `what`, named in its warnings.
+pub(crate) async fn with_retry_of<T, F, Fut>(what: &str, mut fetch: F) -> Result<T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T>>,
@@ -442,7 +451,7 @@ where
             Ok(data) => return Ok(data),
             Err(e) if is_retryable(&e) && attempt < retry_policy(&e, attempt).0 => {
                 let (max, pause) = retry_policy(&e, attempt);
-                tracing::warn!("block {number}, attempt {attempt}/{max}: {e:#}");
+                tracing::warn!("{what}, attempt {attempt}/{max}: {e:#}");
                 tokio::time::sleep(pause).await;
                 attempt += 1;
             }
@@ -457,7 +466,6 @@ where
 /// datasets.
 pub struct FullBlock {
     pub block: crate::chain::VerifiedBlock,
-    #[expect(dead_code, reason = "read by blocks1 (explorer M2)")]
     pub receipts: Vec<alloy::rpc::types::TransactionReceipt>,
 }
 

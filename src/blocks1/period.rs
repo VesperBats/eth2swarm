@@ -3,7 +3,8 @@
 //!
 //! The beacon blocks are untrusted input and are checked before anything is built from them:
 //! the period's block roots, rebuilt from the blocks, must hash to the period's
-//! `block_summary_root` (from `historical_summaries`, which the caller verified), and every
+//! `block_summary_root` (from `historical_summaries` of the finalized state; the follower
+//! takes it from `--beacon`, which blocks1 trusts for that root for now), and every
 //! block the dataset holds must be the execution block its beacon block names.
 
 use std::collections::BTreeMap;
@@ -40,6 +41,11 @@ pub struct BeaconBlocks {
 }
 
 impl BeaconBlocks {
+    /// See [`BeaconEras::stop_before`].
+    pub fn stop_before(&mut self, slot: u64) {
+        self.spec.stop_before(slot);
+    }
+
     pub fn new(mut base: Url, spec: BeaconEras) -> Result<Self> {
         // `join` keeps no query: a key passed in one would be lost on every request.
         ensure!(
@@ -131,17 +137,12 @@ impl BeaconSource for BeaconBlocks {
     }
 }
 
-/// Whether a failed fetch may succeed when tried again: a timeout, a failed connection, a
-/// request or body cut off, or a 5xx or 429 answer. A block that fails a check (its fork, content type, slot or SSZ) fails
-/// the same way every time.
+/// Whether a failed fetch may succeed when tried again: blocks1's one rule for beacon
+/// requests ([`crate::lc1::source::HttpStatus::transient`], over the whole chain: a body cut
+/// off mid-read is a reqwest error under `read_capped`'s). A block that fails a check (its
+/// fork, content type, slot or SSZ) fails the same way every time.
 fn transient(e: &anyhow::Error) -> bool {
-    // The whole chain: a body cut off mid-read is a reqwest error under `read_capped`'s.
-    e.chain()
-        .filter_map(|c| c.downcast_ref::<reqwest::Error>())
-        .any(|e| match e.status() {
-            Some(s) => s.is_server_error() || s == StatusCode::TOO_MANY_REQUESTS,
-            None => e.is_timeout() || e.is_connect() || e.is_request() || e.is_body(),
-        })
+    crate::lc1::source::HttpStatus::transient(e)
 }
 
 /// Beacon blocks fetched at once while a period is built.

@@ -197,6 +197,12 @@ enum Command {
         /// Stop after this block. Without it, follow the finalized chain until Ctrl-C.
         #[arg(long)]
         to: Option<u64>,
+        /// End the window for good after --to: blocks1 publishes its last period's record and
+        /// its end record, and takes no block after that under this key. If --to is not the
+        /// last block of a beacon period, or blocks1 has published past it already, nothing
+        /// ends and the run fails once the other datasets have finished.
+        #[arg(long, requires = "to")]
+        end: bool,
         /// Write each dataset to <OUT>/<dataset> instead of uploading (no Bee node needed);
         /// `addr-upload` sends each directory later.
         #[arg(long)]
@@ -685,6 +691,7 @@ async fn main() -> Result<()> {
             traces,
             max_fill,
             beacon,
+            end,
             lc1_anchor,
         } => {
             ensure!(
@@ -696,6 +703,7 @@ async fn main() -> Result<()> {
                 state_dir: state,
                 init_from: from,
                 to,
+                end,
                 out,
                 batches,
                 lower_batches,

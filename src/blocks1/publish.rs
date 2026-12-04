@@ -89,6 +89,7 @@ pub struct State {
 }
 
 /// blocks1's publisher for one chain.
+#[derive(Clone)]
 pub struct Publisher {
     chain_id: u64,
     eras: BeaconEras,
@@ -106,6 +107,15 @@ impl Publisher {
 
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    pub fn chain_id(&self) -> u64 {
+        self.chain_id
+    }
+
+    /// See [`BeaconEras::stop_before`].
+    pub fn stop_before(&mut self, slot: u64) {
+        self.eras.stop_before(slot);
     }
 
     /// Takes the state a step planned, once the caller has saved it with the step's records.
