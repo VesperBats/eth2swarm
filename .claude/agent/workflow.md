@@ -25,7 +25,9 @@ step skipped and none treated as optional or "only if asked"**:
    whole milestones, and once over another session's files (PRs 62 to 64,
    2026-12-04), which is no review. A run with no result, or one that read
    only part of the diff, is run again on the rest. A later push to an open
-   PR is reviewed the same way, on its own range, before the push. The PR
+   PR is reviewed before the push, at the same level, on what it adds:
+   `<previous head>..HEAD`, leaving out the commits a merge of the base
+   brings in (review the merge's conflict resolution, if any). The PR
    description says the level, the range and what the review found (owner's
    request, 2026-12-04: the internal review comes before the PR, every time).
 3. **PR** — open a pull request. This is the default next step after review, not
@@ -60,17 +62,25 @@ step skipped and none treated as optional or "only if asked"**:
    So, before any turn ends while one of your PRs is open, and first thing
    in any turn that resumes one, look for yourself:
    ```bash
+   R=repos/VesperBats/eth2swarm; ME=$(gh api user --jq .login)
    gh pr checks <n> -R VesperBats/eth2swarm | grep -i review
-   gh api repos/VesperBats/eth2swarm/pulls/<n>/comments --paginate --jq \
-     '(map(.in_reply_to_id | select(.)) | unique) as $answered
-      | .[] | select(.in_reply_to_id == null and (.id | IN($answered[]) | not))
-      | "\(.id) \(.user.login) \(.path):\(.line // .original_line)"'
+   gh api "$R/pulls/<n>/comments?per_page=100" --paginate --slurp | jq -r --arg me "$ME" '
+     add | (map(select(.user.login == $me) | .in_reply_to_id | select(.)) | unique) as $answered
+     | .[] | select(.in_reply_to_id == null and (.id | IN($answered[]) | not))
+     | "\(.id) \(.user.login) \(.path):\(.line // .original_line)"'
+   gh api "$R/issues/<n>/comments?per_page=100" --paginate --slurp | jq -r '
+     add | .[] | "\(.created_at) \(.user.login) \(.body | split("\n")[0] | .[0:70])"'
    ```
-   The second command lists the review comments that have no reply yet. If
-   any are listed, step 5 starts now, in this turn. If the `review` check is
+   The `pulls/…/comments` command lists the inline review comments that have no reply
+   from you (a reply by anyone else, the reviewer included, does not answer
+   one). The `issues/…/comments` one lists the top-level comments: a review summary
+   (`**Review of <sha>**`) newer than your last top-level answer needs one,
+   quoting each of its points (`pull-requests.md`). If anything is
+   unanswered, step 5 starts now, in this turn. If the `review` check is
    still running, the turn may end, saying so: the next wake, whatever it
-   is, begins with these two commands. A review that finished and posted
-   nothing, or whose `Fallback review` job is red, is a blocker (below).
+   is, begins with these commands. A review that finished and posted
+   neither inline comments nor a summary, or whose `Fallback review` job is
+   red, is a blocker (below).
 5. **Address the PR comments** — drive the PR to green and answer every review
    comment per the rules below, then keep watching until it is merged or closed.
    **MERGING IS THE OWNER'S ACTION — NEVER MERGE A PR YOURSELF** (owner ruling,

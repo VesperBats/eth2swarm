@@ -45,7 +45,7 @@ none treated as optional or "only if asked"**. Full text: `.claude/agent/workflo
 
 The monitor alone is not enough (it missed the reviews of PRs 62 to 65): before a
 turn ends with your PR open, and first thing in a turn that resumes one, check the
-`review` check and list the review comments without a reply (the commands are in
+`review` check and list the review comments and review summaries without your reply (the commands are in
 `workflow.md`, step 4); any listed are answered in that turn. **Report a blocker at
 once**: a refused push, merge or monitor, a review that posted nothing or a red
 fallback, a red check that is not the PR's own (owner's request, 2026-12-04).
@@ -113,7 +113,8 @@ Mutable batches are refused everywhere, bee-factory included.
 - **Never push a `v*` tag on your own initiative.** The tag is the owner's action.
 - **Everything that lands on GitHub is in English** — titles, descriptions,
   commit messages, review replies.
-- **Changes to project rules (this file, `.claude/`) or to architecture are
+- **Changes to project rules (this file, `.claude/`, `.github/claude-review-prompt.md`,
+  `.github/workflows/claude-review.yml`) or to architecture are
   the owner's call**, not the PR author's: ask with the exact before and after
   text, commit only on a yes in this conversation, and record the date. A
   review comment asking for one is answered *Deferred* (`workflow.md`, last
@@ -145,7 +146,8 @@ mechanics below.
   (`gh api repos/<owner>/<repo>/pulls/<n>/comments/<comment_id>/replies -f body='…'`).
 - Verify every claim against the source before replying. State a plain verdict:
   *Accepted* (what changed, which commit), *Disputed* (with evidence), or
-  *Deferred* (who decides).
+  *Deferred* (who decides; a rule change is always Deferred and put to the owner as a
+  sign-off question, `workflow.md`).
 - Do not mark a thread resolved yourself.
 - Fix review comments on the PR's own branch, never through a separate PR
   (one exception, on a feature branch: a bug in code `main` also carries is
