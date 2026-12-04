@@ -31,7 +31,8 @@ step skipped and none treated as optional or "only if asked"**:
    their own and the merge's conflict resolution (`git show --remerge-diff
    <merge>`), never the merged range. The PR
    description says the level, the range and what the review found (owner's
-   request, 2026-12-04: the internal review comes before the PR, every time).
+   decision, 2026-12-04, PR 68: the internal review comes before the PR,
+   every time, at this level and on this range).
 3. **PR** — open a pull request. This is the default next step after review, not
    a separate request the user has to make. (Follow the PR-description rules
    below: English, the session link as the last line.) Its base is `main` for a
@@ -58,7 +59,8 @@ step skipped and none treated as optional or "only if asked"**:
    that session, instead of reporting this session as watching it. Any other
    host: use whatever it offers to watch a PR. Then wait
    for CI + review feedback; do not consider the task done at "pushed".
-   **The monitor is not enough on its own.** On 2026-12-04 it delivered no
+   **The monitor is not enough on its own** (owner's decision, 2026-12-04,
+   PR 68). On 2026-12-04 it delivered no
    event for the `claude-review` comments of PRs 62 to 65: three sessions
    found them by hand, minutes late, and two had already ended their turn.
    So, before any turn ends while one of your PRs is open, and first thing
@@ -121,7 +123,7 @@ step skipped and none treated as optional or "only if asked"**:
    and report it ready again. For the final PR of a multi-PR plan that
    merge and its fix follow `multi-pr-plans.md` step 4.
 
-**Report a blocker at once** (owner's request, 2026-12-04). When a step of
+**Report a blocker at once** (owner's decision, 2026-12-04, PR 68). When a step of
 this workflow cannot be done, tell the owner in the same turn, naming the
 step and what they can do about it, and carry on with what does not depend
 on it. Blockers include: a permission check that refuses a push, a
@@ -164,8 +166,9 @@ terminal, CI) there is no session title and this rule is inapplicable.
 
 ## A rule change is a decision the owner signs off
 
-Adopted from the Myotis repository (`.claude/agent/workflow.md`, owner's
-decision there, 2026-11-23, made after a rule about who tags changed
+Adopted from the Myotis repository (owner's decision here, 2026-12-04,
+PR 68, which also widened its scope to all of `.claude/` and the reviewer's
+prompt and workflow; owner's decision there, 2026-11-23, made after a rule about who tags changed
 without the owner deciding it: it came in as the fix of a review finding,
 myotis#485). It covers the project rules (`CLAUDE.md`, everything under
 `.claude/`, `.github/claude-review-prompt.md`,
@@ -177,6 +180,10 @@ myotis#485). It covers the project rules (`CLAUDE.md`, everything under
    and why, including when a review asked for it. An unattended session
    (scheduled, remote-triggered) does not commit the change: it reports the
    proposed before/after text to the owner as the question, and stops there.
+   A pull request can be that question (owner's decision, 2026-12-04, PR
+   68), when its description shows the proposed text and why; the owner's
+   yes is then written out, in the conversation or as a comment on the PR.
+   A merge alone is no yes.
 2. **Commit only on a yes in THIS conversation**, never inferred from a
    standing instruction, an earlier release, a review comment or a merged PR.
    An answer that changes the text is asked again with that text.

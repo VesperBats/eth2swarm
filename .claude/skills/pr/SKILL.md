@@ -5,7 +5,8 @@ description: "For the PR author, not for a reviewer agent: where the rules are f
 
 # Open the PR and drive it
 
-Pointers only: the binding text is in the files named here. **Read them in
+Pointers only (owner's decision, 2026-12-04, PR 68): the binding text is
+in the files named here. **Read them in
 full now** if this session has not yet; this file repeats none of their
 rules, so it cannot drift from them.
 
