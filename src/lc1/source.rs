@@ -201,22 +201,36 @@ impl std::fmt::Display for HttpStatus {
 impl std::error::Error for HttpStatus {}
 
 impl HttpStatus {
-    /// Whether `e` says the node has no such route: 405 or 501, or a 404 that does not name a
-    /// state or a block (Nimbus answers an unknown route with no body, Lodestar with "Route
-    /// GET:… not found", Lighthouse "NOT_FOUND", Teku "Not found", Prysm "404 page not
-    /// found"). A 404 about a state or a block not available yet is not.
+    /// Whether `e` says the node has no such route: 405 or 501, or a 404 with one of the
+    /// unknown-route answers of the clients (no body: Nimbus; "Route GET:… not found":
+    /// Lodestar; "NOT_FOUND": Lighthouse; "Not found": Teku; "404 page not found": Prysm). Any
+    /// other 404 (a state not available yet, a proxy's page) is not.
     pub fn unserved(e: &anyhow::Error) -> bool {
         e.chain().any(|c| {
             c.downcast_ref::<Self>()
                 .is_some_and(|s| match s.0.as_u16() {
                     405 | 501 => true,
                     404 => {
-                        let body = s.1.to_lowercase();
-                        body.contains("route ")
-                            || !(body.contains("state") || body.contains("block"))
+                        let body = s.1.trim();
+                        let message = serde_json::from_str::<Value>(body)
+                            .ok()
+                            .and_then(|v| v.get("message")?.as_str().map(str::to_owned));
+                        let message = message.as_deref().unwrap_or(body);
+                        message.is_empty()
+                            || (message.starts_with("Route ") && message.ends_with(" not found"))
+                            || matches!(message, "NOT_FOUND" | "Not found" | "404 page not found")
                     }
                     _ => false,
                 })
+        })
+    }
+
+    /// Whether `e` may pass on a retry: no answer (a transport error) or a 5xx or 429 answer.
+    pub fn transient(e: &anyhow::Error) -> bool {
+        e.chain().any(|c| {
+            c.is::<reqwest::Error>()
+                || c.downcast_ref::<Self>()
+                    .is_some_and(|s| s.0.is_server_error() || s.0.as_u16() == 429)
         })
     }
 }
@@ -249,6 +263,10 @@ mod tests {
             404,
             r#"{"code":404,"message":"NOT_FOUND: beacon state for slot 1"}"#
         )));
+        assert!(!HttpStatus::unserved(&e(404, "<html>404 Not Found</html>")));
+        assert!(HttpStatus::transient(&e(503, "")));
+        assert!(!HttpStatus::transient(&e(404, "")));
+        assert!(!HttpStatus::transient(&anyhow::anyhow!("bad spec")));
         assert!(!HttpStatus::unserved(&e(
             404,
             r#"{"message":"State not found"}"#

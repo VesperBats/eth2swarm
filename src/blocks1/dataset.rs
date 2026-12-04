@@ -35,8 +35,6 @@ use crate::swarm::soc;
 const WAIT: Duration = Duration::from_secs(60 * 60);
 /// Between two looks while waiting: one slot.
 const POLL: Duration = Duration::from_secs(12);
-/// Reads of the chain spec at a period close before the block fails.
-const SPEC_ATTEMPTS: u32 = 10;
 /// Execution headers fetched at once for a period's hashes.
 const CONCURRENCY: usize = 16;
 
@@ -98,10 +96,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             "blocks1 needs --beacon: its period records are built from a beacon node's blocks",
         )?;
         let api = BeaconApi::new(base.as_str())?;
-        let spec = api
-            .chain_spec()
-            .await
-            .context("reading the chain spec of --beacon")?;
+        let spec = chain_spec(&api).await?;
         if let Some(slot) = check_eras(&eras, &spec, o.chain_id)? {
             eras.stop_before(slot);
             publisher.stop_before(slot);
@@ -158,21 +153,10 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
     /// Reads the beacon node's fork schedule again, when a block opens a new period: a fork
     /// scheduled since the start stops blocks1 at the boundary before it.
     async fn read_forks(&mut self, chain_id: u64) -> Result<()> {
-        // The block that opens a period is the last point a stop can be applied at: a failed
-        // read is retried, then fails the block (a restart tries again), never skipped.
-        let api = &self.beacon()?.api;
-        let mut attempt = 1;
-        let spec = loop {
-            match api.chain_spec().await {
-                Ok(spec) => break spec,
-                Err(e) if attempt < SPEC_ATTEMPTS => {
-                    warn!("blocks1: reading the chain spec of --beacon, attempt {attempt}: {e:#}");
-                    tokio::time::sleep(POLL).await;
-                    attempt += 1;
-                }
-                Err(e) => return Err(e.context("reading the chain spec of --beacon")),
-            }
-        };
+        // The block that opens a period is the last point a stop can be applied at: it is
+        // never skipped. The node is needed for the period record anyway, which waits for it
+        // the same way.
+        let spec = chain_spec(&self.beacon()?.api).await?;
         // Against blocks1's own eras, not the ones a stop has changed.
         if let Some(slot) = check_eras(&BeaconEras::for_chain(chain_id)?, &spec, chain_id)? {
             if self.eras.fork_at(slot) < Some(Fork::Gloas) {
@@ -414,6 +398,22 @@ fn check_boundary(eras: &BeaconEras, to: u64, period: u64, next_time: u64) -> Re
     )
 }
 
+/// The chain spec of `--beacon`, waited for up to [`WAIT`] while the node does not answer or
+/// answers 5xx or 429; any other failure is returned at once.
+async fn chain_spec(api: &BeaconApi) -> Result<ChainSpec> {
+    let until = tokio::time::Instant::now() + WAIT;
+    loop {
+        match api.chain_spec().await {
+            Ok(spec) => return Ok(spec),
+            Err(e) if HttpStatus::transient(&e) && tokio::time::Instant::now() < until => {
+                warn!("blocks1: reading the chain spec of --beacon: {e:#} (waiting)");
+                tokio::time::sleep(POLL).await;
+            }
+            Err(e) => return Err(e.context("reading the chain spec of --beacon")),
+        }
+    }
+}
+
 /// The finalized block's number, a failed query retried.
 async fn finalized(provider: &impl Provider) -> Result<u64> {
     let block = with_retry_of("the finalized block", || async {
@@ -575,13 +575,14 @@ impl<P: Provider + Clone + 'static> Dataset for Blocks1<P> {
             // Planned on a copy: the publisher takes the steps' states only once they are
             // stored. A period record goes before the header record of the next period's
             // first block.
-            if self.publisher.period_due(&b.header)?.is_some() {
+            if let (Some(_), Some(last)) = (
+                self.publisher.period_due(&b.header)?,
+                self.publisher.state().last,
+            ) {
                 let chain_id = self.publisher.chain_id();
                 self.read_forks(chain_id).await?;
                 // Before the period record is built: a block the publisher would refuse
                 // anyway would throw it away.
-                let last =
-                    (self.publisher.state().last).context("a period close before any block")?;
                 check_not_stopped(&self.eras, &b.header, last)?;
             }
             let mut planner = self.publisher.clone();
