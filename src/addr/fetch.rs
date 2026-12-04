@@ -206,27 +206,6 @@ async fn fetch_block_data_with(
 ) -> Result<BlockData> {
     let block = fetch_verified_block(provider, number).await?;
     let hash = block.hash;
-    let early = early.filter(|e| from_early_node(number, e.before));
-    let source = if early.is_some() {
-        " from --receipts-rpc"
-    } else {
-        ""
-    };
-
-    let receipts_fut = async {
-        let receipts = match early {
-            Some(e) => e.node.get_block_receipts(BlockId::hash(hash)).await,
-            None => provider.get_block_receipts(BlockId::hash(hash)).await,
-        };
-        receipts
-            .with_context(|| format!("querying receipts of block {number}{source}"))?
-            .with_context(|| {
-                format!(
-                    "no receipts for block {number}{source} (does the node keep that block's \
-                     history?)"
-                )
-            })
-    };
     let traces_fut = async {
         if !traces {
             return Ok(None);
@@ -237,56 +216,16 @@ async fn fetch_block_data_with(
             .with_context(|| format!("trace_block {number} (does the node support traces?)"))?;
         anyhow::Ok(Some(t))
     };
-    let (receipts, traces) = tokio::try_join!(receipts_fut, traces_fut)?;
-
+    let (receipts, traces) = tokio::try_join!(
+        verified_receipts_with(provider, early, number, &block),
+        traces_fut
+    )?;
     let txs = &block.body.transactions;
-    if txs.len() != receipts.len() {
-        // As a wrong root: an answer the node may not give again.
-        return Err(anyhow::Error::new(WrongReceipts(format!(
-            "block {number}: {} transactions but {} receipts{source}",
-            txs.len(),
-            receipts.len()
-        ))));
-    }
-    let consensus_receipts: Vec<_> = receipts
-        .iter()
-        .map(|r| r.inner.clone().into_primitives_receipt())
-        .collect();
-    let receipts_root = calculate_receipt_root(&consensus_receipts);
-    if receipts_root != block.header.receipts_root {
-        // The chain's Byzantium block: the early node's, else asked of --rpc, only here on
-        // the failure.
-        let byzantium = match early {
-            Some(e) => e.before,
-            None => provider
-                .get_chain_id()
-                .await
-                .map(byzantium_block)
-                .unwrap_or(0),
-        };
-        let hint = root_hint(number, byzantium, &consensus_receipts, early.is_some());
-        let msg = format!(
-            "block {number}: receipts root {receipts_root}{source} != header {}{hint}",
-            block.header.receipts_root
-        );
-        // Without a hint the node may have answered wrong receipts only this once (Erigon 3
-        // re-executes old blocks for their receipts): asking again is worth it.
-        return Err(if hint.is_empty() {
-            anyhow::Error::new(WrongReceipts(msg))
-        } else {
-            anyhow::Error::msg(msg)
-        });
-    }
-
     let tx_data = txs
         .iter()
         .zip(&receipts)
         .enumerate()
         .map(|(i, (tx, receipt))| {
-            ensure!(
-                receipt.transaction_hash() == *tx.tx_hash(),
-                "block {number}: receipt {i} belongs to another transaction"
-            );
             let sender = sender(tx)
                 .with_context(|| format!("block {number}: recovering the sender of tx {i}"))?;
             Ok(TxData {
@@ -338,6 +277,82 @@ async fn fetch_block_data_with(
         txs: tx_data,
         traces,
     })
+}
+
+/// The receipts of `block` (verified, block `number`), checked against its receipts root and
+/// matched to its transactions one by one. Receipts before Byzantium come from the early node
+/// when one is set. A mismatch the node may not repeat is a [`WrongReceipts`] error.
+async fn verified_receipts_with(
+    provider: &impl Provider,
+    early: Option<&EarlyReceipts>,
+    number: u64,
+    block: &crate::chain::VerifiedBlock,
+) -> Result<Vec<alloy::rpc::types::TransactionReceipt>> {
+    let hash = block.hash;
+    let early = early.filter(|e| from_early_node(number, e.before));
+    let source = if early.is_some() {
+        " from --receipts-rpc"
+    } else {
+        ""
+    };
+    let receipts = match early {
+        Some(e) => e.node.get_block_receipts(BlockId::hash(hash)).await,
+        None => provider.get_block_receipts(BlockId::hash(hash)).await,
+    };
+    let receipts = receipts
+        .with_context(|| format!("querying receipts of block {number}{source}"))?
+        .with_context(|| {
+            format!(
+                "no receipts for block {number}{source} (does the node keep that block's \
+                 history?)"
+            )
+        })?;
+    let txs = &block.body.transactions;
+    if txs.len() != receipts.len() {
+        // As a wrong root: an answer the node may not give again.
+        return Err(anyhow::Error::new(WrongReceipts(format!(
+            "block {number}: {} transactions but {} receipts{source}",
+            txs.len(),
+            receipts.len()
+        ))));
+    }
+    let consensus_receipts: Vec<_> = receipts
+        .iter()
+        .map(|r| r.inner.clone().into_primitives_receipt())
+        .collect();
+    let receipts_root = calculate_receipt_root(&consensus_receipts);
+    if receipts_root != block.header.receipts_root {
+        // The chain's Byzantium block: the early node's, else asked of --rpc, only here on
+        // the failure.
+        let byzantium = match early {
+            Some(e) => e.before,
+            None => provider
+                .get_chain_id()
+                .await
+                .map(byzantium_block)
+                .unwrap_or(0),
+        };
+        let hint = root_hint(number, byzantium, &consensus_receipts, early.is_some());
+        let msg = format!(
+            "block {number}: receipts root {receipts_root}{source} != header {}{hint}",
+            block.header.receipts_root
+        );
+        // Without a hint the node may have answered wrong receipts only this once (Erigon 3
+        // re-executes old blocks for their receipts): asking again is worth it.
+        return Err(if hint.is_empty() {
+            anyhow::Error::new(WrongReceipts(msg))
+        } else {
+            anyhow::Error::msg(msg)
+        });
+    }
+
+    for (i, (tx, receipt)) in txs.iter().zip(&receipts).enumerate() {
+        ensure!(
+            receipt.transaction_hash() == *tx.tx_hash(),
+            "block {number}: receipt {i} belongs to another transaction"
+        );
+    }
+    Ok(receipts)
 }
 
 /// Attempts per block before [`fetch_appearances`] gives up after transport failures, with
@@ -412,9 +427,18 @@ async fn fetch_with_retry<P: Provider>(
     number: u64,
     traces: bool,
 ) -> Result<BlockData> {
+    with_retry(number, || fetch_block_data(provider, number, traces)).await
+}
+
+/// Runs `fetch` for block `number` again after the failures [`fetch_with_retry`] retries.
+async fn with_retry<T, F, Fut>(number: u64, mut fetch: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
     let mut attempt = 1;
     loop {
-        match fetch_block_data(provider, number, traces).await {
+        match fetch().await {
             Ok(data) => return Ok(data),
             Err(e) if is_retryable(&e) && attempt < retry_policy(&e, attempt).0 => {
                 let (max, pause) = retry_policy(&e, attempt);
@@ -425,6 +449,32 @@ async fn fetch_with_retry<P: Provider>(
             Err(e) => return Err(e),
         }
     }
+}
+
+/// A block with its receipts, every part checked against the block hash the node reports:
+/// the header re-hashes to it, the body matches the header's roots, and the receipts match
+/// `receiptsRoot` and the transactions one by one. What the explorer follower hands its
+/// datasets.
+pub struct FullBlock {
+    pub block: crate::chain::VerifiedBlock,
+    #[expect(dead_code, reason = "read by blocks1 and tx1 (explorer M2, M3)")]
+    pub receipts: Vec<alloy::rpc::types::TransactionReceipt>,
+}
+
+/// Fetches block `number` with its receipts ([`FullBlock`]), retried as [`fetch_appearances`]
+/// retries a block.
+pub async fn fetch_full_block(provider: &impl Provider, number: u64) -> Result<FullBlock> {
+    with_retry(number, || async {
+        let early = if number < MAINNET_BYZANTIUM {
+            prepare_early_receipts(provider).await?
+        } else {
+            None
+        };
+        let block = fetch_verified_block(provider, number).await?;
+        let receipts = verified_receipts_with(provider, early, number, &block).await?;
+        Ok(FullBlock { block, receipts })
+    })
+    .await
 }
 
 /// Where `TRACE` comes from: nowhere, `trace_block` (Erigon, Reth, Anvil), or an archive
