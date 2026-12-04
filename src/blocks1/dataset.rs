@@ -96,7 +96,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             "blocks1 needs --beacon: its period records are built from a beacon node's blocks",
         )?;
         let api = BeaconApi::new(base.as_str())?;
-        let spec = chain_spec(&api).await?;
+        let spec = chain_spec(&api, false).await?;
         if let Some(slot) = check_eras(&eras, &spec, o.chain_id)? {
             eras.stop_before(slot);
             publisher.stop_before(slot);
@@ -154,9 +154,8 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
     /// scheduled since the start stops blocks1 at the boundary before it.
     async fn read_forks(&mut self, chain_id: u64) -> Result<()> {
         // The block that opens a period is the last point a stop can be applied at: it is
-        // never skipped. The node is needed for the period record anyway, which waits for it
-        // the same way.
-        let spec = chain_spec(&self.beacon()?.api).await?;
+        // never skipped. The node is needed for the period record moments later anyway.
+        let spec = chain_spec(&self.beacon()?.api, true).await?;
         // Against blocks1's own eras, not the ones a stop has changed.
         if let Some(slot) = check_eras(&BeaconEras::for_chain(chain_id)?, &spec, chain_id)? {
             if self.eras.fork_at(slot) < Some(Fork::Gloas) {
@@ -398,21 +397,28 @@ fn check_boundary(eras: &BeaconEras, to: u64, period: u64, next_time: u64) -> Re
     )
 }
 
-/// The chain spec of `--beacon`, waited for up to [`WAIT`] while the node does not answer or
-/// answers 5xx or 429; any other failure is returned at once.
-async fn chain_spec(api: &BeaconApi) -> Result<ChainSpec> {
-    let until = tokio::time::Instant::now() + WAIT;
+/// The chain spec of `--beacon`. At a period close (`patient`) a node that does not answer, or
+/// answers 5xx or 429, is asked again for [`SPEC_TRIES`] polls (the period record needs it
+/// moments later anyway); at start-up, and on any other failure, it fails at once.
+async fn chain_spec(api: &BeaconApi, patient: bool) -> Result<ChainSpec> {
+    let mut tries = 1;
     loop {
         match api.chain_spec().await {
             Ok(spec) => return Ok(spec),
-            Err(e) if HttpStatus::transient(&e) && tokio::time::Instant::now() < until => {
-                warn!("blocks1: reading the chain spec of --beacon: {e:#} (waiting)");
+            Err(e) if patient && HttpStatus::transient(&e) && tries < SPEC_TRIES => {
+                warn!(
+                    "blocks1: reading the chain spec of --beacon, try {tries}/{SPEC_TRIES}: {e:#}"
+                );
                 tokio::time::sleep(POLL).await;
+                tries += 1;
             }
             Err(e) => return Err(e.context("reading the chain spec of --beacon")),
         }
     }
 }
+
+/// Reads of the chain spec at a period close, [`POLL`] apart.
+const SPEC_TRIES: u32 = 10;
 
 /// The finalized block's number, a failed query retried.
 async fn finalized(provider: &impl Provider) -> Result<u64> {

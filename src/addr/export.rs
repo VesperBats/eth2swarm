@@ -1501,6 +1501,12 @@ mod tests {
         assert_eq!(origin_of("addr1", 1), Some(origin_id(1)));
         assert_eq!(origin_of("tx1", 1), Some(crate::tx::layout::origin_id(1)));
         assert_ne!(origin_of("tx1", 1), origin_of("addr1", 1));
+        assert_eq!(
+            origin_of("blocks1", 1),
+            Some(crate::blocks1::layout::origin_id(1))
+        );
+        assert_ne!(origin_of("blocks1", 1), origin_of("addr1", 1));
+        assert_ne!(origin_of("blocks1", 1), origin_of("tx1", 1));
         assert_eq!(origin_of("lc1", 1), None);
     }
 }

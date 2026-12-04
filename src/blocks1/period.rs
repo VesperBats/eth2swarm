@@ -142,12 +142,7 @@ impl BeaconSource for BeaconBlocks {
 /// the same way every time.
 fn transient(e: &anyhow::Error) -> bool {
     // The whole chain: a body cut off mid-read is a reqwest error under `read_capped`'s.
-    e.chain()
-        .filter_map(|c| c.downcast_ref::<reqwest::Error>())
-        .any(|e| match e.status() {
-            Some(s) => s.is_server_error() || s == StatusCode::TOO_MANY_REQUESTS,
-            None => e.is_timeout() || e.is_connect() || e.is_request() || e.is_body(),
-        })
+    crate::lc1::source::HttpStatus::transient(e)
 }
 
 /// Beacon blocks fetched at once while a period is built.
