@@ -92,7 +92,8 @@ that produced this note.
     review that is mistaken.
   - *Deferred* — say who decides and what the options are. Use this for
     anything that amends a project rule (this file included) or changes
-    architecture; those are the owner's call, not the PR author's.
+    architecture; those are the owner's call, not the PR author's, and put
+    to the owner as a sign-off question (`workflow.md`).
 - **Do not mark a thread resolved on the author's own say-so.** Leave that to
   the reviewer or the owner.
 - Reply with
@@ -144,8 +145,10 @@ that produced this note.
   the PR; it is reviewed by hand, or merge `main` into that base first and
   then close and reopen the PR for its review (merging into the base fires
   no event on an open PR). Nor does a PR that conflicts with its base, which
-  has no merge commit: resolve the conflict, then close and reopen it for
-  its review. A PR that edits `.github/workflows/` runs its own copy of
+  has no merge commit: resolve the conflict by merging the base in, then
+  close and reopen it for its review, or for a draft mark it ready
+  (`claude-review` skips drafts). Rebasing before opening prevents this
+  (`workflow.md`, step 2; owner's decision, 2026-12-04). A PR that edits `.github/workflows/` runs its own copy of
   them, with the repository's secrets: say so in the PR and leave that diff
   to the owner; until a person has read it, its review does not count as an
   independent one.
