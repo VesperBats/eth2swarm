@@ -28,14 +28,19 @@ pub trait BeaconSource {
 }
 
 /// A beacon node's REST API (`/eth/v2/beacon/blocks/<slot>`, SSZ).
-pub struct BeaconApi {
+pub struct BeaconBlocks {
     base: Url,
     http: reqwest::Client,
     spec: BeaconEras,
 }
 
-impl BeaconApi {
+impl BeaconBlocks {
     pub fn new(mut base: Url, spec: BeaconEras) -> Result<Self> {
+        // `join` keeps no query: a key passed in one would be lost on every request.
+        ensure!(
+            base.query().is_none(),
+            "a beacon node URL with a query ({base}): pass the key another way"
+        );
         // `join` replaces the last path segment of a base without a trailing slash.
         if !base.path().ends_with('/') {
             base.set_path(&format!("{}/", base.path()));
@@ -96,7 +101,7 @@ impl BeaconApi {
 /// Tries for each beacon block before a period is given up.
 const ATTEMPTS: u32 = 6;
 
-impl BeaconSource for BeaconApi {
+impl BeaconSource for BeaconBlocks {
     async fn block(&self, slot: u64) -> Result<Option<HashedBlock>> {
         let mut wait = std::time::Duration::from_secs(2);
         for attempt in 1.. {
@@ -138,6 +143,10 @@ pub async fn build(
     block_summary_root: &B256,
     held: &BTreeMap<u64, B256>,
 ) -> Result<(Vec<Option<Entry>>, (u64, u64))> {
+    ensure!(
+        !held.is_empty(),
+        "period {period}: no block of the dataset in it"
+    );
     ensure!(
         period >= eras.capella_period,
         "period {period} is before Capella (period {}): no historical summary holds it",
@@ -346,7 +355,7 @@ mod tests {
     async fn beacon_api() {
         let url = std::env::var("ETH2SWARM_BEACON")
             .unwrap_or_else(|_| "https://lodestar-mainnet.chainsafe.io/".into());
-        let api = BeaconApi::new(url.parse().unwrap(), BeaconEras::mainnet()).unwrap();
+        let api = BeaconBlocks::new(url.parse().unwrap(), BeaconEras::mainnet()).unwrap();
         let b = api.block(13_164_600).await.unwrap().unwrap();
         assert_eq!(
             b.root,

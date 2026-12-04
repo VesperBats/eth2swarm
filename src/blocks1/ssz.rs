@@ -196,6 +196,11 @@ pub fn root(t: &Ty, data: &[u8]) -> Result<B256> {
                 "bitvector of {} bytes",
                 data.len()
             );
+            // The bits past `n` in the last byte are zero in a canonical encoding.
+            ensure!(
+                n % 8 == 0 || data[data.len() - 1] >> (n % 8) == 0,
+                "bitvector[{n}] with bits set past its length"
+            );
             merkleize(&pack(data), n.div_ceil(256))?
         }
         ByteList(limit) => {
@@ -373,6 +378,11 @@ pub struct HashedBlock {
 
 /// The siblings of leaf `index` in the tree over `leaves` padded to `width` (a power of two).
 fn branch(leaves: &[B256], width: usize, index: usize) -> Result<Vec<B256>> {
+    ensure!(
+        width.is_power_of_two() && index < width && leaves.len() <= width,
+        "a branch to leaf {index} of {} in a tree of {width}",
+        leaves.len()
+    );
     let mut level = leaves.to_vec();
     level.resize(width, B256::ZERO);
     let mut out = Vec::new();
