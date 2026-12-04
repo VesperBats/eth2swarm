@@ -28,9 +28,10 @@ proofs: eth_getProof for every account and slot the first MAX_BLOCKS traced
   blocks touched, all at the node's head block when the run starts (a full node
   proves only its last 128 blocks; node sizes barely change from block to block).
   Erigon 3 without commitment history proves only `latest`: pass `latest` after
-  MAX_BLOCKS for it, and the deduplicated sizes then mix the roots the run saw. Prints the request
-  rate, the mean proof size and node count per key, the mean node size by
-  position in the proof, and the size of all proofs deduplicated by node.
+  MAX_BLOCKS for it, and the deduplicated sizes then mix the roots the run saw.
+  Prints the request rate, the mean proof size and node count per key, the mean
+  node size by position in the proof, and the size of all proofs deduplicated by
+  node.
 
 Measurements in docs/explorer-state-options.md were made with this script,
 except two one-off checks the doc names: an `eth_getProof` at Erigon's
@@ -173,8 +174,9 @@ def proofs(url, trace_dir, max_blocks, pin=True):
             keys.setdefault(a, set())
         for a, s in slots:
             keys[a].add(s)
-    # One block for every request, so the deduplicated sets hold one root. geth
-    # proves only its last 128 blocks (about 25 minutes): a longer run fails there.
+    # Pinned, every request asks for one block, so the deduplicated sets hold one
+    # root; geth proves only its last 128 blocks (about 25 minutes), so a longer run
+    # fails there. With `latest` the sets mix the roots the run saw.
     block = rpc(url, "eth_blockNumber", []) if pin else "latest"
     print(f"proofs at block {int(block, 16)}" if pin else "proofs at `latest`, not pinned")
     size = lambda node: (len(node) - 2) // 2
@@ -221,9 +223,11 @@ def main(argv):
         trace(argv[2], argv[3], [int(b) for b in argv[4:]])
     elif command == "analyze":
         analyze(argv[2], argv[3] if len(argv) > 3 else None)
-    elif command == "proofs" and len(argv) in (4, 5) or command == "proofs" and len(argv) == 6 \
-            and argv[5] == "latest":
-        proofs(argv[2], argv[3], int(argv[4]) if len(argv) > 4 else 1_000_000, len(argv) < 6)
+    elif command == "proofs" and 4 <= len(argv) <= 6:
+        if len(argv) > 4 and not argv[4].isdigit() or len(argv) == 6 and argv[5] != "latest":
+            sys.exit(__doc__)
+        proofs(argv[2], argv[3], int(argv[4]) if len(argv) > 4 else 1_000_000,
+               pin=len(argv) < 6)
     else:
         sys.exit(__doc__)
 
