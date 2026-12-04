@@ -58,7 +58,7 @@ window.
 | tx1, finalized slices | about 2 at level 0, about 8 writes per block | 0.11 M written, about 0.02 M kept | 0.8 M written, about 0.1 M kept | estimate: addr1-style slices with one entry per transaction (280 per block) |
 | addr1, finalized slices | about 6 per level, about 8 writes per block | 0.34 M written, 0.04 M kept | 2.4 M written, 0.25 M kept | [address-index.md](address-index.md), *Measurements* (10.4 M written a month) |
 | state1 slices | 85 at the leaves, 2.6 M a day with merges | 2.6 M written | 18 M written, a few M kept | [state-on-swarm.md](state-on-swarm.md), *Upload* (estimate, not measured) |
-| state1 partial base | once per window | about 1–2 M | about 4.6–6.6 M | [explorer-state-options.md](explorer-state-options.md): 3.6–5.5 M buckets for the 4.7–9 M addresses of a measured week, and 1.0 M path chunks |
+| state1 partial base | once per window | about 1–2 M | about 4.6–7.2 M | [explorer-state-options.md](explorer-state-options.md): 3.6–6.1 M buckets for the 4.7–11 M addresses of a measured week, and 1.0 M path chunks |
 | HTML, bee-js, wasm reader | once | < 0.001 M | < 0.001 M | |
 
 **blocks1 per block,** from the tip row of *Verification data*: the body (164 KB) is 41 data
@@ -133,7 +133,7 @@ An `eth_getProof` snapshot of the touched accounts at the window's last block wa
 considered and dropped: it would be a second format that disappears at full scale.
 [explorer-state-options.md](explorer-state-options.md) sizes it on mainnet next to this
 plan and to a third option, state1's account base at the window's last block with no
-slices (about 10 M chunks, 50–80 h of #52 work done early), which it recommends.
+slices (about 9.4 M chunks, 50–80 h of #52 work done early), which it recommends.
 
 ## Design
 
@@ -377,7 +377,7 @@ plan` sizes it:
 | blocks1 | about 3.6 M | 24 | 16.8 M |
 | tx1 | about 0.8 M | 22 | 4.2 M |
 | addr1 | about 2.4 M | 23–24 | 8.4–16.8 M |
-| state1 base, filtered | about 4.6–6.6 M | 24 | 16.8 M |
+| state1 base, filtered | about 4.6–7.2 M | 24–25 | 16.8–33.6 M |
 | `lc1` | about 0.01 M | 21 | 2.1 M |
 
 About 115–205 M slots in all, with the full-base option far above that. At $0.72–1.44 per
