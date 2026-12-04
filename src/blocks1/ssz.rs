@@ -9,9 +9,8 @@
 
 use alloy::primitives::B256;
 use anyhow::{Result, bail, ensure};
-use sha2::{Digest, Sha256};
 
-use super::beacon::Fork;
+use super::beacon::{Fork, sha256_pair};
 
 /// An SSZ type, as far as hashing needs it.
 #[derive(Debug, Clone)]
@@ -50,13 +49,6 @@ impl Ty {
     fn is_basic(&self) -> bool {
         matches!(self, Uint(_))
     }
-}
-
-fn sha256_pair(a: &B256, b: &B256) -> B256 {
-    let mut h = Sha256::new();
-    h.update(a);
-    h.update(b);
-    B256::from_slice(&h.finalize())
 }
 
 /// `zero_hashes[i]`: the root of a subtree of depth `i` of zero chunks.

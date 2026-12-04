@@ -13,7 +13,7 @@ use alloy::primitives::B256;
 use alloy::transports::http::reqwest::{self, StatusCode, Url};
 use anyhow::{Context, Result, ensure};
 
-use super::beacon::{ChainSpec, Entry, SLOTS_PER_PERIOD, VectorTree};
+use super::beacon::{BeaconEras, Entry, SLOTS_PER_PERIOD, VectorTree};
 use super::ssz::{HashedBlock, hash_signed_block};
 
 /// How far back before a period a beacon block is looked for, when the period's first slots
@@ -30,11 +30,11 @@ pub trait BeaconSource {
 pub struct BeaconApi {
     base: Url,
     http: reqwest::Client,
-    spec: ChainSpec,
+    spec: BeaconEras,
 }
 
 impl BeaconApi {
-    pub fn new(mut base: Url, spec: ChainSpec) -> Result<Self> {
+    pub fn new(mut base: Url, spec: BeaconEras) -> Result<Self> {
         // `join` replaces the last path segment of a base without a trailing slash.
         if !base.path().ends_with('/') {
             base.set_path(&format!("{}/", base.path()));
@@ -308,7 +308,7 @@ mod tests {
     async fn beacon_api() {
         let url = std::env::var("ETH2SWARM_BEACON")
             .unwrap_or_else(|_| "https://lodestar-mainnet.chainsafe.io/".into());
-        let api = BeaconApi::new(url.parse().unwrap(), ChainSpec::mainnet()).unwrap();
+        let api = BeaconApi::new(url.parse().unwrap(), BeaconEras::mainnet()).unwrap();
         let b = api.block(13_164_600).await.unwrap().unwrap();
         assert_eq!(
             b.root,

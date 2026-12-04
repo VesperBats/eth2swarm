@@ -156,7 +156,8 @@ fn branch_lengths(anchor: Anchor, fork: Fork) -> Result<(usize, usize)> {
     Ok((roots, depth(fork.execution_gindex()) as usize))
 }
 
-fn sha256_pair(a: &B256, b: &B256) -> B256 {
+/// SHA-256 of two 32-byte nodes: one step of an SSZ Merkle tree.
+pub(crate) fn sha256_pair(a: &B256, b: &B256) -> B256 {
     let mut h = Sha256::new();
     h.update(a);
     h.update(b);
