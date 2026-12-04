@@ -205,6 +205,10 @@ const POLL: std::time::Duration = std::time::Duration::from_secs(12);
 /// Polls of the finalized block that may fail in a row (about 5 minutes) before the run stops.
 const POLL_FAILURES: u32 = 25;
 
+/// Failed ticks in a row a clock-only run rides out before it stops: an hour of slots, for
+/// a beacon node or Bee node that is down for a while.
+const TICK_FAILURES: u32 = 300;
+
 /// Test hook: `ETH2SWARM_FOLLOW_FAILPOINT=before-records` or `after-records` stops a run
 /// around the publication of a block's records, as a crash would.
 fn failpoint(name: &str) -> Result<()> {
@@ -400,16 +404,31 @@ where
             // Run alone and unattended (lc1 after the explorer week): a failed tick is
             // logged and tried again a slot later, records left from it first. A dataset
             // returns records only once its objects are stored, and puts itself back when
-            // it fails, so nothing is skipped.
+            // it fails, so nothing is skipped. Records left in memory by a failed iteration
+            // are saved before they are sent (write-ahead): a save that keeps failing
+            // publishes nothing.
             let ticked = async {
-                publish_prepared(&mut state, &sets, dir).await?;
+                if state.datasets.values().any(|d| !d.prepared.is_empty()) {
+                    save(&mut state, &sets, dir)?;
+                    publish_prepared(&mut state, &sets, dir).await?;
+                }
                 tick(&mut state, &mut sets, dir).await
             };
             match ticked.await {
-                Ok(()) => {}
+                Ok(()) => failed_polls = 0,
                 // A full batch is a stop, not a hitch: the owner names a new one.
                 Err(e) if e.is::<crate::sink::BatchFull>() => return Err(e),
-                Err(e) => tracing::warn!("{e:#}; trying again in a slot"),
+                // What does not heal within TICK_FAILURES slots (an expired batch, a broken
+                // export) ends the run, so that a supervisor sees it.
+                Err(e) if failed_polls + 1 >= TICK_FAILURES => {
+                    return Err(e.context(format!("{TICK_FAILURES} ticks in a row failed")));
+                }
+                Err(e) => {
+                    failed_polls += 1;
+                    warn!(
+                        "tick {failed_polls}/{TICK_FAILURES} failed: {e:#}; trying again in a slot"
+                    );
+                }
             }
             tokio::select! {
                 _ = &mut stop => break,
@@ -1012,6 +1031,8 @@ mod tests {
     struct ClockOnly {
         stop: Option<tokio::sync::oneshot::Sender<()>>,
         ticks: u64,
+        /// The tick that asks the run to stop.
+        stop_at: u64,
     }
 
     impl Dataset for ClockOnly {
@@ -1037,7 +1058,9 @@ mod tests {
         fn tick<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
             Box::pin(async move {
                 self.ticks += 1;
-                if let Some(stop) = self.stop.take() {
+                if self.ticks >= self.stop_at
+                    && let Some(stop) = self.stop.take()
+                {
                     let _ = stop.send(());
                 }
                 Ok(vec![Prepared::new(B256::repeat_byte(4), vec![1, 2, 3])?])
@@ -1059,7 +1082,11 @@ mod tests {
         let open = |stop, sub: &str| {
             let log = crate::addr::export::ExportLog::open(&dir.join(sub), &meta, None).unwrap();
             vec![Published {
-                dataset: Box::new(ClockOnly { stop, ticks: 0 }) as Box<dyn Dataset>,
+                dataset: Box::new(ClockOnly {
+                    stop,
+                    ticks: 0,
+                    stop_at: 1,
+                }) as Box<dyn Dataset>,
                 sink: Sink::dir(log, signer.clone()),
             }]
         };
@@ -1106,6 +1133,55 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.to_string().contains("drop --to"), "{err:#}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A clock-only run whose state cannot be saved publishes nothing: a record goes out
+    /// only once a state holding it is on disk.
+    #[tokio::test]
+    async fn a_clock_only_run_sends_no_record_it_could_not_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("follow-unsaved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state_dir = dir.join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let signer = alloy::signers::local::PrivateKeySigner::random();
+        let meta = crate::addr::export::ExportMeta::new(1, signer.address());
+        let log_dir = dir.join("lc1");
+        let log = crate::addr::export::ExportLog::open(&log_dir, &meta, None).unwrap();
+        let log_len = || std::fs::metadata(log_dir.join("addr1.log")).map_or(0, |m| m.len());
+        let before = log_len();
+        let sets = vec![Published {
+            dataset: Box::new(ClockOnly {
+                stop: None,
+                ticks: 0,
+                stop_at: u64::MAX,
+            }) as Box<dyn Dataset>,
+            sink: Sink::dir(log, signer.clone()),
+        }];
+        let provider = alloy::providers::ProviderBuilder::new()
+            .connect_http("http://127.0.0.1:9".parse().unwrap());
+        let state = State {
+            chain_id: 1,
+            owner: signer.address(),
+            from: 100,
+            last: None,
+            datasets: BTreeMap::new(),
+        };
+        let opts = FollowOptions {
+            state_dir: state_dir.clone(),
+            to: None,
+            prefetch: 1,
+        };
+        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // Stopped after the second iteration, which starts with the first tick's records
+        // still in memory, unsaved.
+        let stop = tokio::time::sleep(POLL + std::time::Duration::from_secs(2));
+        let ended = run(&provider, state, sets, &opts, stop).await;
+        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The stop's own save fails too; what counts is that nothing was sent.
+        assert!(ended.is_err());
+        assert_eq!(log_len(), before, "a record went out unsaved");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
