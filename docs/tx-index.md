@@ -1,7 +1,7 @@
 # Transaction-hash index `tx1` (design)
 
-Status: **records, slice builder, reader and conformance vectors implemented** (`src/tx/`,
-2026-12-03); publishing through the follower pending. Milestone M3 of
+Status: **records, slice builder, reader, conformance vectors and publishing through the
+follower (`ethswarm follow --datasets tx1`) implemented** (`src/tx/`, 2026-12-04). Milestone M3 of
 [explorer-follower-plan.md](explorer-follower-plan.md). Figures are estimates unless a
 source says *measured*.
 

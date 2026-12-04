@@ -74,8 +74,10 @@ pub trait Dataset: Send {
     fn name(&self) -> &'static str;
     /// The first block it still needs. A per-unit dataset (tx1, addr1) that stopped inside a
     /// unit returns the unit's first block, so it sees the whole unit again; the follower
-    /// fetches from the smallest over all datasets and hands a block only to the datasets
-    /// that still need it.
+    /// fetches from the smallest over all datasets, never before the window's first block,
+    /// and hands a block only to the datasets that still need it. A new window that starts
+    /// inside a unit: the dataset fetches that unit's earlier blocks itself (addr1's
+    /// backfill, tx1's lead-in).
     fn resume_from(&self) -> u64;
     /// Publishes the deterministic objects `block` adds, through `sink`, and returns the
     /// records to write ahead for it (often none: tx1 and addr1 publish per 64-block unit).
