@@ -565,7 +565,7 @@ async fn check_origin(
     let ours = find_record(dir, meta.format, committed, HEAD, &address)?;
     ensure!(
         ours.as_deref() == Some(&published[..]),
-        "owner {} already published {} on chain {} with another origin: this export \
+        "owner {} already published an index of {} on chain {} with another origin: this export \
          would write other records under the same identifiers. Export under another key.",
         meta.owner,
         meta.dataset,
