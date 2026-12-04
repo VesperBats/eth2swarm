@@ -195,6 +195,11 @@ enum Command {
         /// Stop after this block. Without it, follow the finalized chain until Ctrl-C.
         #[arg(long)]
         to: Option<u64>,
+        /// End the window for good after --to: blocks1 publishes its last period's record and
+        /// its end record, and takes no block after that under this key. Refused if --to is
+        /// not the last block of a beacon period.
+        #[arg(long, requires = "to")]
+        end: bool,
         /// Write each dataset to <OUT>/<dataset> instead of uploading (no Bee node needed);
         /// `addr-upload` sends each directory later.
         #[arg(long)]
@@ -679,12 +684,14 @@ async fn main() -> Result<()> {
             traces,
             max_fill,
             beacon,
+            end,
         } => {
             let args = follow::FollowArgs {
                 datasets,
                 state_dir: state,
                 init_from: from,
                 to,
+                end,
                 out,
                 batches,
                 lower_batches,

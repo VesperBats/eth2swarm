@@ -334,8 +334,9 @@ datasets stop at the end of their window, or keep going only as long as their ba
   writes that period's `period:<p>` once it is final (up to 27 hours later), then an **end
   record** naming the last block, its hash and its period, proven through that period
   record (`blocks1.md`, *`EndRecord`*). A period boundary is not a unit boundary: the blocks
-  after the last complete unit are in blocks1 but in no tx1 or addr1 unit. A bounded run's
-  `finish` (`explorer-follower-interfaces.md`) ends blocks1, tx1 and addr1 there.
+  after the last complete unit are in blocks1 but in no tx1 or addr1 unit. A bounded run with
+  `--end` (`explorer-follower-interfaces.md`) ends blocks1, tx1 and addr1 there in their
+  `finish`; without `--end`, `--to` is only a stop.
 - **lc1 keeps running** on its own clock after that, for as long as the explorer should
   stay open. Without it the week becomes unreadable about 51 minutes after the stop.
 - **How long** is not set yet. It is the lifetime of every batch of the week, not only

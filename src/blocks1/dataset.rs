@@ -41,8 +41,8 @@ pub struct Blocks1<P> {
     provider: P,
     eras: BeaconEras,
     from: u64,
-    /// The bounded run's last block: blocks1 ends after it.
-    to: Option<u64>,
+    /// `--to` with `--end`: blocks1 ends for good after this block.
+    end: Option<u64>,
     publisher: Publisher,
     beacon: BeaconApi,
     blocks: BeaconBlocks,
@@ -87,7 +87,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             blocks: BeaconBlocks::new(base.clone(), eras.clone())?,
             eras,
             from: o.from,
-            to: o.to,
+            end: o.end,
             publisher: Publisher::new(o.chain_id, state)?,
             beacon,
         })
@@ -198,28 +198,33 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         }
     }
 
-    /// Publishes the files of `steps` and returns their records in order, taking each step's
-    /// state: the follower saves it with the records before it puts them.
+    /// Publishes the files of `steps` and returns their records in order, then takes the
+    /// last step's state: the follower saves it with the records before it puts them.
     async fn publish(&mut self, sink: &Sink, steps: Vec<Planned>) -> Result<Vec<Prepared>> {
         let mut files: Vec<File> = Vec::new();
         let mut records: Vec<Record> = Vec::new();
+        let mut state = None;
         for s in steps {
             files.extend(s.files);
             records.extend(s.records);
-            self.publisher.commit(s.state);
+            state = Some(s.state);
         }
         store(sink, files).await?;
-        records
+        let records = records
             .into_iter()
             .map(|r| Prepared::new(r.identifier, r.payload))
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        if let Some(state) = state {
+            self.publisher.commit(state);
+        }
+        Ok(records)
     }
 
     /// The end, when a bounded run has published its last block: the last period's record
     /// and the end record, or an error when `to` does not end a period.
     async fn end(&mut self, sink: &Sink) -> Result<Vec<Prepared>> {
         let state = self.publisher.state();
-        let (Some(to), Some(last), false) = (self.to, state.last, state.ended) else {
+        let (Some(to), Some(last), false) = (self.end, state.last, state.ended) else {
             return Ok(Vec::new());
         };
         if last.number != to {
@@ -233,24 +238,28 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         let next = self.next_after(to).await?;
         let next_period = self.eras.slot_of(next.header.timestamp)? / SLOTS_PER_PERIOD;
         if next_period == last.period {
+            // Not an error: the other datasets' `finish` still runs, and blocks1 is resumable.
             let end_slot = (last.period + 1) * SLOTS_PER_PERIOD;
-            bail!(
-                "blocks1 ends on a period boundary, and block {to} does not end period {}: \
-                 block {} is in it too. Run on with a later --to: the period's last block is \
-                 the one before the first block at or after slot {end_slot} (unix time {}). \
-                 Nothing of the end is published yet.",
+            warn!(
+                "blocks1 NOT ended: it ends on a period boundary, and block {to} does not end \
+                 period {}: block {} is in it too. Run on with a later --to and --end: the \
+                 period's last block is the one before the first block at or after slot \
+                 {end_slot} (unix time {}). Nothing of the end is published.",
                 last.period,
                 to + 1,
                 self.eras.genesis_time + end_slot * self.eras.seconds_per_slot
             );
+            return Ok(Vec::new());
         }
         let mut steps = Vec::new();
-        if let Some(p) = self.publisher.period_due(&next.header)? {
+        // Planned on a copy: the publisher takes the steps' states only once they are stored.
+        let mut planner = self.publisher.clone();
+        if let Some(p) = planner.period_due(&next.header)? {
             let planned = self.period(&next.header, p).await?;
-            self.publisher.commit(planned.state.clone());
+            planner.commit(planned.state.clone());
             steps.push(planned);
         }
-        steps.push(self.publisher.end(&next.header)?);
+        steps.push(planner.end(&next.header)?);
         let records = self.publish(sink, steps).await?;
         info!("blocks1: ended after block {to}, period {}", last.period);
         Ok(records)
@@ -333,7 +342,7 @@ fn check_eras(eras: &BeaconEras, spec: &ChainSpec, chain_id: u64) -> Result<()> 
 /// are write-once, and a second index would write others under the same identifiers.
 async fn refuse_published_origin(bee: &Bee, chain_id: u64, owner: Address) -> Result<()> {
     let address = soc::soc_address(&origin_id(chain_id), &owner);
-    match bee.get_chunk(&address).await {
+    match bee.clone().with_retries(2).get_chunk(&address).await {
         Ok(raw) => {
             let what =
                 match soc::verify(&raw, &address, &owner).and_then(|p| OriginRecord::decode(&p)) {
@@ -383,13 +392,16 @@ impl<P: Provider + Clone + 'static> Dataset for Blocks1<P> {
                 .map(|r| r.inner.clone().into_primitives_receipt())
                 .collect();
             let mut steps = Vec::new();
-            // A period record goes before the header record of the next period's first block.
-            if let Some(p) = self.publisher.period_due(&b.header)? {
+            // Planned on a copy: the publisher takes the steps' states only once they are
+            // stored. A period record goes before the header record of the next period's
+            // first block.
+            let mut planner = self.publisher.clone();
+            if let Some(p) = planner.period_due(&b.header)? {
                 let planned = self.period(&b.header, p).await?;
-                self.publisher.commit(planned.state.clone());
+                planner.commit(planned.state.clone());
                 steps.push(planned);
             }
-            steps.push(self.publisher.block(&b.header, &b.body, &receipts)?);
+            steps.push(planner.block(&b.header, &b.body, &receipts)?);
             self.publish(sink, steps).await
         })
     }

@@ -408,11 +408,14 @@ slot length, Capella's period, each fork's first slot) against the beacon node's
 `/eth/v1/config/spec` and `/eth/v1/beacon/genesis`, and refuses a node that schedules a fork
 blocks1 does not hash yet (Gloas, or any after Fulu).
 
-**Ending a window.** The stop for good is a bounded run: `--to` names the last block. After
-publishing it, blocks1 waits for block `--to + 1` to be finalized. If that block is in a later
-period, blocks1 does step 6 for the last period and puts the end record; if not, `--to` is
-not a period's last block, and the run stops with an error naming the first slot of the next
-period, so that a run with a later `--to` ends it. An ended dataset is handed no more blocks.
+**Ending a window.** The stop for good is asked for explicitly: `--to` names the last block
+and `--end` says the window ends there (a bounded run without `--end` is only a stop, so that
+catching up in chunks never ends the dataset by chance). After publishing that block, blocks1
+waits for block `--to + 1` to be finalized. If that block is in a later period, blocks1 does
+step 6 for the last period and puts the end record. If not, `--to` is not a period's last
+block: blocks1 warns, naming the first slot of the next period, publishes nothing of the end
+and stays resumable, so that a run with a later `--to` ends it. An ended dataset is handed no
+more blocks.
 
 **Write-once.** A new blocks1 streamed to Bee is refused when the key's origin record exists
 already; an export is checked the same way by `addr-upload` before its first upload.
@@ -421,7 +424,8 @@ already; an export is checked the same way by `addr-upload` before its first upl
 period; the headers of the open group; the first block and the slots of the blocks the
 dataset holds in the last block's period (where its proofs file has entries); the last period
 whose record is out; and whether the dataset has ended. Whether it is ending is not kept: it
-is the run's stop for good, asked for again by a resumed run (the follower's `--to`). The
+is the run's stop for good, asked for again by a resumed run (the follower's `--to` and
+`--end`). The
 state after a block is saved only once all of its objects are stored. Everything is
 deterministic, so a resumed run starts at the block after the last saved one and uploads
 any object of that block again unchanged; an ended dataset publishes nothing.

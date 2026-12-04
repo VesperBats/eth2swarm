@@ -89,6 +89,7 @@ pub struct State {
 }
 
 /// blocks1's publisher for one chain.
+#[derive(Clone)]
 pub struct Publisher {
     chain_id: u64,
     eras: BeaconEras,

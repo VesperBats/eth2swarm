@@ -498,6 +498,8 @@ pub struct FollowArgs {
     /// A first run: the window starts at this block.
     pub init_from: Option<u64>,
     pub to: Option<u64>,
+    /// `--end`: the window ends for good after `to`.
+    pub end: bool,
     /// Write each dataset to `<out>/<dataset>` instead of uploading.
     pub out: Option<PathBuf>,
     pub batches: Vec<DatasetBatch>,
@@ -530,9 +532,9 @@ pub struct OpenDataset<'a, P> {
     /// `--beacon`: a beacon node's REST API.
     pub beacon: Option<&'a alloy::transports::http::reqwest::Url>,
     pub concurrency: usize,
-    /// `--to`: a bounded run's last block. A dataset that ends for good there (blocks1's end
-    /// record) does so in its `finish` once it has published this block.
-    pub to: Option<u64>,
+    /// `--to` with `--end`: the window ends for good after this block. A dataset that ends
+    /// (blocks1's end record) does so in its `finish` once it has published it.
+    pub end: Option<u64>,
 }
 
 /// The datasets this build publishes. Each milestone adds its own (M2 blocks1, M3 tx1, M5
@@ -759,7 +761,7 @@ pub async fn cli<P: Provider + Clone + 'static>(
                 work_dir,
                 beacon: args.beacon.as_ref(),
                 concurrency: args.concurrency,
-                to: args.to,
+                end: args.to.filter(|_| args.end),
             },
             &sink,
             &args,
