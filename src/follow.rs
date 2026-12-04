@@ -581,6 +581,48 @@ pub struct OpenDataset<'a, P> {
     /// `--to` with `--end`: the window ends for good after this block. A dataset that ends
     /// (blocks1's end record) does so in its `finish` once it has published it.
     pub end: Option<u64>,
+    /// Turns true on the first Ctrl-C. The follower stops after the block it is publishing;
+    /// a dataset that waits in its `finish` (blocks1, for the beacon node) gives up with an
+    /// error, so that the others still finish.
+    pub stop: tokio::sync::watch::Receiver<bool>,
+}
+
+/// Watches for Ctrl-C in a task of its own, not in a future `run` polls between blocks, so
+/// that one is seen wherever the run is: the first sets the returned flag, the second stops
+/// at once. One signal stream for both, so that a quick second press is not lost.
+fn ctrl_c_watch() -> tokio::sync::watch::Receiver<bool> {
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        let mut signals =
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
+                Ok(s) => s,
+                Err(e) => {
+                    // Without a handler, only the end of the window stops the run.
+                    tracing::warn!("Ctrl-C cannot be caught ({e}); stop the follower with a kill");
+                    return std::future::pending::<()>().await;
+                }
+            };
+        #[cfg(unix)]
+        let mut next = async || signals.recv().await.is_some();
+        #[cfg(not(unix))]
+        let next = async || tokio::signal::ctrl_c().await.is_ok();
+        if !next().await {
+            return std::future::pending::<()>().await;
+        }
+        info!(
+            "stopping after the block being published and the merges running (a dataset \
+             waiting to end gives up); Ctrl-C again stops at once (a resumed run redoes what \
+             was cut off)"
+        );
+        let _ = tx.send(true);
+        if next().await {
+            tracing::warn!("stopped at once");
+            std::process::exit(130);
+        }
+        std::future::pending::<()>().await
+    });
+    rx
 }
 
 /// The datasets this build publishes. Each milestone adds its own (M2 blocks1, M3 tx1, M5
@@ -788,6 +830,7 @@ pub async fn cli<P: Provider + Clone + 'static>(
             dir.display()
         ),
     };
+    let stop_rx = ctrl_c_watch();
     let mut sets = Vec::new();
     for name in &names {
         let saved = state.datasets.get(name);
@@ -808,6 +851,7 @@ pub async fn cli<P: Provider + Clone + 'static>(
                 beacon: args.beacon.as_ref(),
                 concurrency: args.concurrency,
                 end: args.to.filter(|_| args.end),
+                stop: stop_rx.clone(),
             },
             &sink,
             &args,
@@ -825,29 +869,10 @@ pub async fn cli<P: Provider + Clone + 'static>(
         to: args.to,
         prefetch: args.concurrency,
     };
-    // A task of its own, not a future `run` polls between blocks: a Ctrl-C while a block or
-    // a dataset's `finish` waits (blocks1 waits up to an hour for the beacon node) is seen, and
-    // the second one stops at once wherever the run is.
-    let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();
-    tokio::spawn(async move {
-        if let Err(e) = tokio::signal::ctrl_c().await {
-            // Without a handler, only the end of the window stops the run.
-            tracing::warn!("Ctrl-C cannot be caught ({e}); stop the follower with a kill");
-            return;
-        }
-        info!(
-            "stopping after the block being published and the merges running; Ctrl-C again \
-             stops at once (a resumed run redoes what was cut off)"
-        );
-        let _ = stopping.send(());
-        if tokio::signal::ctrl_c().await.is_ok() {
-            tracing::warn!("stopped at once");
-            std::process::exit(130);
-        }
-    });
-    let stop = async {
+    let mut stopped = stop_rx;
+    let stop = async move {
         // A dropped sender (no handler) never stops the run.
-        if stopped.await.is_err() {
+        if stopped.wait_for(|s| *s).await.is_err() {
             std::future::pending::<()>().await;
         }
     };
@@ -1069,6 +1094,11 @@ mod tests {
             },
         ];
         save(&mut state, &sets, &dir).unwrap();
+        // A record blocks1 prepared before: it stays prepared, with the state it came with.
+        let kept = Prepared::new(B256::repeat_byte(2), vec![2; 10]).unwrap();
+        let blocks1 = state.datasets.get_mut("blocks1").unwrap();
+        blocks1.prepared.push(kept);
+        save(&mut state, &sets, &dir).unwrap();
 
         let err = finish(&mut state, &mut sets, &dir).await.unwrap_err();
         assert!(
@@ -1083,6 +1113,8 @@ mod tests {
             saved.datasets["blocks1"].state,
             serde_json::json!({"changes": 0})
         );
+        assert_eq!(saved.datasets["blocks1"].prepared.len(), 1);
+        assert!(heads(&root.join("blocks1")).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

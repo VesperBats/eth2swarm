@@ -46,6 +46,11 @@ pub struct Blocks1<P> {
     publisher: Publisher,
     beacon: BeaconApi,
     blocks: BeaconBlocks,
+    /// The follower's Ctrl-C ([`OpenDataset::stop`]).
+    stop: tokio::sync::watch::Receiver<bool>,
+    /// Set in [`Self::end`]: from there a Ctrl-C cuts a wait short. During a block it does
+    /// not, the follower stopping after the block.
+    finishing: bool,
 }
 
 impl<P: Provider + Clone + 'static> Blocks1<P> {
@@ -88,9 +93,20 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             eras,
             from: o.from,
             end: o.end,
+            stop: o.stop,
+            finishing: false,
             publisher: Publisher::new(o.chain_id, state)?,
             beacon,
         })
+    }
+
+    /// Waits one poll; while blocks1 ends, a Ctrl-C cuts it short with an error.
+    async fn pause(&self) -> Result<()> {
+        let mut stop = self.stop.clone();
+        tokio::select! {
+            _ = tokio::time::sleep(POLL) => Ok(()),
+            Ok(_) = stop.wait_for(|s| *s), if self.finishing => bail!("interrupted while waiting"),
+        }
     }
 
     /// The record of `period`, the last block's period, which `next`, a block of a later
@@ -169,7 +185,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                  minutes",
                 WAIT.as_secs() / 60
             );
-            tokio::time::sleep(POLL).await;
+            self.pause().await?;
         }
     }
 
@@ -194,7 +210,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                 to + 1,
                 WAIT.as_secs() / 60
             );
-            tokio::time::sleep(POLL).await;
+            self.pause().await?;
         }
     }
 
@@ -223,6 +239,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
     /// The end, when a bounded run has published its last block: the last period's record
     /// and the end record, or an error when `to` does not end a period.
     async fn end(&mut self, sink: &Sink) -> Result<Vec<Prepared>> {
+        self.finishing = true;
         let state = self.publisher.state();
         let (Some(to), Some(last), false) = (self.end, state.last, state.ended) else {
             return Ok(Vec::new());
