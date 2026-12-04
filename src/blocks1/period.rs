@@ -120,23 +120,10 @@ impl BeaconBlocks {
 const STATE_MAX: usize = 1 << 30;
 
 /// A finalized state blocks1 cannot read: of a fork it has no layout for or another than its
-/// own table has, not SSZ, or refused with a 4xx other than 404 and 429 (no debug API, no SSZ,
-/// no access). Waiting does not change it; the caller says so. A 404 may be a state not
-/// available yet, and is waited for.
-pub fn unreadable(e: &anyhow::Error) -> bool {
-    e.chain().any(|c| {
-        c.is::<Unreadable>()
-            || c.downcast_ref::<reqwest::Error>()
-                .and_then(reqwest::Error::status)
-                .is_some_and(|s| {
-                    s.is_client_error()
-                        && s != StatusCode::NOT_FOUND
-                        && s != StatusCode::TOO_MANY_REQUESTS
-                })
-    })
-}
-
-/// See [`unreadable`].
+/// own table has, not SSZ, larger than [`STATE_MAX`], or refused with a 4xx that waiting does
+/// not change (all but 404, 408, 425 and 429: no SSZ, no access, a malformed request). The
+/// caller stops on it. A 404 may be a state not there yet, or a node without the debug API;
+/// see [`not_found`].
 #[derive(Debug)]
 pub struct Unreadable(pub String);
 
@@ -175,13 +162,24 @@ impl BeaconBlocks {
             // A few hundred MB: more than a block's minute.
             .timeout(std::time::Duration::from_secs(900))
             .send()
-            .await?
-            .error_for_status()?;
-        if let Some(n) = resp.content_length() {
-            ensure!(
-                n <= STATE_MAX as u64,
-                "a state of {n} bytes, above {STATE_MAX}"
-            );
+            .await?;
+        let status = resp.status();
+        if status.is_client_error()
+            && ![
+                StatusCode::NOT_FOUND,
+                StatusCode::REQUEST_TIMEOUT,
+                StatusCode::TOO_EARLY,
+                StatusCode::TOO_MANY_REQUESTS,
+            ]
+            .contains(&status)
+        {
+            return Err(Unreadable(format!("the node answered {status}")).into());
+        }
+        let resp = resp.error_for_status()?;
+        if let Some(n) = resp.content_length()
+            && n > STATE_MAX as u64
+        {
+            return Err(Unreadable(format!("a state of {n} bytes, above {STATE_MAX}")).into());
         }
         let header = |name: &str| {
             resp.headers()
@@ -219,6 +217,16 @@ impl BeaconBlocks {
         }
         Ok((slot, roots))
     }
+}
+
+/// Whether `e` is a 404: at a period close a state not there yet, at start-up (when a synced
+/// node has a finalized state) most likely a node without the debug API.
+pub fn not_found(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<reqwest::Error>()
+            .and_then(reqwest::Error::status)
+            == Some(StatusCode::NOT_FOUND)
+    })
 }
 
 /// The slot of a `/eth/v1/beacon/headers/<id>` answer, a decimal string (or a number).
@@ -521,14 +529,27 @@ mod tests {
     #[tokio::test]
     async fn the_finalized_state_is_read_or_refused() {
         let api = |r: Vec<Vec<u8>>| BeaconBlocks::new(serve(r).0, BeaconEras::mainnet()).unwrap();
-        // Refused for good: JSON, a fork without a layout, a 406; waited for: a 404 or a 503.
+        // Refused for good: JSON, a fork without a layout, an unparseable SSZ, a 406; waited
+        // for: a 404, a 408, a 429 or a 503.
         for (answer, refused) in [
             (http("200 OK", "application/json", "fulu", b"{}"), true),
             (
                 http("200 OK", "application/octet-stream", "gloas", b"x"),
                 true,
             ),
+            (
+                http("200 OK", "application/octet-stream", "fulu", b"short"),
+                true,
+            ),
             (http("406 Not Acceptable", "text/plain", "", b"no"), true),
+            (
+                http("408 Request Timeout", "text/plain", "", b"slow"),
+                false,
+            ),
+            (
+                http("429 Too Many Requests", "text/plain", "", b"later"),
+                false,
+            ),
             (http("404 Not Found", "application/json", "", b"{}"), false),
             (
                 http("503 Service Unavailable", "text/plain", "", b"busy"),
@@ -536,7 +557,7 @@ mod tests {
             ),
         ] {
             let e = api(vec![answer]).finalized_summaries().await.unwrap_err();
-            assert_eq!(unreadable(&e), refused, "{e:#}");
+            assert_eq!(e.is::<Unreadable>(), refused, "{e:#}");
         }
         let v = |slot: serde_json::Value| serde_json::json!({"data": {"header": {"message": {"slot": slot}}}});
         assert_eq!(header_slot(&v("15799488".into())).unwrap(), 15_799_488);
