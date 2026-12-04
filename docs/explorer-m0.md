@@ -105,6 +105,8 @@ failures) is the cleanest figure above one reserve. These are random-data upload
 script, but not after a reboot: bee-factory's containers have no restart policy and Anvil
 loses its chain on stop, so every start is an empty cluster with no batch. Passing two
 reserves from scratch is about 9 M chunks, which at the rates above is more than a day.
+The owner decided on 2026-12-05 to skip that run: M0 ends here, and eviction past two
+reserves is a known limit, not a measured one.
 
 ## Reproduce
 

@@ -169,13 +169,14 @@ def node_status():
 
 def settle(max_wait=3600, quiet_polls=3, poll=20):
     """Wait until pull sync is idle everywhere and no reserve size moved for `quiet_polls`
-    polls. Returns (status, seconds, settled)."""
+    polls. Returns (status, seconds, settled, stale): stale when the last status call
+    failed and status is an earlier poll's (or None)."""
     start = time.monotonic()
     last, quiet, status = None, 0, None
     while time.monotonic() - start < max_wait:
         try:
             status = node_status()
-        except (*TRANSPORT, RuntimeError) as e:
+        except (*TRANSPORT, RuntimeError, ValueError) as e:
             print(f"  settle: status failed ({e}), retrying", flush=True)
             last, quiet = None, 0
             time.sleep(poll)
@@ -187,15 +188,15 @@ def settle(max_wait=3600, quiet_polls=3, poll=20):
               + " ".join(f"{n}={s['reserveSize'] or 0:,}/r{s['storageRadius']}" for n, s in status.items())
               + ("" if idle else " (syncing)"), flush=True)
         if quiet >= quiet_polls:
-            return status, time.monotonic() - start, True
+            return status, time.monotonic() - start, True, False
         last = sizes
         time.sleep(poll)
     print("  settle: gave up waiting; the stage record says settled: false", flush=True)
     try:
-        status = node_status()
-    except (*TRANSPORT, RuntimeError) as e:
+        return node_status(), time.monotonic() - start, False, False
+    except (*TRANSPORT, RuntimeError, ValueError) as e:
         print(f"  settle: final status failed ({e}); the record keeps the last one", flush=True)
-    return status, time.monotonic() - start, False
+        return status, time.monotonic() - start, False, True
 
 
 def stage_dirs(d):
@@ -273,6 +274,9 @@ def upload_stage(sd, stage, args, restarted):
 
         refs = upload_all(PINNED, pinned, args.workers)
         tracers += [{"address": r, "pinned": True} for r in refs if r]
+        failed_pinned = refs.count(None)
+    else:
+        failed_pinned = 0
     start = time.monotonic()
 
     def progress(i):
@@ -300,9 +304,11 @@ def upload_stage(sd, stage, args, restarted):
 
     refs = upload_all(TRACERS, tracer, args.workers)
     tracers += [{"address": r, "pinned": False} for r in refs if r]
+    failed_tracers = refs.count(None)
     with (sd / "tracers.jsonl").open("w") as f:
         f.writelines(json.dumps(t) + "\n" for t in tracers)
     uploaded = {"filler_chunks": (files - failed) * per_file, "failed_files": failed,
+                "failed_tracers": failed_tracers, "failed_pinned": failed_pinned,
                 "upload_secs": round(upload_secs, 1),
                 "chunks_per_sec": round((files - failed) * per_file / upload_secs),
                 "workers": args.workers, "after_interrupted_upload": restarted}
@@ -321,16 +327,20 @@ def run(args):
     records = d / "stages.jsonl"
     probed = set()
     if records.exists():
-        lines = records.read_text().splitlines()
+        # A run stopped while appending leaves a cut-off last line, or a whole record
+        # without its newline: keep what parses, drop a broken last line, and write the
+        # file back newline-terminated before anything is appended.
+        lines = [l for l in records.read_text().splitlines() if l.strip()]
+        keep = []
         for i, line in enumerate(lines):
             try:
                 probed.add(json.loads(line)["stage"])
+                keep.append(line)
             except json.JSONDecodeError:
                 if i != len(lines) - 1:
                     raise
-                # A run stopped while appending: drop the partial last record and probe again.
                 print("stages.jsonl: dropping a partial last line", flush=True)
-                records.write_text("".join(l + "\n" for l in lines[:-1]))
+        records.write_text("".join(l + "\n" for l in keep))
     for stage in range(args.stages):
         if stage in probed:
             continue
@@ -341,7 +351,7 @@ def run(args):
             uploaded = json.loads((sd / "uploaded.json").read_text())
         else:
             uploaded = upload_stage(sd, stage, args, restarted)
-        status, settle_secs, settled = settle()
+        status, settle_secs, settled, stale = settle()
         done = [json.loads((p / "uploaded.json").read_text()) for p in stage_dirs(d)]
         total = sum(u["filler_chunks"] for u in done)
         record = {
@@ -354,6 +364,7 @@ def run(args):
             "settled": settled,
             "settle_secs": round(settle_secs),
             "nodes": status,
+            "nodes_stale": stale,
             **probe(d, stage),
         }
         with records.open("a") as f:

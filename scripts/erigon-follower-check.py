@@ -142,8 +142,10 @@ def main():
     fin = tags["finalized"]
     if AT not in ("head", "window"):
         raise SystemExit(f"AT must be head or window, not {AT!r}")
-    if fin < WINDOW + SAMPLES:
-        raise SystemExit(f"finalized block {fin:,} is below WINDOW + SAMPLES ({WINDOW + SAMPLES:,})")
+    if fin < max(WINDOW, SAMPLES):
+        raise SystemExit(f"finalized block {fin:,} is below WINDOW or SAMPLES")
+    if AT == "window" and SAMPLES > WINDOW:
+        raise SystemExit("AT=window samples blocks from the window start up: SAMPLES must not exceed WINDOW")
     ok = check_block(fin, "finalized head")
     ok &= check_block(fin - WINDOW, f"window start ({WINDOW:,} blocks back)")
 
