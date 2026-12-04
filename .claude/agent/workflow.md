@@ -72,12 +72,13 @@ step skipped and none treated as optional or "only if asked"**:
    your last top-level comment. The reviewer's summary is among them; it
    gets one top-level answer quoting each of its points (`pull-requests.md`),
    so a summary you never quoted waits for you, as does any item marked
-   `new` by a person or the reviewer (a question from the owner too). A
+   `new` (a question from the owner too). A
    reply by anyone else, the reviewer included, answers nothing; one the
    owner posts under your login looks like yours, so read the threads where
    the owner may have written. Resolved threads whose newest comment is not
-   yours are listed last: read each, and answer one you never answered or
-   that was continued after it was resolved (GitHub does not say when). If
+   yours are listed last, marked `new` when that comment is newer than your
+   own last comment: answer one you never answered or that was continued
+   after it was resolved (GitHub does not say when it was resolved). If
    anything waits for you,
    step 5 starts now, in this turn. If
    the `review` check is still running, the turn may end, saying so: the
