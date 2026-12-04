@@ -6,14 +6,18 @@
 //! published (buckets and pages files, then the descriptor), and the head for it is returned
 //! as a record to write ahead. A merge of a level at or above `defer_level` is deferred: the
 //! unit's level-0 slice is published instead, the merge is listed as pending in the heads and
-//! built from the log in the background, one at a time, as `addr-import` does. Merges never
-//! fetch blocks again.
+//! built from the log in the background, one at a time, as `addr-import` does, and not more
+//! than [`MAX_PENDING_MERGES`] listed at a time. Merges never fetch blocks again.
 //!
 //! Work directory:
 //! - `entries.bin`: 44-byte items `t ‖ block (u64) ‖ position (u32)`, in block order, from the
 //!   index's first block on.
 //! - `units.bin`: one 48-byte record per complete unit from the index's start: the log's
 //!   length at the unit's end (u64), the hash of its last block, its timestamp (u64).
+//! - `tx1.lock`: held while the index is open, one index per work directory.
+//!
+//! Sort runs go to `tx1-slice-*` directories in the sort directory, which `tx1-sort.lock`
+//! holds for one index; runs a killed process left there are removed on open.
 //!
 //! The state ([`TxState`]) says how many units are complete; a resumed index truncates both
 //! files to that and starts again at the next unit's first block, so a crash redoes at most
@@ -36,14 +40,18 @@ use tokio::task::JoinSet;
 
 use super::build::{Output, TxSliceBuilder};
 use super::layout::{bucket_id, head_id, origin_id, slice_id};
-use crate::addr::import::{Schedule, UnitWork, unit_work};
+use crate::addr::import::{MAX_PENDING_MERGES, Schedule, UnitWork, unit_work};
 use crate::addr::layout::{HeadRecord, L_MAX, MAX_UNITS, UNIT_BLOCKS};
 use crate::addr::slice::{SliceId, held, units};
 use crate::addr::stamps::life_units;
-use crate::sink::{Object, Sink};
+use crate::sink::{Object, Sink, Writer};
+use crate::sort::{CANCEL_EVERY, check};
 
 const ENTRIES: &str = "entries.bin";
 const UNITS: &str = "units.bin";
+const LOCK: &str = "tx1.lock";
+const SORT_LOCK: &str = "tx1-sort.lock";
+const SORT_PREFIX: &str = "tx1-slice-";
 const ITEM: usize = 44;
 const UNIT_RECORD: usize = 48;
 
@@ -104,8 +112,8 @@ pub struct TxIndex {
     state: TxState,
     log: BufWriter<File>,
     units_file: File,
-    /// Ends of the complete units, from `S` on (shared with a running merge).
-    ends: Arc<Vec<UnitEnd>>,
+    /// Ends of the complete units, from `S` on.
+    ends: Vec<UnitEnd>,
     /// The next block expected.
     next: u64,
     /// The hash of the block before it, once known: the next block's parent.
@@ -114,6 +122,8 @@ pub struct TxIndex {
     /// the index refuses every further block and must be opened again from the saved state.
     failed: bool,
     merges: MergeQueue,
+    /// `tx1.lock` and `tx1-sort.lock`, held while the index is open.
+    _locks: [File; 2],
 }
 
 impl TxIndex {
@@ -127,6 +137,8 @@ impl TxIndex {
     ) -> Result<Self> {
         ensure!(opts.defer_level <= L_MAX, "defer level above {L_MAX}");
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let lock = lock_file(&dir.join(LOCK), "work directory")?;
+        let sort_lock = prepare_sort_dir(&opts.sort_dir)?;
         let state = saved.unwrap_or_else(|| TxState::new(from_block));
         let open = |name: &str| {
             OpenOptions::new()
@@ -138,6 +150,10 @@ impl TxIndex {
                 .with_context(|| format!("opening {}", dir.join(name).display()))
         };
         let (entries, mut units_file) = (open(ENTRIES)?, open(UNITS)?);
+        // The files' directory entries are durable before a state that counts on them is saved.
+        File::open(dir)
+            .and_then(|d| d.sync_all())
+            .with_context(|| format!("syncing {}", dir.display()))?;
         // Keep what the saved state covers; a unit after it is redone.
         let units_len = state.done * UNIT_RECORD as u64;
         ensure!(
@@ -178,8 +194,9 @@ impl TxIndex {
             state,
             log,
             units_file,
-            ends: Arc::new(ends),
+            ends,
             merges,
+            _locks: [lock, sort_lock],
         })
     }
 
@@ -253,7 +270,7 @@ impl TxIndex {
         self.last_hash = Some(hash);
         // A merge that failed fails the run here, at the next block.
         self.merges.collect(&mut self.state.schedule, false).await?;
-        self.kick(sink);
+        self.kick(sink)?;
         if !self.next.is_multiple_of(UNIT_BLOCKS) {
             return Ok(Vec::new());
         }
@@ -282,7 +299,7 @@ impl TxIndex {
         rec.extend(timestamp.to_be_bytes());
         self.units_file.write_all(&rec)?;
         self.units_file.sync_data()?;
-        Arc::make_mut(&mut self.ends).push(end);
+        self.ends.push(end);
 
         let (now, deferred) = match unit_work(n, self.opts.defer_level) {
             UnitWork::Build(s) => (s, None),
@@ -290,11 +307,17 @@ impl TxIndex {
         };
         self.publish(now, n, sink).await?;
         if let Some(merge) = deferred {
+            // Backpressure: not more than MAX_PENDING_MERGES listed at a time (a head lists
+            // at most 255), as addr-import.
+            while self.merges.len() >= MAX_PENDING_MERGES {
+                self.kick(sink)?;
+                self.merges.collect(&mut self.state.schedule, true).await?;
+            }
             self.state.schedule.defer(merge);
             self.merges.queue.push_back(merge);
         }
         self.merges.collect(&mut self.state.schedule, false).await?;
-        self.kick(sink);
+        self.kick(sink)?;
         self.state.done += 1;
 
         let head = HeadRecord {
@@ -316,8 +339,12 @@ impl TxIndex {
     /// On a clean stop: waits for every queued merge and returns nothing (their removal from
     /// the pending list goes into the next head).
     pub async fn finish(&mut self, sink: &Sink) -> Result<()> {
+        ensure!(
+            !self.failed,
+            "tx1 failed on an earlier block: open it again from the saved state"
+        );
         loop {
-            self.kick(sink);
+            self.kick(sink)?;
             if self.merges.running.is_empty() {
                 return Ok(());
             }
@@ -326,42 +353,103 @@ impl TxIndex {
     }
 
     /// Starts the next deferred merge if none is running and its units are logged.
-    fn kick(&mut self, sink: &Sink) {
+    fn kick(&mut self, sink: &Sink) -> Result<()> {
         if !self.merges.running.is_empty() {
-            return;
+            return Ok(());
         }
         let logged = self.state.first_unit + self.ends.len() as u64;
         if let Some(slice) = self.merges.next(&self.state.schedule, logged) {
-            let (job, sink) = (self.job(), sink.clone());
+            let (job, sink) = (self.job(slice)?, sink.clone());
             // Its own end is the earliest head it is read from: the longest lifetime it needs.
             self.merges.running.spawn(async move {
-                job.publish(slice, units(slice).end, &sink).await?;
+                job.publish(units(slice).end, &sink).await?;
                 Ok(slice)
             });
         }
+        Ok(())
     }
 
-    fn job(&self) -> Job {
-        Job {
+    /// What building `slice` needs: the part of the log its units cover.
+    fn job(&self, slice: SliceId) -> Result<Job> {
+        let (level, index) = slice;
+        let r = held(slice, self.state.first_unit);
+        ensure!(
+            !r.is_empty(),
+            "slice ({level}, {index}) ends before the index starts"
+        );
+        let (from, to) = (
+            r.start - self.state.first_unit,
+            r.end - self.state.first_unit,
+        );
+        ensure!(
+            to as usize <= self.ends.len(),
+            "slice ({level}, {index}) ends after the logged units"
+        );
+        let start = if from == 0 {
+            0
+        } else {
+            self.ends[from as usize - 1].log_end
+        };
+        Ok(Job {
             opts: self.opts.clone(),
             entries: self.dir.join(ENTRIES),
             first_unit: self.state.first_unit,
-            ends: self.ends.clone(),
-        }
+            slice,
+            start,
+            end: self.ends[to as usize - 1],
+        })
     }
 
     async fn publish(&self, slice: SliceId, head_units: u64, sink: &Sink) -> Result<()> {
-        self.job().publish(slice, head_units, sink).await
+        self.job(slice)?.publish(head_units, sink).await
     }
 }
 
-/// What building one slice from the log needs; cloned into a background merge.
-#[derive(Clone)]
+/// Takes `path` as a lock file for as long as the returned file is open.
+fn lock_file(path: &Path, what: &str) -> Result<File> {
+    let f = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    f.try_lock().map_err(|_| {
+        anyhow::anyhow!(
+            "another tx1 index holds {} (one index per {what})",
+            path.display()
+        )
+    })?;
+    Ok(f)
+}
+
+/// Creates and locks the sort directory and removes the runs a killed index left there: only
+/// what the builder makes, `tx1-slice-<level>-<index>-<pid>-<n>` directories.
+fn prepare_sort_dir(dir: &Path) -> Result<File> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let lock = lock_file(&dir.join(SORT_LOCK), "sort directory")?;
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let ours = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix(SORT_PREFIX))
+            .is_some_and(|rest| {
+                let parts: Vec<&str> = rest.split('-').collect();
+                parts.len() == 4 && parts.iter().all(|p| p.parse::<u64>().is_ok())
+            });
+        if ours && path.is_dir() && !path.is_symlink() {
+            std::fs::remove_dir_all(&path)
+                .with_context(|| format!("removing {}", path.display()))?;
+        }
+    }
+    Ok(lock)
+}
+
+/// Building one slice from the log: what a background merge takes with it.
 struct Job {
     opts: Options,
     entries: PathBuf,
     first_unit: u64,
-    ends: Arc<Vec<UnitEnd>>,
+    slice: SliceId,
+    /// The log's length before the slice's first unit.
+    start: u64,
+    /// The slice's last unit.
+    end: UnitEnd,
 }
 
 /// Sets a build's cancel flag when dropped: however publishing ends (an error, or the merge
@@ -377,31 +465,23 @@ impl Drop for CancelOnDrop {
 impl Job {
     /// Builds `slice` from the log and publishes it: pages files and buckets, then the
     /// descriptor. `head_units` is the head it is first read from, for its lifetime.
-    async fn publish(&self, slice: SliceId, head_units: u64, sink: &Sink) -> Result<()> {
+    async fn publish(&self, head_units: u64, sink: &Sink) -> Result<()> {
+        let slice = self.slice;
         let (level, index) = slice;
-        let r = held(slice, self.first_unit);
+        let (start, end) = (self.start, self.end);
+        let len = end.log_end - start;
         ensure!(
-            !r.is_empty(),
-            "slice ({level}, {index}) ends before the index starts"
+            len.is_multiple_of(ITEM as u64),
+            "slice ({level}, {index}): {len} bytes of log are not whole entries"
         );
-        let (from, to) = (r.start - self.first_unit, r.end - self.first_unit);
-        ensure!(
-            to as usize <= self.ends.len(),
-            "slice ({level}, {index}) ends after the logged units"
-        );
-        let start = if from == 0 {
-            0
-        } else {
-            self.ends[from as usize - 1].log_end
-        };
-        let end = self.ends[to as usize - 1];
         let mut builder = TxSliceBuilder::new(
             slice,
             self.first_unit,
             &self.opts.sort_dir,
             self.opts.sort_buffer,
         )?;
-        let _cancel = CancelOnDrop(builder.cancel_flag());
+        let cancel = builder.cancel_flag();
+        let _cancel = CancelOnDrop(cancel.clone());
         let path = self.entries.clone();
         let chain_id = self.opts.chain_id;
 
@@ -411,14 +491,17 @@ impl Job {
         let build = tokio::task::spawn_blocking(move || {
             let mut f = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
             f.seek(SeekFrom::Start(start))?;
-            let mut r = BufReader::with_capacity(1 << 20, f.take(end.log_end - start));
+            let mut r = BufReader::with_capacity(1 << 20, f.take(len));
             let mut item = [0u8; ITEM];
-            loop {
-                match r.read_exact(&mut item) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-                    Err(e) => return Err(e.into()),
+            // Exactly the slice's entries: a log shorter than its units say is an error, not
+            // a smaller slice (its records are written once).
+            for n in 0..len / ITEM as u64 {
+                if n.is_multiple_of(CANCEL_EVERY) {
+                    check(&cancel)?;
                 }
+                r.read_exact(&mut item).with_context(|| {
+                    format!("reading entry {n} of slice ({level}, {index}) from the log")
+                })?;
                 builder.push(
                     &B256::from_slice(&item[..32]),
                     u64::from_be_bytes(item[32..40].try_into().unwrap()),
@@ -430,9 +513,15 @@ impl Job {
                     .map_err(|_| anyhow::anyhow!("publishing stopped"))
             })
         });
-        let stamp = sink.stamp(life_units(slice, head_units)).await?;
-        let mut writer = sink.writer(stamp);
+        // The batch is chosen at the first output, not before the read and the sort (hours,
+        // for a large merge): its TTL is then as current as it can be, as addr-import's.
+        let life = life_units(slice, head_units);
+        let mut writer: Option<Writer> = None;
         while let Some(out) = rx.recv().await {
+            if writer.is_none() {
+                writer = Some(sink.writer(sink.stamp(life).await?));
+            }
+            let writer = writer.as_mut().expect("set above");
             writer
                 .put(match out {
                     Output::File(reference, data) => Object::File { reference, data },
@@ -444,7 +533,14 @@ impl Job {
                 .await?;
         }
         let built = build.await.context("slice build panicked")??;
-        writer.finish().await?;
+        let stamp = match writer {
+            Some(writer) => {
+                let stamp = writer.stamp();
+                writer.finish().await?;
+                stamp
+            }
+            None => sink.stamp(life).await?,
+        };
         // The descriptor last: once it is there, the slice is complete.
         sink.put(
             Object::Soc {
@@ -469,6 +565,11 @@ impl MergeQueue {
             queue: queue.into(),
             running: JoinSet::new(),
         }
+    }
+
+    /// Merges listed as pending: queued or running.
+    fn len(&self) -> usize {
+        self.queue.len() + self.running.len()
     }
 
     /// Takes the next queued merge to build, if its units are logged; drops merges a finished
@@ -679,6 +780,7 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("open it again"), "{err}");
         // A block fed twice is an error too, not skipped.
+        drop(index);
         let mut index = TxIndex::open(opts(&root, 3), &work, Some(saved), 0).unwrap();
         feed(&mut index, &sink, 64..70).await;
         assert!(
@@ -687,6 +789,54 @@ mod tests {
                 .await
                 .is_err()
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_index_per_work_and_sort_directory() {
+        let root = tmp("lock");
+        let index = TxIndex::open(opts(&root, 3), &root.join("work"), None, 0).unwrap();
+        let err = TxIndex::open(opts(&root, 3), &root.join("work"), None, 0)
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("work directory"), "{err}");
+        let err = TxIndex::open(opts(&root, 3), &root.join("work2"), None, 0)
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("sort directory"), "{err}");
+        drop(index);
+        // Runs a killed index left are removed; anything else stays.
+        let (stale, other) = (root.join("tx1-slice-3-1-999-0"), root.join("tx1-slice-x"));
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let _index = TxIndex::open(opts(&root, 3), &root.join("work"), None, 0).unwrap();
+        assert!(!stale.exists() && other.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_log_shorter_than_its_units_publishes_nothing() {
+        let root = tmp("short");
+        let (work, out) = (root.join("work"), root.join("out"));
+        std::fs::create_dir_all(&out).unwrap();
+        let sink = sink(&out);
+        let mut index = TxIndex::open(opts(&root, 3), &work, None, 0).unwrap();
+        feed(&mut index, &sink, 0..64).await;
+        let job = index.job((0, 0)).unwrap();
+        // Cut the log under the slice's last entries.
+        let log = work.join(ENTRIES);
+        let len = std::fs::metadata(&log).unwrap().len();
+        assert!(len > ITEM as u64);
+        let before = read_export(&out, &sink).0.len();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&log)
+            .unwrap()
+            .set_len(len - ITEM as u64)
+            .unwrap();
+        let err = job.publish(1, &sink).await.unwrap_err();
+        assert!(format!("{err:#}").contains("from the log"), "{err:#}");
+        assert_eq!(read_export(&out, &sink).0.len(), before);
         let _ = std::fs::remove_dir_all(&root);
     }
 
