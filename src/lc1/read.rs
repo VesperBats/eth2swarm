@@ -14,8 +14,9 @@ use crate::swarm::soc::{self, soc_address};
 /// How many epochs a reader steps back from the clock for a finality record.
 pub const FINALITY_STEP_BACK: u64 = 8;
 
-/// A record the Bee node answers 404 for: not written (yet). Any other failure is the
-/// node's or the record's.
+/// A record the Bee node does not have (404, or Bee 2.8.3's 500 `read chunk failed`, see
+/// [`Bee::get_chunk_if_any`]): not written yet, or not reachable from that node, which Bee
+/// does not tell apart. Any other failure is the node's or the record's.
 #[derive(Debug)]
 pub struct Missing(String);
 
@@ -235,7 +236,7 @@ pub async fn check(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -266,15 +267,19 @@ mod tests {
         ChainSpec::from_json(&config["data"], &genesis).unwrap()
     }
 
-    type Chunks = Arc<HashMap<String, Vec<u8>>>;
+    pub(crate) type Chunks = Arc<HashMap<String, Vec<u8>>>;
 
-    /// A Bee answering `GET /chunks/{address}` from `chunks`, 404 otherwise.
-    async fn serve(chunks: Chunks) -> Bee {
+    /// A Bee answering `GET /chunks/{address}` from `chunks`, otherwise as Bee 2.8.3 does
+    /// (500 `read chunk failed`).
+    pub(crate) async fn serve(chunks: Chunks) -> Bee {
         async fn chunk(
             State(chunks): State<Chunks>,
             Path(address): Path<String>,
-        ) -> Result<Vec<u8>, StatusCode> {
-            chunks.get(&address).cloned().ok_or(StatusCode::NOT_FOUND)
+        ) -> Result<Vec<u8>, (StatusCode, &'static str)> {
+            chunks.get(&address).cloned().ok_or((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"code":500,"message":"read chunk failed"}"#,
+            ))
         }
         let app = axum::Router::new()
             .route("/chunks/{address}", axum::routing::get(chunk))
@@ -286,7 +291,11 @@ mod tests {
     }
 
     /// Stores `p` as the publisher `signer` would: its files' chunks, then the SOC.
-    fn store(chunks: &mut HashMap<String, Vec<u8>>, signer: &PrivateKeySigner, p: Publication) {
+    pub(crate) fn store(
+        chunks: &mut HashMap<String, Vec<u8>>,
+        signer: &PrivateKeySigner,
+        p: Publication,
+    ) {
         for (_, data) in &p.files {
             file_tree(data, &mut |address, span, payload| {
                 chunks.insert(alloy::hex::encode(address), chunk_wire(span, payload));

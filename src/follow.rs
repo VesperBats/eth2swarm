@@ -94,6 +94,20 @@ impl std::fmt::Display for BadRecord {
 
 impl std::error::Error for BadRecord {}
 
+/// A dataset that could not put itself back after a failed tick (the promise of
+/// [`Dataset::needs_blocks`] broken): a retry would skip or repeat records, so it ends even
+/// a clock-only run.
+#[derive(Debug)]
+pub struct NotPutBack(pub String);
+
+impl std::fmt::Display for NotPutBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotPutBack {}
+
 /// A dataset the follower publishes (`docs/explorer-follower-interfaces.md`, "Dataset").
 pub trait Dataset: Send {
     /// "blocks1", "tx1", …: its section of the state file and its export subdirectory.
@@ -455,7 +469,11 @@ where
                 Ok(()) => failed_polls = 0,
                 // A full batch is a stop, not a hitch: the owner names a new one. A record
                 // that cannot be published would be skipped by a retry.
-                Err(e) if e.is::<crate::sink::BatchFull>() || e.is::<BadRecord>() => {
+                Err(e)
+                    if e.is::<crate::sink::BatchFull>()
+                        || e.is::<BadRecord>()
+                        || e.is::<NotPutBack>() =>
+                {
                     return Err(e);
                 }
                 // What does not heal within TICK_FAILURES slots (an expired batch, a broken

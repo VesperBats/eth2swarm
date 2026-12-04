@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 
 use super::record::{Kind, Object, Record, SummariesProof, identifier};
-use super::source::{BeaconApi, ChainSpec};
+use super::source::{BeaconApi, ChainSpec, NoAnswer};
 use super::verify::{Finality, Verifier};
 
 /// One record to publish: its files (already chunked by [`Record::build`]'s rule, stored
@@ -77,7 +77,7 @@ pub struct Publisher {
     api: BeaconApi,
     verifier: Verifier,
     state: State,
-    /// Why the last step published nothing although something it tried failed.
+    /// Why the last step published nothing although something held it up.
     stall: Option<String>,
 }
 
@@ -114,8 +114,11 @@ impl Publisher {
         })
     }
 
-    /// Set when the last [`Self::step`] tried something, all of it failed and nothing was
-    /// published (a beacon node that is down): the error it logged last.
+    /// Set when the last [`Self::step`] published nothing and was held up: a period update
+    /// that failed in any way (not served, refused: every later record waits for it), or a
+    /// finality record the beacon node gave no answer for ([`NoAnswer`]: a node that is
+    /// down). A finality update that is served but not new enough (finality stalling) is no
+    /// stall. The error it logged last.
     pub fn stalled(&self) -> Option<&str> {
         self.stall.as_deref()
     }
@@ -191,7 +194,9 @@ impl Publisher {
                 }
                 Err(err) => {
                     warn!("lc1: no finality record this epoch: {err:#}");
-                    failed = Some(format!("finality:{e}: {err:#}"));
+                    if err.is::<NoAnswer>() {
+                        failed = Some(format!("finality:{e}: {err:#}"));
+                    }
                 }
             }
         }

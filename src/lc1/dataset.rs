@@ -11,16 +11,17 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use alloy::primitives::B256;
-use anyhow::{Context, Result, bail, ensure};
+use alloy::primitives::{Address, B256};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::publish::{self, Publisher};
-use super::read::{Missing, Reader};
-use super::record::Kind;
+use super::record::{Kind, identifier};
 use super::source::BeaconApi;
-use crate::follow::{Block, BoxFuture, Dataset, OpenDataset, Prepared};
+use crate::follow::{Block, BoxFuture, Dataset, NotPutBack, OpenDataset, Prepared};
 use crate::sink::{Object, Sink};
+use crate::swarm::bee::Bee;
+use crate::swarm::soc::soc_address;
 
 /// What the follower saves for lc1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,8 +42,8 @@ pub struct Lc1 {
     /// The last step published period updates and more are due: the next one may come
     /// within the same slot.
     backfilling: bool,
-    /// The last call's step tried something, all of it failed and nothing went out
-    /// ([`Publisher::stalled`]); `None` after a call that did not step.
+    /// The last call's step published nothing and was held up ([`Publisher::stalled`]);
+    /// `None` after a call that did not step.
     stall: Option<String>,
 }
 
@@ -70,7 +71,10 @@ impl Lc1 {
                     anchor.context("lc1's first run needs --lc1-anchor <finalized block root>")?;
                 let publisher = Publisher::start(api()?, &spec, anchor).await?;
                 if let Some(bee) = o.bee {
-                    refuse_published(bee, o.chain_id, o.signer.address(), &publisher).await?;
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+                    let first = publisher.state().next_update;
+                    let due = spec.slot_at(now).map_or(first, |s| publisher.due_period(s));
+                    refuse_published(bee, o.chain_id, o.signer.address(), first, due).await?;
                 }
                 Ok(Lc1 {
                     publisher,
@@ -127,9 +131,11 @@ impl Lc1 {
         // Records go back only once their files are stored. If that fails, the publisher
         // is put back, so the same records come due again at the next step.
         if let Err(e) = store_files(sink, &publications).await {
-            self.publisher
-                .reset(before)
-                .with_context(|| format!("putting lc1 back after: {e:#}"))?;
+            if let Err(reset) = self.publisher.reset(before) {
+                return Err(anyhow::Error::new(NotPutBack(format!(
+                    "lc1 could not be put back ({reset:#}) after: {e:#}"
+                ))));
+            }
             self.backfilling = false;
             return Err(e);
         }
@@ -158,42 +164,45 @@ async fn store_files(sink: &Sink, publications: &[publish::Publication]) -> Resu
 
 /// lc1's records are write-once: a first run under a key that already publishes lc1 (a
 /// lost state directory, a second window) would write a second version of them. Looked
-/// for: the update of the anchor's period (this run's first record) and the two newest
-/// due ones (what a key publishing from an older anchor has written last). Only 404s let
-/// the run start.
+/// for, under this key: `update:<first>` (this run's first update; there whenever a key
+/// publishing from an older anchor has gone past it), the two newest due updates and
+/// `summaries:` of the anchor's period and of the three newest (a key publishing now, from
+/// an anchor in one of them, before its first update is due). A chunk that comes back refuses the run;
+/// a miss lets it start (Bee answers a missing chunk with 404 or 500 `read chunk
+/// failed`, see [`Bee::get_chunk_if_any`]), any other error fails it.
 async fn refuse_published(
-    bee: &crate::swarm::bee::Bee,
+    bee: &Bee,
     chain_id: u64,
-    owner: alloy::primitives::Address,
-    publisher: &Publisher,
+    owner: Address,
+    first: u64,
+    due: u64,
 ) -> Result<()> {
-    let first = publisher.state().next_update;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let due = publisher
-        .spec()
-        .slot_at(now)
-        .map_or(first, |slot| publisher.due_period(slot));
-    let mut periods = vec![first];
-    periods.extend((due.saturating_sub(2)..due).filter(|&p| p > first));
-    let reader = Reader {
-        bee: bee.clone(),
-        owner,
-        chain_id,
-    };
-    for p in periods {
-        match reader.object(Kind::Update, p).await {
-            Ok(_) => bail!(
-                "owner {owner} already publishes lc1 on chain {chain_id} (update:{p} is \
-                 there); restore its state directory instead of starting over, or use \
-                 another key"
-            ),
-            Err(e) if e.is::<Missing>() => {}
-            Err(e) => {
-                return Err(e.context(format!(
-                    "looking for an lc1 update:{p} of owner {owner} before a first run"
-                )));
-            }
-        }
+    let mut looked_for = vec![(Kind::Update, first)];
+    looked_for.extend(
+        (due.saturating_sub(2)..due)
+            .filter(|&p| p != first)
+            .map(|p| (Kind::Update, p)),
+    );
+    // Summaries come with the period finality reaches, which lags the clock: an anchor's
+    // own, and the newest three.
+    looked_for.push((Kind::Summaries, first));
+    looked_for.extend(
+        (due.saturating_sub(2)..=due)
+            .filter(|&p| p != first)
+            .map(|p| (Kind::Summaries, p)),
+    );
+    let bee = bee.clone().with_retries(2);
+    for (kind, p) in looked_for {
+        let label = format!("{}:{p}", kind.label());
+        let address = soc_address(&identifier(chain_id, kind, p), &owner);
+        let found = bee.get_chunk_if_any(&address).await.with_context(|| {
+            format!("looking for an lc1 {label} of owner {owner} before a first run")
+        })?;
+        ensure!(
+            found.is_none(),
+            "owner {owner} already publishes lc1 on chain {chain_id} ({label} is there); \
+             restore its state directory instead of starting over, or use another key"
+        );
     }
     Ok(())
 }
@@ -249,5 +258,52 @@ impl Dataset for Lc1 {
             anchor: self.anchor,
         })
         .expect("lc1's state serializes")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::lc1::read::tests::serve;
+
+    /// The chunk of record `kind:p` of `owner`, as any content: its address is what counts.
+    fn published(owner: &Address, kind: Kind, p: u64) -> (String, Vec<u8>) {
+        let address = soc_address(&identifier(1, kind, p), owner);
+        (alloy::hex::encode(address), vec![0; 8])
+    }
+
+    /// Bee answers the misses as 2.8.3 does (500 `read chunk failed`): a new key starts, a
+    /// key with any of the looked-for records is refused.
+    #[tokio::test]
+    async fn a_first_run_is_refused_under_a_key_that_publishes() {
+        let owner = Address::repeat_byte(7);
+        let bee = serve(Arc::new(HashMap::new())).await;
+        refuse_published(&bee, 1, owner, 10, 20).await.unwrap();
+        refuse_published(&bee, 1, owner, 20, 20).await.unwrap();
+
+        for (first, due, record) in [
+            // Published from an older anchor, past this one's.
+            (10, 20, (Kind::Update, 10)),
+            // Publishing up to now, from an older anchor.
+            (15, 20, (Kind::Update, 19)),
+            (5, 20, (Kind::Update, 18)),
+            // Publishing now, from an anchor in the current period: no update yet.
+            (20, 20, (Kind::Summaries, 20)),
+            (19, 20, (Kind::Summaries, 20)),
+            (19, 20, (Kind::Summaries, 19)),
+            // An anchor in period 19 from minutes ago, under an older anchor now.
+            (10, 20, (Kind::Summaries, 19)),
+        ] {
+            let chunks = HashMap::from([published(&owner, record.0, record.1)]);
+            let bee = serve(Arc::new(chunks)).await;
+            let e = refuse_published(&bee, 1, owner, first, due)
+                .await
+                .unwrap_err();
+            let label = format!("{}:{} is there", record.0.label(), record.1);
+            assert!(e.to_string().contains(&label), "{first} {due}: {e:#}");
+        }
     }
 }

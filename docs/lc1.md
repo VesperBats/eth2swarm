@@ -128,11 +128,16 @@ the tick. lc1 reads no execution blocks, so it can run alone: `--datasets lc1` o
 state directory goes on with lc1's saved state. The follower checks only that the other
 datasets have no saved record left to publish; that they reached the window's end is the
 operator's to see. It then fetches no blocks and only ticks (a backfill: 16 periods per
-12 s poll), retrying a failed tick a slot later instead of stopping. A tick in which
-everything lc1 tried failed (a beacon node that is down) counts as failed too, so an hour
-of that in a row ends the run; a record that cannot be published ends it at once (owner's
-decision, 2026-12-04: lc1 keeps publishing after the explorer week, about 260 chunks a
-day). Due at the clock slot:
+12 s poll), retrying a failed tick a slot later instead of stopping. A tick that
+published nothing and was held up counts as failed too: a period update that could not be
+had (not served, or refused: every later record waits for it), or a finality record the
+beacon node gave no answer for (down, an error status, a body cut off). An hour of that in a row ends the run (the hour is proposed, the owner's to
+settle). A finality update that is served but not new enough (a finality stall, or a source
+that keeps its update while the finalized header stands still: open point 4) is no
+failure: the run goes on and publishes the period updates that come due. A record that cannot
+be published, or a dataset that cannot put itself back, ends the run at once. Running alone
+is the owner's decision of 2026-12-04: lc1 keeps publishing after the explorer week, about
+260 chunks a day. Due at the clock slot:
 
 - **Every epoch:** once epoch `e` is over, it fetches the newest finality update and
   publishes `finality:<e>`. The update must be attested in epoch `e` or later (the
@@ -164,10 +169,15 @@ period from that block's on. It cannot verify an update older than its anchor, s
 anchor sets how far back the dataset reaches. A reader only walks from an anchor within the
 weak-subjectivity bound (13 periods on mainnet), so the proposal is an anchor 16 periods
 before the run. A first run (no state directory) writing to a Bee node refuses to start
-when its key already has `update:<p>` there, for the anchor's period or one of the two
-newest due ones (a key publishing from an older anchor; one that stopped more than two
-periods before, short of the anchor, is not found): the records are
-write-once, so a lost state directory is restored, never started over. An export run is
+when its key already has one of these there: `update:<p>` of the anchor's period (written
+by a key that published from an older anchor past it), the two newest due updates (a key
+publishing up to now), and `summaries:<p>` of the anchor's period and of the three newest (a
+key publishing now from an anchor in one of them, before its first update is due). The
+records are write-once, so a lost state directory is restored, never started over. Bee
+2.8.3 answers a chunk it does not have, and one it cannot reach, with 500 `read chunk
+failed` (bee-factory, 2026-12-04); the guard takes that as a miss, so a record Bee cannot
+reach does not stop the run. A key that stopped more than two periods ago, short of the
+anchor, is not found. An export run is
 not checked. Before Capella the light-client header has no
 execution part and Myotis's verifier (`LcFork::PreGloas` starts at Capella) does not read
 it, so the earliest useful period is Capella's (mainnet 758): about 1,170 periods, some
