@@ -279,6 +279,11 @@ impl Stamps {
             .collect()
     }
 
+    /// Whether `batch` is one of this run's batches, permanent or lower.
+    pub fn holds(&self, batch: &B256) -> bool {
+        self.permanent == *batch || self.lower.contains(batch)
+    }
+
     /// Records (slice descriptors, buckets, files, heads) per batch, for the summary.
     pub fn used(&self) -> BTreeMap<B256, u64> {
         self.used.lock().unwrap().clone()

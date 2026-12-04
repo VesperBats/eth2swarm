@@ -1,0 +1,123 @@
+# Explorer follower: sink and dataset interfaces (M1)
+
+Status: **draft, 2026-12-03**, for the M2 (blocks1), M3 (tx1) and M6 (lc1) work to build
+against while M1 is written. Part of [explorer-follower-plan.md](explorer-follower-plan.md).
+The sink is code (`src/sink.rs`, used by `addr-import` already); the dataset interface is
+the shape the follower will call, and changes only with notice to those milestones.
+
+## Chunk sink (`crate::sink`)
+
+One `Sink` per dataset: it holds that dataset's signing key and either its own batches
+(Bee, the default) or its own export log (`--out <dir>/<dataset>`). Both kinds take the
+same objects in the same order, so an export uploaded later stores what streaming stores.
+
+| Call | What it does |
+|---|---|
+| `sink.stamp(life).await -> Stamp` | Chooses the batch once for a group of objects (`life` in 64-block units, `None` permanent). Datasets without lower batches pass `None`. |
+| `sink.writer(stamp) -> Writer` | A group stored in any order among itself, with bounded concurrency on Bee. |
+| `writer.put(Object).await` | `Object::Chunk { address, wire }`, `Object::File { reference, data }` (`POST /bytes`, no erasure coding), `Object::Soc { identifier, payload }` (the sink signs). |
+| `writer.finish().await` | Returns once every object of the group is stored (or appended). A writer dropped unfinished stops its uploads, with a warning. |
+| `sink.put(Object, stamp).await` | One object, stored (or appended) when it returns. |
+| `sink.put_record(identifier, payload).await` | A write-ahead record (head, origin, anchor, `lc1` record) on the permanent batch; in an export a `HEAD` record, a barrier for the uploader. One SOC: at most `sink::RECORD_MAX` (4,096) bytes. Save it in the state file **before** this call. |
+| `sink.checkpoint() -> Saved`, `sink.commit(&saved)` | Around every save of the state file: an export's log is synced first and released to the uploader only after the state is saved. `sink.save(|saved| …)` does both for a single sink. |
+
+Rules every dataset keeps:
+
+- **Deterministic objects** (chunks, files, buckets, bodies, slices) may be put again after
+  a crash; they must come out byte-identical.
+- **Records** (anything whose content depends on timing: heads with a `pending` list, the
+  best `lc1` update of a period) are built once, saved, then `put_record`; a resumed run puts
+  the saved bytes again and never rebuilds them.
+- **Inside a dataset**, objects before the objects that name them (buckets before
+  descriptors); `writer.finish()` between the two.
+- **Only a record is a barrier in both modes.** Streaming stores everything in the order the
+  calls return. An export keeps one order when it is uploaded: everything appended before a
+  record is stored before that record (`addr-upload` sends the objects between two `HEAD`
+  records concurrently). So a reader may take a record as the promise that what it names
+  exists, but not an object put with `sink.put`, and not the order between datasets (each
+  has its own log, uploaded on its own).
+- **A record is one SOC**, at most 4,096 bytes. A larger one (an `lc1` period update,
+  blocks1's period proof) is a file put in `block` plus a record that names it. The follower
+  checks the size when a `Prepared` is made, before it is written ahead, so an oversized
+  record stops the run before it is saved.
+- **Batches**: one batch set per dataset, given with `--batch`/`--lower-batch` per dataset,
+  never a node's first usable batch; every batch immutable (`Stamps::open` refuses others).
+  The Bee sink will also stop cleanly before a batch's fullest bucket fills (M1, next part).
+
+## Dataset (`crate::follow`, coming in M1)
+
+The follower fetches each finalized block once, checks it against its header, and hands it
+to every dataset in the fixed order blocks1, tx1, addr1, state1, lc1:
+
+```rust
+/// One finalized execution block, checked against its header (hash, transactions root,
+/// receipts root) before any dataset sees it.
+pub struct Block {
+    pub number: u64,
+    pub hash: B256,
+    pub header: alloy::rpc::types::Header,       // `eth_getBlockByNumber`, full
+    pub transactions: Vec<alloy::rpc::types::Transaction>,
+    pub receipts: Vec<alloy::rpc::types::TransactionReceipt>, // `eth_getBlockReceipts`
+    // addr1's traces and state1's change sets are added by M4 and M5.
+}
+
+/// A record to write ahead: built, saved in the follower's state, then `put_record`.
+/// `Prepared::new(identifier, payload) -> Result<Prepared>` refuses a payload over
+/// `sink::RECORD_MAX`.
+pub struct Prepared {
+    pub identifier: B256,
+    pub payload: Vec<u8>,
+}
+
+pub trait Dataset: Send {
+    /// "blocks1", "tx1", …: its section of the state file and its export subdirectory.
+    fn name(&self) -> &'static str;
+    /// The first block it still needs. A per-unit dataset (tx1, addr1) that stopped inside a
+    /// unit returns the unit's first block, so it sees the whole unit again; the follower
+    /// fetches from the smallest over all datasets and hands a block only to the datasets
+    /// that still need it.
+    fn resume_from(&self) -> u64;
+    /// Publishes the deterministic objects `block` adds, through `sink`, and returns the
+    /// records to write ahead for it (often none: tx1 and addr1 publish per 64-block unit).
+    /// Its objects must be stored when the future resolves, except a background merge's,
+    /// which the dataset tracks itself (in its `pending` lists) and whose failure it returns
+    /// from the next call.
+    fn block<'a>(
+        &'a mut self,
+        block: &'a Block,
+        sink: &'a Sink,
+    ) -> BoxFuture<'a, Result<Vec<Prepared>>>;
+    /// On a clean stop (the end of a bounded run, Ctrl-C): waits for its background merges
+    /// and returns any records they make due. A crash or a kill abandons them instead, and
+    /// the resumed dataset builds every merge still listed as pending again, as
+    /// `addr-import` does.
+    fn finish<'a>(&'a mut self, sink: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>>;
+    /// The dataset's own progress, saved in the follower's state file with the records it
+    /// returned, and handed back to its constructor on resume.
+    fn state(&self) -> serde_json::Value;
+}
+```
+
+Each dataset is constructed with its saved `state()` (or none, for a new index) and a work
+directory of its own, `<state dir>/<name>/`, for whatever it keeps between blocks (tx1's
+entry log for its merges) and for its sort runs unless `--sort-dir` is given.
+
+A period-driven dataset (lc1, blocks1's period proof records) decides inside `block` whether
+the block closes a period or advances finality, and reads its beacon node itself.
+
+Per block the follower runs:
+
+1. every dataset's `block`, in order (its objects are stored when each returns);
+2. `checkpoint` on every sink, then saves the state: the block number, each dataset's
+   `state()`, and every returned record, as prepared; then `commit` on every sink;
+3. `put_record` for each prepared record, in dataset order;
+4. saves the state again with the block done and no record prepared.
+
+A resumed run first puts every prepared record of the state, unchanged, then continues from
+the smallest `resume_from()`. So a crash redoes at most one block's deterministic objects,
+or for a per-unit dataset (tx1, addr1) the objects of the unit it stopped in.
+
+## Record kinds
+
+Agreed between the sessions, 2026-12-03, for the one-byte kind each dataset's records
+carry: block store 1–3, addr1 4–8, tx1 9–10, blocks1 11–15, lc1 16–20.

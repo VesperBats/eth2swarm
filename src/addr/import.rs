@@ -26,14 +26,15 @@ use super::build::{Output, STREAM_FILE, SliceBuilder};
 use super::detect::role;
 use super::export::{self, ExportLog, ExportMeta};
 use super::fetch::{Traces, fetch_appearances};
-use super::io::{join_one, write_atomic};
+use super::io::write_atomic;
 use super::layout::{
     HeadRecord, L_MAX, MAX_UNITS, UNIT_BLOCKS, bucket_id, first_block, head_id, held_first_block,
     last_block, origin_id, slice_id,
 };
 use super::slice::{SliceId, cover, held, held_level, new_slice, resolve_after, units};
-use super::stamps::{self, Stamps, record_batches};
+use super::stamps::{self, Stamps};
 use super::trace_index::TraceIndex;
+use crate::sink::{Object, Sink};
 use crate::swarm::{bee::Bee, soc};
 
 /// Name of the state file in the state directory.
@@ -321,28 +322,11 @@ pub struct ImportOptions {
     pub sort_buffer: usize,
 }
 
-/// Where the importer's records go: a Bee node, or an export directory's log, written in
-/// the order they would be uploaded.
-#[derive(Clone)]
-enum Sink {
-    Bee {
-        bee: Bee,
-        stamps: std::sync::Arc<Stamps>,
-    },
-    Dir(std::sync::Arc<std::sync::Mutex<ExportLog>>),
-}
-
-fn lock(log: &std::sync::Mutex<ExportLog>) -> Result<std::sync::MutexGuard<'_, ExportLog>> {
-    log.lock()
-        .map_err(|_| anyhow::anyhow!("an export write panicked"))
-}
-
 /// What the importer needs to build and upload slices, cloned into background tasks.
 #[derive(Clone)]
 struct Ctx<P> {
     provider: P,
     sink: Sink,
-    signer: PrivateKeySigner,
     chain_id: u64,
     /// The first unit the index covers.
     first_unit: u64,
@@ -368,14 +352,6 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// Where a SOC goes: a batch already chosen, or the batch (for an export: the lifetime) for
-/// a record that must live this many more units (`None`: permanently).
-#[derive(Clone, Copy)]
-enum Stamp {
-    Batch(B256),
-    Life(Option<u64>),
-}
-
 /// The last block of a published slice.
 struct Published {
     last_hash: B256,
@@ -399,9 +375,6 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
     ) -> Result<Published> {
         check_level(slice, self.first_unit, self.max_level)?;
         let life = stamps::life_units(slice, head_units);
-        // The batch is chosen when the first record is ready to upload, after the blocks are
-        // fetched (hours, for a large slice): its TTL is then as current as it can be.
-        let mut batch: Option<B256> = None;
         let (level, index) = slice;
         let mut builder = SliceBuilder::new(
             slice,
@@ -461,119 +434,59 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                     .map_err(|_| anyhow::anyhow!("publishing stopped"))
             })
         });
-        let owner = self.signer.address();
-        let mut set = tokio::task::JoinSet::new();
-        let limit = self.concurrency.max(1);
+        let mut writer = None;
         while let Some(out) = rx.recv().await {
-            match (&self.sink, out) {
-                (Sink::Dir(log), Output::File(reference, file)) => {
-                    lock(log)?.append(export::FILE, &reference, life, &file)?
-                }
-                (Sink::Dir(log), Output::Chunk(address, wire)) => {
-                    lock(log)?.append(export::CHUNK, &address, life, &wire)?
-                }
-                (Sink::Dir(log), Output::Bucket(k, payload)) => {
-                    let soc = soc::sign(
-                        &self.signer,
-                        bucket_id(self.chain_id, level, index, k),
-                        payload,
-                    )?;
-                    lock(log)?.append_soc(export::SOC, &owner, life, &soc)?
-                }
-                (Sink::Bee { bee, stamps }, out) => {
-                    if set.len() >= limit {
-                        join_one(&mut set).await?;
-                    }
-                    let batch = match batch {
-                        Some(b) => b,
-                        None => *batch.insert(stamps.batch_for(life).await?),
-                    };
-                    let bee = bee.clone();
-                    match out {
-                        Output::File(reference, file) => set.spawn(async move {
-                            let got = bee.upload_file(&batch, file).await?;
-                            ensure!(
-                                got == reference,
-                                "Bee stored a file under {got}, the bucket names {reference}"
-                            );
-                            Ok(())
-                        }),
-                        Output::Chunk(address, wire) => set.spawn(async move {
-                            let got = bee.upload_chunk(&batch, wire).await?;
-                            ensure!(
-                                got == address,
-                                "Bee stored a chunk under {got}, it hashes to {address}"
-                            );
-                            Ok(())
-                        }),
-                        Output::Bucket(k, payload) => {
-                            let id = bucket_id(self.chain_id, level, index, k);
-                            let soc = soc::sign(&self.signer, id, payload)?;
-                            set.spawn(async move {
-                                bee.upload_soc(&batch, &owner, &soc).await?;
-                                Ok(())
-                            })
-                        }
-                    };
-                }
-            }
+            let w = match &mut writer {
+                Some(w) => w,
+                // The batch is chosen when the first record is ready to upload, after the
+                // blocks are fetched (hours, for a large slice): its TTL is then as current
+                // as it can be.
+                None => writer.insert(self.sink.writer(self.sink.stamp(life).await?)),
+            };
+            w.put(match out {
+                Output::File(reference, data) => Object::File { reference, data },
+                Output::Chunk(address, wire) => Object::Chunk { address, wire },
+                Output::Bucket(k, payload) => Object::Soc {
+                    identifier: bucket_id(self.chain_id, level, index, k),
+                    payload,
+                },
+            })
+            .await?;
         }
         let built = build.await.context("slice build panicked")??;
-        while !set.is_empty() {
-            join_one(&mut set).await?;
-        }
+        let stamp = match writer {
+            Some(w) => {
+                let stamp = w.stamp();
+                w.finish().await?;
+                stamp
+            }
+            None => self.sink.stamp(life).await?,
+        };
         // The descriptor last: once it is there, the slice is complete.
-        self.upload_soc(
-            export::SOC,
-            slice_id(self.chain_id, level, index),
-            built.record.encode(),
-            batch.map_or(Stamp::Life(life), Stamp::Batch),
-        )
-        .await?;
+        self.sink
+            .put(
+                Object::Soc {
+                    identifier: slice_id(self.chain_id, level, index),
+                    payload: built.record.encode(),
+                },
+                stamp,
+            )
+            .await?;
         Ok(Published {
             last_hash,
             last_timestamp,
         })
     }
 
-    /// Uploads one SOC; `kind` says, for an export, whether it is a head ([`export::HEAD`]),
-    /// `stamp` which batch it goes to (or, for an export, how long it must live).
-    async fn upload_soc(&self, kind: u8, id: B256, payload: Vec<u8>, stamp: Stamp) -> Result<()> {
-        let soc = soc::sign(&self.signer, id, payload)?;
-        let owner = self.signer.address();
-        match (&self.sink, stamp) {
-            (Sink::Bee { bee, .. }, Stamp::Batch(batch)) => {
-                bee.upload_soc(&batch, &owner, &soc).await?;
-            }
-            (Sink::Bee { bee, stamps }, Stamp::Life(life)) => {
-                let batch = stamps.batch_for(life).await?;
-                bee.upload_soc(&batch, &owner, &soc).await?;
-            }
-            (Sink::Dir(log), Stamp::Life(life)) => {
-                lock(log)?.append_soc(kind, &owner, life, &soc)?
-            }
-            (Sink::Dir(_), Stamp::Batch(_)) => bail!("an export has no batches"),
-        }
-        Ok(())
-    }
-
     async fn publish_head(&self, n: u64, head: &HeadRecord) -> Result<()> {
         let payload = head.encode();
-        self.upload_soc(
-            export::HEAD,
-            head_id(self.chain_id, n),
-            payload.clone(),
-            Stamp::Life(None),
-        )
-        .await?;
-        if n == 0 {
-            self.upload_soc(
-                export::HEAD,
-                origin_id(self.chain_id),
-                payload,
-                Stamp::Life(None),
-            )
+        self.sink
+            .put_record(head_id(self.chain_id, n), payload.clone())
             .await?;
+        if n == 0 {
+            self.sink
+                .put_record(origin_id(self.chain_id), payload)
+                .await?;
         }
         Ok(())
     }
@@ -581,19 +494,10 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
     /// Saves the state. For an export, the log is synced first and its length recorded in
     /// the state; only after the state is saved may the uploader read that far.
     fn save(&self, state: &mut State, dir: &Path) -> Result<()> {
-        match &self.sink {
-            Sink::Bee { stamps, .. } => {
-                record_batches(&mut state.batches, stamps.used().into_keys());
-                state.save(dir)
-            }
-            Sink::Dir(log) => {
-                let mut log = lock(log)?;
-                let len = log.checkpoint()?;
-                state.export_len = Some(len);
-                state.save(dir)?;
-                log.commit(len)
-            }
-        }
+        self.sink.save(|saved| {
+            saved.record(&mut state.export_len, &mut state.batches);
+            state.save(dir)
+        })
     }
 
     /// Uploads the prepared head of `state`, if any, and records it as published.
@@ -944,9 +848,7 @@ where
             );
             let meta = ExportMeta::new(chain_id, signer.address());
             let resume = existing.as_ref().and_then(|s| s.export_len);
-            Sink::Dir(std::sync::Arc::new(std::sync::Mutex::new(ExportLog::open(
-                out, &meta, resume,
-            )?)))
+            Sink::dir(ExportLog::open(out, &meta, resume)?, signer.clone())
         }
         (None, None | Some(None)) => {
             let permanent = match opts.batch {
@@ -962,9 +864,9 @@ where
                         .await?
                 }
             };
-            Sink::Bee {
-                bee: bee.clone(),
-                stamps: std::sync::Arc::new(
+            Sink::bee(
+                bee.clone(),
+                std::sync::Arc::new(
                     Stamps::open(
                         bee.clone(),
                         permanent,
@@ -974,7 +876,9 @@ where
                     )
                     .await?,
                 ),
-            }
+                signer.clone(),
+                opts.concurrency,
+            )
         }
         (Some(_), Some(None)) => bail!(
             "the index in {} uploads to a Bee node; it cannot switch to --out",
@@ -989,7 +893,7 @@ where
     let stream_file = match (&sink, std::env::var("ETH2SWARM_ADDR_STREAM_FILE_BYTES")) {
         // An export started before layout 3 has no chunk records: its spill files stay whole
         // (and stay within MAX_FILE).
-        (Sink::Dir(log), _) if lock(log)?.format() < 3 => usize::MAX,
+        (sink, _) if sink.export_format()?.is_some_and(|f| f < 3) => usize::MAX,
         // Test hook: a small value makes a dev chain's busy address go through the chunked
         // path (`scripts/e2e-bee-factory.sh`).
         (_, Ok(v)) => v
@@ -1000,7 +904,6 @@ where
     let ctx = Ctx {
         provider: provider.clone(),
         sink,
-        signer: signer.clone(),
         chain_id,
         first_unit,
         traces,
@@ -1035,7 +938,7 @@ where
                 s
             }
         }
-        None if matches!(ctx.sink, Sink::Dir(_)) => {
+        None if ctx.sink.is_export() => {
             // Nothing to check against here: addr-upload reads the origin before it sends
             // anything of a new export, and refuses if the key published another index.
             tracing::warn!(
@@ -1109,10 +1012,7 @@ where
         merges.collect(&ctx, &mut state, true).await?;
         ctx.save(&mut state, dir)?;
     }
-    let (batches, fell_back) = match &ctx.sink {
-        Sink::Bee { stamps, .. } => (stamps.used(), stamps.fell_back()),
-        Sink::Dir(_) => (BTreeMap::new(), 0),
-    };
+    let (batches, fell_back) = ctx.sink.usage();
     Ok(Summary {
         owner: signer.address(),
         chain_id,
@@ -1231,7 +1131,7 @@ async fn backfill<P: Provider + Clone + 'static>(
     let slices = backfill_slices(target, ctx.first_unit, ctx.max_level)?;
     let fresh = |batches| State {
         chain_id: ctx.chain_id,
-        owner: ctx.signer.address(),
+        owner: ctx.sink.owner(),
         roles,
         first_unit: ctx.first_unit,
         n0: target,

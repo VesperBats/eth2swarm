@@ -9,6 +9,7 @@ mod inspect;
 mod layout;
 mod lc1;
 mod node_view;
+mod sink;
 mod sort;
 mod stamps;
 mod swarm;
