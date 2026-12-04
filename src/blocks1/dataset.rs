@@ -35,6 +35,8 @@ use crate::swarm::soc;
 const WAIT: Duration = Duration::from_secs(60 * 60);
 /// Between two looks while waiting: one slot.
 const POLL: Duration = Duration::from_secs(12);
+/// The longest pause between two failed reads of the finalized state.
+const PAUSE_MAX: Duration = Duration::from_secs(10 * 60);
 /// Execution headers fetched at once for a period's hashes.
 const CONCURRENCY: usize = 16;
 
@@ -245,45 +247,71 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         // The summary is in the state from the next period's first slot on.
         let holds = (period + 1) * SLOTS_PER_PERIOD;
         let until = tokio::time::Instant::now() + WAIT;
+        // A failed state read is tried again after a pause that doubles: each is a few
+        // hundred MB the node loads and sends.
+        let mut pause = POLL;
+        // The finalized slot whose state was read and did not hold the summary: not read again
+        // until the header moves on.
+        let mut lacked = None;
         loop {
             // The header first, a few hundred bytes: the state (hundreds of MB) only once the
             // finalized slot has reached the one that holds the summary.
-            let read = match blocks.finalized_slot().await {
-                Ok(slot) if slot < holds => Err(anyhow::anyhow!(
-                    "finalized at slot {slot}, period {period}'s summary is in the state from \
-                     slot {holds}"
-                )),
-                Ok(_) => blocks
-                    .finalized_summaries()
-                    .await
-                    .and_then(|(slot, roots)| {
-                        roots.get(index).copied().with_context(|| {
-                            format!(
-                                "the finalized state (slot {slot}) holds {} summaries, period \
-                             {period} needs {}",
+            let (wait, why) = match blocks.finalized_slot().await {
+                Ok(slot) if slot < holds => {
+                    let why = format!(
+                        "finalized at slot {slot}, period {period}'s summary is in the state \
+                         from slot {holds}"
+                    );
+                    info!("blocks1: period {period}: {why}: waiting");
+                    (POLL, why)
+                }
+                Ok(slot) if lacked == Some(slot) => {
+                    let why = format!("finalized still at slot {slot}, whose state was read");
+                    (POLL, why)
+                }
+                Ok(slot) => match blocks.finalized_summaries().await {
+                    Ok((at, roots)) => match roots.get(index) {
+                        Some(root) => return Ok(*root),
+                        None => {
+                            lacked = Some(slot);
+                            let why = format!(
+                                "the finalized state (slot {at}) holds {} summaries, period \
+                                 {period} needs {}",
                                 roots.len(),
                                 index + 1
-                            )
-                        })
-                    }),
-                Err(e) => Err(e),
+                            );
+                            info!("blocks1: period {period}: {why}: waiting");
+                            (POLL, why)
+                        }
+                    },
+                    Err(e) if period::refused(&e) => {
+                        bail!("period {period}: --beacon's finalized state: {e:#}")
+                    }
+                    Err(e) => {
+                        let wait = pause;
+                        pause = (pause * 2).min(PAUSE_MAX);
+                        warn!(
+                            "blocks1: period {period}: --beacon's finalized state: {e:#}: \
+                             trying again in {} s",
+                            wait.as_secs()
+                        );
+                        (wait, format!("{e:#}"))
+                    }
+                },
+                // An outage, or a node restarting: waited for like the lag.
+                Err(e) => {
+                    warn!("blocks1: period {period}: --beacon's finalized header: {e:#}: waiting");
+                    (POLL, format!("{e:#}"))
+                }
             };
-            match read {
-                Ok(root) => return Ok(root),
-                Err(e) if period::refused(&e) => {
-                    bail!("period {period}: --beacon's finalized state: {e:#}")
-                }
-                // Anything else may pass: a lagging state, an outage, a state moved under the
-                // request.
-                Err(e) if tokio::time::Instant::now() < until => {
-                    info!("blocks1: period {period}: {e:#}: waiting")
-                }
-                Err(e) => bail!(
-                    "period {period}: no finalized state with its summary in {} minutes: {e:#}",
+            let now = tokio::time::Instant::now();
+            if now >= until {
+                bail!(
+                    "period {period}: no finalized state with its summary in {} minutes: {why}",
                     WAIT.as_secs() / 60
-                ),
+                );
             }
-            tokio::time::sleep(POLL).await;
+            tokio::time::sleep(wait.min(until - now)).await;
         }
     }
 

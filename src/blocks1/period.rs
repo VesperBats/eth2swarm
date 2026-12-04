@@ -23,6 +23,9 @@ use crate::swarm::bee::{ReadError, read_capped};
 /// is untrusted, so no body is read whole.
 const BLOCK_MAX: usize = 16 << 20;
 
+/// The most bytes read for a finalized header or a sync status (a few hundred bytes each).
+const SMALL_MAX: usize = 64 << 10;
+
 /// How far back before a period a beacon block is looked for, when the period's first slots
 /// are missed.
 const LOOK_BACK: u64 = 64;
@@ -139,29 +142,24 @@ impl BeaconBlocks {
     /// The slot of the finalized block header (`/eth/v1/beacon/headers/finalized`): a small
     /// answer, asked before the state is.
     pub async fn finalized_slot(&self) -> Result<u64> {
-        let url = self.base.join("eth/v1/beacon/headers/finalized")?;
-        let v: serde_json::Value = self
+        header_slot(&self.small_json("eth/v1/beacon/headers/finalized").await?)
+    }
+
+    /// A small JSON answer, read up to [`SMALL_MAX`] bytes.
+    async fn small_json(&self, path: &str) -> Result<serde_json::Value> {
+        let resp = self
             .http
-            .get(url)
+            .get(self.base.join(path)?)
             .send()
             .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        header_slot(&v)
+            .error_for_status()?;
+        let body = read_capped(resp, SMALL_MAX).await?;
+        serde_json::from_slice(&body).with_context(|| format!("GET {path}: not JSON"))
     }
 
     /// Whether the node says it is synced (`/eth/v1/node/syncing`).
     pub async fn synced(&self) -> Result<bool> {
-        let url = self.base.join("eth/v1/node/syncing")?;
-        let v: serde_json::Value = self
-            .http
-            .get(url)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let v = self.small_json("eth/v1/node/syncing").await?;
         v["data"]["is_syncing"]
             .as_bool()
             .map(|syncing| !syncing)
@@ -624,10 +622,17 @@ mod tests {
             let (slot, roots) = api(vec![answer]).finalized_summaries().await.unwrap();
             assert_eq!((slot, roots.len()), (FULU_SLOT, 2), "{version:?}");
         }
-        for (version, ssz) in [("electra", &state), ("", &slot7)] {
+        // Refused by the layout, by a slot before any fork read, and by the schedule: a Fulu
+        // layout the node names, at a slot this build has in no fork.
+        for (version, ssz, why) in [
+            ("electra", &state, "offset"),
+            ("", &slot7, "before any fork"),
+            ("fulu", &slot7, "this build has it in"),
+        ] {
             let answer = http("200 OK", "application/octet-stream", version, ssz);
             let e = api(vec![answer]).finalized_summaries().await.unwrap_err();
             assert!(refused(&e), "{version:?}: {e:#}");
+            assert!(format!("{e:#}").contains(why), "{version:?}: {e:#}");
         }
         let synced = |syncing: &str| {
             let body = format!(r#"{{"data":{{"is_syncing":{syncing}}}}}"#);

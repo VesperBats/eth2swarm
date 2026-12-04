@@ -471,8 +471,12 @@ week. The origin, group, period and end records go to it too.
    announced weeks ahead. The summary of the last period before Gloas is first held by a Gloas
    state, whose layout this build does not read yet: closing that period, and so ending a
    window there, needs Gloas's state layout too. Once the node's finalized state is Gloas,
-   blocks1 cannot start at all, even with older periods still to close: a follower of the
-   other datasets then runs without blocks1 in `--datasets` until that layout is added.
+   blocks1 cannot start at all, even with older periods still to close, and a window that
+   holds blocks1 cannot start either, its other datasets included: a window cannot drop a
+   dataset (`same_datasets`; only lc1 may go on alone). So Gloas's state layout is needed
+   before the first finalized Gloas epoch of the chain a window follows (Sepolia since
+   2026-10-06, Hoodi from 2026-12-15, mainnet not scheduled yet). A window started without
+   blocks1 is not affected.
 2. **A single transaction without the whole body.** Reading one transaction verified reads the
    whole body (about 42 chunks at the tip), and one receipt the whole receipts file. Offsets
    and trie nodes would bring that to about 11–23 KB each (address-index.md, *Verification
