@@ -76,12 +76,12 @@ step skipped and none treated as optional or "only if asked"**:
    points (`pull-requests.md`), so a summary you never quoted waits for
    you, as does any item marked `new` (a question from the owner too). A
    reply by anyone else, the reviewer included, answers nothing. Sessions
-   here post under the owner's own login: when some of your comments carry
-   the Claude Code footer or a session link, only those count as yours,
-   and the script's last section lists every unmarked comment under that
-   login newer than your last marked one. One you did not write is the
-   owner's and waits for you.
-   Resolved threads whose newest comment is not yours are listed before it,
+   here post under the owner's own login, and the script cannot tell the
+   two apart: every comment under that login counts as yours. Its last
+   section lists the ten newest, flagging those without the Claude Code
+   footer or a session link; one you did not write is the owner's and
+   waits for you.
+   Resolved threads whose newest comment is not yours are listed before that,
    marked `new` when that comment is newer than your own last comment:
    answer one you never answered or that was continued after it was
    resolved (GitHub does not say when it was resolved). If anything waits

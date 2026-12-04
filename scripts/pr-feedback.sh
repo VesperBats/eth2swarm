@@ -18,14 +18,14 @@
 #
 # "You" is the login the session posts as (GraphQL `viewer`); where that is
 # refused (an installation token), the PR's author. Here sessions post under
-# the owner's own login. When some of your comments carry a Claude Code
-# marker (a "[Claude Code](https://claude.com/claude-code)" footer or a
-# session link), only those count as yours for the `new` marks, and the
-# last section lists every unmarked comment under your login newer than
-# your last marked one: perhaps the owner's. Reads the last 100 threads,
-# comments and reviews, and warns, naming the list, when there are more.
-# Needs `gh` and `jq`; `scripts/test-pr-feedback.sh` runs it against a
-# stubbed `gh`.
+# the owner's own login, and GitHub cannot tell the two apart: every comment
+# under that login counts as yours. The last section lists the ten newest
+# of them, flagging those without a Claude Code marker (a
+# "[Claude Code](https://claude.com/claude-code)" link or a session link);
+# one you did not write is the owner's and waits for you. Reads the last
+# 100 threads, comments and reviews, and warns, naming the list, when there
+# are more. Needs `gh` and `jq`; `scripts/test-pr-feedback.sh` runs it
+# against a stubbed `gh`.
 set -euo pipefail
 
 command -v jq >/dev/null || { echo "pr-feedback.sh needs jq, which is not installed" >&2; exit 1; }
@@ -92,7 +92,8 @@ done
 jq -r --arg me "$me" '
   def who: (.author.login // "ghost") | sub("\\[bot\\]$"; "");
   def first_line: split("\n")[0] | gsub("[[:cntrl:]]"; " ") | .[0:70];
-  def marked: (.body // "") | test("\\[Claude Code\\]\\(https://claude\\.com/claude-code\\)|claude://claude\\.ai/|https://claude\\.ai/code/session_");
+  def marked: (.body // "") | split("\n") | map(select(test("^\\s*(>|$)") | not)) | (last // "")
+    | test("\\[Claude Code\\]\\(https://claude\\.com/claude-code\\)|claude://claude\\.ai/|https://claude\\.ai/code/session_");
   .data.repository.pullRequest as $pr
   | ($pr.reviewThreads.nodes | map(.last.nodes[0] + {thread: .})) as $threads
   | ([$pr.comments.nodes[] | {who: who, at: .createdAt, seen: ([.createdAt, .lastEditedAt // ""] | max), body}]
@@ -102,11 +103,8 @@ jq -r --arg me "$me" '
       ($pr.reviewThreads.nodes[] | .last.nodes[0] as $l | select(($l | who) == $me)
          | {at: $l.createdAt, marked: ($l | marked), where: "\(.first.nodes[0].databaseId) \(.path)", body: $l.body})]
      | sort_by(.at)) as $own_all
-  # With any marked comment, only marked ones are yours: an unmarked one
-  # under your login may be from the owner and must not hide what came before.
-  | (if any($own_all[]; .marked) then [$own_all[] | select(.marked)] else $own_all end) as $own
-  | ([$own[] | select(.where == "top-level") | .at] | max // "") as $mine_top
-  | ([$own[] | .at] | max // "") as $mine_any
+  | ([$own_all[] | select(.where == "top-level") | .at] | max // "") as $mine_top
+  | ([$own_all[] | .at] | max // "") as $mine_any
   | def thread_line($new):
       .thread as $t
       | "\(if $new and .createdAt > $mine_any then "new " else "" end)\($t.first.nodes[0].databaseId) \($t.path)\(($t.line // $t.originalLine) as $l | if $l then ":\($l)" else "" end)\(if $t.isOutdated then " (outdated)" else "" end) last by \(who) at \(.createdAt): \(.body | first_line)";
@@ -121,9 +119,6 @@ jq -r --arg me "$me" '
      | "\(if .seen > $mine_top then "new " else "    " end)\(.seen) \(.who): \(.body | first_line)"),
   "== resolved review threads whose newest comment is not yours (new = after your last comment anywhere)",
   ($threads[] | select(.thread.isResolved and who != $me) | thread_line(true)),
-  "== unmarked comments under your login after your last marked one (perhaps the owner)",
-  (if any($own_all[]; .marked) then
-     ([$own_all[] | select(.marked) | .at] | max) as $last
-     | $own_all[] | select((.marked | not) and .at > $last) | "\(.at) \(.where): \(.body | first_line)"
-   else "(none of your comments carries a marker: the script cannot tell yours from those of the owner)" end)
+  "== the ten newest comments under your login (unmarked = no Claude Code marker: did you write it?)",
+  ($own_all | .[-10:][] | "\(if .marked then "        " else "unmarked" end) \(.at) \(.where): \(.body | first_line)")
 ' "$tmp/pr.json"

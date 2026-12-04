@@ -60,14 +60,17 @@ expect "run 7 job Fallback review (latest Opus): failure"
 expect "101 top-level comments; only the last 100 are read"
 expect "1 a.rs:3 last by github-actions at 2026-01-01T10:00:00Z: finding"
 expect_line "    2026-01-01T10:00:00Z github-actions: **Review of abc**"
-# The owner's comments under the shared login (12:30, 12:40) are unmarked,
-# so they do not hide the question asked before them.
-expect_line "new 2026-01-01T12:00:00Z owner: question? [2J"
+# The owner typed at 12:30 under the shared login, which counts as yours.
+expect_line "    2026-01-01T12:00:00Z owner: question? [2J"
 expect_line "new 2 b.rs (outdated) last by owner at 2026-01-01T13:00:00Z: also fix X"
-expect_line "2026-01-01T12:30:00Z top-level: owner typed this"
-expect_line "2026-01-01T12:40:00Z 4 d.rs: please also change Y"
+# Under the shared login nothing tells the owner from the session: their
+# comments are listed last, unmarked, for the session to check.
+expect_line "         2026-01-01T11:00:00Z top-level: answer"
+expect_line "         2026-01-01T11:30:00Z 3 c.rs: Accepted"
+expect_line "unmarked 2026-01-01T12:30:00Z top-level: owner typed this"
+expect_line "unmarked 2026-01-01T12:40:00Z 4 d.rs: please also change Y"
 if grep -q "u5" <<<"$out"; then echo "another PR's run is listed"; fail=1; fi
-if grep -q "c.rs" <<<"$out"; then echo "a thread you answered is listed"; fail=1; fi
+if grep -q "c.rs.*last by" <<<"$out"; then echo "a thread you answered is listed"; fail=1; fi
 if grep -q $'\e' <<<"$out"; then echo "control character printed"; fail=1; fi
 if [ "$fail" -ne 0 ]; then printf '%s\n' "--- output:" "$out"; exit 1; fi
 echo "pr-feedback.sh: all checks passed"
