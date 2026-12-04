@@ -10,10 +10,9 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use alloy::primitives::B256;
-use alloy::transports::http::reqwest::Url;
 use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, TryStreamExt, stream};
-use reqwest::StatusCode;
+use reqwest::{StatusCode, Url};
 
 use super::beacon::{BeaconEras, Entry, SLOTS_PER_PERIOD, VectorTree};
 use super::ssz::{HashedBlock, hash_signed_block};
@@ -72,6 +71,13 @@ impl BeaconBlocks {
             return Ok(None);
         }
         let resp = resp.error_for_status()?;
+        // Refused before reading when announced; `read_capped` holds a body that is not.
+        if let Some(n) = resp.content_length() {
+            ensure!(
+                n <= BLOCK_MAX as u64,
+                "slot {slot}: a body of {n} bytes, above {BLOCK_MAX}"
+            );
+        }
         let fork = self
             .spec
             .fork_at(slot)
@@ -125,16 +131,16 @@ impl BeaconSource for BeaconBlocks {
     }
 }
 
-/// Whether a failed fetch may succeed when tried again: a transport error, a timeout, or a
-/// 5xx or 429 answer. A block that fails a check (its fork, content type, slot or SSZ) fails
+/// Whether a failed fetch may succeed when tried again: a timeout, a failed connection, a
+/// request or body cut off, or a 5xx or 429 answer. A block that fails a check (its fork, content type, slot or SSZ) fails
 /// the same way every time.
 fn transient(e: &anyhow::Error) -> bool {
     // The whole chain: a body cut off mid-read is a reqwest error under `read_capped`'s.
     e.chain()
         .filter_map(|c| c.downcast_ref::<reqwest::Error>())
-        .any(|e| {
-            e.status()
-                .is_none_or(|s| s.is_server_error() || s == StatusCode::TOO_MANY_REQUESTS)
+        .any(|e| match e.status() {
+            Some(s) => s.is_server_error() || s == StatusCode::TOO_MANY_REQUESTS,
+            None => e.is_timeout() || e.is_connect() || e.is_request() || e.is_body(),
         })
 }
 
@@ -363,23 +369,25 @@ mod tests {
     }
 
     /// A local HTTP server answering its n-th connection with `responses[n]`, then closing it.
-    fn serve(responses: Vec<Vec<u8>>) -> Url {
+    /// Its request lines go to the channel returned.
+    fn serve(responses: Vec<Vec<u8>>) -> (Url, std::sync::mpsc::Receiver<String>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/api", listener.local_addr().unwrap())
             .parse()
             .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for response in responses {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap();
-                // The base's path is kept: `new` adds the slash `join` needs.
-                assert!(buf[..n].starts_with(b"GET /api/eth/v2/beacon/blocks/"));
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n]);
+                let _ = tx.send(line.lines().next().unwrap_or("").to_string());
                 let _ = stream.write_all(&response);
             }
         });
-        url
+        (url, rx)
     }
 
     fn http(status: &str, kind: &str, version: &str, body: &[u8]) -> Vec<u8> {
@@ -395,22 +403,21 @@ mod tests {
 
     const FULU_SLOT: u64 = 13_164_600;
 
-    fn fulu_block() -> Vec<u8> {
-        std::fs::read(format!(
-            "{}/testdata/blocks1/beacon-{FULU_SLOT}.ssz",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap()
-    }
-
     #[tokio::test]
     async fn the_beacon_api_client_checks_what_it_reads() {
-        let ssz = fulu_block();
+        let ssz = super::super::ssz::tests::fixture(FULU_SLOT);
         let ok = || http("200 OK", "application/octet-stream", "fulu", &ssz);
-        let api = |r: Vec<Vec<u8>>| BeaconBlocks::new(serve(r), BeaconEras::mainnet()).unwrap();
-        // A block, and a missed slot.
-        let b = api(vec![ok()]).block(FULU_SLOT).await.unwrap().unwrap();
+        let api = |r: Vec<Vec<u8>>| BeaconBlocks::new(serve(r).0, BeaconEras::mainnet()).unwrap();
+        // A block, asked for under the base's path (`new` adds the slash `join` needs), and a
+        // missed slot.
+        let (url, requests) = serve(vec![ok()]);
+        let api0 = BeaconBlocks::new(url, BeaconEras::mainnet()).unwrap();
+        let b = api0.block(FULU_SLOT).await.unwrap().unwrap();
         assert_eq!(b.execution_block_number, 23_935_741);
+        assert_eq!(
+            requests.recv().unwrap(),
+            format!("GET /api/eth/v2/beacon/blocks/{FULU_SLOT} HTTP/1.1")
+        );
         let none = http("404 Not Found", "application/json", "", b"{}");
         assert!(api(vec![none]).block(FULU_SLOT).await.unwrap().is_none());
         // A 500 is tried again (after 2 s).
@@ -440,17 +447,17 @@ mod tests {
             let e = api(vec![answer]).block(slot).await.unwrap_err();
             assert!(format!("{e:#}").contains(says), "{e:#}");
         }
-        // A body past the cap is not read whole.
-        let mut huge = http("200 OK", "application/octet-stream", "fulu", b"");
-        let at = huge.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-        let head = String::from_utf8(huge[..at].to_vec()).unwrap().replace(
-            "Content-Length: 0",
-            &format!("Content-Length: {}", BLOCK_MAX + 1),
+        // A body announced past the cap is refused before it is read.
+        let huge = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+             Eth-Consensus-Version: fulu\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            BLOCK_MAX + 1
         );
-        huge = format!("{head}\r\n\r\n").into_bytes();
-        huge.resize(huge.len() + BLOCK_MAX + 1, 0);
-        let e = api(vec![huge]).block(FULU_SLOT).await.unwrap_err();
-        assert!(format!("{e:#}").contains("exceeds"), "{e:#}");
+        let e = api(vec![huge.into_bytes()])
+            .block(FULU_SLOT)
+            .await
+            .unwrap_err();
+        assert!(format!("{e:#}").contains("above"), "{e:#}");
     }
 
     #[test]

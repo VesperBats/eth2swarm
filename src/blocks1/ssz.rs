@@ -458,7 +458,7 @@ pub fn hash_signed_block(fork: Fork, ssz: &[u8]) -> Result<HashedBlock> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::beacon::branch_root;
     use super::*;
 
@@ -492,8 +492,7 @@ mod tests {
     }
 
     /// Mainnet beacon blocks as the public Lodestar node served them on 2026-12-03, one per
-    /// fork, with the block roots its headers endpoint gave for their slots.
-    /// One mainnet block per fork: slot, beacon block root, execution block number.
+    /// fork: slot, the block root its headers endpoint gave, and the execution block number.
     const BLOCKS: &[(Fork, u64, &str, u64)] = &[
         (
             Fork::Bellatrix,
@@ -527,7 +526,8 @@ mod tests {
         ),
     ];
 
-    fn fixture(slot: u64) -> Vec<u8> {
+    /// `testdata/blocks1/beacon-<slot>.ssz`.
+    pub(crate) fn fixture(slot: u64) -> Vec<u8> {
         std::fs::read(format!(
             "{}/testdata/blocks1/beacon-{slot}.ssz",
             env!("CARGO_MANIFEST_DIR")
@@ -581,11 +581,7 @@ mod tests {
     #[test]
     fn mainnet_blocks_hash_to_their_roots() {
         for (fork, slot, want, number) in BLOCKS {
-            let path = format!(
-                "{}/testdata/blocks1/beacon-{slot}.ssz",
-                env!("CARGO_MANIFEST_DIR")
-            );
-            let ssz = std::fs::read(path).unwrap();
+            let ssz = fixture(*slot);
             let h = hash_signed_block(*fork, &ssz).unwrap();
             assert_eq!(h.slot, *slot);
             assert_eq!(h.execution_block_number, *number, "slot {slot}");
