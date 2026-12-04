@@ -16,7 +16,7 @@ use alloy::primitives::{Address, B256};
 use alloy::providers::Provider;
 use anyhow::{Context, Result, bail, ensure};
 use futures::{StreamExt, TryStreamExt, stream};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::beacon::{BeaconEras, Fork, SLOTS_PER_PERIOD};
 use super::layout::{OriginRecord, origin_id};
@@ -294,7 +294,11 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                     }
                     let read = blocks.finalized_summaries().await;
                     let missing = read.as_ref().is_err_and(period::not_found);
-                    let was_missing = std::mem::replace(&mut state_missing, missing);
+                    // A streak of 404s ends with a state read, not with another failure.
+                    let was_missing = state_missing;
+                    if missing || read.is_ok() {
+                        state_missing = missing;
+                    }
                     match read {
                         Ok((at, roots)) => {
                             pause = POLL;
@@ -313,7 +317,8 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                             let again = if at >= slot {
                                 until
                             } else {
-                                let again = now + stale;
+                                // From the read's end: it may take longer than `stale`.
+                                let again = tokio::time::Instant::now() + stale;
                                 stale = (stale * 2).min(PAUSE_MAX);
                                 again
                             };
@@ -332,6 +337,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                                      serves no debug API"
                                 );
                             }
+                            debug!("blocks1: period {period}: {e:#}: waiting");
                             (POLL, format!("{e:#}"))
                         }
                         Err(e) => {
@@ -340,7 +346,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                             warn!(
                                 "blocks1: period {period}: --beacon's finalized state: {e:#}: \
                                  trying again in {} s",
-                                wait.as_secs()
+                                wait.min(until.saturating_duration_since(now)).as_secs()
                             );
                             (wait, format!("{e:#}"))
                         }
