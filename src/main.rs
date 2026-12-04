@@ -8,8 +8,10 @@ mod import;
 mod inspect;
 mod layout;
 mod node_view;
+mod sort;
 mod stamps;
 mod swarm;
+mod tx;
 
 use alloy::primitives::{Address, B256};
 use alloy::providers::{Provider, ProviderBuilder};
@@ -370,6 +372,31 @@ enum Command {
         /// Also read `trace_block` (see `appearances`).
         #[arg(long)]
         traces: bool,
+    },
+    /// Build one slice of the transaction-hash index (docs/tx-index.md) from the node's
+    /// blocks, read every transaction back from it, and report its sizes. Nothing is uploaded.
+    /// For samples: the read-back holds every transaction and the built slice in memory,
+    /// about 60 bytes per transaction (a level-9 slice at the tip, about 9 M transactions,
+    /// takes about 540 MB), whatever --sort-memory-mb says.
+    TxSlice {
+        /// Slice level (0 = one unit of 64 blocks).
+        level: u8,
+        /// Slice index at that level.
+        index: u32,
+        /// First unit of the index the slice belongs to (0: from genesis); a slice the start
+        /// falls into holds its blocks from there on.
+        #[arg(long, default_value_t = 0)]
+        first_unit: u64,
+        /// Blocks fetched at once.
+        #[arg(long, default_value_t = 8)]
+        concurrency: usize,
+        /// The builder's sort buffer; a slice with more transactions sorts through runs on
+        /// disk (the read-back check is held in memory regardless).
+        #[arg(long, default_value_t = 128, value_parser = clap::value_parser!(u64).range(1..=1 << 20))]
+        sort_memory_mb: u64,
+        /// Where sort runs go.
+        #[arg(long, default_value_os_t = std::env::temp_dir())]
+        sort_dir: std::path::PathBuf,
     },
     /// Compare an archive node's frame index (A1TR files from tools/erigon-trace-export) with
     /// `trace_block` over a block range, one block at a time: the TRACE appearances each gives.
@@ -753,6 +780,24 @@ async fn main() -> Result<()> {
         } => {
             addr_slice(&provider, level, index, traces).await?;
         }
+        Command::TxSlice {
+            level,
+            index,
+            first_unit,
+            concurrency,
+            sort_memory_mb,
+            sort_dir,
+        } => {
+            tx_slice(
+                &provider,
+                (level, index),
+                first_unit,
+                concurrency,
+                usize::try_from(sort_memory_mb << 20)?,
+                &sort_dir,
+            )
+            .await?;
+        }
         Command::TraceCompare {
             trace_index,
             from,
@@ -966,6 +1011,91 @@ where
     println!(
         "  bytes per appearance: {:.2}",
         (bucket_bytes + file_bytes) as f64 / r.appearances.max(1) as f64
+    );
+    println!("  buckets root: {}", r.buckets_root);
+    Ok(())
+}
+
+/// `tx-slice`: build one tx1 slice from the node's blocks, check that every transaction is
+/// found in it, report its sizes.
+async fn tx_slice<P>(
+    provider: &P,
+    slice: addr::slice::SliceId,
+    first_unit: u64,
+    concurrency: usize,
+    buffer_bytes: usize,
+    sort_dir: &std::path::Path,
+) -> Result<()>
+where
+    P: Provider + Clone + 'static,
+{
+    use addr::layout::{held_first_block, last_block};
+    use swarm::file::file_chunks;
+    use tx::build::{Output, TxSliceBuilder};
+
+    let (level, index) = slice;
+    let mut b = TxSliceBuilder::new(slice, first_unit, sort_dir, buffer_bytes)?;
+    let (first, last) = (
+        held_first_block(level, index, first_unit),
+        last_block(level, index),
+    );
+    let (mut txs, mut last_hash) = (Vec::new(), B256::ZERO);
+    tx::fetch::fetch_block_txs(provider, first..=last, concurrency, |blk| {
+        for (position, t) in blk.txs.iter().enumerate() {
+            b.push(t, blk.number, u32::try_from(position)?)?;
+            txs.push((*t, blk.number, position as u32));
+        }
+        last_hash = blk.hash;
+        Ok(())
+    })
+    .await?;
+    let (mut buckets, mut files) = (Vec::new(), Vec::new());
+    let built = b.finish(last_hash, None, &mut |out| {
+        match out {
+            Output::File(r, f) => files.push((r, f)),
+            Output::Bucket(k, p) => {
+                ensure!(k as usize == buckets.len(), "bucket {k} out of order");
+                buckets.push(p)
+            }
+        }
+        Ok(())
+    })?;
+    let r = &built.record;
+    ensure!(
+        tx::layout::TxSliceRecord::decode(&r.encode())? == *r,
+        "the slice descriptor does not decode to itself"
+    );
+    for (t, block, position) in &txs {
+        let hits = tx::lookup::find(r, &buckets, &files, t)?;
+        ensure!(
+            hits.contains(&(*block, *position)),
+            "transaction {t} (block {block}, position {position}) not found in the slice"
+        );
+    }
+    let bucket_bytes: usize = buckets.iter().map(Vec::len).sum();
+    let file_bytes: usize = files.iter().map(|(_, f)| f.len()).sum();
+    let chunks = 1
+        + buckets.len()
+        + files
+            .iter()
+            .map(|(_, f)| file_chunks(f.len()))
+            .sum::<usize>();
+    println!(
+        "tx1 slice ({level}, {index}): blocks {first}..={last}, all {} transactions found",
+        r.transactions
+    );
+    println!(
+        "  buckets:     {} ({} paged), {} bytes, largest {} bytes",
+        r.bucket_count,
+        built.paged,
+        bucket_bytes,
+        buckets.iter().map(Vec::len).max().unwrap_or(0)
+    );
+    println!("  pages files: {}, {} bytes", files.len(), file_bytes);
+    println!(
+        "  chunks:      {chunks} ({:.2} per block, {:.2} bytes per transaction)",
+        chunks as f64 / (last + 1 - first) as f64,
+        (bucket_bytes + file_bytes) as f64 / r.transactions.max(1) as f64
     );
     println!("  buckets root: {}", r.buckets_root);
     Ok(())
