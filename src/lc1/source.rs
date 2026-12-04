@@ -106,9 +106,7 @@ impl BeaconApi {
         let status = resp.status();
         if !status.is_success() {
             let body = error_body(resp).await;
-            return Err(
-                anyhow::Error::new(HttpStatus(status)).context(format!("GET {url}: {body}"))
-            );
+            return Err(anyhow::Error::new(HttpStatus(status, body)).context(format!("GET {url}")));
         }
         Ok(resp)
     }
@@ -189,11 +187,15 @@ impl BeaconApi {
 /// A beacon node's answer other than success, kept typed in the error chain so that a caller
 /// can tell a route the node does not serve (404, 405, 501) from one that failed.
 #[derive(Debug)]
-pub struct HttpStatus(pub reqwest::StatusCode);
+pub struct HttpStatus(pub reqwest::StatusCode, pub String);
 
 impl std::fmt::Display for HttpStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
+        write!(f, "{}", self.0)?;
+        if !self.1.is_empty() {
+            write!(f, " {}", self.1)?;
+        }
+        Ok(())
     }
 }
 
