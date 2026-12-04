@@ -79,6 +79,9 @@ pub struct State {
     pub group: Vec<Bytes>,
     /// The first block the dataset holds in the last block's period.
     pub period_first: Option<u64>,
+    /// The slots of the blocks the dataset holds in the last block's period, as offsets into
+    /// the period: its proofs file has an entry at each of them and nowhere else.
+    pub period_slots: Vec<u16>,
     /// The last period whose record is published.
     pub period_done: Option<u64>,
     /// The end record is published: nothing follows it.
@@ -200,7 +203,9 @@ impl Publisher {
         }
         if state.last.is_none_or(|l| l.period != period) {
             state.period_first = Some(number);
+            state.period_slots.clear();
         }
+        state.period_slots.push((slot % SLOTS_PER_PERIOD) as u16);
         state.group.push(alloy::rlp::encode(header).into());
         if number % GROUP_BLOCKS == GROUP_BLOCKS - 1 {
             let file = File::new(state.group.iter().flat_map(|h| h.iter().copied()).collect());
@@ -230,7 +235,8 @@ impl Publisher {
 
     /// The objects of the last block's period, once a later block shows it closed
     /// ([`Publisher::period_due`]): its proofs file, then its record. `entries` holds one
-    /// entry per slot (`None`: no block the dataset holds).
+    /// entry per slot: `Some` exactly at the slots of the blocks published in the period,
+    /// `None` elsewhere. The record is permanent, so entries for other slots are refused.
     pub fn period(&self, period: u64, entries: &[Option<Entry>]) -> Result<Planned> {
         let (Some(last), Some(first)) = (self.state.last, self.state.period_first) else {
             anyhow::bail!("period {period}'s record before any block of it");
@@ -255,6 +261,22 @@ impl Publisher {
             self.eras.fork_at(last_slot) < Some(Fork::Gloas),
             "period {period} reaches into Gloas, which blocks1 does not verify yet"
         );
+        let mut held = self
+            .state
+            .period_slots
+            .iter()
+            .map(|&s| s as usize)
+            .peekable();
+        for (i, e) in entries.iter().enumerate() {
+            let at_block = held.next_if_eq(&i).is_some();
+            ensure!(
+                at_block == e.is_some(),
+                "period {period}: slot {} {} a block the dataset holds, but its entry is {}",
+                period * SLOTS_PER_PERIOD + i as u64,
+                if at_block { "holds" } else { "holds no" },
+                if e.is_some() { "set" } else { "empty" }
+            );
+        }
         let mut data = Vec::with_capacity(ENTRY_SIZE * entries.len());
         for (i, entry) in entries.iter().enumerate() {
             match entry {
@@ -379,6 +401,22 @@ pub(crate) mod tests {
         Ok(planned)
     }
 
+    /// Entries for a Fulu period with an entry at each of `slots` (offsets).
+    fn entries(slots: &[usize]) -> Vec<Option<Entry>> {
+        let mut e = vec![None; SLOTS_PER_PERIOD as usize];
+        for &s in slots {
+            e[s] = Some(Entry {
+                beacon_block_root: B256::repeat_byte(1),
+                roots_branch: vec![
+                    B256::repeat_byte(2);
+                    super::super::beacon::ROOTS_BRANCH_SUMMARIES
+                ],
+                execution_branch: vec![B256::repeat_byte(3); 12],
+            });
+        }
+        e
+    }
+
     fn ids(records: &[Record]) -> Vec<B256> {
         records.iter().map(|r| r.identifier).collect()
     }
@@ -488,23 +526,27 @@ pub(crate) mod tests {
         let (h1, b1) = block(first + 1, SLOT0 + SLOTS_PER_PERIOD - 1, h0.hash_slow());
         let (h2, b2) = block(first + 2, SLOT0 + SLOTS_PER_PERIOD + 1, h1.hash_slow());
         // No period record before its blocks.
-        assert!(p.period(1_700, &vec![None; 8192]).is_err());
+        assert!(p.period(1_700, &entries(&[])).is_err());
         run(&mut p, &h0, &b0).unwrap();
         assert_eq!(p.period_due(&h1).unwrap(), None);
         run(&mut p, &h1, &b1).unwrap();
         assert_eq!(p.period_due(&h2).unwrap(), Some(1_700));
         let e = p.block(&h2, &b2, &[]).unwrap_err().to_string();
         assert!(e.contains("period 1700's record is due"), "{e}");
-        assert!(p.period(1_699, &vec![None; 8192]).is_err());
-        assert!(p.period(1_700, &vec![None; 8191]).is_err());
-        let planned = p.period(1_700, &vec![None; 8192]).unwrap();
+        let held = [8190, 8191];
+        assert!(p.period(1_699, &entries(&held)).is_err());
+        assert!(p.period(1_700, &entries(&held)[1..]).is_err());
+        // An entry missing at a block's slot, or set where the dataset holds no block.
+        assert!(p.period(1_700, &entries(&[8191])).is_err());
+        assert!(p.period(1_700, &entries(&[8189, 8190, 8191])).is_err());
+        let planned = p.period(1_700, &entries(&held)).unwrap();
         assert_eq!(ids(&planned.records), [period_id(1, 1_700)]);
         let rec = PeriodRecord::decode(&planned.records[0].payload, 1_700).unwrap();
         assert_eq!((rec.first_block, rec.last_block), (first, first + 1));
         assert_eq!(rec.proofs_ref, planned.files[0].reference);
         p.commit(planned.state);
         assert_eq!(p.period_due(&h2).unwrap(), None);
-        assert!(p.period(1_700, &vec![None; 8192]).is_err());
+        assert!(p.period(1_700, &entries(&held)).is_err());
         run(&mut p, &h2, &b2).unwrap();
         assert_eq!(p.state().period_first, Some(first + 2));
     }
@@ -520,7 +562,7 @@ pub(crate) mod tests {
         // Not on a period boundary, and not before the period record.
         assert!(p.end(&same).is_err());
         assert!(p.end(&next).is_err());
-        let planned = p.period(1_700, &vec![None; 8192]).unwrap();
+        let planned = p.period(1_700, &entries(&[8191])).unwrap();
         p.commit(planned.state);
         let planned = p.end(&next).unwrap();
         assert_eq!(ids(&planned.records), [end_id(1)]);

@@ -13,7 +13,7 @@ pub const SLOTS_PER_PERIOD: u64 = 8192;
 /// Bytes per entry of a period proofs file; four entries per chunk, none across two.
 pub const ENTRY_SIZE: usize = 1024;
 /// `roots_branch` for `historical_summaries`: `block_roots` is a `Vector[Root, 8192]`.
-const ROOTS_BRANCH_SUMMARIES: usize = 13;
+pub(crate) const ROOTS_BRANCH_SUMMARIES: usize = 13;
 
 /// Consensus forks with an execution payload, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

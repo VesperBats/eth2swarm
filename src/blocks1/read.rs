@@ -24,16 +24,20 @@ use crate::swarm::soc::{self, soc_address};
 /// The largest body, receipts or group file read whole.
 const MAX_FILE: u64 = 64 << 20;
 
-/// What the light client (`lc1`) has verified, which every check ends at.
+/// What the light client (`lc1`) has verified, which every check ends at, with what the
+/// reader learned of the dataset from it. Made by [`Reader::trusted`], which reads the
+/// trusted block's header record and the origin once for every block verified against it.
 pub struct Trusted<'a> {
-    /// A verified block blocks1 holds, by number and hash, that every check ends at: a
-    /// finalized block the light client verified (`F_k` of `docs/blocks1.md`, *No head
-    /// record*), or the last block of an ended dataset ([`Reader::ended`]).
-    pub finalized: (u64, B256),
-    /// `finalized` is an ended dataset's last block: its own period's record is out too.
-    pub ended: bool,
+    /// A verified block blocks1 holds, by number and hash: a finalized block the light client
+    /// verified (`F_k` of `docs/blocks1.md`, *No head record*), or the last block of an ended
+    /// dataset ([`Reader::ended`]).
+    finalized: (u64, B256),
     /// `block_summary_root` of every `historical_summaries` entry, from Capella's period on.
-    pub block_summary_roots: &'a [B256],
+    block_summary_roots: &'a [B256],
+    /// Every period up to this one has its record out (`None`: none known yet).
+    periods_known: Option<u64>,
+    /// The dataset's first block.
+    first_block: u64,
 }
 
 /// A verified header and its record.
@@ -124,15 +128,51 @@ impl<S: ChunkSource> Reader<S> {
         Ok(self.eras.slot_of(header.timestamp)? / SLOTS_PER_PERIOD)
     }
 
+    /// What every check against `finalized` ends at: a block the light client verified that
+    /// the dataset holds, or `ended` the last block [`Reader::ended`] verified. Reads its header
+    /// record, checked against the hash, and the origin, once.
+    pub async fn trusted<'a>(
+        &self,
+        finalized: (u64, B256),
+        ended: bool,
+        block_summary_roots: &'a [B256],
+    ) -> Result<Trusted<'a>> {
+        let (_, header, hash) = self.record(finalized.0).await.with_context(|| {
+            format!(
+                "block {}, which checks end at, is not in blocks1 (yet)",
+                finalized.0
+            )
+        })?;
+        ensure!(
+            hash == finalized.1,
+            "header record {} hashes to {hash}, the trusted hash is {}",
+            finalized.0,
+            finalized.1
+        );
+        // A period's record is put before the header record of the next period's first block,
+        // and before the end record: every period before the trusted block's has its record,
+        // and the trusted block's own once the dataset has ended.
+        let at = self.period_of(&header)?;
+        let periods_known = if ended { Some(at) } else { at.checked_sub(1) };
+        Ok(Trusted {
+            finalized,
+            block_summary_roots,
+            periods_known,
+            first_block: self.origin().await?.first_block,
+        })
+    }
+
     /// An ended dataset's last block, verified through its last period's record, which the
-    /// end record is put after (`docs/blocks1.md`, "An ended dataset"): the [`Trusted`] block
-    /// to read the dataset from once no finality record names a block it holds. `None` if the
-    /// dataset has not ended: the reader only asks once it has reason to think so, since a
-    /// miss is a timeout on a real node.
-    pub async fn ended(&self, block_summary_roots: &[B256]) -> Result<Option<(u64, B256)>> {
-        let Ok(raw) = self.soc(end_id(self.chain_id)).await else {
-            return Ok(None);
-        };
+    /// end record is put after (`docs/blocks1.md`, "An ended dataset"): the block to read the
+    /// dataset from ([`Reader::trusted`] with `ended`) once no finality record names a block
+    /// it holds. The reader asks only once it has reason to think the dataset has ended: on a
+    /// dataset that has not, the read is a miss, which is a timeout on a real node, and an
+    /// error here like any other failure to read the record.
+    pub async fn ended(&self, block_summary_roots: &[B256]) -> Result<(u64, B256)> {
+        let raw = self
+            .soc(end_id(self.chain_id))
+            .await
+            .context("reading the end record")?;
         let end = EndRecord::decode(&raw)?;
         let (_, header, hash) = self.record(end.last_block).await?;
         let period = self.period_of(&header)?;
@@ -155,7 +195,7 @@ impl<S: ChunkSource> Reader<S> {
         let (rec, leaf) = self.period_entry(period, slot).await?;
         self.check_entry(&rec, &leaf, end.last_block, &hash, slot, root)?;
         end.check(&rec, hash)?;
-        Ok(Some((end.last_block, hash)))
+        Ok((end.last_block, hash))
     }
 
     /// Block `n`'s header, verified: by its period record if its period is closed and the
@@ -166,16 +206,30 @@ impl<S: ChunkSource> Reader<S> {
             n <= finalized,
             "block {n} is after the finalized block {finalized}"
         );
+        ensure!(
+            n >= trusted.first_block,
+            "block {n} is before the dataset's first block {}",
+            trusted.first_block
+        );
         let (record, header, hash) = self.record(n).await?;
         if record.anchor == Anchor::HistoricalSummaries {
             let slot = self.eras.slot_of(header.timestamp)?;
             let period = slot / SLOTS_PER_PERIOD;
-            let index = period - self.eras.capella_period;
-            if let Some(root) = trusted.block_summary_roots.get(index as usize)
-                && self.period_known(period, trusted).await?
-            {
-                // Known to exist: a record or proof that is missing, or does not hold, is a
-                // failure, not a reason to walk.
+            if trusted.periods_known.is_some_and(|k| period <= k) {
+                // Its record is known to exist: a record or proof that is missing, or does
+                // not hold, is a failure, not a reason to walk; and the walk would cross
+                // periods whose records are out, which it never does.
+                let index = period - self.eras.capella_period;
+                let root = trusted
+                    .block_summary_roots
+                    .get(index as usize)
+                    .with_context(|| {
+                        format!(
+                            "block {n}'s period {period} is not closed for the light client \
+                             yet, though its record is out: try again with newer \
+                             historical_summaries"
+                        )
+                    })?;
                 let (rec, leaf) = self.period_entry(period, slot).await?;
                 self.check_entry(&rec, &leaf, n, &hash, slot, root)?;
                 return Ok(Verified {
@@ -198,15 +252,6 @@ impl<S: ChunkSource> Reader<S> {
             record,
             by: By::Walk,
         })
-    }
-
-    /// Whether period `period`'s record is known to exist: it is put before the header record
-    /// of the next period's first block, and before the end record. So it exists if the
-    /// trusted block lies in a later period, or in this one once the dataset has ended.
-    async fn period_known(&self, period: u64, trusted: &Trusted<'_>) -> Result<bool> {
-        let (_, header, _) = self.record(trusted.finalized.0).await?;
-        let at = self.period_of(&header)?;
-        Ok(period < at || (trusted.ended && period == at))
     }
 
     /// Period record `period` and the leaf of its proofs file that holds `slot`'s entry:
@@ -516,17 +561,18 @@ mod tests {
         assert!(r.walk(top, FIRST + 40).await.is_err());
         // From a hash the record does not have.
         assert!(r.walk((top.0, B256::ZERO), FIRST).await.is_err());
-        let trusted = Trusted {
-            finalized: top,
-            ended: false,
-            block_summary_roots: &[],
-        };
+        let trusted = r.trusted(top, false, &[]).await.unwrap();
         // Above the missing group: header records only.
         let v = r.verify(FIRST + 170, &trusted).await.unwrap();
         assert_eq!((v.hash, v.by), (hashes[170], By::Walk));
         assert!(r.body(&v).await.unwrap().transactions.is_empty());
         assert!(r.receipts(&v).await.unwrap().is_empty());
         assert_eq!(r.origin().await.unwrap().first_block, FIRST);
+        // Before the origin: refused before any read of a record that was never written.
+        let e = r.verify(FIRST - 1, &trusted).await.unwrap_err().to_string();
+        assert!(e.contains("before the dataset's first block"), "{e}");
+        // A trusted hash the record does not have.
+        assert!(r.trusted((top.0, B256::ZERO), false, &[]).await.is_err());
     }
 
     #[tokio::test]
@@ -538,11 +584,10 @@ mod tests {
         // The owner signed a header record for block 10 that is not the chain's: the record
         // checks out on its own, and only the walk from the finalized block refuses it.
         let r = reader(&store, &signer);
-        let trusted = Trusted {
-            finalized: (FIRST + 199, hashes[199]),
-            ended: false,
-            block_summary_roots: &[],
-        };
+        let trusted = r
+            .trusted((FIRST + 199, hashes[199]), false, &[])
+            .await
+            .unwrap();
         let e = r.verify(FIRST + 10, &trusted).await.unwrap_err();
         assert!(
             format!("{e:#}").contains("the chain from the finalized block"),
@@ -558,19 +603,17 @@ mod tests {
         let summaries = summaries(root);
         // The light client lists period 1,700 as closed, but the trusted block is in it: the
         // record is not known to exist, so the block is walked, with no probe.
-        let trusted = Trusted {
-            finalized: (FIRST + 199, hashes[199]),
-            ended: false,
-            block_summary_roots: &summaries,
-        };
+        let trusted = r
+            .trusted((FIRST + 199, hashes[199]), false, &summaries)
+            .await
+            .unwrap();
         assert_eq!(r.verify(FIRST + 77, &trusted).await.unwrap().by, By::Walk);
 
         close(&store, &signer, &mut hashes, &mut p);
-        let trusted = Trusted {
-            finalized: (FIRST + 200, hashes[200]),
-            ended: false,
-            block_summary_roots: &summaries,
-        };
+        let trusted = r
+            .trusted((FIRST + 200, hashes[200]), false, &summaries)
+            .await
+            .unwrap();
         for i in [0, 77, 199] {
             let v = r.verify(FIRST + i, &trusted).await.unwrap();
             assert_eq!(
@@ -582,11 +625,22 @@ mod tests {
         // Another summary root: refused, not walked around.
         let mut wrong = summaries.clone();
         *wrong.last_mut().unwrap() = B256::repeat_byte(3);
-        let bad = Trusted {
-            block_summary_roots: &wrong,
-            ..trusted
-        };
+        let bad = r
+            .trusted((FIRST + 200, hashes[200]), false, &wrong)
+            .await
+            .unwrap();
         assert!(r.verify(FIRST + 77, &bad).await.is_err());
+        // Known to exist, but not closed for this light client yet: try again, not a walk.
+        let stale = r
+            .trusted(
+                (FIRST + 200, hashes[200]),
+                false,
+                &summaries[..summaries.len() - 1],
+            )
+            .await
+            .unwrap();
+        let e = r.verify(FIRST + 77, &stale).await.unwrap_err().to_string();
+        assert!(e.contains("try again"), "{e}");
         // Known to exist and missing: a failure, not a walk.
         store.remove_soc(signer.address(), period_id(1, 1_700));
         assert!(r.verify(FIRST + 77, &trusted).await.is_err());
@@ -598,7 +652,7 @@ mod tests {
         let r = reader(&store, &signer);
         let (entries, root) = period(&hashes);
         let summaries = summaries(root);
-        assert_eq!(r.ended(&summaries).await.unwrap(), None);
+        assert!(r.ended(&summaries).await.is_err());
         let planned = p.period(1_700, &entries).unwrap();
         p.commit(planned.state.clone());
         store.put(&signer, planned);
@@ -607,13 +661,9 @@ mod tests {
 
         // Not usable until the light client lists the last period as closed.
         assert!(r.ended(&summaries[..summaries.len() - 1]).await.is_err());
-        let last = r.ended(&summaries).await.unwrap().unwrap();
+        let last = r.ended(&summaries).await.unwrap();
         assert_eq!(last, (FIRST + 199, hashes[199]));
-        let trusted = Trusted {
-            finalized: last,
-            ended: true,
-            block_summary_roots: &summaries,
-        };
+        let trusted = r.trusted(last, true, &summaries).await.unwrap();
         for i in [0, 199] {
             let v = r.verify(FIRST + i, &trusted).await.unwrap();
             assert_eq!((v.hash, v.by), (hashes[i as usize], By::Period));

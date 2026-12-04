@@ -299,7 +299,8 @@ To verify block `n` the reader needs the owner address, its chain's fork schedul
 kind 3, a verified `historical_summaries` and a verified finalized execution header from
 `lc1`.
 
-1. Read header record `n`, check the SOC, decode it, and compute the block hash `h`. Refuse
+1. Refuse `n` below the origin's `first_block` (no record was written there). Read header
+   record `n`, check the SOC, decode it, and compute the block hash `h`. Refuse
    the record unless the header's own `number` is `n`: on the period path nothing else ties
    the record to `n`, since the canonical header of another block of the same period would
    pass every check below (group and period records get the same check against the index
@@ -317,6 +318,9 @@ kind 3, a verified `historical_summaries` and a verified finalized execution hea
    closed for the light client is not enough: `lc1` publishes `summaries` on its own clock, and
    an export keeps no order between datasets, so the list can call `p` closed before its
    record is out. A period that is closed but not known to exist is read as open (step 4).
+   One whose record is known to exist but that the reader's `historical_summaries` do not
+   list yet is not walked either (the walk would cross closed periods): the reader updates
+   its summaries and tries again.
    Once known to exist, a missing period record is a failure, as `lc1.md` (step 4) and the
    plan say: the reader never probes for one.
 4. **Kind 3, period open** (or closed without its record known, step 3): walk parent hashes
