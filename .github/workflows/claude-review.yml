@@ -4,7 +4,7 @@
 # c99c1df1) on 2026-11-16, without the parts about that repository's build gate
 # (wait-for-claude-review.yml, which holds its artifact builds until the review
 # has finished). The dates and #numbers in the comments below are incidents
-# in that repository.
+# in that repository, except those marked as this repository's (eth2swarm).
 #
 # Deliberate differences from the original beyond comments (eth2swarm#3
 # review; candidates to port back to Myotis):
@@ -19,6 +19,10 @@
 #     commit_id to the reviewed head. Without them the reviewer read
 #     `gh pr diff` (the PR's current diff) and its inline comments attached
 #     to the current head, while its files were the event's head.
+#   - `on: pull_request` instead of `pull_request_target` (eth2swarm,
+#     2026-12-04; see "Where the reviewer's instructions come from"), with
+#     the `ref:` of each job's first checkout naming the base branch, and
+#     the "Does this workflow match" step comparing the merge commit's copy.
 #
 # Setup (one-time, repo admin):
 #   1. Nothing for GitHub itself: the action posts with this run's own
@@ -27,7 +31,9 @@
 #      token exchange is not used: Anthropic's endpoint refuses the OIDC token
 #      of a `pull_request_target` run (`401 Unauthorized - Invalid OIDC
 #      token`), which left #861, #875 and #862 without a review after #874
-#      moved this workflow to that event.
+#      moved this workflow to that event. The workflow has run on
+#      `pull_request` since 2026-12-04 (see Scope decisions); the run's own
+#      token is kept, not re-tested against the App's exchange on that event.
 #   2. Add the CLAUDE_CODE_OAUTH_TOKEN repo secret (from `claude setup-token`) —
 #      the first two attempts bill the Claude subscription and share its usage
 #      limits.
@@ -108,13 +114,19 @@
 #     push (`synchronize`) — re-run the workflow from the Actions tab (or
 #     close/reopen the PR) for a fresh pass after big changes. Note a re-run
 #     replays the ORIGINAL commit and workflow file, so it cannot pick up a
-#     workflow change; close/reopen is the way to get a fresh one.
+#     workflow change; close/reopen is the way to get a fresh one. The rules
+#     in the working directory are the base branch's tip when the run starts,
+#     a re-run's included (and a re-run fails once that branch is deleted).
+#   - A PR that conflicts with its base gets no run at all: `pull_request`
+#     needs the PR's merge commit, and GitHub builds none for a conflict. Once
+#     the conflict is resolved nothing triggers a review either (no
+#     `synchronize`), so close and reopen the PR for one.
 #   - Drafts are skipped until marked ready.
 #   - Fork PRs are skipped (owner's decision, 2026-08-15): a fork's tree is
-#     attacker-controlled, and they are reviewed by hand. On
-#     `pull_request_target` the job `if:` is also what keeps the repository's
-#     secrets from a fork's run, which this event would otherwise get. Same-
-#     repo PRs are the review target.
+#     attacker-controlled, and they are reviewed by hand. On `pull_request` a
+#     fork's run gets no secrets and a read-only token anyway, so the job
+#     `if:` only spares it a run that could not post. Same-repo PRs are the
+#     review target.
 #   - Runs Dependabot starts are skipped (owner's decision, 2026-11-12): the
 #     action refuses a bot actor unless it is in `allowed_bots`, and such a
 #     run gets only Dependabot secrets, so CLAUDE_CODE_OAUTH_TOKEN would have
@@ -137,33 +149,41 @@
 #       depth, are removed from its checkout (see the job's steps), so none
 #       is loaded when the reviewer reads a file next to one.
 #     * The diff, title and description are the PR author's text regardless.
-#     * This workflow runs on `pull_request_target`, so GitHub runs the
-#       base branch's copy of THIS file, never the PR's (owner's request,
-#       2026-11-15): a PR cannot change how it is itself reviewed. The
-#       working directory is the base branch too, where Claude Code reads
-#       its rules; the PR's files are checked out for reading only, outside
-#       it, with every CLAUDE.md, CLAUDE.local.md, .claude/, .mcp.json and
-#       .claude.json removed, and passed with --add-dir (the pattern in
+#     * This workflow runs on `pull_request`, so GitHub runs the copy of
+#       THIS file in the PR's merge commit: the PR's own copy, merged with
+#       its base. It ran on `pull_request_target` until 2026-12-04
+#       (eth2swarm dates in this paragraph), when
+#       the base branch's copy ran and a PR could not change how it was
+#       itself reviewed (owner's request, 2026-11-15). GitHub blocks that
+#       event by default in public repositories since 2026-12-02 (its
+#       changelog, "pull_request_target blocked by default December 2"):
+#       every run ended in startup_failure, and the owner chose this event
+#       over an Actions event policy allowing the old one (2026-12-04). The
+#       working directory is still the base branch, checked out explicitly
+#       by each job's first step, where Claude Code reads its rules; the
+#       PR's files are checked out for reading only, outside it, with every
+#       CLAUDE.md, CLAUDE.local.md, .claude/, .mcp.json and .claude.json
+#       removed, and passed with --add-dir (the pattern in
 #       claude-code-action's docs/security.md). Nothing here runs the PR's
-#       code. The fork test in the job `if:` matters more on this event: a
-#       `pull_request_target` run gets the repository's secrets even for a
-#       fork's PR.
+#       code.
 #     * None of this binds an author who can push workflow changes: a
-#       same-repo PR can add a workflow of its own that runs on
-#       `pull_request`, with the repository's secrets.
-#   - A PR that edits THIS FILE is reviewed by the base branch's copy, like
-#     any other PR; its own changes to it take effect, and are first
-#     exercised, once merged. With the App's token exchange, the copy that
-#     runs also had to match the default branch's, or the action skipped
-#     with no review; the run's own token (Setup, step 1) has no such check,
-#     so the "Does this workflow match" step and its warning are kept only
-#     for a return to the App.
+#       same-repo PR can edit this file, or add a workflow of its own that
+#       runs on `pull_request`, and either runs with the repository's
+#       secrets. Everything above holds only for a PR that leaves the
+#       workflows alone; one that touches .github/workflows/ needs a
+#       person's read of that diff before its review can be trusted.
+#   - A PR that edits THIS FILE is reviewed by its own copy (merged with its
+#     base), so its changes are exercised on that PR already. With the App's
+#     token exchange, the copy that runs also had to match the default
+#     branch's, or the action skipped with no review; the run's own token
+#     (Setup, step 1) has no such check, so the "Does this workflow match"
+#     step and its warning are kept only for a return to the App.
 name: claude-review
 
-# pull_request_target: the base branch's copy of this file runs, never the
-# PR's (see "Where the reviewer's instructions come from" above).
+# pull_request: the PR's merge commit's copy of this file runs (see "Where
+# the reviewer's instructions come from" above for what that changes).
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, ready_for_review]
 
 # One review at a time per PR: the checks below credit this run with what the
@@ -224,13 +244,15 @@ jobs:
       fallback: ${{ steps.unposted.outputs.safe }}
       prompt: ${{ steps.prompt.outputs.text }}
     steps:
-      # The base branch: the working directory, where Claude Code reads its
-      # rules (pull_request_target checks it out by default). No token is
-      # left in its .git/config, where the reviewer could read it: the repo
-      # is public, so the fetches below need none, and the action sets up its
-      # own.
+      # The base branch's tip: the working directory, where Claude Code reads
+      # its rules. Named explicitly: on `pull_request` the default would be
+      # the PR's merge commit, its own rules included. No token is left in
+      # its .git/config, where the reviewer could read it: the repo is
+      # public, so the fetches below need none, and the action sets up its
+      # own. Keep the three jobs' copies identical.
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.base.ref }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -341,8 +363,9 @@ jobs:
             echo 'CLAUDE_PROMPT_EOF'
           } >> "$GITHUB_OUTPUT"
 
-      # Whether this run's copy of this file — the base branch's, checked out
-      # here — is the default branch's. When it is not, the action skips
+      # Whether this run's copy of this file — the one in the PR's merge
+      # commit (GITHUB_SHA on `pull_request`), fetched here — is the default
+      # branch's. When it is not, the action skips
       # without starting Claude (see Scope
       # decisions), and the check after the first attempt has to tell that
       # skip from an attempt that left nothing. Asked here, before the action
@@ -354,8 +377,17 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::Unexpected merge commit SHA: '$GITHUB_SHA'"; exit 1; }
+          # A re-run after the PR or its base moved replays a merge commit
+          # that no ref holds any more: that must not cost the review.
+          if ! git fetch --no-tags --no-recurse-submodules --depth=1 origin "$GITHUB_SHA"; then
+            echo "::warning::Could not fetch this run's merge commit $GITHUB_SHA (a re-run after the PR or its base moved?), so whether this workflow matches $DEFAULT_BRANCH's is unknown; assuming it does."
+            echo "matches=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           git fetch --no-tags --no-recurse-submodules --depth=1 origin "$DEFAULT_BRANCH"
-          if git diff --quiet FETCH_HEAD -- .github/workflows/claude-review.yml; then
+          if git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- .github/workflows/claude-review.yml; then
             echo "matches=true" >> "$GITHUB_OUTPUT"
           else
             echo "matches=false" >> "$GITHUB_OUTPUT"
@@ -538,13 +570,15 @@ jobs:
     outputs:
       api: ${{ steps.unposted.outputs.api }}
     steps:
-      # The base branch: the working directory, where Claude Code reads its
-      # rules (pull_request_target checks it out by default). No token is
-      # left in its .git/config, where the reviewer could read it: the repo
-      # is public, so the fetches below need none, and the action sets up its
-      # own.
+      # The base branch's tip: the working directory, where Claude Code reads
+      # its rules. Named explicitly: on `pull_request` the default would be
+      # the PR's merge commit, its own rules included. No token is left in
+      # its .git/config, where the reviewer could read it: the repo is
+      # public, so the fetches below need none, and the action sets up its
+      # own. Keep the three jobs' copies identical.
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.base.ref }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -752,13 +786,15 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      # The base branch: the working directory, where Claude Code reads its
-      # rules (pull_request_target checks it out by default). No token is
-      # left in its .git/config, where the reviewer could read it: the repo
-      # is public, so the fetches below need none, and the action sets up its
-      # own.
+      # The base branch's tip: the working directory, where Claude Code reads
+      # its rules. Named explicitly: on `pull_request` the default would be
+      # the PR's merge commit, its own rules included. No token is left in
+      # its .git/config, where the reviewer could read it: the repo is
+      # public, so the fetches below need none, and the action sets up its
+      # own. Keep the three jobs' copies identical.
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.base.ref }}
           fetch-depth: 1
           persist-credentials: false
 

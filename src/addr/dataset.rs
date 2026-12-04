@@ -84,7 +84,7 @@ impl<P: Provider + Clone + 'static> Addr1<P> {
         let ctx = Ctx::for_follower(
             o.provider.clone(),
             sink.clone(),
-            o.signer.clone(),
+            o.signer,
             o.chain_id,
             first_unit,
             traces,

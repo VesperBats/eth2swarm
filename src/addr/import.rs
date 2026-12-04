@@ -253,7 +253,7 @@ impl State {
 
 /// Deferred merges listed as pending at a time, queued or running (they are built one at a
 /// time). At this limit the importer waits for one to finish before deferring another.
-const MAX_PENDING_MERGES: usize = 16;
+pub(crate) const MAX_PENDING_MERGES: usize = 16;
 
 /// Holds the state directory for one run: a second importer on the same directory would
 /// write the same heads from a diverging state.
@@ -330,7 +330,6 @@ pub(crate) struct Ctx<P> {
     /// Whether [`Ctx::save`] writes the state (and commits an export): `addr-import`'s own
     /// state file. The follower saves the state of every dataset itself, so there it does not.
     persist: bool,
-    signer: PrivateKeySigner,
     chain_id: u64,
     /// The first unit the index covers.
     first_unit: u64,
@@ -370,7 +369,7 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
     pub(crate) fn for_follower(
         provider: P,
         sink: Sink,
-        signer: PrivateKeySigner,
+        signer: &PrivateKeySigner,
         chain_id: u64,
         first_unit: u64,
         traces: Traces,
@@ -394,7 +393,6 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
             provider,
             sink,
             persist: false,
-            signer,
             chain_id,
             first_unit,
             traces,
@@ -423,8 +421,6 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
     ) -> Result<Published> {
         check_level(slice, self.first_unit, self.max_level)?;
         let life = stamps::life_units(slice, head_units);
-        // The batch is chosen when the first record is ready to upload, after the blocks are
-        // fetched (hours, for a large slice): its TTL is then as current as it can be.
         let (level, index) = slice;
         let mut builder = SliceBuilder::new(
             slice,
@@ -488,6 +484,9 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         while let Some(out) = rx.recv().await {
             let w = match &mut writer {
                 Some(w) => w,
+                // The batch is chosen when the first record is ready to upload, after the
+                // blocks are fetched (hours, for a large slice): its TTL is then as current
+                // as it can be.
                 None => writer.insert(self.sink.writer(self.sink.stamp(life).await?)),
             };
             w.put(match out {
@@ -959,7 +958,6 @@ where
         provider: provider.clone(),
         sink,
         persist: true,
-        signer: signer.clone(),
         chain_id,
         first_unit,
         traces,
@@ -1211,7 +1209,7 @@ pub(crate) async fn backfill<P: Provider + Clone + 'static>(
     let slices = backfill_slices(target, ctx.first_unit, ctx.max_level)?;
     let fresh = |batches| State {
         chain_id: ctx.chain_id,
-        owner: ctx.signer.address(),
+        owner: ctx.sink.owner(),
         roles,
         first_unit: ctx.first_unit,
         n0: target,
