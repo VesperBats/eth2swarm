@@ -147,7 +147,7 @@ impl<P: Provider + Clone + 'static> Dataset for Tx1<P> {
             let mut records = Vec::new();
             let lead_in = if self.index.state().done == 0 {
                 self.index
-                    .resume_from()
+                    .next_block()
                     .max(number.saturating_sub(UNIT_BLOCKS))..number
             } else {
                 number..number

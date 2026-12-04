@@ -210,6 +210,11 @@ impl TxIndex {
         &self.state
     }
 
+    /// The block the index takes next.
+    pub fn next_block(&self) -> u64 {
+        self.next
+    }
+
     /// The first block the index still needs.
     pub fn resume_from(&self) -> u64 {
         self.state.units() * UNIT_BLOCKS
