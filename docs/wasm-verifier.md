@@ -1,7 +1,8 @@
 # The browser's verifier (wasm)
 
-Status: **M7a built** (2026-12-04): the light client and the Swarm checks. M7b adds
-blocks1, tx1 and addr1. Milestone M7 of [explorer-follower-plan.md](explorer-follower-plan.md);
+Status: **M7a built** (2026-12-04): the light client and the Swarm checks, with a sync
+driver tested in Node. Still open from M7a: the Web Worker and a run against bee-factory
+(they need lc1 from the follower). M7b adds blocks1, tx1 and addr1. Milestone M7 of [explorer-follower-plan.md](explorer-follower-plan.md);
 the app around it is [explorer-app-plan.md](explorer-app-plan.md).
 
 The explorer's page verifies every byte it shows. It fetches chunks and files from a Bee
@@ -47,7 +48,10 @@ once it has matured (app plan, decision 3).
   start from the saved state if it is within the weak-subjectivity bound, else from the
   anchor's bootstrap; apply `update:<p>` up to the clock's period − 1 (the last may be
   missing for its first epoch); then the newest `finality:<e>` that verifies, stepping
-  back at most 8 epochs. `checkSummaries()` is step 4. I/O is the caller's `src.chunk`
+  back at most 8 epochs. `checkSummaries()` is step 4, on the state the period walk left
+  (`walked`), as `lc1-check` does: the finality record may rotate the store to a committee
+  that no longer verifies the period before. A record naming a file longer than an object
+  of its kind can be is refused before the file is fetched (`object_max`). I/O is the caller's `src.chunk`
   (`GET /chunks/<address>`) and `src.bytes` (`GET /bytes/<reference>`), whose answers are
   checked against the owner, the address and the reference they were asked for.
 
