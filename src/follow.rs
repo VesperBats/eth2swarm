@@ -371,6 +371,13 @@ where
         names == ordered && names.len() == sets.len(),
         "datasets {names:?} are not in the follower's order {ORDER:?}, or not ones it knows"
     );
+    // Datasets that follow only the clock: no block is fetched, the tick is all they get.
+    let clock_only = sets.iter().all(|p| !p.dataset.needs_blocks());
+    ensure!(
+        !(clock_only && opts.to.is_some()),
+        "datasets {names:?} read no blocks, so a run of them does not end at a block: drop \
+         --to and stop it with Ctrl-C"
+    );
     // Records saved but perhaps not published (the previous run stopped in between).
     publish_prepared(&mut state, &sets, dir).await?;
     // A per-unit dataset may need blocks before the last one done.
@@ -384,16 +391,19 @@ where
     let mut last = state.last;
     tokio::pin!(stop);
     let prefetch = opts.prefetch.max(1);
-    // Datasets that follow only the clock: no block is fetched, the tick is all they get.
-    let clock_only = sets.iter().all(|p| !p.dataset.needs_blocks());
-    ensure!(
-        !(clock_only && opts.to.is_some()),
-        "datasets {names:?} read no blocks, so a run of them does not end at a block: drop \
-         --to and stop it with Ctrl-C"
-    );
     'follow: loop {
         if clock_only {
-            tick(&mut state, &mut sets, dir).await?;
+            // Run alone and unattended (lc1 after the explorer week): a failed tick is
+            // logged and tried again a slot later, records left from it first. A dataset
+            // returns records only once its objects are stored, and puts itself back when
+            // it fails, so nothing is skipped.
+            let ticked = async {
+                publish_prepared(&mut state, &sets, dir).await?;
+                tick(&mut state, &mut sets, dir).await
+            };
+            if let Err(e) = ticked.await {
+                tracing::warn!("{e:#}; trying again in a slot");
+            }
             tokio::select! {
                 _ = &mut stop => break,
                 _ = tokio::time::sleep(POLL) => {}
@@ -619,6 +629,30 @@ async fn open_sink(
     }
 }
 
+/// Checks that a run over the saved state `s` publishes its datasets, `names`. The one
+/// exception: lc1 stays on alone once the others stop (owner's decision, 2026-12-04).
+/// Their part of the state is kept as it is, so it must hold no record still to publish.
+fn same_datasets(s: &State, names: &[String], dir: &Path) -> Result<()> {
+    let had: Vec<&String> = s.datasets.keys().collect();
+    let mut want: Vec<&String> = names.iter().collect();
+    want.sort();
+    let lc1_alone = want == ["lc1"] && s.datasets.contains_key("lc1");
+    ensure!(
+        had == want || lc1_alone,
+        "the state in {} publishes {had:?}; this run asks for {want:?}. A dataset cannot \
+         join or leave a window, except that lc1 may go on alone",
+        dir.display()
+    );
+    for (name, d) in &s.datasets {
+        ensure!(
+            names.contains(name) || d.prepared.is_empty(),
+            "{name} has records saved and not yet published: run the follower with {had:?} \
+             once more, then lc1 alone"
+        );
+    }
+    Ok(())
+}
+
 /// `ethswarm follow`: opens (or, with `init_from`, starts) the follower's state, a sink and a
 /// dataset for each name, and runs until `args.to` or Ctrl-C.
 pub async fn cli<P: Provider + Clone + 'static>(
@@ -663,15 +697,7 @@ pub async fn cli<P: Provider + Clone + 'static>(
                 s.owner,
                 signer.address()
             );
-            let had: Vec<&String> = s.datasets.keys().collect();
-            let mut want: Vec<&String> = names.iter().collect();
-            want.sort();
-            ensure!(
-                had == want,
-                "the state in {} publishes {had:?}; this run asks for {want:?}. A dataset \
-                 cannot join or leave a window",
-                dir.display()
-            );
+            same_datasets(&s, &names, dir)?;
             s
         }
         (None, Some(from)) => State {
@@ -865,6 +891,37 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("drop --to"), "{err:#}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lc1_alone_may_leave_the_others_and_nothing_else_may() {
+        let mut s = State {
+            chain_id: 1,
+            owner: Address::ZERO,
+            from: 0,
+            last: None,
+            datasets: BTreeMap::new(),
+        };
+        for n in ["addr1", "lc1"] {
+            s.datasets.insert(n.into(), DatasetState::default());
+        }
+        let dir = Path::new("/state");
+        let names = |l: &[&str]| l.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        same_datasets(&s, &names(&["addr1", "lc1"]), dir).unwrap();
+        same_datasets(&s, &names(&["lc1"]), dir).unwrap();
+        assert!(same_datasets(&s, &names(&["addr1"]), dir).is_err());
+        assert!(same_datasets(&s, &names(&["addr1", "tx1", "lc1"]), dir).is_err());
+        // Not while addr1 still has a record to publish.
+        s.datasets
+            .get_mut("addr1")
+            .unwrap()
+            .prepared
+            .push(Prepared {
+                identifier: B256::ZERO,
+                payload: vec![1],
+            });
+        let err = same_datasets(&s, &names(&["lc1"]), dir).unwrap_err();
+        assert!(err.to_string().contains("not yet published"), "{err:#}");
     }
 
     #[test]

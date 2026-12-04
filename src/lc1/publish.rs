@@ -125,6 +125,16 @@ impl Publisher {
         &self.state
     }
 
+    /// Puts the publisher back to a [`State`] it had (as [`Self::state`] gave it after a
+    /// step): its store and its progress.
+    pub fn reset(&mut self, state: State) -> Result<()> {
+        let store = alloy::hex::decode(&state.store).context("the saved store is not hex")?;
+        let spec = self.spec().clone();
+        self.verifier = Verifier::restore(&spec, &store)?;
+        self.state = state;
+        Ok(())
+    }
+
     pub fn spec(&self) -> &ChainSpec {
         self.verifier.spec()
     }

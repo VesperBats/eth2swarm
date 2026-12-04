@@ -36,6 +36,9 @@ pub struct Lc1 {
     anchor: B256,
     /// The clock slot of the last step: lc1 steps at most once a slot.
     last_step: Option<u64>,
+    /// The last step published period updates and more are due: the next one may come
+    /// within the same slot.
+    backfilling: bool,
 }
 
 impl Lc1 {
@@ -65,6 +68,7 @@ impl Lc1 {
                     next_block: o.from,
                     anchor,
                     last_step: None,
+                    backfilling: false,
                 })
             }
             Some(v) => {
@@ -81,6 +85,7 @@ impl Lc1 {
                     next_block: saved.next_block,
                     anchor: saved.anchor,
                     last_step: None,
+                    backfilling: false,
                 })
             }
         }
@@ -93,29 +98,44 @@ impl Lc1 {
             .spec()
             .slot_at(now)
             .context("the beacon chain has not started")?;
-        if self.last_step.is_some_and(|s| s >= slot) && !self.publisher.behind(slot) {
+        // Once a slot; a backfill that is moving goes on at once. One that is stuck (an
+        // update not served, or refused) waits for the next slot like any step.
+        if self.last_step.is_some_and(|s| s >= slot) && !self.backfilling {
             return Ok(Vec::new());
         }
         self.last_step = Some(slot);
+        let before = self.publisher.state().clone();
         let publications = self.publisher.step(slot).await?;
-        if publications.iter().all(|p| p.files.is_empty()) {
-            return Ok(publications.into_iter().map(prepared).collect());
+        self.backfilling = publications.iter().any(|p| p.label.starts_with("update:"))
+            && self.publisher.behind(slot);
+        // Records go back only once their files are stored. If that fails, the publisher
+        // is put back, so the same records come due again at the next step.
+        if let Err(e) = store_files(sink, &publications).await {
+            self.publisher.reset(before)?;
+            self.backfilling = false;
+            return Err(e);
         }
-        // Files first, all of them stored before any record that names them is saved.
-        let mut writer = sink.writer(sink.stamp(None).await?);
-        for p in &publications {
-            for (reference, data) in &p.files {
-                writer
-                    .put(Object::File {
-                        reference: *reference,
-                        data: data.clone(),
-                    })
-                    .await?;
-            }
-        }
-        writer.finish().await?;
         Ok(publications.into_iter().map(prepared).collect())
     }
+}
+
+/// Stores the files the publications name, all of them before any record is saved.
+async fn store_files(sink: &Sink, publications: &[publish::Publication]) -> Result<()> {
+    if publications.iter().all(|p| p.files.is_empty()) {
+        return Ok(());
+    }
+    let mut writer = sink.writer(sink.stamp(None).await?);
+    for p in publications {
+        for (reference, data) in &p.files {
+            writer
+                .put(Object::File {
+                    reference: *reference,
+                    data: data.clone(),
+                })
+                .await?;
+        }
+    }
+    writer.finish().await
 }
 
 fn prepared(p: publish::Publication) -> Prepared {

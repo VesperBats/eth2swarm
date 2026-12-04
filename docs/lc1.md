@@ -121,8 +121,10 @@ begin on a period boundary). A state in period `p` holds entries up to period `p
 The follower (`ethswarm follow --datasets lc1`, M1's command) runs the lc1 dataset on its own
 clock, not per execution block: on each finalized block and on the follower's tick while it
 waits for one (once a slot), at most once a slot. Finality stalling stops the blocks but not
-the tick. lc1 reads no execution blocks, so it can run alone (`--datasets lc1`, after the
-other datasets have stopped): the follower then fetches no blocks and only ticks (owner's
+the tick. lc1 reads no execution blocks, so it can run alone: `--datasets lc1` on the window's
+state directory, once the other datasets have stopped with nothing left to publish, goes
+on with lc1's saved state. The follower then fetches no blocks and only ticks, retrying a
+failed tick a slot later instead of stopping (owner's
 decision, 2026-12-04: lc1 keeps publishing after the explorer week, about 260 chunks a
 day). Due at the clock slot:
 
