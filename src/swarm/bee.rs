@@ -420,21 +420,32 @@ impl Bee {
             .await
     }
 
-    /// Raw chunk data at `address`, or `None` if the node answered 404 to every attempt
-    /// (no such chunk it could find). Any other failure is an error.
+    /// A chunk, or `None` when Bee does not have it: a 404, or Bee 2.8.3's 500 `read chunk
+    /// failed`, which it answers for a chunk that does not exist and for one it cannot
+    /// reach alike (measured on bee-factory, 2026-12-04). Retried like any 500 first.
     pub async fn get_chunk_if_any(&self, address: &B256) -> Result<Option<Vec<u8>>> {
-        self.get_or_404(&format!("chunks/{}", hex::encode(address)), 4096 + 105)
-            .await
+        self.get_or_missing(
+            &format!("chunks/{}", hex::encode(address)),
+            4096 + 105,
+            true,
+        )
+        .await
     }
 
     async fn get_with_retry(&self, path: &str, max_len: usize) -> Result<Vec<u8>> {
-        match self.get_or_404(path, max_len).await? {
+        match self.get_or_missing(path, max_len, false).await? {
             Some(body) => Ok(body),
             None => bail!("GET {} failed: 404 Not Found", self.url(path)?),
         }
     }
 
-    async fn get_or_404(&self, path: &str, max_len: usize) -> Result<Option<Vec<u8>>> {
+    /// `None` on a 404, and with `read_failed_is_missing` on a 500 `read chunk failed`.
+    async fn get_or_missing(
+        &self,
+        path: &str,
+        max_len: usize,
+        read_failed_is_missing: bool,
+    ) -> Result<Option<Vec<u8>>> {
         let url = self.url(path)?;
         let mut not_found = false;
         let mut last = String::new();
@@ -463,8 +474,12 @@ impl Bee {
                     }
                 }
             }
-            not_found = status.as_u16() == 404;
-            last = format!("{status}: {}", error_body(resp).await);
+            let body = error_body(resp).await;
+            not_found = status.as_u16() == 404
+                || (read_failed_is_missing
+                    && status.as_u16() == 500
+                    && body.contains("read chunk failed"));
+            last = format!("{status}: {body}");
             if !(not_found || status.is_server_error()) {
                 break;
             }
@@ -602,6 +617,41 @@ mod tests {
         .into_bytes();
         r.extend_from_slice(body);
         r
+    }
+
+    /// Bee 2.8.3 answers a chunk it does not have with 500 `read chunk failed`: a miss for
+    /// `get_chunk_if_any`, unlike any other 500.
+    #[tokio::test]
+    async fn read_chunk_failed_is_a_miss() {
+        let failed = br#"{"code":500,"message":"read chunk failed"}"#;
+        let bee = Bee::new(serve(vec![http(
+            "500 Internal Server Error",
+            failed.len(),
+            failed,
+        )]))
+        .unwrap()
+        .with_retries(1);
+        assert_eq!(bee.get_chunk_if_any(&B256::ZERO).await.unwrap(), None);
+        let other = br#"{"code":500,"message":"internal error"}"#;
+        let bee = Bee::new(serve(vec![http(
+            "500 Internal Server Error",
+            other.len(),
+            other,
+        )]))
+        .unwrap()
+        .with_retries(1);
+        assert!(bee.get_chunk_if_any(&B256::ZERO).await.is_err());
+        let bee = Bee::new(serve(vec![http(
+            "500 Internal Server Error",
+            failed.len(),
+            failed,
+        )]))
+        .unwrap()
+        .with_retries(1);
+        assert!(
+            bee.get_chunk(&B256::ZERO).await.is_err(),
+            "get_chunk keeps failing"
+        );
     }
 
     #[tokio::test]

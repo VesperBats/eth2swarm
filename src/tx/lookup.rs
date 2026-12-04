@@ -15,6 +15,7 @@ use crate::swarm::file::file_reference;
 
 /// The slices a lookup reads for head `head`, newest first: the resolved cover (pending
 /// merges expanded), without the slices that end before the index's start.
+// For the reader against Bee: M7's wasm verifier (docs/explorer-follower-plan.md).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn slices(head: &HeadRecord) -> Vec<SliceId> {
     let mut out: Vec<SliceId> = resolve(head.units, &head.pending)
@@ -89,7 +90,7 @@ fn matching(records: &[TxRecord], t: &B256) -> Vec<(u64, u32)> {
 /// paged bucket compares. The records for one fingerprint start on the last page whose first
 /// fingerprint is below it (or on page 0), and may run on into the following pages while
 /// their first fingerprint equals it.
-// For the reader against Bee, which comes in a later part of M3.
+// For the reader against Bee: M7's wasm verifier (docs/explorer-follower-plan.md).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn page_first_fp(page: &[u8]) -> Result<[u8; 8]> {
     ensure!(page.len() >= 2 + 8, "bucket page truncated");
@@ -98,7 +99,7 @@ pub fn page_first_fp(page: &[u8]) -> Result<[u8; 8]> {
 }
 
 /// The candidates one page of a paged bucket of slice `slice` gives for `t`.
-// For the reader against Bee, which comes in a later part of M3.
+// For the reader against Bee: M7's wasm verifier (docs/explorer-follower-plan.md).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn page_candidates(slice: &TxSliceRecord, page: &[u8], t: &B256) -> Result<Vec<(u64, u32)>> {
     let records = decode_page(page, slice.first_block, slice.last_block())?;

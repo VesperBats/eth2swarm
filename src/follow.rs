@@ -76,10 +76,37 @@ impl Prepared {
 fn checked(dataset: &str, records: Vec<Prepared>) -> Result<Vec<Prepared>> {
     for r in &records {
         r.check()
-            .with_context(|| format!("a record of {dataset}"))?;
+            .map_err(|e| BadRecord(format!("a record of {dataset}: {e:#}")))?;
     }
     Ok(records)
 }
+
+/// A record a dataset returned that cannot be published. The dataset has already moved
+/// past it, so a retry would skip it: it ends even a clock-only run.
+#[derive(Debug)]
+struct BadRecord(String);
+
+impl std::fmt::Display for BadRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BadRecord {}
+
+/// A dataset that could not put itself back after a failed tick (the promise of
+/// [`Dataset::needs_blocks`] broken): a retry would skip or repeat records, so it ends even
+/// a clock-only run.
+#[derive(Debug)]
+pub struct NotPutBack(pub String);
+
+impl std::fmt::Display for NotPutBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotPutBack {}
 
 /// A dataset the follower publishes (`docs/explorer-follower-interfaces.md`, "Dataset").
 pub trait Dataset: Send {
@@ -106,6 +133,21 @@ pub trait Dataset: Send {
     /// a light-client update while finality stalls. Saved and published like a block's.
     fn tick<'a>(&'a mut self, _sink: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Whether it reads the execution blocks. A run whose datasets all say no (lc1 alone,
+    /// which follows the beacon chain's clock) fetches no blocks and only ticks, and retries
+    /// a failed tick a slot later instead of stopping. Answering `false` therefore commits a
+    /// dataset to leaving itself as it was when [`Self::tick`] fails (lc1:
+    /// `Publisher::reset`), so that the retry neither skips nor repeats a record.
+    fn needs_blocks(&self) -> bool {
+        true
+    }
+    /// Why its last tick published nothing although what it tried failed (lc1: a beacon
+    /// node that is down), for a dataset that logs such failures instead of returning
+    /// them. A clock-only run counts such a tick as failed, so that an outage that lasts
+    /// ends the run.
+    fn stalled(&self) -> Option<String> {
+        None
     }
 }
 
@@ -201,6 +243,10 @@ pub struct FollowOptions {
 const POLL: std::time::Duration = std::time::Duration::from_secs(12);
 /// Polls of the finalized block that may fail in a row (about 5 minutes) before the run stops.
 const POLL_FAILURES: u32 = 25;
+
+/// Failed ticks in a row a clock-only run rides out before it stops: an hour of slots, for
+/// a beacon node or Bee node that is down for a while.
+const TICK_FAILURES: u32 = 300;
 
 /// Test hook: `ETH2SWARM_FOLLOW_FAILPOINT=before-records` or `after-records` stops a run
 /// around the publication of a block's records, as a crash would.
@@ -412,6 +458,13 @@ where
         names == ordered && names.len() == sets.len(),
         "datasets {names:?} are not in the follower's order {ORDER:?}, or not ones it knows"
     );
+    // Datasets that follow only the clock: no block is fetched, the tick is all they get.
+    let clock_only = sets.iter().all(|p| !p.dataset.needs_blocks());
+    ensure!(
+        !(clock_only && opts.to.is_some()),
+        "datasets {names:?} read no blocks, so a run of them does not end at a block: drop \
+         --to and stop it with Ctrl-C"
+    );
     // Records saved but perhaps not published (the previous run stopped in between).
     publish_prepared(&mut state, &sets, dir).await?;
     // Saved once before the first block, so that a new window has a state file (and every
@@ -435,6 +488,59 @@ where
         if sets.iter().all(|p| p.dataset.resume_from() == u64::MAX) {
             info!("every dataset of the window has ended: nothing to follow");
             break;
+        }
+        if clock_only {
+            // Run alone and unattended (lc1 after the explorer week): a failed tick is
+            // logged and tried again a slot later, records left from it first. A dataset
+            // returns records only once its objects are stored, and puts itself back when
+            // it fails, so nothing is skipped. Records left in memory by a failed iteration
+            // are saved before they are sent (write-ahead): a save that keeps failing
+            // publishes nothing.
+            let ticked = async {
+                if state.datasets.values().any(|d| !d.prepared.is_empty()) {
+                    save(&mut state, &sets, dir)?;
+                    publish_prepared(&mut state, &sets, dir).await?;
+                }
+                tick(&mut state, &mut sets, dir).await
+            };
+            let ticked = ticked.await.and_then(|()| {
+                match sets.iter().find_map(|p| {
+                    p.dataset
+                        .stalled()
+                        .map(|why| format!("{}: {why}", p.dataset.name()))
+                }) {
+                    Some(why) => Err(anyhow::anyhow!("nothing published: {why}")),
+                    None => Ok(()),
+                }
+            });
+            match ticked {
+                Ok(()) => failed_polls = 0,
+                // A full batch is a stop, not a hitch: the owner names a new one. A record
+                // that cannot be published would be skipped by a retry.
+                Err(e)
+                    if e.is::<crate::sink::BatchFull>()
+                        || e.is::<BadRecord>()
+                        || e.is::<NotPutBack>() =>
+                {
+                    return Err(e);
+                }
+                // What does not heal within TICK_FAILURES slots (an expired batch, a broken
+                // export) ends the run, so that a supervisor sees it.
+                Err(e) if failed_polls + 1 >= TICK_FAILURES => {
+                    return Err(e.context(format!("{TICK_FAILURES} ticks in a row failed")));
+                }
+                Err(e) => {
+                    failed_polls += 1;
+                    warn!(
+                        "tick {failed_polls}/{TICK_FAILURES} failed: {e:#}; trying again in a slot"
+                    );
+                }
+            }
+            tokio::select! {
+                _ = &mut stop => break,
+                _ = tokio::time::sleep(POLL) => {}
+            }
+            continue;
         }
         // A dropped connection or a node restart costs a poll, not the run: only a failure
         // that repeats for POLL_FAILURES polls in a row stops it.
@@ -562,6 +668,8 @@ pub struct FollowArgs {
     /// A beacon node's REST API, for the datasets that read the consensus layer (blocks1's
     /// period proofs, lc1).
     pub beacon: Option<alloy::transports::http::reqwest::Url>,
+    /// lc1, first run: the trusted finalized block its light-client store starts from.
+    pub lc1_anchor: Option<alloy::primitives::B256>,
 }
 
 /// What a dataset is opened with: its saved state (none for a new index), its own work
@@ -646,6 +754,10 @@ async fn open_dataset<P: Provider + Clone + 'static>(
         "addr1" => Ok(Box::new(
             crate::addr::dataset::Addr1::open(o, sink, args.traces).await?,
         )),
+        "lc1" => Ok(Box::new(
+            crate::lc1::dataset::Lc1::open(o, args.lc1_anchor).await?,
+        )),
+        "tx1" => Ok(Box::new(crate::tx::dataset::Tx1::open(o).await?)),
         _ => bail!("dataset {name} is not in this build yet"),
     }
 }
@@ -723,6 +835,30 @@ async fn open_sink(
     }
 }
 
+/// Checks that a run over the saved state `s` publishes its datasets, `names`. The one
+/// exception: lc1 stays on alone once the others stop (owner's decision, 2026-12-04).
+/// Their part of the state is kept as it is, so it must hold no record still to publish.
+fn same_datasets(s: &State, names: &[String], dir: &Path) -> Result<()> {
+    let had: Vec<&String> = s.datasets.keys().collect();
+    let mut want: Vec<&String> = names.iter().collect();
+    want.sort();
+    let lc1_alone = want == ["lc1"] && s.datasets.contains_key("lc1");
+    ensure!(
+        had == want || lc1_alone,
+        "the state in {} publishes {had:?}; this run asks for {want:?}. A dataset cannot \
+         join or leave a window, except that lc1 may go on alone",
+        dir.display()
+    );
+    for (name, d) in &s.datasets {
+        ensure!(
+            names.contains(name) || d.prepared.is_empty(),
+            "{name} has records saved and not yet published: run the follower with {had:?} \
+             once more, then lc1 alone"
+        );
+    }
+    Ok(())
+}
+
 /// The batches named on the command line, against the datasets `names` the run publishes.
 fn check_batches(
     names: &[String],
@@ -779,7 +915,6 @@ pub async fn cli<P: Provider + Clone + 'static>(
         args.max_fill
     );
     let _lock = StateLock::acquire(dir)?;
-    let chain_id = provider.get_chain_id().await.context("querying chain id")?;
     let mut names: Vec<String> = Vec::new();
     for n in &args.datasets {
         ensure!(
@@ -802,7 +937,14 @@ pub async fn cli<P: Provider + Clone + 'static>(
         &args.lower_batches,
         args.out.is_some(),
     )?;
-    let state = match (State::load(dir)?, args.init_from) {
+    let saved = State::load(dir)?;
+    // lc1 alone reads no execution node, so a resumed run takes the chain from its state
+    // (and lc1 checks it against the beacon node's): a restart does not wait for --rpc.
+    let chain_id = match &saved {
+        Some(s) if names == ["lc1"] => s.chain_id,
+        _ => provider.get_chain_id().await.context("querying chain id")?,
+    };
+    let state = match (saved, args.init_from) {
         // The same --from again (a supervisor restarting the first command line) continues.
         (Some(s), from) if from.is_none_or(|f| f == s.from) => {
             ensure!(
@@ -814,15 +956,7 @@ pub async fn cli<P: Provider + Clone + 'static>(
                 s.owner,
                 signer.address()
             );
-            let had: Vec<&String> = s.datasets.keys().collect();
-            let mut want: Vec<&String> = names.iter().collect();
-            want.sort();
-            ensure!(
-                had == want,
-                "the state in {} publishes {had:?}; this run asks for {want:?}. A dataset \
-                 cannot join or leave a window",
-                dir.display()
-            );
+            same_datasets(&s, &names, dir)?;
             s
         }
         (None, Some(from)) => State {
@@ -1180,6 +1314,268 @@ mod tests {
         };
         let err = checked("lc1", vec![big]).unwrap_err();
         assert!(format!("{err:#}").contains("a record of lc1"), "{err:#}");
+    }
+
+    /// A dataset that reads no blocks and writes one record on its first tick, then asks
+    /// the run to stop.
+    struct ClockOnly {
+        stop: Option<tokio::sync::oneshot::Sender<()>>,
+        ticks: u64,
+        /// The tick that asks the run to stop.
+        stop_at: u64,
+        /// A directory its first tick makes read-only (the state directory: the run's first
+        /// save has gone through, every later one fails).
+        lock: Option<std::path::PathBuf>,
+        /// Its records are larger than a record may be.
+        oversized: bool,
+    }
+
+    impl Dataset for ClockOnly {
+        fn name(&self) -> &'static str {
+            "lc1"
+        }
+        fn resume_from(&self) -> u64 {
+            0
+        }
+        fn block<'a>(
+            &'a mut self,
+            _: &'a Block,
+            _: &'a Sink,
+        ) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { panic!("a clock-only run fetched a block") })
+        }
+        fn finish<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn state(&self) -> serde_json::Value {
+            serde_json::json!({ "ticks": self.ticks })
+        }
+        fn tick<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async move {
+                self.ticks += 1;
+                if self.ticks >= self.stop_at
+                    && let Some(stop) = self.stop.take()
+                {
+                    let _ = stop.send(());
+                }
+                if let Some(dir) = self.lock.take() {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))?;
+                }
+                if self.oversized {
+                    return Ok(vec![Prepared {
+                        identifier: B256::repeat_byte(4),
+                        payload: vec![0; crate::sink::RECORD_MAX + 1],
+                    }]);
+                }
+                Ok(vec![Prepared::new(B256::repeat_byte(4), vec![1, 2, 3])?])
+            })
+        }
+        fn needs_blocks(&self) -> bool {
+            false
+        }
+    }
+
+    /// lc1 alone: no execution node is asked anything (the provider points nowhere), the
+    /// tick's record is saved and published, and `--to` is refused.
+    #[tokio::test]
+    async fn a_clock_only_run_ticks_without_blocks() {
+        let dir = std::env::temp_dir().join(format!("follow-clock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let signer = alloy::signers::local::PrivateKeySigner::random();
+        let meta = crate::addr::export::ExportMeta::new(1, signer.address());
+        let open = |stop, sub: &str| {
+            let log = crate::addr::export::ExportLog::open(&dir.join(sub), &meta, None).unwrap();
+            vec![Published {
+                dataset: Box::new(ClockOnly {
+                    stop,
+                    ticks: 0,
+                    stop_at: 1,
+                    lock: None,
+                    oversized: false,
+                }) as Box<dyn Dataset>,
+                sink: Sink::dir(log, signer.clone()),
+            }]
+        };
+        let provider = alloy::providers::ProviderBuilder::new()
+            .connect_http("http://127.0.0.1:9".parse().unwrap());
+        let state = State {
+            chain_id: 1,
+            owner: signer.address(),
+            from: 100,
+            last: None,
+            datasets: BTreeMap::new(),
+        };
+        let mut opts = FollowOptions {
+            state_dir: dir.clone(),
+            to: None,
+            prefetch: 1,
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let end = run(
+            &provider,
+            state.clone(),
+            open(Some(tx), "lc1"),
+            &opts,
+            async {
+                let _ = rx.await;
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(end.last, None);
+        let lc1 = &end.datasets["lc1"];
+        assert_eq!(lc1.state, serde_json::json!({ "ticks": 1 }));
+        assert!(lc1.prepared.is_empty(), "the record was published");
+        assert!(lc1.export_len.is_some_and(|n| n > 0));
+
+        opts.to = Some(200);
+        let err = run(
+            &provider,
+            state,
+            open(None, "lc1-to"),
+            &opts,
+            std::future::pending(),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("drop --to"), "{err:#}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A clock-only run with one ClockOnly dataset over an export in `dir`.
+    struct ClockRun {
+        dir: std::path::PathBuf,
+        state_dir: std::path::PathBuf,
+        log: std::path::PathBuf,
+        sets: Vec<Published>,
+        state: State,
+        opts: FollowOptions,
+    }
+
+    fn clock_run(name: &str, lock: bool, oversized: bool) -> ClockRun {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("follow-{name}-{}", std::process::id()));
+        let state_dir = dir.join("state");
+        // Left read-only by a run that panicked.
+        let _ = std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let signer = alloy::signers::local::PrivateKeySigner::random();
+        let meta = crate::addr::export::ExportMeta::new(1, signer.address());
+        let log_dir = dir.join("lc1");
+        let log = crate::addr::export::ExportLog::open(&log_dir, &meta, None).unwrap();
+        ClockRun {
+            sets: vec![Published {
+                dataset: Box::new(ClockOnly {
+                    stop: None,
+                    ticks: 0,
+                    stop_at: u64::MAX,
+                    lock: lock.then(|| state_dir.clone()),
+                    oversized,
+                }) as Box<dyn Dataset>,
+                sink: Sink::dir(log, signer.clone()),
+            }],
+            state: State {
+                chain_id: 1,
+                owner: signer.address(),
+                from: 100,
+                last: None,
+                datasets: BTreeMap::new(),
+            },
+            opts: FollowOptions {
+                state_dir: state_dir.clone(),
+                to: None,
+                prefetch: 1,
+            },
+            log: log_dir.join("addr1.log"),
+            dir,
+            state_dir,
+        }
+    }
+
+    /// A clock-only run whose state cannot be saved publishes nothing: a record goes out
+    /// only once a state holding it is on disk. The run's first save goes through; the
+    /// dataset's first tick then makes the state directory read-only, so the tick's save
+    /// and the next iteration's write-ahead save of the records left in memory fail.
+    #[tokio::test]
+    async fn a_clock_only_run_sends_no_record_it_could_not_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let r = clock_run("unsaved", true, false);
+        let log_len = || std::fs::metadata(&r.log).map_or(0, |m| m.len());
+        let before = log_len();
+        let provider = alloy::providers::ProviderBuilder::new()
+            .connect_http("http://127.0.0.1:9".parse().unwrap());
+        // Stopped after the second iteration, which starts with the first tick's records
+        // still in memory, unsaved.
+        let stop = tokio::time::sleep(POLL + std::time::Duration::from_secs(2));
+        let ended = run(&provider, r.state.clone(), r.sets, &r.opts, stop).await;
+        // Root writes to a read-only directory: then the test shows nothing.
+        let root = std::fs::write(r.state_dir.join("probe"), b"").is_ok();
+        std::fs::set_permissions(&r.state_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if root {
+            eprintln!("skipped: a read-only directory does not stop this user's writes");
+        } else {
+            // The stop's own save fails too; what counts is that nothing was sent.
+            assert!(ended.is_err());
+            assert_eq!(log_len(), before, "a record went out unsaved");
+        }
+        std::fs::remove_dir_all(&r.dir).unwrap();
+    }
+
+    /// A record that cannot be published ends a clock-only run at once: a retry would
+    /// skip it, the dataset having moved past it.
+    #[tokio::test]
+    async fn a_clock_only_run_stops_on_a_record_it_cannot_publish() {
+        let r = clock_run("oversized", false, true);
+        let provider = alloy::providers::ProviderBuilder::new()
+            .connect_http("http://127.0.0.1:9".parse().unwrap());
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run(
+                &provider,
+                r.state.clone(),
+                r.sets,
+                &r.opts,
+                std::future::pending(),
+            ),
+        )
+        .await
+        .expect("the run went on")
+        .unwrap_err();
+        assert!(err.is::<BadRecord>(), "{err:#}");
+        std::fs::remove_dir_all(&r.dir).unwrap();
+    }
+
+    #[test]
+    fn lc1_alone_may_leave_the_others_and_nothing_else_may() {
+        let mut s = State {
+            chain_id: 1,
+            owner: Address::ZERO,
+            from: 0,
+            last: None,
+            datasets: BTreeMap::new(),
+        };
+        for n in ["addr1", "lc1"] {
+            s.datasets.insert(n.into(), DatasetState::default());
+        }
+        let dir = Path::new("/state");
+        let names = |l: &[&str]| l.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        same_datasets(&s, &names(&["addr1", "lc1"]), dir).unwrap();
+        same_datasets(&s, &names(&["lc1"]), dir).unwrap();
+        assert!(same_datasets(&s, &names(&["addr1"]), dir).is_err());
+        assert!(same_datasets(&s, &names(&["addr1", "tx1", "lc1"]), dir).is_err());
+        // Not while addr1 still has a record to publish.
+        s.datasets
+            .get_mut("addr1")
+            .unwrap()
+            .prepared
+            .push(Prepared {
+                identifier: B256::ZERO,
+                payload: vec![1],
+            });
+        let err = same_datasets(&s, &names(&["lc1"]), dir).unwrap_err();
+        assert!(err.to_string().contains("not yet published"), "{err:#}");
     }
 
     #[test]

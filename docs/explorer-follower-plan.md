@@ -30,8 +30,8 @@ already do for addr1. Both modes exist from the first milestone.
   partial base plus per-block slices) a local cluster holds hours to about a day of
   mainnet, not a week.
 - **The one-week dataset fits Swarm mainnet at modest cost.** Postage pays for every
-  slot of a batch until it expires, so the batches for a week come to about 115–205 M
-  slots (*Postage*, below): about $80–145 a month, or $20–40 for an eight-day run, at
+  slot of a batch until it expires, so the batches for a week come to about 115–140 M
+  slots (*Postage*, below): about $85–200 a month, or $20–55 for an eight-day run, at
   the prices of 2026-12-02. bee-factory stays the place for development and CI, on Anvil
   and on short mainnet ranges.
 - **The first explorer does not roll.** It covers one week under one key, and its origin
@@ -58,7 +58,7 @@ window.
 | tx1, finalized slices | about 2 at level 0, about 8 writes per block | 0.11 M written, about 0.02 M kept | 0.8 M written, about 0.1 M kept | estimate: addr1-style slices with one entry per transaction (280 per block) |
 | addr1, finalized slices | about 6 per level, about 8 writes per block | 0.34 M written, 0.04 M kept | 2.4 M written, 0.25 M kept | [address-index.md](address-index.md), *Measurements* (10.4 M written a month) |
 | state1 slices | 85 at the leaves, 2.6 M a day with merges | 2.6 M written | 18 M written, a few M kept | [state-on-swarm.md](state-on-swarm.md), *Upload* (estimate, not measured) |
-| state1 partial base | once per window | about 1–2 M | about 3–5 M | estimate: buckets and path chunks for the prefixes the window touches |
+| state1 partial base | once per window | about 1–2 M | about 4.6–7.2 M | [explorer-state-options.md](explorer-state-options.md): 3.6–6.1 M buckets for the 4.7–11 M addresses of a measured week, and 1.0 M path chunks |
 | HTML, bee-js, wasm reader | once | < 0.001 M | < 0.001 M | |
 
 **blocks1 per block,** from the tip row of *Verification data*: the body (164 KB) is 41 data
@@ -131,6 +131,9 @@ and a reader that consults both. It is owner decision 3, and M5 grows to match.
 
 An `eth_getProof` snapshot of the touched accounts at the window's last block was
 considered and dropped: it would be a second format that disappears at full scale.
+[explorer-state-options.md](explorer-state-options.md) sizes it on mainnet next to this
+plan and to a third option, state1's account base at the window's last block with no
+slices (about 9.4 M chunks, 50–80 h of #52 work done early), which it recommends.
 
 ## Design
 
@@ -376,12 +379,13 @@ plan` sizes it:
 | blocks1 | about 3.6 M | 24 | 16.8 M |
 | tx1 | about 0.8 M | 22 | 4.2 M |
 | addr1 | about 2.4 M | 23–24 | 8.4–16.8 M |
-| state1 base, filtered | about 3–5 M | 24 | 16.8 M |
+| state1 base, filtered | about 4.6–7.2 M | 24–25 | 16.8–33.6 M |
 | `lc1` | about 0.01 M | 21 | 2.1 M |
 
-About 115–205 M slots in all, with the full-base option far above that. At $0.72–1.44 per
-million slots a month, that is roughly $80–145 a month, or about $20–40 for an eight-day
-run. The state1 rows are unmeasured estimates (state plan, part 0).
+About 115–140 M slots in all, with the full-base option far above that. At $0.72–1.44 per
+million slots a month, that is roughly $85–200 a month, or about $20–55 for an eight-day
+run. The state1 slice row is an unmeasured estimate (state plan, part 0); the base row is
+sized from a measured week in [explorer-state-options.md](explorer-state-options.md).
 
 ### Immutable batches only
 
@@ -482,6 +486,9 @@ M0 ──▶ M1 ──┬──▶ M2 blocks1 ──┐
 3. **State for the week:** a full base (45–55 M chunks, the reader unchanged) or a filtered
    base (presence map and lazy upload, M5's upper end), decided after the state plan's
    part 0 has measured the sizes. Balances may also come after the first explorer.
+   [explorer-state-options.md](explorer-state-options.md) adds two options with measured
+   sizes: proofs of the touched accounts at the window's end, and state1's account base at
+   the window's end without slices (recommended there).
 4. **Beacon source** for `lc1` and the period proofs: `roost` or the nuc's consensus
    client.
 5. **Erigon for the week:** the follower holds the nuc's one heavy-client slot

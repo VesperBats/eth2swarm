@@ -42,9 +42,9 @@ Rules every dataset keeps:
   record stops the run before it is saved.
 - **Write-once records in an export**: a dataset built for `--out` gets no Bee node, so it
   cannot check that its key has not published the same records already. `addr-upload`
-  checks the origin of addr1 and of blocks1 before a fresh upload (`origin_identifier`): a
-  dataset whose records are write-once (an origin, heads by index) adds its own check there
-  in the PR that adds the dataset.
+  checks the origin of addr1, tx1 and blocks1 before a fresh upload (`origin_of` in
+  `src/addr/export.rs`): a dataset whose records are write-once (an origin, heads by index)
+  adds its origin there in the PR that adds the dataset.
 - **Batches**: one batch set per dataset, given with `--batch`/`--lower-batch` per dataset,
   never a node's first usable batch (on bee-factory alone a missing `--batch` takes it, for
   one dataset at most); a batch named for two datasets is refused; every batch immutable
@@ -84,9 +84,11 @@ pub trait Dataset: Send {
     fn name(&self) -> &'static str;
     /// The first block it still needs. A per-unit dataset (tx1, addr1) that stopped inside a
     /// unit returns the unit's first block, so it sees the whole unit again; the follower
-    /// fetches from the smallest over all datasets and hands a block only to the datasets
-    /// that still need it. `u64::MAX` once it has ended for good (blocks1's end record): the
-    /// follower stops when every dataset of the window has ended.
+    /// fetches from the smallest over all datasets, never before the window's first block,
+    /// and hands a block only to the datasets that still need it. A new window that starts
+    /// inside a unit: the dataset fetches that unit's earlier blocks itself (addr1's
+    /// backfill, tx1's lead-in). `u64::MAX` once it has ended for good (blocks1's end
+    /// record): the follower stops when every dataset of the window has ended.
     fn resume_from(&self) -> u64;
     /// Publishes the deterministic objects `block` adds, through `sink`, and returns the
     /// records to write ahead for it (often none: tx1 and addr1 publish per 64-block unit).
@@ -110,8 +112,22 @@ pub trait Dataset: Send {
     /// that come due without a block (an `lc1` update while finality stalls). Saved and
     /// published like a block's. Defaults to none.
     fn tick<'a>(&'a mut self, sink: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>>;
+    /// Whether it reads the execution blocks. Defaults to yes. A run whose datasets all say
+    /// no (lc1 alone, after the other datasets stop) fetches no blocks, only ticks, and
+    /// retries a failed tick a slot later (an hour of failures in a row stops it). Saying no
+    /// commits the dataset to leaving itself as it was when its `tick` fails.
+    fn needs_blocks(&self) -> bool;
+    /// Why its last tick published nothing although what it tried failed, for a dataset
+    /// that logs such failures instead of returning them (lc1: a beacon node that gives no answer).
+    /// A clock-only run counts such a tick as failed. Defaults to `None`.
+    fn stalled(&self) -> Option<String>;
 }
 ```
+
+A window's datasets are fixed, with one exception (M6, owner's decision of 2026-12-04):
+`--datasets lc1` may go on alone on the window's state directory. The follower checks only
+that the other datasets have no saved record left to publish (that they reached the
+window's end is the operator's to see). Their part of the state is kept unchanged.
 
 Each dataset is constructed (`follow::open_dataset`) from an `OpenDataset`: the provider,
 the Bee node (`None` for an export), the beacon node of `--beacon` (one flag for every
