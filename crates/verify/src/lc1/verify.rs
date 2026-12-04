@@ -1,4 +1,4 @@
-//! Verifying lc1's objects with Myotis's light-client core ([docs/lc1.md](../../docs/lc1.md),
+//! Verifying lc1's objects with Myotis's light-client core ([docs/lc1.md](../../../../docs/lc1.md),
 //! *Verifying*).
 //!
 //! The follower verifies every object before it writes it, because a record is write-once,
@@ -6,16 +6,16 @@
 //! [`Verifier`]: a light-client store started from a bootstrap whose block root the caller
 //! trusts, carried forward by period and finality updates.
 
-use alloy::primitives::B256;
+use alloy_primitives::B256;
 use anyhow::{Context, Result, bail, ensure};
 use myotis_consensus::fork::{ForkSchedule, LcFork};
 use myotis_consensus::store::{FinalityOutcome, LightClientProcessor, LightClientStore};
 use myotis_consensus::types::{
-    BeaconBlockHeader, LightClientBootstrap, LightClientFinalityUpdate, LightClientUpdate, SszError,
+    BeaconBlockHeader, HeaderExecution, LightClientBootstrap, LightClientFinalityUpdate, LightClientUpdate, SszError,
 };
 
 use super::record::SummariesProof;
-use super::source::ChainSpec;
+use crate::chain::ChainSpec;
 
 /// Myotis's fork schedule for `spec`.
 pub fn fork_schedule(spec: &ChainSpec) -> ForkSchedule {
@@ -147,6 +147,12 @@ impl Verifier {
         self.processor.store.current_period()
     }
 
+    /// Whether the store knows the committee after its current one: the update of its
+    /// current period has been applied.
+    pub fn knows_next_committee(&self) -> bool {
+        self.processor.store.next_sync_committee().is_some()
+    }
+
     pub fn finalized_slot(&self) -> u64 {
         self.processor.store.finalized_slot()
     }
@@ -155,6 +161,16 @@ impl Verifier {
     pub fn finalized(&self) -> Option<(BeaconBlockHeader, B256)> {
         let h = &self.processor.store.finalized_header()?.beacon;
         Some((h.clone(), B256::from(h.hash_tree_root())))
+    }
+
+    /// The execution block of the newest finalized header: its number (`None` in the Gloas
+    /// shape, which carries the block hash alone) and its hash. The light client checked
+    /// the branch that binds it to the beacon header.
+    pub fn finalized_execution(&self) -> Option<(Option<u64>, B256)> {
+        Some(match &self.processor.store.finalized_header()?.execution {
+            HeaderExecution::Payload(p) => (Some(p.block_number), B256::from(p.block_hash)),
+            HeaderExecution::BlockHash(h) => (None, B256::from(*h)),
+        })
     }
 
     /// Applies the best update of `period`: the store moves to that period (its committee
@@ -336,24 +352,18 @@ fn check_bootstrap(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lc1::source::split_updates;
-    use serde_json::Value;
+    use crate::lc1::split_updates;
 
     fn testdata(name: &str) -> Vec<u8> {
         std::fs::read(format!(
-            "{}/testdata/lc1/{name}",
+            "{}/../../testdata/lc1/{name}",
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap()
     }
 
     fn mainnet() -> ChainSpec {
-        let config: Value = serde_json::from_slice(&testdata("spec-mainnet.json")).unwrap();
-        let genesis = serde_json::json!({
-            "genesis_time": "1606824023",
-            "genesis_validators_root": "0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95",
-        });
-        ChainSpec::from_json(&config["data"], &genesis).unwrap()
+        ChainSpec::known(1).unwrap()
     }
 
     fn finality(ssz: &[u8]) -> LightClientFinalityUpdate {
@@ -395,6 +405,9 @@ mod tests {
         );
         assert_eq!(v.finalized_slot(), 15_788_992);
         assert_eq!(v.period(), 1927);
+        let (number, hash) = v.finalized_execution().unwrap();
+        assert!(number.is_some_and(|n| n > 24_000_000), "{number:?}");
+        assert_ne!(hash, B256::ZERO);
         // The same proof does not pass as another period's.
         assert!(v.check_summaries(1928, &proof).is_err());
     }

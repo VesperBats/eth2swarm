@@ -5,7 +5,7 @@
 //! `keccak256(span_le_u64 ‖ bmt_root)`, where `span` is the number of bytes the chunk covers
 //! (for a single-chunk payload: its length).
 
-use alloy::primitives::{B256, keccak256};
+use alloy_primitives::{B256, keccak256};
 
 /// Maximum payload of a single Swarm chunk.
 pub const CHUNK_SIZE: usize = 4096;
@@ -41,7 +41,7 @@ pub fn cac_address(span: u64, payload: &[u8]) -> B256 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloy::primitives::b256;
+    use alloy_primitives::b256;
 
     #[test]
     fn matches_bee_single_chunk_reference() {

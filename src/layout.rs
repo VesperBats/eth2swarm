@@ -17,8 +17,7 @@
 use alloy::primitives::{B256, keccak256};
 use anyhow::{Result, bail, ensure};
 
-const MAGIC: &[u8; 3] = b"E2S";
-const VERSION: u8 = 1;
+use ethswarm_verify::format::{MAGIC, VERSION};
 const KIND_HEADER: u8 = 1;
 const KIND_EPOCH: u8 = 2;
 const KIND_ANCHOR: u8 = 3;

@@ -1,4 +1,4 @@
-//! lc1 records: identifiers and payloads ([docs/lc1.md](../../docs/lc1.md)).
+//! lc1 records: identifiers and payloads ([docs/lc1.md](../../../../docs/lc1.md)).
 //!
 //! | SOC identifier                           | kind | object                          |
 //! |------------------------------------------|------|---------------------------------|
@@ -13,13 +13,13 @@
 //! a Swarm file holding it. This module only encodes and decodes: verifying the SSZ objects
 //! against a sync committee is the light-client verifier's job.
 
-use alloy::primitives::{B256, keccak256};
+use alloy_primitives::{B256, keccak256};
 use anyhow::{Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
-use crate::layout::{Reader as LayoutReader, Writer};
-use crate::swarm::bmt::CHUNK_SIZE;
-use crate::swarm::file::{ChunkSink, file_tree};
+use crate::bmt::CHUNK_SIZE;
+use crate::file::{ChunkSink, file_tree};
+use crate::format::{Reader, header};
 
 /// Bytes before the object: header (5), key (8), fork version (4), storage (1), length (4).
 pub const PREFIX_LEN: usize = 22;
@@ -134,8 +134,8 @@ impl Record {
     }
 
     pub fn encode(&self) -> Result<Vec<u8>> {
-        // The common header of every dataset's records (`crate::layout`).
-        let mut out = Writer::new(self.kind as u8).0;
+        // The common header of every dataset's records (`crate::format`).
+        let mut out = header(self.kind as u8);
         out.reserve(CHUNK_SIZE - out.len());
         out.extend_from_slice(&self.key.to_be_bytes());
         out.extend_from_slice(&self.fork_version);
@@ -167,8 +167,8 @@ impl Record {
             buf.len()
         );
         let kind = Kind::from_byte(buf[4])?;
-        // Magic and version of the common header (`crate::layout`).
-        LayoutReader::new(buf, kind as u8)?;
+        // Magic and version of the common header (`crate::format`).
+        Reader::new(buf, kind as u8)?;
         let key = u64::from_be_bytes(buf[5..13].try_into()?);
         let fork_version: [u8; 4] = buf[13..17].try_into()?;
         let length = u32::from_be_bytes(buf[18..22].try_into()?);
@@ -266,7 +266,7 @@ impl SummariesProof {
     }
 
     pub fn decode(buf: &[u8]) -> Result<Self> {
-        let mut r = LayoutReader(buf);
+        let mut r = Reader(buf);
         let update_len = r.u32()? as usize;
         let finality_update = r.take(update_len)?.to_vec();
         ensure!(
@@ -378,7 +378,7 @@ fn merkleize(mut layer: Vec<B256>, depth: u32) -> B256 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::swarm::file::file_reference;
+    use crate::file::file_reference;
 
     #[test]
     fn identifiers_follow_the_spec() {
@@ -545,7 +545,7 @@ mod tests {
     fn mainnet_summaries_branch_reaches_the_state_root() {
         let bytes = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/testdata/lc1/summaries-mainnet-15788992.bin"
+            "/../../testdata/lc1/summaries-mainnet-15788992.bin"
         ))
         .unwrap();
         let p = SummariesProof::decode(&bytes).unwrap();

@@ -1,0 +1,161 @@
+// The wasm module in Node, on mainnet's lc1 objects (testdata/lc1, measured 2026-12-03)
+// published as SOCs by a test key (crates/wasm/tests/lc1-socs.bin, which the Rust test
+// `the_node_fixture_is_current` keeps in step). Run after building the module:
+//
+//   cargo build -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
+//   node --test crates/wasm/js/test/
+//
+// E2S_WASM names another module file.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+import { load, hex, VerifyError } from '../e2s.mjs';
+import { sync, checkSummaries, readObject, KIND, Stale, Missing } from '../lc1.mjs';
+
+const repo = fileURLToPath(new URL('../../../../', import.meta.url));
+const wasmPath = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm`;
+const e2s = await load(readFileSync(wasmPath));
+const testdata = (name) => new Uint8Array(readFileSync(`${repo}testdata/lc1/${name}`));
+
+const ROOT_1925 = '0x3a7148994e64106d40403b4639a49f6a8f1da5cec1b26051ec38459c73666839';
+const ROOT_1927 = '0x5e82a5a6d5933f32454a3caff6cffa33f60f39c7178d058bda2d61d0cfb43ef2';
+
+// The SOCs: `address ‖ length (u32 LE) ‖ wire` each, then the owner.
+const fixture = new Uint8Array(readFileSync(`${repo}crates/wasm/tests/lc1-socs.bin`));
+const chunks = new Map();
+let at = 0;
+while (fixture.length - at > 20) {
+  const address = hex(fixture.slice(at, at + 32));
+  const len = new DataView(fixture.buffer, fixture.byteOffset + at + 32, 4).getUint32(0, true);
+  chunks.set(address, fixture.slice(at + 36, at + 36 + len));
+  at += 36 + len;
+}
+const owner = fixture.slice(at);
+assert.equal(chunks.size, 5);
+
+// The files the records name, served by their reference, as `GET /bytes` does.
+function splitUpdates(body) {
+  const out = [];
+  const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  for (let i = 0; i < body.length; ) {
+    const len = Number(view.getBigUint64(i, true));
+    out.push(body.slice(i + 12, i + 8 + len));
+    i += 8 + len;
+  }
+  return out;
+}
+const files = new Map(
+  [
+    testdata('bootstrap-mainnet-0x3a714899.ssz'),
+    ...splitUpdates(testdata('updates-mainnet-1925-1926.bin')),
+    testdata('summaries-mainnet-15788992.bin'),
+  ].map((f) => [hex(e2s.fileReference(f)), f]),
+);
+
+function source({ drop = [], tamper = [] } = {}) {
+  return {
+    async chunk(address) {
+      const a = hex(address);
+      if (drop.includes(a)) return null;
+      const c = chunks.get(a);
+      if (!c) return null;
+      if (!tamper.includes(a)) return c;
+      const t = c.slice();
+      t[t.length - 1] ^= 1;
+      return t;
+    },
+    async bytes(reference, length) {
+      const f = files.get(hex(reference));
+      return f ? f.slice(0, length) : null;
+    },
+  };
+}
+
+const mainnet = e2s.chain(1);
+const address = (kind, key) => hex(e2s.socAddress(e2s.lc1Identifier(1, kind, key), owner));
+// The finality record's epoch: the one key of kind 17 among the fixture's SOCs.
+const finalityEpoch = (() => {
+  for (let e = 15_788_992 / 32; e < 15_788_992 / 32 + 64; e++) {
+    if (chunks.has(address(KIND.finality, e))) return e;
+  }
+  throw new Error('no finality record in the fixture');
+})();
+// One epoch after the record's: the reader looks at `finality:<E − 1>` first.
+const now = mainnet.genesisTime + ((finalityEpoch + 1) * 32 + 3) * mainnet.secondsPerSlot;
+const opts = { chainId: 1, owner, anchor: { period: 1925, root: ROOT_1925 }, now };
+
+test('the chain table', () => {
+  assert.equal(mainnet.slotsPerPeriod, 8192);
+  assert.equal(mainnet.capellaPeriod, 758);
+  assert.equal(mainnet.weakSubjectivityPeriods, 13);
+  assert.equal(e2s.chain(100).weakSubjectivityPeriods, 3);
+  assert.throws(() => e2s.chain(5), VerifyError);
+});
+
+test('a Bee reference, and a chunk checked under it', () => {
+  // Bee 2.8.3's reference for "hello swarm" (crates/verify/src/bmt.rs).
+  const data = new TextEncoder().encode('hello swarm');
+  const r = e2s.fileReference(data);
+  assert.equal(hex(r), '0xf9335c1f06d729ae3e725352a445fa01a1e9dc20e937f0ef19ab199b1fb2827b');
+  const wire = new Uint8Array(8 + data.length);
+  new DataView(wire.buffer).setBigUint64(0, BigInt(data.length), true);
+  wire.set(data, 8);
+  assert.deepEqual(e2s.checkedFileChunk(wire, r).payload, data);
+  assert.throws(() => e2s.checkedFileChunk(wire, r, 12), VerifyError);
+});
+
+test('a first visit walks from the anchor to the newest finality record', async () => {
+  const r = await sync(e2s, source(), opts);
+  assert.equal(r.from, 'anchor');
+  assert.equal(r.behind, false);
+  assert.equal(r.finality.epoch, finalityEpoch);
+  assert.equal(r.state.period, 1927);
+  assert.equal(r.state.finalizedSlot, 15_788_992);
+  assert.equal(r.state.finalizedRoot, ROOT_1927);
+  assert.ok(r.state.blockNumber > 24_000_000);
+  const s = await checkSummaries(e2s, source(), r.client, opts);
+  assert.equal(s.period, 1927);
+  assert.equal(s.summaries, 1927 - 758);
+  r.client.drop();
+});
+
+test('a returning visit starts from its saved state and reads only what is new', async () => {
+  const first = await sync(e2s, source(), opts);
+  const saved = first.client.save();
+  first.client.drop();
+  // Without the bootstrap and the period updates: the saved state does not need them.
+  const drop = [address(KIND.bootstrap, 1925), address(KIND.update, 1925), address(KIND.update, 1926)];
+  const r = await sync(e2s, source({ drop }), { ...opts, saved });
+  assert.equal(r.from, 'saved');
+  assert.equal(r.state.finalizedRoot, ROOT_1927);
+  r.client.drop();
+});
+
+test('a missing finality record is stepped back over, and the reader says it is behind', async () => {
+  const later = opts.now + 3 * 32 * 12;
+  const r = await sync(e2s, source(), { ...opts, now: later });
+  assert.equal(r.finality.epoch, finalityEpoch);
+  const none = await sync(e2s, source({ drop: [address(KIND.finality, finalityEpoch)] }), opts);
+  assert.equal(none.behind, true);
+  assert.equal(none.state.period, 1926);
+  none.client.drop();
+  r.client.drop();
+});
+
+test('anything not signed by the owner at its address is refused', async () => {
+  await assert.rejects(sync(e2s, source({ tamper: [address(KIND.update, 1925)] }), opts), VerifyError);
+  await assert.rejects(sync(e2s, source(), { ...opts, owner: new Uint8Array(20).fill(7) }), Missing);
+  await assert.rejects(sync(e2s, source(), { ...opts, anchor: { period: 1925, root: ROOT_1927 } }), VerifyError);
+  // A record read under another key is refused by the module.
+  const raw = chunks.get(address(KIND.update, 1926));
+  const wrong = { ...source(), chunk: async () => raw };
+  await assert.rejects(readObject(e2s, wrong, opts, KIND.update, 1925), VerifyError);
+});
+
+test('an anchor past the weak-subjectivity bound is refused', async () => {
+  const late = opts.now + 14 * 8192 * 12;
+  await assert.rejects(sync(e2s, source(), { ...opts, now: late }), Stale);
+});
