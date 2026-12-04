@@ -224,7 +224,7 @@ impl BeaconBlocks {
             "" => None,
             v @ ("phase0" | "altair" | "bellatrix") => {
                 return Err(Unreadable(format!(
-                    "a finalized state of fork {v:?}, before any fork blocks1 reads"
+                    "the node names its finalized state's fork {v:?}, before any fork blocks1 reads"
                 ))
                 .into());
             }

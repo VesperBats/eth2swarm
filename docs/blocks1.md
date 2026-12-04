@@ -402,15 +402,15 @@ period), not from Lodestar's own endpoint (owner, 2026-12-04: the zbox Nimbus st
 depends on it). blocks1 trusts `--beacon` for that state's `block_summary_root`s, as it
 would trust Lodestar's endpoint; verifying them through a light-client header, as `lc1`
 does, is an open point (5 below). This holds for blocks1 alone: `lc1` still reads its
-summaries records from Lodestar's route through the same `--beacon`, so a follower with
-both needs a node that serves it, until lc1 reads the state too. The follower checks each beacon block's
-`execution_payload.block_hash` against the hash of the block it published there (read back
-from the execution node, the last one checked against the state), and the period's
-`block_roots` against the finalized state's `block_summary_root`, before it writes anything.
-The state may lag the block that closes the period by a few epochs; the follower waits for it
-(an hour at most, then it stops and a restart tries again). It waits as long for a
-node that does not answer the chain spec it reads again at a period close; at start-up such a
-node fails the run at once.
+summaries records from Lodestar's route through the same `--beacon`, so a follower with both
+needs a node that serves it, until lc1 reads the state too. The follower checks each beacon
+block's `execution_payload.block_hash` against the hash of the block it published there
+(read back from the execution node, the last one checked against the state), and the
+period's `block_roots` against the finalized state's `block_summary_root`, before it writes
+anything. The state may lag the block that closes the period by a few epochs; the follower
+waits for it (an hour at most, then it stops and a restart tries again). It waits as long
+for a node that does not answer the chain spec it reads again at a period close; at start-up
+such a node fails the run at once.
 
 At start-up the follower checks blocks1's table of the chain (`BeaconEras`: genesis time,
 slot length, Capella's period, each fork's first slot) against the beacon node's

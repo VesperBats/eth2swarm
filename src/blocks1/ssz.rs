@@ -464,7 +464,8 @@ pub fn hash_signed_block(fork: Fork, ssz: &[u8]) -> Result<HashedBlock> {
 /// must be the fork's fixed size.
 pub fn state_summaries(fork: Fork, ssz: &[u8]) -> Result<(u64, Vec<B256>)> {
     // The fixed part up to `historical_summaries`' offset (field 27), in the mainnet preset
-    // (another preset's state is refused by the first-offset check), Capella's fields:
+    // (another preset's state is refused by the length or the first-offset check), Capella's
+    // fields:
     // genesis_time, genesis_validators_root, slot, fork, latest_block_header, block_roots,
     // state_roots, historical_roots (offset), eth1_data, eth1_data_votes (offset),
     // eth1_deposit_index, validators, balances (offsets), randao_mixes, slashings, the two

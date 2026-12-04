@@ -301,7 +301,9 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                         state_missing = missing;
                     }
                     if was_missing && read.is_ok() {
-                        info!("blocks1: period {period}: --beacon's finalized state is back");
+                        info!(
+                            "blocks1: period {period}: --beacon serves its finalized state again"
+                        );
                     }
                     match read {
                         Ok((at, roots)) => {
