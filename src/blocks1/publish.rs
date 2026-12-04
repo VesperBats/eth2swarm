@@ -109,6 +109,15 @@ impl Publisher {
         &self.state
     }
 
+    pub fn chain_id(&self) -> u64 {
+        self.chain_id
+    }
+
+    /// See [`BeaconEras::stop_before`].
+    pub fn stop_before(&mut self, slot: u64) {
+        self.eras.stop_before(slot);
+    }
+
     /// Takes the state a step planned, once the caller has saved it with the step's records.
     pub fn commit(&mut self, state: State) {
         self.state = state;

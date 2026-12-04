@@ -22,8 +22,9 @@ use super::beacon::{BeaconEras, Fork, SLOTS_PER_PERIOD};
 use super::layout::{OriginRecord, origin_id};
 use super::period::{self, BeaconBlocks};
 use super::publish::{File, Planned, Publisher, Record, State};
+use crate::addr::fetch::with_retry;
 use crate::follow::{Block, BoxFuture, Dataset, OpenDataset, Prepared};
-use crate::lc1::source::{BeaconApi, ChainSpec};
+use crate::lc1::source::{BeaconApi, ChainSpec, HttpStatus};
 use crate::sink::{Object, Sink};
 use crate::swarm::bee::Bee;
 use crate::swarm::soc;
@@ -44,11 +45,17 @@ pub struct Blocks1<P> {
     /// `--to` with `--end`: blocks1 ends for good after this block.
     end: Option<u64>,
     publisher: Publisher,
-    beacon: BeaconApi,
-    blocks: BeaconBlocks,
+    /// `--beacon`; `None` for an ended blocks1, which reads nothing more.
+    beacon: Option<Beacon>,
     /// The follower's Ctrl-C ([`OpenDataset::stop`]): it cuts [`Self::end`] short. During a
     /// block it does not, the follower stopping after the block.
     stop: tokio::sync::watch::Receiver<bool>,
+}
+
+/// The beacon node of `--beacon`.
+struct Beacon {
+    api: BeaconApi,
+    blocks: BeaconBlocks,
 }
 
 impl<P: Provider + Clone + 'static> Blocks1<P> {
@@ -56,9 +63,6 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
     /// one its saved state describes. It needs `--beacon`, whose chain must be the one
     /// [`BeaconEras`] describes.
     pub async fn open(o: OpenDataset<'_, P>) -> Result<Self> {
-        let base = o.beacon.context(
-            "blocks1 needs --beacon: its period records are built from a beacon node's blocks",
-        )?;
         let state: State = match o.saved {
             None | Some(serde_json::Value::Null) => State::default(),
             Some(v) => serde_json::from_value(v).context("reading blocks1's saved state")?,
@@ -70,31 +74,103 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                 o.from
             );
         }
-        if state.ended {
+        let mut eras = BeaconEras::for_chain(o.chain_id)?;
+        let mut publisher = Publisher::new(o.chain_id, state)?;
+        if publisher.state().ended {
+            // Nothing more to read: neither --beacon nor its node is needed, and a fork the
+            // node schedules since cannot keep the window's other datasets from running.
             warn!("blocks1 has ended (its end record is out): it publishes nothing more");
+            return Ok(Self {
+                provider: o.provider.clone(),
+                eras,
+                from: o.from,
+                end: o.end,
+                stop: o.stop,
+                publisher,
+                beacon: None,
+            });
         }
-        let eras = BeaconEras::for_chain(o.chain_id)?;
-        let beacon = BeaconApi::new(base.as_str())?;
-        let spec = beacon
+        let base = o.beacon.context(
+            "blocks1 needs --beacon: its period records are built from a beacon node's blocks",
+        )?;
+        let api = BeaconApi::new(base.as_str())?;
+        let spec = api
             .chain_spec()
             .await
             .context("reading the chain spec of --beacon")?;
-        check_eras(&eras, &spec, o.chain_id)?;
-        if state.origin.is_none()
+        if let Some(slot) = check_eras(&eras, &spec, o.chain_id)? {
+            eras.stop_before(slot);
+            publisher.stop_before(slot);
+        }
+        // The route a period record needs, asked now rather than at the first period close.
+        if let Err(e) = api.historical_summaries("finalized").await {
+            if HttpStatus::unserved(&e) {
+                bail!(
+                    "--beacon does not serve /eth/v1/lodestar/states/finalized/\
+                     historical_summaries, which blocks1's period records need (Lodestar \
+                     serves it): {e:#}"
+                );
+            }
+            warn!(
+                "blocks1: --beacon's historical_summaries: {e:#} (asked again at a period close)"
+            );
+        }
+        // `--to` with `--end` off a boundary is found out now, when the block after it is
+        // finalized already, rather than after a whole run.
+        if let Some(to) = o.end
+            && finalized(o.provider).await? > to
+        {
+            let [this, next] = [to, to + 1]
+                .map(|n| with_retry(n, move || crate::chain::fetch_verified_block(o.provider, n)));
+            let (this, next) = (this.await?, next.await?);
+            let period = eras.slot_of(this.header.timestamp)? / SLOTS_PER_PERIOD;
+            check_boundary(&eras, to, period, next.header.timestamp)?;
+        }
+        if publisher.state().origin.is_none()
             && let Some(bee) = o.bee
         {
             refuse_published_origin(bee, o.chain_id, o.signer.address()).await?;
         }
         Ok(Self {
             provider: o.provider.clone(),
-            blocks: BeaconBlocks::new(base.clone(), eras.clone())?,
+            beacon: Some(Beacon {
+                api,
+                blocks: BeaconBlocks::new(base.clone(), eras.clone())?,
+            }),
             eras,
             from: o.from,
             end: o.end,
             stop: o.stop,
-            publisher: Publisher::new(o.chain_id, state)?,
-            beacon,
+            publisher,
         })
+    }
+
+    fn beacon(&self) -> Result<&Beacon> {
+        self.beacon
+            .as_ref()
+            .context("blocks1 has ended: it reads no beacon node")
+    }
+
+    /// Reads the beacon node's fork schedule again, when a block opens a new period: a fork
+    /// scheduled since the start stops blocks1 at the boundary before it.
+    async fn read_forks(&mut self, chain_id: u64) -> Result<()> {
+        let spec = self
+            .beacon()?
+            .api
+            .chain_spec()
+            .await
+            .context("reading the chain spec of --beacon")?;
+        // Against blocks1's own eras, not the ones a stop has changed.
+        if let Some(slot) = check_eras(&BeaconEras::for_chain(chain_id)?, &spec, chain_id)? {
+            if self.eras.fork_at(slot) < Some(Fork::Gloas) {
+                warn!(
+                    "blocks1: --beacon schedules a fork blocks1 does not hash at slot {slot}: blocks1 stops at the period boundary before it"
+                );
+            }
+            self.eras.stop_before(slot);
+            self.publisher.stop_before(slot);
+        }
+        Ok(())
     }
 
     /// The record of `period`, the last block's period, which `next`, a block of a later
@@ -123,7 +199,8 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             last.hash
         );
         let root = self.block_summary_root(period).await?;
-        let (entries, _) = period::build(&self.blocks, &self.eras, period, &root, &held).await?;
+        let blocks = &self.beacon()?.blocks;
+        let (entries, _) = period::build(blocks, &self.eras, period, &root, &held).await?;
         let planned = self.publisher.period(next, period, &entries)?;
         info!("blocks1: period {period} built");
         Ok(planned)
@@ -134,12 +211,15 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
     async fn hashes(&self, first: u64, last: u64) -> Result<BTreeMap<u64, B256>> {
         stream::iter(first..=last)
             .map(|n| async move {
-                let b = self
-                    .provider
-                    .get_block_by_number(BlockNumberOrTag::Number(n))
-                    .await
-                    .with_context(|| format!("block {n}"))?
-                    .with_context(|| format!("the execution node has no block {n}"))?;
+                // About 8,000 calls a period: a dropped connection is retried, not the run's end.
+                let b = with_retry(n, || async {
+                    self.provider
+                        .get_block_by_number(BlockNumberOrTag::Number(n))
+                        .await
+                        .with_context(|| format!("block {n}"))
+                })
+                .await?
+                .with_context(|| format!("the execution node has no block {n}"))?;
                 Ok::<_, anyhow::Error>((n, b.header.hash))
             })
             .buffered(CONCURRENCY)
@@ -156,7 +236,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             as usize;
         let until = tokio::time::Instant::now() + WAIT;
         loop {
-            match self.beacon.historical_summaries("finalized").await {
+            match self.beacon()?.api.historical_summaries("finalized").await {
                 Ok(s) if s.summaries.len() > index => return Ok(s.summaries[index].0),
                 Ok(s) => info!(
                     "blocks1: the finalized state (slot {}) holds {} summaries, period {period} \
@@ -164,6 +244,10 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                     s.slot,
                     s.summaries.len(),
                     index + 1
+                ),
+                Err(e) if HttpStatus::unserved(&e) => bail!(
+                    "--beacon no longer serves historical_summaries, which period {period}'s \
+                     record needs: {e:#}"
                 ),
                 Err(e) => warn!("blocks1: historical_summaries: {e:#}"),
             }
@@ -181,16 +265,12 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
     async fn next_after(&self, to: u64) -> Result<crate::chain::VerifiedBlock> {
         let until = tokio::time::Instant::now() + WAIT;
         loop {
-            let head = self
-                .provider
-                .get_block_by_number(BlockNumberOrTag::Finalized)
-                .await
-                .context("querying the finalized block")?
-                .context("the node reports no finalized block")?
-                .header
-                .number;
+            let head = finalized(&self.provider).await?;
             if head > to {
-                return crate::chain::fetch_verified_block(&self.provider, to + 1).await;
+                return with_retry(to + 1, || {
+                    crate::chain::fetch_verified_block(&self.provider, to + 1)
+                })
+                .await;
             }
             ensure!(
                 tokio::time::Instant::now() < until,
@@ -228,57 +308,28 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
     /// as it was (its state changes only once every file is stored), and a run with the same
     /// `--to` and `--end` ends it.
     async fn end(&mut self, sink: &Sink) -> Result<Vec<Prepared>> {
-        let mut stop = self.stop.clone();
-        tokio::select! {
-            // First: an end with nothing to do (no --end, ended, stopped before --to) returns
-            // before a Ctrl-C is looked at. Any real end asks the node first, so a Ctrl-C
-            // pressed before it abandons it: the user asked to stop. Dropped mid-store, a Bee
-            // writer warns that its uploads stopped.
-            biased;
-            r = self.end_now(sink) => r,
-            Ok(_) = stop.wait_for(|s| *s) => {
-                bail!("interrupted while ending: a run with the same --to and --end ends it")
-            }
-        }
+        unless_stopped(self.stop.clone(), self.end_now(sink)).await
     }
 
     /// The end, when a bounded run has published its last block: the last period's record
     /// and the end record, or an error when `to` does not end a period.
     async fn end_now(&mut self, sink: &Sink) -> Result<Vec<Prepared>> {
-        let state = self.publisher.state();
-        let (Some(to), Some(last), false) = (self.end, state.last, state.ended) else {
+        let Some(to) = end_due(self.publisher.state(), self.end)? else {
             return Ok(Vec::new());
         };
-        if last.number < to {
-            // Stopped before the end (Ctrl-C): a later run goes on.
-            return Ok(Vec::new());
-        }
-        ensure!(
-            last.number == to,
-            "blocks1 cannot end after block {to} (--to with --end): it has published up to \
-             block {} already",
-            last.number
-        );
+        let last = self
+            .publisher
+            .state()
+            .last
+            .context("an end before any block")?;
         info!(
             "blocks1: ending after block {to}, waiting for block {}",
             to + 1
         );
         let next = self.next_after(to).await?;
-        let next_period = self.eras.slot_of(next.header.timestamp)? / SLOTS_PER_PERIOD;
-        if next_period == last.period {
-            // An error, after the other datasets' `finish` (the follower runs them all); blocks1
-            // is resumable.
-            let end_slot = (last.period + 1) * SLOTS_PER_PERIOD;
-            bail!(
-                "blocks1 not ended: it ends on a period boundary, and block {to} does not end \
-                 period {}: block {} is in it too. Run on with a later --to and --end: the \
-                 period's last block is the one before the first block at or after slot \
-                 {end_slot} (unix time {}). Nothing of the end is published.",
-                last.period,
-                to + 1,
-                self.eras.genesis_time + end_slot * self.eras.seconds_per_slot
-            );
-        }
+        // An error, after the other datasets' `finish` (the follower runs them all); blocks1
+        // is resumable.
+        check_boundary(&self.eras, to, last.period, next.header.timestamp)?;
         let mut steps = Vec::new();
         // Planned on a copy: the publisher takes the steps' states only once they are stored.
         let mut planner = self.publisher.clone();
@@ -292,6 +343,73 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         info!("blocks1: ended after block {to}, period {}", last.period);
         Ok(records)
     }
+}
+
+/// `f`, unless the stop flag is or turns true before it is done. An `f` with nothing to wait
+/// for (an end with nothing to do: no --end, ended, stopped before --to) returns before the
+/// flag is looked at. Any real end asks the node first, so a Ctrl-C pressed before it abandons
+/// it: the user asked to stop. Dropped mid-store, a Bee writer warns that its uploads stopped.
+async fn unless_stopped<T>(
+    mut stop: tokio::sync::watch::Receiver<bool>,
+    f: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        r = f => r,
+        Ok(_) = stop.wait_for(|s| *s) => {
+            bail!("interrupted while ending: a run with the same --to and --end ends it")
+        }
+    }
+}
+
+/// The block blocks1 ends after, when this run is to end it: `--end` was given, blocks1 has
+/// not ended, and it published up to `--to` exactly. A run stopped before `--to` (Ctrl-C) ends
+/// nothing, and a later run goes on; one past `--to` cannot end there.
+fn end_due(state: &State, end: Option<u64>) -> Result<Option<u64>> {
+    let (Some(to), Some(last), false) = (end, state.last, state.ended) else {
+        return Ok(None);
+    };
+    if last.number < to {
+        return Ok(None);
+    }
+    ensure!(
+        last.number == to,
+        "blocks1 cannot end after block {to} (--to with --end): it has published up to \
+         block {} already",
+        last.number
+    );
+    Ok(Some(to))
+}
+
+/// Refuses an end after block `to`, of `period`, unless the block after it (at `next_time`)
+/// starts a later period: blocks1 ends on a period boundary.
+fn check_boundary(eras: &BeaconEras, to: u64, period: u64, next_time: u64) -> Result<()> {
+    if eras.slot_of(next_time)? / SLOTS_PER_PERIOD > period {
+        return Ok(());
+    }
+    let end_slot = (period + 1) * SLOTS_PER_PERIOD;
+    bail!(
+        "blocks1 not ended: it ends on a period boundary, and block {to} does not end period \
+         {period}: block {} is in it too. Run on with a later --to and --end: the period's \
+         last block is the one before the first block at or after slot {end_slot} (unix time \
+         {}). Nothing of the end is published.",
+        to + 1,
+        eras.genesis_time + end_slot * eras.seconds_per_slot
+    )
+}
+
+/// The finalized block's number, a failed query retried.
+async fn finalized(provider: &impl Provider) -> Result<u64> {
+    Ok(with_retry(0, || async {
+        provider
+            .get_block_by_number(BlockNumberOrTag::Finalized)
+            .await
+            .context("querying the finalized block")
+    })
+    .await?
+    .context("the node reports no finalized block")?
+    .header
+    .number)
 }
 
 /// Stores `files` (deterministic objects), all before any record.
@@ -313,7 +431,7 @@ async fn store(sink: &Sink, files: Vec<File>) -> Result<()> {
 /// Checks blocks1's static table of the chain against the beacon node's spec: the clock,
 /// Capella's period and every fork's first slot must agree, and the node must schedule no
 /// fork after the last one blocks1 hashes (a new body schema, or Gloas's other branch).
-fn check_eras(eras: &BeaconEras, spec: &ChainSpec, chain_id: u64) -> Result<()> {
+fn check_eras(eras: &BeaconEras, spec: &ChainSpec, chain_id: u64) -> Result<Option<u64>> {
     ensure!(
         spec.chain_id == chain_id,
         "--beacon is a beacon node of chain {}, not {chain_id}",
@@ -339,11 +457,6 @@ fn check_eras(eras: &BeaconEras, spec: &ChainSpec, chain_id: u64) -> Result<()> 
         spec.capella_epoch,
         eras.capella_period
     );
-    ensure!(
-        spec.gloas_epoch.is_none(),
-        "--beacon schedules Gloas (epoch {:?}), which blocks1 does not hash yet",
-        spec.gloas_epoch
-    );
     let scheduled: Vec<u64> = spec.forks.iter().map(|(e, _)| slot(*e)).collect();
     for (fork, first) in &eras.forks {
         ensure!(
@@ -352,18 +465,20 @@ fn check_eras(eras: &BeaconEras, spec: &ChainSpec, chain_id: u64) -> Result<()> 
             fork.name()
         );
     }
-    let newest = eras.forks.last().map_or(0, |(_, s)| *s);
-    if let Some(later) = scheduled.iter().find(|s| **s > newest) {
-        bail!(
-            "--beacon schedules a fork at slot {later}, after {}: blocks1 does not hash its \
-             blocks yet",
-            eras.forks
-                .last()
-                .map_or(Fork::Bellatrix, |(f, _)| *f)
-                .name()
-        );
-    }
-    Ok(())
+    // Gloas, or any fork after the newest blocks1 hashes: blocks1 stops before the first.
+    let newest = eras
+        .forks
+        .iter()
+        .filter(|(f, _)| *f < Fork::Gloas)
+        .map(|(_, s)| *s)
+        .max()
+        .unwrap_or(0);
+    Ok(spec
+        .gloas_epoch
+        .map(slot)
+        .into_iter()
+        .chain(scheduled.into_iter().filter(|s| *s > newest))
+        .min())
 }
 
 /// Refuses a new blocks1 under a key that published one on this chain already: its records
@@ -423,6 +538,10 @@ impl<P: Provider + Clone + 'static> Dataset for Blocks1<P> {
             // Planned on a copy: the publisher takes the steps' states only once they are
             // stored. A period record goes before the header record of the next period's
             // first block.
+            if self.publisher.period_due(&b.header)?.is_some() {
+                let chain_id = self.publisher.chain_id();
+                self.read_forks(chain_id).await?;
+            }
             let mut planner = self.publisher.clone();
             if let Some(p) = planner.period_due(&b.header)? {
                 let planned = self.period(&b.header, p).await?;
@@ -445,6 +564,7 @@ impl<P: Provider + Clone + 'static> Dataset for Blocks1<P> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::publish::Last;
     use super::super::read::{By, Reader};
     use super::*;
     use crate::addr::export;
@@ -548,7 +668,7 @@ mod tests {
     #[test]
     fn the_eras_are_checked_against_the_node() {
         let eras = BeaconEras::mainnet();
-        check_eras(&eras, &mainnet(), 1).unwrap();
+        assert_eq!(check_eras(&eras, &mainnet(), 1).unwrap(), None);
         assert!(check_eras(&eras, &mainnet(), 100).is_err());
         let mut s = mainnet();
         s.genesis_time += 1;
@@ -556,16 +676,93 @@ mod tests {
         let mut s = mainnet();
         s.capella_epoch += 256;
         assert!(check_eras(&eras, &s, 1).is_err());
-        // A fork moved, or one more scheduled after Fulu.
+        // A fork moved is refused.
         let mut s = mainnet();
         s.forks[6].0 += 1;
         assert!(check_eras(&eras, &s, 1).is_err());
+        // Gloas, or any fork after Fulu, is where blocks1 stops: the first of them.
         let mut s = mainnet();
         s.forks.push((500_000, [0; 4]));
-        let e = check_eras(&eras, &s, 1).unwrap_err();
-        assert!(e.to_string().contains("after fulu"), "{e}");
-        let mut s = mainnet();
-        s.gloas_epoch = Some(500_000);
-        assert!(check_eras(&eras, &s, 1).is_err());
+        assert_eq!(check_eras(&eras, &s, 1).unwrap(), Some(500_000 * 32));
+        s.gloas_epoch = Some(450_000);
+        assert_eq!(check_eras(&eras, &s, 1).unwrap(), Some(450_000 * 32));
+    }
+
+    #[test]
+    fn an_end_is_due_at_to_exactly() {
+        let last = |number| Last {
+            number,
+            hash: B256::ZERO,
+            period: 1_700,
+        };
+        let state = |n, ended| State {
+            last: Some(last(n)),
+            ended,
+            ..State::default()
+        };
+        assert_eq!(end_due(&state(10, false), Some(10)).unwrap(), Some(10));
+        // No --end, ended already, nothing published, or stopped before --to: nothing to do.
+        assert_eq!(end_due(&state(10, false), None).unwrap(), None);
+        assert_eq!(end_due(&state(10, true), Some(10)).unwrap(), None);
+        assert_eq!(end_due(&State::default(), Some(10)).unwrap(), None);
+        assert_eq!(end_due(&state(9, false), Some(10)).unwrap(), None);
+        // Published past --to.
+        let e = end_due(&state(11, false), Some(10)).unwrap_err();
+        assert!(e.to_string().contains("up to block 11"), "{e}");
+    }
+
+    #[test]
+    fn an_end_is_on_a_period_boundary() {
+        let eras = BeaconEras::mainnet();
+        let time = |slot: u64| eras.genesis_time + slot * eras.seconds_per_slot;
+        let p = 1_700;
+        let first_of_next = (p + 1) * SLOTS_PER_PERIOD;
+        // The next block in the next period, even after missed slots.
+        check_boundary(&eras, 10, p, time(first_of_next)).unwrap();
+        check_boundary(&eras, 10, p, time(first_of_next + 5)).unwrap();
+        // The next block still in the period.
+        let e = check_boundary(&eras, 10, p, time(first_of_next - 1)).unwrap_err();
+        assert!(e.to_string().contains("does not end period 1700"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_stop_abandons_an_end_that_waits() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        // Nothing to wait for: done before the flag is looked at.
+        tx.send(true).unwrap();
+        assert_eq!(
+            unless_stopped(rx.clone(), async { Ok(1) }).await.unwrap(),
+            1
+        );
+        // An end that waits: abandoned on a flag set before it.
+        let slow = || async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            Ok(2)
+        };
+        assert!(unless_stopped(rx.clone(), slow()).await.is_err());
+        // And on one set during it.
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let set = async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            tx.send(true).unwrap();
+        };
+        let (r, ()) = tokio::join!(unless_stopped(rx, slow()), set);
+        let e = r.unwrap_err();
+        assert!(e.to_string().contains("interrupted while ending"), "{e}");
+    }
+
+    #[test]
+    fn a_stop_before_a_fork_takes_the_earliest() {
+        let mut eras = BeaconEras::mainnet();
+        let fulu = eras.forks.last().unwrap().1;
+        eras.stop_before(fulu + 64_000);
+        eras.stop_before(fulu + 32_000);
+        eras.stop_before(fulu + 96_000);
+        assert_eq!(eras.forks.last(), Some(&(Fork::Gloas, fulu + 32_000)));
+        assert_eq!(eras.fork_at(fulu + 31_999), Some(Fork::Fulu));
+        assert_eq!(
+            eras.forks.iter().filter(|(f, _)| *f == Fork::Gloas).count(),
+            1
+        );
     }
 }

@@ -431,7 +431,7 @@ async fn fetch_with_retry<P: Provider>(
 }
 
 /// Runs `fetch` for block `number` again after the failures [`fetch_with_retry`] retries.
-async fn with_retry<T, F, Fut>(number: u64, mut fetch: F) -> Result<T>
+pub(crate) async fn with_retry<T, F, Fut>(number: u64, mut fetch: F) -> Result<T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T>>,

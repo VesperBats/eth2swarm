@@ -330,8 +330,9 @@ datasets stop at the end of their window, or keep going only as long as their ba
 [explorer-app-plan.md](explorer-app-plan.md), its G1 (a) and (b)):
 
 - **The window ends at a finalized block on a period boundary** (refined in the review of
-  VesperBats/eth2swarm#62): blocks1 publishes on to the last block of the current period,
-  writes that period's `period:<p>` once it is final (up to 27 hours later), then an **end
+  VesperBats/eth2swarm#62): `--to` names the last block of a period and `--end` ends
+  there (blocks1 does not run on to the boundary by itself; a `--to` inside a period ends
+  nothing), and blocks1 writes that period's `period:<p>` once it is final (up to 27 hours later), then an **end
   record** naming the last block, its hash and its period, proven through that period
   record (`blocks1.md`, *`EndRecord`*). A period boundary is not a unit boundary: the blocks
   after the last complete unit are in blocks1 but in no tx1 or addr1 unit. A bounded run with

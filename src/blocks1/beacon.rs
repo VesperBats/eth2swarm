@@ -79,6 +79,16 @@ pub struct BeaconEras {
 }
 
 impl BeaconEras {
+    /// Stops blocks1 before `slot`, the first slot of a fork it does not hash (Gloas, or any
+    /// later fork a beacon node schedules): it then takes no block of the period that fork
+    /// starts in, and ends at the boundary before it. Kept as a Gloas entry.
+    pub fn stop_before(&mut self, slot: u64) {
+        if self.fork_at(slot) < Some(Fork::Gloas) {
+            self.forks.retain(|(_, s)| *s < slot);
+            self.forks.push((Fork::Gloas, slot));
+        }
+    }
+
     pub fn mainnet() -> Self {
         let epoch = |e: u64| e * 32;
         Self {

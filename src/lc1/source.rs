@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use alloy::primitives::B256;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use reqwest::header::{ACCEPT, HeaderValue};
 
 pub use ethswarm_verify::chain::ChainSpec;
@@ -105,7 +105,10 @@ impl BeaconApi {
             .with_context(|| format!("GET {url}"))?;
         let status = resp.status();
         if !status.is_success() {
-            bail!("GET {url}: {status} {}", error_body(resp).await);
+            let body = error_body(resp).await;
+            return Err(
+                anyhow::Error::new(HttpStatus(status)).context(format!("GET {url}: {body}"))
+            );
         }
         Ok(resp)
     }
@@ -172,6 +175,7 @@ impl BeaconApi {
 
     /// Lodestar only: `historical_summaries` of the state `state_id` (a slot, a state root,
     /// `finalized`) with the branch to its state root.
+    /// Lodestar's `historical_summaries`, with a proof against the state root.
     pub async fn historical_summaries(&self, state_id: &str) -> Result<StateSummaries> {
         let data = self
             .data(&format!(
@@ -179,6 +183,29 @@ impl BeaconApi {
             ))
             .await?;
         StateSummaries::from_json(&data)
+    }
+}
+
+/// A beacon node's answer other than success, kept typed in the error chain so that a caller
+/// can tell a route the node does not serve (404, 405, 501) from one that failed.
+#[derive(Debug)]
+pub struct HttpStatus(pub reqwest::StatusCode);
+
+impl std::fmt::Display for HttpStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for HttpStatus {}
+
+impl HttpStatus {
+    /// Whether `e` says the node has no such route.
+    pub fn unserved(e: &anyhow::Error) -> bool {
+        e.chain().any(|c| {
+            c.downcast_ref::<Self>()
+                .is_some_and(|s| matches!(s.0.as_u16(), 404 | 405 | 501))
+        })
     }
 }
 

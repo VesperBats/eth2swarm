@@ -3,7 +3,8 @@
 //!
 //! The beacon blocks are untrusted input and are checked before anything is built from them:
 //! the period's block roots, rebuilt from the blocks, must hash to the period's
-//! `block_summary_root` (from `historical_summaries`, which the caller verified), and every
+//! `block_summary_root` (from `historical_summaries` of the finalized state; the follower
+//! takes it from `--beacon`, which blocks1 trusts for that root for now), and every
 //! block the dataset holds must be the execution block its beacon block names.
 
 use std::collections::BTreeMap;

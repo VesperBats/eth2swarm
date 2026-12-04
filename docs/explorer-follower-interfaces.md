@@ -42,9 +42,9 @@ Rules every dataset keeps:
   record stops the run before it is saved.
 - **Write-once records in an export**: a dataset built for `--out` gets no Bee node, so it
   cannot check that its key has not published the same records already. `addr-upload`
-  checks addr1's origin before a fresh upload and nothing else yet: a dataset whose records
-  are write-once (an origin, heads by index) adds its own check there in the PR that adds
-  the dataset.
+  checks the origin of addr1 and of blocks1 before a fresh upload (`origin_identifier`): a
+  dataset whose records are write-once (an origin, heads by index) adds its own check there
+  in the PR that adds the dataset.
 - **Batches**: one batch set per dataset, given with `--batch`/`--lower-batch` per dataset,
   never a node's first usable batch (on bee-factory alone a missing `--batch` takes it, for
   one dataset at most); a batch named for two datasets is refused; every batch immutable
@@ -85,7 +85,8 @@ pub trait Dataset: Send {
     /// The first block it still needs. A per-unit dataset (tx1, addr1) that stopped inside a
     /// unit returns the unit's first block, so it sees the whole unit again; the follower
     /// fetches from the smallest over all datasets and hands a block only to the datasets
-    /// that still need it.
+    /// that still need it. `u64::MAX` once it has ended for good (blocks1's end record): the
+    /// follower stops when every dataset of the window has ended.
     fn resume_from(&self) -> u64;
     /// Publishes the deterministic objects `block` adds, through `sink`, and returns the
     /// records to write ahead for it (often none: tx1 and addr1 publish per 64-block unit).

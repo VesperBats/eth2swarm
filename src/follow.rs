@@ -85,7 +85,9 @@ fn checked(dataset: &str, records: Vec<Prepared>) -> Result<Vec<Prepared>> {
 pub trait Dataset: Send {
     /// "blocks1", "tx1", …: its section of the state file and its export subdirectory.
     fn name(&self) -> &'static str;
-    /// The first block it still needs: blocks before it are not handed to it.
+    /// The first block it still needs: blocks before it are not handed to it. `u64::MAX` once
+    /// it has ended for good (blocks1's end record): it is handed no block, and the follower
+    /// stops when every dataset of the window has ended.
     fn resume_from(&self) -> u64;
     /// Publishes the deterministic objects `block` adds and returns the records to write
     /// ahead for it. Its objects are stored when the future resolves, except those of a
@@ -788,6 +790,12 @@ pub async fn cli<P: Provider + Clone + 'static>(
         names.push(n.clone());
     }
     names.sort_by_key(|n| ORDER.iter().position(|o| o == n));
+    // Only blocks1 has an end yet: --end without it would end nothing.
+    ensure!(
+        !args.end || names.iter().any(|n| n == "blocks1"),
+        "--end ends blocks1, which is not among --datasets {names:?}: no dataset of this run \
+         has an end yet"
+    );
     check_batches(
         &names,
         &args.batches,
