@@ -16,9 +16,10 @@ Pages: **home** (the newest 10 blocks) → **block** → **transaction** → **a
 
 ## Summary
 
-- **Hash routing** (`#/block/123`): the same build works under `eth2swarm.eth.limo`, under
-  `/bzz/<ref>/` on any Bee node or gateway and from a local file, because nothing but the
-  fragment changes and the fragment never reaches a server.
+- **Hash routing** (`#/block/123`): the same build works under `eth2swarm.eth.limo` and
+  under `/bzz/<ref>/` on a Bee node, because nothing but the fragment changes and the
+  fragment never reaches a server. Under `/bzz/<ref>/` the page shares its origin with every
+  other Swarm site of that node, so it keeps nothing in the browser there.
 - **Every link names data the reader can find without a search.** A block link is its
   number; a transaction link is its hash plus the block and position the page that made
   the link already verified; an address link is the address. A bare transaction hash is
@@ -30,11 +31,12 @@ Pages: **home** (the newest 10 blocks) → **block** → **transaction** → **a
   period updates → finality record → execution block hash → blocks1 header (parent walk, or
   a period proof once its period is closed) → body and receipts against the header's roots
   → tx1 and addr1 entries checked against the body and receipts.
-- **Public gateways work** for reading (the Swarm Foundation gateway answers `/chunks`,
-  `/bytes` and `/soc` with `Access-Control-Allow-Origin: *`, *measured*), at the cost of
-  privacy; a local Bee or `antd` is opt-in.
-- **Gaps** (*Gaps and proposed dataset changes*): no way to tell the end of the fixed week
-  from a slow follower, a verified row of an address list costs a whole block body, no
+- **The public gateway works for data, not for the site:** it serves existing chunks,
+  SOCs (through `/chunks`) and files with `Access-Control-Allow-Origin: *`, at 0.3 to 17 s
+  a read (*measured*), and redirects the explorer's own `/bzz/<ref>/` to a "forbidden"
+  page until the site is reviewed. A local Bee or `antd` is opt-in.
+- **Gaps** (*Gaps and proposed dataset changes*): the week becomes unreadable once the
+  follower and its lc1 records stop, a verified row of an address list costs a whole block body, no
   lookup by block hash, and addr1 and tx1 cannot prove a miss. Each is a proposal for the
   owner; none changes a dataset branch here.
 - **Push is optional:** Swarm pubsub (BPS) can announce new lc1 records the moment they are
@@ -48,20 +50,40 @@ Pages: **home** (the newest 10 blocks) → **block** → **transaction** → **a
 
 | Entry | URL | Notes |
 |---|---|---|
-| ENS through eth.limo | `https://eth2swarm.eth.limo/` | eth.limo resolves the name's Swarm contenthash and serves the manifest (its documentation lists Swarm among the protocols it serves). Observed on another `.eth.limo` site: `Cache-Control: max-age=300`, `Access-Control-Allow-Origin: *`, a CSP of `frame-ancestors 'self'` only, so wasm and cross-origin fetches are not restricted. Whether Swarm sites get the same headers is checked in M8. |
-| A Bee node's or gateway's `/bzz` | `https://api.gateway.ethswarm.org/bzz/<ref>/`, `http://localhost:1633/bzz/<ref>/` | The manifest's index document is `index.html`. The page sits below a path, not at the root. |
+| ENS through eth.limo | `https://eth2swarm.eth.limo/` | An origin of its own. eth.limo resolves the name's Swarm contenthash and serves the manifest: `justdeploy.eth.limo`, a Swarm site, came back `200`, `text/html`, with a CSP of `frame-ancestors 'self'` only, so wasm and cross-origin fetches are not restricted, and with `swarm-feed-index`, so eth.limo resolves a feed manifest too (*measured* 2026-12-04). |
+| A Bee node's `/bzz` | `http://localhost:1633/bzz/<ref>/` | The manifest's index document is `index.html`. The page sits below a path, not at the root, and **on the node's origin, shared with every other Swarm site** opened through it (*Shared origins*). |
+| The public gateway's `/bzz` | `https://api.gateway.ethswarm.org/bzz/<ref>/` | Not usable until the site is reviewed: for an unreviewed site the gateway answers `302` to `https://bzz.link/forbidden?hash=<ref>` (*measured* with `justdeploy.eth`'s manifest, 2026-12-04). Shared origin as above once allowed. |
 | ENS-aware browsers | `eth2swarm.eth` | Native `.eth` resolution in browsers is mostly for IPFS; Swarm support is not assumed. `ens://` is not a scheme any browser handles. |
-| A file | `file:///…/index.html` | For development; IndexedDB and workers work, wasm from `file:` needs a flag in some browsers. |
+| A dev server | `http://localhost:<port>/` | For development. `file:` does not work: Chrome refuses module scripts and `new Worker()` from `file:` without a flag. |
 
 The manifest holds `index.html`, the JavaScript bundle, the wasm module and a favicon, all
 referenced with **relative** URLs so that every entry above loads them.
+
+**The code is as trusted as whoever serves it.** No browser checks a `/bzz/<ref>/` response
+against `<ref>`, so the page's own code, the anchor in it included, is what eth.limo or the
+node serves. The data node needs no trust (every read is verified); the site's server does.
+This is the follower plan's "exactly as trusted as the code", with the server named.
+
+### Shared origins
+
+IndexedDB is per origin. `eth2swarm.eth.limo` is the
+app's alone; `http://localhost:1633`, or a gateway's host, serves every Swarm site under
+`/bzz/…`, and any of them could read the lookup history from the stores below, plant a
+"verified" header and body, rewrite the trust state, or point the saved data node at itself.
+
+So the app persists only on an origin of its own. When its path starts with `/bzz/`, the
+same test the data-node choice uses, it keeps everything in memory: every visit is a first
+visit from the HTML anchor, nothing is written to IndexedDB, and nothing is read from it.
+That costs the first-visit sync (up to 13 period updates) on every load, and the cache of
+verified data lasts one page session.
 
 ### Which Bee API the app reads from
 
 The site's origin is not necessarily a Bee API (eth.limo serves the site but is not assumed
 to proxy `/chunks`). The app chooses its data node in this order:
 
-1. A `node=` URL parameter or the setting saved in IndexedDB.
+1. The setting saved in IndexedDB (on an origin of its own), or a `node=` URL parameter
+   the user has accepted for this session (*Routes*).
 2. The page's own origin, if it was loaded from `…/bzz/<ref>/` (a Bee node or a gateway
    that serves `/bzz` usually serves `/chunks` and `/bytes` too): one `GET /health` (or a
    known chunk) decides.
@@ -77,14 +99,24 @@ same-origin and needs neither.
 
 | | Public gateway | Local Bee or `antd` |
 |---|---|---|
-| Reads (`/chunks`, `/bytes`, `/soc`) | yes, CORS `*` (*measured* 2026-12-03) | yes, with CORS configured |
-| A missing chunk | `404` in about 0.4–0.5 s (*measured*, two requests) | a retrieval timeout, seconds; why the reader avoids probing |
+| Reads | `/chunks` (content-addressed chunks and SOCs) and `/bytes`: `200`, CORS `*`; `/soc/<owner>/<id>` answered `404` for a SOC that `/chunks` served, so the app reads SOCs through `/chunks` (*measured* 2026-12-04) | yes, with CORS configured |
+| Time for a read that exists | 0.3 to 17 s, the same chunk 10.8 s and then 2.3 s on repeats: no reliable cache (*measured*, seven reads) | about a retrieval |
+| A missing chunk | `404` in 0.4 to 1.5 s (*measured*, four reads), faster than any hit, so the gateway may give up before a full retrieval: a miss there says less about absence than on a node | a retrieval timeout, seconds; why the reader avoids probing |
 | Privacy | the operator sees every address read, so which block, transaction bucket and address bucket a user opens | the node's neighbourhoods see single chunks only |
 | Rate limits | unknown; the app keeps at most 16 requests in flight | none |
-| Trust | none needed: every chunk is verified | none needed |
+| Trust for data | none needed: every chunk is verified | none needed |
 
 The fragment-only routing means eth.limo does not see which page a user is on; the data
 node still does, because it serves the reads.
+
+The gateway's latency is what shapes the reads below: every page batches its reads into as
+few sequential round trips as it can, reads whole files with one `/bytes` request, and shows
+what it has verified while the rest arrives.
+
+A node other than loopback over plain `http:` (the nuc, a DAppNode Bee on the LAN) is mixed
+content on an `https:` page: browsers block it, and Chrome lets some local targets through
+only after the Local Network Access permission. Such a node works for a page it serves
+itself; the settings panel says so.
 
 ## Routes
 
@@ -102,9 +134,21 @@ prefix that differs per entry point.
 | `#/settings` | data node, anchor in use, cache | |
 
 Global parameters, on any route: `node=<url>` (the data node) and `anchor=<period>:<root>`
-(the escape hatch of the follower plan: a checkpoint the user trusts). An `anchor=` in a
-link is never applied silently: the app shows it next to the anchor it holds and asks,
-because a link is anyone's.
+(the escape hatch of the follower plan: a checkpoint the user trusts). Neither is applied
+silently, because a link is anyone's: the app shows the value next to the one it holds and
+asks. A `node=` from a link would otherwise send every read of the session to a node the
+link's author chose, who then sees each lookup and can withhold records the app cannot tell
+from absence; once accepted it holds for that session only and is never saved.
+
+**Which checkpoint.** lc1 publishes one bootstrap per period, for the finalized header in
+`summaries:<p>` (lc1, *Identifiers*), so only that block's root resolves. The dialog reads
+`bootstrap:<p>` for the newest period, shows its slot, and asks the user for the root at
+that slot from a source they trust; the slot is unverified at that point, the root is what
+they compare.
+
+**Range check before any read.** A block number above the newest published block or below
+the window's start (`b` of a hint, or a typed `#/block/<n>`) names a header that does not
+exist, and its read is a timeout on a real node: the page says so without reading.
 
 Input in the search box: a decimal number is a block; `0x` and 64 hex digits a transaction
 hash (a block hash is not supported, *Gaps*); `0x` and 40 hex digits an address, shown in
@@ -154,9 +198,14 @@ header: block number `F`, its hash and timestamp.
 3. Check `hdr:<F>`'s hash against `F`'s, then each `parent_hash` down the list.
 
 If `hdr:<F>` is missing, the follower has not published it yet (it publishes after
-finality, so usually by seconds to minutes): the page shows the newest 10 below the
-previous finality record's `F'` (`finality:<E − 2>`, about 32 blocks earlier), which it
-verifies the same way, and retries `F` in the background. The home page shows number,
+finality, so usually by seconds to minutes, longer while it catches up after being down).
+The page then searches back over the finality records it can read, with `newest_update`'s
+steps (`E − 2`, `E − 3`, `E − 5`, … then bisecting), for the newest `F_k` whose
+`hdr:<F_k>` exists, shows the 10 blocks below it, and retries `F` in the background. Each
+miss is a timeout on a real node, so a follower `d` epochs behind costs about
+`2·log2(d)` reads. blocks1 may hold blocks above `F_k`, but none has a verified header above
+it to walk from: while the follower is behind, home shows up to an epoch less than is
+published. If no finality record within reach names a published block, see G1. The home page shows number,
 hash, age, gas used, base fee and fee recipient, all from the header; a transaction count
 would need the body and is left out (*Gaps*).
 
@@ -184,8 +233,9 @@ Cost: the header and its proof, then about 72 chunks in two requests.
 
 **With the hint** (`b`, `i`): read and verify block `b` as above (from the cache when the
 user came from the block page), take transaction `i`, and accept only if keccak256 of its
-EIP-2718 encoding is the hash in the route. A wrong hint is an error, not a fallback to
-something else; the page then tries tx1.
+EIP-2718 encoding is the hash in the route. The page never shows the transaction at
+(`b`, `i`) under another hash: it notes that the hint was wrong and resolves the hash
+through tx1, as if there had been no hint.
 
 **Without it:** tx1 (tx-index.md, *Client lookup*):
 
@@ -231,7 +281,7 @@ addr1 (address-index.md, *Client lookup*), with tx1's head arithmetic for its he
 
 The balance needs state1 (M5); until then the page shows history only.
 
-Cost: a cold lookup of about 10–13 descriptors and buckets (40–65 KB) in two round trips,
+Cost: a cold lookup of about 10–13 descriptors and buckets (about 30–40 KB) in two round trips,
 plus a body (about 42 chunks) per block shown, which is the expensive part (*Gaps*, G2).
 
 ## Verification: every hop back to the anchor
@@ -244,10 +294,11 @@ anchor (HTML config, or IndexedDB state)
            └─ execution header (F, hash)            in the light-client header
               ├─ blocks1 hdr:<F>                    keccak(header RLP) = hash
               │  └─ parent walk / group files       hdr:<n> for an open period
-              └─ lc1 summaries:<P>                  branch to the finalized state_root
+              └─ lc1 summaries:<q>                  branch to the finalized state_root
                  └─ historical_summaries[p − 758]
                     └─ blocks1 period:<p> entry     roots branch + execution branch → hdr:<n> hash
-                                                    (closed periods)
+                                                    (closed periods; the summaries record
+                                                    of the finalized header's period)
 header n
   ├─ body file     → transactionsRoot, ommersHash, withdrawalsRoot
   ├─ receipts file → receiptsRoot, logsBloom
@@ -268,7 +319,7 @@ As the follower plan's *Trust anchor in the browser*, with lc1's record names:
   13 updates of about 9 chunks each, fetched in parallel, verified in order, about 0.1 s of
   BLS each in the worker (M7 spike). An anchor older than the chain's bound is refused
   with the paste-a-checkpoint dialog.
-- **Returning visit:** first check the stored state's age against the chain's
+- **Returning visit** (an origin of its own only, *Shared origins*): first check the stored state's age against the chain's
   weak-subjectivity bound (from the wasm module's chain table: 13 periods on mainnet, much
   shorter on Gnosis). State older than that is not used: the app starts over from the
   shipped anchor, if that is within the bound, or asks for a checkpoint. Otherwise it
@@ -321,10 +372,14 @@ are released.
 ### Verifying a header
 
 For block `n` with slot `s` (from its timestamp) and period `p = s / 8192`
-(blocks1, *Reading a header*):
+(blocks1, *Reading a header*; the blocks1 spec is `docs/blocks1.md` on the nuc's branch
+`claude/project-thread-uzmp1j`, not in a PR yet):
 
-- **Closed period** (`p − 758 < len(historical_summaries)`): read `summaries:<P>` once per
-  period (21 chunks, cached), and verify it through the finality update it carries (signed
+- **Closed period** (`p − 758 < len(historical_summaries)`): read `summaries:<q>` once per
+  period, where `q` is the period of the finalized header the light client holds (that
+  record exists by construction, since the finality update that finalized the header is what
+  makes lc1 write it, while `summaries:<P>` for the clock's period is missing for the first
+  13 minutes of every period and through a stall) (21 chunks, cached), and verify it through the finality update it carries (signed
   by a committee the light client holds) and the branch to that update's finalized
   `state_root`, then `period:<p>` and the one 4 KB leaf of its proofs file with
   the path above it (three chunks, read with `/chunks` and verified link by link, because the
@@ -365,13 +420,14 @@ wasm module's chain table, not from the config. A release with a fresh anchor is
 manifest and a new ENS contenthash, so a transaction by the name's owner at least every 13
 periods (follower plan, decision 8). An ENS contenthash that names a Swarm feed manifest
 would let a release go out without an ENS transaction, at the cost of trusting the feed's
-key for the code; whether eth.limo resolves a feed manifest is untested. Proposed: one ENS
+key for the code; eth.limo resolves feed manifests (`justdeploy.eth.limo` answers with
+`swarm-feed-index`, 2026-12-04). Proposed: one ENS
 update per release, as the simpler trust story.
 
 ## Caching in IndexedDB
 
-Everything stored is verified first; nothing unverified is cached, and no miss is cached
-beyond the page view.
+On an origin of its own only (*Shared origins*). Everything stored is verified first;
+nothing unverified is cached, and no miss is cached beyond the page view.
 
 | Store | Key | Holds | Kept |
 |---|---|---|---|
@@ -381,19 +437,21 @@ beyond the page view.
 | `files` | Swarm reference | bodies, receipts, group files, verified by their reference | LRU, 100 MB |
 | `index` | SOC address | tx1 and addr1 descriptors, origins, buckets, verified by SOC signature | descriptors and origins forever, buckets LRU (they are immutable, so a cached bucket is never wrong) |
 | `heads` | (chain, dataset, owner) | the newest head read | replaced as it moves; a release with another owner or chain never sees another index's head |
-| `settings` | key | data node, role filter | always |
+| `settings` | key | data node chosen in the settings panel (never one from a link), role filter | always |
 
-The app asks for persistent storage (`navigator.storage.persist()`), so the browser keeps
+The main thread asks for persistent storage (`navigator.storage.persist()`, a window API), so the browser keeps
 the trust state; if it is evicted the next visit is a first visit again. Block and
 transaction pages of the same block share the cached body and receipts.
 
 ## Code layout in the browser
 
-- **Main thread:** routing, rendering, the settings panel and the Local Network Access
-  prompt.
-- **One Web Worker:** bee-js for the reads (`/chunks`, `/bytes`), a request queue with at
+- **Main thread:** routing, rendering, the settings panel, the Local Network Access
+  prompt and `navigator.storage.persist()`.
+- **One Web Worker:** the reads (`/chunks`, `/bytes`), a request queue with at
   most 16 in flight and a byte budget: each response is read as a stream and dropped once
-  it passes its object's cap (4,104 bytes for a chunk; for a file the size the reader
+  it passes its object's cap (4,201 bytes for a SOC read through `/chunks`,
+  `identifier ‖ signature ‖ span ‖ payload` as `Bee::get_chunk` caps it; 4,104 where the
+  reader asks for a content-addressed chunk, such as the proofs file's tree; for a file the size the reader
   expects of its kind, e.g. 16 MiB for a body or receipts file, as `get_bytes`'s
   `max_len` in `src/swarm/bee.rs`), and at most 64 MiB is in flight over all requests,
   so an oversized answer cannot exhaust the worker before its reference is checked. The
@@ -404,7 +462,10 @@ transaction pages of the same block share the cached body and receipts.
   `verify_header` (period entry or parent link), `check_body`, `check_receipts`,
   `tx_hash`, `recover_sender`, `tx1_cover` / `addr1_cover` (the cover and `resolve` math),
   `tx1_bucket` / `addr1_bucket` (decode a bucket and select by fingerprint). It does no I/O.
-  bee-js's own SOC check is not relied on.
+  bee-js's own SOC check is not relied on. If bee-js's chunk and data downloads return
+  whole buffers rather than a stream (checked in M7a), the worker uses `fetch` and a stream
+  reader directly: three `GET` endpoints whose answers the wasm module verifies itself need
+  little from a client library.
 
 The record codecs and cover math live in this repository's binary crate today, with
 alloy, tokio and reqwest. M7 needs them in a crate that builds for `wasm32-unknown-unknown`
@@ -417,13 +478,13 @@ Proposals only: the dataset branches belong to M2, M3, M4 and M6.
 
 | # | Gap | Effect on the app | Proposal |
 |---|---|---|---|
-| G1 | **The end of the fixed week is not recorded.** blocks1 has no head; tx1's and addr1's heads stop moving when the follower stops. | After the week, `F` lies beyond the dataset: home finds no `hdr:<F>` and cannot tell "behind" from "ended", and the head arithmetic overshoots into misses (seconds each on a real node). | blocks1 **end record** (kind 15, the last of blocks1's range): `eth:<chain>:blocks1:end` with the last block and its hash, written once when the window ends. The app reads it only after a miss at `F`. The heads of tx1 and addr1 follow from its block number. M11's retention field can absorb it. |
-| G2 | **One transaction costs the whole block** (blocks1 open point 2). | A tx page reads about 72 chunks; an address page about 42 per row it verifies, 1,000 chunks for 25 rows from 25 blocks. | Raise blocks1 open point 2 for the explorer: transaction offsets and trie nodes in a second header record version, 11–23 KB per transaction and as much for its receipt (address-index.md, *Verification data*). Until then the address page verifies on screen only, in the background. |
+| G1 | **The week is not readable after the follower stops.** lc1 is a dataset of the same follower and acts only when handed a block, so its finality records stop with it. | About 51 minutes (8 epochs) after the stop, *Getting `F`* fails on every page. If lc1 kept running instead, `F` would lie beyond the dataset with no headers to walk from, and the week's last, still open period (up to 27 hours) would have no path to the anchor until its `period:<p>` record, which a stopped follower never writes. And a frozen lc1 fails first visits 13 periods after its last record. | Three parts. (a) **lc1 keeps publishing** on its own clock (finality, period updates, summaries, bootstraps: about 260 chunks a day) for as long as the explorer should open, and blocks1 writes the last `period:<p>` once that period is final. (b) A blocks1 **end record** (kind 15, the last of blocks1's range), `eth:<chain>:blocks1:end`: the last block, its hash, and the epoch `e` whose `finality:<e>` finalizes it. The app reads it when no finality record within reach names a published block; it then reads `finality:<e>` by name, so the last block's hash comes from the light client, not the owner's word, and the last open period is walked from it. (c) Without (a), an "ended dataset" mode that says how long first visits keep working. M11's retention field can absorb (b). |
+| G2 | **One transaction costs the whole block** (blocks1's open point on a single transaction without the whole body). | A tx page reads about 72 chunks; an address page about 42 per row it verifies, 1,000 chunks for 25 rows from 25 blocks. | Raise blocks1 open point 2 for the explorer: transaction offsets and trie nodes in a second header record version, 11–23 KB per transaction and as much for its receipt (address-index.md, *Verification data*). Until then the address page verifies on screen only, in the background. |
 | G3 | **No lookup by block hash.** | A pasted block hash is refused. | A `blockhash` tx1-style index (hash → number), or a SOC per block `eth:<chain>:blocks1:hash:<h>` naming the number (one chunk per block, 1.4 % on top of blocks1). Low priority. |
 | G4 | **Misses and completeness are not provable** (tx1, addr1), **`TRACE` is not verifiable**. | Shown as such (*What is not proven*). | None for the explorer; completeness-proofs.md is the long road. |
 | G5 | **tx1 and addr1 lag blocks1 by up to one unit** (about 13 minutes). | A brand-new transaction is not found by hash alone. | None: links carry `b`/`i`, and the miss message says the index lags. |
 | G6 | **Transaction count is not in the header.** | Home shows no count without 10 body reads. | None proposed; a count in a later header record version, if the owner wants it on home. |
-| G7 | **lc1 finality records stop while finality stalls** (lc1 open point 3). | `F` stops; the app keeps showing the last finalized blocks, and says how old they are. | lc1's own clock, as lc1 proposes, if it matters before M10. |
+| G7 | **lc1 finality records stop while finality stalls** (lc1's open point on lc1 acting only when handed a block). | `F` stops; a visitor who already has an `F` keeps seeing the last finalized blocks, with their age; after 8 epochs a new visitor has none (as in G1). | lc1's own clock, as lc1 proposes, if it matters before M10. |
 | G8 | **Balances need state1** (M5). | The address page shows history only. | As planned: balances after the block and transaction explorer. |
 | G9 | **The readers are not wasm-ready.** | M7 has nothing to build from for blocks1 and tx1. | Decision 3. |
 | G10 | **No block-level access lists (BALs, EIP-7928) yet.** Glamsterdam brings them; on Sepolia since 2026-10-06, mainnet expected in 2026 Q4, not scheduled. | Nothing now. | Future, *BALs*, below. |
@@ -443,8 +504,8 @@ on them (a slice per block from its BAL, reads carried to the head by applying B
 the explorer they would be:
 
 - **A blocks1 file per block,** referenced from a later header record version, verified by
-  its hash against the header like the body. About 92 KiB compressed, some 23 chunks a block
-  (state-on-swarm.md, *Measurements*), a third on top of blocks1.
+  its hash against the header like the body. About 92 KiB compressed (state-on-swarm.md,
+  *Numbers*, *Measured*), some 23 chunks a block (*Options*), a third on top of blocks1.
 - **Balances at the head:** state1 read at a block a few behind, then the BALs up to the
   newest block applied in wasm, each checked against its header.
 - **A live address page:** a watched address that appears in a new block's BAL gets its new
@@ -471,7 +532,12 @@ Within M7 and M8 of the follower plan:
 4. **M8b:** address page with background verification; settings with the anchor dialog and
    the local-node opt-in.
 5. **M8c:** the manifest upload and its ENS contenthash, on Swarm mainnet with M9; checked
-   through eth.limo, the public gateway and a local node.
+   through eth.limo, a local node, and the public gateway once the site is reviewed. The
+   manifest needs a batch of its own (`.claude/agent/postage.md`): proposed to the owner,
+   never bought here, immutable, with a lifetime that covers the time the ENS name points
+   at the release, and stamped again by every release with a fresh anchor (a few chunks:
+   the HTML, the bundle, the wasm module of about 33 KB gzipped). The follower plan's batch
+   table has no row for it yet.
 
 ## Owner decisions
 
@@ -481,19 +547,30 @@ Within M7 and M8 of the follower plan:
 3. **Where the wasm readers live:** a new no-I/O crate in this repository (proposed: the
    formats are specified and tested here), or in Myotis next to `myotis-addr1`, under
    Myotis's review rules.
-4. **Dataset proposals G1–G3:** G1 for the first week run (proposed: without it, the app
-   cannot tell an ended week), G2 after it, G3 not now.
-5. **Releases:** one ENS contenthash update per release (proposed), or a feed manifest.
+4. **Dataset proposals G1–G3:** G1 for the first week run (proposed: lc1 kept running
+   after the week, for as long as the explorer should open, and the end record; without
+   them the week is unreadable within an hour of the stop), G2 after it, G3 not now.
+5. **Releases:** one ENS contenthash update per release (proposed), or a feed manifest,
+   which eth.limo resolves (`justdeploy.eth` is one) at the cost of trusting the feed's key
+   for the code.
 6. **Push over Swarm pubsub:** with M10 (proposed), or already in M8 with a broker on the
    DAppNode Bee once Bee 2.8.4 is released.
 
 ## Sources
 
-- Public gateway: `GET` on `/chunks`, `/bytes`, `/soc`, `/feeds`, `/bzz` against
-  `https://api.gateway.ethswarm.org`, 2026-12-03: every one `404` for a missing object with
-  `Access-Control-Allow-Origin: *`, in 0.37 s and 0.53 s for the two that were timed.
+- Public gateway, `https://api.gateway.ethswarm.org`, cold reads from the zbox:
+  - 2026-12-03, missing objects: `/chunks`, `/bytes`, `/soc`, `/feeds`, `/bzz` all `404`
+    with `Access-Control-Allow-Origin: *`, 0.37 s and 0.53 s for the two timed.
+  - 2026-12-04, existing objects from `justdeploy.eth` (contenthash
+    `587879f3…90bfdf` from eth.limo's DNS-over-HTTPS, a feed manifest): `/chunks/<manifest
+    root>` `200`, 392 bytes, in 2.4 s and 5.4 s; `/bytes/<manifest>` `200`, 384 bytes, in
+    0.35 s and 6.1 s; the feed's update 2 as a SOC through `/chunks/<SOC address>` `200`,
+    145 bytes, in 17.1 s, 10.8 s, 4.8 s and 2.3 s; the same SOC through
+    `/soc/<owner>/<id>` `404` in 11.4 s and 1.5 s; `/bzz/<manifest>/` `302` to
+    `https://bzz.link/forbidden?hash=…` in 5.1 s; a missing chunk `404` in 0.83 s.
 - eth.limo: [What is eth.limo?](https://eth-limo.gitbook.io/documentation/introduction/what-is-eth.limo)
-  lists Swarm; headers taken from a `GET` of `vitalik.eth.limo`.
+  lists Swarm; `justdeploy.eth.limo` served `200 text/html` with `swarm-feed-index` and
+  `content-security-policy: frame-ancestors 'self'`, 2026-12-04.
 - pubsub-js: `ethersphere/pubsub-js` branches `feat/v1.0.0`, `feat/v2.0.0` (PRs 1 and 2,
   open), README and `package.json` (`swarm-pubsub` 2.0.0), read 2026-12-03; Bee's BPS in
   ethersphere/bee#5626, first in `v2.8.4-rc1`.

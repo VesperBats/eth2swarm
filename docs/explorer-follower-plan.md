@@ -412,7 +412,8 @@ Hours exclude the state plan's own parts.
 - [ ] **M8. Web app** (25–40 h; after M7). HTML plus bee-js around the wasm module: anchor
   from the HTML, IndexedDB trust state, the weak-subjectivity check, anchor shown in the
   UI and settable by URL parameter; pages for block by number, tx by hash, address
-  history and balance, linked block → tx → address.
+  history and balance, linked block → tx → address. Links, reads and verification:
+  [explorer-app-plan.md](explorer-app-plan.md).
 - [ ] **M9. One-week run on Swarm mainnet** (15–25 h; after M8). First the node: the
   DAppNode Bee is at 2.6.0 (`sepolia-notes.md`) against a network minimum of 2.8.0, and
   `runbook.md` lists a mainnet node and its funding as open, so it is upgraded and funded
