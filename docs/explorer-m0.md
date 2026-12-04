@@ -94,7 +94,7 @@ half of them at radius 1. The queen retrieved all 500 every time.
 **Throughput drops sharply once the reserves are full.** Below one reserve the cluster took
 260–520 chunks per second. Above it, it took 36–81 chunks per second, and single 4 MiB
 uploads took over five minutes often enough that the script now counts and skips them
-(commit ac696e0); stage 7 ran at 19–49 chunks per second before the reboot. The week needs
+(commit d25fc70); stage 7 ran at 19–49 chunks per second before the reboot. The week needs
 about 45 chunks per second sustained, which a cluster past one reserve does not reliably
 give. Stage 4 overlaps the nuc's swap-thrash freeze of 2026-12-03, and the Gnosis
 import ran throughout, so part of the drop is the nuc's load; stage 6 (81 chunks/s, no

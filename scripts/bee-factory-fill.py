@@ -44,6 +44,7 @@ Python 3 standard library only.
 """
 import argparse
 import concurrent.futures
+import http.client
 import json
 import os
 import pathlib
@@ -51,6 +52,10 @@ import sys
 import time
 import urllib.error
 import urllib.request
+
+# A transport failure: a refused or reset connection, a timeout, or a reply cut off
+# mid-read (http.client.IncompleteRead is no OSError).
+TRANSPORT = (OSError, http.client.HTTPException)
 
 NODES = {  # name -> API, the ports of scripts/patch-bee-factory-ports.sh
     "queen": "http://localhost:1733",
@@ -85,7 +90,7 @@ def request(method, url, body=None, headers=None, timeout=300, tries=3):
                 return resp.status, resp.read()
         except urllib.error.HTTPError as e:
             return e.code, e.read()
-        except OSError:
+        except TRANSPORT:
             if attempt == tries - 1:
                 raise
             time.sleep(2 ** attempt)
@@ -114,7 +119,7 @@ def upload(data, batch, pin=False):
     for attempt in range(5):
         try:
             status, body = request("POST", NODES[UPLOAD] + "/bytes", data, headers, tries=1)
-        except OSError as e:
+        except TRANSPORT as e:
             status, body = None, str(e).encode()
         if status in (200, 201):
             return json.loads(body)["reference"]
@@ -166,11 +171,11 @@ def settle(max_wait=3600, quiet_polls=3, poll=20):
     """Wait until pull sync is idle everywhere and no reserve size moved for `quiet_polls`
     polls. Returns (status, seconds, settled)."""
     start = time.monotonic()
-    last, quiet = None, 0
+    last, quiet, status = None, 0, None
     while time.monotonic() - start < max_wait:
         try:
             status = node_status()
-        except (OSError, RuntimeError) as e:
+        except (*TRANSPORT, RuntimeError) as e:
             print(f"  settle: status failed ({e}), retrying", flush=True)
             last, quiet = None, 0
             time.sleep(poll)
@@ -179,14 +184,18 @@ def settle(max_wait=3600, quiet_polls=3, poll=20):
         idle = all((s["pullsyncRate"] or 0) == 0 for s in status.values())
         quiet = quiet + 1 if (idle and sizes == last) else 0
         print(f"  settle {time.monotonic() - start:5.0f} s: "
-              + " ".join(f"{n}={s['reserveSize']:,}/r{s['storageRadius']}" for n, s in status.items())
+              + " ".join(f"{n}={s['reserveSize'] or 0:,}/r{s['storageRadius']}" for n, s in status.items())
               + ("" if idle else " (syncing)"), flush=True)
         if quiet >= quiet_polls:
             return status, time.monotonic() - start, True
         last = sizes
         time.sleep(poll)
     print("  settle: gave up waiting; the stage record says settled: false", flush=True)
-    return node_status(), time.monotonic() - start, False
+    try:
+        status = node_status()
+    except (*TRANSPORT, RuntimeError) as e:
+        print(f"  settle: final status failed ({e}); the record keeps the last one", flush=True)
+    return status, time.monotonic() - start, False
 
 
 def stage_dirs(d):
@@ -210,7 +219,7 @@ def probe(d, stage):
         for name, api in NODES.items():
             try:
                 held[name] = request("HEAD", f"{api}/chunks/{t['address']}", timeout=60)[0] == 200
-            except OSError:
+            except TRANSPORT:
                 held[name] = None
         return held
 
@@ -221,7 +230,7 @@ def probe(d, stage):
         try:
             status, body = request("GET", f"{NODES[QUEEN]}/chunks/{t['address']}",
                                    headers={"Swarm-Cache": "false"}, timeout=60)
-        except OSError:
+        except TRANSPORT:
             return None
         return status == 200 and len(body) > 8
 
@@ -255,9 +264,15 @@ def upload_stage(sd, stage, args, restarted):
     sd.mkdir(exist_ok=True)
     tracers = []
     if stage == 0:
-        refs = upload_all(PINNED, lambda _: upload(os.urandom(4096), args.batch, pin=True),
-                          args.workers)
-        tracers += [{"address": r, "pinned": True} for r in refs]
+        def pinned(_):
+            try:
+                return upload(os.urandom(4096), args.batch, pin=True)
+            except UploadStalled as e:
+                print(f"  a pinned tracer failed, skipped: {e}", flush=True)
+                return None
+
+        refs = upload_all(PINNED, pinned, args.workers)
+        tracers += [{"address": r, "pinned": True} for r in refs if r]
     start = time.monotonic()
 
     def progress(i):
@@ -304,7 +319,18 @@ def run(args):
     print(f"batch {args.batch}: depth {info['depth']}, utilization {info['utilization']}, "
           f"TTL {info['batchTTL']} s")
     records = d / "stages.jsonl"
-    probed = {json.loads(line)["stage"] for line in records.open()} if records.exists() else set()
+    probed = set()
+    if records.exists():
+        lines = records.read_text().splitlines()
+        for i, line in enumerate(lines):
+            try:
+                probed.add(json.loads(line)["stage"])
+            except json.JSONDecodeError:
+                if i != len(lines) - 1:
+                    raise
+                # A run stopped while appending: drop the partial last record and probe again.
+                print("stages.jsonl: dropping a partial last line", flush=True)
+                records.write_text("".join(l + "\n" for l in lines[:-1]))
     for stage in range(args.stages):
         if stage in probed:
             continue

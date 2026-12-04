@@ -140,15 +140,17 @@ def main():
           f"finalized {tags['finalized']:,} ({tags['latest'] - tags['finalized']} behind latest)")
 
     fin = tags["finalized"]
+    if AT not in ("head", "window"):
+        raise SystemExit(f"AT must be head or window, not {AT!r}")
+    if fin < WINDOW + SAMPLES:
+        raise SystemExit(f"finalized block {fin:,} is below WINDOW + SAMPLES ({WINDOW + SAMPLES:,})")
     ok = check_block(fin, "finalized head")
     ok &= check_block(fin - WINDOW, f"window start ({WINDOW:,} blocks back)")
 
     if AT == "window":
         numbers = range(fin - WINDOW, fin - WINDOW + SAMPLES)
-    elif AT == "head":
-        numbers = range(fin - SAMPLES, fin)
     else:
-        raise SystemExit(f"AT must be head or window, not {AT!r}")
+        numbers = range(fin - SAMPLES, fin)
     print(f"\nthroughput: blocks {numbers.start:,} to {numbers.stop - 1:,}, "
           f"{WORKERS} in flight, every request above")
     per_method = {}
