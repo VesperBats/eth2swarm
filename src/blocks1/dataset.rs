@@ -16,7 +16,7 @@ use alloy::primitives::{Address, B256};
 use alloy::providers::Provider;
 use anyhow::{Context, Result, bail, ensure};
 use futures::{StreamExt, TryStreamExt, stream};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::beacon::{BeaconEras, Fork, SLOTS_PER_PERIOD};
 use super::layout::{OriginRecord, origin_id};
@@ -253,8 +253,10 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         // The finalized slot whose state was read and did not hold the summary, and why: not
         // read again until the header moves on.
         let mut lacked: Option<(u64, String)> = None;
-        // Whether the header failed last time: an outage is warned about once.
+        // Whether the header failed, or the state was a 404, last time: each streak is
+        // warned about once.
         let mut header_down = false;
+        let mut state_missing = false;
         loop {
             // The header first, a few hundred bytes: the state (hundreds of MB) only once the
             // finalized slot has reached the one that holds the summary.
@@ -279,9 +281,10 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                         .map(|(_, why)| why.clone())
                         .unwrap_or_default(),
                 ),
-                Ok(slot) => match blocks.finalized_summaries().await {
+                Ok(slot) => match blocks.finalized_summaries().await.inspect(|_| {
+                    state_missing = false;
+                }) {
                     Ok((at, roots)) => {
-                        pause = POLL;
                         match roots.get(index) {
                             Some(root) => return Ok(*root),
                             None => {
@@ -292,9 +295,18 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                                     index + 1
                                 );
                                 info!("blocks1: period {period}: {why}: waiting");
-                                // A state older than the header may be followed by its own.
-                                lacked = (at >= slot).then(|| (slot, why.clone()));
-                                (POLL, why)
+                                if at >= slot {
+                                    pause = POLL;
+                                    lacked = Some((slot, why.clone()));
+                                    (POLL, why)
+                                } else {
+                                    // A state older than its header may soon be followed by
+                                    // the header's own: read again after a growing pause.
+                                    lacked = None;
+                                    let wait = pause;
+                                    pause = (pause * 2).min(PAUSE_MAX);
+                                    (wait, why)
+                                }
                             }
                         }
                     }
@@ -302,7 +314,15 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                         bail!("period {period}: --beacon's finalized state: {e:#}")
                     }
                     Err(e) if period::not_found(&e) => {
-                        info!(
+                        // The node answers: the next failure starts from a short pause.
+                        pause = POLL;
+                        if !std::mem::replace(&mut state_missing, true) {
+                            warn!(
+                                "blocks1: period {period}: --beacon has no finalized state \
+                                 ({e:#}): waiting; a node without the debug API stays so"
+                            );
+                        }
+                        debug!(
                             "blocks1: period {period}: --beacon's finalized state: {e:#}: waiting"
                         );
                         (POLL, format!("{e:#}"))
