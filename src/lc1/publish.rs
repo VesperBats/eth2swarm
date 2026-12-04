@@ -69,6 +69,10 @@ pub struct State {
     pub last_summaries: Option<u64>,
 }
 
+/// Period updates fetched in one step at most: a backfill of many periods is published, and
+/// saved, a batch at a time.
+pub const UPDATES_PER_STEP: u64 = 16;
+
 pub struct Publisher {
     api: BeaconApi,
     verifier: Verifier,
@@ -106,8 +110,29 @@ impl Publisher {
         })
     }
 
+    /// The first period whose update is not due yet at the clock slot `now`.
+    fn due_period(&self, now: u64) -> u64 {
+        let spec = self.spec();
+        spec.period_of(now.saturating_sub(spec.slots_per_epoch))
+    }
+
+    /// Whether period updates due at `now` are still to be published (a backfill).
+    pub fn behind(&self, now: u64) -> bool {
+        self.state.next_update < self.due_period(now)
+    }
+
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// Puts the publisher back to a [`State`] it had (as [`Self::state`] gave it after a
+    /// step): its store and its progress.
+    pub fn reset(&mut self, state: State) -> Result<()> {
+        let store = alloy::hex::decode(&state.store).context("the saved store is not hex")?;
+        let spec = self.spec().clone();
+        self.verifier = Verifier::restore(&spec, &store)?;
+        self.state = state;
+        Ok(())
     }
 
     pub fn spec(&self) -> &ChainSpec {
@@ -124,8 +149,10 @@ impl Publisher {
         let spec = self.spec().clone();
 
         // Period updates: due once no signature slot of the period is left, plus an epoch.
-        let due = spec.period_of(now.saturating_sub(spec.slots_per_epoch));
-        while self.state.next_update < due {
+        // A backfill goes in batches, so that the follower saves between them.
+        let due = self.due_period(now);
+        let batch_end = due.min(self.state.next_update + UPDATES_PER_STEP);
+        while self.state.next_update < batch_end {
             let p = self.state.next_update;
             match self.update(p).await {
                 Ok(publication) => {

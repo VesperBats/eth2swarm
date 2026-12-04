@@ -185,7 +185,8 @@ enum Command {
         #[arg(long)]
         state: std::path::PathBuf,
         /// Datasets to publish, comma-separated (blocks1, tx1, addr1, state1, lc1). Fixed for
-        /// the window: a later run names the same ones.
+        /// the window: a later run names the same ones, except that lc1 may go on alone once
+        /// the others have nothing left to publish (it then reads no execution blocks).
         #[arg(long, value_delimiter = ',', required = true)]
         datasets: Vec<String>,
         /// Start a new window at this block (first run only).
@@ -226,6 +227,10 @@ enum Command {
         /// the consensus layer: blocks1's period proofs and lc1.
         #[arg(long, env = "ETH2SWARM_BEACON")]
         beacon: Option<Url>,
+        /// lc1, first run: the root of a finalized epoch-boundary block the light-client
+        /// store starts from; updates are published from its period on (docs/lc1.md).
+        #[arg(long)]
+        lc1_anchor: Option<B256>,
     },
     /// Publish the address index to Swarm (docs/address-index.md): a backfill on the first
     /// run, then one slice and one head update per finalized unit, resuming from --state.
@@ -678,7 +683,12 @@ async fn main() -> Result<()> {
             traces,
             max_fill,
             beacon,
+            lc1_anchor,
         } => {
+            ensure!(
+                datasets.iter().any(|d| d == "lc1") || lc1_anchor.is_none(),
+                "--lc1-anchor is for the lc1 dataset, which --datasets does not name"
+            );
             let args = follow::FollowArgs {
                 datasets,
                 state_dir: state,
@@ -693,6 +703,7 @@ async fn main() -> Result<()> {
                 traces,
                 max_fill,
                 beacon,
+                lc1_anchor,
             };
             let s = follow::cli(&provider, &bee, &key, args).await?;
             println!(

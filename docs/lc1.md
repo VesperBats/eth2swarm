@@ -1,7 +1,11 @@
 # lc1: light-client records on Swarm (spec)
 
-Status: **built up to the follower** (`src/lc1/`): records, sources, verification, the
-publisher and `lc1-check`; publishing waits for M1's `ethswarm follow` (2026-12-03). Milestone M6 of
+Status: **built** (`src/lc1/`, 2026-12-03): records, sources, verification, the publisher
+as a dataset of `ethswarm follow --datasets lc1 --beacon <url> --lc1-anchor <root>`, and
+`lc1-check`. Run by hand against bee-factory on 2026-12-04 (lc1 alone, mainnet from a
+public Lodestar: updates 1,925 to 1,927, `summaries:1928` and `bootstrap:1928`, a finality
+record each epoch, verified by `lc1-check`); not yet on a Bee node outside bee-factory, and
+not a step of CI's end-to-end script. Milestone M6 of
 [explorer-follower-plan.md](explorer-follower-plan.md). Figures marked *measured* were
 taken on 2026-12-03 from a public Lodestar v2.0.0 mainnet node; the rest are derived from
 the consensus specs.
@@ -120,7 +124,12 @@ begin on a period boundary). A state in period `p` holds entries up to period `p
 The follower (`ethswarm follow --datasets lc1`, M1's command) runs the lc1 dataset on its own
 clock, not per execution block: on each finalized block and on the follower's tick while it
 waits for one (once a slot), at most once a slot. Finality stalling stops the blocks but not
-the tick. Due at the clock slot:
+the tick. lc1 reads no execution blocks, so it can run alone: `--datasets lc1` on the window's
+state directory, once the other datasets have stopped with nothing left to publish, goes
+on with lc1's saved state. The follower then fetches no blocks and only ticks, retrying a
+failed tick a slot later instead of stopping (owner's
+decision, 2026-12-04: lc1 keeps publishing after the explorer week, about 260 chunks a
+day). Due at the clock slot:
 
 - **Every epoch:** once epoch `e` is over, it fetches the newest finality update and
   publishes `finality:<e>`. The update must be attested in epoch `e` or later (the
@@ -146,12 +155,15 @@ verify is logged and retried, never written.
 uploaded, then marked published. A resumed run re-uploads exactly the saved record,
 because the best update depends on what the beacon node served.
 
-**Backfill.** The follower is started with a trusted block root, the finalized
+**Backfill.** Period updates go 16 to a step, so the follower saves between batches. The follower is started with a trusted block root, the finalized
 epoch-boundary block it verifies everything from, and publishes `update:<p>` for every
 period from that block's on. It cannot verify an update older than its anchor, so the
 anchor sets how far back the dataset reaches. A reader only walks from an anchor within the
 weak-subjectivity bound (13 periods on mainnet), so the proposal is an anchor 16 periods
-before the run. Before Capella the light-client header has no
+before the run. A first run (no state directory) writing to a Bee node refuses to start
+when its key already has `update:<p>` of the anchor's period there: the records are
+write-once, so a lost state directory is restored, never started over. An export run is
+not checked. Before Capella the light-client header has no
 execution part and Myotis's verifier (`LcFork::PreGloas` starts at Capella) does not read
 it, so the earliest useful period is Capella's (mainnet 758): about 1,170 periods, some
 10,500 chunks. Lodestar served every period since Altair (period 290) on 2026-12-03
