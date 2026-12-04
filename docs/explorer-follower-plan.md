@@ -30,8 +30,8 @@ already do for addr1. Both modes exist from the first milestone.
   partial base plus per-block slices) a local cluster holds hours to about a day of
   mainnet, not a week.
 - **The one-week dataset fits Swarm mainnet at modest cost.** Postage pays for every
-  slot of a batch until it expires, so the batches for a week come to about 115–205 M
-  slots (*Postage*, below): about $80–145 a month, or $20–40 for an eight-day run, at
+  slot of a batch until it expires, so the batches for a week come to about 115–140 M
+  slots (*Postage*, below): about $85–200 a month, or $20–55 for an eight-day run, at
   the prices of 2026-12-02. bee-factory stays the place for development and CI, on Anvil
   and on short mainnet ranges.
 - **The first explorer does not roll.** It covers one week under one key, and its origin
@@ -380,8 +380,8 @@ plan` sizes it:
 | state1 base, filtered | about 4.6–7.2 M | 24–25 | 16.8–33.6 M |
 | `lc1` | about 0.01 M | 21 | 2.1 M |
 
-About 115–205 M slots in all, with the full-base option far above that. At $0.72–1.44 per
-million slots a month, that is roughly $80–145 a month, or about $20–40 for an eight-day
+About 115–140 M slots in all, with the full-base option far above that. At $0.72–1.44 per
+million slots a month, that is roughly $85–200 a month, or about $20–55 for an eight-day
 run. The state1 slice row is an unmeasured estimate (state plan, part 0); the base row is
 sized from a measured week in [explorer-state-options.md](explorer-state-options.md).
 

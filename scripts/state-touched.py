@@ -5,7 +5,7 @@ Usage:
   scripts/state-touched.py modified ARCHIVE_RPC FIRST LAST OUT_DIR
   scripts/state-touched.py trace    ARCHIVE_RPC OUT_DIR BLOCK...
   scripts/state-touched.py analyze  TRACE_DIR [WRITTEN_JSON]
-  scripts/state-touched.py proofs   PROOF_RPC TRACE_DIR [MAX_BLOCKS]
+  scripts/state-touched.py proofs   PROOF_RPC TRACE_DIR [MAX_BLOCKS [latest]]
 
 modified: the distinct accounts written in [FIRST, LAST), from Erigon's change
   sets (`debug_getModifiedAccountsByNumber`, whose end block is exclusive: Erigon 3
@@ -26,8 +26,9 @@ analyze: per-block means, and the union of a growing number of traced blocks in
   blocks) by a power law through its points at 25 and 101 blocks.
 proofs: eth_getProof for every account and slot the first MAX_BLOCKS traced
   blocks touched, all at the node's head block when the run starts (a full node
-  proves only its last 128 blocks, Erigon 3 without commitment history only
-  `latest`; node sizes barely change from block to block). Prints the request
+  proves only its last 128 blocks; node sizes barely change from block to block).
+  Erigon 3 without commitment history proves only `latest`: pass `latest` after
+  MAX_BLOCKS for it, and the deduplicated sizes then mix the roots the run saw. Prints the request
   rate, the mean proof size and node count per key, the mean node size by
   position in the proof, and the size of all proofs deduplicated by node.
 
@@ -164,7 +165,7 @@ def analyze(trace_dir, written_json=None):
               f"power law at a week {week / 1e6:.2f} M")
 
 
-def proofs(url, trace_dir, max_blocks):
+def proofs(url, trace_dir, max_blocks, pin=True):
     keys = {}
     for b in traced_blocks(trace_dir)[:max_blocks]:
         accounts, slots, _, _ = block_sets(trace_dir, b)
@@ -174,8 +175,8 @@ def proofs(url, trace_dir, max_blocks):
             keys[a].add(s)
     # One block for every request, so the deduplicated sets hold one root. geth
     # proves only its last 128 blocks (about 25 minutes): a longer run fails there.
-    block = rpc(url, "eth_blockNumber", [])
-    print(f"proofs at block {int(block, 16)}")
+    block = rpc(url, "eth_blockNumber", []) if pin else "latest"
+    print(f"proofs at block {int(block, 16)}" if pin else "proofs at `latest`, not pinned")
     size = lambda node: (len(node) - 2) // 2
     account_bytes, slot_bytes, account_nodes, storage_nodes = [], [], set(), set()
     account_depths, slot_depths = {}, {}
@@ -220,8 +221,9 @@ def main(argv):
         trace(argv[2], argv[3], [int(b) for b in argv[4:]])
     elif command == "analyze":
         analyze(argv[2], argv[3] if len(argv) > 3 else None)
-    elif command == "proofs" and len(argv) in (4, 5):
-        proofs(argv[2], argv[3], int(argv[4]) if len(argv) > 4 else 1_000_000)
+    elif command == "proofs" and len(argv) in (4, 5) or command == "proofs" and len(argv) == 6 \
+            and argv[5] == "latest":
+        proofs(argv[2], argv[3], int(argv[4]) if len(argv) > 4 else 1_000_000, len(argv) < 6)
     else:
         sys.exit(__doc__)
 

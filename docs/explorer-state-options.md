@@ -18,8 +18,8 @@ against a state root the browser already holds, and how much work is that?
 | | What is published | Chunks for the week | Owner hours | Fits "only the scale differs" |
 |---|---|---|---|---|
 | **A. Plan as written** | state1: filtered base at the window's start, presence map, a slice per block | about 23–25 M (slices unmeasured) | M5 20–35, after #52 parts 0–7 (130–195) | yes, apart from the presence map |
-| **B1. Proofs per block** | `eth_getProof` multiproof of each block's touched keys, against that block's root | about 55 M | 30–50 | no: a second format |
-| **B2. Proofs at the window's end** | one proof per touched account against the last block's root | about 2.0–3.1 M lean, 9–11 M one record per key | 30–50, plus 10–15 for slots | no: a second format |
+| **B1. Proofs per block** | `eth_getProof` multiproof of each block's touched keys, against that block's root | about 53–55 M | 30–50 | no: a second format |
+| **B2. Proofs at the window's end** | one proof per touched account against the last block's root | about 2.0–3.1 M lean, 4.7–11 M one record per key | 30–50, plus 10–15 for slots | no: a second format |
 | **C. state1 account base at the window's end** (recommended) | state1's base for the whole account trie at the last block; no code, no slices, no storage | about 9.4 M; 16.4 M with all code | 50–80, all of it #52 work done early | the format, yes; the content is smaller (below) |
 | C′. Same, filtered to touched buckets | C plus a presence map, only the touched buckets | about 4.6–7.2 M | C plus 8–12 | as A |
 
@@ -32,7 +32,7 @@ reaches full scale: the base reader the browser runs for the week is the full-sc
 with an empty cover. It does not wait for slices, merges, head following or storage tries,
 which are most of #52, and it shows the balance of **every** address, not only the touched
 ones, so the "not in this dataset" case disappears for balances. Filtering (C′) saves only
-25–50 % of the chunks, because a touched account needs its whole bucket and 4.7 M touched
+a quarter to a half of the chunks, because a touched account needs its whole bucket and 4.7 M touched
 accounts already touch 43 % of the 2^23 buckets.
 
 **What C gives up against the rule "the week is the full design, just smaller":**
@@ -122,13 +122,15 @@ This moves the touched-only options (A's base, B2, C′), not C.
 | Keys of | One proof per key | Deduplicated by node (one root) |
 |---|---|---|
 | block 26,557,216 (845 accounts, 1,838 slots) | 6.9 MB | 4.3 MB: accounts 2.0, storage 2.3 |
+| block 26,557,348 (788 accounts, 2,283 slots; an earlier run of a few seconds at `latest`) | 7.2 MB | 4.5 MB: accounts 1.9, storage 2.6 |
 | blocks 26,557,216–26,557,247 (10,942 accounts, 38,069 slots) | 116.5 MB | 55.9 MB: accounts 20.3, storage 35.6 |
 
 The account figures match the node-size model below (2.0 and 20.4 MB), so the model is
 used for the week.
 
 - **Per block against each block's root (B1)** shares nothing between blocks: about 4.5 MB
-  a block (4.3 and 4.5 MB in two measured blocks), 227 GB, **about 55 M chunks a week**,
+  a block (4.3 and 4.5 MB in the two measured blocks), 217–227 GB, **about 53–55 M chunks a
+  week**,
   more than a complete state1 base of the whole mainnet state (45–55 M). Out.
 - **Per window against the last block's root (B2).** Deduplicated, the account part of a
   multiproof for K random keys follows from the node sizes: every node down to depth 5
@@ -165,7 +167,7 @@ A read is two chunks whose addresses follow from the key (one round trip), check
 against `E`'s state root from the verified header. An address in no record shows
 "not in this dataset": that is the publisher's word, not a proof, which is fine for an
 explorer and the same as with C′. Without the split, one self-contained proof per key is
-about one chunk each: 9–11 M chunks.
+about one chunk each: 4.7–11 M chunks.
 
 The catch is the proof source. **The nuc's Erigon answers `eth_getProof` only at
 `latest`** (a one-off call at the finalized block failed with "witness root … does not
@@ -173,8 +175,9 @@ match header root"). It runs `--prune.mode=archive` without commitment history; 
 is said to serve older proofs with `--prune.include-commitment-history`, not checked here
 and a re-sync if so. geth proves only its last 128 blocks, about 25 minutes. One request at
 a time, geth answered 30–250 accounts a second in three runs (the slowest on the week's
-written accounts while the node was busy) and Erigon 10, so 9–11 M accounts take 10–100
-hours, far past geth's 128 blocks even with parallel requests. The publisher therefore
+written accounts while the node was busy) and Erigon 10. For 9–11 M accounts that is
+10–100 hours on geth and 250–300 on Erigon, far past geth's 128 blocks even with parallel
+requests. The publisher therefore
 needs a node frozen at `E` for that time (its consensus client stopped after `E`), or
 builds the proofs itself from a flat state dump, which is C's source anyway.
 
