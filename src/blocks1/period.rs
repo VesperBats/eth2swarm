@@ -239,13 +239,21 @@ impl BeaconBlocks {
                     .get(40..48)
                     .map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")))
                     .ok_or_else(|| Unreadable(format!("a state of {} bytes", ssz.len())))?;
-                let fork = self.spec.fork_at(slot);
-                fork.filter(|f| READ.contains(f))
-                    .ok_or_else(|| unknown(fork.map_or("unknown", Fork::name)))?
+                match self.spec.fork_at(slot) {
+                    Some(fork) if READ.contains(&fork) => fork,
+                    Some(fork) if fork > Fork::Fulu => return Err(unknown(fork.name()).into()),
+                    _ => {
+                        return Err(Unreadable(format!(
+                            "a state of slot {slot}, before any fork blocks1 reads"
+                        ))
+                        .into());
+                    }
+                }
             }
         };
         let (slot, roots) =
             state_summaries(fork, &ssz).map_err(|e| Unreadable(format!("{e:#}")))?;
+        // Only a check when the node named the fork; one taken from the slot passes it.
         if self.spec.fork_at(slot) != Some(fork) {
             return Err(Unreadable(format!(
                 "the node says its state of slot {slot} is {}, this build has it in {:?}",

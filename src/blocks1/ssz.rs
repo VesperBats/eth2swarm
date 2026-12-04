@@ -517,10 +517,9 @@ pub(crate) mod tests {
     use super::super::beacon::branch_root;
     use super::*;
 
-    /// A state with only the parts `state_summaries` reads: its slot, the first offset and
-    /// the summaries (two of them) between their offset and the next.
-    /// A state of `fixed` bytes of fixed part, slot 7, whose `historical_summaries` offset is
-    /// at `at` and holds two summaries (block roots 1… and 2…).
+    /// A state with only the parts `state_summaries` reads: slot 7, the first offset and, from
+    /// the `historical_summaries` offset at `at`, two summaries (block roots 1… and 2…) before
+    /// the next offset; `fixed` bytes of fixed part.
     pub(crate) fn fake_state(fixed: usize, at: usize, next: Option<usize>) -> Vec<u8> {
         let mut s = vec![0u8; fixed + 128];
         s[40..48].copy_from_slice(&7u64.to_le_bytes());
