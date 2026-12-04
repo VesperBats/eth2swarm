@@ -413,8 +413,10 @@ and `--end` says the window ends there (a bounded run without `--end` is only a 
 catching up in chunks never ends the dataset by chance). After publishing that block, blocks1
 waits for block `--to + 1` to be finalized. If that block is in a later period, blocks1 does
 step 6 for the last period and puts the end record. If not, `--to` is not a period's last
-block: blocks1 warns, naming the first slot of the next period, publishes nothing of the end
-and stays resumable, so that a run with a later `--to` ends it. An ended dataset is handed no
+block: blocks1 publishes nothing of the end and stays resumable, and the run fails (after the
+other datasets have finished) naming the first slot of the next period, so that a run with a
+later `--to` ends it. So does `--end` with a `--to` that blocks1 has published past. Ctrl-C
+cuts these waits short. An ended dataset is handed no
 more blocks.
 
 **Write-once.** A new blocks1 streamed to Bee is refused when the key's origin record exists

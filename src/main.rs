@@ -196,8 +196,9 @@ enum Command {
         #[arg(long)]
         to: Option<u64>,
         /// End the window for good after --to: blocks1 publishes its last period's record and
-        /// its end record, and takes no block after that under this key. Refused if --to is
-        /// not the last block of a beacon period.
+        /// its end record, and takes no block after that under this key. If --to is not the
+        /// last block of a beacon period, nothing ends and the run fails once the other
+        /// datasets have finished.
         #[arg(long, requires = "to")]
         end: bool,
         /// Write each dataset to <OUT>/<dataset> instead of uploading (no Bee node needed);

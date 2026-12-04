@@ -169,7 +169,11 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                  minutes",
                 WAIT.as_secs() / 60
             );
-            tokio::time::sleep(POLL).await;
+            tokio::select! {
+                _ = tokio::time::sleep(POLL) => {}
+                // The follower's own Ctrl-C handling waits for this call: the wait is cut short.
+                _ = tokio::signal::ctrl_c() => bail!("interrupted while waiting"),
+            }
         }
     }
 
@@ -194,7 +198,11 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                 to + 1,
                 WAIT.as_secs() / 60
             );
-            tokio::time::sleep(POLL).await;
+            tokio::select! {
+                _ = tokio::time::sleep(POLL) => {}
+                // The follower's own Ctrl-C handling waits for this call: the wait is cut short.
+                _ = tokio::signal::ctrl_c() => bail!("interrupted while waiting"),
+            }
         }
     }
 
@@ -227,10 +235,16 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         let (Some(to), Some(last), false) = (self.end, state.last, state.ended) else {
             return Ok(Vec::new());
         };
-        if last.number != to {
+        if last.number < to {
             // Stopped before the end (Ctrl-C): a later run goes on.
             return Ok(Vec::new());
         }
+        ensure!(
+            last.number == to,
+            "blocks1 cannot end after block {to} (--to with --end): it has published up to \
+             block {} already",
+            last.number
+        );
         info!(
             "blocks1: ending after block {to}, waiting for block {}",
             to + 1
@@ -238,10 +252,11 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         let next = self.next_after(to).await?;
         let next_period = self.eras.slot_of(next.header.timestamp)? / SLOTS_PER_PERIOD;
         if next_period == last.period {
-            // Not an error: the other datasets' `finish` still runs, and blocks1 is resumable.
+            // An error, after the other datasets' `finish` (the follower runs them all); blocks1
+            // is resumable.
             let end_slot = (last.period + 1) * SLOTS_PER_PERIOD;
-            warn!(
-                "blocks1 NOT ended: it ends on a period boundary, and block {to} does not end \
+            bail!(
+                "blocks1 not ended: it ends on a period boundary, and block {to} does not end \
                  period {}: block {} is in it too. Run on with a later --to and --end: the \
                  period's last block is the one before the first block at or after slot \
                  {end_slot} (unix time {}). Nothing of the end is published.",
@@ -249,7 +264,6 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                 to + 1,
                 self.eras.genesis_time + end_slot * self.eras.seconds_per_slot
             );
-            return Ok(Vec::new());
         }
         let mut steps = Vec::new();
         // Planned on a copy: the publisher takes the steps' states only once they are stored.

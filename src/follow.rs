@@ -326,24 +326,35 @@ async fn tick(state: &mut State, sets: &mut [Published], dir: &Path) -> Result<(
     Ok(())
 }
 
-/// Calls every dataset's [`Dataset::finish`] and publishes what they return.
+/// Calls every dataset's [`Dataset::finish`] and publishes what they return. One that fails
+/// does not keep the others from finishing: its error is returned after the rest are saved
+/// and published.
 async fn finish(state: &mut State, sets: &mut [Published], dir: &Path) -> Result<()> {
+    let mut failed: Option<anyhow::Error> = None;
     for p in sets.iter_mut() {
+        let name = p.dataset.name();
         let records = p
             .dataset
             .finish(&p.sink)
             .await
-            .with_context(|| format!("finishing {}", p.dataset.name()))?;
-        let records = checked(p.dataset.name(), records)?;
-        state
-            .datasets
-            .entry(p.dataset.name().into())
-            .or_default()
-            .prepared
-            .extend(records);
+            .and_then(|r| checked(name, r))
+            .with_context(|| format!("finishing {name}"));
+        match records {
+            Ok(records) => state
+                .datasets
+                .entry(name.into())
+                .or_default()
+                .prepared
+                .extend(records),
+            Err(e) => {
+                warn!("{e:#}");
+                failed.get_or_insert(e);
+            }
+        }
     }
     save(state, sets, dir)?;
-    publish_prepared(state, sets, dir).await
+    publish_prepared(state, sets, dir).await?;
+    failed.map_or(Ok(()), Err)
 }
 
 /// Runs the follower over `sets` (in [`ORDER`]) from `state`, until `opts.to` or until
@@ -388,6 +399,11 @@ where
     let prefetch = opts.prefetch.max(1);
     let mut failed_polls = 0;
     'follow: loop {
+        // A dataset that has ended for good (blocks1's end record) needs no block.
+        if sets.iter().all(|p| p.dataset.resume_from() == u64::MAX) {
+            info!("every dataset of the window has ended: nothing to follow");
+            break;
+        }
         // A dropped connection or a node restart costs a poll, not the run: only a failure
         // that repeats for POLL_FAILURES polls in a row stops it.
         let head = match finalized(provider).await {
