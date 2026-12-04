@@ -588,11 +588,17 @@ pub struct OpenDataset<'a, P> {
 }
 
 /// Watches for Ctrl-C in a task of its own, not in a future `run` polls between blocks, so
-/// that one is seen wherever the run is: the first sets the returned flag, the second stops
-/// at once. One signal stream for both, so that a quick second press is not lost.
-fn ctrl_c_watch() -> tokio::sync::watch::Receiver<bool> {
-    let (tx, rx) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
+/// that one is seen wherever the run is: the first sets `tx`, the second stops at once. On
+/// unix one signal stream serves both, so that a quick second press is not lost. The task
+/// ends when the returned guard is dropped.
+fn ctrl_c_watch(tx: tokio::sync::watch::Sender<bool>) -> impl Drop {
+    struct Abort(tokio::task::AbortHandle);
+    impl Drop for Abort {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let task = tokio::spawn(async move {
         #[cfg(unix)]
         let mut signals =
             match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
@@ -611,9 +617,9 @@ fn ctrl_c_watch() -> tokio::sync::watch::Receiver<bool> {
             return std::future::pending::<()>().await;
         }
         info!(
-            "stopping after the block being published and the merges running (a dataset \
-             waiting to end gives up); Ctrl-C again stops at once (a resumed run redoes what \
-             was cut off)"
+            "stopping after the block being published and the merges running (blocks1 closing \
+             a period may wait up to an hour for the beacon node; one ending gives up); \
+             Ctrl-C again stops at once (a resumed run redoes what was cut off)"
         );
         let _ = tx.send(true);
         if next().await {
@@ -622,7 +628,7 @@ fn ctrl_c_watch() -> tokio::sync::watch::Receiver<bool> {
         }
         std::future::pending::<()>().await
     });
-    rx
+    Abort(task.abort_handle())
 }
 
 /// The datasets this build publishes. Each milestone adds its own (M2 blocks1, M3 tx1, M5
@@ -830,7 +836,8 @@ pub async fn cli<P: Provider + Clone + 'static>(
             dir.display()
         ),
     };
-    let stop_rx = ctrl_c_watch();
+    // Set by Ctrl-C only once the datasets are open: until then a Ctrl-C kills the run.
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut sets = Vec::new();
     for name in &names {
         let saved = state.datasets.get(name);
@@ -869,6 +876,7 @@ pub async fn cli<P: Provider + Clone + 'static>(
         to: args.to,
         prefetch: args.concurrency,
     };
+    let _watching = ctrl_c_watch(stop_tx);
     let mut stopped = stop_rx;
     let stop = async move {
         // A dropped sender (no handler) never stops the run.
@@ -1114,6 +1122,10 @@ mod tests {
             serde_json::json!({"changes": 0})
         );
         assert_eq!(saved.datasets["blocks1"].prepared.len(), 1);
+        assert_eq!(
+            saved.datasets["blocks1"].prepared[0].identifier,
+            B256::repeat_byte(2)
+        );
         assert!(heads(&root.join("blocks1")).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
