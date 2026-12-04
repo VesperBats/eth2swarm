@@ -4,5 +4,6 @@ pub mod build;
 pub mod fetch;
 pub mod layout;
 pub mod lookup;
+pub mod publish;
 #[cfg(test)]
 mod vectors;

@@ -253,7 +253,7 @@ impl State {
 
 /// Deferred merges listed as pending at a time, queued or running (they are built one at a
 /// time). At this limit the importer waits for one to finish before deferring another.
-const MAX_PENDING_MERGES: usize = 16;
+pub(crate) const MAX_PENDING_MERGES: usize = 16;
 
 /// Holds the state directory for one run: a second importer on the same directory would
 /// write the same heads from a diverging state.

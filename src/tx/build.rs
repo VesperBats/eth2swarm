@@ -93,7 +93,6 @@ impl TxSliceBuilder {
 
     /// A flag that, once set, makes the build stop at its next look (every
     /// [`CANCEL_EVERY`] items or buckets): for the follower's background merges.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn cancel_flag(&self) -> Arc<AtomicBool> {
         self.cancel.clone()
     }

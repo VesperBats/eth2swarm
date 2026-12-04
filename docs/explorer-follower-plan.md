@@ -171,7 +171,10 @@ with unchanged output.
 The builders write to a chunk sink with two implementations from the start:
 
 - **Bee sink (default):** stamps and pushes each chunk or SOC to the node's API as it is
-  built. Nothing but the state file and the sort runs below touches the disk.
+  built. Nothing but the state file, the sort runs below and tx1's entry log touches the
+  disk. tx1 builds its units and merges from that log, 44 bytes per transaction from the
+  index's first unit on and never pruned (about 0.6 GB for the week on mainnet;
+  `docs/tx-index.md`, *Building and publishing*); whether to prune it is the owner's call.
 - **Directory sink (`--out <dir>`):** writes the same chunks and the export log, which a
   generalized `addr-upload` sends later, with its capacity check before the upload.
 

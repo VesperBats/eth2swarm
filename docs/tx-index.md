@@ -224,7 +224,11 @@ An index from genesis and the explorer's week answer the same way; only `S` diff
 - **In the follower** (M1), tx1 is published per unit after blocks1 has the unit's blocks
   and before addr1, so a hit always names a block a client can already fetch. Like addr1 it
   appears up to one unit, about 13 minutes, after blocks1.
-- **Bounded memory.** A merge is built again from the blocks, as addr1's are. Each entry
+- **Bounded memory.** `tx-slice` builds a slice from the blocks. The follower keeps the
+  entries of every block it took in an append-only log in its work directory and builds
+  units and merges from that log, without fetching blocks again; the log takes 44 bytes per
+  entry from the index's first unit on and is not pruned (about 0.6 GB for the explorer's
+  week on mainnet). Each entry
   becomes a 44-byte sort item `t ‖ block (u64) ‖ position (u32)`; full sort buffers go to
   disk as runs (`--sort-memory-mb`, `--sort-dir`), and one pass over their merge writes the
   buckets in order, since `(t[0..4]·B) >> 32` never decreases along it. Each bucket is put
