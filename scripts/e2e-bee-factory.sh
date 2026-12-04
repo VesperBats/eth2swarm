@@ -8,7 +8,8 @@
 # via worker 1 (which holds the postage batch), then reads and verifies them through the queen
 # (proves p2p retrieval), checks that bad inputs are rejected, exercises the address index
 # (detection, slices, import with deferred merges and crash recovery, verification, and on a
-# dev chain lookups checked against the chain), and checks that the inspector
+# dev chain lookups checked against the chain), runs the explorer follower (`ethswarm
+# follow`), and checks that the inspector
 # (`ethswarm serve`) verifies a block too.
 #
 # Against the local Anvil chain instead (what the integration workflow does):
@@ -532,6 +533,58 @@ if [ "$CHAIN_ID" = 1337 ] || [ "$CHAIN_ID" = 31337 ]; then
   rm -rf "$LATE_STATE" "$(dirname "$LATE_DIR")"
   echo "ok: the index from block $((S * 64)) verifies, holds the busy address's $N entries and the sender's $LATE_SENDER since its start, matches the chain from there, and keeps its start"
 fi
+
+echo "== explorer follower (ethswarm follow): addr1 equals addr-import's, through stops, restarts and streaming"
+# Blocks 64..=191 (units 1 and 2). The follower's addr1 export must be the export addr-import
+# writes unit by unit (`--init --from-block 64 --units 2`, then `--units 3`), byte for byte:
+# straight through, and after a stop on either side of sending its records (written ahead in
+# follow.json), restarted with the same command line.
+FW_KEY=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+FW_ROOT=$(mktemp -d)
+fw() {
+  $BIN --bee http://127.0.0.1:9 follow --key "$FW_KEY" --state "$FW_ROOT/$1-state" \
+    --out "$FW_ROOT/$1-out" --datasets addr1 --to 191 "${TRACE_FLAG[@]}" "${@:2}"
+}
+for u in 2 3; do
+  $BIN --bee http://127.0.0.1:9 addr-import --key "$FW_KEY" --state "$FW_ROOT/ai-state" \
+    --out "$FW_ROOT/ai-out" "${TRACE_FLAG[@]}" --units "$u" \
+    $([ "$u" = 2 ] && echo --init --from-block 64) >/dev/null \
+    || { echo "FAIL: addr-import --out to $u units (the follower's reference)"; exit 1; }
+done
+fw_same() {
+  for f in addr1.log committed addr1-export.json; do
+    cmp -s "$FW_ROOT/ai-out/$f" "$FW_ROOT/$1-out/addr1/$f" \
+      || { echo "FAIL: the follower's addr1 export ($1) differs from addr-import's in $f"; exit 1; }
+  done
+}
+OUT=$(fw straight --from 64) || { echo "FAIL: follow --out"; echo "$OUT"; exit 1; }
+fw_same straight
+for fp in before-records after-records; do
+  if ETH2SWARM_FOLLOW_FAILPOINT=$fp fw stopped --from 64 >/dev/null 2>&1; then
+    echo "FAIL: failpoint $fp did not stop the follower"; exit 1
+  fi
+done
+fw stopped --from 64 >/dev/null || { echo "FAIL: follow, restarted with the same --from"; exit 1; }
+fw_same stopped
+# Without --from it continues too; another --from would start another window: refused.
+fw stopped >/dev/null || { echo "FAIL: follow, restarted without --from"; exit 1; }
+if OUT=$(fw stopped --from 128 2>&1); then
+  echo "FAIL: a follower state accepted another --from"; exit 1
+fi
+echo "$OUT" | grep -q "window from block 64" || { echo "FAIL: unexpected refusal: $OUT"; exit 1; }
+fw_same stopped
+echo "ok: the follower's addr1 export equals addr-import's, straight and through two stops"
+# Streamed to Bee with bee-factory's batch (the fill check passes its small buckets), then
+# read back through the queen: the index verifies from block 64.
+FW_STATE=$(mktemp -d)
+OUT=$($BIN --bee "$UPLOAD_BEE" follow --key "$FW_KEY" --state "$FW_STATE" --datasets addr1 \
+  --from 64 --to 191 "${TRACE_FLAG[@]}") || { echo "FAIL: follow to $UPLOAD_BEE"; echo "$OUT"; exit 1; }
+FW_OWNER=$(echo "$OUT" | awk '/^Follower of owner/ {print $4}')
+OUT=$($BIN --bee "$READ_BEE" addr-verify --owner "$FW_OWNER" --chain-id "$CHAIN_ID" --units 3) \
+  || { echo "FAIL: addr-verify of the followed index"; echo "$OUT"; exit 1; }
+echo "$OUT" | tail -1 | grep -q "from block 64 " || { echo "FAIL: the followed index does not start at block 64: $OUT"; exit 1; }
+rm -rf "$FW_ROOT" "$FW_STATE"
+echo "ok: the follower streamed addr1 to Bee, and the index verifies through $READ_BEE"
 
 echo "== postage batches by lifetime: lower slices go to the batch that expires soonest after them"
 # Two lower batches on the upload node: one at the minimum validity (about 17,500 s on

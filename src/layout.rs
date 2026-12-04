@@ -17,8 +17,7 @@
 use alloy::primitives::{B256, keccak256};
 use anyhow::{Result, bail, ensure};
 
-const MAGIC: &[u8; 3] = b"E2S";
-const VERSION: u8 = 1;
+use ethswarm_verify::format::{MAGIC, VERSION};
 const KIND_HEADER: u8 = 1;
 const KIND_EPOCH: u8 = 2;
 const KIND_ANCHOR: u8 = 3;
@@ -104,7 +103,7 @@ impl Writer {
             .push(u8::try_from(hs.len()).expect("proof longer than 255"));
         hs.iter().for_each(|h| self.hash(h));
     }
-    fn bytes(&mut self, b: &[u8]) {
+    pub(crate) fn bytes(&mut self, b: &[u8]) {
         self.0.extend(
             u16::try_from(b.len())
                 .expect("field over 64 KiB")
@@ -158,7 +157,7 @@ impl<'a> Reader<'a> {
         let n = self.take(1)?[0];
         (0..n).map(|_| self.hash()).collect()
     }
-    fn bytes(&mut self) -> Result<Vec<u8>> {
+    pub(crate) fn bytes(&mut self) -> Result<Vec<u8>> {
         let n = self.u16()? as usize;
         Ok(self.take(n)?.to_vec())
     }
