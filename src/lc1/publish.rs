@@ -547,7 +547,8 @@ mod tests {
         node.summaries.store(BROKEN, Ordering::SeqCst);
         assert!(p.step(now).await.unwrap().is_empty());
         assert!(
-            p.stalled().is_some_and(|why| why.contains("summaries")),
+            p.stalled()
+                .is_some_and(|why| why.contains("historical_summaries missing")),
             "{:?}",
             p.stalled()
         );
