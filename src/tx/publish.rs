@@ -139,6 +139,15 @@ impl TxIndex {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let lock = lock_file(&dir.join(LOCK), "work directory")?;
         let sort_lock = prepare_sort_dir(&opts.sort_dir)?;
+        // A unit of an earlier index here may have its head and origin on Swarm already: a
+        // new index would publish them again as second versions of write-once SOCs.
+        let units_path = dir.join(UNITS);
+        ensure!(
+            saved.is_some() || !std::fs::metadata(&units_path).is_ok_and(|m| m.len() > 0),
+            "{} holds units of an earlier tx1 index: open it with its saved state, or start a \
+             new index in another work directory",
+            units_path.display()
+        );
         let state = saved.unwrap_or_else(|| TxState::new(from_block));
         let open = |name: &str| {
             OpenOptions::new()
@@ -659,6 +668,19 @@ mod tests {
                 if rec.kind == export::HEAD && soc.identifier != origin_id(CHAIN) {
                     heads.push(HeadRecord::decode(&soc.payload).unwrap());
                 }
+                // A SOC is write-once: readers see the first payload, so a repeat must be the
+                // same bytes. Heads are left out: `feed` puts a rebuilt head where the follower
+                // would put the saved one.
+                if rec.kind == export::SOC
+                    && let Some(first) = socs.get(&soc.identifier)
+                {
+                    assert_eq!(
+                        first, &soc.payload,
+                        "{} published twice with different bytes",
+                        soc.identifier
+                    );
+                    continue;
+                }
                 socs.insert(soc.identifier, soc.payload);
             }
         }
@@ -815,6 +837,24 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_index_refuses_units_of_an_earlier_one() {
+        let root = tmp("earlier");
+        let (work, out) = (root.join("work"), root.join("out"));
+        std::fs::create_dir_all(&out).unwrap();
+        let sink = sink(&out);
+        let mut index = TxIndex::open(opts(&root, 3), &work, None, 0).unwrap();
+        // An unfinished first unit published nothing: a new index may start over.
+        feed(&mut index, &sink, 0..30).await;
+        drop(index);
+        let mut index = TxIndex::open(opts(&root, 3), &work, None, 0).unwrap();
+        feed(&mut index, &sink, 0..64).await;
+        drop(index);
+        let err = TxIndex::open(opts(&root, 3), &work, None, 0).err().unwrap();
+        assert!(err.to_string().contains("earlier tx1 index"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_log_shorter_than_its_units_publishes_nothing() {
         let root = tmp("short");
         let (work, out) = (root.join("work"), root.join("out"));
@@ -827,7 +867,11 @@ mod tests {
         let log = work.join(ENTRIES);
         let len = std::fs::metadata(&log).unwrap().len();
         assert!(len > ITEM as u64);
-        let before = read_export(&out, &sink).0.len();
+        let export_len = |s: &Sink| match s.checkpoint().unwrap() {
+            crate::sink::Saved::Dir { export_len } => export_len,
+            other => panic!("{other:?}"),
+        };
+        let before = export_len(&sink);
         std::fs::OpenOptions::new()
             .write(true)
             .open(&log)
@@ -836,7 +880,7 @@ mod tests {
             .unwrap();
         let err = job.publish(1, &sink).await.unwrap_err();
         assert!(format!("{err:#}").contains("from the log"), "{err:#}");
-        assert_eq!(read_export(&out, &sink).0.len(), before);
+        assert_eq!(export_len(&sink), before, "records were appended");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -847,17 +891,20 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         let sink = sink(&out);
         let mut index = TxIndex::open(opts(&root, 3), &work, None, 0).unwrap();
-        feed(&mut index, &sink, 0..64 * 9).await;
+        feed(&mut index, &sink, 0..64 * 8).await;
         let saved = index.state().clone();
-        // Half a unit more, then a crash: the state is the one saved after unit 9.
-        feed(&mut index, &sink, 64 * 9..64 * 9 + 30).await;
+        // Unit 9 published, half a unit more, then a crash before unit 9's state was saved:
+        // the resumed index puts unit 9's buckets and descriptor again, which must be the same.
+        feed(&mut index, &sink, 64 * 8..64 * 9 + 30).await;
         drop(index);
         let mut index = TxIndex::open(opts(&root, 3), &work, Some(saved), 0).unwrap();
-        assert_eq!(index.resume_from(), 64 * 9);
-        feed(&mut index, &sink, 64 * 9..64 * 20).await;
+        assert_eq!(index.resume_from(), 64 * 8);
+        feed(&mut index, &sink, 64 * 8..64 * 20).await;
         index.finish(&sink).await.unwrap();
         let (socs, heads) = read_export(&out, &sink);
-        assert_eq!(heads.len(), 20);
+        // Unit 9's head twice.
+        assert_eq!(heads.len(), 21);
+        assert_eq!(heads.last().unwrap().units, 20);
         let last = HeadRecord {
             pending: vec![],
             ..heads.last().unwrap().clone()
