@@ -74,7 +74,7 @@ plan's home page does (explorer-app-plan.md, *Home: the newest 10 blocks*). It n
 over block numbers: blocks1 may hold blocks above `F_k`, but none of them has a verified header
 above it to walk from. If no finality record within reach names a block the dataset holds,
 the follower has stopped: the reader reads the end record (*`EndRecord`*, and gap G1 of the
-explorer plan).
+explorer plan) and starts from its last block.
 
 ## Record formats
 
@@ -151,7 +151,8 @@ entry is:
 
 Both branch lengths follow from the slot's fork, which the reader knows; nothing in the entry
 says them. A slot without an execution block that blocks1 holds (a missed slot, a slot before
-the Merge or before the origin, a Gloas slot whose payload was not revealed) is all zeros.
+the Merge or before the origin, a slot after the last block of an ended dataset, a Gloas slot
+whose payload was not revealed) is all zeros.
 
 A reader fetches the period record, then one leaf chunk of the proofs file and the
 intermediate chunks above it: three chunk retrievals besides the record.
@@ -160,27 +161,30 @@ intermediate chunks above it: three chunk retrievals besides the record.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `last_block` | u64 | the last block the dataset holds |
+| `last_block` | u64 | the last block the dataset holds: the last execution block of period `last_period` |
 | `last_block_hash` | 32 bytes | its hash |
-| `finality_epoch` | u64 | the epoch `e` whose `lc1` record `finality:<e>` finalizes `last_block` |
+| `last_period` | u64 | the period `last_block` ends |
 
 Without it, a dataset whose follower has stopped becomes unreadable: a reader learns `F` only
 from `lc1`'s recent finality records, and once those name blocks after the last one published
 (or stop, if `lc1` stops too) no header record is within reach (explorer-app-plan.md, gap
-G1). The end record names the last block and where its finality is proven, so the dataset
-stays readable for as long as `lc1`'s records do.
+G1). The end record names the last block, and that block is proven through its period's
+record like any block of a closed period, so the dataset stays readable for as long as `lc1`
+publishes the `historical_summaries` that cover it.
 
-Written once, when the follower stops for good (not on a crash or a restart), after the header
-record of `last_block` and, if that block closes a group, the group record. The follower stops
-at a finalized checkpoint: `last_block` is the execution block of the finalized header in
-`finality:<e>`, the record `lc1` published for epoch `e`. A reader checks exactly that
-(*Reading a header*), so the last block's hash comes from the light client, not from the
-owner's word.
-
-The week's last period is still open when the follower stops. If `lc1` keeps publishing after
-the end (the owner's decision for the first explorer week), blocks1 also writes period record
-`p` of `last_block` once period `p` is finalized, with `last_block` as its last block; until
-then a reader walks parent hashes from the end record.
+**A dataset ends on a period boundary.** When the follower is told to stop for good (not on a
+crash or a restart), blocks1 publishes on to the last block of the period it is in, as usual.
+When it is handed the first block of the next period, it builds the last period's proofs
+file and record (*Publishing*, step 5), does not publish that block, and puts the end record
+after the period record. Stopping takes up to one period (27 hours) and the time for that
+period to be finalized; `lc1` keeps publishing meanwhile and after (the owner's decision 4
+for the first explorer week, explorer-app-plan.md). Because the end record is a record put
+after `period:<last_period>`, a reader that has read the end record knows that period record
+exists, and needs no finality record of the last block: the light client's
+`historical_summaries`, current or long after the end, prove it. (An earlier draft checked
+the end record against `lc1`'s `finality:<e>` for the last block. That record is signed by
+the sync committee of its own period, which a light client that has moved on, or a first
+visit two weeks later, can no longer verify.)
 
 ## Lean receipts
 
@@ -301,32 +305,41 @@ kind 3, a verified `historical_summaries` and a verified finalized execution hea
    they were fetched for).
 2. Compute the anchor kind from `n` and the header's timestamp, and refuse a record that names
    another.
-3. **Kind 3, period closed** (`p − 758 < len(historical_summaries)`): read period record `p`,
-   check `first_block ≤ n ≤ last_block`, read the entry of slot `s`, refuse an all-zero
-   entry, and check the execution branch from `h` and the roots branch to
-   `historical_summaries[p − 758].block_summary_root`.
-   The record exists whenever the period is closed for the reader: the follower builds it
-   when it is handed the first block of period `p + 1`, before that block's header record and
-   before `lc1` handles the block, so before `lc1` publishes the first `summaries` record that
-   lists period `p` (*Publishing*). A missing period record is a failure, as `lc1.md`
-   (step 4) and the plan say: the reader never probes for one.
-4. **Kind 3, period open:** walk parent hashes from the newest finalized execution header the
-   light client verified (`F`, with its hash). Each step back from a block it has verified:
+3. **Kind 3, period closed** (`p − 758 < len(historical_summaries)`) **and its record known
+   to exist:** read period record `p`, check `first_block ≤ n ≤ last_block`, read the entry
+   of slot `s`, refuse an all-zero entry, and check the execution branch from `h` and the
+   roots branch to `historical_summaries[p − 758].block_summary_root`.
+   The reader knows `period:<p>` exists, without a probe, when it has read a header record of
+   a later period (its `F_k` lies after `p`) or an end record with `last_period ≥ p`: blocks1
+   puts the period record before `hdr:<first block of p + 1>` and before the end record, and
+   within one dataset a record is a barrier in both modes (`src/sink.rs`, *Order*). Being
+   closed for the light client is not enough: `lc1` publishes `summaries` on its own clock, and
+   an export keeps no order between datasets, so the list can call `p` closed before its
+   record is out. A period that is closed but not known to exist is read as open (step 4).
+   Once known to exist, a missing period record is a failure, as `lc1.md` (step 4) and the
+   plan say: the reader never probes for one.
+4. **Kind 3, period open** (or closed without its record known, step 3): walk parent hashes
+   from the newest finalized execution header the light client verified that the dataset
+   holds (`F_k`, with its hash, from *No head record*). Each step back from a block it has verified:
    - if the block before is in a group `g` whose last block `64g + 63` the walk has already
      passed (the group record is put before `hdr:<64g + 64>`, so it exists; no probe), read
      the group file, check the chain of `parent_hash` inside it and that its last header is
      the parent of the block the walk stands on, and jump to its first header;
    - else read the header record of the parent and check its hash.
 
-   An open period is at most 8,192 slots, so the walk reads at most about 128 group files
-   and 63 header records, and usually far fewer: an explorer shows recent blocks most.
+   The walk never crosses into a period whose record is known to exist: from there it takes
+   step 3. So it covers at most the period of `F_k` and the one before (whose record is not
+   out yet in the minutes its build takes), at most about 256 group files and 126 header
+   records, and usually far fewer: an explorer shows recent blocks most.
 
    **An ended dataset.** When the header record of `F` is missing and no finality record
-   within reach names a block the dataset holds, the reader reads the end record, checks its
-   SOC, and reads `finality:<finality_epoch>` from `lc1` by name. It refuses the end record
-   unless that record's finalized execution block number and hash are `last_block` and
-   `last_block_hash`; it then walks from `last_block` as from `F`, and reports block numbers
-   after `last_block` as beyond the dataset.
+   within reach names a block the dataset holds, the reader reads the end record and checks
+   its SOC. `period:<last_period>` is then known to exist: the reader verifies `last_block`
+   through it as in step 3 (once its `historical_summaries` list `last_period`; until then
+   the end record is not usable yet and the reader tries again later), and refuses the end
+   record unless the period record ends at `last_block` and the verified hash is
+   `last_block_hash`. Every block of the dataset then lies in a period whose record is known
+   to exist, and block numbers after `last_block` are reported as beyond the dataset.
 5. **Kinds 1 and 2:** as in 3, with the accumulator constant or the `historical_roots`
    constant as the anchor.
 
@@ -351,13 +364,15 @@ For each new finalized block `n`, in the follower's order (plan, *One follower, 
    (`put_record`).
 5. When `n` is the first block of period `p + 1` (the last slot of `p` is then finalized):
    before step 3, build every entry of period `p`'s proofs file from the beacon node, upload
-   the file, then the period record. blocks1 is handed each block before `lc1`, so the period
-   record is out before `lc1`'s first `summaries` record that lists period `p`. The build
-   reads every beacon block of the period and holds the block for that long (minutes, once
-   every 27 hours).
+   the file, then the period record (`put_record`). The build reads every beacon block of
+   the period and holds the block for that long (minutes, once every 27 hours). Nothing
+   orders this against `lc1`'s `summaries` records; the reader does not need it to
+   (*Reading a header*, step 3).
 
-When the follower stops for good: publish up to the finalized checkpoint block of `lc1`'s
-last finality record `finality:<e>` and stop there, then upload the end record (`EndRecord`).
+When the follower stops for good, blocks1 ends on a period boundary (*`EndRecord`*): it
+publishes on to the last block of the current period, and when it is handed the first block
+of the next one it does step 5 for the last period, publishes nothing of that block, and puts
+the end record (`put_record`).
 
 **Beacon source.** Step 5 needs every beacon block of the period by slot (the beacon API's
 `/eth/v2/beacon/blocks/<slot>`, SSZ), hashed into the branches above. That means hash tree
@@ -368,11 +383,14 @@ itself is the plan's owner decision 4. The follower checks each beacon block's
 period's `block_roots` against the finalized state's, before it writes anything.
 
 **Resume.** The state file keeps the last block published, the last group and the last
-period. Everything is deterministic, so a resumed run starts at the block after the last
-saved one and uploads any object of that block again unchanged.
+period, and whether the dataset is ending (a stop for good was asked for, and the last
+period and the end record are still owed) or has ended. Everything is deterministic, so a
+resumed run starts at the block after the last saved one and uploads any object of that
+block again unchanged; an ending dataset resumes as ending, and an ended one publishes
+nothing.
 
 **Postage.** One batch for blocks1, as for every dataset (plan, *Postage*): 2^24 slots for a
-week. The origin, group and period records go to it too.
+week. The origin, group, period and end records go to it too.
 
 ## Open points
 

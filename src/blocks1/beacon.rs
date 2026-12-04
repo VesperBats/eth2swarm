@@ -154,6 +154,7 @@ fn sha256_pair(a: &B256, b: &B256) -> B256 {
 /// The root that `leaf` at generalized index `gindex` and its `branch` (siblings, bottom up)
 /// hash to, or an error if the branch is not as long as the index is deep.
 pub fn branch_root(leaf: &B256, branch: &[B256], gindex: u64) -> Result<B256> {
+    ensure!(gindex > 0, "generalized index 0");
     ensure!(
         branch.len() == depth(gindex) as usize,
         "branch of {} for generalized index {gindex}",
@@ -270,6 +271,12 @@ pub fn vector_root_and_branch(roots: &[B256], index: usize) -> (B256, Vec<B256>)
 mod tests {
     use super::*;
     use alloy::primitives::keccak256;
+
+    #[test]
+    fn generalized_index_zero_is_an_error() {
+        assert!(branch_root(&B256::ZERO, &[], 0).is_err());
+        assert!(branch_root(&B256::ZERO, &[], 1).is_ok());
+    }
 
     #[test]
     fn execution_gindices() {
