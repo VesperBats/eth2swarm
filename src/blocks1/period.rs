@@ -41,6 +41,11 @@ pub struct BeaconBlocks {
 }
 
 impl BeaconBlocks {
+    /// See [`BeaconEras::stop_before`].
+    pub fn stop_before(&mut self, slot: u64) {
+        self.spec.stop_before(slot);
+    }
+
     pub fn new(mut base: Url, spec: BeaconEras) -> Result<Self> {
         // `join` keeps no query: a key passed in one would be lost on every request.
         ensure!(

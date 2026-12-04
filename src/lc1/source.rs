@@ -173,7 +173,6 @@ impl BeaconApi {
 
     /// Lodestar only: `historical_summaries` of the state `state_id` (a slot, a state root,
     /// `finalized`) with the branch to its state root.
-    /// Lodestar's `historical_summaries`, with a proof against the state root.
     pub async fn historical_summaries(&self, state_id: &str) -> Result<StateSummaries> {
         let data = self
             .data(&format!(
@@ -202,11 +201,17 @@ impl std::fmt::Display for HttpStatus {
 impl std::error::Error for HttpStatus {}
 
 impl HttpStatus {
-    /// Whether `e` says the node has no such route.
+    /// Whether `e` says the node has no such route: 405 or 501, or a 404 with no body
+    /// (Nimbus) or one naming the route (Lodestar's "Route GET:… not found"). A 404 that names
+    /// something else (a state not available yet) is not.
     pub fn unserved(e: &anyhow::Error) -> bool {
         e.chain().any(|c| {
             c.downcast_ref::<Self>()
-                .is_some_and(|s| matches!(s.0.as_u16(), 404 | 405 | 501))
+                .is_some_and(|s| match s.0.as_u16() {
+                    405 | 501 => true,
+                    404 => s.1.trim().is_empty() || s.1.contains("Route "),
+                    _ => false,
+                })
         })
     }
 }
@@ -214,6 +219,31 @@ impl HttpStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unserved_route_is_told_from_a_missing_state() {
+        let e = |code: u16, body: &str| {
+            anyhow::Error::new(HttpStatus(
+                reqwest::StatusCode::from_u16(code).unwrap(),
+                body.into(),
+            ))
+            .context("GET …")
+        };
+        assert!(HttpStatus::unserved(&e(404, "")));
+        assert!(HttpStatus::unserved(&e(
+            404,
+            r#"{"code":404,"message":"Route GET:/eth/v1/x not found"}"#
+        )));
+        assert!(HttpStatus::unserved(&e(405, "")));
+        assert!(!HttpStatus::unserved(&e(
+            404,
+            r#"{"message":"State not found"}"#
+        )));
+        assert!(!HttpStatus::unserved(&e(500, "")));
+        assert!(!HttpStatus::unserved(&anyhow::anyhow!(
+            "connection refused"
+        )));
+    }
 
     #[test]
     fn reads_lodestar_summaries() {

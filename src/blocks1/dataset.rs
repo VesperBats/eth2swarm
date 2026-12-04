@@ -22,7 +22,7 @@ use super::beacon::{BeaconEras, Fork, SLOTS_PER_PERIOD};
 use super::layout::{OriginRecord, origin_id};
 use super::period::{self, BeaconBlocks};
 use super::publish::{File, Planned, Publisher, Record, State};
-use crate::addr::fetch::with_retry;
+use crate::addr::fetch::{is_retryable, retry_policy, with_retry};
 use crate::follow::{Block, BoxFuture, Dataset, OpenDataset, Prepared};
 use crate::lc1::source::{BeaconApi, ChainSpec, HttpStatus};
 use crate::sink::{Object, Sink};
@@ -116,7 +116,8 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             );
         }
         // `--to` with `--end` off a boundary is found out now, when the block after it is
-        // finalized already, rather than after a whole run.
+        // finalized already, rather than after a whole run; one blocks1 published past first.
+        end_due(publisher.state(), o.end)?;
         if let Some(to) = o.end
             && finalized(o.provider).await? > to
         {
@@ -154,12 +155,14 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
     /// Reads the beacon node's fork schedule again, when a block opens a new period: a fork
     /// scheduled since the start stops blocks1 at the boundary before it.
     async fn read_forks(&mut self, chain_id: u64) -> Result<()> {
-        let spec = self
-            .beacon()?
-            .api
-            .chain_spec()
-            .await
-            .context("reading the chain spec of --beacon")?;
+        let spec = match self.beacon()?.api.chain_spec().await {
+            Ok(spec) => spec,
+            Err(e) => {
+                // Read again at the next period close; until then the schedule last read holds.
+                warn!("blocks1: reading the chain spec of --beacon: {e:#}");
+                return Ok(());
+            }
+        };
         // Against blocks1's own eras, not the ones a stop has changed.
         if let Some(slot) = check_eras(&BeaconEras::for_chain(chain_id)?, &spec, chain_id)? {
             if self.eras.fork_at(slot) < Some(Fork::Gloas) {
@@ -169,6 +172,9 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             }
             self.eras.stop_before(slot);
             self.publisher.stop_before(slot);
+            if let Some(b) = &mut self.beacon {
+                b.blocks.stop_before(slot);
+            }
         }
         Ok(())
     }
@@ -400,16 +406,47 @@ fn check_boundary(eras: &BeaconEras, to: u64, period: u64, next_time: u64) -> Re
 
 /// The finalized block's number, a failed query retried.
 async fn finalized(provider: &impl Provider) -> Result<u64> {
-    Ok(with_retry(0, || async {
-        provider
+    let mut attempt = 1;
+    let block = loop {
+        match provider
             .get_block_by_number(BlockNumberOrTag::Finalized)
             .await
             .context("querying the finalized block")
-    })
-    .await?
-    .context("the node reports no finalized block")?
-    .header
-    .number)
+        {
+            Ok(b) => break b,
+            Err(e) if is_retryable(&e) && attempt < retry_policy(&e, attempt).0 => {
+                let (max, pause) = retry_policy(&e, attempt);
+                warn!("the finalized block, attempt {attempt}/{max}: {e:#}");
+                tokio::time::sleep(pause).await;
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    Ok(block
+        .context("the node reports no finalized block")?
+        .header
+        .number)
+}
+
+/// Refuses `next`, the first block of a new period, when a fork blocks1 does not hash reaches
+/// into that period: blocks1 stops at the boundary before it, and the window is ended there.
+fn check_not_stopped(
+    eras: &BeaconEras,
+    next: &alloy::consensus::Header,
+    last: Option<super::publish::Last>,
+) -> Result<()> {
+    let period = eras.slot_of(next.timestamp)? / SLOTS_PER_PERIOD;
+    let period_end = (period + 1) * SLOTS_PER_PERIOD - 1;
+    if eras.fork_at(period_end) < Some(Fork::Gloas) {
+        return Ok(());
+    }
+    let last = last.map_or_else(|| "the last block".into(), |l| l.number.to_string());
+    bail!(
+        "blocks1 stops before period {period}: a fork it does not hash yet (Gloas, or a later \
+         one --beacon schedules) reaches into it. End the window at the boundary with \
+         --to {last} --end"
+    )
 }
 
 /// Stores `files` (deterministic objects), all before any record.
@@ -541,6 +578,9 @@ impl<P: Provider + Clone + 'static> Dataset for Blocks1<P> {
             if self.publisher.period_due(&b.header)?.is_some() {
                 let chain_id = self.publisher.chain_id();
                 self.read_forks(chain_id).await?;
+                // Before the period record is built: a block the publisher would refuse
+                // anyway would throw it away.
+                check_not_stopped(&self.eras, &b.header, self.publisher.state().last)?;
             }
             let mut planner = self.publisher.clone();
             if let Some(p) = planner.period_due(&b.header)? {
@@ -749,6 +789,27 @@ mod tests {
         let (r, ()) = tokio::join!(unless_stopped(rx, slow()), set);
         let e = r.unwrap_err();
         assert!(e.to_string().contains("interrupted while ending"), "{e}");
+    }
+
+    #[test]
+    fn a_period_a_stop_reaches_into_is_refused_before_it_is_built() {
+        let mut eras = BeaconEras::mainnet();
+        let p = 1_950;
+        let header = |slot: u64| alloy::consensus::Header {
+            timestamp: eras.genesis_time + slot * eras.seconds_per_slot,
+            ..Default::default()
+        };
+        let next = header(p * SLOTS_PER_PERIOD);
+        check_not_stopped(&eras, &next, None).unwrap();
+        // A fork inside period p: its first block is refused, naming where to end.
+        eras.stop_before(p * SLOTS_PER_PERIOD + 100);
+        let last = Last {
+            number: 7,
+            hash: B256::ZERO,
+            period: p - 1,
+        };
+        let e = check_not_stopped(&eras, &next, Some(last)).unwrap_err();
+        assert!(e.to_string().contains("--to 7 --end"), "{e}");
     }
 
     #[test]
