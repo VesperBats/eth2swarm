@@ -372,8 +372,7 @@ are released.
 ### Verifying a header
 
 For block `n` with slot `s` (from its timestamp) and period `p = s / 8192`
-(blocks1, *Reading a header*; the blocks1 spec is `docs/blocks1.md` on the nuc's branch
-`claude/project-thread-uzmp1j`, not in a PR yet):
+(blocks1, *Reading a header*, `docs/blocks1.md`):
 
 - **Closed period** (`p − 758 < len(historical_summaries)`): read `summaries:<q>` once per
   period, where `q` is the period of the finalized header the light client holds (that

@@ -1,6 +1,7 @@
 # blocks1: blocks and receipts on Swarm (spec)
 
-Status: **spec, nothing built** (2026-12-03). Milestone M2 of the
+Status: **records, lean receipts and beacon branch checks built** (2026-12-04); the
+publisher, the reader and the period builder follow in later parts. Milestone M2 of the
 [explorer plan](explorer-follower-plan.md). Figures are estimates unless marked *measured*.
 
 blocks1 stores every block's header, body and receipts on Swarm, so that a client finds a
@@ -10,8 +11,13 @@ light client (`lc1`, M6) and the owner address of the publisher. It replaces the
 accumulator over a fixed range, which a follower cannot extend.
 
 Every object is deterministic: its bytes follow from the chain and the publisher's key
-alone. A crashed run uploads byte-identical chunks again, so blocks1 needs no records written
-ahead (plan, *Resume*).
+alone, so a crashed run uploads byte-identical chunks again and no record's content can
+change between two runs. The order still needs barriers: in an export only a record (the
+sink's `put_record`, a `HEAD` record) is stored after everything appended before it
+(`src/sink.rs`, *Order*). So the header, origin, group, period and end records are
+**records in the sink's sense**: each is built as a `Prepared`, saved in the follower's state
+and then `put_record`, as the plan's *Resume* says of origin records. The body, lean receipts,
+group headers and period proofs files are objects, put before the record that names them.
 
 **Chains.** The first version knows mainnet's beacon clock and forks only. Gnosis Chain (5 s
 slots, its own genesis and fork epochs, AuRa before its Merge) needs its own entry in the
@@ -60,10 +66,15 @@ block's header record is the last object it writes for that block, and it is wri
 after the header record of the block before. So header record `n` existing means every block
 from the origin's first block to `n` is complete, and blocks1 needs no head feed of its own.
 
-A reader learns the newest finalized block number `F` from its light client (`lc1`) and asks
-for header `F`. A miss means the follower is behind; the reader then halves the distance to
-the last header it has and tries again, as addr1's client does with head updates. A reader
-that never had a header starts from the origin's first block.
+A reader learns the newest finalized block number `F` and its hash from its light client
+(`lc1`) and asks for header `F`. A miss means the follower is behind. The reader then searches
+back over the `lc1` finality records it can read (`newest_update`'s steps: `E − 2`, `E − 3`,
+`E − 5`, …, then bisecting) for the newest `F_k` whose header record exists, as the explorer
+plan's home page does (explorer-app-plan.md, *Home: the newest 10 blocks*). It never bisects
+over block numbers: blocks1 may hold blocks above `F_k`, but none of them has a verified header
+above it to walk from. If no finality record within reach names a block the dataset holds,
+the follower has stopped: the reader reads the end record (*`EndRecord`*, and gap G1 of the
+explorer plan).
 
 ## Record formats
 
@@ -228,18 +239,20 @@ mainnet. The reader refuses a timestamp that is not on a slot boundary. Period `
 |---|---|---|---|---|---|
 | Bellatrix, Capella | `execution_payload.block_hash` | 412 | 8 | 3,228 | 11 |
 | Deneb, Electra, Fulu | `execution_payload.block_hash` | 812 | 9 | 6,444 | 12 |
-| Gloas | `signed_execution_payload_bid.message.block_hash` | 2,856 | 11 | 25,384 | 14 |
+| Gloas | `signed_execution_payload_bid.message.parent_block_hash` | 2,856 | 11 | 25,384 | 14 |
 
 The body indices of Deneb and Gloas are Myotis's (`EXECUTION_BLOCK_HASH_GINDEX_DENEB`,
 `EXECUTION_BLOCK_HASH_GINDEX_GLOAS` in `myotis-consensus/src/spec.rs`); the others are
-computed from the containers. The code checks every row against a real beacon block of its
-fork before it relies on it.
+computed from the containers. Myotis's Gloas index names the bid's **parent** block hash:
+it proves an earlier slot's payload, not slot `s`'s, which is what a light client can show to
+be canonical (below). The period builder (part 3) checks every row against a real beacon
+block of its fork before it relies on it.
 
 **Gloas** (not on mainnet yet: on Sepolia since 2026-10-06, Hoodi planned for 2026-12-15).
 With ePBS a beacon block commits to a builder's bid, not to a revealed payload, so a bid's
 block hash alone does not show that the block became canonical. Before Gloas reaches
 mainnet, blocks1 needs a rule for that: for example that the reader also checks the next
-block, whose `parent_hash` names it, or a branch to the payload availability the beacon state
+block, whose `parent_hash` names it (the row above proves exactly that parent hash), or a branch to the payload availability the beacon state
 records. Until then the follower refuses Gloas slots rather than publish a weaker proof, and a
 reader refuses a Gloas entry from any publisher.
 
@@ -281,19 +294,26 @@ To verify block `n` the reader needs the owner address, its chain's fork schedul
 kind 3, a verified `historical_summaries` and a verified finalized execution header from
 `lc1`.
 
-1. Read header record `n`, check the SOC, decode it, and compute the block hash `h`.
+1. Read header record `n`, check the SOC, decode it, and compute the block hash `h`. Refuse
+   the record unless the header's own `number` is `n`: on the period path nothing else ties
+   the record to `n`, since the canonical header of another block of the same period would
+   pass every check below (group and period records get the same check against the index
+   they were fetched for).
 2. Compute the anchor kind from `n` and the header's timestamp, and refuse a record that names
    another.
 3. **Kind 3, period closed** (`p − 758 < len(historical_summaries)`): read period record `p`,
    check `first_block ≤ n ≤ last_block`, read the entry of slot `s`, refuse an all-zero
    entry, and check the execution branch from `h` and the roots branch to
    `historical_summaries[p − 758].block_summary_root`.
-   The follower writes the record some time after the period closes (it reads every beacon
-   block of the period first), so a missing period record is not a failure: the reader walks as
-   in step 4.
+   The record exists whenever the period is closed for the reader: the follower builds it
+   when it is handed the first block of period `p + 1`, before that block's header record and
+   before `lc1` handles the block, so before `lc1` publishes the first `summaries` record that
+   lists period `p` (*Publishing*). A missing period record is a failure, as `lc1.md`
+   (step 4) and the plan say: the reader never probes for one.
 4. **Kind 3, period open:** walk parent hashes from the newest finalized execution header the
    light client verified (`F`, with its hash). Each step back from a block it has verified:
-   - if the block before is in a group whose record exists (the group is complete), read
+   - if the block before is in a group `g` whose last block `64g + 63` the walk has already
+     passed (the group record is put before `hdr:<64g + 64>`, so it exists; no probe), read
      the group file, check the chain of `parent_hash` inside it and that its last header is
      the parent of the block the walk stands on, and jump to its first header;
    - else read the header record of the parent and check its hash.
@@ -326,10 +346,15 @@ For each new finalized block `n`, in the follower's order (plan, *One follower, 
 1. Fetch the block and its receipts from Erigon and check them against the header
    (`chain::fetch_verified_block`, the receipts check of `addr::fetch`).
 2. Upload the body file and the lean receipts file (chunks, leaves first).
-3. Upload header record `n`.
-4. If `n` is the last block of a group: upload the group file, then group record.
-5. When the last slot of a period is finalized: build every entry of its proofs file from the
-   beacon node, upload the file, then the period record.
+3. Upload header record `n` (`put_record`).
+4. If `n` is the last block of a group: upload the group file, then the group record
+   (`put_record`).
+5. When `n` is the first block of period `p + 1` (the last slot of `p` is then finalized):
+   before step 3, build every entry of period `p`'s proofs file from the beacon node, upload
+   the file, then the period record. blocks1 is handed each block before `lc1`, so the period
+   record is out before `lc1`'s first `summaries` record that lists period `p`. The build
+   reads every beacon block of the period and holds the block for that long (minutes, once
+   every 27 hours).
 
 When the follower stops for good: publish up to the finalized checkpoint block of `lc1`'s
 last finality record `finality:<e>` and stop there, then upload the end record (`EndRecord`).

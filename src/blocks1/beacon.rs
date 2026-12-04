@@ -33,8 +33,9 @@ impl Fork {
     pub fn execution_gindex(self) -> u64 {
         // In the body: Bellatrix and Capella `execution_payload` (9 of 16) `.block_hash` (12 of
         // 16); Deneb to Fulu the payload has 17 fields (32 leaves); Gloas
-        // `signed_execution_payload_bid.message.block_hash`, Myotis's
-        // `EXECUTION_BLOCK_HASH_GINDEX_GLOAS`.
+        // `signed_execution_payload_bid.message.parent_block_hash`, Myotis's
+        // `EXECUTION_BLOCK_HASH_GINDEX_GLOAS`: the bid's parent, an earlier slot's payload,
+        // not this slot's (`docs/blocks1.md`, "Gloas"). Refused until that rule is written.
         let in_body: u64 = match self {
             Fork::Bellatrix | Fork::Capella => 412,
             Fork::Deneb | Fork::Electra | Fork::Fulu => 812,
@@ -50,9 +51,11 @@ fn depth(gindex: u64) -> u32 {
     63 - gindex.leading_zeros()
 }
 
-/// What blocks1 needs of a chain's consensus: its clock, eras and fork schedule.
+/// What blocks1 needs of a chain's consensus: its clock, eras and fork schedule, as a static
+/// table, for a reader that has no beacon node. Not `lc1::source::ChainSpec`, which is read
+/// from a beacon node; the follower checks this table against that one at start-up (part 4).
 #[derive(Debug, Clone)]
-pub struct ChainSpec {
+pub struct BeaconEras {
     pub genesis_time: u64,
     pub seconds_per_slot: u64,
     /// The first block after the Merge.
@@ -63,7 +66,7 @@ pub struct ChainSpec {
     pub forks: Vec<(Fork, u64)>,
 }
 
-impl ChainSpec {
+impl BeaconEras {
     pub fn mainnet() -> Self {
         let epoch = |e: u64| e * 32;
         Self {
@@ -287,7 +290,7 @@ mod tests {
 
     #[test]
     fn mainnet_clock_and_eras() {
-        let m = ChainSpec::mainnet();
+        let m = BeaconEras::mainnet();
         // Block 15,537,394, the first after the Merge, at slot 4,700,013.
         assert_eq!(m.slot_of(1_663_224_179).unwrap(), 4_700_013);
         assert!(m.slot_of(1_663_224_180).is_err());
@@ -308,7 +311,7 @@ mod tests {
             Anchor::HistoricalSummaries
         );
         assert_eq!(6_209_536 / SLOTS_PER_PERIOD, m.capella_period);
-        assert!(ChainSpec::for_chain(100).is_err());
+        assert!(BeaconEras::for_chain(100).is_err());
     }
 
     /// A period with made-up roots, and an execution block hash tied to the beacon block of

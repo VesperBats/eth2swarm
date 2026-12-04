@@ -3,10 +3,14 @@
 //!
 //! Records use the block store's encoder (`crate::layout`): `"E2S" ‖ 0x01 ‖ kind`, then
 //! big-endian fields. Decoders refuse trailing bytes and anchor kinds this build does not
-//! verify yet (the accumulator and historical roots, specified but not built).
+//! verify yet (the accumulator and historical roots, specified but not built). Every record
+//! is a write-once SOC, so each encoder runs the checks its decoder runs (`validate`) and
+//! refuses to write what no reader would accept.
 
+use alloy::consensus::Header;
 use alloy::primitives::{B256, keccak256};
-use anyhow::{Result, bail, ensure};
+use alloy::rlp::{Decodable, Encodable};
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::layout::{Reader, Writer};
 
@@ -52,11 +56,24 @@ pub enum Anchor {
 
 impl Anchor {
     fn decode(v: u8) -> Result<Self> {
-        Ok(match v {
+        let anchor = match v {
+            1 => Self::Accumulator,
+            2 => Self::HistoricalRoots,
             3 => Self::HistoricalSummaries,
-            1 | 2 => bail!("anchor kind {v} is specified but not supported by this build"),
             _ => bail!("unknown anchor kind {v}"),
-        })
+        };
+        anchor.check_supported()?;
+        Ok(anchor)
+    }
+
+    /// Kinds 1 and 2 carry proof fields this build does not encode or verify yet.
+    fn check_supported(self) -> Result<()> {
+        ensure!(
+            self == Self::HistoricalSummaries,
+            "anchor kind {} is specified but not supported by this build",
+            self as u8
+        );
+        Ok(())
     }
 }
 
@@ -71,13 +88,14 @@ pub struct HeaderRecord {
 }
 
 impl HeaderRecord {
-    pub fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        self.validate()?;
         let mut w = Writer::new(KIND_HEADER);
         w.u8(self.anchor as u8);
         w.bytes(&self.header_rlp);
         w.hash(&self.body_ref);
         w.hash(&self.receipts_ref);
-        w.0
+        Ok(w.0)
     }
 
     pub fn decode(buf: &[u8]) -> Result<Self> {
@@ -89,7 +107,34 @@ impl HeaderRecord {
             receipts_ref: r.hash()?,
         };
         r.finish()?;
+        rec.validate()?;
         Ok(rec)
+    }
+
+    fn validate(&self) -> Result<()> {
+        self.anchor.check_supported()?;
+        ensure!(
+            self.header_rlp.len() <= u16::MAX as usize,
+            "header RLP of {} bytes",
+            self.header_rlp.len()
+        );
+        Ok(())
+    }
+
+    /// The header of block `n`, as the record fetched under `hdr:<n>` holds it: refused
+    /// unless the RLP is canonical and the header's own number is `n` (`docs/blocks1.md`,
+    /// "Reading a header", step 1). Nothing else ties the record to `n`.
+    pub fn header(&self, n: u64) -> Result<Header> {
+        let header = Header::decode(&mut self.header_rlp.as_slice()).context("decoding header")?;
+        let mut canonical = Vec::with_capacity(self.header_rlp.len());
+        header.encode(&mut canonical);
+        ensure!(canonical == self.header_rlp, "header RLP is not canonical");
+        ensure!(
+            header.number == n,
+            "record hdr:{n} holds the header of block {}",
+            header.number
+        );
+        Ok(header)
     }
 }
 
@@ -101,11 +146,11 @@ pub struct OriginRecord {
 }
 
 impl OriginRecord {
-    pub fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Result<Vec<u8>> {
         let mut w = Writer::new(KIND_ORIGIN);
         w.u64(self.first_block);
         w.hash(&self.first_block_hash);
-        w.0
+        Ok(w.0)
     }
 
     pub fn decode(buf: &[u8]) -> Result<Self> {
@@ -131,12 +176,13 @@ pub struct GroupRecord {
 }
 
 impl GroupRecord {
-    pub fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        self.validate()?;
         let mut w = Writer::new(KIND_GROUP);
         w.u64(self.first_block);
         w.u8(self.count);
         w.hash(&self.headers_ref);
-        w.0
+        Ok(w.0)
     }
 
     /// The record of group `group`: refused if it describes another.
@@ -148,23 +194,28 @@ impl GroupRecord {
             headers_ref: r.hash()?,
         };
         r.finish()?;
-        ensure!(
-            (1..=GROUP_BLOCKS).contains(&(rec.count as u64)),
-            "group of {} headers",
-            rec.count
-        );
-        ensure!(
-            rec.first_block % GROUP_BLOCKS + rec.count as u64 == GROUP_BLOCKS,
-            "group from block {} with {} headers does not end on a group boundary",
-            rec.first_block,
-            rec.count
-        );
+        rec.validate()?;
         ensure!(
             rec.first_block / GROUP_BLOCKS == group,
             "group {group}'s record starts at block {}",
             rec.first_block
         );
         Ok(rec)
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=GROUP_BLOCKS).contains(&(self.count as u64)),
+            "group of {} headers",
+            self.count
+        );
+        ensure!(
+            self.first_block % GROUP_BLOCKS + self.count as u64 == GROUP_BLOCKS,
+            "group from block {} with {} headers does not end on a group boundary",
+            self.first_block,
+            self.count
+        );
+        Ok(())
     }
 }
 
@@ -180,14 +231,15 @@ pub struct PeriodRecord {
 }
 
 impl PeriodRecord {
-    pub fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        self.validate()?;
         let mut w = Writer::new(KIND_PERIOD);
         w.u8(self.anchor as u8);
         w.u64(self.period);
         w.u64(self.first_block);
         w.u64(self.last_block);
         w.hash(&self.proofs_ref);
-        w.0
+        Ok(w.0)
     }
 
     /// The record of period `period`: refused if it describes another.
@@ -201,19 +253,25 @@ impl PeriodRecord {
             proofs_ref: r.hash()?,
         };
         r.finish()?;
-        ensure!(
-            rec.first_block <= rec.last_block,
-            "period {} from block {} to {}",
-            rec.period,
-            rec.first_block,
-            rec.last_block
-        );
+        rec.validate()?;
         ensure!(
             rec.period == period,
             "period {period}'s record describes period {}",
             rec.period
         );
         Ok(rec)
+    }
+
+    fn validate(&self) -> Result<()> {
+        self.anchor.check_supported()?;
+        ensure!(
+            self.first_block <= self.last_block,
+            "period {} from block {} to {}",
+            self.period,
+            self.first_block,
+            self.last_block
+        );
+        Ok(())
     }
 }
 
@@ -228,12 +286,12 @@ pub struct EndRecord {
 }
 
 impl EndRecord {
-    pub fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Result<Vec<u8>> {
         let mut w = Writer::new(KIND_END);
         w.u64(self.last_block);
         w.hash(&self.last_block_hash);
         w.u64(self.finality_epoch);
-        w.0
+        Ok(w.0)
     }
 
     pub fn decode(buf: &[u8]) -> Result<Self> {
@@ -274,22 +332,25 @@ mod tests {
             body_ref: keccak256(b"body"),
             receipts_ref: keccak256(b"receipts"),
         };
-        assert_eq!(HeaderRecord::decode(&h.encode()).unwrap(), h);
+        assert_eq!(HeaderRecord::decode(&h.encode().unwrap()).unwrap(), h);
 
         let o = OriginRecord {
             first_block: 24_000_000,
             first_block_hash: keccak256(b"first"),
         };
-        assert_eq!(OriginRecord::decode(&o.encode()).unwrap(), o);
-        assert!(HeaderRecord::decode(&o.encode()).is_err());
+        assert_eq!(OriginRecord::decode(&o.encode().unwrap()).unwrap(), o);
+        assert!(HeaderRecord::decode(&o.encode().unwrap()).is_err());
 
         let g = GroupRecord {
             first_block: 24_000_000,
             count: 64,
             headers_ref: keccak256(b"headers"),
         };
-        assert_eq!(GroupRecord::decode(&g.encode(), 375_000).unwrap(), g);
-        assert!(GroupRecord::decode(&g.encode(), 375_001).is_err());
+        assert_eq!(
+            GroupRecord::decode(&g.encode().unwrap(), 375_000).unwrap(),
+            g
+        );
+        assert!(GroupRecord::decode(&g.encode().unwrap(), 375_001).is_err());
 
         let p = PeriodRecord {
             anchor: Anchor::HistoricalSummaries,
@@ -298,17 +359,20 @@ mod tests {
             last_block: 24_008_000,
             proofs_ref: keccak256(b"proofs"),
         };
-        assert_eq!(PeriodRecord::decode(&p.encode(), 1_600).unwrap(), p);
-        assert!(PeriodRecord::decode(&p.encode(), 1_601).is_err());
+        assert_eq!(
+            PeriodRecord::decode(&p.encode().unwrap(), 1_600).unwrap(),
+            p
+        );
+        assert!(PeriodRecord::decode(&p.encode().unwrap(), 1_601).is_err());
 
         let e = EndRecord {
             last_block: 24_050_000,
             last_block_hash: keccak256(b"last"),
             finality_epoch: 413_000,
         };
-        assert_eq!(EndRecord::decode(&e.encode()).unwrap(), e);
-        assert_eq!(&e.encode()[..5], b"E2S\x01\x0f");
-        assert!(OriginRecord::decode(&e.encode()).is_err());
+        assert_eq!(EndRecord::decode(&e.encode().unwrap()).unwrap(), e);
+        assert_eq!(&e.encode().unwrap()[..5], b"E2S\x01\x0f");
+        assert!(OriginRecord::decode(&e.encode().unwrap()).is_err());
     }
 
     #[test]
@@ -331,7 +395,7 @@ mod tests {
             body_ref: B256::ZERO,
             receipts_ref: B256::ZERO,
         };
-        assert_eq!(&h.encode()[..5], b"E2S\x01\x0b");
+        assert_eq!(&h.encode().unwrap()[..5], b"E2S\x01\x0b");
     }
 
     #[test]
@@ -342,7 +406,8 @@ mod tests {
             body_ref: B256::ZERO,
             receipts_ref: B256::ZERO,
         }
-        .encode();
+        .encode()
+        .unwrap();
         for (v, msg) in [(1, "not supported"), (2, "not supported"), (4, "unknown")] {
             h[5] = v;
             let e = HeaderRecord::decode(&h).unwrap_err().to_string();
@@ -352,13 +417,13 @@ mod tests {
 
     #[test]
     fn groups_end_on_a_boundary() {
+        // Encoded by hand, so that the decoder's checks are tested on their own.
         let enc = |first_block, count| {
-            GroupRecord {
-                first_block,
-                count,
-                headers_ref: B256::ZERO,
-            }
-            .encode()
+            let mut w = Writer::new(KIND_GROUP);
+            w.u64(first_block);
+            w.u8(count);
+            w.hash(&B256::ZERO);
+            w.0
         };
         // The dataset's first group may be short, if it ends on the boundary.
         assert!(GroupRecord::decode(&enc(130, 62), 2).is_ok());
@@ -366,6 +431,71 @@ mod tests {
         assert!(GroupRecord::decode(&enc(128, 63), 2).is_err());
         assert!(GroupRecord::decode(&enc(128, 0), 2).is_err());
         assert!(GroupRecord::decode(&enc(128, 65), 2).is_err());
+    }
+
+    #[test]
+    fn records_decode_would_reject_are_not_encoded() {
+        for anchor in [Anchor::Accumulator, Anchor::HistoricalRoots] {
+            let h = HeaderRecord {
+                anchor,
+                header_rlp: vec![0xc0],
+                body_ref: B256::ZERO,
+                receipts_ref: B256::ZERO,
+            };
+            assert!(h.encode().is_err(), "{anchor:?}");
+            let p = PeriodRecord {
+                anchor,
+                period: 700,
+                first_block: 1,
+                last_block: 2,
+                proofs_ref: B256::ZERO,
+            };
+            assert!(p.encode().is_err(), "{anchor:?}");
+        }
+        let h = HeaderRecord {
+            anchor: Anchor::HistoricalSummaries,
+            header_rlp: vec![0; 65_536],
+            body_ref: B256::ZERO,
+            receipts_ref: B256::ZERO,
+        };
+        assert!(h.encode().is_err());
+        for (first_block, count) in [(130, 64), (128, 63), (128, 0), (128, 65)] {
+            let g = GroupRecord {
+                first_block,
+                count,
+                headers_ref: B256::ZERO,
+            };
+            assert!(g.encode().is_err(), "{first_block}, {count}");
+        }
+        let p = PeriodRecord {
+            anchor: Anchor::HistoricalSummaries,
+            period: 1_600,
+            first_block: 24_000_001,
+            last_block: 24_000_000,
+            proofs_ref: B256::ZERO,
+        };
+        assert!(p.encode().is_err());
+    }
+
+    #[test]
+    fn a_header_record_holds_block_n() {
+        let header = Header {
+            number: 24_000_000,
+            ..Default::default()
+        };
+        let mut rlp = Vec::new();
+        header.encode(&mut rlp);
+        let mut rec = HeaderRecord {
+            anchor: Anchor::HistoricalSummaries,
+            header_rlp: rlp,
+            body_ref: B256::ZERO,
+            receipts_ref: B256::ZERO,
+        };
+        assert_eq!(rec.header(24_000_000).unwrap().number, 24_000_000);
+        let e = rec.header(24_000_001).unwrap_err().to_string();
+        assert!(e.contains("block 24000000"), "{e}");
+        rec.header_rlp.push(0);
+        assert!(rec.header(24_000_000).is_err());
     }
 
     #[test]
