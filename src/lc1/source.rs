@@ -184,7 +184,7 @@ impl BeaconApi {
 }
 
 /// A beacon node's answer other than success, kept typed in the error chain so that a caller
-/// can tell a route the node does not serve (404, 405, 501) from one that failed.
+/// can tell a route the node does not serve ([`HttpStatus::unserved`]) from one that failed.
 #[derive(Debug)]
 pub struct HttpStatus(pub reqwest::StatusCode, pub String);
 
@@ -201,15 +201,20 @@ impl std::fmt::Display for HttpStatus {
 impl std::error::Error for HttpStatus {}
 
 impl HttpStatus {
-    /// Whether `e` says the node has no such route: 405 or 501, or a 404 with no body
-    /// (Nimbus) or one naming the route (Lodestar's "Route GET:… not found"). A 404 that names
-    /// something else (a state not available yet) is not.
+    /// Whether `e` says the node has no such route: 405 or 501, or a 404 that does not name a
+    /// state or a block (Nimbus answers an unknown route with no body, Lodestar with "Route
+    /// GET:… not found", Lighthouse "NOT_FOUND", Teku "Not found", Prysm "404 page not
+    /// found"). A 404 about a state or a block not available yet is not.
     pub fn unserved(e: &anyhow::Error) -> bool {
         e.chain().any(|c| {
             c.downcast_ref::<Self>()
                 .is_some_and(|s| match s.0.as_u16() {
                     405 | 501 => true,
-                    404 => s.1.trim().is_empty() || s.1.contains("Route "),
+                    404 => {
+                        let body = s.1.to_lowercase();
+                        body.contains("route ")
+                            || !(body.contains("state") || body.contains("block"))
+                    }
                     _ => false,
                 })
         })
@@ -235,6 +240,15 @@ mod tests {
             r#"{"code":404,"message":"Route GET:/eth/v1/x not found"}"#
         )));
         assert!(HttpStatus::unserved(&e(405, "")));
+        assert!(HttpStatus::unserved(&e(
+            404,
+            r#"{"code":404,"message":"NOT_FOUND"}"#
+        )));
+        assert!(HttpStatus::unserved(&e(404, "404 page not found")));
+        assert!(!HttpStatus::unserved(&e(
+            404,
+            r#"{"code":404,"message":"NOT_FOUND: beacon state for slot 1"}"#
+        )));
         assert!(!HttpStatus::unserved(&e(
             404,
             r#"{"message":"State not found"}"#

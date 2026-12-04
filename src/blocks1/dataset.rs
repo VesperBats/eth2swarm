@@ -22,7 +22,7 @@ use super::beacon::{BeaconEras, Fork, SLOTS_PER_PERIOD};
 use super::layout::{OriginRecord, origin_id};
 use super::period::{self, BeaconBlocks};
 use super::publish::{File, Planned, Publisher, Record, State};
-use crate::addr::fetch::{is_retryable, retry_policy, with_retry};
+use crate::addr::fetch::{with_retry, with_retry_of};
 use crate::follow::{Block, BoxFuture, Dataset, OpenDataset, Prepared};
 use crate::lc1::source::{BeaconApi, ChainSpec, HttpStatus};
 use crate::sink::{Object, Sink};
@@ -35,6 +35,8 @@ use crate::swarm::soc;
 const WAIT: Duration = Duration::from_secs(60 * 60);
 /// Between two looks while waiting: one slot.
 const POLL: Duration = Duration::from_secs(12);
+/// Reads of the chain spec at a period close before the block fails.
+const SPEC_ATTEMPTS: u32 = 10;
 /// Execution headers fetched at once for a period's hashes.
 const CONCURRENCY: usize = 16;
 
@@ -90,6 +92,8 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                 beacon: None,
             });
         }
+        // A --to with --end that blocks1 published past, before any node is asked.
+        end_due(publisher.state(), o.end)?;
         let base = o.beacon.context(
             "blocks1 needs --beacon: its period records are built from a beacon node's blocks",
         )?;
@@ -116,8 +120,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             );
         }
         // `--to` with `--end` off a boundary is found out now, when the block after it is
-        // finalized already, rather than after a whole run; one blocks1 published past first.
-        end_due(publisher.state(), o.end)?;
+        // finalized already, rather than after a whole run.
         if let Some(to) = o.end
             && finalized(o.provider).await? > to
         {
@@ -155,12 +158,19 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
     /// Reads the beacon node's fork schedule again, when a block opens a new period: a fork
     /// scheduled since the start stops blocks1 at the boundary before it.
     async fn read_forks(&mut self, chain_id: u64) -> Result<()> {
-        let spec = match self.beacon()?.api.chain_spec().await {
-            Ok(spec) => spec,
-            Err(e) => {
-                // Read again at the next period close; until then the schedule last read holds.
-                warn!("blocks1: reading the chain spec of --beacon: {e:#}");
-                return Ok(());
+        // The block that opens a period is the last point a stop can be applied at: a failed
+        // read is retried, then fails the block (a restart tries again), never skipped.
+        let api = &self.beacon()?.api;
+        let mut attempt = 1;
+        let spec = loop {
+            match api.chain_spec().await {
+                Ok(spec) => break spec,
+                Err(e) if attempt < SPEC_ATTEMPTS => {
+                    warn!("blocks1: reading the chain spec of --beacon, attempt {attempt}: {e:#}");
+                    tokio::time::sleep(POLL).await;
+                    attempt += 1;
+                }
+                Err(e) => return Err(e.context("reading the chain spec of --beacon")),
             }
         };
         // Against blocks1's own eras, not the ones a stop has changed.
@@ -406,23 +416,13 @@ fn check_boundary(eras: &BeaconEras, to: u64, period: u64, next_time: u64) -> Re
 
 /// The finalized block's number, a failed query retried.
 async fn finalized(provider: &impl Provider) -> Result<u64> {
-    let mut attempt = 1;
-    let block = loop {
-        match provider
+    let block = with_retry_of("the finalized block", || async {
+        provider
             .get_block_by_number(BlockNumberOrTag::Finalized)
             .await
             .context("querying the finalized block")
-        {
-            Ok(b) => break b,
-            Err(e) if is_retryable(&e) && attempt < retry_policy(&e, attempt).0 => {
-                let (max, pause) = retry_policy(&e, attempt);
-                warn!("the finalized block, attempt {attempt}/{max}: {e:#}");
-                tokio::time::sleep(pause).await;
-                attempt += 1;
-            }
-            Err(e) => return Err(e),
-        }
-    };
+    })
+    .await?;
     Ok(block
         .context("the node reports no finalized block")?
         .header
@@ -434,14 +434,14 @@ async fn finalized(provider: &impl Provider) -> Result<u64> {
 fn check_not_stopped(
     eras: &BeaconEras,
     next: &alloy::consensus::Header,
-    last: Option<super::publish::Last>,
+    last: super::publish::Last,
 ) -> Result<()> {
     let period = eras.slot_of(next.timestamp)? / SLOTS_PER_PERIOD;
     let period_end = (period + 1) * SLOTS_PER_PERIOD - 1;
     if eras.fork_at(period_end) < Some(Fork::Gloas) {
         return Ok(());
     }
-    let last = last.map_or_else(|| "the last block".into(), |l| l.number.to_string());
+    let last = last.number;
     bail!(
         "blocks1 stops before period {period}: a fork it does not hash yet (Gloas, or a later \
          one --beacon schedules) reaches into it. End the window at the boundary with \
@@ -580,7 +580,9 @@ impl<P: Provider + Clone + 'static> Dataset for Blocks1<P> {
                 self.read_forks(chain_id).await?;
                 // Before the period record is built: a block the publisher would refuse
                 // anyway would throw it away.
-                check_not_stopped(&self.eras, &b.header, self.publisher.state().last)?;
+                let last =
+                    (self.publisher.state().last).context("a period close before any block")?;
+                check_not_stopped(&self.eras, &b.header, last)?;
             }
             let mut planner = self.publisher.clone();
             if let Some(p) = planner.period_due(&b.header)? {
@@ -800,15 +802,15 @@ mod tests {
             ..Default::default()
         };
         let next = header(p * SLOTS_PER_PERIOD);
-        check_not_stopped(&eras, &next, None).unwrap();
-        // A fork inside period p: its first block is refused, naming where to end.
-        eras.stop_before(p * SLOTS_PER_PERIOD + 100);
         let last = Last {
             number: 7,
             hash: B256::ZERO,
             period: p - 1,
         };
-        let e = check_not_stopped(&eras, &next, Some(last)).unwrap_err();
+        check_not_stopped(&eras, &next, last).unwrap();
+        // A fork inside period p: its first block is refused, naming where to end.
+        eras.stop_before(p * SLOTS_PER_PERIOD + 100);
+        let e = check_not_stopped(&eras, &next, last).unwrap_err();
         assert!(e.to_string().contains("--to 7 --end"), "{e}");
     }
 
