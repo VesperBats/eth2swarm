@@ -34,16 +34,16 @@ files win, and the difference is a bug to report to the owner.
 
 ## Until it is merged or closed
 
-- [ ] Before a turn ends, and first in a turn that resumes the PR: the
-      `review` check's state and the review comments without a reply
-      (`workflow.md`, step 4, has both commands). Unanswered comments are
-      answered in this turn.
+- [ ] Before a turn ends, and first in a turn that resumes the PR:
+      `scripts/pr-feedback.sh <n>` (`workflow.md`, step 4). Whatever it
+      lists is answered in this turn.
 - [ ] One reply per comment, on its own thread, with a verdict: *Accepted*
       (the commit), *Disputed* (the evidence) or *Deferred* (who decides; a
       rule change always is). The review's summary comment gets one
       top-level answer quoting its points. Never resolve a thread.
 - [ ] Fixes go on the PR's own branch, reviewed with `/code-review` on
-      their range before the push.
+      the commits they add before the push (a merge of the base: only its
+      conflict resolution).
 - [ ] CI green, or the blocker stated.
 - [ ] A blocker goes to the owner in the same turn: a refused push, merge or
       monitor, a review that posted nothing, a red fallback job, a red check

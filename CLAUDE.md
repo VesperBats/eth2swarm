@@ -38,15 +38,16 @@ none treated as optional or "only if asked"**. Full text: `.claude/agent/workflo
 1. **Code** — on the designated branch (an embargoed security fix: a local branch, never pushed; see below).
 2. **Review** — run the internal code review on the diff (`/code-review`) and address its findings:
    the PR's whole diff against its base (`/code-review medium <base>...HEAD`), from the PR's own
-   worktree, at `medium` or higher; the PR description says level, range and findings.
+   worktree, at `medium` or higher; the PR description says level, range and findings. A later
+   push is reviewed on the commits it adds, never on a merged range of the base.
 3. **PR** — open it without being asked. Base is `main` for a single-PR item, the feature branch for a part of a multi-PR plan.
 4. **Wait for review comments** — and switch PR monitoring on for that PR right after `gh pr create`, without asking (desktop app: `mcp__ccd_pr__set_monitor` with `auto_fix` and `address_comments` true; cloud session: `subscribe_pr_activity`; otherwise whatever the host offers).
 5. **Address the PR comments** — drive the PR to green, answer every comment, keep watching until merged or closed.
 
 The monitor alone is not enough (it missed the reviews of PRs 62 to 65): before a
 turn ends with your PR open, and first thing in a turn that resumes one, check the
-`review` check and list the review comments and review summaries without your reply (the commands are in
-`workflow.md`, step 4); any listed are answered in that turn. **Report a blocker at
+`review` check and what waits for your answer with `scripts/pr-feedback.sh <n>` (`workflow.md`, step 4);
+anything listed is answered in that turn. **Report a blocker at
 once**: a refused push, merge or monitor, a review that posted nothing or a red
 fallback, a red check that is not the PR's own (owner's request, 2026-12-04).
 
