@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 
 use super::record::{Kind, Object, Record, SummariesProof, identifier};
-use super::source::{BeaconApi, ChainSpec, NoAnswer};
-use super::verify::{Finality, Verifier};
+use super::source::{BeaconApi, ChainSpec};
+use super::verify::{Finality, NotNewEnough, Verifier};
 
 /// One record to publish: its files (already chunked by [`Record::build`]'s rule, stored
 /// before the record), and the record itself.
@@ -115,10 +115,10 @@ impl Publisher {
     }
 
     /// Set when the last [`Self::step`] published nothing and was held up: a period update
-    /// that failed in any way (not served, refused: every later record waits for it), or a
-    /// finality record the beacon node gave no answer for ([`NoAnswer`]: a node that is
-    /// down). A finality update that is served but not new enough (finality stalling) is no
-    /// stall. The error it logged last.
+    /// or a finality record (with its summaries and bootstrap) that failed in any way, the
+    /// beacon node down or its answer unusable. The one exception is a finality update that
+    /// is served but not new enough ([`NotNewEnough`]: finality stalling, or the source
+    /// behind), which is no stall. The error it logged last.
     pub fn stalled(&self) -> Option<&str> {
         self.stall.as_deref()
     }
@@ -194,7 +194,7 @@ impl Publisher {
                 }
                 Err(err) => {
                     warn!("lc1: no finality record this epoch: {err:#}");
-                    if err.is::<NoAnswer>() {
+                    if !err.is::<NotNewEnough>() {
                         failed = Some(format!("finality:{e}: {err:#}"));
                     }
                 }
@@ -397,8 +397,14 @@ mod tests {
     struct Node {
         updates: Vec<Vec<u8>>,
         proof: SummariesProof,
-        summaries_up: std::sync::atomic::AtomicBool,
+        /// How the summaries route answers: `DOWN` (503), `UP`, or `BROKEN` (JSON without
+        /// the fields).
+        summaries: std::sync::atomic::AtomicU8,
     }
+
+    const DOWN: u8 = 0;
+    const UP: u8 = 1;
+    const BROKEN: u8 = 2;
 
     /// A beacon node (with Lodestar's summaries endpoint) serving the fixtures: the
     /// bootstraps of period 1,925's anchor and of 1,927's summaries block, the updates of
@@ -437,8 +443,13 @@ mod tests {
             ssz(node.proof.finality_update.clone())
         }
         async fn summaries(State(node): Shared) -> Response {
-            if !node.summaries_up.load(Ordering::SeqCst) {
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            match node.summaries.load(Ordering::SeqCst) {
+                DOWN => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                BROKEN => {
+                    return axum::Json(serde_json::json!({ "data": { "slot": "15788992" } }))
+                        .into_response();
+                }
+                _ => {}
             }
             let entries: Vec<_> = node
                 .proof
@@ -501,7 +512,7 @@ mod tests {
             updates: crate::lc1::source::split_updates(&testdata("updates-mainnet-1925-1926.bin"))
                 .unwrap(),
             proof: proof.clone(),
-            summaries_up: false.into(),
+            summaries: DOWN.into(),
         });
         let root: B256 = "0x3a7148994e64106d40403b4639a49f6a8f1da5cec1b26051ec38459c73666839"
             .parse()
@@ -523,9 +534,28 @@ mod tests {
         let saved =
             Verifier::restore(&spec, &alloy::hex::decode(&p.state().store).unwrap()).unwrap();
         assert_eq!(saved.period(), 1926);
+        // Records went out: no stall.
+        assert_eq!(p.stalled(), None);
+
+        // Still down, nothing else due: a stall. Up, but its answer unusable: a stall too.
+        assert!(p.step(now).await.unwrap().is_empty());
+        assert!(
+            p.stalled().is_some_and(|why| why.contains("503")),
+            "{:?}",
+            p.stalled()
+        );
+        node.summaries.store(BROKEN, Ordering::SeqCst);
+        assert!(p.step(now).await.unwrap().is_empty());
+        assert!(
+            p.stalled()
+                .is_some_and(|why| why.contains("historical_summaries missing")),
+            "{:?}",
+            p.stalled()
+        );
+        assert_eq!(p.state().last_finality, None);
 
         // Back up: summaries and bootstrap first, then the finality record.
-        node.summaries_up.store(true, Ordering::SeqCst);
+        node.summaries.store(UP, Ordering::SeqCst);
         let out = p.step(now + 1).await.unwrap();
         let finality = format!("finality:{e}");
         assert_eq!(
@@ -544,6 +574,8 @@ mod tests {
         assert!(p.step(now + 2).await.unwrap().is_empty());
         assert!(p.step(now + spec.slots_per_epoch).await.unwrap().is_empty());
         assert_eq!(p.state().last_finality, Some(e));
+        // Not new enough is the source behind or finality stalling: no stall.
+        assert_eq!(p.stalled(), None);
     }
 
     /// A dry run against a live beacon node (Lodestar, for the summaries):

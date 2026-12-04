@@ -143,8 +143,8 @@ pub trait Dataset: Send {
         true
     }
     /// Why its last tick published nothing although what it tried failed (lc1: a beacon
-    /// node that is down), for a dataset that logs such failures instead of returning
-    /// them. A clock-only run counts such a tick as failed, so that an outage that lasts
+    /// node down, or its answer unusable), for a dataset that logs such failures instead of
+    /// returning them. A clock-only run counts such a tick as failed, so that an outage that lasts
     /// ends the run.
     fn stalled(&self) -> Option<String> {
         None
@@ -244,9 +244,13 @@ const POLL: std::time::Duration = std::time::Duration::from_secs(12);
 /// Polls of the finalized block that may fail in a row (about 5 minutes) before the run stops.
 const POLL_FAILURES: u32 = 25;
 
-/// Failed ticks in a row a clock-only run rides out before it stops: an hour of slots, for
-/// a beacon node or Bee node that is down for a while.
-const TICK_FAILURES: u32 = 300;
+/// How long a clock-only run rides out ticks that fail in a row (a beacon node or Bee node
+/// that is down for a while) before it stops: measured from the start of the first failed
+/// tick, so a tick that hangs in its timeouts counts with its time. The run stops at the end
+/// of the first failed tick past it.
+/// Measured on the process's monotonic clock (tokio's `Instant`, which tests pause), which
+/// does not run while the host is suspended.
+const TICK_FAILURE_TIME: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// Test hook: `ETH2SWARM_FOLLOW_FAILPOINT=before-records` or `after-records` stops a run
 /// around the publication of a block's records, as a crash would.
@@ -483,6 +487,8 @@ where
     tokio::pin!(stop);
     let prefetch = opts.prefetch.max(1);
     let mut failed_polls = 0;
+    // A clock-only run: when the failed ticks in a row began (their count is failed_polls).
+    let mut failing_since: Option<tokio::time::Instant> = None;
     'follow: loop {
         // A dataset that has ended for good (blocks1's end record) needs no block.
         if sets.iter().all(|p| p.dataset.resume_from() == u64::MAX) {
@@ -496,6 +502,7 @@ where
             // it fails, so nothing is skipped. Records left in memory by a failed iteration
             // are saved before they are sent (write-ahead): a save that keeps failing
             // publishes nothing.
+            let started = tokio::time::Instant::now();
             let ticked = async {
                 if state.datasets.values().any(|d| !d.prepared.is_empty()) {
                     save(&mut state, &sets, dir)?;
@@ -514,7 +521,10 @@ where
                 }
             });
             match ticked {
-                Ok(()) => failed_polls = 0,
+                Ok(()) => {
+                    failed_polls = 0;
+                    failing_since = None;
+                }
                 // A full batch is a stop, not a hitch: the owner names a new one. A record
                 // that cannot be published would be skipped by a retry.
                 Err(e)
@@ -524,15 +534,22 @@ where
                 {
                     return Err(e);
                 }
-                // What does not heal within TICK_FAILURES slots (an expired batch, a broken
-                // export) ends the run, so that a supervisor sees it.
-                Err(e) if failed_polls + 1 >= TICK_FAILURES => {
-                    return Err(e.context(format!("{TICK_FAILURES} ticks in a row failed")));
-                }
+                // What does not heal within TICK_FAILURE_TIME (an expired batch, a broken
+                // export, a source gone) ends the run, so that a supervisor sees it.
                 Err(e) => {
                     failed_polls += 1;
+                    let since = *failing_since.get_or_insert(started);
+                    if since.elapsed() >= TICK_FAILURE_TIME {
+                        return Err(e.context(format!(
+                            "{failed_polls} ticks in a row failed over {} min",
+                            since.elapsed().as_secs() / 60
+                        )));
+                    }
                     warn!(
-                        "tick {failed_polls}/{TICK_FAILURES} failed: {e:#}; trying again in a slot"
+                        "tick {failed_polls} in a row failed ({} of {} min): {e:#}; trying \
+                         again in a slot",
+                        since.elapsed().as_secs() / 60,
+                        TICK_FAILURE_TIME.as_secs() / 60
                     );
                 }
             }
@@ -1328,6 +1345,10 @@ mod tests {
         lock: Option<std::path::PathBuf>,
         /// Its records are larger than a record may be.
         oversized: bool,
+        /// The ticks that fail.
+        fails: Vec<u64>,
+        /// How long a failing tick takes (its timeouts).
+        slow: std::time::Duration,
     }
 
     impl Dataset for ClockOnly {
@@ -1357,6 +1378,10 @@ mod tests {
                     && let Some(stop) = self.stop.take()
                 {
                     let _ = stop.send(());
+                }
+                if self.fails.contains(&self.ticks) {
+                    tokio::time::sleep(self.slow).await;
+                    anyhow::bail!("tick {} fails", self.ticks);
                 }
                 if let Some(dir) = self.lock.take() {
                     use std::os::unix::fs::PermissionsExt;
@@ -1393,6 +1418,8 @@ mod tests {
                     stop_at: 1,
                     lock: None,
                     oversized: false,
+                    fails: Vec::new(),
+                    slow: std::time::Duration::ZERO,
                 }) as Box<dyn Dataset>,
                 sink: Sink::dir(log, signer.clone()),
             }]
@@ -1453,7 +1480,13 @@ mod tests {
         opts: FollowOptions,
     }
 
-    fn clock_run(name: &str, lock: bool, oversized: bool) -> ClockRun {
+    fn clock_run(
+        name: &str,
+        lock: bool,
+        oversized: bool,
+        fails: Vec<u64>,
+        slow: std::time::Duration,
+    ) -> ClockRun {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("follow-{name}-{}", std::process::id()));
         let state_dir = dir.join("state");
@@ -1473,6 +1506,8 @@ mod tests {
                     stop_at: u64::MAX,
                     lock: lock.then(|| state_dir.clone()),
                     oversized,
+                    fails,
+                    slow,
                 }) as Box<dyn Dataset>,
                 sink: Sink::dir(log, signer.clone()),
             }],
@@ -1498,10 +1533,11 @@ mod tests {
     /// only once a state holding it is on disk. The run's first save goes through; the
     /// dataset's first tick then makes the state directory read-only, so the tick's save
     /// and the next iteration's write-ahead save of the records left in memory fail.
-    #[tokio::test]
+    /// On a paused clock: the stop after `POLL + 2 s` comes in no time.
+    #[tokio::test(start_paused = true)]
     async fn a_clock_only_run_sends_no_record_it_could_not_save() {
         use std::os::unix::fs::PermissionsExt;
-        let r = clock_run("unsaved", true, false);
+        let r = clock_run("unsaved", true, false, Vec::new(), Default::default());
         let log_len = || std::fs::metadata(&r.log).map_or(0, |m| m.len());
         let before = log_len();
         let provider = alloy::providers::ProviderBuilder::new()
@@ -1516,18 +1552,75 @@ mod tests {
         if root {
             eprintln!("skipped: a read-only directory does not stop this user's writes");
         } else {
-            // The stop's own save fails too; what counts is that nothing was sent.
+            // The stop's own save (finish) fails too; what counts is that nothing was sent.
             assert!(ended.is_err());
             assert_eq!(log_len(), before, "a record went out unsaved");
         }
         std::fs::remove_dir_all(&r.dir).unwrap();
     }
 
+    /// Failed ticks end a clock-only run once they have lasted TICK_FAILURE_TIME, counted
+    /// from the start of the first of a streak, and a tick that goes through starts it over.
+    /// On a paused clock: the hour passes in no time.
+    #[tokio::test(start_paused = true)]
+    async fn a_clock_only_run_stops_when_failures_last_an_hour() {
+        let provider = alloy::providers::ProviderBuilder::new()
+            .connect_http("http://127.0.0.1:9".parse().unwrap());
+        let provider = &provider;
+        let ends = |r: ClockRun| async move {
+            let started = tokio::time::Instant::now();
+            // Bounded, so that a limit that never fires fails the test instead of hanging it
+            // (the paused clock runs the whole bound in no time).
+            let ended = tokio::time::timeout(
+                std::time::Duration::from_secs(3 * 3600),
+                run(
+                    provider,
+                    r.state.clone(),
+                    r.sets,
+                    &r.opts,
+                    std::future::pending(),
+                ),
+            )
+            .await;
+            std::fs::remove_dir_all(&r.dir).unwrap();
+            let err = ended.expect("the run went on").unwrap_err();
+            (format!("{err:#}"), started.elapsed())
+        };
+
+        // Tick 2 goes through; the streak starts at tick 3 (24 s), ticks come every POLL,
+        // and the first failed tick an hour after its start is tick 303.
+        let fails = (1..=400).filter(|&t| t != 2).collect();
+        let (err, took) = ends(clock_run(
+            "failing",
+            false,
+            false,
+            fails,
+            Default::default(),
+        ))
+        .await;
+        assert!(
+            err.starts_with("301 ticks in a row failed over 60 min"),
+            "{err}"
+        );
+        assert!(err.contains("tick 303 fails"), "{err}");
+        assert_eq!(took, POLL * 302);
+
+        // Ticks that take 600 s in their timeouts: the time counts, so the sixth ends the
+        // run (5 × 612 s + 600 s), where 300 attempts would take two days.
+        let slow = std::time::Duration::from_secs(600);
+        let (err, took) = ends(clock_run("slow", false, false, (1..=400).collect(), slow)).await;
+        assert!(
+            err.starts_with("6 ticks in a row failed over 61 min"),
+            "{err}"
+        );
+        assert_eq!(took, (slow + POLL) * 5 + slow);
+    }
+
     /// A record that cannot be published ends a clock-only run at once: a retry would
     /// skip it, the dataset having moved past it.
     #[tokio::test]
     async fn a_clock_only_run_stops_on_a_record_it_cannot_publish() {
-        let r = clock_run("oversized", false, true);
+        let r = clock_run("oversized", false, true, Vec::new(), Default::default());
         let provider = alloy::providers::ProviderBuilder::new()
             .connect_http("http://127.0.0.1:9".parse().unwrap());
         let err = tokio::time::timeout(
