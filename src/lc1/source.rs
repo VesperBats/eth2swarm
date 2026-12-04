@@ -117,7 +117,9 @@ impl BeaconApi {
     }
 
     /// A request the node could not be reached for or answered with an error status is a
-    /// [`NoAnswer`]: what an outage looks like, unlike an answer that does not verify.
+    /// [`NoAnswer`]: what an outage looks like, unlike an answer that does not verify. It
+    /// names the cause in the error chain; lc1's stall count does not depend on it (any
+    /// failure but [`super::verify::NotNewEnough`] counts).
     async fn get(&self, path: &str, accept: &'static str) -> Result<reqwest::Response> {
         let url = format!("{}{path}", self.base);
         let resp = match self

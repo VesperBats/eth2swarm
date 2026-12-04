@@ -632,6 +632,10 @@ mod tests {
         .unwrap()
         .with_retries(1);
         assert_eq!(bee.get_chunk_if_any(&B256::ZERO).await.unwrap(), None);
+        let bee = Bee::new(serve(vec![http("404 Not Found", 2, b"{}")]))
+            .unwrap()
+            .with_retries(1);
+        assert_eq!(bee.get_chunk_if_any(&B256::ZERO).await.unwrap(), None);
         let other = br#"{"code":500,"message":"internal error"}"#;
         let bee = Bee::new(serve(vec![http(
             "500 Internal Server Error",

@@ -129,12 +129,14 @@ state directory goes on with lc1's saved state. The follower checks only that th
 datasets have no saved record left to publish; that they reached the window's end is the
 operator's to see. It then fetches no blocks and only ticks (a backfill: 16 periods per
 12 s poll), retrying a failed tick a slot later instead of stopping. A tick that
-published nothing and was held up counts as failed too: a period update that could not be
-had (not served, or refused: every later record waits for it), or a finality record the
-beacon node gave no answer for (down, an error status, a body cut off). An hour of that in a row ends the run (the hour is proposed, the owner's to
-settle). A finality update that is served but not new enough (a finality stall, or a source
-that keeps its update while the finalized header stands still: open point 4) is no
-failure: the run goes on and publishes the period updates that come due. A record that cannot
+published nothing and was held up counts as failed too: a period update or a finality
+record (with its summaries and bootstrap) that could not be had, the beacon node down or
+its answer unusable, or a host clock behind the chain's (an update attested after the
+local slot is refused). Failed ticks in a row end the run once they have lasted an hour,
+timeouts included, on the process's monotonic clock, which stands still while the host is
+suspended (the hour is proposed, the owner's to settle). A
+finality update that is served but not new enough (a finality stall, or a source that keeps
+its update while the finalized header stands still: open point 4) is no failure: the run goes on and publishes the period updates that come due. A record that cannot
 be published, or a dataset that cannot put itself back, ends the run at once. Running alone
 is the owner's decision of 2026-12-04: lc1 keeps publishing after the explorer week, about
 260 chunks a day. Due at the clock slot:

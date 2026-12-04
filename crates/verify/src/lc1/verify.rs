@@ -18,6 +18,19 @@ use myotis_consensus::types::{
 use super::record::SummariesProof;
 use crate::chain::ChainSpec;
 
+/// A finality update that verifies in form but is attested before the epoch it is asked
+/// for: the source is behind, or finality is stalling. Not a fault of the source.
+#[derive(Debug)]
+pub struct NotNewEnough(String);
+
+impl std::fmt::Display for NotNewEnough {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotNewEnough {}
+
 /// Myotis's fork schedule for `spec`.
 pub fn fork_schedule(spec: &ChainSpec) -> ForkSchedule {
     let schedule = ForkSchedule::new(spec.slots_per_epoch, &spec.forks);
@@ -247,10 +260,11 @@ impl Verifier {
         let u = decode_finality(&self.schedule, ssz)?;
         let attested = u.attested_header.beacon.slot;
         if let Some((e, now)) = window {
-            ensure!(
-                self.spec.epoch_of(attested) >= e,
-                "the finality update is attested at slot {attested}, before epoch {e}"
-            );
+            if self.spec.epoch_of(attested) < e {
+                return Err(anyhow::Error::new(NotNewEnough(format!(
+                    "the finality update is attested at slot {attested}, before epoch {e}"
+                ))));
+            }
             ensure!(
                 attested <= now,
                 "the finality update is attested at slot {attested}, after the clock's {now}"

@@ -118,7 +118,7 @@ pub trait Dataset: Send {
     /// commits the dataset to leaving itself as it was when its `tick` fails.
     fn needs_blocks(&self) -> bool;
     /// Why its last tick published nothing although what it tried failed, for a dataset
-    /// that logs such failures instead of returning them (lc1: a beacon node that gives no answer).
+    /// that logs such failures instead of returning them (lc1: a beacon node down, or its answer unusable).
     /// A clock-only run counts such a tick as failed. Defaults to `None`.
     fn stalled(&self) -> Option<String>;
 }
