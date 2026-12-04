@@ -20,7 +20,7 @@ use tracing::{info, warn};
 
 use super::beacon::{BeaconEras, Fork, SLOTS_PER_PERIOD};
 use super::layout::{OriginRecord, origin_id};
-use super::period::{self, BeaconBlocks, Unreadable};
+use super::period::{self, BeaconBlocks};
 use super::publish::{File, Planned, Publisher, Record, State};
 use crate::addr::fetch::{with_retry, with_retry_of};
 use crate::follow::{Block, BoxFuture, Dataset, OpenDataset, Prepared};
@@ -111,7 +111,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                 "blocks1: --beacon's finalized state (slot {slot}) holds {} summaries",
                 roots.len()
             ),
-            Err(e) if e.is::<Unreadable>() => bail!(
+            Err(e) if period::unreadable(&e) => bail!(
                 "--beacon's finalized state (/eth/v2/debug/beacon/states/finalized), which \
                  blocks1's period records need: {e:#}"
             ),
@@ -264,7 +264,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             };
             match read {
                 Ok(root) => return Ok(root),
-                Err(e) if e.is::<Unreadable>() => {
+                Err(e) if period::unreadable(&e) => {
                     bail!("period {period}: --beacon's finalized state: {e:#}")
                 }
                 // Anything else may pass: a lagging state, an outage, a state moved under the

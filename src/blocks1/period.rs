@@ -119,8 +119,24 @@ impl BeaconBlocks {
 /// The largest beacon state read (mainnet's is about 340 MB at the end of 2026).
 const STATE_MAX: usize = 1 << 30;
 
-/// A finalized state blocks1 cannot read: of a fork it has no layout for, or not SSZ. Waiting
-/// does not change it; the caller says so.
+/// A finalized state blocks1 cannot read: of a fork it has no layout for or another than its
+/// own table has, not SSZ, or refused with a 4xx other than 404 and 429 (no debug API, no SSZ,
+/// no access). Waiting does not change it; the caller says so. A 404 may be a state not
+/// available yet, and is waited for.
+pub fn unreadable(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.is::<Unreadable>()
+            || c.downcast_ref::<reqwest::Error>()
+                .and_then(reqwest::Error::status)
+                .is_some_and(|s| {
+                    s.is_client_error()
+                        && s != StatusCode::NOT_FOUND
+                        && s != StatusCode::TOO_MANY_REQUESTS
+                })
+    })
+}
+
+/// See [`unreadable`].
 #[derive(Debug)]
 pub struct Unreadable(pub String);
 
@@ -145,10 +161,7 @@ impl BeaconBlocks {
             .error_for_status()?
             .json()
             .await?;
-        v["data"]["header"]["message"]["slot"]
-            .as_str()
-            .and_then(|s| s.parse().ok())
-            .context("a finalized header without a slot")
+        header_slot(&v)
     }
 
     /// The slot and the `block_summary_root`s of the finalized state's `historical_summaries`,
@@ -194,15 +207,27 @@ impl BeaconBlocks {
             .into());
         };
         let ssz = read_capped(resp, STATE_MAX).await?;
-        let (slot, roots) = state_summaries(fork, &ssz)?;
-        ensure!(
-            self.spec.fork_at(slot) == Some(fork),
-            "the node says its state of slot {slot} is {}, this build has it in {:?}",
-            fork.name(),
-            self.spec.fork_at(slot).map(Fork::name)
-        );
+        let (slot, roots) =
+            state_summaries(fork, &ssz).map_err(|e| Unreadable(format!("{e:#}")))?;
+        if self.spec.fork_at(slot) != Some(fork) {
+            return Err(Unreadable(format!(
+                "the node says its state of slot {slot} is {}, this build has it in {:?}",
+                fork.name(),
+                self.spec.fork_at(slot).map(Fork::name)
+            ))
+            .into());
+        }
         Ok((slot, roots))
     }
+}
+
+/// The slot of a `/eth/v1/beacon/headers/<id>` answer, a decimal string (or a number).
+fn header_slot(v: &serde_json::Value) -> Result<u64> {
+    let slot = &v["data"]["header"]["message"]["slot"];
+    slot.as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| slot.as_u64())
+        .context("a finalized header without a slot")
 }
 
 /// Tries for each beacon block before a period is given up.
@@ -492,6 +517,32 @@ mod tests {
     }
 
     const FULU_SLOT: u64 = 13_164_600;
+
+    #[tokio::test]
+    async fn the_finalized_state_is_read_or_refused() {
+        let api = |r: Vec<Vec<u8>>| BeaconBlocks::new(serve(r).0, BeaconEras::mainnet()).unwrap();
+        // Refused for good: JSON, a fork without a layout, a 406; waited for: a 404 or a 503.
+        for (answer, refused) in [
+            (http("200 OK", "application/json", "fulu", b"{}"), true),
+            (
+                http("200 OK", "application/octet-stream", "gloas", b"x"),
+                true,
+            ),
+            (http("406 Not Acceptable", "text/plain", "", b"no"), true),
+            (http("404 Not Found", "application/json", "", b"{}"), false),
+            (
+                http("503 Service Unavailable", "text/plain", "", b"busy"),
+                false,
+            ),
+        ] {
+            let e = api(vec![answer]).finalized_summaries().await.unwrap_err();
+            assert_eq!(unreadable(&e), refused, "{e:#}");
+        }
+        let v = |slot: serde_json::Value| serde_json::json!({"data": {"header": {"message": {"slot": slot}}}});
+        assert_eq!(header_slot(&v("15799488".into())).unwrap(), 15_799_488);
+        assert_eq!(header_slot(&v(7.into())).unwrap(), 7);
+        assert!(header_slot(&serde_json::json!({"data": {}})).is_err());
+    }
 
     #[tokio::test]
     async fn the_beacon_api_client_checks_what_it_reads() {
