@@ -24,7 +24,8 @@ use crate::sink::Sink;
 
 /// Merges of this level and above are built in the background (`addr-import`'s default).
 const DEFER_LEVEL: u8 = 6;
-/// Bytes of one sort buffer (`addr-import`'s default).
+/// Bytes of one sort buffer (`addr-import`'s default; two builders can hold one each). A
+/// flag in M4.
 const SORT_BUFFER: usize = 512 << 20;
 
 /// What the follower saves for addr1.

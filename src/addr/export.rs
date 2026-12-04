@@ -941,7 +941,9 @@ pub async fn upload(
         }
     }
     // Before a fresh upload sends anything: the key must not have published another index of
-    // this dataset. An export is built without a node, so nothing checked it before.
+    // this dataset. A dataset with write-once records of its own adds its origin to
+    // `origin_of` (`docs/explorer-follower-interfaces.md`, "Rules"): a dataset built for an
+    // export has no Bee node to check against.
     if progress.last_head.is_none()
         && let Some(origin) = origin_of(&meta.dataset, meta.chain_id)
     {

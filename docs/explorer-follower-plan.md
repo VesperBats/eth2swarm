@@ -1,6 +1,7 @@
 # One-week explorer dataset with a block follower (plan)
 
-Status: **plan, nothing started** (2026-12-02). Figures are estimates unless a source
+Status: **in progress** (2026-12-04): M1 in review (#57 merged, #63), M2, M3 and M6
+being written on `feature/explorer-week`. Figures are estimates unless a source
 says *measured*. Hours are the owner's time to steer and review each milestone, since
 the code is mostly generated; they are rough.
 
@@ -85,7 +86,7 @@ is not fixed before it has.
 **What follows:** in a fixed week nothing written expires, so the written figures count.
 blocks1, tx1 and addr1 write about 0.97 M chunks a day and fill one reserve in about four
 days; with state1 at mainnet scale a local cluster holds hours to a day. A one-week dataset with
-balances belongs on Swarm mainnet through the DAppNode Bee, at roughly $0.72–1.44 per
+balances belongs on Swarm mainnet through the nuc's standalone Bee (`bee-mainnet`), at roughly $0.72–1.44 per
 million batch slots a month. Batches are proposed to the owner and never bought
 (`.claude/agent/postage.md`).
 
@@ -322,8 +323,24 @@ naming slices older than the window while they wait for their pair (a level-11 s
 A rolling window is therefore a format change, not a postage trick: for example a
 retention length in each origin record, from which readers derive the start, and a cap on
 the merge level. It is M11, after the fixed week works, with its own note in
-`address-index.md` and the same for blocks1 and tx1. Until then the follower stops at the
-end of its window, or keeps going only as long as its batches last.
+`address-index.md` and the same for blocks1 and tx1. Until then the follower's block
+datasets stop at the end of their window, or keep going only as long as their batches last.
+
+**What happens after the window** (owner, 2026-12-04, decision 4 of
+[explorer-app-plan.md](explorer-app-plan.md), its G1 (a) and (b)):
+
+- **The window ends at a finalized block**, the one a just-published `finality:<e>` names,
+  not at a unit boundary, and blocks1 writes an **end record** naming that block, its hash
+  and `e`. The blocks after the last complete unit are in blocks1 but in no tx1 or addr1
+  unit. A bounded run's `finish` (`explorer-follower-interfaces.md`) ends blocks1, tx1 and
+  addr1 there.
+- **lc1 keeps running** on its own clock after that, for as long as the explorer should
+  stay open, and blocks1 writes the window's last `period:<p>` once that period is final
+  (up to 27 hours later). Without it the week becomes unreadable about 51 minutes after
+  the stop.
+- **How long** is not set yet. It is the lifetime of every batch of the week, not only
+  lc1's, since the data has to stay retrievable as long as lc1 leads to it; the owner sets
+  it with M9's batch proposal.
 
 ### Postage
 
@@ -335,8 +352,10 @@ The rules of `.claude/agent/postage.md` apply unchanged:
 - **The owner buys every batch.** For a fixed week that is one set, bought before the run.
   The follower is given each batch with `--batch` and `--lower-batch` and never falls back
   to a node's first usable batch.
-- **Lifetimes:** the week plus a grace period for all of them, so the dataset stays
-  readable for a while after the run. addr1's lower slices follow `addr-import`'s existing
+- **Lifetimes:** the week plus the time the explorer stays open after it (*A fixed week
+  first*; the owner sets it with M9's proposal) for all of them, so the dataset stays
+  readable after the run. The cost below prices an eight-day run, so a longer open time
+  costs more. addr1's lower slices follow `addr-import`'s existing
   rule (a lower batch whose TTL covers the slice's remaining life plus `--grace-days`,
   else the permanent batch).
 - **Depth from the written count, not the kept count.** A batch pays for 2^depth slots
@@ -395,7 +414,9 @@ Hours exclude the state plan's own parts.
 - [ ] **M2. blocks1** (35–50 h; after M1). Spec and code: header records with beacon
   proofs, body, lean receipts, origin record, period proof records, the anchor kinds of all
   three eras; a reader that checks a header from
-  `historical_summaries` and by parent-hash walk.
+  `historical_summaries` and by parent-hash walk; the end record (kind 15) and the window
+  ending at a finalized block, then the last `period:<p>` once it is final (*A fixed week
+  first*).
 - [ ] **M3. tx1** (15–25 h; after M1). tx hash → (block, index) in addr1-style slices
   sharing `src/addr/slice.rs`; reader conformance vectors.
 - [ ] **M4. addr1 in the follower** (5–10 h; after M1). A new index from the window's
@@ -406,7 +427,8 @@ Hours exclude the state plan's own parts.
 - [ ] **M6. Light-client records (`lc1`)** (10–15 h; after M1). The follower publishes
   period updates, finality updates and `historical_summaries` with their proof, from a
   beacon node's light-client API; backfill of all periods since Altair; a reader check
-  that walks from a checkpoint to the newest finalized header.
+  that walks from a checkpoint to the newest finalized header. lc1 keeps running after the
+  window's last block (*A fixed week first*).
 - [ ] **M7. Wasm verifier** (20–35 h; after M2–M6). First prove `blst` (or a pure Rust BLS
   fallback) on `wasm32-unknown-unknown`; then one wasm module with `myotis-consensus`, the
   blocks1, tx1, addr1 and state1 readers, and the `historical_summaries` check, exposing
@@ -418,9 +440,9 @@ Hours exclude the state plan's own parts.
   history and balance, linked block → tx → address. Links, reads and verification:
   [explorer-app-plan.md](explorer-app-plan.md).
 - [ ] **M9. One-week run on Swarm mainnet** (15–25 h; after M8). First the node: the
-  DAppNode Bee is at 2.6.0 (`sepolia-notes.md`) against a network minimum of 2.8.0, and
-  `runbook.md` lists a mainnet node and its funding as open, so it is upgraded and funded
-  (xDAI and xBZZ are the owner's) and the docs are updated. Then a throughput test with a
+  nuc's standalone Bee (`bee-mainnet`, API on the default port 1633; no DAppNode on any
+  host, owner, 2026-12-04) is at 2.8.3 (its `/health`, 2026-12-04); `runbook.md` lists a mainnet node and its funding as open, so its funding is
+  checked (xDAI and xBZZ are the owner's) and the docs that still name a DAppNode Bee were corrected on 2026-12-04. Then a throughput test with a
   small batch the owner approved, and the week itself: the follower runs on the nuc, the
   app is uploaded to Swarm and reads through another node, batches proposed and recorded,
   `runbook.md` updated.
@@ -453,7 +475,7 @@ M0 ──▶ M1 ──┬──▶ M2 blocks1 ──┐
    explorer shipping blocks and transactions first and adding balances after #52 has
    landed on `main`. The last needs no rule change and is the one proposed.
 
-2. **Where the week runs:** Swarm mainnet through the DAppNode Bee (recommended), or a
+2. **Where the week runs:** Swarm mainnet through the nuc's standalone Bee (recommended), or a
    local node that pins everything and does not test network retrieval.
 3. **State for the week:** a full base (45–55 M chunks, the reader unchanged) or a filtered
    base (presence map and lazy upload, M5's upper end), decided after the state plan's
