@@ -7,6 +7,8 @@
 //! error stops the follower rather than publish a wrong proof. A caller outside it must check
 //! the roots it computes itself.
 
+use std::sync::LazyLock;
+
 use alloy::primitives::B256;
 use anyhow::{Result, bail, ensure};
 
@@ -51,9 +53,17 @@ impl Ty {
     }
 }
 
-/// `zero_hashes[i]`: the root of a subtree of depth `i` of zero chunks.
+/// `zero_hashes[i]`: the root of a subtree of depth `i` of zero chunks, for every depth a
+/// `usize` limit can reach.
 fn zero_hash(depth: usize) -> B256 {
-    (0..depth).fold(B256::ZERO, |h, _| sha256_pair(&h, &h))
+    static ZERO: LazyLock<[B256; 65]> = LazyLock::new(|| {
+        let mut z = [B256::ZERO; 65];
+        for i in 1..z.len() {
+            z[i] = sha256_pair(&z[i - 1], &z[i - 1]);
+        }
+        z
+    });
+    ZERO[depth]
 }
 
 /// Merkleizes `chunks` padded to the next power of two of `limit` chunks.
@@ -395,11 +405,6 @@ pub fn hash_signed_block(fork: Fork, ssz: &[u8]) -> Result<HashedBlock> {
         unreachable!()
     };
     let body = fields(body_fields, block[4])?;
-    let body_roots = body
-        .iter()
-        .zip(body_fields)
-        .map(|(d, f)| root(f, d))
-        .collect::<Result<Vec<_>>>()?;
     let Container(payload_fields) = &body_fields[PAYLOAD_FIELD] else {
         unreachable!()
     };
@@ -408,6 +413,16 @@ pub fn hash_signed_block(fork: Fork, ssz: &[u8]) -> Result<HashedBlock> {
         .iter()
         .zip(payload_fields)
         .map(|(d, f)| root(f, d))
+        .collect::<Result<Vec<_>>>()?;
+    // The payload is hashed once: its root is its fields' roots merkleized, as `root` would.
+    let body_roots = body
+        .iter()
+        .zip(body_fields)
+        .enumerate()
+        .map(|(i, (d, f))| match i {
+            PAYLOAD_FIELD => merkleize(&payload_roots, payload_roots.len()),
+            _ => root(f, d),
+        })
         .collect::<Result<Vec<_>>>()?;
     let body_root = merkleize(&body_roots, body_roots.len())?;
     let block_roots = [

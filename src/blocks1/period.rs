@@ -12,6 +12,7 @@ use std::future::Future;
 use alloy::primitives::B256;
 use alloy::transports::http::reqwest::{self, StatusCode, Url};
 use anyhow::{Context, Result, ensure};
+use futures::{StreamExt, TryStreamExt, stream};
 
 use super::beacon::{BeaconEras, Entry, SLOTS_PER_PERIOD, VectorTree};
 use super::ssz::{HashedBlock, hash_signed_block};
@@ -101,7 +102,7 @@ impl BeaconSource for BeaconApi {
         for attempt in 1.. {
             match self.fetch(slot).await {
                 Ok(b) => return Ok(b),
-                Err(e) if attempt < ATTEMPTS => {
+                Err(e) if attempt < ATTEMPTS && transient(&e) => {
                     tracing::warn!("beacon block {slot}, attempt {attempt}/{ATTEMPTS}: {e:#}");
                     tokio::time::sleep(wait).await;
                     wait *= 2;
@@ -113,23 +114,47 @@ impl BeaconSource for BeaconApi {
     }
 }
 
+/// Whether a failed fetch may succeed when tried again: a transport error, a timeout, or a
+/// 5xx or 429 answer. A block that fails a check (its fork, content type, slot or SSZ) fails
+/// the same way every time.
+fn transient(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+        e.status()
+            .is_none_or(|s| s.is_server_error() || s == StatusCode::TOO_MANY_REQUESTS)
+    })
+}
+
+/// Beacon blocks fetched at once while a period is built.
+const CONCURRENCY: usize = 16;
+
 /// The entries of period `period`, one per slot, for the blocks the dataset holds (`held`:
 /// number → hash, every block of the dataset in the period, all after the Merge), and the
-/// first and last of them.
+/// first and last of them. Only for a period from Capella on, whose `block_summary_root` is in
+/// `historical_summaries`: the entries verify under that anchor only.
 pub async fn build(
     src: &impl BeaconSource,
+    eras: &BeaconEras,
     period: u64,
     block_summary_root: &B256,
     held: &BTreeMap<u64, B256>,
 ) -> Result<(Vec<Option<Entry>>, (u64, u64))> {
+    ensure!(
+        period >= eras.capella_period,
+        "period {period} is before Capella (period {}): no historical summary holds it",
+        eras.capella_period
+    );
     let first_slot = period * SLOTS_PER_PERIOD;
+    let fetched: Vec<Option<HashedBlock>> = stream::iter(first_slot..first_slot + SLOTS_PER_PERIOD)
+        .map(|slot| src.block(slot))
+        .buffered(CONCURRENCY)
+        .try_collect()
+        .await?;
     let mut roots = Vec::with_capacity(SLOTS_PER_PERIOD as usize);
     let mut blocks: Vec<Option<HashedBlock>> = Vec::with_capacity(SLOTS_PER_PERIOD as usize);
     // `block_roots[i]` is the root of the newest block at or before slot `first_slot + i`: a
     // missed first slot repeats the newest block before the period, looked for only then.
     let mut newest = None;
-    for i in 0..SLOTS_PER_PERIOD {
-        let b = src.block(first_slot + i).await?;
+    for b in fetched {
         match &b {
             Some(b) => newest = Some(b.root),
             None if newest.is_none() => {
@@ -268,7 +293,9 @@ mod tests {
         // The period's first slot and one later are missed.
         let (f, held) = fake(&[first, first + 10]);
         let root = summary(&f);
-        let (entries, (lo, hi)) = build(&f, PERIOD, &root, &held).await.unwrap();
+        let (entries, (lo, hi)) = build(&f, &BeaconEras::mainnet(), PERIOD, &root, &held)
+            .await
+            .unwrap();
         assert_eq!(
             (lo, hi),
             (*held.keys().next().unwrap(), *held.keys().last().unwrap())
@@ -286,18 +313,29 @@ mod tests {
     async fn the_beacon_node_is_checked() {
         let (f, held) = fake(&[]);
         let root = summary(&f);
+        // A period before Capella has no historical summary.
+        let e = build(&f, &BeaconEras::mainnet(), 757, &root, &held)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("before Capella"), "{e}");
         // Another summary root: the node's blocks are not that period's.
-        let e = build(&f, PERIOD, &B256::ZERO, &held).await.unwrap_err();
+        let e = build(&f, &BeaconEras::mainnet(), PERIOD, &B256::ZERO, &held)
+            .await
+            .unwrap_err();
         assert!(e.to_string().contains("historical_summaries"), "{e}");
         // A dataset block the beacon chain does not name.
         let mut other = held.clone();
         *other.values_mut().nth(5).unwrap() = B256::repeat_byte(1);
-        let e = build(&f, PERIOD, &root, &other).await.unwrap_err();
+        let e = build(&f, &BeaconEras::mainnet(), PERIOD, &root, &other)
+            .await
+            .unwrap_err();
         assert!(e.to_string().contains("names"), "{e}");
         // A dataset block that is in no beacon block of the period.
         let mut extra = held.clone();
         extra.insert(1, B256::ZERO);
-        let e = build(&f, PERIOD, &root, &extra).await.unwrap_err();
+        let e = build(&f, &BeaconEras::mainnet(), PERIOD, &root, &extra)
+            .await
+            .unwrap_err();
         assert!(e.to_string().contains("no beacon block"), "{e}");
     }
 

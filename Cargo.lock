@@ -2047,6 +2047,7 @@ dependencies = [
  "axum",
  "clap",
  "ethswarm-verify",
+ "futures",
  "reqwest",
  "serde",
  "serde_json",
