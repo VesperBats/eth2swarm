@@ -14,6 +14,7 @@ const KIND_HEADER: u8 = 11;
 const KIND_ORIGIN: u8 = 12;
 const KIND_GROUP: u8 = 13;
 const KIND_PERIOD: u8 = 14;
+const KIND_END: u8 = 15;
 
 /// Blocks per group file.
 pub const GROUP_BLOCKS: u64 = 64;
@@ -32,6 +33,10 @@ pub fn group_id(chain_id: u64, group: u64) -> B256 {
 
 pub fn period_id(chain_id: u64, period: u64) -> B256 {
     keccak256(format!("eth:{chain_id}:blocks1:period:{period}"))
+}
+
+pub fn end_id(chain_id: u64) -> B256 {
+    keccak256(format!("eth:{chain_id}:blocks1:end"))
 }
 
 /// What a header is verified against, by era (`docs/blocks1.md`, "Anchors").
@@ -212,6 +217,51 @@ impl PeriodRecord {
     }
 }
 
+/// The dataset's last block, written once when the follower stops for good
+/// (`docs/blocks1.md`, "`EndRecord` (kind 15)").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndRecord {
+    pub last_block: u64,
+    pub last_block_hash: B256,
+    /// The epoch `e` whose `lc1` record `finality:<e>` finalizes `last_block`.
+    pub finality_epoch: u64,
+}
+
+impl EndRecord {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::new(KIND_END);
+        w.u64(self.last_block);
+        w.hash(&self.last_block_hash);
+        w.u64(self.finality_epoch);
+        w.0
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(buf, KIND_END)?;
+        let rec = Self {
+            last_block: r.u64()?,
+            last_block_hash: r.hash()?,
+            finality_epoch: r.u64()?,
+        };
+        r.finish()?;
+        Ok(rec)
+    }
+
+    /// Checks the record against the finalized execution block (number, hash) that the
+    /// light client verified from `finality:<finality_epoch>`: the last block's hash comes
+    /// from the light client, never from the record alone.
+    pub fn check_finalized(&self, number: u64, hash: B256) -> Result<()> {
+        ensure!(
+            number == self.last_block && hash == self.last_block_hash,
+            "end record names block {} ({}), but finality:{} finalizes block {number} ({hash})",
+            self.last_block,
+            self.last_block_hash,
+            self.finality_epoch
+        );
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,6 +300,27 @@ mod tests {
         };
         assert_eq!(PeriodRecord::decode(&p.encode(), 1_600).unwrap(), p);
         assert!(PeriodRecord::decode(&p.encode(), 1_601).is_err());
+
+        let e = EndRecord {
+            last_block: 24_050_000,
+            last_block_hash: keccak256(b"last"),
+            finality_epoch: 413_000,
+        };
+        assert_eq!(EndRecord::decode(&e.encode()).unwrap(), e);
+        assert_eq!(&e.encode()[..5], b"E2S\x01\x0f");
+        assert!(OriginRecord::decode(&e.encode()).is_err());
+    }
+
+    #[test]
+    fn end_record_is_checked_against_finality() {
+        let e = EndRecord {
+            last_block: 24_050_000,
+            last_block_hash: keccak256(b"last"),
+            finality_epoch: 413_000,
+        };
+        assert!(e.check_finalized(24_050_000, keccak256(b"last")).is_ok());
+        assert!(e.check_finalized(24_050_001, keccak256(b"last")).is_err());
+        assert!(e.check_finalized(24_050_000, keccak256(b"other")).is_err());
     }
 
     #[test]
@@ -306,5 +377,6 @@ mod tests {
         assert_eq!(period_id(1, 758), keccak256("eth:1:blocks1:period:758"));
         assert_eq!(group_id(1, 3), keccak256("eth:1:blocks1:group:3"));
         assert_eq!(origin_id(1), keccak256("eth:1:blocks1:origin"));
+        assert_eq!(end_id(1), keccak256("eth:1:blocks1:end"));
     }
 }

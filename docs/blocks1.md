@@ -41,6 +41,7 @@ was given.
 | Origin | `keccak256("eth:<chain>:blocks1:origin")` | `OriginRecord` (kind 12) |
 | Group `g` (blocks `64g` to `64g + 63`) | `keccak256("eth:<chain>:blocks1:group:<g>")` | `GroupRecord` (kind 13) |
 | Period `p` (slots `8192p` to `8192p + 8191`) | `keccak256("eth:<chain>:blocks1:period:<p>")` | `PeriodRecord` (kind 14) |
+| End | `keccak256("eth:<chain>:blocks1:end")` | `EndRecord` (kind 15) |
 | Body | Swarm file (`/bytes`), referenced from the header record | RLP body, as in the block store |
 | Lean receipts | Swarm file, referenced from the header record | *Lean receipts*, below |
 | Group headers | Swarm file, referenced from the group record | the 64 header RLPs, concatenated |
@@ -143,6 +144,32 @@ the Merge or before the origin, a Gloas slot whose payload was not revealed) is 
 
 A reader fetches the period record, then one leaf chunk of the proofs file and the
 intermediate chunks above it: three chunk retrievals besides the record.
+
+### `EndRecord` (kind 15)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `last_block` | u64 | the last block the dataset holds |
+| `last_block_hash` | 32 bytes | its hash |
+| `finality_epoch` | u64 | the epoch `e` whose `lc1` record `finality:<e>` finalizes `last_block` |
+
+Without it, a dataset whose follower has stopped becomes unreadable: a reader learns `F` only
+from `lc1`'s recent finality records, and once those name blocks after the last one published
+(or stop, if `lc1` stops too) no header record is within reach (explorer-app-plan.md, gap
+G1). The end record names the last block and where its finality is proven, so the dataset
+stays readable for as long as `lc1`'s records do.
+
+Written once, when the follower stops for good (not on a crash or a restart), after the header
+record of `last_block` and, if that block closes a group, the group record. The follower stops
+at a finalized checkpoint: `last_block` is the execution block of the finalized header in
+`finality:<e>`, the record `lc1` published for epoch `e`. A reader checks exactly that
+(*Reading a header*), so the last block's hash comes from the light client, not from the
+owner's word.
+
+The week's last period is still open when the follower stops. If `lc1` keeps publishing after
+the end (the owner's decision for the first explorer week), blocks1 also writes period record
+`p` of `last_block` once period `p` is finalized, with `last_block` as its last block; until
+then a reader walks parent hashes from the end record.
 
 ## Lean receipts
 
@@ -273,6 +300,13 @@ kind 3, a verified `historical_summaries` and a verified finalized execution hea
 
    An open period is at most 8,192 slots, so the walk reads at most about 128 group files
    and 63 header records, and usually far fewer: an explorer shows recent blocks most.
+
+   **An ended dataset.** When the header record of `F` is missing and no finality record
+   within reach names a block the dataset holds, the reader reads the end record, checks its
+   SOC, and reads `finality:<finality_epoch>` from `lc1` by name. It refuses the end record
+   unless that record's finalized execution block number and hash are `last_block` and
+   `last_block_hash`; it then walks from `last_block` as from `F`, and reports block numbers
+   after `last_block` as beyond the dataset.
 5. **Kinds 1 and 2:** as in 3, with the accumulator constant or the `historical_roots`
    constant as the anchor.
 
@@ -296,6 +330,9 @@ For each new finalized block `n`, in the follower's order (plan, *One follower, 
 4. If `n` is the last block of a group: upload the group file, then group record.
 5. When the last slot of a period is finalized: build every entry of its proofs file from the
    beacon node, upload the file, then the period record.
+
+When the follower stops for good: publish up to the finalized checkpoint block of `lc1`'s
+last finality record `finality:<e>` and stop there, then upload the end record (`EndRecord`).
 
 **Beacon source.** Step 5 needs every beacon block of the period by slot (the beacon API's
 `/eth/v2/beacon/blocks/<slot>`, SSZ), hashed into the branches above. That means hash tree
