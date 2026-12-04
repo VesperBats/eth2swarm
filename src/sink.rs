@@ -17,14 +17,23 @@
 //! * **A [`Writer`]** publishes a group of objects that may be stored in any order among
 //!   themselves (a slice's files and buckets, a block's body chunks), with bounded
 //!   concurrency on a Bee node. [`Writer::finish`] returns once every one is stored (Bee) or
-//!   appended to the log (export): what comes after it, comes after them.
-//! * **[`Sink::put`]** publishes one object and returns once it is stored: a slice
-//!   descriptor after its buckets, an object that names others.
+//!   appended to the log (export). A writer dropped unfinished stops its uploads on a Bee
+//!   node, and says so in a warning.
+//! * **[`Sink::put`]** publishes one object and returns once it is stored (or appended): a
+//!   slice descriptor after its buckets, an object that names others.
 //! * **[`Sink::put_record`]** publishes a write-ahead record (a head, an origin, an anchor, an
 //!   `lc1` record) to the dataset's permanent batch, and returns once it is stored. In an
 //!   export it is a [`export::HEAD`] record, a barrier for `addr-upload`. The caller saves
 //!   the record in its state file *before* this call, and a resumed run publishes exactly the
-//!   saved record again (signatures are deterministic), never a rebuilt one.
+//!   saved record again (signatures are deterministic), never a rebuilt one. A record is one
+//!   SOC: its payload is at most [`RECORD_MAX`] bytes, so a larger one is a file put first
+//!   and a record that names it.
+//! * **Order.** Streaming stores everything in the order the calls return. An export carries
+//!   only one order to Swarm: everything appended before a record is stored before that
+//!   record, because `addr-upload` sends the objects between two `HEAD` records
+//!   concurrently. So a reader may rely on what a record names being there; it must not
+//!   rely on what an object (a descriptor) names, nor on the order between datasets, whose
+//!   logs are uploaded separately.
 //! * **[`Sink::save`]** wraps every save of the caller's state file: an export's log is synced
 //!   first and its length handed to the state, and only after the state is saved does
 //!   `addr-upload` see that far ([`Saved`]).
@@ -44,12 +53,16 @@ use alloy::primitives::{Address, B256};
 use alloy::signers::local::PrivateKeySigner;
 use anyhow::{Result, anyhow, bail, ensure};
 use tokio::task::JoinSet;
+use tracing::warn;
 
 use crate::addr::export::{self, ExportLog};
 use crate::addr::io::join_one;
 use crate::addr::stamps::{Stamps, record_batches};
 use crate::swarm::bee::Bee;
 use crate::swarm::soc::{self, SignedSoc};
+
+/// The largest record payload [`Sink::put_record`] takes: one SOC's.
+pub const RECORD_MAX: usize = crate::swarm::bmt::CHUNK_SIZE;
 
 /// One object as Bee stores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,6 +205,11 @@ impl Sink {
     /// batch, in an export a [`export::HEAD`] record. Returns once it is stored. Save the
     /// record in the state file before calling this.
     pub async fn put_record(&self, identifier: B256, payload: Vec<u8>) -> Result<()> {
+        ensure!(
+            payload.len() <= RECORD_MAX,
+            "a record of {} bytes, more than one SOC holds ({RECORD_MAX})",
+            payload.len()
+        );
         let soc = soc::sign(&self.signer, identifier, payload)?;
         match &*self.target {
             Target::Bee { bee, stamps } => {
@@ -236,7 +254,8 @@ impl Sink {
     }
 }
 
-/// A group of objects in flight ([`Sink::writer`]). Dropping it unfinished stops its uploads.
+/// A group of objects in flight ([`Sink::writer`]). Dropping it unfinished stops its uploads
+/// on a Bee node, with a warning: only [`Writer::finish`] says they were stored.
 pub struct Writer {
     sink: Sink,
     stamp: Stamp,
@@ -331,6 +350,18 @@ impl Writer {
             join_one(&mut self.running).await?;
         }
         Ok(())
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if !self.running.is_empty() {
+            warn!(
+                "{} upload(s) stopped: a writer was dropped before finish() (an error, or a \
+                 missing finish)",
+                self.running.len()
+            );
+        }
     }
 }
 
@@ -461,6 +492,119 @@ mod tests {
         // Nothing was appended.
         sink.save(|_| Ok(())).unwrap();
         assert!(records(&tmp).is_empty());
+    }
+
+    const BATCH_OK: &str = r#"{"usable":true,"batchTTL":100000,"immutableFlag":true}"#;
+
+    /// A Bee sink on `batch` alone, whose node answers `uploads` after opening the batch.
+    async fn bee_sink(batch: B256, uploads: Vec<Option<&'static str>>) -> Sink {
+        let mut answers = vec![Some(BATCH_OK)];
+        answers.extend(uploads);
+        let bee = Bee::new(crate::addr::stamps::tests::serve(answers))
+            .unwrap()
+            .with_retries(1);
+        let stamps = Stamps::open(bee.clone(), batch, vec![], 0, 12)
+            .await
+            .unwrap();
+        Sink::bee(bee, Arc::new(stamps), signer(), 2)
+    }
+
+    /// An upload's answer naming `reference`.
+    fn stored(reference: B256) -> Option<&'static str> {
+        Some(format!(r#"{{"reference":"{}"}}"#, alloy::hex::encode(reference)).leak())
+    }
+
+    fn chunk(byte: u8) -> Object {
+        Object::Chunk {
+            address: crate::swarm::bmt::cac_address(1, &[byte]),
+            wire: crate::swarm::file::chunk_wire(1, &[byte]),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bee_sink_refuses_another_datasets_stamp_and_an_export_stamp() {
+        let a = bee_sink(B256::repeat_byte(1), vec![]).await;
+        // Its node answers nothing after the batch: a request would fail differently.
+        let b = bee_sink(B256::repeat_byte(2), vec![]).await;
+        let foreign = a.stamp(None).await.unwrap();
+        let err = b.put(chunk(7), foreign).await.unwrap_err().to_string();
+        assert!(err.contains("not one of this dataset's batches"), "{err}");
+        let err = b
+            .put(chunk(7), Stamp(Kind::Life(None)))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("given to a Bee node's sink"), "{err}");
+        // Neither refusal counted b's batch as used.
+        assert_eq!(b.checkpoint().unwrap(), Saved::Bee { batches: vec![] });
+    }
+
+    #[tokio::test]
+    async fn a_bee_sink_checks_the_address_bee_stored_under() {
+        let Object::Chunk { address, .. } = chunk(7) else {
+            unreachable!()
+        };
+        let soc_address = soc::soc_address(&B256::repeat_byte(5), &signer().address());
+        let sink = bee_sink(
+            B256::repeat_byte(1),
+            vec![
+                stored(address),
+                stored(B256::repeat_byte(0xee)),
+                stored(soc_address),
+                stored(B256::repeat_byte(0xee)),
+            ],
+        )
+        .await;
+        let stamp = sink.stamp(None).await.unwrap();
+        sink.put(chunk(7), stamp).await.unwrap();
+        let err = sink.put(chunk(8), stamp).await.unwrap_err().to_string();
+        assert!(err.contains("Bee stored a chunk under"), "{err}");
+        sink.put_record(B256::repeat_byte(5), vec![1])
+            .await
+            .unwrap();
+        let err = sink
+            .put_record(B256::repeat_byte(6), vec![1])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Bee stored a SOC under"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_bee_sinks_checkpoint_records_the_batches_it_stamped() {
+        let batch = B256::repeat_byte(1);
+        let sink = bee_sink(batch, vec![]).await;
+        assert_eq!(sink.checkpoint().unwrap(), Saved::Bee { batches: vec![] });
+        sink.stamp(Some(3)).await.unwrap();
+        let saved = sink.checkpoint().unwrap();
+        assert_eq!(
+            saved,
+            Saved::Bee {
+                batches: vec![batch]
+            }
+        );
+        let (mut len, mut batches) = (None, vec![B256::repeat_byte(9)]);
+        saved.record(&mut len, &mut batches);
+        assert_eq!((len, batches), (None, vec![batch, B256::repeat_byte(9)]));
+        sink.commit(&saved).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_record_larger_than_a_soc_is_refused_before_anything_is_written() {
+        let tmp = tempdir();
+        let s = signer();
+        let meta = export::ExportMeta::new(1, s.address());
+        let sink = Sink::dir(ExportLog::open(&tmp, &meta, None).unwrap(), s);
+        let err = sink
+            .put_record(B256::ZERO, vec![0; RECORD_MAX + 1])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("more than one SOC"), "{err:#}");
+        sink.put_record(B256::ZERO, vec![0; RECORD_MAX])
+            .await
+            .unwrap();
+        sink.save(|_| Ok(())).unwrap();
+        assert_eq!(records(&tmp).len(), 1);
     }
 
     /// A temporary directory, removed when dropped (also when a test fails).

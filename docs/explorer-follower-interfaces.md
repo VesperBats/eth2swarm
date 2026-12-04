@@ -16,9 +16,9 @@ same objects in the same order, so an export uploaded later stores what streamin
 | `sink.stamp(life).await -> Stamp` | Chooses the batch once for a group of objects (`life` in 64-block units, `None` permanent). Datasets without lower batches pass `None`. |
 | `sink.writer(stamp) -> Writer` | A group stored in any order among itself, with bounded concurrency on Bee. |
 | `writer.put(Object).await` | `Object::Chunk { address, wire }`, `Object::File { reference, data }` (`POST /bytes`, no erasure coding), `Object::Soc { identifier, payload }` (the sink signs). |
-| `writer.finish().await` | Returns once every object of the group is stored (or appended). What comes after, comes after them. |
-| `sink.put(Object, stamp).await` | One object, stored when it returns (a descriptor after its buckets). |
-| `sink.put_record(identifier, payload).await` | A write-ahead record (head, origin, anchor, `lc1` record) on the permanent batch; in an export a `HEAD` record, a barrier for the uploader. Save it in the state file **before** this call. |
+| `writer.finish().await` | Returns once every object of the group is stored (or appended). A writer dropped unfinished stops its uploads, with a warning. |
+| `sink.put(Object, stamp).await` | One object, stored (or appended) when it returns. |
+| `sink.put_record(identifier, payload).await` | A write-ahead record (head, origin, anchor, `lc1` record) on the permanent batch; in an export a `HEAD` record, a barrier for the uploader. One SOC: at most `sink::RECORD_MAX` (4,096) bytes. Save it in the state file **before** this call. |
 | `sink.checkpoint() -> Saved`, `sink.commit(&saved)` | Around every save of the state file: an export's log is synced first and released to the uploader only after the state is saved. `sink.save(|saved| …)` does both for a single sink. |
 
 Rules every dataset keeps:
@@ -30,6 +30,16 @@ Rules every dataset keeps:
   the saved bytes again and never rebuilds them.
 - **Inside a dataset**, objects before the objects that name them (buckets before
   descriptors); `writer.finish()` between the two.
+- **Only a record is a barrier in both modes.** Streaming stores everything in the order the
+  calls return. An export keeps one order when it is uploaded: everything appended before a
+  record is stored before that record (`addr-upload` sends the objects between two `HEAD`
+  records concurrently). So a reader may take a record as the promise that what it names
+  exists, but not an object put with `sink.put`, and not the order between datasets (each
+  has its own log, uploaded on its own).
+- **A record is one SOC**, at most 4,096 bytes. A larger one (an `lc1` period update,
+  blocks1's period proof) is a file put in `block` plus a record that names it. The follower
+  checks the size when a `Prepared` is made, before it is written ahead, so an oversized
+  record stops the run before it is saved.
 - **Batches**: one batch set per dataset, given with `--batch`/`--lower-batch` per dataset,
   never a node's first usable batch; every batch immutable (`Stamps::open` refuses others).
   The Bee sink will also stop cleanly before a batch's fullest bucket fills (M1, next part).
@@ -52,6 +62,8 @@ pub struct Block {
 }
 
 /// A record to write ahead: built, saved in the follower's state, then `put_record`.
+/// `Prepared::new(identifier, payload) -> Result<Prepared>` refuses a payload over
+/// `sink::RECORD_MAX`.
 pub struct Prepared {
     pub identifier: B256,
     pub payload: Vec<u8>,

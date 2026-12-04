@@ -327,7 +327,6 @@ pub struct ImportOptions {
 struct Ctx<P> {
     provider: P,
     sink: Sink,
-    signer: PrivateKeySigner,
     chain_id: u64,
     /// The first unit the index covers.
     first_unit: u64,
@@ -376,8 +375,6 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
     ) -> Result<Published> {
         check_level(slice, self.first_unit, self.max_level)?;
         let life = stamps::life_units(slice, head_units);
-        // The batch is chosen when the first record is ready to upload, after the blocks are
-        // fetched (hours, for a large slice): its TTL is then as current as it can be.
         let (level, index) = slice;
         let mut builder = SliceBuilder::new(
             slice,
@@ -441,6 +438,9 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         while let Some(out) = rx.recv().await {
             let w = match &mut writer {
                 Some(w) => w,
+                // The batch is chosen when the first record is ready to upload, after the
+                // blocks are fetched (hours, for a large slice): its TTL is then as current
+                // as it can be.
                 None => writer.insert(self.sink.writer(self.sink.stamp(life).await?)),
             };
             w.put(match out {
@@ -904,7 +904,6 @@ where
     let ctx = Ctx {
         provider: provider.clone(),
         sink,
-        signer: signer.clone(),
         chain_id,
         first_unit,
         traces,
@@ -1132,7 +1131,7 @@ async fn backfill<P: Provider + Clone + 'static>(
     let slices = backfill_slices(target, ctx.first_unit, ctx.max_level)?;
     let fresh = |batches| State {
         chain_id: ctx.chain_id,
-        owner: ctx.signer.address(),
+        owner: ctx.sink.owner(),
         roles,
         first_unit: ctx.first_unit,
         n0: target,
