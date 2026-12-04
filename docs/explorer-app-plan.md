@@ -1,6 +1,7 @@
 # Explorer web app: links, reads and verification without a server (plan)
 
-Status: **plan, nothing built** (2026-12-03). Part of the
+Status: **plan, nothing built** (2026-12-03); the owner took its six decisions on
+2026-12-04 (*Owner decisions*). Part of the
 [explorer plan](explorer-follower-plan.md), milestones M7 (wasm verifier) and M8 (web
 app). Figures are estimates unless marked *measured*.
 
@@ -41,7 +42,7 @@ Pages: **home** (the newest 10 blocks) → **block** → **transaction** → **a
   owner; none changes a dataset branch here.
 - **Push is optional:** Swarm pubsub (BPS) can announce new lc1 records the moment they are
   written, verified like the Swarm copy, but it needs a WSS broker the public gateway does
-  not offer and stores nothing. Proposed with head following (M10); BALs are a future
+  not offer and stores nothing. Not built (decision 6): polling only; BALs are a future
   blocks1 file once Glamsterdam ships.
 
 ## Where the app runs
@@ -402,8 +403,8 @@ the records from Swarm, and polling stays the fallback. What it buys is latency,
 finalized block in under a second rather than up to an epoch, and no read that misses.
 For the finalized first explorer that is a nicety; it matters at head following (M10),
 where optimistic updates come every slot and polling Swarm every 12 s for every visitor
-is the wrong shape. Proposed: not in M8; built with M10, once Bee 2.8.4 and pubsub-js
-are released.
+is the wrong shape. The owner decided against it (decision 6): no pubsub, polling only,
+reconsidered only if M10 needs it.
 
 ### Verifying a header
 
@@ -616,8 +617,10 @@ follower has them; 3 and 4 are a manual run. bee-factory has to be up for any of
 5. **Releases:** one ENS contenthash update per release. *Decided 2026-12-04 (owner), for
    now;* a feed manifest, which eth.limo resolves (`justdeploy.eth` is one), stays the
    alternative, at the cost of trusting the feed's key for the code.
-6. **Push over Swarm pubsub:** with M10 (proposed), or already in M8 with a broker on the
-   nuc's Bee once Bee 2.8.4 is released.
+6. **Push over Swarm pubsub:** not built. *Decided 2026-12-04 (owner): keep it simple;*
+   the app polls one finality record per epoch, through the gateway or Freedom's
+   `window.swarm`, and users are not expected to install Bee. Reconsidered only if head
+   following (M10) needs it.
 
 ## Sources
 
