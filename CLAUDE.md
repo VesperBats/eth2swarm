@@ -47,7 +47,7 @@ none treated as optional or "only if asked"**. Full text: `.claude/agent/workflo
 The monitor alone is not enough (it missed the reviews of PRs 62 to 65): before a
 turn ends with your PR open, and first thing in a turn that resumes one, check the
 `review` check and what waits for your answer with `scripts/pr-feedback.sh <n>` (`workflow.md`, step 4);
-anything listed is answered in that turn. **Report a blocker at
+a thread it lists, and a summary it marks `new` or you never quoted, is answered in that turn. **Report a blocker at
 once**: a refused push, merge or monitor, a review that posted nothing or a red
 fallback, a red check that is not the PR's own (owner's request, 2026-12-04).
 

@@ -35,8 +35,9 @@ files win, and the difference is a bug to report to the owner.
 ## Until it is merged or closed
 
 - [ ] Before a turn ends, and first in a turn that resumes the PR:
-      `scripts/pr-feedback.sh <n>` (`workflow.md`, step 4). Whatever it
-      lists is answered in this turn.
+      `scripts/pr-feedback.sh <n>` (`workflow.md`, step 4). A thread it
+      lists, and a summary it marks `new` or you never quoted, is answered
+      in this turn.
 - [ ] One reply per comment, on its own thread, with a verdict: *Accepted*
       (the commit), *Disputed* (the evidence) or *Deferred* (who decides; a
       rule change always is). The review's summary comment gets one

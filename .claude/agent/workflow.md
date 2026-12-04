@@ -66,8 +66,9 @@ step skipped and none treated as optional or "only if asked"**:
    ```bash
    scripts/pr-feedback.sh <n>
    ```
-   It prints the `review` checks, every unresolved review thread whose
-   newest comment is not yours, and every top-level comment or submitted
+   It prints the `review` checks, every review thread whose newest comment
+   is not yours (a resolved one marked so: a comment after the resolution
+   still waits for you), and every top-level comment or submitted
    review body by someone else, marking `new` those created or edited after
    your last top-level comment. The reviewer's summary is among them; it
    gets one top-level answer quoting each of its points (`pull-requests.md`),
