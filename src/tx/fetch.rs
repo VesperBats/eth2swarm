@@ -13,7 +13,10 @@ use crate::chain::{VerifiedBlock, fetch_verified_block};
 
 /// [`fetch_verified_block`], asked again after a transport failure, with addr1's attempts and
 /// pauses (`addr::fetch`), so that one dropped connection does not lose a long range.
-async fn fetch_with_retry<P: Provider>(provider: &P, number: u64) -> Result<VerifiedBlock> {
+pub(crate) async fn fetch_with_retry<P: Provider>(
+    provider: &P,
+    number: u64,
+) -> Result<VerifiedBlock> {
     let mut attempt = 1;
     loop {
         match fetch_verified_block(provider, number).await {
@@ -37,6 +40,16 @@ pub struct BlockTxs {
     pub hash: B256,
     pub parent_hash: B256,
     pub txs: Vec<B256>,
+}
+
+/// A body's transaction hashes in body order: the keccak256 of each transaction's EIP-2718
+/// encoding, which the transactions root covers, not the node's `hash` field, which nothing
+/// checks.
+pub fn tx_hashes(body: &crate::chain::Body) -> Vec<B256> {
+    body.transactions
+        .iter()
+        .map(|tx| keccak256(tx.encoded_2718()))
+        .collect()
 }
 
 /// Fetches every block in `blocks`, up to `concurrency` in flight, and hands them to `sink` in
@@ -68,12 +81,7 @@ where
                     number: n,
                     hash: b.hash,
                     parent_hash: b.header.parent_hash,
-                    txs: b
-                        .body
-                        .transactions
-                        .iter()
-                        .map(|tx| keccak256(tx.encoded_2718()))
-                        .collect(),
+                    txs: tx_hashes(&b.body),
                 })
             });
             next_spawn += 1;

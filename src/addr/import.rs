@@ -1062,7 +1062,20 @@ pub(crate) async fn refuse_published_origin(
     chain_id: u64,
     owner: Address,
 ) -> Result<()> {
-    let address = soc::soc_address(&origin_id(chain_id), &owner);
+    refuse_published(bee, "an index", origin_id(chain_id), chain_id, owner).await
+}
+
+/// [`refuse_published_origin`] for any of the explorer's indexes that writes an origin and
+/// heads (addr1, tx1): `origin` is its origin's identifier, `index` names it in messages ("an
+/// index" for addr1, as before).
+pub(crate) async fn refuse_published(
+    bee: &Bee,
+    index: &str,
+    origin: B256,
+    chain_id: u64,
+    owner: Address,
+) -> Result<()> {
+    let address = soc::soc_address(&origin, &owner);
     match bee.get_chunk(&address).await {
         Ok(raw) => {
             let what =
@@ -1071,14 +1084,14 @@ pub(crate) async fn refuse_published_origin(
                     Err(e) => format!("an origin this version cannot read: {e:#}"),
                 };
             bail!(
-                "owner {owner} already published an index on chain {chain_id} ({what}); restore \
+                "owner {owner} already published {index} on chain {chain_id} ({what}); restore \
                  its state directory instead of starting over, or use another key"
             )
         }
         Err(e) => {
             tracing::warn!(
-                "no origin found for owner {owner} on chain {chain_id}, starting a new index \
-                 ({e:#})"
+                "no origin of {index} found for owner {owner} on chain {chain_id}, starting a \
+                 new index ({e:#})"
             );
             Ok(())
         }

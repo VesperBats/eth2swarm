@@ -655,6 +655,7 @@ async fn open_dataset<P: Provider + Clone + 'static>(
         "lc1" => Ok(Box::new(
             crate::lc1::dataset::Lc1::open(o, args.lc1_anchor).await?,
         )),
+        "tx1" => Ok(Box::new(crate::tx::dataset::Tx1::open(o).await?)),
         _ => bail!("dataset {name} is not in this build yet"),
     }
 }

@@ -127,6 +127,16 @@ fn is_addr1(d: &str) -> bool {
 /// The address index's dataset name.
 const ADDR1: &str = "addr1";
 
+/// The identifier of `dataset`'s origin, for the datasets that write one (an origin and heads,
+/// as addr1 and tx1 do).
+fn origin_of(dataset: &str, chain_id: u64) -> Option<B256> {
+    match dataset {
+        ADDR1 => Some(origin_id(chain_id)),
+        "tx1" => Some(crate::tx::layout::origin_id(chain_id)),
+        _ => None,
+    }
+}
+
 impl ExportMeta {
     pub fn new(chain_id: u64, owner: Address) -> Self {
         Self::for_dataset(ADDR1, chain_id, owner)
@@ -532,8 +542,14 @@ fn check(rec: &Record, owner: &Address) -> Result<Option<SignedSoc>> {
 /// Refuses an export whose key already published another index: if Bee has a chunk at the
 /// origin's address, it must be this export's origin (a repeated upload). Bee 2.8.3 answers a
 /// missing and an unretrievable chunk alike, so only a chunk that comes back is conclusive.
-async fn check_origin(bee: &Bee, dir: &Path, meta: &ExportMeta, committed: u64) -> Result<()> {
-    let address = soc_address(&origin_id(meta.chain_id), &meta.owner);
+async fn check_origin(
+    bee: &Bee,
+    dir: &Path,
+    meta: &ExportMeta,
+    origin: B256,
+    committed: u64,
+) -> Result<()> {
+    let address = soc_address(&origin, &meta.owner);
     let published = match bee.clone().with_retries(2).get_chunk(&address).await {
         Ok(raw) => raw,
         Err(e) => {
@@ -924,12 +940,14 @@ pub async fn upload(
             ),
         }
     }
-    // Before a fresh upload sends anything: the key must not have published another address
-    // index. Only addr1 is checked here: a dataset with write-once records of its own adds its
-    // check with the dataset (`docs/explorer-follower-interfaces.md`, "Rules"), since a
-    // dataset built for an export has no Bee node to check against.
-    if progress.last_head.is_none() && is_addr1(&meta.dataset) {
-        check_origin(bee, dir, &meta, committed).await?;
+    // Before a fresh upload sends anything: the key must not have published another index of
+    // this dataset. A dataset with write-once records of its own adds its origin to
+    // `origin_of` (`docs/explorer-follower-interfaces.md`, "Rules"): a dataset built for an
+    // export has no Bee node to check against.
+    if progress.last_head.is_none()
+        && let Some(origin) = origin_of(&meta.dataset, meta.chain_id)
+    {
+        check_origin(bee, dir, &meta, origin, committed).await?;
     }
     if committed > progress.offset && !batches.skip_capacity_check {
         // Sent again from the start with no lower batch, into the one batch that holds every
@@ -1473,5 +1491,13 @@ mod tests {
             .unwrap_err();
         assert!(format!("{err:#}").contains("runs past"), "{err:#}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn addr1_and_tx1_exports_are_checked_against_their_own_origin() {
+        assert_eq!(origin_of("addr1", 1), Some(origin_id(1)));
+        assert_eq!(origin_of("tx1", 1), Some(crate::tx::layout::origin_id(1)));
+        assert_ne!(origin_of("tx1", 1), origin_of("addr1", 1));
+        assert_eq!(origin_of("lc1", 1), None);
     }
 }

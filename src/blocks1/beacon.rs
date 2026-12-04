@@ -13,7 +13,7 @@ pub const SLOTS_PER_PERIOD: u64 = 8192;
 /// Bytes per entry of a period proofs file; four entries per chunk, none across two.
 pub const ENTRY_SIZE: usize = 1024;
 /// `roots_branch` for `historical_summaries`: `block_roots` is a `Vector[Root, 8192]`.
-const ROOTS_BRANCH_SUMMARIES: usize = 13;
+pub(crate) const ROOTS_BRANCH_SUMMARIES: usize = 13;
 
 /// Consensus forks with an execution payload, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -27,6 +27,18 @@ pub enum Fork {
 }
 
 impl Fork {
+    /// The name beacon nodes give it (`Eth-Consensus-Version`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Fork::Bellatrix => "bellatrix",
+            Fork::Capella => "capella",
+            Fork::Deneb => "deneb",
+            Fork::Electra => "electra",
+            Fork::Fulu => "fulu",
+            Fork::Gloas => "gloas",
+        }
+    }
+
     /// Generalized index of the execution block hash in `BeaconBlock`: `body` is field 4 of
     /// five (index 12), then the path in the body (`docs/blocks1.md`, the table under
     /// "Historical summaries").
@@ -144,7 +156,8 @@ fn branch_lengths(anchor: Anchor, fork: Fork) -> Result<(usize, usize)> {
     Ok((roots, depth(fork.execution_gindex()) as usize))
 }
 
-fn sha256_pair(a: &B256, b: &B256) -> B256 {
+/// SHA-256 of two 32-byte nodes: one step of an SSZ Merkle tree.
+pub(crate) fn sha256_pair(a: &B256, b: &B256) -> B256 {
     let mut h = Sha256::new();
     h.update(a);
     h.update(b);
@@ -252,19 +265,50 @@ impl Entry {
     }
 }
 
-/// The hash tree root of a `Vector[Root, N]` (`N` a power of two), and the branch of
-/// element `index`: the period's `block_summary_root` and an entry's `roots_branch`.
-pub fn vector_root_and_branch(roots: &[B256], index: usize) -> (B256, Vec<B256>) {
-    assert!(roots.len().is_power_of_two() && index < roots.len());
-    let mut level = roots.to_vec();
-    let mut branch = Vec::new();
-    let mut i = index;
-    while level.len() > 1 {
-        branch.push(level[i ^ 1]);
-        level = level.chunks(2).map(|p| sha256_pair(&p[0], &p[1])).collect();
-        i /= 2;
+/// The Merkle tree of a `Vector[Root, N]` (`N` a power of two): the period's
+/// `block_summary_root`, and each entry's `roots_branch`, built once for all of them.
+pub struct VectorTree {
+    /// Level 0 the elements, the last level the root.
+    levels: Vec<Vec<B256>>,
+}
+
+impl VectorTree {
+    pub fn new(roots: &[B256]) -> Self {
+        assert!(roots.len().is_power_of_two());
+        let mut levels = vec![roots.to_vec()];
+        while levels.last().unwrap().len() > 1 {
+            let next = levels
+                .last()
+                .unwrap()
+                .chunks(2)
+                .map(|p| sha256_pair(&p[0], &p[1]))
+                .collect();
+            levels.push(next);
+        }
+        Self { levels }
     }
-    (level[0], branch)
+
+    pub fn root(&self) -> B256 {
+        self.levels.last().unwrap()[0]
+    }
+
+    /// The siblings of element `index`, bottom up.
+    pub fn branch(&self, index: usize) -> Vec<B256> {
+        assert!(
+            index < self.levels[0].len(),
+            "element {index} of a vector of {}",
+            self.levels[0].len()
+        );
+        let mut i = index;
+        self.levels[..self.levels.len() - 1]
+            .iter()
+            .map(|level| {
+                let sibling = level[i ^ 1];
+                i /= 2;
+                sibling
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -336,7 +380,8 @@ mod tests {
             .collect();
         let i = (slot % SLOTS_PER_PERIOD) as usize;
         roots[i] = beacon_block_root;
-        let (summary_root, roots_branch) = vector_root_and_branch(&roots, i);
+        let tree = VectorTree::new(&roots);
+        let (summary_root, roots_branch) = (tree.root(), tree.branch(i));
         let entry = Entry {
             beacon_block_root,
             roots_branch,

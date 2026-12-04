@@ -29,6 +29,7 @@ axum = "0.8"
 # Verification without I/O, shared with the browser's wasm module (crates/verify). It
 # brings Myotis's light-client verifier, pinned there.
 ethswarm-verify = { path = "crates/verify" }
+futures = "0.3.34"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 reqwest = { version = "0.13.5", features = ["json"] }
 serde = { version = "1.0.229", features = ["derive"] }

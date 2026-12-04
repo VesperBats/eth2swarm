@@ -1,7 +1,8 @@
 # blocks1: blocks and receipts on Swarm (spec)
 
-Status: **records, lean receipts and beacon branch checks built** (2026-12-04); the
-publisher, the reader and the period builder follow in later parts. Milestone M2 of the
+Status: **records, lean receipts, beacon branch checks, the publisher, the reader and the
+period builder built** (2026-12-04); blocks1 as a follower dataset follows in the last part.
+Milestone M2 of the
 [explorer plan](explorer-follower-plan.md). Figures are estimates unless marked *measured*.
 
 blocks1 stores every block's header, body and receipts on Swarm, so that a client finds a
@@ -106,7 +107,8 @@ About 750 bytes at Prague: one chunk.
 | `first_block` | u64 | the first block the dataset holds, the same for the life of the dataset |
 | `first_block_hash` | 32 bytes | its hash |
 
-Written before the first header record. As with addr1, the first explorer covers a fixed
+Written right after the first block's header record, so a reader that finds the origin also
+finds that block. As with addr1, the first explorer covers a fixed
 window: `first_block` never moves (a rolling window is M11). Groups and periods that start
 before `first_block` are published from it: their files hold nothing for blocks before it
 (below).
@@ -175,7 +177,7 @@ publishes the `historical_summaries` that cover it.
 **A dataset ends on a period boundary.** When the follower is told to stop for good (not on a
 crash or a restart), blocks1 publishes on to the last block of the period it is in, as usual.
 When it is handed the first block of the next period, it builds the last period's proofs
-file and record (*Publishing*, step 5), does not publish that block, and puts the end record
+file and record (*Publishing*, step 6), does not publish that block, and puts the end record
 after the period record. Stopping takes up to one period (27 hours) and the time for that
 period to be finalized; `lc1` keeps publishing meanwhile and after (the owner's decision 4
 for the first explorer week, explorer-app-plan.md). Because the end record is a record put
@@ -298,7 +300,8 @@ To verify block `n` the reader needs the owner address, its chain's fork schedul
 kind 3, a verified `historical_summaries` and a verified finalized execution header from
 `lc1`.
 
-1. Read header record `n`, check the SOC, decode it, and compute the block hash `h`. Refuse
+1. Refuse `n` below the origin's `first_block` (no record was written there). Read header
+   record `n`, check the SOC, decode it, and compute the block hash `h`. Refuse
    the record unless the header's own `number` is `n`: on the period path nothing else ties
    the record to `n`, since the canonical header of another block of the same period would
    pass every check below (group and period records get the same check against the index
@@ -316,6 +319,9 @@ kind 3, a verified `historical_summaries` and a verified finalized execution hea
    closed for the light client is not enough: `lc1` publishes `summaries` on its own clock, and
    an export keeps no order between datasets, so the list can call `p` closed before its
    record is out. A period that is closed but not known to exist is read as open (step 4).
+   One whose record is known to exist but that the reader's `historical_summaries` do not
+   list yet is not walked either (the walk would cross closed periods): the reader updates
+   its summaries and tries again.
    Once known to exist, a missing period record is a failure, as `lc1.md` (step 4) and the
    plan say: the reader never probes for one.
 4. **Kind 3, period open** (or closed without its record known, step 3): walk parent hashes
@@ -327,10 +333,16 @@ kind 3, a verified `historical_summaries` and a verified finalized execution hea
      the parent of the block the walk stands on, and jump to its first header;
    - else read the header record of the parent and check its hash.
 
+   A reader may keep the headers this walk verified against one `F_k` (a whole group file
+   once its last header is tied to the chain) and start a later walk against the same `F_k` from the nearest of them above `n` instead:
+   each is verified already. Headers verified against another `F_k` are not used, so a newer
+   `F_k` walks again.
+
    The walk never crosses into a period whose record is known to exist: from there it takes
-   step 3. So it covers at most the period of `F_k` and the one before (whose record is not
-   out yet in the minutes its build takes), at most about 256 group files and 126 header
-   records, and usually far fewer: an explorer shows recent blocks most.
+   step 3. So it covers at most the period of `F_k`: the record of the period before is out
+   before `hdr:<F_k>` (*Publishing*, step 6), so that period takes step 3. That is at most
+   about 128 group files and 126 header records, and usually far fewer: an explorer shows
+   recent blocks most.
 
    **An ended dataset.** When the header record of `F` is missing and no finality record
    within reach names a block the dataset holds, the reader reads the end record and checks
@@ -356,13 +368,15 @@ blocks only.
 
 For each new finalized block `n`, in the follower's order (plan, *One follower, one order*):
 
-1. Fetch the block and its receipts from Erigon and check them against the header
-   (`chain::fetch_verified_block`, the receipts check of `addr::fetch`).
-2. Upload the body file and the lean receipts file (chunks, leaves first).
-3. Upload header record `n` (`put_record`).
-4. If `n` is the last block of a group: upload the group file, then the group record
+1. Fetch the block and its receipts from Erigon and check them against the header (the
+   follower does this once for every dataset).
+2. Upload the body file and the lean receipts file (objects, in any order).
+3. Upload header record `n` (`put_record`), after both.
+4. For the dataset's first block: upload the origin record (`put_record`), right after its
+   header record.
+5. If `n` is the last block of a group: upload the group file, then the group record
    (`put_record`).
-5. When `n` is the first block of period `p + 1` (the last slot of `p` is then finalized):
+6. When `n` is the first block of period `p + 1` (the last slot of `p` is then finalized):
    before step 3, build every entry of period `p`'s proofs file from the beacon node, upload
    the file, then the period record (`put_record`). The build reads every beacon block of
    the period and holds the block for that long (minutes, once every 27 hours). Nothing
@@ -371,23 +385,28 @@ For each new finalized block `n`, in the follower's order (plan, *One follower, 
 
 When the follower stops for good, blocks1 ends on a period boundary (*`EndRecord`*): it
 publishes on to the last block of the current period, and when it is handed the first block
-of the next one it does step 5 for the last period, publishes nothing of that block, and puts
-the end record (`put_record`).
+of the next one it does step 6 for the last period, publishes nothing of that block, and puts
+the end record (`put_record`). The period record is planned only with that later block in
+hand, never earlier: it is permanent, and a block of the period published after it could
+never be proven by it.
 
-**Beacon source.** Step 5 needs every beacon block of the period by slot (the beacon API's
+**Beacon source.** Step 6 needs every beacon block of the period by slot (the beacon API's
 `/eth/v2/beacon/blocks/<slot>`, SSZ), hashed into the branches above. That means hash tree
-roots of every fork's `BeaconBlockBody`. The choice of SSZ code (an existing crate, or
-Myotis's `myotis-consensus` grown to full block bodies) is made in the code PR; the beacon node
-itself is the plan's owner decision 4. The follower checks each beacon block's
+roots of every fork's `BeaconBlockBody`: a schema-driven SSZ hasher of its own
+(`src/blocks1/ssz.rs`, the owner's choice of 2026-12-03 over an existing crate or Myotis's
+`myotis-consensus` grown to full block bodies), checked against one mainnet block of each
+fork. The beacon node itself is the plan's owner decision 4. The follower checks each beacon block's
 `execution_payload.block_hash` against the header it published for that slot, and the
 period's `block_roots` against the finalized state's, before it writes anything.
 
-**Resume.** The state file keeps the last block published, the last group and the last
-period, and whether the dataset is ending (a stop for good was asked for, and the last
-period and the end record are still owed) or has ended. Everything is deterministic, so a
-resumed run starts at the block after the last saved one and uploads any object of that
-block again unchanged; an ending dataset resumes as ending, and an ended one publishes
-nothing.
+**Resume.** The state file keeps the origin; the last block published, with its hash and
+period; the headers of the open group; the first block and the slots of the blocks the
+dataset holds in the last block's period (where its proofs file has entries); the last period
+whose record is out; and whether the dataset has ended. Whether it is ending is not kept: it
+is the run's stop for good, asked for again by a resumed run (the follower's `--to`). The
+state after a block is saved only once all of its objects are stored. Everything is
+deterministic, so a resumed run starts at the block after the last saved one and uploads
+any object of that block again unchanged; an ended dataset publishes nothing.
 
 **Postage.** One batch for blocks1, as for every dataset (plan, *Postage*): 2^24 slots for a
 week. The origin, group, period and end records go to it too.
@@ -395,6 +414,10 @@ week. The origin, group, period and end records go to it too.
 ## Open points
 
 1. **Gloas** (above): the rule that a bid's block was revealed, before Gloas reaches mainnet.
+   Until then blocks1 stops before the first period that reaches into Gloas, and a window
+   is ended (its end record out) before a release that schedules Gloas inside a period
+   blocks1 has blocks in: from that period's next block on it could neither publish nor
+   close it.
 2. **A single transaction without the whole body.** Reading one transaction verified reads the
    whole body (about 42 chunks at the tip), and one receipt the whole receipts file. Offsets
    and trie nodes would bring that to about 11–23 KB each (address-index.md, *Verification
