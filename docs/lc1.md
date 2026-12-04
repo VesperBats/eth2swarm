@@ -2,7 +2,10 @@
 
 Status: **built** (`src/lc1/`, 2026-12-03): records, sources, verification, the publisher
 as a dataset of `ethswarm follow --datasets lc1 --beacon <url> --lc1-anchor <root>`, and
-`lc1-check`. Not yet run against a Bee node. Milestone M6 of
+`lc1-check`. Run by hand against bee-factory on 2026-12-04 (lc1 alone, mainnet from a
+public Lodestar: updates 1,925 to 1,927, `summaries:1928` and `bootstrap:1928`, a finality
+record each epoch, verified by `lc1-check`); not yet on a Bee node outside bee-factory, and
+not a step of CI's end-to-end script. Milestone M6 of
 [explorer-follower-plan.md](explorer-follower-plan.md). Figures marked *measured* were
 taken on 2026-12-03 from a public Lodestar v2.0.0 mainnet node; the rest are derived from
 the consensus specs.
@@ -157,7 +160,10 @@ epoch-boundary block it verifies everything from, and publishes `update:<p>` for
 period from that block's on. It cannot verify an update older than its anchor, so the
 anchor sets how far back the dataset reaches. A reader only walks from an anchor within the
 weak-subjectivity bound (13 periods on mainnet), so the proposal is an anchor 16 periods
-before the run. Before Capella the light-client header has no
+before the run. A first run (no state directory) writing to a Bee node refuses to start
+when its key already has `update:<p>` of the anchor's period there: the records are
+write-once, so a lost state directory is restored, never started over. An export run is
+not checked. Before Capella the light-client header has no
 execution part and Myotis's verifier (`LcFork::PreGloas` starts at Capella) does not read
 it, so the earliest useful period is Capella's (mainnet 758): about 1,170 periods, some
 10,500 chunks. Lodestar served every period since Altair (period 290) on 2026-12-03

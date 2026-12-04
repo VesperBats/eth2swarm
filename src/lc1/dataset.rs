@@ -12,10 +12,12 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use alloy::primitives::B256;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::publish::{self, Publisher};
+use super::read::{Missing, Reader};
+use super::record::Kind;
 use super::source::BeaconApi;
 use crate::follow::{Block, BoxFuture, Dataset, OpenDataset, Prepared};
 use crate::sink::{Object, Sink};
@@ -63,8 +65,12 @@ impl Lc1 {
             None | Some(serde_json::Value::Null) => {
                 let anchor =
                     anchor.context("lc1's first run needs --lc1-anchor <finalized block root>")?;
+                let publisher = Publisher::start(api()?, &spec, anchor).await?;
+                if let Some(bee) = o.bee {
+                    refuse_published(bee, o.chain_id, o.signer.address(), &publisher).await?;
+                }
                 Ok(Lc1 {
-                    publisher: Publisher::start(api()?, &spec, anchor).await?,
+                    publisher,
                     next_block: o.from,
                     anchor,
                     last_step: None,
@@ -136,6 +142,34 @@ async fn store_files(sink: &Sink, publications: &[publish::Publication]) -> Resu
         }
     }
     writer.finish().await
+}
+
+/// lc1's records are write-once: a first run under a key that already publishes lc1 (a
+/// lost state directory, a second window) would write a second version of them. Its first
+/// record is the update of the anchor's period, so that one is looked for. Only a 404 lets
+/// the run start.
+async fn refuse_published(
+    bee: &crate::swarm::bee::Bee,
+    chain_id: u64,
+    owner: alloy::primitives::Address,
+    publisher: &Publisher,
+) -> Result<()> {
+    let p = publisher.state().next_update;
+    let reader = Reader {
+        bee: bee.clone(),
+        owner,
+        chain_id,
+    };
+    match reader.object(Kind::Update, p).await {
+        Ok(_) => bail!(
+            "owner {owner} already publishes lc1 on chain {chain_id} (update:{p} is there); \
+             restore its state directory instead of starting over, or use another key"
+        ),
+        Err(e) if e.is::<Missing>() => Ok(()),
+        Err(e) => Err(e.context(format!(
+            "looking for an lc1 update:{p} of owner {owner} before a first run"
+        ))),
+    }
 }
 
 fn prepared(p: publish::Publication) -> Prepared {

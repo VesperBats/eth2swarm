@@ -106,7 +106,10 @@ pub trait Dataset: Send {
         Box::pin(async { Ok(Vec::new()) })
     }
     /// Whether it reads the execution blocks. A run whose datasets all say no (lc1 alone,
-    /// which follows the beacon chain's clock) fetches no blocks and only ticks.
+    /// which follows the beacon chain's clock) fetches no blocks and only ticks, and retries
+    /// a failed tick a slot later instead of stopping. Answering `false` therefore commits a
+    /// dataset to leaving itself as it was when [`Self::tick`] fails (lc1:
+    /// `Publisher::reset`), so that the retry neither skips nor repeats a record.
     fn needs_blocks(&self) -> bool {
         true
     }
@@ -758,7 +761,6 @@ pub async fn cli<P: Provider + Clone + 'static>(
         args.max_fill
     );
     let _lock = StateLock::acquire(dir)?;
-    let chain_id = provider.get_chain_id().await.context("querying chain id")?;
     let mut names: Vec<String> = Vec::new();
     for n in &args.datasets {
         ensure!(
@@ -775,7 +777,14 @@ pub async fn cli<P: Provider + Clone + 'static>(
         &args.lower_batches,
         args.out.is_some(),
     )?;
-    let state = match (State::load(dir)?, args.init_from) {
+    let saved = State::load(dir)?;
+    // lc1 alone reads no execution node, so a resumed run takes the chain from its state
+    // (and lc1 checks it against the beacon node's): a restart does not wait for --rpc.
+    let chain_id = match &saved {
+        Some(s) if names == ["lc1"] => s.chain_id,
+        _ => provider.get_chain_id().await.context("querying chain id")?,
+    };
+    let state = match (saved, args.init_from) {
         // The same --from again (a supervisor restarting the first command line) continues.
         (Some(s), from) if from.is_none_or(|f| f == s.from) => {
             ensure!(

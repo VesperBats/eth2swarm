@@ -185,7 +185,8 @@ enum Command {
         #[arg(long)]
         state: std::path::PathBuf,
         /// Datasets to publish, comma-separated (blocks1, tx1, addr1, state1, lc1). Fixed for
-        /// the window: a later run names the same ones.
+        /// the window: a later run names the same ones, except that lc1 may go on alone once
+        /// the others have nothing left to publish (it then reads no execution blocks).
         #[arg(long, value_delimiter = ',', required = true)]
         datasets: Vec<String>,
         /// Start a new window at this block (first run only).
