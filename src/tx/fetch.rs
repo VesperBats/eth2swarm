@@ -8,7 +8,26 @@ use alloy::providers::Provider;
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 
-use crate::chain::fetch_verified_block;
+use crate::addr::fetch::{is_retryable, retry_policy};
+use crate::chain::{VerifiedBlock, fetch_verified_block};
+
+/// [`fetch_verified_block`], asked again after a transport failure, with addr1's attempts and
+/// pauses (`addr::fetch`), so that one dropped connection does not lose a long range.
+async fn fetch_with_retry<P: Provider>(provider: &P, number: u64) -> Result<VerifiedBlock> {
+    let mut attempt = 1;
+    loop {
+        match fetch_verified_block(provider, number).await {
+            Ok(b) => return Ok(b),
+            Err(e) if is_retryable(&e) && attempt < retry_policy(&e, attempt).0 => {
+                let (max, pause) = retry_policy(&e, attempt);
+                tracing::warn!("block {number}, attempt {attempt}/{max}: {e:#}");
+                tokio::time::sleep(pause).await;
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
 
 /// One block's transaction hashes, in body order, with the hashes that link it to its
 /// neighbours.
@@ -44,7 +63,7 @@ where
         {
             let (p, n) = (provider.clone(), next_spawn);
             set.spawn(async move {
-                let b = fetch_verified_block(&p, n).await?;
+                let b = fetch_with_retry(&p, n).await?;
                 anyhow::Ok(BlockTxs {
                     number: n,
                     hash: b.hash,

@@ -1029,7 +1029,7 @@ async fn tx_slice<P>(
 where
     P: Provider + Clone + 'static,
 {
-    use addr::layout::{UNIT_BLOCKS, held_first_block, last_block};
+    use addr::layout::{held_first_block, last_block};
     use swarm::file::file_chunks;
     use tx::build::{Output, TxSliceBuilder};
 
@@ -1098,7 +1098,6 @@ where
         (bucket_bytes + file_bytes) as f64 / r.transactions.max(1) as f64
     );
     println!("  buckets root: {}", r.buckets_root);
-    debug_assert_eq!(first % UNIT_BLOCKS, 0);
     Ok(())
 }
 

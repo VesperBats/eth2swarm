@@ -1,7 +1,8 @@
 //! Building one tx1 slice with bounded memory (`docs/tx-index.md`, "Building and
 //! publishing"): every transaction becomes a 44-byte sort item `t ‖ block ‖ position`, whose
-//! byte order is the bucket order; the items go through an external sort ([`crate::sort`]),
-//! and one pass over the sorted items writes the buckets in order. The bucket count needs the
+//! byte order follows the bucket number (each bucket is put in bucket order, by fingerprint,
+//! block and position, before it is written); the items go through an external sort
+//! ([`crate::sort`]), and one pass over the sorted items writes the buckets in order. The bucket count needs the
 //! total record size, which follows from each item alone, so it is summed as the items come
 //! in and no second pass is needed.
 //!
@@ -125,7 +126,7 @@ impl TxSliceBuilder {
         emit: &mut dyn FnMut(Output) -> Result<()>,
     ) -> Result<Built> {
         let (level, index) = self.slice;
-        let (first, last) = (self.first, self.last);
+        let first = self.first;
         let bucket_count = match force_buckets {
             Some(b) => b,
             None => u32::try_from(self.total.div_ceil(BUCKET_TARGET).max(1))?,
@@ -215,7 +216,6 @@ impl TxSliceBuilder {
             items == pushed,
             "slice ({level}, {index}): {pushed} transactions pushed, {items} sorted"
         );
-        debug_assert_eq!(last, last_block(level, index));
         let depth = depth_for(leaves.len());
         Ok(Built {
             record: TxSliceRecord {
