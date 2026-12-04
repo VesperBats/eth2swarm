@@ -113,14 +113,14 @@ The gateway's latency is what shapes the reads below: every page batches its rea
 few sequential round trips as it can, reads whole files with one `/bytes` request, and shows
 what it has verified while the rest arrives.
 
-A node other than loopback over plain `http:` (the nuc, a DAppNode Bee on the LAN) is mixed
+A node other than loopback over plain `http:` (the nuc's Bee on the LAN) is mixed
 content on an `https:` page: browsers block it, and Chrome lets some local targets through
 only after the Local Network Access permission. Such a node works for a page it serves
 itself; the settings panel says so.
 
 ## Routes
 
-Hash routing: everything after `#` is the route, so no server needs to know the app's
+Hash routing (the owner's decision, 2026-12-04): everything after `#` is the route, so no server needs to know the app's
 paths. Path routing on Swarm would need a manifest entry per path or an error document that
 serves `index.html`, and it breaks under `/bzz/<ref>/`, where the app's base is a path
 prefix that differs per entry point.
@@ -343,8 +343,8 @@ What it needs:
   browsers over `wss://` (Bee's AutoTLS, or a WebSocket bridge behind TLS). It is a
   libp2p connection, not the Bee HTTP API: the public gateway does not offer it (its
   `/bps/feeds/subscribe/…` answered `404` on 2026-12-03), and the example broker in the
-  README is a third party's. Ours would be the DAppNode Bee, upgraded for M9 anyway, with
-  its WSS port open. A local Bee 2.8.4 also serves a WebSocket at
+  README is a third party's. Ours would be the nuc's standalone Bee (`bee-mainnet`,
+  already at 2.8 or newer, upgraded to 2.8.4 for this), with its WSS port open. A local Bee 2.8.4 also serves a WebSocket at
   `/bps/feeds/subscribe/{principal}/{topic}` on its HTTP API.
 - **A publisher:** the follower is Rust and pubsub-js is TypeScript, so a small Node
   sidecar fed by the follower, or a Rust BPS-lite client (SWIP-74).
@@ -541,7 +541,7 @@ Within M7 and M8 of the follower plan:
 
 ## Owner decisions
 
-1. **Routing:** hash routes as above (proposed), or path routes with an error document.
+1. **Routing:** hash routes. *Decided 2026-12-04 (owner).*
 2. **Default data node:** the public gateway, with a local node opt-in (proposed), or a
    local node first, with the gateway as fallback.
 3. **Where the wasm readers live:** a new no-I/O crate in this repository (proposed: the
@@ -554,7 +554,7 @@ Within M7 and M8 of the follower plan:
    which eth.limo resolves (`justdeploy.eth` is one) at the cost of trusting the feed's key
    for the code.
 6. **Push over Swarm pubsub:** with M10 (proposed), or already in M8 with a broker on the
-   DAppNode Bee once Bee 2.8.4 is released.
+   nuc's Bee once Bee 2.8.4 is released.
 
 ## Sources
 

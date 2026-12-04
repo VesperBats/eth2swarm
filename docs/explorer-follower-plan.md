@@ -85,7 +85,7 @@ is not fixed before it has.
 **What follows:** in a fixed week nothing written expires, so the written figures count.
 blocks1, tx1 and addr1 write about 0.97 M chunks a day and fill one reserve in about four
 days; with state1 at mainnet scale a local cluster holds hours to a day. A one-week dataset with
-balances belongs on Swarm mainnet through the DAppNode Bee, at roughly $0.72–1.44 per
+balances belongs on Swarm mainnet through the nuc's standalone Bee (`bee-mainnet`), at roughly $0.72–1.44 per
 million batch slots a month. Batches are proposed to the owner and never bought
 (`.claude/agent/postage.md`).
 
@@ -418,9 +418,9 @@ Hours exclude the state plan's own parts.
   history and balance, linked block → tx → address. Links, reads and verification:
   [explorer-app-plan.md](explorer-app-plan.md).
 - [ ] **M9. One-week run on Swarm mainnet** (15–25 h; after M8). First the node: the
-  DAppNode Bee is at 2.6.0 (`sepolia-notes.md`) against a network minimum of 2.8.0, and
-  `runbook.md` lists a mainnet node and its funding as open, so it is upgraded and funded
-  (xDAI and xBZZ are the owner's) and the docs are updated. Then a throughput test with a
+  nuc's standalone Bee (`bee-mainnet`, no DAppNode on any host) is already at 2.8 or
+  newer; `runbook.md` lists a mainnet node and its funding as open, so its funding is
+  checked (xDAI and xBZZ are the owner's) and the docs are updated. Then a throughput test with a
   small batch the owner approved, and the week itself: the follower runs on the nuc, the
   app is uploaded to Swarm and reads through another node, batches proposed and recorded,
   `runbook.md` updated.
@@ -453,7 +453,7 @@ M0 ──▶ M1 ──┬──▶ M2 blocks1 ──┐
    explorer shipping blocks and transactions first and adding balances after #52 has
    landed on `main`. The last needs no rule change and is the one proposed.
 
-2. **Where the week runs:** Swarm mainnet through the DAppNode Bee (recommended), or a
+2. **Where the week runs:** Swarm mainnet through the nuc's standalone Bee (recommended), or a
    local node that pins everything and does not test network retrieval.
 3. **State for the week:** a full base (45–55 M chunks, the reader unchanged) or a filtered
    base (presence map and lazy upload, M5's upper end), decided after the state plan's
