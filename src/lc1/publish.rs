@@ -145,7 +145,7 @@ impl Publisher {
             && self.state.last_finality.is_none_or(|last| last < e)
             && self.state.next_update >= due
         {
-            match self.finality(e).await {
+            match self.finality(e, now).await {
                 Ok(mut publications) => {
                     out.append(&mut publications);
                     self.state.last_finality = Some(e);
@@ -177,40 +177,65 @@ impl Publisher {
         Publication::new(spec, Kind::Update, p, slot, &updates[0])
     }
 
-    /// The finality record of epoch `e`, and the summaries and bootstrap records of a
-    /// period the update's finalized header newly reaches.
-    async fn finality(&mut self, e: u64) -> Result<Vec<Publication>> {
-        let update = self.api.finality_update().await?;
-        // An update signed before epoch `e`: the beacon node is behind.
-        let f = self.verifier.apply_finality_of(e, &update)?;
-        let spec = self.spec().clone();
-        let mut out = vec![Publication::new(
-            &spec,
-            Kind::Finality,
-            e,
-            f.attested_slot,
-            &update,
-        )?];
-        info!(
-            "lc1: finality {e}, finalized slot {} signed at {}",
-            f.finalized.slot, f.signature_slot
-        );
+    /// The finality record of epoch `e`, preceded by the summaries and bootstrap records
+    /// of a period the update's finalized header newly reaches. If those cannot be had,
+    /// nothing is returned for `e`, and the store is left as it was: a finality record
+    /// never goes out before the summaries of its finalized header's period (docs/lc1.md,
+    /// *Publication*).
+    async fn finality(&mut self, e: u64, now: u64) -> Result<Vec<Publication>> {
+        let saved = self.verifier.save();
+        match self.finality_inner(e, now).await {
+            Ok((out, summaries)) => {
+                if summaries.is_some() {
+                    self.state.last_summaries = summaries;
+                }
+                Ok(out)
+            }
+            Err(err) => {
+                let spec = self.spec().clone();
+                self.verifier = Verifier::restore(&spec, &saved)?;
+                Err(err)
+            }
+        }
+    }
 
+    /// [`Self::finality`]'s records, and the period whose summaries they hold, if any.
+    async fn finality_inner(
+        &mut self,
+        e: u64,
+        now: u64,
+    ) -> Result<(Vec<Publication>, Option<u64>)> {
+        let update = self.api.finality_update().await?;
+        // An update attested before epoch `e`: the beacon node is behind.
+        let f = self.verifier.apply_finality_of(e, now, &update)?;
+        let spec = self.spec().clone();
+
+        let mut out = Vec::new();
+        let mut summaries = None;
         let period = spec.period_of(f.finalized.slot);
         // A Gloas state's summaries record is not specified yet (docs/lc1.md): none is
         // written, and a reader would refuse one.
         if !spec.is_gloas(f.finalized.slot)
             && self.state.last_summaries.is_none_or(|last| last < period)
         {
-            match self.summaries(period, &update, &f).await {
-                Ok(mut publications) => {
-                    out.append(&mut publications);
-                    self.state.last_summaries = Some(period);
-                }
-                Err(err) => warn!("lc1: the summaries of period {period} are not ready: {err:#}"),
-            }
+            out = self
+                .summaries(period, &update, &f)
+                .await
+                .with_context(|| format!("the summaries of period {period}"))?;
+            summaries = Some(period);
         }
-        Ok(out)
+        out.push(Publication::new(
+            &spec,
+            Kind::Finality,
+            e,
+            f.attested_slot,
+            &update,
+        )?);
+        info!(
+            "lc1: finality {e}, finalized slot {} attested at {}",
+            f.finalized.slot, f.attested_slot
+        );
+        Ok((out, summaries))
     }
 
     async fn summaries(
@@ -235,7 +260,10 @@ impl Publisher {
             branch: state.branch,
             summaries: state.summaries,
         };
-        let proven = self.verifier.check_summaries(period, &proof)?;
+        let proven = self
+            .verifier
+            .check_summaries(period, &proof)?
+            .finalized_root;
         ensure!(
             proven == block,
             "the summaries prove block {proven}, not {block}"
@@ -307,6 +335,167 @@ mod tests {
         };
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<State>(&json).unwrap(), state);
+    }
+
+    fn testdata(name: &str) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/testdata/lc1/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    /// What the fake beacon node serves: mainnet, measured 2026-12-03.
+    struct Node {
+        updates: Vec<Vec<u8>>,
+        proof: SummariesProof,
+        summaries_up: std::sync::atomic::AtomicBool,
+    }
+
+    /// A beacon node (with Lodestar's summaries endpoint) serving the fixtures: the
+    /// bootstraps of period 1,925's anchor and of 1,927's summaries block, the updates of
+    /// 1,925 and 1,926, and the finality update of the summaries fixture as the newest.
+    async fn serve(node: std::sync::Arc<Node>) -> BeaconApi {
+        use axum::extract::{Path, Query, State};
+        use axum::http::{StatusCode, header};
+        use axum::response::{IntoResponse, Response};
+        use std::sync::atomic::Ordering;
+
+        type Shared = State<std::sync::Arc<Node>>;
+        fn ssz(body: Vec<u8>) -> Response {
+            ([(header::CONTENT_TYPE, "application/octet-stream")], body).into_response()
+        }
+        async fn bootstrap(Path(root): Path<String>) -> Response {
+            match &root[..10] {
+                "0x3a714899" => ssz(testdata("bootstrap-mainnet-0x3a714899.ssz")),
+                "0x5e82a5a6" => ssz(testdata("bootstrap-mainnet-0x5e82a5a6.ssz")),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+        async fn updates(
+            State(node): Shared,
+            Query(q): Query<std::collections::HashMap<String, u64>>,
+        ) -> Response {
+            let i = q["start_period"].wrapping_sub(1925) as usize;
+            let Some(update) = node.updates.get(i) else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            let mut body = ((update.len() + 4) as u64).to_le_bytes().to_vec();
+            body.extend_from_slice(&[0; 4]);
+            body.extend_from_slice(update);
+            ssz(body)
+        }
+        async fn finality(State(node): Shared) -> Response {
+            ssz(node.proof.finality_update.clone())
+        }
+        async fn summaries(State(node): Shared) -> Response {
+            if !node.summaries_up.load(Ordering::SeqCst) {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            let entries: Vec<_> = node
+                .proof
+                .summaries
+                .iter()
+                .map(|(b, s)| {
+                    serde_json::json!({
+                        "block_summary_root": b.to_string(),
+                        "state_summary_root": s.to_string(),
+                    })
+                })
+                .collect();
+            let branch: Vec<_> = node.proof.branch.iter().map(B256::to_string).collect();
+            axum::Json(serde_json::json!({ "data": {
+                "slot": "15788992",
+                "historical_summaries": entries,
+                "proof": branch,
+            }}))
+            .into_response()
+        }
+        let lc = "/eth/v1/beacon/light_client";
+        let app = axum::Router::new()
+            .route(
+                &format!("{lc}/bootstrap/{{root}}"),
+                axum::routing::get(bootstrap),
+            )
+            .route(&format!("{lc}/updates"), axum::routing::get(updates))
+            .route(
+                &format!("{lc}/finality_update"),
+                axum::routing::get(finality),
+            )
+            .route(
+                "/eth/v1/lodestar/states/{id}/historical_summaries",
+                axum::routing::get(summaries),
+            )
+            .with_state(node);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        BeaconApi::new(&url).unwrap()
+    }
+
+    fn labels(out: &[Publication]) -> Vec<&str> {
+        out.iter().map(|p| p.label.as_str()).collect()
+    }
+
+    /// One publisher run over the fixtures: the backfill, a finality record that waits
+    /// for its summaries, the order of what is returned, and a resume.
+    #[tokio::test]
+    async fn steps_through_the_fixtures() {
+        use std::sync::atomic::Ordering;
+
+        let spec = spec();
+        let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
+        let fin = &proof.finality_update;
+        let header_at = u32::from_le_bytes(fin[..4].try_into().unwrap()) as usize;
+        let attested = u64::from_le_bytes(fin[header_at..header_at + 8].try_into().unwrap());
+        let e = spec.epoch_of(attested);
+        let node = std::sync::Arc::new(Node {
+            updates: crate::lc1::source::split_updates(&testdata("updates-mainnet-1925-1926.bin"))
+                .unwrap(),
+            proof: proof.clone(),
+            summaries_up: false.into(),
+        });
+        let root: B256 = "0x3a7148994e64106d40403b4639a49f6a8f1da5cec1b26051ec38459c73666839"
+            .parse()
+            .unwrap();
+        let mut p = Publisher::start(serve(node.clone()).await, &spec, root)
+            .await
+            .unwrap();
+        assert_eq!(p.state().next_update, 1925);
+
+        // Epoch `e` is over. The summaries source is down: the backfill goes out, the
+        // finality record of `e` waits with its summaries.
+        let now = (e + 1) * spec.slots_per_epoch + 1;
+        let out = p.step(now).await.unwrap();
+        assert_eq!(labels(&out), ["update:1925", "update:1926"]);
+        assert_eq!(p.state().next_update, 1927);
+        assert_eq!(p.state().last_finality, None);
+        assert_eq!(p.state().last_summaries, None);
+        // The finality update reached no record, so not the saved store either.
+        let saved =
+            Verifier::restore(&spec, &alloy::hex::decode(&p.state().store).unwrap()).unwrap();
+        assert_eq!(saved.period(), 1926);
+
+        // Back up: summaries and bootstrap first, then the finality record.
+        node.summaries_up.store(true, Ordering::SeqCst);
+        let out = p.step(now + 1).await.unwrap();
+        let finality = format!("finality:{e}");
+        assert_eq!(
+            labels(&out),
+            ["summaries:1927", "bootstrap:1927", finality.as_str()]
+        );
+        assert_eq!(p.state().last_finality, Some(e));
+        assert_eq!(p.state().last_summaries, Some(1927));
+        // The summaries record is a file, its finality record inline.
+        assert_eq!(out[0].files.len(), 1);
+        assert!(out[2].files.is_empty());
+
+        // Resumed from its state: nothing more for epoch `e`, and the same update is no
+        // record of epoch `e + 1` (attested before it: the node is behind).
+        let mut p = Publisher::resume(serve(node).await, &spec, p.state().clone()).unwrap();
+        assert!(p.step(now + 2).await.unwrap().is_empty());
+        assert!(p.step(now + spec.slots_per_epoch).await.unwrap().is_empty());
+        assert_eq!(p.state().last_finality, Some(e));
     }
 
     /// A dry run against a live beacon node (Lodestar, for the summaries):

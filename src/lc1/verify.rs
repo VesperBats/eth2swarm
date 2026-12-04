@@ -212,51 +212,62 @@ impl Verifier {
     }
 
     /// Verifies a finality update against the store and applies it if it is newer.
+    #[cfg(test)]
     pub fn apply_finality(&mut self, ssz: &[u8]) -> Result<Finality> {
         self.atomically(|v| v.apply_finality_inner(None, ssz))
     }
 
-    /// The finality record of epoch `e`: a finality update signed in epoch `e` or later,
-    /// applied as [`Self::apply_finality`]. An older one is refused before it reaches the
-    /// store.
-    pub fn apply_finality_of(&mut self, e: u64, ssz: &[u8]) -> Result<Finality> {
-        self.atomically(|v| v.apply_finality_inner(Some(e), ssz))
+    /// The finality record of epoch `e` read at the clock slot `now`: a finality update
+    /// attested in epoch `e` or later and not after `now`, verified against the store and
+    /// applied if it is newer. Any other is refused before it reaches the store. The
+    /// attested slot is the one the committee signs: `signature_slot` is not signed, and
+    /// can be moved within its period and fork without the update failing.
+    pub fn apply_finality_of(&mut self, e: u64, now: u64, ssz: &[u8]) -> Result<Finality> {
+        self.atomically(|v| v.apply_finality_inner(Some((e, now)), ssz))
     }
 
-    fn apply_finality_inner(&mut self, epoch: Option<u64>, ssz: &[u8]) -> Result<Finality> {
+    fn apply_finality_inner(&mut self, window: Option<(u64, u64)>, ssz: &[u8]) -> Result<Finality> {
         let u = decode_finality(&self.schedule, ssz)?;
-        if let Some(e) = epoch {
+        let attested = u.attested_header.beacon.slot;
+        if let Some((e, now)) = window {
             ensure!(
-                self.spec.epoch_of(u.signature_slot) >= e,
-                "the finality update is signed at slot {}, before epoch {e}",
-                u.signature_slot
+                self.spec.epoch_of(attested) >= e,
+                "the finality update is attested at slot {attested}, before epoch {e}"
+            );
+            ensure!(
+                attested <= now,
+                "the finality update is attested at slot {attested}, after the clock's {now}"
             );
         }
-        let outcome = self.processor.apply_finality_update(&u);
-        ensure!(
-            !matches!(outcome, FinalityOutcome::Rejected),
-            "the finality update signed at slot {} does not verify",
-            u.signature_slot
-        );
+        // The outcomes that mean "verified" are named: one a later Myotis adds has to be
+        // looked at here before its update's fields count as verified.
+        let advanced = match self.processor.apply_finality_update(&u) {
+            FinalityOutcome::Advanced => true,
+            FinalityOutcome::Stale => false,
+            FinalityOutcome::Rejected => bail!(
+                "the finality update signed at slot {} does not verify",
+                u.signature_slot
+            ),
+        };
         let finalized = u.finalized_header.beacon.clone();
         Ok(Finality {
             attested_slot: u.attested_header.beacon.slot,
             signature_slot: u.signature_slot,
             finalized_root: B256::from(finalized.hash_tree_root()),
             finalized,
-            advanced: matches!(outcome, FinalityOutcome::Advanced),
+            advanced,
         })
     }
 
     /// Checks a summaries record of `period`: its finality update verifies, finalizes a
     /// header in `period`, and the list with its branch reaches that header's state root
-    /// with one entry for each period since Capella. Returns the finalized header's root,
-    /// the block the period's bootstrap record is for.
-    pub fn check_summaries(&mut self, period: u64, proof: &SummariesProof) -> Result<B256> {
+    /// with one entry for each period since Capella. Returns the finality update inside:
+    /// its finalized header's root is the block the period's bootstrap record is for.
+    pub fn check_summaries(&mut self, period: u64, proof: &SummariesProof) -> Result<Finality> {
         self.atomically(|v| v.check_summaries_inner(period, proof))
     }
 
-    fn check_summaries_inner(&mut self, period: u64, proof: &SummariesProof) -> Result<B256> {
+    fn check_summaries_inner(&mut self, period: u64, proof: &SummariesProof) -> Result<Finality> {
         let f = self.apply_finality_inner(None, &proof.finality_update)?;
         ensure!(
             !self.spec.is_gloas(f.finalized.slot),
@@ -275,7 +286,7 @@ impl Verifier {
             "the historical summaries do not reach the state root of slot {}",
             f.finalized.slot
         );
-        Ok(f.finalized_root)
+        Ok(f)
     }
 
     /// Checks a bootstrap of the block `root` without changing the store.
@@ -345,10 +356,8 @@ mod tests {
         ChainSpec::from_json(&config["data"], &genesis).unwrap()
     }
 
-    fn finality_signature_slot(ssz: &[u8]) -> u64 {
-        decode_finality(&fork_schedule(&mainnet()), ssz)
-            .unwrap()
-            .signature_slot
+    fn finality(ssz: &[u8]) -> LightClientFinalityUpdate {
+        decode_finality(&fork_schedule(&mainnet()), ssz).unwrap()
     }
 
     const ROOT_1925: &str = "0x3a7148994e64106d40403b4639a49f6a8f1da5cec1b26051ec38459c73666839";
@@ -379,7 +388,7 @@ mod tests {
         let mut v = Verifier::restore(&mainnet(), &v.save()).unwrap();
         assert_eq!(v.period(), 1926);
         let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
-        let root = v.check_summaries(1927, &proof).unwrap();
+        let root = v.check_summaries(1927, &proof).unwrap().finalized_root;
         assert_eq!(
             root.to_string(),
             "0x5e82a5a6d5933f32454a3caff6cffa33f60f39c7178d058bda2d61d0cfb43ef2"
@@ -388,6 +397,27 @@ mod tests {
         assert_eq!(v.period(), 1927);
         // The same proof does not pass as another period's.
         assert!(v.check_summaries(1928, &proof).is_err());
+    }
+
+    /// The publisher at a period boundary: finality carries the store into period 1,927
+    /// before the update of 1,927 arrives (mainnet, measured 2026-12-04), whose finalized
+    /// header is older than the store's.
+    #[test]
+    fn applies_an_update_to_a_store_already_in_its_period() {
+        let updates = split_updates(&testdata("updates-mainnet-1925-1926.bin")).unwrap();
+        let mut v = start();
+        v.apply_update(1925, &updates[0]).unwrap();
+        v.apply_update(1926, &updates[1]).unwrap();
+        let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
+        v.apply_finality(&proof.finality_update).unwrap();
+        assert_eq!(v.period(), 1927);
+        let finalized = v.finalized_slot();
+        let update = split_updates(&testdata("updates-mainnet-1927.bin")).unwrap();
+        assert_eq!(update.len(), 1);
+        let attested = v.apply_update(1927, &update[0]).unwrap();
+        assert_eq!(mainnet().period_of(attested), 1927);
+        assert_eq!(v.period(), 1927);
+        assert!(v.finalized_slot() >= finalized);
     }
 
     #[test]
@@ -431,24 +461,33 @@ mod tests {
         // Nothing of the rejected updates stays: the genuine one still applies.
         assert_eq!(v.period(), 1925);
         v.apply_update(1925, &updates[0]).unwrap();
-        // A finality update signed before the epoch it is filed under.
+        // A finality update attested before the epoch it is filed under, also with its
+        // signature slot (which is not signed) moved into that epoch.
         let mut v = start();
         v.apply_update(1925, &updates[0]).unwrap();
         v.apply_update(1926, &updates[1]).unwrap();
         let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
-        let signed = finality_signature_slot(&proof.finality_update);
-        let late = mainnet().epoch_of(signed) + 1;
+        let fin = &proof.finality_update;
+        let attested = finality(fin).attested_header.beacon.slot;
+        let late = mainnet().epoch_of(attested) + 1;
+        let now = (late + 1) * 32;
+        let mut relabelled = fin.clone();
+        relabelled[392..400].copy_from_slice(&(late * 32).to_le_bytes());
+        assert_eq!(finality(&relabelled).signature_slot, late * 32);
+        for ssz in [fin, &relabelled] {
+            let err = v.apply_finality_of(late, now, ssz).unwrap_err().to_string();
+            assert!(err.contains("before epoch"), "{err}");
+        }
+        // Nor one attested after the clock.
         let err = v
-            .apply_finality_of(late, &proof.finality_update)
+            .apply_finality_of(late - 1, attested - 1, fin)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("before epoch"), "{err}");
+        assert!(err.contains("after the clock"), "{err}");
         assert_eq!(v.period(), 1926);
         assert_eq!(v.finalized_slot(), 15_777_792);
-        let f = v
-            .apply_finality_of(late - 1, &proof.finality_update)
-            .unwrap();
-        assert_eq!(f.signature_slot, signed);
+        let f = v.apply_finality_of(late - 1, attested, fin).unwrap();
+        assert_eq!(f.attested_slot, attested);
         // A finality update of period 1,927 without the walk through 1,926.
         let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
         assert!(start().apply_finality(&proof.finality_update).is_err());
