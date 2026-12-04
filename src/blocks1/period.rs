@@ -119,7 +119,38 @@ impl BeaconBlocks {
 /// The largest beacon state read (mainnet's is about 340 MB at the end of 2026).
 const STATE_MAX: usize = 1 << 30;
 
+/// A finalized state blocks1 cannot read: of a fork it has no layout for, or not SSZ. Waiting
+/// does not change it; the caller says so.
+#[derive(Debug)]
+pub struct Unreadable(pub String);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
 impl BeaconBlocks {
+    /// The slot of the finalized block header (`/eth/v1/beacon/headers/finalized`): a small
+    /// answer, asked before the state is.
+    pub async fn finalized_slot(&self) -> Result<u64> {
+        let url = self.base.join("eth/v1/beacon/headers/finalized")?;
+        let v: serde_json::Value = self
+            .http
+            .get(url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        v["data"]["header"]["message"]["slot"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .context("a finalized header without a slot")
+    }
+
     /// The slot and the `block_summary_root`s of the finalized state's `historical_summaries`,
     /// from its SSZ (`/eth/v2/debug/beacon/states/finalized`, which every client serves).
     pub async fn finalized_summaries(&self) -> Result<(u64, Vec<B256>)> {
@@ -147,16 +178,30 @@ impl BeaconBlocks {
                 .to_ascii_lowercase()
         };
         let (kind, version) = (header("content-type"), header("eth-consensus-version"));
-        ensure!(
-            kind.starts_with("application/octet-stream"),
-            "the node answered {kind:?}, not SSZ"
-        );
-        let fork = [Fork::Capella, Fork::Deneb, Fork::Electra, Fork::Fulu]
+        if !kind.starts_with("application/octet-stream") {
+            return Err(
+                Unreadable(format!("the node answered its state as {kind:?}, not SSZ")).into(),
+            );
+        }
+        let Some(fork) = [Fork::Capella, Fork::Deneb, Fork::Electra, Fork::Fulu]
             .into_iter()
             .find(|f| f.name() == version)
-            .with_context(|| format!("a finalized state of fork {version:?}"))?;
+        else {
+            // Gloas's state layout is not known to this build (`docs/blocks1.md`, open point 1).
+            return Err(Unreadable(format!(
+                "a finalized state of fork {version:?}, which blocks1 does not read yet"
+            ))
+            .into());
+        };
         let ssz = read_capped(resp, STATE_MAX).await?;
-        state_summaries(fork, &ssz)
+        let (slot, roots) = state_summaries(fork, &ssz)?;
+        ensure!(
+            self.spec.fork_at(slot) == Some(fork),
+            "the node says its state of slot {slot} is {}, this build has it in {:?}",
+            fork.name(),
+            self.spec.fork_at(slot).map(Fork::name)
+        );
+        Ok((slot, roots))
     }
 }
 

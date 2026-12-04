@@ -134,8 +134,8 @@ impl BeaconApi {
         };
         let status = resp.status();
         if !status.is_success() {
-            // The status stays typed below the outage marker, so that a caller can tell a
-            // 5xx from a 4xx ([`HttpStatus::transient`]).
+            // The status stays typed below the outage marker, so that a caller can tell an
+            // answer that may change from one that will not ([`HttpStatus::transient`]).
             let body = error_body(resp).await;
             return Err(anyhow::Error::new(HttpStatus(status, body))
                 .context(NoAnswer(format!("GET {url}"))));

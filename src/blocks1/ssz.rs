@@ -519,7 +519,7 @@ pub(crate) mod tests {
 
     /// A state with only the parts `state_summaries` reads: its slot, the first offset and
     /// the summaries (two of them) between their offset and the next.
-    fn fake_state(fork: Fork, fixed: usize, at: usize, next: Option<usize>) -> Vec<u8> {
+    fn fake_state(fixed: usize, at: usize, next: Option<usize>) -> Vec<u8> {
         let mut s = vec![0u8; fixed + 128];
         s[40..48].copy_from_slice(&7u64.to_le_bytes());
         let first: usize = [8, 32, 8, 16, 112, 262_144, 262_144].iter().sum();
@@ -530,7 +530,6 @@ pub(crate) mod tests {
         }
         s[fixed..fixed + 32].copy_from_slice(&[1; 32]);
         s[fixed + 64..fixed + 96].copy_from_slice(&[2; 32]);
-        let _ = fork;
         s
     }
 
@@ -542,7 +541,7 @@ pub(crate) mod tests {
             (Fork::Electra, at + 64, Some(at + 52)),
             (Fork::Fulu, at + 576, Some(at + 52)),
         ] {
-            let s = fake_state(fork, fixed, at, next);
+            let s = fake_state(fixed, at, next);
             let (slot, roots) = state_summaries(fork, &s).unwrap();
             assert_eq!(slot, 7);
             assert_eq!(
@@ -560,7 +559,7 @@ pub(crate) mod tests {
             assert!(state_summaries(other, &s).is_err());
         }
         // Cut off, or summaries that are not whole.
-        let s = fake_state(Fork::Fulu, at + 576, at, Some(at + 52));
+        let s = fake_state(at + 576, at, Some(at + 52));
         assert!(state_summaries(Fork::Fulu, &s[..at]).is_err());
         let mut bad = s.clone();
         bad[at + 52..at + 56].copy_from_slice(&((at + 576 + 100) as u32).to_le_bytes());

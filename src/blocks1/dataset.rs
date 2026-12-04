@@ -20,7 +20,7 @@ use tracing::{info, warn};
 
 use super::beacon::{BeaconEras, Fork, SLOTS_PER_PERIOD};
 use super::layout::{OriginRecord, origin_id};
-use super::period::{self, BeaconBlocks};
+use super::period::{self, BeaconBlocks, Unreadable};
 use super::publish::{File, Planned, Publisher, Record, State};
 use crate::addr::fetch::{with_retry, with_retry_of};
 use crate::follow::{Block, BoxFuture, Dataset, OpenDataset, Prepared};
@@ -103,20 +103,21 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         }
         let blocks = BeaconBlocks::new(base.clone(), eras.clone())?;
         // The finalized state a period record needs, read now rather than at the first period
-        // close: a node that cannot serve it is refused before anything is published.
+        // close: a node that answers it in a form blocks1 cannot read is refused before
+        // anything is published. Any other failure (a node still syncing, an outage) is
+        // only warned about: the period close waits for it.
         match blocks.finalized_summaries().await {
             Ok((slot, roots)) => info!(
                 "blocks1: --beacon's finalized state (slot {slot}) holds {} summaries",
                 roots.len()
             ),
-            Err(e) if HttpStatus::transient(&e) => {
+            Err(e) if e.is::<Unreadable>() => bail!(
+                "--beacon's finalized state (/eth/v2/debug/beacon/states/finalized), which \
+                 blocks1's period records need: {e:#}"
+            ),
+            Err(e) => {
                 warn!("blocks1: --beacon's finalized state: {e:#} (read again at a period close)")
             }
-            Err(e) => bail!(
-                "--beacon does not serve its finalized state as SSZ \
-                 (/eth/v2/debug/beacon/states/finalized), which blocks1's period records need: \
-                 {e:#}"
-            ),
         }
         // `--to` with `--end` off a boundary is found out now, when the block after it is
         // finalized already, rather than after a whole run.
@@ -234,27 +235,48 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             .checked_sub(self.eras.capella_period)
             .with_context(|| format!("period {period} is before Capella"))?
             as usize;
+        let blocks = &self.beacon()?.blocks;
+        // The summary is in the state from the next period's first slot on.
+        let holds = (period + 1) * SLOTS_PER_PERIOD;
         let until = tokio::time::Instant::now() + WAIT;
         loop {
-            match self.beacon()?.blocks.finalized_summaries().await {
-                Ok((_, roots)) if roots.len() > index => return Ok(roots[index]),
-                Ok((slot, roots)) => info!(
-                    "blocks1: the finalized state (slot {slot}) holds {} summaries, period \
-                     {period} needs {}: waiting",
-                    roots.len(),
-                    index + 1
-                ),
-                Err(e) if HttpStatus::transient(&e) => {
-                    warn!("blocks1: the finalized state: {e:#}")
+            // The header first, a few hundred bytes: the state (hundreds of MB) only once the
+            // finalized slot has reached the one that holds the summary.
+            let read = match blocks.finalized_slot().await {
+                Ok(slot) if slot < holds => Err(anyhow::anyhow!(
+                    "finalized at slot {slot}, period {period}'s summary is in the state from \
+                     slot {holds}"
+                )),
+                Ok(_) => blocks
+                    .finalized_summaries()
+                    .await
+                    .and_then(|(slot, roots)| {
+                        roots.get(index).copied().with_context(|| {
+                            format!(
+                                "the finalized state (slot {slot}) holds {} summaries, period \
+                             {period} needs {}",
+                                roots.len(),
+                                index + 1
+                            )
+                        })
+                    }),
+                Err(e) => Err(e),
+            };
+            match read {
+                Ok(root) => return Ok(root),
+                Err(e) if e.is::<Unreadable>() => {
+                    bail!("period {period}: --beacon's finalized state: {e:#}")
                 }
-                Err(e) => bail!("period {period}: reading the finalized state: {e:#}"),
+                // Anything else may pass: a lagging state, an outage, a state moved under the
+                // request.
+                Err(e) if tokio::time::Instant::now() < until => {
+                    info!("blocks1: period {period}: {e:#}: waiting")
+                }
+                Err(e) => bail!(
+                    "period {period}: no finalized state with its summary in {} minutes: {e:#}",
+                    WAIT.as_secs() / 60
+                ),
             }
-            ensure!(
-                tokio::time::Instant::now() < until,
-                "period {period}: the beacon node's finalized state has not held it for {} \
-                 minutes",
-                WAIT.as_secs() / 60
-            );
             tokio::time::sleep(POLL).await;
         }
     }

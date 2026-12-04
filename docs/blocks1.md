@@ -413,7 +413,10 @@ node fails the run at once.
 At start-up the follower checks blocks1's table of the chain (`BeaconEras`: genesis time,
 slot length, Capella's period, each fork's first slot) against the beacon node's
 `/eth/v1/config/spec` and `/eth/v1/beacon/genesis`, and reads the finalized state once, so
-that a node that cannot serve it is refused before anything is published. A fork blocks1 does
+that a node answering it in a form blocks1 cannot read (not SSZ, or a fork it has no layout
+for) is refused before anything is published; a node still syncing is only warned about. At a
+period close it asks for the small finalized header first and for the state only once that
+header has reached the slot whose state holds the period's summary. A fork blocks1 does
 not hash yet (Gloas, or any after Fulu) that the node schedules is not refused: blocks1 stops at
 the period boundary before it (it takes no block of the period the fork starts in, and a run
 with `--to` that boundary's last block and `--end` ends it). The schedule is read again at
@@ -462,7 +465,9 @@ week. The origin, group, period and end records go to it too.
    node's schedule, read at start-up and at every period close. A schedule that puts Gloas
    inside the period blocks1 is in, learned only after that period started, still leaves it
    unable to close that period: the node's schedule is read once a period, and a release is
-   announced weeks ahead.
+   announced weeks ahead. The summary of the last period before Gloas is first held by a Gloas
+   state, whose layout this build does not read yet: closing that period, and so ending a
+   window there, needs Gloas's state layout too.
 2. **A single transaction without the whole body.** Reading one transaction verified reads the
    whole body (about 42 chunks at the tip), and one receipt the whole receipts file. Offsets
    and trie nodes would bring that to about 11–23 KB each (address-index.md, *Verification
