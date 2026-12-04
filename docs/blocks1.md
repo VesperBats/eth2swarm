@@ -332,6 +332,10 @@ kind 3, a verified `historical_summaries` and a verified finalized execution hea
      the parent of the block the walk stands on, and jump to its first header;
    - else read the header record of the parent and check its hash.
 
+   A reader may keep the headers it verified against one `F_k` and start a later walk
+   against the same `F_k` from the nearest of them above `n` instead: the chain from there
+   to `F_k` is checked already. Headers verified against another `F_k` are not used.
+
    The walk never crosses into a period whose record is known to exist: from there it takes
    step 3. So it covers at most the period of `F_k` and the one before (whose record is not
    out yet in the minutes its build takes), at most about 256 group files and 126 header
@@ -406,6 +410,10 @@ week. The origin, group, period and end records go to it too.
 ## Open points
 
 1. **Gloas** (above): the rule that a bid's block was revealed, before Gloas reaches mainnet.
+   Until then blocks1 stops before the first period that reaches into Gloas, and a window
+   is ended (its end record out) before a release that schedules Gloas inside a period
+   blocks1 has blocks in: from that period's next block on it could neither publish nor
+   close it.
 2. **A single transaction without the whole body.** Reading one transaction verified reads the
    whole body (about 42 chunks at the tip), and one receipt the whole receipts file. Offsets
    and trie nodes would bring that to about 11–23 KB each (address-index.md, *Verification

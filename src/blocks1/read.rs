@@ -9,9 +9,11 @@
 //! block, the origin may be missing for the time of one `put_record`; that read fails, and the
 //! caller tries again.
 //!
-//! Every header verified, by either path, is kept (number, hash and parent hash) for the
-//! reader's lifetime, and a later walk starts from the nearest one above its block instead of
-//! from the trusted block: verifying the newest blocks one by one walks each block once.
+//! Every header verified against a [`Trusted`], by either path, is kept in it (number, hash
+//! and parent hash), and a later walk against it starts from the nearest one above its block
+//! instead of from the trusted block: verifying the newest blocks one by one walks each block
+//! once. A header is never taken from another `Trusted`, so every check still ends at the
+//! block its own `Trusted` names.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -51,6 +53,22 @@ pub struct Trusted<'a> {
     periods_known: Option<u64>,
     /// The dataset's first block.
     first_block: u64,
+    /// Headers verified against this one: number → (hash, parent hash).
+    verified: Mutex<BTreeMap<u64, (B256, B256)>>,
+}
+
+/// The most headers a [`Trusted`] keeps; past it, the oldest go.
+const VERIFIED_MAX: usize = 1 << 16;
+
+impl Trusted<'_> {
+    /// Keeps a header verified against this one.
+    fn keep(&self, n: u64, hash: B256, parent: B256) {
+        let mut v = self.verified.lock().expect("not poisoned");
+        v.insert(n, (hash, parent));
+        while v.len() > VERIFIED_MAX {
+            v.pop_first();
+        }
+    }
 }
 
 /// A verified header and its record.
@@ -77,12 +95,7 @@ pub struct Reader<S> {
     owner: Address,
     chain_id: u64,
     eras: BeaconEras,
-    /// Headers verified so far: number → (hash, parent hash).
-    verified: Mutex<BTreeMap<u64, (B256, B256)>>,
 }
-
-/// The most headers a reader keeps verified; past it, it starts over.
-const VERIFIED_MAX: usize = 1 << 16;
 
 impl<S: ChunkSource> Reader<S> {
     pub fn new(src: S, owner: Address, chain_id: u64) -> Result<Self> {
@@ -91,17 +104,7 @@ impl<S: ChunkSource> Reader<S> {
             owner,
             chain_id,
             eras: BeaconEras::for_chain(chain_id)?,
-            verified: Mutex::default(),
         })
-    }
-
-    /// Keeps a verified header.
-    fn keep(&self, n: u64, hash: B256, parent: B256) {
-        let mut v = self.verified.lock().expect("not poisoned");
-        if v.len() >= VERIFIED_MAX {
-            v.clear();
-        }
-        v.insert(n, (hash, parent));
     }
 
     /// The payload of the owner's SOC `id`, its signature checked.
@@ -182,14 +185,16 @@ impl<S: ChunkSource> Reader<S> {
         // and the trusted block's own once the dataset has ended.
         let at = self.period_of(&header)?;
         let periods_known = if ended { Some(at) } else { at.checked_sub(1) };
-        self.keep(finalized.0, hash, header.parent_hash);
-        Ok(Trusted {
+        let trusted = Trusted {
             finalized,
             finalized_parent: header.parent_hash,
             block_summary_roots,
             periods_known,
             first_block: self.origin().await?.first_block,
-        })
+            verified: Mutex::default(),
+        };
+        trusted.keep(finalized.0, hash, header.parent_hash);
+        Ok(trusted)
     }
 
     /// An ended dataset's last block, verified through its last period's record, which the
@@ -262,7 +267,7 @@ impl<S: ChunkSource> Reader<S> {
                     })?;
                 let (rec, leaf) = self.period_entry(period, slot).await?;
                 self.check_entry(&rec, &leaf, n, &hash, slot, root)?;
-                self.keep(n, hash, header.parent_hash);
+                trusted.keep(n, hash, header.parent_hash);
                 return Ok(Verified {
                     hash,
                     header,
@@ -272,7 +277,7 @@ impl<S: ChunkSource> Reader<S> {
             }
         }
         self.walk(trusted, n, hash).await?;
-        self.keep(n, hash, header.parent_hash);
+        trusted.keep(n, hash, header.parent_hash);
         Ok(Verified {
             hash,
             header,
@@ -341,11 +346,11 @@ impl<S: ChunkSource> Reader<S> {
             (trusted.first_block..=top).contains(&n),
             "a walk from block {top} back to {n}"
         );
-        let start = self
+        let start = trusted
             .verified
             .lock()
             .expect("not poisoned")
-            .range(n..)
+            .range(n..=top)
             .next()
             .map(|(m, (h, p))| (*m, *h, *p));
         let (mut at, mut hash, mut parent) =
@@ -372,7 +377,7 @@ impl<S: ChunkSource> Reader<S> {
                              {parent}"
                         );
                         (at, hash, parent) = (number, h_hash, h.0.parent_hash);
-                        self.keep(at, hash, parent);
+                        trusted.keep(at, hash, parent);
                         if at == n {
                             break;
                         }
@@ -387,7 +392,7 @@ impl<S: ChunkSource> Reader<S> {
                         "header record {before} hashes to {h}, its child names {parent}"
                     );
                     (at, hash, parent) = (before, h, header.parent_hash);
-                    self.keep(at, hash, parent);
+                    trusted.keep(at, hash, parent);
                 }
             }
         }
