@@ -1,66 +1,94 @@
 //! What blocks1 publishes for each block, in order (`docs/blocks1.md`, "Publishing"): pure
-//! values, which the follower hands to the dataset's sink stage by stage.
+//! values, which the follower hands to the dataset's sink.
 //!
-//! Every object is deterministic, so blocks1 writes nothing ahead: a resumed run builds the
-//! same objects for the block after the last one saved, and its state needs only where it
-//! stands and the headers of the open group.
+//! Each step returns **files** and **records**. The files (bodies, lean receipts, group
+//! headers, period proofs) are deterministic objects: the follower stores them first, and a
+//! resumed run builds them byte for byte again. The records (header, origin, group, period
+//! and end records) are the sink's barriers (`src/sink.rs`, *Order*): the follower saves them
+//! with the state, then puts them in the order given, so a record exists only after every
+//! file it names and every record before it.
+//!
+//! The order the reader relies on: the origin right after the first header record; a group
+//! record before the header record of the next group's first block; a period record before
+//! the header record of the next period's first block ([`Publisher::period`] before
+//! [`Publisher::block`]); the end record after the last period record.
 
 use alloy::consensus::{Header, ReceiptEnvelope};
-use alloy::primitives::{B256, Bytes, keccak256};
+use alloy::primitives::{B256, Bytes};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::beacon::{ChainSpec, ENTRY_SIZE, Entry, SLOTS_PER_PERIOD};
+use super::beacon::{BeaconEras, ENTRY_SIZE, Entry, Fork, SLOTS_PER_PERIOD};
 use super::layout::{
-    Anchor, GROUP_BLOCKS, GroupRecord, HeaderRecord, OriginRecord, PeriodRecord, group_id,
-    header_id, origin_id, period_id,
+    Anchor, EndRecord, GROUP_BLOCKS, GroupRecord, HeaderRecord, OriginRecord, PeriodRecord, end_id,
+    group_id, header_id, origin_id, period_id,
 };
 use super::receipts;
 use crate::chain::{Body, check_body};
 use crate::swarm::file::file_reference;
 
-/// One object to store: a file (`POST /bytes`) or a SOC the sink signs.
+/// A file to store (`POST /bytes`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Obj {
-    File { reference: B256, data: Vec<u8> },
-    Soc { identifier: B256, payload: Vec<u8> },
+pub struct File {
+    pub reference: B256,
+    pub data: Vec<u8>,
 }
 
-impl Obj {
-    fn file(data: Vec<u8>) -> Self {
-        Self::File {
+impl File {
+    fn new(data: Vec<u8>) -> Self {
+        Self {
             reference: file_reference(&data),
             data,
         }
     }
 }
 
-/// Objects in stages: a stage's objects may be stored in any order among themselves, and
-/// every one of them before any object of the next stage.
-pub type Stages = Vec<Vec<Obj>>;
+/// A record: one SOC the sink signs, put with `put_record`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub identifier: B256,
+    pub payload: Vec<u8>,
+}
+
+/// What one step publishes, and the state after it. The files are stored in any order, all
+/// before the first record; the records are put in this order. The state becomes the
+/// publisher's once the caller has saved it with the step's records ([`Publisher::commit`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    pub files: Vec<File>,
+    pub records: Vec<Record>,
+    pub state: State,
+}
+
+/// The last block published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Last {
+    pub number: u64,
+    pub hash: B256,
+    /// Its period.
+    pub period: u64,
+}
 
 /// What blocks1 keeps in the follower's state file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     /// The origin: the first block and its hash, once published.
     pub origin: Option<(u64, B256)>,
-    /// The last block published and its hash.
-    pub last: Option<(u64, B256)>,
+    pub last: Option<Last>,
     /// The header RLPs of the open group, oldest first.
     pub group: Vec<Bytes>,
-}
-
-/// A block's objects and the state to save once every one of them is stored.
-#[derive(Debug)]
-pub struct Planned {
-    pub stages: Stages,
-    pub state: State,
+    /// The first block the dataset holds in the last block's period.
+    pub period_first: Option<u64>,
+    /// The last period whose record is published.
+    pub period_done: Option<u64>,
+    /// The end record is published: nothing follows it.
+    pub ended: bool,
 }
 
 /// blocks1's publisher for one chain.
 pub struct Publisher {
     chain_id: u64,
-    spec: ChainSpec,
+    eras: BeaconEras,
     state: State,
 }
 
@@ -68,7 +96,7 @@ impl Publisher {
     pub fn new(chain_id: u64, state: State) -> Result<Self> {
         Ok(Self {
             chain_id,
-            spec: ChainSpec::for_chain(chain_id)?,
+            eras: BeaconEras::for_chain(chain_id)?,
             state,
         })
     }
@@ -77,11 +105,30 @@ impl Publisher {
         &self.state
     }
 
-    /// The objects of the next block, in stages, and the state after it. The block's body and
-    /// receipts must be the header's; they are checked again here, as a dataset checks what it
-    /// publishes. Nothing changes until the caller has stored every stage and calls
-    /// [`Publisher::commit`] with the planned state, which it saves: a crash before leaves
-    /// the block to be planned again.
+    /// Takes the state a step planned, once the caller has saved it with the step's records.
+    pub fn commit(&mut self, state: State) {
+        self.state = state;
+    }
+
+    /// The period whose record is due before `next` (the next block, or the block whose
+    /// arrival ends the dataset): the last block's period, if `next` lies in a later one and
+    /// that period's record is not out yet. [`Publisher::period`] publishes it.
+    pub fn period_due(&self, next: &Header) -> Result<Option<u64>> {
+        let Some(last) = self.state.last else {
+            return Ok(None);
+        };
+        let next_period = self.eras.slot_of(next.timestamp)? / SLOTS_PER_PERIOD;
+        Ok(
+            (next_period > last.period && self.state.period_done != Some(last.period))
+                .then_some(last.period),
+        )
+    }
+
+    /// The objects of block `header`: its body and lean receipts files, then its header
+    /// record, the origin with the dataset's first block, and the group file and record
+    /// with a group's last block. The block's body and receipts must be the header's; they
+    /// are checked again here, as a dataset checks what it publishes. Refused while a period
+    /// record is due ([`Publisher::period_due`]) or after the end.
     pub fn block(
         &self,
         header: &Header,
@@ -89,122 +136,123 @@ impl Publisher {
         receipts: &[ReceiptEnvelope],
     ) -> Result<Planned> {
         let number = header.number;
-        let header_rlp = alloy::rlp::encode(header);
-        let hash = keccak256(&header_rlp);
-        if let Some((last, last_hash)) = self.state.last {
+        ensure!(
+            !self.state.ended,
+            "blocks1 has ended: block {number} after it"
+        );
+        if let Some(p) = self.period_due(header)? {
+            anyhow::bail!("blocks1: period {p}'s record is due before block {number}");
+        }
+        let hash = header.hash_slow();
+        if let Some(last) = self.state.last {
             ensure!(
-                number == last + 1,
-                "blocks1: block {number} after block {last}"
+                number == last.number + 1,
+                "blocks1: block {number} after block {}",
+                last.number
             );
             ensure!(
-                header.parent_hash == last_hash,
-                "blocks1: block {number}'s parent is {}, block {last} was {last_hash}",
-                header.parent_hash
+                header.parent_hash == last.hash,
+                "blocks1: block {number}'s parent is {}, block {} was {}",
+                header.parent_hash,
+                last.number,
+                last.hash
             );
         }
         check_body(header, body)?;
         receipts::check(header, receipts)?;
-        let anchor = self.spec.anchor_for(number, header.timestamp)?;
+        let anchor = self.eras.anchor_for(number, header.timestamp)?;
         ensure!(
             anchor == Anchor::HistoricalSummaries,
             "blocks1: block {number} needs anchor {anchor:?}, which is specified but not built"
         );
-        let slot = self.spec.slot_of(header.timestamp)?;
-        let fork = self.spec.fork_at(slot);
+        let slot = self.eras.slot_of(header.timestamp)?;
         ensure!(
-            fork < Some(super::beacon::Fork::Gloas),
+            self.eras.fork_at(slot) < Some(Fork::Gloas),
             "blocks1: block {number} is in Gloas, which blocks1 does not verify yet"
         );
+        let period = slot / SLOTS_PER_PERIOD;
 
-        let body_file = Obj::file(alloy::rlp::encode(body));
-        let receipts_file = Obj::file(receipts::encode(receipts));
-        let reference = |o: &Obj| match o {
-            Obj::File { reference, .. } => *reference,
-            Obj::Soc { .. } => unreachable!(),
-        };
+        let body_file = File::new(alloy::rlp::encode(body));
+        let receipts_file = File::new(receipts::encode(receipts));
         let record = HeaderRecord {
             anchor,
-            header_rlp: header_rlp.clone(),
-            body_ref: reference(&body_file),
-            receipts_ref: reference(&receipts_file),
+            header: header.clone(),
+            body_ref: body_file.reference,
+            receipts_ref: receipts_file.reference,
         };
-        let mut stages = vec![
-            vec![body_file, receipts_file],
-            vec![Obj::Soc {
-                identifier: header_id(self.chain_id, number),
-                payload: record.encode(),
-            }],
-        ];
+        let mut files = vec![body_file, receipts_file];
+        let mut records = vec![Record {
+            identifier: header_id(self.chain_id, number),
+            payload: record.encode()?,
+        }];
 
         let mut state = self.state.clone();
         if state.origin.is_none() {
             state.origin = Some((number, hash));
-            stages.push(vec![Obj::Soc {
+            records.push(Record {
                 identifier: origin_id(self.chain_id),
                 payload: OriginRecord {
                     first_block: number,
                     first_block_hash: hash,
                 }
-                .encode(),
-            }]);
+                .encode()?,
+            });
         }
-        state.group.push(header_rlp.into());
+        if state.last.is_none_or(|l| l.period != period) {
+            state.period_first = Some(number);
+        }
+        state.group.push(alloy::rlp::encode(header).into());
         if number % GROUP_BLOCKS == GROUP_BLOCKS - 1 {
-            let headers: Vec<u8> = state.group.iter().flat_map(|h| h.iter().copied()).collect();
-            let file = Obj::file(headers);
-            let record = GroupRecord {
+            let file = File::new(state.group.iter().flat_map(|h| h.iter().copied()).collect());
+            let group = GroupRecord {
                 first_block: number + 1 - state.group.len() as u64,
                 count: state.group.len() as u8,
-                headers_ref: reference(&file),
+                headers_ref: file.reference,
             };
-            stages.push(vec![file]);
-            stages.push(vec![Obj::Soc {
+            records.push(Record {
                 identifier: group_id(self.chain_id, number / GROUP_BLOCKS),
-                payload: record.encode(),
-            }]);
+                payload: group.encode()?,
+            });
+            files.push(file);
             state.group.clear();
         }
-        state.last = Some((number, hash));
-        Ok(Planned { stages, state })
+        state.last = Some(Last {
+            number,
+            hash,
+            period,
+        });
+        Ok(Planned {
+            files,
+            records,
+            state,
+        })
     }
 
-    /// Takes the state a [`Publisher::block`] planned, once its objects are stored.
-    pub fn commit(&mut self, state: State) {
-        self.state = state;
-    }
-
-    /// The objects of closed period `period`: its proofs file, then its record. `entries`
-    /// holds one entry per slot (`None`: no block the dataset holds); `blocks` is the first and
-    /// last block of the period that the dataset holds.
-    pub fn period(
-        &self,
-        period: u64,
-        entries: &[Option<Entry>],
-        blocks: (u64, u64),
-    ) -> Result<Stages> {
+    /// The objects of the last block's period, once a later block shows it closed
+    /// ([`Publisher::period_due`]): its proofs file, then its record. `entries` holds one
+    /// entry per slot (`None`: no block the dataset holds).
+    pub fn period(&self, period: u64, entries: &[Option<Entry>]) -> Result<Planned> {
+        let (Some(last), Some(first)) = (self.state.last, self.state.period_first) else {
+            anyhow::bail!("period {period}'s record before any block of it");
+        };
+        ensure!(
+            last.period == period && self.state.period_done != Some(period),
+            "period {period}'s record is not due: the last block {} is in period {}",
+            last.number,
+            last.period
+        );
         ensure!(
             entries.len() as u64 == SLOTS_PER_PERIOD,
             "period {period} with {} entries",
             entries.len()
         );
         ensure!(
-            period >= self.spec.capella_period,
+            period >= self.eras.capella_period,
             "period {period} is before Capella: its anchor is specified but not built"
-        );
-        ensure!(
-            self.state.last.is_some_and(|(last, _)| last >= blocks.1),
-            "period {period}'s record before its last block {}",
-            blocks.1
-        );
-        ensure!(
-            blocks.0 <= blocks.1 && self.state.origin.is_some_and(|(o, _)| o <= blocks.0),
-            "period {period}: blocks {} to {} are not blocks the dataset holds",
-            blocks.0,
-            blocks.1
         );
         let last_slot = (period + 1) * SLOTS_PER_PERIOD - 1;
         ensure!(
-            self.spec.fork_at(last_slot) < Some(super::beacon::Fork::Gloas),
+            self.eras.fork_at(last_slot) < Some(Fork::Gloas),
             "period {period} reaches into Gloas, which blocks1 does not verify yet"
         );
         let mut data = Vec::with_capacity(ENTRY_SIZE * entries.len());
@@ -214,53 +262,96 @@ impl Publisher {
                 Some(e) => {
                     let slot = period * SLOTS_PER_PERIOD + i as u64;
                     let fork = self
-                        .spec
+                        .eras
                         .fork_at(slot)
                         .ok_or_else(|| anyhow::anyhow!("slot {slot} before Bellatrix"))?;
                     data.extend(e.encode(Anchor::HistoricalSummaries, fork)?);
                 }
             }
         }
-        let file = Obj::file(data);
-        let Obj::File { reference, .. } = &file else {
-            unreachable!()
-        };
+        let file = File::new(data);
         let record = PeriodRecord {
             anchor: Anchor::HistoricalSummaries,
             period,
-            first_block: blocks.0,
-            last_block: blocks.1,
-            proofs_ref: *reference,
+            first_block: first,
+            last_block: last.number,
+            proofs_ref: file.reference,
         };
-        Ok(vec![
-            vec![file],
-            vec![Obj::Soc {
+        let mut state = self.state.clone();
+        state.period_done = Some(period);
+        Ok(Planned {
+            records: vec![Record {
                 identifier: period_id(self.chain_id, period),
-                payload: record.encode(),
+                payload: record.encode()?,
             }],
-        ])
+            files: vec![file],
+            state,
+        })
+    }
+
+    /// The end record, when the dataset stops for good on a period boundary: `next` is the
+    /// first block after its last period, which is not published, and the last period's
+    /// record must be out ([`Publisher::period`]).
+    pub fn end(&self, next: &Header) -> Result<Planned> {
+        ensure!(!self.state.ended, "blocks1 has ended already");
+        let Some(last) = self.state.last else {
+            anyhow::bail!("blocks1 ends before its first block");
+        };
+        ensure!(
+            next.number == last.number + 1 && next.parent_hash == last.hash,
+            "blocks1 ends at block {}, but block {} does not follow it",
+            last.number,
+            next.number
+        );
+        let next_period = self.eras.slot_of(next.timestamp)? / SLOTS_PER_PERIOD;
+        ensure!(
+            next_period > last.period,
+            "blocks1 ends on a period boundary: block {} is in period {}, as block {} is",
+            next.number,
+            next_period,
+            last.number
+        );
+        ensure!(
+            self.state.period_done == Some(last.period),
+            "blocks1 ends after period {}'s record",
+            last.period
+        );
+        let mut state = self.state.clone();
+        state.ended = true;
+        Ok(Planned {
+            files: vec![],
+            records: vec![Record {
+                identifier: end_id(self.chain_id),
+                payload: EndRecord {
+                    last_block: last.number,
+                    last_block_hash: last.hash,
+                    last_period: last.period,
+                }
+                .encode()?,
+            }],
+            state,
+        })
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use alloy::consensus::proofs::calculate_receipt_root;
     use alloy::primitives::Bloom;
 
-    /// An empty mainnet block `number` after Capella with `parent`, and its hash.
-    fn block(number: u64, parent: B256) -> (Header, Body, B256) {
+    /// An empty mainnet block `number` at `slot` after `parent`, with every field a Fulu
+    /// header has.
+    pub(crate) fn block(number: u64, slot: u64, parent: B256) -> (Header, Body) {
         let body = Body {
             transactions: vec![],
             ommers: vec![],
             withdrawals: Some(Default::default()),
         };
-        let spec = ChainSpec::mainnet();
         let header = Header {
             number,
             parent_hash: parent,
-            // Slot 9,000,000 and on: Deneb.
-            timestamp: spec.genesis_time + 12 * (9_000_000 + number),
+            timestamp: BeaconEras::mainnet().genesis_time + 12 * slot,
             transactions_root: alloy::consensus::proofs::calculate_transaction_root::<
                 alloy::consensus::TxEnvelope,
             >(&[]),
@@ -268,104 +359,87 @@ mod tests {
             withdrawals_root: body.calculate_withdrawals_root(),
             receipts_root: calculate_receipt_root::<ReceiptEnvelope>(&[]),
             logs_bloom: Bloom::ZERO,
+            base_fee_per_gas: Some(7),
+            blob_gas_used: Some(0),
+            excess_blob_gas: Some(0),
+            parent_beacon_block_root: Some(B256::repeat_byte(2)),
+            requests_hash: Some(B256::repeat_byte(3)),
             ..Default::default()
         };
-        let hash = keccak256(alloy::rlp::encode(&header));
-        (header, body, hash)
+        (header, body)
     }
 
-    /// Plans a block and commits it, as the follower does once its stages are stored.
-    pub(crate) fn run(p: &mut Publisher, h: &Header, b: &Body) -> Result<Stages> {
+    /// First slot of period 1,700 (Fulu).
+    pub(crate) const SLOT0: u64 = 1_700 * SLOTS_PER_PERIOD;
+
+    /// Plans a block and commits it, as the follower does once its records are saved.
+    fn run(p: &mut Publisher, h: &Header, b: &Body) -> Result<Planned> {
         let planned = p.block(h, b, &[])?;
-        p.commit(planned.state);
-        Ok(planned.stages)
+        p.commit(planned.state.clone());
+        Ok(planned)
     }
 
-    fn socs(stage: &[Obj]) -> Vec<B256> {
-        stage
-            .iter()
-            .filter_map(|o| match o {
-                Obj::Soc { identifier, .. } => Some(*identifier),
-                Obj::File { .. } => None,
-            })
-            .collect()
+    fn ids(records: &[Record]) -> Vec<B256> {
+        records.iter().map(|r| r.identifier).collect()
     }
 
     #[test]
-    fn a_group_in_stages() {
+    fn a_group_and_its_records() {
         // The dataset starts at block 20,000,062: a first group of two.
         let first = 20_000_062;
         let mut p = Publisher::new(1, State::default()).unwrap();
         let mut parent = B256::repeat_byte(9);
         let mut headers = Vec::new();
-        for n in first..first + 3 {
-            let (h, b, hash) = block(n, parent);
-            let stages = run(&mut p, &h, &b).unwrap();
-            // Body and receipts, then the header record.
-            assert_eq!(stages[0].len(), 2);
-            assert_eq!(socs(&stages[1]), [header_id(1, n)]);
-            let Obj::Soc { payload, .. } = &stages[1][0] else {
-                panic!()
-            };
-            let rec = HeaderRecord::decode(payload).unwrap();
-            assert_eq!(keccak256(&rec.header_rlp), hash);
-            let Obj::File { reference, data } = &stages[0][1] else {
-                panic!()
-            };
+        for (i, n) in (first..first + 3).enumerate() {
+            let (h, b) = block(n, SLOT0 + i as u64, parent);
+            let planned = run(&mut p, &h, &b).unwrap();
+            let rec = HeaderRecord::decode(&planned.records[0].payload, n).unwrap();
+            assert_eq!(rec.hash(), h.hash_slow());
+            assert_eq!(planned.files[0].reference, rec.body_ref);
             assert_eq!(
-                (*reference, data.as_slice()),
+                (planned.files[1].reference, planned.files[1].data.as_slice()),
                 (rec.receipts_ref, &[0xc0][..])
             );
-            match n - first {
-                0 => assert_eq!(socs(&stages[2]), [origin_id(1)]),
+            match i {
+                0 => assert_eq!(ids(&planned.records), [header_id(1, n), origin_id(1)]),
                 1 => {
-                    // The group's last block: its file, then its record.
-                    assert_eq!(stages.len(), 4);
-                    assert!(socs(&stages[2]).is_empty());
-                    let Obj::Soc {
-                        identifier,
-                        payload,
-                    } = &stages[3][0]
-                    else {
-                        panic!()
-                    };
-                    assert_eq!(*identifier, group_id(1, 312_500));
-                    let g = GroupRecord::decode(payload, 312_500).unwrap();
-                    assert_eq!((g.first_block, g.count), (first, 2));
-                    let Obj::File { reference, data } = &stages[2][0] else {
-                        panic!()
-                    };
-                    assert_eq!(*reference, g.headers_ref);
+                    // The group's last block: its record after the header record.
                     assert_eq!(
-                        *data,
-                        headers
-                            .concat::<u8>()
-                            .into_iter()
-                            .chain(rec.header_rlp.clone())
-                            .collect::<Vec<_>>()
+                        ids(&planned.records),
+                        [header_id(1, n), group_id(1, 312_500)]
+                    );
+                    let g = GroupRecord::decode(&planned.records[1].payload, 312_500).unwrap();
+                    assert_eq!((g.first_block, g.count), (first, 2));
+                    assert_eq!(planned.files[2].reference, g.headers_ref);
+                    let rlp = alloy::rlp::encode(&h);
+                    assert_eq!(
+                        planned.files[2].data,
+                        [headers.concat::<u8>(), rlp].concat()
                     );
                 }
-                _ => assert_eq!(stages.len(), 2),
+                _ => assert_eq!(ids(&planned.records), [header_id(1, n)]),
             }
-            headers.push(rec.header_rlp);
-            parent = hash;
+            headers.push(alloy::rlp::encode(&h));
+            parent = h.hash_slow();
         }
         assert_eq!(p.state().group.len(), 1);
         assert_eq!(p.state().origin.unwrap().0, first);
+        assert_eq!(p.state().period_first, Some(first));
     }
 
     #[test]
     fn a_gap_or_another_parent_is_refused() {
         let mut p = Publisher::new(1, State::default()).unwrap();
-        let (h, b, hash) = block(20_000_100, B256::ZERO);
+        let (h, b) = block(20_000_100, SLOT0, B256::ZERO);
         run(&mut p, &h, &b).unwrap();
-        let (h, b, _) = block(20_000_102, hash);
+        let hash = h.hash_slow();
+        let (h, b) = block(20_000_102, SLOT0 + 2, hash);
         assert!(run(&mut p, &h, &b).is_err());
-        let (h, b, _) = block(20_000_101, B256::repeat_byte(1));
+        let (h, b) = block(20_000_101, SLOT0 + 1, B256::repeat_byte(1));
         assert!(run(&mut p, &h, &b).is_err());
         // A failed block leaves the state as it was.
-        assert_eq!(p.state().last.unwrap(), (20_000_100, hash));
-        let (h, b, _) = block(20_000_101, hash);
+        assert_eq!(p.state().last.unwrap().hash, hash);
+        let (h, b) = block(20_000_101, SLOT0 + 1, hash);
         run(&mut p, &h, &b).unwrap();
     }
 
@@ -375,65 +449,89 @@ mod tests {
         let mut parent = B256::ZERO;
         let mut saved = None;
         let mut want = Vec::new();
-        for n in 20_000_060..20_000_070 {
-            let (h, b, hash) = block(n, parent);
+        for (i, n) in (20_000_060..20_000_070).enumerate() {
+            let (h, b) = block(n, SLOT0 + i as u64, parent);
             if n == 20_000_062 {
                 saved = Some(serde_json::to_string(a.state()).unwrap());
             }
-            let stages = run(&mut a, &h, &b).unwrap();
+            let planned = run(&mut a, &h, &b).unwrap();
             if n >= 20_000_062 {
-                want.push(stages);
+                want.push(planned);
             }
-            parent = hash;
+            parent = h.hash_slow();
         }
         let state: State = serde_json::from_str(&saved.unwrap()).unwrap();
         let mut b2 = Publisher::new(1, state).unwrap();
-        parent = match b2.state().last {
-            Some((_, h)) => h,
-            None => unreachable!(),
-        };
+        parent = b2.state().last.unwrap().hash;
         for (i, n) in (20_000_062..20_000_070).enumerate() {
-            let (h, b, hash) = block(n, parent);
+            let (h, b) = block(n, SLOT0 + 2 + i as u64, parent);
             assert_eq!(run(&mut b2, &h, &b).unwrap(), want[i], "block {n}");
-            parent = hash;
+            parent = h.hash_slow();
         }
     }
 
     #[test]
     fn eras_not_built_are_refused() {
-        let mut p = Publisher::new(1, State::default()).unwrap();
-        let (mut h, b, _) = block(15_537_000, B256::ZERO);
+        let p = Publisher::new(1, State::default()).unwrap();
+        let (mut h, b) = block(15_537_000, 0, B256::ZERO);
         h.timestamp = 0;
-        let e = run(&mut p, &h, &b).unwrap_err().to_string();
+        let e = p.block(&h, &b, &[]).unwrap_err().to_string();
         assert!(e.contains("Accumulator"), "{e}");
-        assert!(p.period(757, &vec![None; 8192], (1, 1)).is_err());
     }
 
     #[test]
-    fn a_period_waits_for_its_last_block() {
+    fn a_period_record_comes_before_the_next_period() {
+        let first = 20_000_000;
         let mut p = Publisher::new(1, State::default()).unwrap();
-        let (h, b, _) = block(20_000_000, B256::ZERO);
-        // Planned but not committed: the block is not the dataset's yet.
-        let planned = p.block(&h, &b, &[]).unwrap();
-        assert!(
-            p.period(1_100, &vec![None; 8192], (20_000_000, 20_000_000))
-                .is_err()
+        // Two blocks at the end of period 1,700, then one in 1,701.
+        let (h0, b0) = block(first, SLOT0 + SLOTS_PER_PERIOD - 2, B256::ZERO);
+        let (h1, b1) = block(first + 1, SLOT0 + SLOTS_PER_PERIOD - 1, h0.hash_slow());
+        let (h2, b2) = block(first + 2, SLOT0 + SLOTS_PER_PERIOD + 1, h1.hash_slow());
+        // No period record before its blocks.
+        assert!(p.period(1_700, &vec![None; 8192]).is_err());
+        run(&mut p, &h0, &b0).unwrap();
+        assert_eq!(p.period_due(&h1).unwrap(), None);
+        run(&mut p, &h1, &b1).unwrap();
+        assert_eq!(p.period_due(&h2).unwrap(), Some(1_700));
+        let e = p.block(&h2, &b2, &[]).unwrap_err().to_string();
+        assert!(e.contains("period 1700's record is due"), "{e}");
+        assert!(p.period(1_699, &vec![None; 8192]).is_err());
+        assert!(p.period(1_700, &vec![None; 8191]).is_err());
+        let planned = p.period(1_700, &vec![None; 8192]).unwrap();
+        assert_eq!(ids(&planned.records), [period_id(1, 1_700)]);
+        let rec = PeriodRecord::decode(&planned.records[0].payload, 1_700).unwrap();
+        assert_eq!((rec.first_block, rec.last_block), (first, first + 1));
+        assert_eq!(rec.proofs_ref, planned.files[0].reference);
+        p.commit(planned.state);
+        assert_eq!(p.period_due(&h2).unwrap(), None);
+        assert!(p.period(1_700, &vec![None; 8192]).is_err());
+        run(&mut p, &h2, &b2).unwrap();
+        assert_eq!(p.state().period_first, Some(first + 2));
+    }
+
+    #[test]
+    fn the_end_follows_the_last_period_record() {
+        let first = 20_000_000;
+        let mut p = Publisher::new(1, State::default()).unwrap();
+        let (h0, b0) = block(first, SLOT0 + SLOTS_PER_PERIOD - 1, B256::ZERO);
+        run(&mut p, &h0, &b0).unwrap();
+        let (same, _) = block(first + 1, SLOT0 + SLOTS_PER_PERIOD - 1, h0.hash_slow());
+        let (next, _) = block(first + 1, SLOT0 + SLOTS_PER_PERIOD, h0.hash_slow());
+        // Not on a period boundary, and not before the period record.
+        assert!(p.end(&same).is_err());
+        assert!(p.end(&next).is_err());
+        let planned = p.period(1_700, &vec![None; 8192]).unwrap();
+        p.commit(planned.state);
+        let planned = p.end(&next).unwrap();
+        assert_eq!(ids(&planned.records), [end_id(1)]);
+        let e = EndRecord::decode(&planned.records[0].payload).unwrap();
+        assert_eq!(
+            (e.last_block, e.last_block_hash, e.last_period),
+            (first, h0.hash_slow(), 1_700)
         );
         p.commit(planned.state);
-        assert!(
-            p.period(1_100, &vec![None; 8192], (20_000_001, 20_000_000))
-                .is_err()
-        );
-        assert!(
-            p.period(1_100, &vec![None; 8192], (19_999_999, 20_000_000))
-                .is_err()
-        );
-        // Its file and record are built in `read`'s tests, which verify blocks from them.
-        let e = p.period(1_100, &vec![None; 8192], (20_000_000, 20_000_001));
-        assert!(e.unwrap_err().to_string().contains("before its last block"));
-        assert!(
-            p.period(1_100, &vec![None; 8191], (20_000_000, 20_000_000))
-                .is_err()
-        );
+        assert!(p.end(&next).is_err());
+        let e = p.block(&next, &b0, &[]).unwrap_err().to_string();
+        assert!(e.contains("ended"), "{e}");
     }
 }
