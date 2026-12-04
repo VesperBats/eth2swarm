@@ -29,7 +29,10 @@ pub const PREFIX_LEN: usize = 22;
 /// The largest object that is stored inline: a SOC payload holds at most one chunk.
 pub const INLINE_MAX: usize = CHUNK_SIZE - PREFIX_LEN;
 
-/// The index of `historical_summaries` among `BeaconState`'s fields, from Capella on.
+/// The index of `historical_summaries` among `BeaconState`'s fields, Capella to Fulu. The
+/// branch's path follows from it and the depth only while `BeaconState` is a plain
+/// container: Gloas makes it a progressive one (EIP-7688), which moves the generalized
+/// index. Summaries records of a Gloas state are not specified yet (docs/lc1.md).
 pub const SUMMARIES_FIELD_INDEX: u64 = 27;
 
 /// The list limit of `historical_summaries` (`HISTORICAL_ROOTS_LIMIT`), as a tree depth.

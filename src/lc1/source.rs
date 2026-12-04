@@ -121,6 +121,16 @@ impl ChainSpec {
             spec.seconds_per_slot > 0 && spec.slots_per_epoch > 0 && spec.epochs_per_period > 0,
             "a zero slot, epoch or period length"
         );
+        // The node's numbers are untrusted: a period of more than u64 slots would overflow
+        // in `slots_per_period`, and a wrapped product could be 0.
+        ensure!(
+            spec.slots_per_epoch
+                .checked_mul(spec.epochs_per_period)
+                .is_some(),
+            "{} slots per epoch times {} epochs per period overflows",
+            spec.slots_per_epoch,
+            spec.epochs_per_period
+        );
         ensure!(
             spec.capella_epoch.is_multiple_of(spec.epochs_per_period),
             "Capella does not start a sync-committee period"
@@ -399,6 +409,15 @@ mod tests {
         assert_eq!(s.forks, vec![(0, [1, 0, 0, 0]), (256, [5, 0, 0, 0])]);
         assert_eq!(s.gloas_epoch, None);
         assert_eq!(s.capella_period(), 0);
+
+        // A node's numbers whose period length overflows u64 are refused.
+        let mut huge = config.clone();
+        huge["SLOTS_PER_EPOCH"] = "9223372036854775808".into();
+        huge["EPOCHS_PER_SYNC_COMMITTEE_PERIOD"] = "2".into();
+        let err = ChainSpec::from_json(&huge, &genesis)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("overflows"), "{err}");
     }
 
     #[test]
