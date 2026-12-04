@@ -401,7 +401,9 @@ blocks1 reads `historical_summaries` out of the finalized state's SSZ
 period), not from Lodestar's own endpoint (owner, 2026-12-04: the zbox Nimbus stays, Roost
 depends on it). blocks1 trusts `--beacon` for that state's `block_summary_root`s, as it
 would trust Lodestar's endpoint; verifying them through a light-client header, as `lc1`
-does, is an open point. The follower checks each beacon block's
+does, is an open point (5 below). This holds for blocks1 alone: `lc1` still reads its
+summaries records from Lodestar's route through the same `--beacon`, so a follower with
+both needs a node that serves it, until lc1 reads the state too. The follower checks each beacon block's
 `execution_payload.block_hash` against the hash of the block it published there (read back
 from the execution node, the last one checked against the state), and the period's
 `block_roots` against the finalized state's `block_summary_root`, before it writes anything.
@@ -485,3 +487,6 @@ week. The origin, group, period and end records go to it too.
 3. **Older eras** (kinds 1 and 2) are specified, not built.
 4. **Portal's containers** for kind 1 are taken from its specification when built; the
    lengths above are sizing only.
+5. **The summaries' trust.** blocks1 takes each period's `block_summary_root` from
+   `--beacon`'s finalized state as is. Checking it against a light-client header, as lc1
+   does, would let any node serve it.

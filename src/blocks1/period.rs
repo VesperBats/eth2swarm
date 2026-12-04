@@ -222,6 +222,12 @@ impl BeaconBlocks {
         // The fork the node names; a proxy that drops the header leaves it to the state's slot.
         let named = match version.as_str() {
             "" => None,
+            v @ ("phase0" | "altair" | "bellatrix") => {
+                return Err(Unreadable(format!(
+                    "a finalized state of fork {v:?}, before any fork blocks1 reads"
+                ))
+                .into());
+            }
             v => Some(
                 READ.into_iter()
                     .find(|f| f.name() == v)
