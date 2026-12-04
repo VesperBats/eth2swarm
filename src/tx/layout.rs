@@ -18,28 +18,21 @@ use crate::layout::{Reader, Writer};
 const KIND_SLICE: u8 = 9;
 const KIND_BUCKET: u8 = 10;
 
-// The identifiers are used by the publisher (the follower, M1) and the reader against Bee,
-// which come in later parts of M3.
-
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn slice_id(chain_id: u64, level: u8, index: u32) -> B256 {
     keccak256(format!("eth:{chain_id}:tx1:slice:{level}:{index}"))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn bucket_id(chain_id: u64, level: u8, index: u32, bucket: u32) -> B256 {
     keccak256(format!(
         "eth:{chain_id}:tx1:bucket:{level}:{index}:{bucket}"
     ))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn head_topic(chain_id: u64) -> B256 {
     keccak256(format!("eth:{chain_id}:tx1:head"))
 }
 
 /// Head feed update `n` (Bee's sequence-feed identifier scheme, as addr1's).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn head_id(chain_id: u64, n: u64) -> B256 {
     let mut buf = [0u8; 40];
     buf[..32].copy_from_slice(head_topic(chain_id).as_slice());
@@ -47,7 +40,6 @@ pub fn head_id(chain_id: u64, n: u64) -> B256 {
     keccak256(buf)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn origin_id(chain_id: u64) -> B256 {
     keccak256(format!("eth:{chain_id}:tx1:origin"))
 }
