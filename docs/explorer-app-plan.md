@@ -38,8 +38,9 @@ Pages: **home** (the newest 10 blocks) → **block** → **transaction** → **a
   page until the site is reviewed. A local Bee or `antd` is opt-in.
 - **Gaps** (*Gaps and proposed dataset changes*): the week becomes unreadable once the
   follower and its lc1 records stop, a verified row of an address list costs a whole block body, no
-  lookup by block hash, and addr1 and tx1 cannot prove a miss. Each is a proposal for the
-  owner; none changes a dataset branch here.
+  lookup by block hash, and addr1 and tx1 cannot prove a miss. The owner took G1 (a) and
+  (b) for the first week run (decision 4); the rest are proposals. None changes a dataset
+  branch here: that is M2, M3, M4 and M6.
 - **Push is optional:** Swarm pubsub (BPS) can announce new lc1 records the moment they are
   written, verified like the Swarm copy, but it needs a WSS broker the public gateway does
   not offer and stores nothing. Not built (decision 6): polling only; BALs are a future
@@ -84,15 +85,20 @@ verified data lasts one page session.
 The site's origin is not necessarily a Bee API (eth.limo serves the site but is not assumed
 to proxy `/chunks`). The app chooses its data node in this order:
 
-0. In Freedom Browser (`window.swarm?.isFreedomBrowser === true`), the browser's own
+1. The setting saved in IndexedDB (on an origin of its own), or a `node=` URL parameter
+   the user has accepted for this session (*Routes*). An explicit choice wins in Freedom
+   Browser too; there it can name a remote node or the gateway, not a local one (*Local
+   nodes*).
+2. In Freedom Browser (`window.swarm?.isFreedomBrowser === true`), the browser's own
    node through `window.swarm` (*Freedom Browser*, below), falling back to the steps
    below while it refuses.
-1. The setting saved in IndexedDB (on an origin of its own), or a `node=` URL parameter
-   the user has accepted for this session (*Routes*).
-2. The page's own origin, if it was loaded from `…/bzz/<ref>/` (a Bee node or a gateway
+3. The page's own origin, if it was loaded from `…/bzz/<ref>/` (a Bee node or a gateway
    that serves `/bzz` usually serves `/chunks` and `/bytes` too): one `GET /health` (or a
-   known chunk) decides.
-3. The public gateway, `https://api.gateway.ethswarm.org` (bee-js's `SWARM_GATEWAY_URL`).
+   known chunk) decides. A `bzz://` page in Freedom serves neither, so this step does not
+   apply there.
+4. The public gateway, `https://api.gateway.ethswarm.org` (bee-js's `SWARM_GATEWAY_URL`).
+
+Every page shows which node served it.
 
 ### Freedom Browser
 
@@ -110,19 +116,47 @@ Read from its `docs/swarm-provider-api.md` and `docs/protocols/swarm.md` at `177
   `swarm_readSingleOwnerChunk` (returns payload, span, owner, identifier and signature, the
   signature checked), and `swarm_readData` (a whole file, as `/bytes`). The wasm module
   checks what they return again, as it does for any node, so trust is unchanged.
+- **Only the page's main thread has it.** `window.swarm` is injected into the main world
+  of the top frame only, not into iframes or workers (nor into private windows). The
+  worker's queue (*Code layout in the browser*) therefore hands Freedom reads to a small
+  transport on the main thread through `postMessage`; it calls `window.swarm`, decodes the
+  base64 answer and transfers the buffer back. There is no stream to cut off: Freedom
+  charges each read to the origin's budget before it downloads, and refuses a blob larger
+  than the whole byte budget with `data_too_large`, so the largest answer is 512 KiB
+  unconnected and 5 MiB connected; the worker still checks the returned length against
+  its object's cap. A file above the budget (a large body) is read chunk by chunk with
+  `swarm_readChunk` over several windows, its tree checked by the wasm module. The queue
+  runs against the budget there, not with 16 in flight: it counts the requests and bytes
+  of the current 60 s window, holds reads that would cross it, and serves the page in
+  front first.
 - **It must be switched on:** with *Settings → Advanced → Enable Identity & Wallet* off,
   every call fails with `4900`. The app then reads from the gateway and says that
   enabling it would read through the user's own node.
-- **Read budget per origin and 60 s:** 120 requests and 512 KiB without a connection,
-  600 requests and 5 MiB once the origin is connected (`swarm_requestAccess`, one prompt per
-  origin). A block page reads about 280 KB of body and receipts, so without a connection
-  the budget holds about one block page a minute. The app therefore asks for the connection
-  once, from the settings panel or on the first `rate_limited`, and while a window is spent
-  it reads from the gateway.
+- **Read budget per origin and fixed 60 s window:** 120 requests and 512 KiB without a
+  connection, 600 requests and 5 MiB once the origin is connected (`swarm_requestAccess`,
+  one prompt per origin). These figures are tight, and the best case is a warm light
+  client and a block near `F`:
+  - A block page reads about 280 KB of body and receipts: about one a minute unconnected.
+  - A first visit syncs up to 13 period updates of about 26.8 KB and a bootstrap
+    (`lc1.md`'s sizes), about 375 KB before any page, 450 KB with the summaries record a
+    closed-period header needs; with the first block page that already passes 512 KiB.
+  - A block deep in an open period walks up to about 128 group files, more than 120
+    requests by itself.
+  - An address page that verifies 25 rows from 25 blocks reads about 4.1 MB of bodies,
+    6.9 MB where receipts are needed: far over the unconnected budget, and about the
+    connected one.
 
-So: in Freedom the app reads through Ant by default, with no gateway and no Local Network
-Access prompt, as long as Identity & Wallet is on; with more than a block page a minute it
-needs the one connection prompt.
+  The app therefore asks for the connection once, from the settings panel or on the first
+  `rate_limited`. When a window is spent it does not move the reads to the gateway on its
+  own, since the gateway's operator sees every read (*the table below*): the page says the
+  budget is spent, shows the seconds left in the window, and offers to wait for it or to
+  read this page through the gateway. The address page verifies its rows across windows
+  in the background, as it does on any node (G2).
+
+So: in Freedom the app reads through Ant by default, with no Local Network Access prompt,
+as long as Identity & Wallet is on. Past about a block page a minute it needs the one
+connection prompt, and a first visit, a deep block or an address page still spans several
+windows, or uses the gateway if the user chooses it.
 
 ### Local nodes
 
@@ -133,6 +167,9 @@ visit would show that prompt to everyone. The opt-in click triggers the prompt f
 thread, where Chrome shows it. The local node needs `--cors-allowed-origins` set to the
 site's origin. A page loaded from that node itself (`http://localhost:1633/bzz/<ref>/`) is
 same-origin and needs neither.
+
+In Freedom Browser the opt-in is hidden: its pages cannot reach `localhost:1633` or Ant's
+port, and the browser's own node already is the local one, through `window.swarm`.
 
 | | Public gateway | Local Bee or `antd` |
 |---|---|---|
@@ -483,9 +520,11 @@ transaction pages of the same block share the cached body and receipts.
 ## Code layout in the browser
 
 - **Main thread:** routing, rendering, the settings panel, the Local Network Access
-  prompt and `navigator.storage.persist()`.
-- **One Web Worker:** the reads (`/chunks`, `/bytes`), a request queue with at
-  most 16 in flight and a byte budget: each response is read as a stream and dropped once
+  prompt, `navigator.storage.persist()`, and in Freedom Browser the `window.swarm`
+  transport the worker's queue calls (*Freedom Browser*).
+- **One Web Worker:** the reads (`/chunks`, `/bytes`, or Freedom's `window.swarm`
+  through the main thread), a request queue with at most 16 in flight (in Freedom, as many
+  as its read budget allows) and a byte budget: each response is read as a stream and dropped once
   it passes its object's cap (4,201 bytes for a SOC read through `/chunks`,
   `identifier ‖ signature ‖ span ‖ payload` as `Bee::get_chunk` caps it; 4,104 where the
   reader asks for a content-addressed chunk, such as the proofs file's tree; for a file the size the reader
@@ -511,17 +550,18 @@ is decision 3.
 
 ## Gaps and proposed dataset changes
 
-Proposals only: the dataset branches belong to M2, M3, M4 and M6.
+G1 (a) and (b) are decided for the first week run (decision 4); the other rows are
+proposals. The dataset branches belong to M2, M3, M4 and M6.
 
 | # | Gap | Effect on the app | Proposal |
 |---|---|---|---|
-| G1 | **The week is not readable after the follower stops.** lc1 is a dataset of the same follower and acts only when handed a block, so its finality records stop with it. | About 51 minutes (8 epochs) after the stop, *Getting `F`* fails on every page. If lc1 kept running instead, `F` would lie beyond the dataset with no headers to walk from, and the week's last, still open period (up to 27 hours) would have no path to the anchor until its `period:<p>` record, which a stopped follower never writes. And a frozen lc1 fails first visits 13 periods after its last record. | Three parts. (a) **lc1 keeps publishing** on its own clock (finality, period updates, summaries, bootstraps: about 260 chunks a day) for as long as the explorer should open, and blocks1 writes the last `period:<p>` once that period is final. (b) A blocks1 **end record** (kind 15, the last of blocks1's range), `eth:<chain>:blocks1:end`: the last block, its hash, and the epoch `e` whose `finality:<e>` finalizes it. The app reads it when no finality record within reach names a published block; it then reads `finality:<e>` by name, so the last block's hash comes from the light client, not the owner's word, and the last open period is walked from it. (c) Without (a), an "ended dataset" mode that says how long first visits keep working. M11's retention field can absorb (b). |
+| G1 | **The week is not readable after the follower stops.** lc1 is a dataset of the same follower process: it runs on its own clock (`lc1.md`, *Publication*), but only while the follower runs, so its finality records stop with it. | About 51 minutes (8 epochs) after the stop, *Getting `F`* fails on every page. If lc1 kept running instead, `F` would lie beyond the dataset with no headers to walk from, and the week's last, still open period (up to 27 hours) would have no path to the anchor until its `period:<p>` record, which a stopped follower never writes. And a frozen lc1 fails first visits 13 periods after its last record. | Three parts. (a) **lc1 keeps publishing** after the window's last block, on its own clock (finality, period updates, summaries, bootstraps: about 260 chunks a day) for as long as the explorer should open, and blocks1 writes the last `period:<p>` once that period is final. (b) The window **ends at a finalized block**, and a blocks1 **end record** (kind 15, the last of blocks1's range), `eth:<chain>:blocks1:end`, names it: the last block, its hash, and the epoch `e` whose `finality:<e>` names that block as its finalized one. A finality record carries one execution header, so the follower stops at `F_e` of a just-published `finality:<e>`, not at a unit boundary; the blocks after the last complete unit are in blocks1 but in no tx1 or addr1 unit, and tx1's and addr1's heads follow from that unit. The app reads it when no finality record within reach names a published block; it then reads `finality:<e>` by name, so the last block's hash comes from the light client, not the owner's word, and the last open period is walked from it. (c) Without (a), an "ended dataset" mode that says how long first visits keep working. M11's retention field can absorb (b). |
 | G2 | **One transaction costs the whole block** (blocks1's open point on a single transaction without the whole body). | A tx page reads about 72 chunks; an address page about 42 per row it verifies, 1,000 chunks for 25 rows from 25 blocks. | Raise blocks1 open point 2 for the explorer: transaction offsets and trie nodes in a second header record version, 11–23 KB per transaction and as much for its receipt (address-index.md, *Verification data*). Until then the address page verifies on screen only, in the background. |
 | G3 | **No lookup by block hash.** | A pasted block hash is refused. | A `blockhash` tx1-style index (hash → number), or a SOC per block `eth:<chain>:blocks1:hash:<h>` naming the number (one chunk per block, 1.4 % on top of blocks1). Low priority. |
 | G4 | **Misses and completeness are not provable** (tx1, addr1), **`TRACE` is not verifiable**. | Shown as such (*What is not proven*). | None for the explorer; completeness-proofs.md is the long road. |
 | G5 | **tx1 and addr1 lag blocks1 by up to one unit** (about 13 minutes). | A brand-new transaction is not found by hash alone. | None: links carry `b`/`i`, and the miss message says the index lags. |
 | G6 | **Transaction count is not in the header.** | Home shows no count without 10 body reads. | None proposed; a count in a later header record version, if the owner wants it on home. |
-| G7 | **lc1 finality records stop while finality stalls** (lc1's open point on lc1 acting only when handed a block). | `F` stops; a visitor who already has an `F` keeps seeing the last finalized blocks, with their age; after 8 epochs a new visitor has none (as in G1). | lc1's own clock, as lc1 proposes, if it matters before M10. |
+| G7 | **lc1 finality records can stop while finality stalls** (`lc1.md` open point 4: during a stall a record needs an update signed anew, which depends on the beacon source). | `F` stops; a visitor who already has an `F` keeps seeing the last finalized blocks, with their age; after 8 epochs a new visitor has none (as in G1). | Settle `lc1.md` open point 4 (a source that keeps signing updates during a stall), if it matters before M10. |
 | G8 | **Balances need state1** (M5). | The address page shows history only. | As planned: balances after the block and transaction explorer. |
 | G9 | **The readers are not wasm-ready.** | M7 has nothing to build from for blocks1 and tx1. | Decision 3. |
 | G10 | **No block-level access lists (BALs, EIP-7928) yet.** Glamsterdam brings them; on Sepolia since 2026-10-06, mainnet expected in 2026 Q4, not scheduled. | Nothing now. | Future, *BALs*, below. |
@@ -565,11 +605,15 @@ Within M7 and M8 of the follower plan:
 2. **M7b:** blocks1 header verification (parent walk, period entry), body and receipts
    checks; tx1 and addr1 lookups with their conformance vectors
    (`testdata/tx1-reader-vectors.txt`, `testdata/addr1-reader-vectors.txt`) run in wasm.
-3. **M8a:** routes, home, block and transaction pages; IndexedDB; the data-node choice.
+3. **M8a:** routes, home, block and transaction pages; IndexedDB; the data-node choice,
+   with the `window.swarm` transport and the budget-aware queue for Freedom Browser.
 4. **M8b:** address page with background verification; settings with the anchor dialog and
    the local-node opt-in.
 5. **M8c:** the manifest upload and its ENS contenthash, on Swarm mainnet with M9; checked
-   through eth.limo, a local node, and the public gateway once the site is reviewed. The
+   through eth.limo, a local node, Freedom Browser (`bzz://eth2swarm.eth`: the worker,
+   the wasm module and IndexedDB on that origin, the `window.swarm` reads, the budget and
+   connection prompts, and the gateway fallback from a `bzz://` page), and the public
+   gateway once the site is reviewed. The
    manifest needs a batch of its own (`.claude/agent/postage.md`): proposed to the owner,
    never bought here, immutable, with a lifetime that covers the time the ENS name points
    at the release, and stamped again by every release with a fresh anchor (a few chunks:
@@ -578,20 +622,37 @@ Within M7 and M8 of the follower plan:
 
 ### Testing the end of a window on bee-factory
 
-The after-the-week behaviour (G1) can be tested on bee-factory, where the postage rules do
-not apply, with a window of mainnet blocks rather than Anvil's: lc1 needs a beacon chain,
-which Anvil does not have, and the reader runs on the wall clock, so the window has to be
-real, recent blocks.
+The after-the-week behaviour (G1) can be tested on bee-factory with a window of mainnet
+blocks rather than Anvil's: lc1 needs a beacon chain, which Anvil does not have, and the
+reader runs on the wall clock, so the window has to be real, recent blocks.
 
-1. Run the follower on a short window, for example two units (128 blocks, about 26
-   minutes), with blocks1, tx1 and lc1, and let it stop at the window's end. It writes the
-   end record naming the last block and the epoch `e` whose `finality:<e>` finalizes it.
-2. lc1 keeps running on its own clock. More than 8 epochs (51 minutes) later, check with
-   the reader (`lc1-check` and the blocks1 reader until the wasm app exists, the app itself
-   after M8) that it finds no finality record naming a published block, reads the end
-   record, reads `finality:<e>` by name, verifies the last block's hash through it, and
-   walks the open period back from there; and that tx1's and addr1's heads follow from the
-   end record's block, with no probing past it.
+The postage exemption belongs to a node, not to a kind of test (`.claude/agent/postage.md`).
+This run mixes a mainnet `--rpc` and beacon source with a bee-factory `--bee`, on the nuc,
+where the default ports belong to the standalone mainnet Bee (`bee-mainnet`). So before the
+run the follower's `--bee` must answer `chainID` 1337 on `GET /wallet`, as
+`scripts/e2e-bee-factory.sh` checks; any other answer, or none, stops it. Its batches are
+immutable, as everywhere.
+
+**By hand, on the nuc.** These steps need mainnet blocks, a beacon source and a wait of
+more than 51 minutes, which the `integration` check cannot give: its block source is
+Anvil (the mainnet nodes are reachable only over Tailscale), its job is capped at 45
+minutes, and the merge queue runs it for every entry. They become a by-hand section of
+`scripts/e2e-bee-factory.sh`, skipped in CI and reported there as "not run", never as
+passed.
+
+1. Wait for a fresh `finality:<e>` and take its finalized block `F_e`. Run the follower
+   with blocks1, tx1, addr1 and lc1 on a window from a unit boundary about two units below
+   `F_e` up to `F_e` itself (G1 (b)): a few minutes of catching up. It stops there and
+   writes the end record naming `F_e` and `e`. The blocks after the last complete unit are
+   in blocks1 but in no tx1 or addr1 unit.
+2. lc1 keeps running on its own clock. It does not backfill finality records, so the wait
+   cannot be shortened with older blocks: more than 8 epochs (51 minutes) after the stop,
+   check with the reader (`lc1-check` and the blocks1 reader until the wasm app exists,
+   the app itself after M8) that it finds no finality record naming a published block,
+   reads the end record, reads `finality:<e>` by name, verifies `F_e`'s hash through it,
+   and walks the open period back from there; and that tx1's and addr1's heads follow from
+   the last complete unit, with no probing past it, and the blocks after it show without
+   tx1 or addr1 coverage.
 3. Once the window's last period is final (up to 27 hours; a window ending just before a
    period boundary shortens the wait), check that blocks1 has written its `period:<p>`
    record and that the reader now verifies every block of the window through it.
@@ -599,8 +660,14 @@ real, recent blocks.
    "ended dataset" message instead of a failure, and a returning one keeps its last state
    until the weak-subjectivity bound.
 
-Steps 1 and 2 fit in about an hour and belong in the bee-factory end-to-end test once the
-follower has them; 3 and 4 are a manual run. bee-factory has to be up for any of it.
+Steps 1 and 2 take about an hour; 3 and 4 longer. bee-factory has to be up for any of it.
+
+**In CI, with the clock passed in.** The reader's after-the-end path does not need a live
+wait: `lc1::read::check` already takes the clock slot as a parameter (only the
+`lc1-check` command reads the system clock), and `testdata/lc1/` holds recorded mainnet
+records. A test that serves records built from those recordings, with an end record once it
+exists, and a clock slot more than 8 epochs past the newest finality record drives step
+2's logic without mainnet access; it belongs in `CI` with the end record (M2).
 
 ## Owner decisions
 
@@ -611,9 +678,13 @@ follower has them; 3 and 4 are a manual run. bee-factory has to be up for any of
 3. **Where the wasm readers live:** a new no-I/O crate in this repository. *Decided
    2026-12-04 (owner): here for now; it may move to Myotis once it has matured.*
 4. **Dataset proposals G1–G3:** G1 (a) lc1 keeps publishing after the week, for as long
-   as the explorer should open, and (b) the blocks1 end record, both for the first week
-   run. *Decided 2026-12-04 (owner): yes to both.* G2 after the run, G3 not now (proposed,
-   open).
+   as the explorer should open, and (b) the window ends at a finalized block, named by the
+   blocks1 end record, both for the first week run. *Decided 2026-12-04 (owner): yes to
+   both.* How long the explorer stays open is not set yet: it is the lifetime of every
+   batch of the week, since the data must stay retrievable as long as lc1 leads to it, and
+   the owner sets it with M9's batch proposal (`.claude/agent/postage.md` wants the
+   lifetime and its reason in each proposal). Recorded in the follower plan too (*A fixed
+   week first*, M2, M6, M9). G2 after the run, G3 not now (proposed, open).
 5. **Releases:** one ENS contenthash update per release. *Decided 2026-12-04 (owner), for
    now;* a feed manifest, which eth.limo resolves (`justdeploy.eth` is one), stays the
    alternative, at the cost of trusting the feed's key for the code.
