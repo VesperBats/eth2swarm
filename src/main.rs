@@ -7,6 +7,7 @@ mod devnet;
 mod import;
 mod inspect;
 mod layout;
+mod lc1;
 mod node_view;
 mod sort;
 mod stamps;
