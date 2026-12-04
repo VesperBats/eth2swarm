@@ -544,8 +544,9 @@ transaction pages of the same block share the cached body and receipts.
 
 The record codecs and cover math live in this repository's binary crate today, with
 alloy, tokio and reqwest. M7 needs them in a crate that builds for `wasm32-unknown-unknown`
-without I/O, next to `myotis-consensus` and Myotis's `myotis-addr1`; where that crate lives
-is decision 3.
+without I/O, next to `myotis-consensus` and Myotis's `myotis-addr1`. Decision 3 (owner,
+2026-12-04): in this repository for now, `crates/verify`, with the module in `crates/wasm`
+([wasm-verifier.md](wasm-verifier.md)); it may move to Myotis once it has matured.
 
 ## Gaps and proposed dataset changes
 
@@ -600,7 +601,11 @@ Within M7 and M8 of the follower plan:
 
 1. **M7a:** the wasm crate with the light client and `file_reference`, `verify_soc`;
    a worker that syncs `lc1` from an anchor and prints `F`. Against bee-factory with lc1 from
-   the follower.
+   the follower. *Built in PR 66 ([wasm-verifier.md](wasm-verifier.md)): the crates, the
+   exports and `js/lc1.mjs`, which syncs from an anchor, tested in Node on mainnet's lc1
+   objects. Still open: the Web Worker around it and its run against bee-factory, which
+   need lc1 published by the follower (M6 part 3 on M1); and whether bee-js's downloads
+   stream, which M8a settles when it wires the worker's reads.*
 2. **M7b:** blocks1 header verification (parent walk, period entry), body and receipts
    checks; tx1 and addr1 lookups with their conformance vectors
    (`testdata/tx1-reader-vectors.txt`, `testdata/addr1-reader-vectors.txt`) run in wasm.
@@ -616,7 +621,8 @@ Within M7 and M8 of the follower plan:
    manifest needs a batch of its own (`.claude/agent/postage.md`): proposed to the owner,
    never bought here, immutable, with a lifetime that covers the time the ENS name points
    at the release, and stamped again by every release with a fresh anchor (a few chunks:
-   the HTML, the bundle, the wasm module of about 33 KB gzipped). The follower plan's batch
+   the HTML, the bundle, the wasm module: about 420 KB raw and 151 KB gzipped as M7a
+   measured it, so over 100 chunks, unless M7b's trimming brings it down). The follower plan's batch
    table has no row for it yet.
 
 ### Testing the end of a window on bee-factory

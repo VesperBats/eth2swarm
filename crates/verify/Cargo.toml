@@ -1,0 +1,19 @@
+[package]
+name = "ethswarm-verify"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Verification of the eth2swarm datasets without I/O, shared by the ethswarm tool and the browser's wasm module"
+publish = false
+
+[dependencies]
+# `k256`: SOC signer recovery (secp256k1, pure Rust, builds for wasm32).
+# No `std`: it would bring getrandom, which has no source of randomness in a wasm module
+# that imports nothing (and verifying needs none).
+alloy-primitives = { version = "1.7.3", default-features = false, features = ["k256"] }
+anyhow = "1.0.104"
+# Myotis's light-client verifier (BLS through blst), for lc1 (docs/lc1.md, owner's
+# decision 2026-12-03). Pinned to a commit of Myotis's main; bump it in a reviewed PR.
+myotis-consensus = { git = "https://github.com/VesperBats/myotis", rev = "8a28636c4a8abe4e0aa2d33744b7c94b4977d4c4" }
+serde_json = "1.0.154"
+sha2 = "0.10.9"

@@ -4,8 +4,8 @@
 use alloy::primitives::{Address, B256};
 use anyhow::{Context, Result, bail, ensure};
 
-use super::record::{Kind, Object, Record, SummariesProof, identifier};
-use super::source::{ChainSpec, OBJECT_MAX};
+use super::record::{Kind, Object, Record, SummariesProof, identifier, object_max};
+use super::source::ChainSpec;
 use super::verify::Verifier;
 use crate::swarm::bee::Bee;
 use crate::swarm::file::read_leaves;
@@ -13,20 +13,6 @@ use crate::swarm::soc::{self, soc_address};
 
 /// How many epochs a reader steps back from the clock for a finality record.
 pub const FINALITY_STEP_BACK: u64 = 8;
-
-/// The largest summaries object a reader fetches: some 65,000 periods of entries, against
-/// about 1,200 on mainnet today.
-const SUMMARIES_MAX: usize = 4 << 20;
-
-/// The most a reader fetches for an object of `kind`. A record's `length` is the
-/// publisher's word, and publishers are untrusted: a few equal chunks make a file of any
-/// span.
-fn object_max(kind: Kind) -> usize {
-    match kind {
-        Kind::Summaries => SUMMARIES_MAX,
-        _ => OBJECT_MAX,
-    }
-}
 
 /// A record the Bee node answers 404 for: not written (yet). Any other failure is the
 /// node's or the record's.
