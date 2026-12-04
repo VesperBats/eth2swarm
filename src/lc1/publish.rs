@@ -196,7 +196,11 @@ impl Publisher {
         );
 
         let period = spec.period_of(f.finalized.slot);
-        if self.state.last_summaries.is_none_or(|last| last < period) {
+        // A Gloas state's summaries record is not specified yet (docs/lc1.md): none is
+        // written, and a reader would refuse one.
+        if !spec.is_gloas(f.finalized.slot)
+            && self.state.last_summaries.is_none_or(|last| last < period)
+        {
             match self.summaries(period, &update, &f).await {
                 Ok(mut publications) => {
                     out.append(&mut publications);

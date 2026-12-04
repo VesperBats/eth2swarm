@@ -159,7 +159,7 @@ impl Verifier {
 
     /// Applies the best update of `period`: the store moves to that period (its committee
     /// being the one the store held as next) and learns the committee after it. An update
-    /// attested in another period is refused. Returns the attested slot.
+    /// attested or signed in another period is refused. Returns the attested slot.
     pub fn apply_update(&mut self, period: u64, ssz: &[u8]) -> Result<u64> {
         self.atomically(|v| v.apply_update_inner(period, ssz))
     }
@@ -188,6 +188,14 @@ impl Verifier {
             "an update of period {period} before the update of period {} that names its \
              committee",
             self.period()
+        );
+        // Committee `period` alone verifies the record: an update signed in the next
+        // period needs the committee it names.
+        let signed = self.spec.period_of(u.signature_slot);
+        ensure!(
+            signed == period,
+            "the update for period {period} is signed at slot {}, in period {signed}",
+            u.signature_slot
         );
         // Rotate to the update's period first, as Myotis's sync loop does between
         // updates; its next committee is then the one after.
@@ -232,6 +240,11 @@ impl Verifier {
 
     fn check_summaries_inner(&mut self, period: u64, proof: &SummariesProof) -> Result<B256> {
         let f = self.apply_finality(&proof.finality_update)?;
+        ensure!(
+            !self.spec.is_gloas(f.finalized.slot),
+            "the summaries of a Gloas state (slot {}) are not specified yet",
+            f.finalized.slot
+        );
         ensure!(
             self.spec.period_of(f.finalized.slot) == period,
             "the summaries of period {period} prove the state at slot {}, in period {}",
@@ -384,6 +397,11 @@ mod tests {
         bad[header_at - 8 - 50] ^= 1;
         let err = v.apply_update(1925, &bad).unwrap_err().to_string();
         assert!(err.contains("does not verify"), "{err}");
+        // An update signed in the next period: committee 1,925 alone cannot verify it.
+        let mut late = updates[0].clone();
+        late[header_at - 8..header_at].copy_from_slice(&(1926 * 8192u64).to_le_bytes());
+        let err = v.apply_update(1925, &late).unwrap_err().to_string();
+        assert!(err.contains("in period 1926"), "{err}");
         // An update served for the wrong period is refused, and leaves no trace.
         assert!(v.apply_update(1926, &updates[0]).is_err());
         // Nothing of the rejected updates stays: the genuine one still applies.

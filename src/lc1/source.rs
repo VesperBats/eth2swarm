@@ -150,6 +150,12 @@ impl ChainSpec {
         slot / self.slots_per_period()
     }
 
+    /// Whether `slot` is in Gloas, whose summaries records are not specified yet.
+    pub fn is_gloas(&self, slot: u64) -> bool {
+        self.gloas_epoch
+            .is_some_and(|gloas| self.epoch_of(slot) >= gloas)
+    }
+
     /// The period where `historical_summaries` entry 0 belongs.
     pub fn capella_period(&self) -> u64 {
         self.capella_epoch / self.epochs_per_period
@@ -408,6 +414,7 @@ mod tests {
         let s = ChainSpec::from_json(&config, &genesis).unwrap();
         assert_eq!(s.forks, vec![(0, [1, 0, 0, 0]), (256, [5, 0, 0, 0])]);
         assert_eq!(s.gloas_epoch, None);
+        assert!(!s.is_gloas(u64::MAX));
         assert_eq!(s.capella_period(), 0);
 
         // A node's numbers whose period length overflows u64 are refused.
