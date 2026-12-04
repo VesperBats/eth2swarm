@@ -149,15 +149,12 @@ impl<P: Provider + Clone + 'static> Addr1<P> {
             .context("a unit without a prepared head")?;
         let index = head.units - state.n0;
         let payload = head.encode();
-        let mut records = vec![Prepared {
-            identifier: head_id(self.chain_id, index),
-            payload: payload.clone(),
-        }];
+        let mut records = vec![Prepared::new(
+            head_id(self.chain_id, index),
+            payload.clone(),
+        )?];
         if index == 0 {
-            records.push(Prepared {
-                identifier: origin_id(self.chain_id),
-                payload,
-            });
+            records.push(Prepared::new(origin_id(self.chain_id), payload)?);
         }
         // Published by the follower before anything after it (see the module's doc).
         state.units = head.units;

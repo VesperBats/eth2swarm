@@ -46,6 +46,40 @@ pub struct Prepared {
     pub payload: Vec<u8>,
 }
 
+impl Prepared {
+    /// A record, refused when it is larger than one SOC holds ([`crate::sink::RECORD_MAX`]):
+    /// written ahead, it would fail to publish on every resumed run.
+    pub fn new(identifier: B256, payload: Vec<u8>) -> Result<Self> {
+        let p = Self {
+            identifier,
+            payload,
+        };
+        p.check()?;
+        Ok(p)
+    }
+
+    fn check(&self) -> Result<()> {
+        ensure!(
+            self.payload.len() <= crate::sink::RECORD_MAX,
+            "record {} is {} bytes, more than one SOC holds ({}): publish it as a file and \
+             name it in a record",
+            self.identifier,
+            self.payload.len(),
+            crate::sink::RECORD_MAX
+        );
+        Ok(())
+    }
+}
+
+/// `records` as `dataset` returned them, each checked before the state saves it.
+fn checked(dataset: &str, records: Vec<Prepared>) -> Result<Vec<Prepared>> {
+    for r in &records {
+        r.check()
+            .with_context(|| format!("a record of {dataset}"))?;
+    }
+    Ok(records)
+}
+
 /// A dataset the follower publishes (`docs/explorer-follower-interfaces.md`, "Dataset").
 pub trait Dataset: Send {
     /// "blocks1", "tx1", …: its section of the state file and its export subdirectory.
@@ -243,6 +277,7 @@ async fn publish_block(
             .block(block, &p.sink)
             .await
             .with_context(|| format!("{} at block {number}", p.dataset.name()))?;
+        let records = checked(p.dataset.name(), records)?;
         state
             .datasets
             .entry(p.dataset.name().into())
@@ -272,6 +307,7 @@ async fn tick(state: &mut State, sets: &mut [Published], dir: &Path) -> Result<(
             .tick(&p.sink)
             .await
             .with_context(|| format!("{} while waiting", p.dataset.name()))?;
+        let records = checked(p.dataset.name(), records)?;
         any |= !records.is_empty();
         state
             .datasets
@@ -295,6 +331,7 @@ async fn finish(state: &mut State, sets: &mut [Published], dir: &Path) -> Result
             .finish(&p.sink)
             .await
             .with_context(|| format!("finishing {}", p.dataset.name()))?;
+        let records = checked(p.dataset.name(), records)?;
         state
             .datasets
             .entry(p.dataset.name().into())
@@ -688,6 +725,21 @@ pub async fn cli<P: Provider + Clone + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_larger_than_a_soc_is_refused_before_it_is_saved() {
+        let max = crate::sink::RECORD_MAX;
+        assert!(Prepared::new(B256::ZERO, vec![0; max]).is_ok());
+        let err = Prepared::new(B256::ZERO, vec![0; max + 1]).unwrap_err();
+        assert!(err.to_string().contains("more than one SOC"), "{err:#}");
+        // Built by hand, it is still caught before the follower saves it.
+        let big = Prepared {
+            identifier: B256::ZERO,
+            payload: vec![0; max + 1],
+        };
+        let err = checked("lc1", vec![big]).unwrap_err();
+        assert!(format!("{err:#}").contains("a record of lc1"), "{err:#}");
+    }
 
     #[test]
     fn prepared_records_survive_a_save() {
