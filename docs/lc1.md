@@ -1,7 +1,7 @@
 # lc1: light-client records on Swarm (spec)
 
-Status: **spec; the record layout is built** (`src/lc1/record.rs`), nothing publishes yet
-(2026-12-03). Milestone M6 of
+Status: **built up to the follower** (`src/lc1/`): records, sources, verification, the
+publisher and `lc1-check`; publishing waits for M1's `ethswarm follow` (2026-12-03). Milestone M6 of
 [explorer-follower-plan.md](explorer-follower-plan.md). Figures marked *measured* were
 taken on 2026-12-03 from a public Lodestar v2.0.0 mainnet node; the rest are derived from
 the consensus specs.
@@ -23,14 +23,17 @@ publish a second copy under their own key.
    signed by committee `p`, which it trusts, and names committee `p + 1`. `update:<P − 1>`
    is written one epoch after period `P − 1` ends, so during the first epoch of `P` it may
    not be there yet: the reader then stops the walk at `P − 2` and reads it again on its
-   next sync.
+   next sync. `lc1-check` allows one more epoch for the publisher's upload, and
+   reports the update as overdue after that.
 3. **Freshness.** It computes the current epoch `E` and reads `finality:<E − 1>`; if that is
    not there yet, `E − 2`, and so on for at most 8 epochs, after which it reports the
    publisher as behind (or finality as stalled, see *Publication*), showing the newest
    finalized header it has and its age. The record is signed by the committee of its
-   signature slot, and its signature slot must be in epoch `e` or later and not after the
+   signature slot, and its attested slot must be in epoch `e` or later and not after the
    reader's own clock: an old update put under a new epoch would show an old finalized
-   header as the newest, so a record that fails this counts as missing. A
+   header as the newest, so a record that fails this counts as missing. (The attested
+   header is what the committee signs; the signature slot is not signed, and can be moved
+   within its period and fork without the signature failing.) A
    record it cannot verify yet (signed in period `P` while it has no `update:<P − 1>`) is
    stepped back over like a missing one: the records of the last epochs of `P − 1` were
    signed by committee `P − 1`, so a reader stays current through the grace epoch, at
@@ -57,7 +60,7 @@ owned by the publisher's key (the explorer's key for the first publisher).
 | Record | Identifier | Kind | Holds | Written |
 |---|---|---|---|---|
 | Period update | `eth:<chain>:lc1:update:<p>` | 16 | the best `LightClientUpdate` whose attested header **and** signature slot are in period `p`, so that committee `p` alone verifies it | once, one epoch after period `p` ends |
-| Finality update | `eth:<chain>:lc1:finality:<e>` | 17 | the newest `LightClientFinalityUpdate` once epoch `e` is over, signed in epoch `e` or later | once per epoch, after epoch `e` ends, also when finality did not move, if the source signs anew (open point 4) |
+| Finality update | `eth:<chain>:lc1:finality:<e>` | 17 | the newest `LightClientFinalityUpdate` once epoch `e` is over, attested in epoch `e` or later | once per epoch, after epoch `e` ends, also when finality did not move, if the source signs anew (open point 4) |
 | Optimistic update | `eth:<chain>:lc1:optimistic:<s>` | 18 | the `LightClientOptimisticUpdate` with `signature_slot = s` | M10 (head following); reserved here |
 | Summaries proof | `eth:<chain>:lc1:summaries:<p>` | 19 | a finality update whose finalized header is in period `p`, the `historical_summaries` of that header's state, and the branch | once, when finality first reaches period `p` |
 | Bootstrap | `eth:<chain>:lc1:bootstrap:<p>` | 20 | `LightClientBootstrap` for the finalized header inside `summaries:<p>` | once, with `summaries:<p>` |
@@ -120,9 +123,10 @@ waits for one (once a slot), at most once a slot. Finality stalling stops the bl
 the tick. Due at the clock slot:
 
 - **Every epoch:** once epoch `e` is over, it fetches the newest finality update and
-  publishes `finality:<e>`. The update must be signed in epoch `e` or later; an older one
-  means the beacon node is behind, and nothing is written for `e`. An epoch the follower
-  missed (stopped, or its node behind) stays without a record: a reader steps back past it.
+  publishes `finality:<e>`. The update must be attested in epoch `e` or later (the
+  attested slot is the signed one, see step 3 of the reader); an older one means the
+  beacon node is behind, and nothing is written for `e`. An epoch the follower missed
+  (stopped, or its node behind) stays without a record: a reader steps back past it.
 - **On the first finality update whose finalized header is in period `p`:** `summaries:<p>`
   and `bootstrap:<p>`, from that update's finalized header, **before** any `finality:<e>`
   record whose finalized header is in `p`. If the summaries cannot be had yet, that
