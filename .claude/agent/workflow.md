@@ -78,9 +78,10 @@ step skipped and none treated as optional or "only if asked"**:
    reply by anyone else, the reviewer included, answers nothing. Sessions
    here post under the owner's own login, and the script cannot tell the
    two apart: every comment under that login counts as yours. Its last
-   section lists the ten newest, flagging those without the Claude Code
-   footer or a session link; one you did not write is the owner's and
-   waits for you.
+   section lists every one without the Claude Code footer or a session
+   link (and the three newest with one); one you did not write is the
+   owner's and waits for you, and a question asked before it has lost its
+   `new` mark.
    Resolved threads whose newest comment is not yours are listed before that,
    marked `new` when that comment is newer than your own last comment:
    answer one you never answered or that was continued after it was

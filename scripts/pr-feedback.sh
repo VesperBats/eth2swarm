@@ -19,8 +19,8 @@
 # "You" is the login the session posts as (GraphQL `viewer`); where that is
 # refused (an installation token), the PR's author. Here sessions post under
 # the owner's own login, and GitHub cannot tell the two apart: every comment
-# under that login counts as yours. The last section lists the ten newest
-# of them, flagging those without a Claude Code marker (a
+# under that login counts as yours. The last section lists every one of
+# them without a Claude Code marker, and the three newest with one (a
 # "[Claude Code](https://claude.com/claude-code)" link or a session link);
 # one you did not write is the owner's and waits for you. Reads the last
 # 100 threads, comments and reviews, and warns, naming the list, when there
@@ -119,6 +119,8 @@ jq -r --arg me "$me" '
      | "\(if .seen > $mine_top then "new " else "    " end)\(.seen) \(.who): \(.body | first_line)"),
   "== resolved review threads whose newest comment is not yours (new = after your last comment anywhere)",
   ($threads[] | select(.thread.isResolved and who != $me) | thread_line(true)),
-  "== the ten newest comments under your login (unmarked = no Claude Code marker: did you write it?)",
-  ($own_all | .[-10:][] | "\(if .marked then "        " else "unmarked" end) \(.at) \(.where): \(.body | first_line)")
+  "== comments under your login: every unmarked one, and the three newest marked (unmarked: did you write it?)",
+  ([$own_all[] | select(.marked)][-3:] as $recent
+   | $own_all[] | . as $x | select((.marked | not) or any($recent[]; . == $x))
+   | "\(if .marked then "        " else "unmarked" end) \(.at) \(.where): \(.body | first_line)")
 ' "$tmp/pr.json"
