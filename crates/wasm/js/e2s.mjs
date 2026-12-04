@@ -45,11 +45,23 @@ const decoder = new TextDecoder();
 export class E2S {
   constructor(instance) {
     this.x = instance.exports;
+    this.trapped = null;
   }
 
   // Copies the inputs into the module, calls `f` with their pointers and lengths, frees
   // them, and returns the output (or throws its error).
   #call(inputs, f) {
+    if (this.trapped) throw new Error(`the module trapped earlier (${this.trapped}): load it again`);
+    try {
+      return this.#run(inputs, f);
+    } catch (e) {
+      // A panic aborts inside the module: its state is not to be trusted after that.
+      if (e instanceof WebAssembly.RuntimeError) this.trapped = e.message;
+      throw e;
+    }
+  }
+
+  #run(inputs, f) {
     const held = inputs.map((b) => {
       const p = this.x.e2s_alloc(b.length);
       new Uint8Array(this.x.memory.buffer, p, b.length).set(b);
@@ -97,7 +109,7 @@ export class E2S {
 
   /** `{span, payload}` of a file-tree chunk checked against `address` and the span its parent states. */
   checkedFileChunk(wire, address, expectedSpan) {
-    const span = expectedSpan === undefined ? 0xffffffffffffffffn : BigInt(expectedSpan);
+    const span = expectedSpan == null ? 0xffffffffffffffffn : BigInt(expectedSpan);
     const out = this.#call([bytes(wire), bytes(address, 32)], (w, n, a) => this.x.checked_file_chunk(w, n, a, span));
     return { span: new DataView(out.buffer).getBigUint64(0, true), payload: out.slice(8) };
   }

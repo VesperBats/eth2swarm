@@ -104,6 +104,7 @@ test('a Bee reference, and a chunk checked under it', () => {
   new DataView(wire.buffer).setBigUint64(0, BigInt(data.length), true);
   wire.set(data, 8);
   assert.deepEqual(e2s.checkedFileChunk(wire, r).payload, data);
+  assert.deepEqual(e2s.checkedFileChunk(wire, r, null).payload, data);
   assert.throws(() => e2s.checkedFileChunk(wire, r, 12), VerifyError);
 });
 
@@ -147,6 +148,8 @@ test('a missing finality record is stepped back over, and the reader says it is 
 
 test('anything not signed by the owner at its address is refused', async () => {
   await assert.rejects(sync(e2s, source({ tamper: [address(KIND.update, 1925)] }), opts), VerifyError);
+  // A forged finality record is the node's doing, not a late publisher: an error, not "behind".
+  await assert.rejects(sync(e2s, source({ tamper: [address(KIND.finality, finalityEpoch)] }), opts), VerifyError);
   await assert.rejects(sync(e2s, source(), { ...opts, owner: new Uint8Array(20).fill(7) }), Missing);
   await assert.rejects(sync(e2s, source(), { ...opts, anchor: { period: 1925, root: ROOT_1927 } }), VerifyError);
   // A record read under another key is refused by the module.

@@ -12,7 +12,8 @@ pub fn split_updates(mut body: &[u8]) -> Result<Vec<Vec<u8>>> {
     let mut out = Vec::new();
     while !body.is_empty() {
         ensure!(body.len() >= 12, "updates response truncated");
-        let len = u64::from_le_bytes(body[..8].try_into()?) as usize;
+        // Checked, not `as`: on wasm32 a `usize` is 32 bits.
+        let len = usize::try_from(u64::from_le_bytes(body[..8].try_into()?))?;
         ensure!(
             len > 4 && body.len() - 8 >= len,
             "updates response: a chunk of {len} bytes"

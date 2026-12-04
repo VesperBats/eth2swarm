@@ -90,7 +90,11 @@ export async function sync(e2s, src, { chainId, owner, anchor, saved, now }) {
         client.drop();
         client = null;
       }
-    } catch {
+    } catch (e) {
+      // A state that does not restore is not used; anything else (a trapped module) is
+      // not a reason to fall back.
+      if (e.name !== 'VerifyError') throw e;
+      if (client) client.drop();
       client = null;
     }
   }
@@ -123,16 +127,24 @@ export async function sync(e2s, src, { chainId, owner, anchor, saved, now }) {
     }
 
     // 3. Freshness: the newest finality record that verifies, stepping back over missing
-    // ones and ones that do not verify (yet), at most FINALITY_LOOKBACK epochs.
+    // ones and ones the light client cannot verify (yet), at most FINALITY_LOOKBACK
+    // epochs. A record that is not the owner's SOC, or a file that is not the one it
+    // names, is an error of the node that served it, not a late publisher: it is thrown.
     let finality = null;
     for (let k = 1; k <= FINALITY_LOOKBACK && t.epoch - k >= 0; k++) {
       const e = t.epoch - k;
+      let f;
       try {
-        const f = await readObject(e2s, src, ctx, KIND.finality, e);
+        f = await readObject(e2s, src, ctx, KIND.finality, e);
+      } catch (err) {
+        if (err instanceof Missing) continue;
+        throw err;
+      }
+      try {
         finality = { epoch: e, ...client.applyFinality(e, t.slot, f) };
         break;
       } catch (err) {
-        if (!(err instanceof Missing) && err.name !== 'VerifyError') throw err;
+        if (err.name !== 'VerifyError') throw err;
       }
     }
     return { client, state: client.state(), from, finality, behind: finality === null };

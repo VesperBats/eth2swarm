@@ -12,6 +12,8 @@
 //!   result on success (bytes or JSON, as each call says), a UTF-8 message on failure.
 //! - **A light client is a handle** (`u32`) to a verifier the module keeps until
 //!   [`lc_drop`]. A call that fails leaves it as it was.
+//! - **A trap** (a panic: the module aborts) ends the call with a `RuntimeError` in
+//!   JavaScript. The wrapper then refuses every further call: load the module again.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -79,15 +81,16 @@ fn spec(chain_id: u64) -> anyhow::Result<ChainSpec> {
     ChainSpec::known(chain_id).ok_or_else(|| anyhow::anyhow!("unknown chain {chain_id}"))
 }
 
+/// Runs `f` on light client `h`. The verifier is out of the map while `f` runs, so no
+/// borrow is held across verifier code: a panic (a trap, with `panic = "abort"`) loses
+/// that one client, and every other handle and later call still work.
 fn with_client<T>(h: u32, f: impl FnOnce(&mut Verifier) -> anyhow::Result<T>) -> anyhow::Result<T> {
-    CLIENTS.with(|c| {
-        let mut c = c.borrow_mut();
-        let v = c
-            .live
-            .get_mut(&h)
-            .ok_or_else(|| anyhow::anyhow!("no light client {h}"))?;
-        f(v)
-    })
+    let mut v = CLIENTS
+        .with(|c| c.borrow_mut().live.remove(&h))
+        .ok_or_else(|| anyhow::anyhow!("no light client {h}"))?;
+    let result = f(&mut v);
+    CLIENTS.with(|c| c.borrow_mut().live.insert(h, v));
+    result
 }
 
 fn keep(v: Verifier) -> Vec<u8> {
@@ -357,7 +360,8 @@ pub extern "C" fn lc_drop(h: u32) -> i32 {
 
 /// The light client's state as JSON: `period` (of its current committee), `nextKnown`
 /// (whether `update:<period>` has been applied: it names the next committee),
-/// `finalizedSlot`, `finalizedRoot`, and the finalized header's execution block,
+/// `finalizedSlot`, `finalizedRoot`, `stateRoot` (the finalized header's), and the
+/// finalized header's execution block,
 /// `blockNumber` (null in the Gloas shape) and `blockHash`.
 #[unsafe(no_mangle)]
 pub extern "C" fn lc_state(h: u32) -> i32 {
