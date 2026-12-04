@@ -256,8 +256,9 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
         // the header; after `stale`, which doubles, for an older one).
         let mut lacked: Option<(u64, String, tokio::time::Instant)> = None;
         let mut stale = POLL;
-        // Whether the header failed, or the state was a 404, last time: a streak of either
-        // is warned about once.
+        // Whether the header failed last time, and whether the state's last answer (a 404 or
+        // a state; other failures leave it) was a 404: a streak of either is warned about
+        // once.
         let mut header_down = false;
         let mut state_missing = false;
         loop {
@@ -299,6 +300,9 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                     if missing || read.is_ok() {
                         state_missing = missing;
                     }
+                    if was_missing && read.is_ok() {
+                        info!("blocks1: period {period}: --beacon's finalized state is back");
+                    }
                     match read {
                         Ok((at, roots)) => {
                             pause = POLL;
@@ -336,8 +340,9 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                                      ({e:#}): waiting; it may not be there yet, or the node \
                                      serves no debug API"
                                 );
+                            } else {
+                                debug!("blocks1: period {period}: {e:#}: waiting");
                             }
-                            debug!("blocks1: period {period}: {e:#}: waiting");
                             (POLL, format!("{e:#}"))
                         }
                         Err(e) => {
@@ -346,7 +351,10 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                             warn!(
                                 "blocks1: period {period}: --beacon's finalized state: {e:#}: \
                                  trying again in {} s",
-                                wait.min(until.saturating_duration_since(now)).as_secs()
+                                wait.min(
+                                    until.saturating_duration_since(tokio::time::Instant::now())
+                                )
+                                .as_secs()
                             );
                             (wait, format!("{e:#}"))
                         }
