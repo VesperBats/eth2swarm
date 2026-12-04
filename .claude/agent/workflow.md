@@ -186,6 +186,10 @@ myotis#485). It covers the project rules (`CLAUDE.md`, everything under
    A merge alone is no yes.
 2. **Commit only on a yes in THIS conversation**, never inferred from a
    standing instruction, an earlier release, a review comment or a merged PR.
+   A PR that is the question carries the proposed commits before the yes;
+   then the yes is the owner's own, written in the conversation or on the
+   PR, and the PR waits for it (and for its record, step 3) before it is
+   ready to merge.
    An answer that changes the text is asked again with that text.
 3. **Record it.** The rule says `(owner's decision, <date>)`; the commit
    message and the PR description say the owner signed off, and when.

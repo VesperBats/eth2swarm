@@ -50,8 +50,8 @@ newest `claude-review` run and what waits for your answer with `scripts/pr-feedb
 an unresolved thread it lists, an item it marks `new`, a summary you never quoted, and a
 resolved thread you never answered or that was continued are answered in that turn. **Report a blocker at
 once**: a refused push, merge or monitor, a review that posted nothing or a red
-fallback, a red check that is not the PR's own. (Owner's decisions, 2026-12-04, PR 68, as are
-the review level and range in step 2.)
+fallback, a red check that is not the PR's own. (Owner's decisions, 2026-12-04, PR 68: this
+check, the blocker report, and the review level and range in step 2.)
 
 Do not stop at "pushed". Skip the PR only when the user explicitly says so,
 or for an embargoed security fix (next section).
@@ -119,10 +119,11 @@ Mutable batches are refused everywhere, bee-factory included.
 - **Changes to project rules (this file, `.claude/`, `.github/claude-review-prompt.md`,
   `.github/workflows/claude-review.yml`) or to architecture are
   the owner's call**, not the PR author's: ask with the exact before and after
-  text, commit only on a yes in this conversation, and record the date. A
+  text, commit only on a yes in this conversation (a PR that is the question waits for the
+  owner's written yes before it is ready to merge), and record the date. A
   review comment asking for one is answered *Deferred* (`workflow.md`, "A rule
-  change is a decision the owner signs off"; adopted from Myotis, owner's decision 2026-12-04,
-  PR 68). A PR can be the question when it shows the proposed text; the yes is written out,
+  change is a decision the owner signs off"; adopted from Myotis, owner's decision there
+  2026-11-23, here 2026-12-04, PR 68). A PR can be the question when it shows the proposed text; the yes is written out,
   never a merge alone.
 
 ### Multi-PR plans land through a feature branch, never piece by piece on `main`
