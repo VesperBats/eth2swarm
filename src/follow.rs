@@ -223,8 +223,18 @@ async fn finalized(provider: &impl Provider) -> Result<u64> {
 /// Saves the state with every sink checkpointed first and committed after: an export's log
 /// is synced before the state records its length, and released to the uploader only after.
 fn save(state: &mut State, sets: &[Published], dir: &Path) -> Result<()> {
+    save_except(state, sets, dir, &[])
+}
+
+/// [`save`], but the datasets named in `failed` keep the state and sink they last saved:
+/// a `finish` that failed may have left its state half changed.
+fn save_except(state: &mut State, sets: &[Published], dir: &Path, failed: &[&str]) -> Result<()> {
+    let sets: Vec<&Published> = sets
+        .iter()
+        .filter(|p| !failed.contains(&p.dataset.name()))
+        .collect();
     let mut saved = Vec::with_capacity(sets.len());
-    for p in sets {
+    for p in &sets {
         let s = p.sink.checkpoint()?;
         let d = state.datasets.entry(p.dataset.name().into()).or_default();
         d.state = p.dataset.state();
@@ -240,6 +250,16 @@ fn save(state: &mut State, sets: &[Published], dir: &Path) -> Result<()> {
 
 /// Publishes every prepared record of `state`, in dataset order, then saves it without them.
 async fn publish_prepared(state: &mut State, sets: &[Published], dir: &Path) -> Result<()> {
+    publish_prepared_except(state, sets, dir, &[]).await
+}
+
+/// [`publish_prepared`], saving with [`save_except`].
+async fn publish_prepared_except(
+    state: &mut State,
+    sets: &[Published],
+    dir: &Path,
+    failed: &[&str],
+) -> Result<()> {
     let mut any = false;
     for p in sets {
         let records = state
@@ -257,7 +277,7 @@ async fn publish_prepared(state: &mut State, sets: &[Published], dir: &Path) -> 
         for d in state.datasets.values_mut() {
             d.prepared.clear();
         }
-        save(state, sets, dir)?;
+        save_except(state, sets, dir, failed)?;
     }
     Ok(())
 }
@@ -331,6 +351,7 @@ async fn tick(state: &mut State, sets: &mut [Published], dir: &Path) -> Result<(
 /// and published.
 async fn finish(state: &mut State, sets: &mut [Published], dir: &Path) -> Result<()> {
     let mut failed: Option<anyhow::Error> = None;
+    let mut names = Vec::new();
     for p in sets.iter_mut() {
         let name = p.dataset.name();
         let records = p
@@ -348,13 +369,18 @@ async fn finish(state: &mut State, sets: &mut [Published], dir: &Path) -> Result
                 .extend(records),
             Err(e) => {
                 warn!("{e:#}");
+                names.push(name);
                 failed.get_or_insert(e);
             }
         }
     }
-    save(state, sets, dir)?;
-    publish_prepared(state, sets, dir).await?;
-    failed.map_or(Ok(()), Err)
+    save_except(state, sets, dir, &names)?;
+    let published = publish_prepared_except(state, sets, dir, &names).await;
+    match (failed, published) {
+        (None, r) => r,
+        (Some(e), Ok(())) => Err(e),
+        (Some(e), Err(p)) => Err(p.context(format!("after {e:#}"))),
+    }
 }
 
 /// Runs the follower over `sets` (in [`ORDER`]) from `state`, until `opts.to` or until
@@ -933,6 +959,117 @@ mod tests {
         // Nothing left to send: a second resume sends nothing again.
         publish_prepared(&mut state, &sets, &dir).await.unwrap();
         assert_eq!(heads(&out).len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A dataset whose `finish` changes its state, then fails.
+    struct Failing(u32);
+
+    impl Dataset for Failing {
+        fn name(&self) -> &'static str {
+            "blocks1"
+        }
+        fn resume_from(&self) -> u64 {
+            0
+        }
+        fn block<'a>(
+            &'a mut self,
+            _: &'a Block,
+            _: &'a Sink,
+        ) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn finish<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async {
+                self.0 += 1;
+                bail!("not ended")
+            })
+        }
+        fn state(&self) -> serde_json::Value {
+            serde_json::json!({"changes": self.0})
+        }
+        fn tick<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+    }
+
+    /// lc1's own `finish` record, the stub's queue being what its tick returns.
+    struct Finishing(Vec<Prepared>);
+
+    impl Dataset for Finishing {
+        fn name(&self) -> &'static str {
+            "lc1"
+        }
+        fn resume_from(&self) -> u64 {
+            0
+        }
+        fn block<'a>(
+            &'a mut self,
+            _: &'a Block,
+            _: &'a Sink,
+        ) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn finish<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(std::mem::take(&mut self.0)) })
+        }
+        fn state(&self) -> serde_json::Value {
+            serde_json::json!({})
+        }
+        fn tick<'a>(&'a mut self, _: &'a Sink) -> BoxFuture<'a, Result<Vec<Prepared>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_finish_keeps_its_state_and_the_others_finish() {
+        use crate::addr::export::{ExportLog, ExportMeta};
+        let root = std::env::temp_dir().join(format!("follow-finish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("state");
+        std::fs::create_dir_all(&dir).unwrap();
+        let signer =
+            alloy::signers::local::PrivateKeySigner::from_bytes(&B256::repeat_byte(7)).unwrap();
+        let meta = ExportMeta::new(1, signer.address());
+        let sink = |name: &str| {
+            Sink::dir(
+                ExportLog::open(&root.join(name), &meta, None).unwrap(),
+                signer.clone(),
+            )
+        };
+        let mut state = State {
+            chain_id: 1,
+            owner: signer.address(),
+            from: 0,
+            last: None,
+            datasets: BTreeMap::new(),
+        };
+        let record = Prepared::new(B256::repeat_byte(1), vec![1; 10]).unwrap();
+        let mut sets = vec![
+            Published {
+                dataset: Box::new(Failing(0)),
+                sink: sink("blocks1"),
+            },
+            Published {
+                dataset: Box::new(Finishing(vec![record])),
+                sink: sink("lc1"),
+            },
+        ];
+        save(&mut state, &sets, &dir).unwrap();
+
+        let err = finish(&mut state, &mut sets, &dir).await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("finishing blocks1: not ended"),
+            "{err:#}"
+        );
+        // lc1, after blocks1 in the order, still finished and published its record.
+        assert_eq!(heads(&root.join("lc1")).len(), 1);
+        // blocks1's half-changed state was not saved.
+        let saved = State::load(&dir).unwrap().unwrap();
+        assert_eq!(
+            saved.datasets["blocks1"].state,
+            serde_json::json!({"changes": 0})
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

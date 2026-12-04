@@ -46,6 +46,10 @@ pub struct Blocks1<P> {
     publisher: Publisher,
     beacon: BeaconApi,
     blocks: BeaconBlocks,
+    /// Set in [`Self::end`]: the follower no longer races a Ctrl-C against blocks1 there, so
+    /// its waits listen for one themselves. During a block they do not: the follower's own
+    /// Ctrl-C stops after the block.
+    finishing: bool,
 }
 
 impl<P: Provider + Clone + 'static> Blocks1<P> {
@@ -90,7 +94,21 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             end: o.end,
             publisher: Publisher::new(o.chain_id, state)?,
             beacon,
+            finishing: false,
         })
+    }
+
+    /// Resolves on Ctrl-C while blocks1 ends ([`Self::finishing`]), never otherwise. One
+    /// listener for a whole wait, so that a Ctrl-C between two polls is not lost.
+    fn interrupted(&self) -> impl std::future::Future<Output = ()> + use<P> {
+        let finishing = self.finishing;
+        async move {
+            if finishing {
+                let _ = tokio::signal::ctrl_c().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        }
     }
 
     /// The record of `period`, the last block's period, which `next`, a block of a later
@@ -151,6 +169,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             .with_context(|| format!("period {period} is before Capella"))?
             as usize;
         let until = tokio::time::Instant::now() + WAIT;
+        let mut stop = std::pin::pin!(self.interrupted());
         loop {
             match self.beacon.historical_summaries("finalized").await {
                 Ok(s) if s.summaries.len() > index => return Ok(s.summaries[index].0),
@@ -171,8 +190,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             );
             tokio::select! {
                 _ = tokio::time::sleep(POLL) => {}
-                // The follower's own Ctrl-C handling waits for this call: the wait is cut short.
-                _ = tokio::signal::ctrl_c() => bail!("interrupted while waiting"),
+                _ = &mut stop => bail!("interrupted while waiting"),
             }
         }
     }
@@ -180,6 +198,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
     /// The block after `to`, once finalized: it tells whether `to` ends a period.
     async fn next_after(&self, to: u64) -> Result<crate::chain::VerifiedBlock> {
         let until = tokio::time::Instant::now() + WAIT;
+        let mut stop = std::pin::pin!(self.interrupted());
         loop {
             let head = self
                 .provider
@@ -200,8 +219,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
             );
             tokio::select! {
                 _ = tokio::time::sleep(POLL) => {}
-                // The follower's own Ctrl-C handling waits for this call: the wait is cut short.
-                _ = tokio::signal::ctrl_c() => bail!("interrupted while waiting"),
+                _ = &mut stop => bail!("interrupted while waiting"),
             }
         }
     }
@@ -231,6 +249,7 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
     /// The end, when a bounded run has published its last block: the last period's record
     /// and the end record, or an error when `to` does not end a period.
     async fn end(&mut self, sink: &Sink) -> Result<Vec<Prepared>> {
+        self.finishing = true;
         let state = self.publisher.state();
         let (Some(to), Some(last), false) = (self.end, state.last, state.ended) else {
             return Ok(Vec::new());
