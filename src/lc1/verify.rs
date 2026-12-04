@@ -1,0 +1,510 @@
+//! Verifying lc1's objects with Myotis's light-client core ([docs/lc1.md](../../docs/lc1.md),
+//! *Verifying*).
+//!
+//! The follower verifies every object before it writes it, because a record is write-once,
+//! and `lc1-check` walks the published records the way the app will. Both hold a
+//! [`Verifier`]: a light-client store started from a bootstrap whose block root the caller
+//! trusts, carried forward by period and finality updates.
+
+use alloy::primitives::B256;
+use anyhow::{Context, Result, bail, ensure};
+use myotis_consensus::fork::{ForkSchedule, LcFork};
+use myotis_consensus::store::{FinalityOutcome, LightClientProcessor, LightClientStore};
+use myotis_consensus::types::{
+    BeaconBlockHeader, LightClientBootstrap, LightClientFinalityUpdate, LightClientUpdate, SszError,
+};
+
+use super::record::SummariesProof;
+use super::source::ChainSpec;
+
+/// Myotis's fork schedule for `spec`.
+pub fn fork_schedule(spec: &ChainSpec) -> ForkSchedule {
+    let schedule = ForkSchedule::new(spec.slots_per_epoch, &spec.forks);
+    match spec.gloas_epoch {
+        Some(epoch) => schedule.with_gloas_epoch(epoch),
+        None => schedule,
+    }
+}
+
+/// Decodes an object whose wire shape depends on the fork of the slot it is about. The
+/// shape is not marked in the bytes, so both are tried; only the one whose header slot is
+/// in that shape's forks is taken. (Gloas objects are fixed-size, so a pre-Gloas object
+/// never decodes as one.)
+fn decode_shaped<T>(
+    schedule: &ForkSchedule,
+    ssz: &[u8],
+    decode: impl Fn(LcFork, &[u8]) -> Result<T, SszError>,
+    slot: impl Fn(&T) -> u64,
+    what: &str,
+) -> Result<T> {
+    let mut errors = Vec::new();
+    for fork in [LcFork::PreGloas, LcFork::Gloas] {
+        match decode(fork, ssz) {
+            Ok(v) if schedule.lc_fork_at_slot(slot(&v)) == fork => return Ok(v),
+            Ok(v) => errors.push(format!(
+                "{fork:?} shape at slot {}, a slot of another fork",
+                slot(&v)
+            )),
+            Err(e) => errors.push(format!("{fork:?}: {}", e.0)),
+        }
+    }
+    bail!(
+        "{what} of {} bytes does not decode: {}",
+        ssz.len(),
+        errors.join("; ")
+    )
+}
+
+/// What the store learned from a finality update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finality {
+    pub attested_slot: u64,
+    pub signature_slot: u64,
+    pub finalized: BeaconBlockHeader,
+    pub finalized_root: B256,
+    /// The update moved the store's finalized or optimistic header forward.
+    pub advanced: bool,
+}
+
+/// A light-client store and the chain it follows.
+pub struct Verifier {
+    spec: ChainSpec,
+    schedule: ForkSchedule,
+    processor: LightClientProcessor,
+}
+
+impl Verifier {
+    /// Starts from `bootstrap` (SSZ), which must be the bootstrap of the block `root`.
+    pub fn from_bootstrap(spec: &ChainSpec, root: &B256, bootstrap: &[u8]) -> Result<Self> {
+        let schedule = fork_schedule(spec);
+        let b = decode_bootstrap(&schedule, bootstrap)?;
+        let processor = LightClientProcessor::new(
+            LightClientStore::new(spec.slots_per_period()),
+            schedule.clone(),
+            spec.genesis_validators_root.0,
+        );
+        check_bootstrap(&processor, &b, root)?;
+        let mut processor = processor;
+        processor
+            .store
+            .initialize(b.header.clone(), b.current_sync_committee.clone());
+        Ok(Verifier {
+            spec: spec.clone(),
+            schedule,
+            processor,
+        })
+    }
+
+    /// The store, for a state file ([`Verifier::restore`] reads it back).
+    pub fn save(&self) -> Vec<u8> {
+        let s = self
+            .processor
+            .store
+            .snapshot()
+            .expect("a verifier's store is initialized");
+        myotis_consensus::snapshot::serialize(&s, &self.spec.genesis_validators_root.0)
+    }
+
+    /// A verifier with the store [`Verifier::save`] wrote, for the same chain.
+    pub fn restore(spec: &ChainSpec, saved: &[u8]) -> Result<Self> {
+        let s = myotis_consensus::snapshot::deserialize(saved, &spec.genesis_validators_root.0)
+            .context("not a saved light-client store of this chain")?;
+        let schedule = fork_schedule(spec);
+        let mut processor = LightClientProcessor::new(
+            LightClientStore::new(spec.slots_per_period()),
+            schedule.clone(),
+            spec.genesis_validators_root.0,
+        );
+        processor.store.restore(s);
+        Ok(Verifier {
+            spec: spec.clone(),
+            schedule,
+            processor,
+        })
+    }
+
+    pub fn spec(&self) -> &ChainSpec {
+        &self.spec
+    }
+
+    /// Runs `f` on the store, and puts the store back as it was if `f` fails: a rejected
+    /// object leaves no trace, not even a committee rotation done before its check.
+    fn atomically<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let saved = self
+            .processor
+            .store
+            .snapshot()
+            .expect("a verifier's store is initialized");
+        let result = f(self);
+        if result.is_err() {
+            self.processor.store.restore(saved);
+        }
+        result
+    }
+
+    /// The period of the committee the store holds as current.
+    pub fn period(&self) -> u64 {
+        self.processor.store.current_period()
+    }
+
+    pub fn finalized_slot(&self) -> u64 {
+        self.processor.store.finalized_slot()
+    }
+
+    /// The newest finalized header and its block root.
+    pub fn finalized(&self) -> Option<(BeaconBlockHeader, B256)> {
+        let h = &self.processor.store.finalized_header()?.beacon;
+        Some((h.clone(), B256::from(h.hash_tree_root())))
+    }
+
+    /// Applies the best update of `period`: the store moves to that period (its committee
+    /// being the one the store held as next) and learns the committee after it. An update
+    /// attested or signed in another period is refused. Returns the attested slot.
+    pub fn apply_update(&mut self, period: u64, ssz: &[u8]) -> Result<u64> {
+        self.atomically(|v| v.apply_update_inner(period, ssz))
+    }
+
+    fn apply_update_inner(&mut self, expected: u64, ssz: &[u8]) -> Result<u64> {
+        let u = decode_shaped(
+            &self.schedule,
+            ssz,
+            LightClientUpdate::decode_for,
+            |u| u.attested_header.beacon.slot,
+            "a light-client update",
+        )?;
+        let attested = u.attested_header.beacon.slot;
+        let period = self.spec.period_of(attested);
+        ensure!(
+            period == expected,
+            "the update for period {expected} is attested at slot {attested}, in period {period}"
+        );
+        ensure!(
+            period == self.period() || period == self.period() + 1,
+            "an update of period {period}, the store is at {}",
+            self.period()
+        );
+        ensure!(
+            period == self.period() || self.processor.store.next_sync_committee().is_some(),
+            "an update of period {period} before the update of period {} that names its \
+             committee",
+            self.period()
+        );
+        // Committee `period` alone verifies the record: an update signed in the next
+        // period needs the committee it names.
+        let signed = self.spec.period_of(u.signature_slot);
+        ensure!(
+            signed == period,
+            "the update for period {period} is signed at slot {}, in period {signed}",
+            u.signature_slot
+        );
+        // Rotate to the update's period first, as Myotis's sync loop does between
+        // updates; its next committee is then the one after.
+        self.processor.store.force_rotate_if_past_period(attested);
+        ensure!(
+            self.processor.process_update(&u),
+            "the update of period {period} does not verify"
+        );
+        ensure!(
+            self.processor.store.next_sync_committee().is_some(),
+            "the update of period {period} did not name the next committee"
+        );
+        Ok(attested)
+    }
+
+    /// Verifies a finality update against the store and applies it if it is newer.
+    #[cfg(test)]
+    pub fn apply_finality(&mut self, ssz: &[u8]) -> Result<Finality> {
+        self.atomically(|v| v.apply_finality_inner(None, ssz))
+    }
+
+    /// The finality record of epoch `e` read at the clock slot `now`: a finality update
+    /// attested in epoch `e` or later and not after `now`, verified against the store and
+    /// applied if it is newer. Any other is refused before it reaches the store. The
+    /// attested slot is the one the committee signs: `signature_slot` is not signed, and
+    /// can be moved within its period and fork without the update failing.
+    pub fn apply_finality_of(&mut self, e: u64, now: u64, ssz: &[u8]) -> Result<Finality> {
+        self.atomically(|v| v.apply_finality_inner(Some((e, now)), ssz))
+    }
+
+    fn apply_finality_inner(&mut self, window: Option<(u64, u64)>, ssz: &[u8]) -> Result<Finality> {
+        let u = decode_finality(&self.schedule, ssz)?;
+        let attested = u.attested_header.beacon.slot;
+        if let Some((e, now)) = window {
+            ensure!(
+                self.spec.epoch_of(attested) >= e,
+                "the finality update is attested at slot {attested}, before epoch {e}"
+            );
+            ensure!(
+                attested <= now,
+                "the finality update is attested at slot {attested}, after the clock's {now}"
+            );
+        }
+        // The outcomes that mean "verified" are named: one a later Myotis adds has to be
+        // looked at here before its update's fields count as verified.
+        let advanced = match self.processor.apply_finality_update(&u) {
+            FinalityOutcome::Advanced => true,
+            FinalityOutcome::Stale => false,
+            FinalityOutcome::Rejected => bail!(
+                "the finality update signed at slot {} does not verify",
+                u.signature_slot
+            ),
+        };
+        let finalized = u.finalized_header.beacon.clone();
+        Ok(Finality {
+            attested_slot: u.attested_header.beacon.slot,
+            signature_slot: u.signature_slot,
+            finalized_root: B256::from(finalized.hash_tree_root()),
+            finalized,
+            advanced,
+        })
+    }
+
+    /// Checks a summaries record of `period`: its finality update verifies, finalizes a
+    /// header in `period`, and the list with its branch reaches that header's state root
+    /// with one entry for each period since Capella. Returns the finality update inside:
+    /// its finalized header's root is the block the period's bootstrap record is for.
+    pub fn check_summaries(&mut self, period: u64, proof: &SummariesProof) -> Result<Finality> {
+        self.atomically(|v| v.check_summaries_inner(period, proof))
+    }
+
+    fn check_summaries_inner(&mut self, period: u64, proof: &SummariesProof) -> Result<Finality> {
+        let f = self.apply_finality_inner(None, &proof.finality_update)?;
+        ensure!(
+            !self.spec.is_gloas(f.finalized.slot),
+            "the summaries of a Gloas state (slot {}) are not specified yet",
+            f.finalized.slot
+        );
+        ensure!(
+            self.spec.period_of(f.finalized.slot) == period,
+            "the summaries of period {period} prove the state at slot {}, in period {}",
+            f.finalized.slot,
+            self.spec.period_of(f.finalized.slot)
+        );
+        proof.check_count(period, self.spec.capella_period())?;
+        ensure!(
+            proof.state_root() == B256::from(f.finalized.state_root),
+            "the historical summaries do not reach the state root of slot {}",
+            f.finalized.slot
+        );
+        Ok(f)
+    }
+
+    /// Checks a bootstrap of the block `root` without changing the store.
+    pub fn check_bootstrap(&self, root: &B256, ssz: &[u8]) -> Result<u64> {
+        let b = decode_bootstrap(&self.schedule, ssz)?;
+        check_bootstrap(&self.processor, &b, root)?;
+        Ok(b.header.beacon.slot)
+    }
+}
+
+fn decode_bootstrap(schedule: &ForkSchedule, ssz: &[u8]) -> Result<LightClientBootstrap> {
+    decode_shaped(
+        schedule,
+        ssz,
+        LightClientBootstrap::decode_for,
+        |b| b.header.beacon.slot,
+        "a bootstrap",
+    )
+}
+
+fn decode_finality(schedule: &ForkSchedule, ssz: &[u8]) -> Result<LightClientFinalityUpdate> {
+    decode_shaped(
+        schedule,
+        ssz,
+        LightClientFinalityUpdate::decode_for,
+        |u| u.attested_header.beacon.slot,
+        "a finality update",
+    )
+}
+
+fn check_bootstrap(
+    processor: &LightClientProcessor,
+    b: &LightClientBootstrap,
+    root: &B256,
+) -> Result<()> {
+    let actual = B256::from(b.header.beacon.hash_tree_root());
+    ensure!(
+        actual == *root,
+        "the bootstrap is for block {actual}, not {root}"
+    );
+    if let Err(e) = processor.verify_bootstrap(b) {
+        bail!("the bootstrap of {root} does not verify: {e:?}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lc1::source::split_updates;
+    use serde_json::Value;
+
+    fn testdata(name: &str) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/testdata/lc1/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    fn mainnet() -> ChainSpec {
+        let config: Value = serde_json::from_slice(&testdata("spec-mainnet.json")).unwrap();
+        let genesis = serde_json::json!({
+            "genesis_time": "1606824023",
+            "genesis_validators_root": "0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95",
+        });
+        ChainSpec::from_json(&config["data"], &genesis).unwrap()
+    }
+
+    fn finality(ssz: &[u8]) -> LightClientFinalityUpdate {
+        decode_finality(&fork_schedule(&mainnet()), ssz).unwrap()
+    }
+
+    const ROOT_1925: &str = "0x3a7148994e64106d40403b4639a49f6a8f1da5cec1b26051ec38459c73666839";
+
+    fn start() -> Verifier {
+        let root: B256 = ROOT_1925.parse().unwrap();
+        Verifier::from_bootstrap(
+            &mainnet(),
+            &root,
+            &testdata("bootstrap-mainnet-0x3a714899.ssz"),
+        )
+        .unwrap()
+    }
+
+    /// Mainnet, measured 2026-12-03: from the finalized block of period 1,925's update,
+    /// through the updates of 1,925 and 1,926, to the finality update of slot 15,788,992
+    /// in period 1,927 and its historical summaries.
+    #[test]
+    fn walks_from_a_checkpoint_to_the_summaries() {
+        let mut v = start();
+        assert_eq!(v.period(), 1925);
+        assert_eq!(v.finalized_slot(), 15_769_600);
+        let updates = split_updates(&testdata("updates-mainnet-1925-1926.bin")).unwrap();
+        assert_eq!(v.apply_update(1925, &updates[0]).unwrap(), 15_769_667);
+        assert_eq!(v.apply_update(1926, &updates[1]).unwrap(), 15_777_875);
+        assert_eq!(v.period(), 1926);
+        // A saved store carries on where it was.
+        let mut v = Verifier::restore(&mainnet(), &v.save()).unwrap();
+        assert_eq!(v.period(), 1926);
+        let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
+        let root = v.check_summaries(1927, &proof).unwrap().finalized_root;
+        assert_eq!(
+            root.to_string(),
+            "0x5e82a5a6d5933f32454a3caff6cffa33f60f39c7178d058bda2d61d0cfb43ef2"
+        );
+        assert_eq!(v.finalized_slot(), 15_788_992);
+        assert_eq!(v.period(), 1927);
+        // The same proof does not pass as another period's.
+        assert!(v.check_summaries(1928, &proof).is_err());
+    }
+
+    /// The publisher at a period boundary: finality carries the store into period 1,927
+    /// before the update of 1,927 arrives (mainnet, measured 2026-12-04), whose finalized
+    /// header is older than the store's.
+    #[test]
+    fn applies_an_update_to_a_store_already_in_its_period() {
+        let updates = split_updates(&testdata("updates-mainnet-1925-1926.bin")).unwrap();
+        let mut v = start();
+        v.apply_update(1925, &updates[0]).unwrap();
+        v.apply_update(1926, &updates[1]).unwrap();
+        let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
+        v.apply_finality(&proof.finality_update).unwrap();
+        assert_eq!(v.period(), 1927);
+        let finalized = v.finalized_slot();
+        let update = split_updates(&testdata("updates-mainnet-1927.bin")).unwrap();
+        assert_eq!(update.len(), 1);
+        let attested = v.apply_update(1927, &update[0]).unwrap();
+        assert_eq!(mainnet().period_of(attested), 1927);
+        assert_eq!(v.period(), 1927);
+        assert!(v.finalized_slot() >= finalized);
+    }
+
+    #[test]
+    fn rejects_a_bootstrap_for_another_root() {
+        let wrong = B256::repeat_byte(1);
+        assert!(
+            Verifier::from_bootstrap(
+                &mainnet(),
+                &wrong,
+                &testdata("bootstrap-mainnet-0x3a714899.ssz")
+            )
+            .is_err()
+        );
+        // The committee branch: after the header's offset (4) and the committee (24,624).
+        let mut tampered = testdata("bootstrap-mainnet-0x3a714899.ssz");
+        tampered[4 + 24_624 + 5] ^= 1;
+        let root: B256 = ROOT_1925.parse().unwrap();
+        assert!(Verifier::from_bootstrap(&mainnet(), &root, &tampered).is_err());
+    }
+
+    #[test]
+    fn rejects_updates_out_of_order_or_tampered() {
+        let updates = split_updates(&testdata("updates-mainnet-1925-1926.bin")).unwrap();
+        // 1,926 before 1,925: the store has no committee for period 1,926 yet.
+        assert!(start().apply_update(1926, &updates[1]).is_err());
+        // The aggregate signature: the 96 bytes before the signature slot, which ends the
+        // fixed part where the attested header's offset points.
+        let mut v = start();
+        let mut bad = updates[0].clone();
+        let header_at = u32::from_le_bytes(bad[..4].try_into().unwrap()) as usize;
+        bad[header_at - 8 - 50] ^= 1;
+        let err = v.apply_update(1925, &bad).unwrap_err().to_string();
+        assert!(err.contains("does not verify"), "{err}");
+        // An update signed in the next period: committee 1,925 alone cannot verify it.
+        let mut late = updates[0].clone();
+        late[header_at - 8..header_at].copy_from_slice(&(1926 * 8192u64).to_le_bytes());
+        let err = v.apply_update(1925, &late).unwrap_err().to_string();
+        assert!(err.contains("in period 1926"), "{err}");
+        // An update served for the wrong period is refused, and leaves no trace.
+        assert!(v.apply_update(1926, &updates[0]).is_err());
+        // Nothing of the rejected updates stays: the genuine one still applies.
+        assert_eq!(v.period(), 1925);
+        v.apply_update(1925, &updates[0]).unwrap();
+        // A finality update attested before the epoch it is filed under, also with its
+        // signature slot (which is not signed) moved into that epoch.
+        let mut v = start();
+        v.apply_update(1925, &updates[0]).unwrap();
+        v.apply_update(1926, &updates[1]).unwrap();
+        let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
+        let fin = &proof.finality_update;
+        let attested = finality(fin).attested_header.beacon.slot;
+        let late = mainnet().epoch_of(attested) + 1;
+        let now = (late + 1) * 32;
+        let mut relabelled = fin.clone();
+        relabelled[392..400].copy_from_slice(&(late * 32).to_le_bytes());
+        assert_eq!(finality(&relabelled).signature_slot, late * 32);
+        for ssz in [fin, &relabelled] {
+            let err = v.apply_finality_of(late, now, ssz).unwrap_err().to_string();
+            assert!(err.contains("before epoch"), "{err}");
+        }
+        // Nor one attested after the clock.
+        let err = v
+            .apply_finality_of(late - 1, attested - 1, fin)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("after the clock"), "{err}");
+        assert_eq!(v.period(), 1926);
+        assert_eq!(v.finalized_slot(), 15_777_792);
+        let f = v.apply_finality_of(late - 1, attested, fin).unwrap();
+        assert_eq!(f.attested_slot, attested);
+        // A finality update of period 1,927 without the walk through 1,926.
+        let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
+        assert!(start().apply_finality(&proof.finality_update).is_err());
+    }
+
+    #[test]
+    fn rejects_summaries_that_do_not_reach_the_state_root() {
+        let updates = split_updates(&testdata("updates-mainnet-1925-1926.bin")).unwrap();
+        let mut v = start();
+        v.apply_update(1925, &updates[0]).unwrap();
+        v.apply_update(1926, &updates[1]).unwrap();
+        let mut proof =
+            SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
+        proof.summaries[0].0 = B256::ZERO;
+        assert!(v.check_summaries(1927, &proof).is_err());
+        // The rejected record left the store in period 1,926.
+        assert_eq!(v.period(), 1926);
+        assert_eq!(v.finalized_slot(), 15_777_792);
+    }
+}

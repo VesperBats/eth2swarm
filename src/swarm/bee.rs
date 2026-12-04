@@ -420,11 +420,27 @@ impl Bee {
             .await
     }
 
+    /// Raw chunk data at `address`, or `None` if the node answered 404 to every attempt
+    /// (no such chunk it could find). Any other failure is an error.
+    pub async fn get_chunk_if_any(&self, address: &B256) -> Result<Option<Vec<u8>>> {
+        self.get_or_404(&format!("chunks/{}", hex::encode(address)), 4096 + 105)
+            .await
+    }
+
     async fn get_with_retry(&self, path: &str, max_len: usize) -> Result<Vec<u8>> {
+        match self.get_or_404(path, max_len).await? {
+            Some(body) => Ok(body),
+            None => bail!("GET {} failed: 404 Not Found", self.url(path)?),
+        }
+    }
+
+    async fn get_or_404(&self, path: &str, max_len: usize) -> Result<Option<Vec<u8>>> {
         let url = self.url(path)?;
+        let mut not_found = false;
         let mut last = String::new();
         for attempt in 0..self.retries {
             backoff(attempt).await;
+            not_found = false;
             let resp = match self.http.get(url.clone()).send().await {
                 Ok(r) => r,
                 Err(e) => {
@@ -435,7 +451,7 @@ impl Bee {
             let status = resp.status();
             if status.is_success() {
                 match read_capped(resp, max_len).await {
-                    Ok(body) => return Ok(body),
+                    Ok(body) => return Ok(Some(body)),
                     // Oversized is the content's fault: retrying cannot help.
                     Err(ReadError::TooLarge(max)) => {
                         bail!("GET {url}: response exceeds {max} bytes")
@@ -447,10 +463,14 @@ impl Bee {
                     }
                 }
             }
+            not_found = status.as_u16() == 404;
             last = format!("{status}: {}", error_body(resp).await);
-            if !(status.as_u16() == 404 || status.is_server_error()) {
+            if !(not_found || status.is_server_error()) {
                 break;
             }
+        }
+        if not_found {
+            return Ok(None);
         }
         bail!("GET {url} failed: {last}")
     }

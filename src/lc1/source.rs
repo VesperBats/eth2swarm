@@ -17,7 +17,7 @@ const SSZ: &str = "application/octet-stream";
 
 /// The most bytes read for one light-client object: an update or a bootstrap is about
 /// 27 KB, a finality update about 2 KB. The node is untrusted, so no body is read whole.
-const OBJECT_MAX: usize = 1 << 16;
+pub(crate) const OBJECT_MAX: usize = 1 << 16;
 /// The most period updates asked for in one request.
 const UPDATES_MAX: u64 = 128;
 /// The most bytes of a JSON answer: the chain spec is about 9 KB; the summaries are under
@@ -165,6 +165,12 @@ impl ChainSpec {
 
     pub fn period_of(&self, slot: u64) -> u64 {
         slot / self.slots_per_period()
+    }
+
+    /// Whether `slot` is in Gloas, whose summaries records are not specified yet.
+    pub fn is_gloas(&self, slot: u64) -> bool {
+        self.gloas_epoch
+            .is_some_and(|gloas| self.epoch_of(slot) >= gloas)
     }
 
     /// The period where `historical_summaries` entry 0 belongs.
@@ -433,6 +439,7 @@ mod tests {
         let s = ChainSpec::from_json(&config, &genesis).unwrap();
         assert_eq!(s.forks, vec![(0, [1, 0, 0, 0]), (256, [5, 0, 0, 0])]);
         assert_eq!(s.gloas_epoch, None);
+        assert!(!s.is_gloas(u64::MAX));
         assert_eq!(s.capella_period(), 0);
 
         // A node's numbers whose period length overflows u64 are refused.
