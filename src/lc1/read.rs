@@ -111,6 +111,11 @@ pub async fn check(
         }
     }
 
+    // The summaries are checked on the store as the period walk left it: the newest
+    // finality record may rotate it to a committee that no longer verifies the records of
+    // the period before.
+    let mut walked = Verifier::restore(spec, &v.save())?;
+
     let now_epoch = spec.epoch_of(now_slot);
     // The newest finality record that verifies. One that is missing, or signed by a
     // committee the store does not hold yet (the last update not published), is skipped
@@ -118,7 +123,7 @@ pub async fn check(
     for e in (now_epoch.saturating_sub(FINALITY_STEP_BACK)..now_epoch).rev() {
         let found = async {
             let (_, update) = reader.object(Kind::Finality, e).await?;
-            v.apply_finality(&update)
+            v.apply_finality_of(e, &update)
         };
         match found.await {
             Ok(f) => {
@@ -139,33 +144,47 @@ pub async fn check(
         );
     }
 
-    for p in [now_period, now_period.saturating_sub(1)] {
-        let found = async {
-            let (_, data) = reader.object(Kind::Summaries, p).await?;
-            let proof = SummariesProof::decode(&data)?;
-            let block = v.check_summaries(p, &proof)?;
-            anyhow::Ok((proof.summaries.len() as u64, block))
-        };
-        let (closed, block) = match found.await {
-            Ok(found) => found,
-            Err(err) => {
-                log(format!("summaries {p}: skipped, {err:#}"));
-                continue;
-            }
-        };
-        walk.summaries_period = Some(p);
-        walk.closed_periods = closed;
-        log(format!(
-            "summaries {p}: {closed} closed periods, proven at block {block}"
-        ));
-        let (_, bootstrap) = reader.object(Kind::Bootstrap, p).await?;
-        let slot = v.check_bootstrap(&block, &bootstrap)?;
-        walk.bootstrap_slot = Some(slot);
-        log(format!("bootstrap {p}: block {block} at slot {slot}"));
-        break;
-    }
-    if walk.summaries_period.is_none() {
-        bail!("no summaries record verifies for period {now_period} or the one before");
+    // A Gloas state's summaries record is not specified yet: a publisher writes none.
+    let (h, _) = v.finalized().context("the store has no finalized header")?;
+    if spec.is_gloas(h.slot) {
+        log("summaries: none for a Gloas state yet".to_string());
+    } else {
+        for p in [now_period, now_period.saturating_sub(1)] {
+            // A record and its bootstrap are checked as a pair: either failing steps back
+            // to the period before.
+            let before = walked.save();
+            let found = async {
+                let (_, data) = reader.object(Kind::Summaries, p).await?;
+                let proof = SummariesProof::decode(&data)?;
+                // Atomic: a record that fails leaves `walked` as it was for the next one.
+                let block = walked.check_summaries(p, &proof)?;
+                let (_, bootstrap) = reader.object(Kind::Bootstrap, p).await?;
+                let slot = walked
+                    .check_bootstrap(&block, &bootstrap)
+                    .context("its bootstrap")?;
+                anyhow::Ok((proof.summaries.len() as u64, block, slot))
+            };
+            let (closed, block, slot) = match found.await {
+                Ok(found) => found,
+                Err(err) => {
+                    // Its summaries may have verified and moved the store: back to before.
+                    walked = Verifier::restore(spec, &before)?;
+                    log(format!("summaries {p}: skipped, {err:#}"));
+                    continue;
+                }
+            };
+            walk.summaries_period = Some(p);
+            walk.closed_periods = closed;
+            walk.bootstrap_slot = Some(slot);
+            log(format!(
+                "summaries {p}: {closed} closed periods, proven at block {block}"
+            ));
+            log(format!("bootstrap {p}: block {block} at slot {slot}"));
+            break;
+        }
+        if walk.summaries_period.is_none() {
+            bail!("no summaries record verifies for period {now_period} or the one before");
+        }
     }
 
     let (h, r) = v.finalized().context("the store has no finalized header")?;
@@ -267,6 +286,8 @@ mod tests {
             (Kind::Update, 1925, 15_769_667, updates[0].as_slice()),
             (Kind::Update, 1926, 15_777_875, updates[1].as_slice()),
             (Kind::Finality, e, sig_slot, fin.as_slice()),
+            // The same update filed one epoch later: signed before that epoch, so stale.
+            (Kind::Finality, e + 1, sig_slot, fin.as_slice()),
             (Kind::Summaries, 1927, 15_788_992, summaries.as_slice()),
         ];
         for (kind, key, slot, object) in publications {
@@ -276,6 +297,7 @@ mod tests {
                 Publication::new(&spec, kind, key, slot, object).unwrap(),
             );
         }
+        let without_bootstrap = chunks.clone();
         let later_bootstrap = testdata("bootstrap-mainnet-0x5e82a5a6.ssz");
         store(
             &mut chunks,
@@ -294,9 +316,9 @@ mod tests {
                 .parse()
                 .unwrap(),
         );
-        // Two epochs on: the finality record of the last finished epoch is missing and the
-        // reader steps back one.
-        let now = (e + 2) * spec.slots_per_epoch;
+        // Three epochs on: the finality record of the last finished epoch is missing, the
+        // one before is stale, and the reader steps back to the one of epoch `e`.
+        let now = (e + 3) * spec.slots_per_epoch;
         let mut lines = Vec::new();
         let walk = check(&reader, &spec, anchor, now, &mut |l| lines.push(l))
             .await
@@ -307,10 +329,31 @@ mod tests {
         assert_eq!(walk.closed_periods, 1927 - 758);
         assert_eq!(walk.bootstrap_slot, Some(15_788_992));
         assert_eq!(walk.finalized_slot, 15_788_992);
-        // Bootstrap, two updates, the missing finality record skipped, the one found, the
-        // summaries and their bootstrap.
-        assert_eq!(lines.len(), 7, "{lines:#?}");
-        assert!(lines[3].starts_with(&format!("finality {}: skipped", e + 1)));
+        // Bootstrap, two updates, the missing and the stale finality records skipped, the
+        // one found, the summaries and their bootstrap.
+        assert_eq!(lines.len(), 8, "{lines:#?}");
+        assert!(lines[3].starts_with(&format!("finality {}: skipped", e + 2)));
+        assert!(lines[4].starts_with(&format!("finality {}: skipped", e + 1)));
+        assert!(lines[4].contains("before epoch"), "{}", lines[4]);
+
+        // Summaries without their bootstrap: the pair is skipped, and with no summaries of
+        // the period before there is nothing to fall back on.
+        let unpaired = Reader {
+            bee: serve(Arc::new(without_bootstrap)).await,
+            ..reader.clone()
+        };
+        let mut lines = Vec::new();
+        let err = check(&unpaired, &spec, anchor, now, &mut |l| lines.push(l))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no summaries record verifies"), "{err}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("summaries 1927: skipped")),
+            "{lines:#?}"
+        );
 
         // Another owner's records are not this publisher's.
         let other = Reader {
@@ -323,7 +366,7 @@ mod tests {
                 .is_err()
         );
         // Too far on: no finality record in the epochs a reader steps back.
-        let late = (e + 1 + FINALITY_STEP_BACK + 1) * spec.slots_per_epoch;
+        let late = (e + 2 + FINALITY_STEP_BACK + 1) * spec.slots_per_epoch;
         let err = check(&reader, &spec, anchor, late, &mut |_| {})
             .await
             .unwrap_err()

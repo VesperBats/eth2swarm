@@ -213,7 +213,25 @@ impl Verifier {
 
     /// Verifies a finality update against the store and applies it if it is newer.
     pub fn apply_finality(&mut self, ssz: &[u8]) -> Result<Finality> {
+        self.atomically(|v| v.apply_finality_inner(None, ssz))
+    }
+
+    /// The finality record of epoch `e`: a finality update signed in epoch `e` or later,
+    /// applied as [`Self::apply_finality`]. An older one is refused before it reaches the
+    /// store.
+    pub fn apply_finality_of(&mut self, e: u64, ssz: &[u8]) -> Result<Finality> {
+        self.atomically(|v| v.apply_finality_inner(Some(e), ssz))
+    }
+
+    fn apply_finality_inner(&mut self, epoch: Option<u64>, ssz: &[u8]) -> Result<Finality> {
         let u = decode_finality(&self.schedule, ssz)?;
+        if let Some(e) = epoch {
+            ensure!(
+                self.spec.epoch_of(u.signature_slot) >= e,
+                "the finality update is signed at slot {}, before epoch {e}",
+                u.signature_slot
+            );
+        }
         let outcome = self.processor.apply_finality_update(&u);
         ensure!(
             !matches!(outcome, FinalityOutcome::Rejected),
@@ -239,7 +257,7 @@ impl Verifier {
     }
 
     fn check_summaries_inner(&mut self, period: u64, proof: &SummariesProof) -> Result<B256> {
-        let f = self.apply_finality(&proof.finality_update)?;
+        let f = self.apply_finality_inner(None, &proof.finality_update)?;
         ensure!(
             !self.spec.is_gloas(f.finalized.slot),
             "the summaries of a Gloas state (slot {}) are not specified yet",
@@ -327,6 +345,12 @@ mod tests {
         ChainSpec::from_json(&config["data"], &genesis).unwrap()
     }
 
+    fn finality_signature_slot(ssz: &[u8]) -> u64 {
+        decode_finality(&fork_schedule(&mainnet()), ssz)
+            .unwrap()
+            .signature_slot
+    }
+
     const ROOT_1925: &str = "0x3a7148994e64106d40403b4639a49f6a8f1da5cec1b26051ec38459c73666839";
 
     fn start() -> Verifier {
@@ -407,6 +431,24 @@ mod tests {
         // Nothing of the rejected updates stays: the genuine one still applies.
         assert_eq!(v.period(), 1925);
         v.apply_update(1925, &updates[0]).unwrap();
+        // A finality update signed before the epoch it is filed under.
+        let mut v = start();
+        v.apply_update(1925, &updates[0]).unwrap();
+        v.apply_update(1926, &updates[1]).unwrap();
+        let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
+        let signed = finality_signature_slot(&proof.finality_update);
+        let late = mainnet().epoch_of(signed) + 1;
+        let err = v
+            .apply_finality_of(late, &proof.finality_update)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("before epoch"), "{err}");
+        assert_eq!(v.period(), 1926);
+        assert_eq!(v.finalized_slot(), 15_777_792);
+        let f = v
+            .apply_finality_of(late - 1, &proof.finality_update)
+            .unwrap();
+        assert_eq!(f.signature_slot, signed);
         // A finality update of period 1,927 without the walk through 1,926.
         let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
         assert!(start().apply_finality(&proof.finality_update).is_err());

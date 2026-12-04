@@ -343,8 +343,9 @@ enum Command {
         /// record, as an app release ships it.
         #[arg(long, value_parser = parse_lc1_anchor)]
         anchor: (u64, B256),
-        /// A beacon node, read for the chain's parameters only (forks, genesis, slot times):
-        /// a wrong answer makes the walk fail, never pass.
+        /// A beacon node, read for the chain's parameters only (forks, genesis, slot times).
+        /// Its records it cannot forge, but it is trusted for the clock: a wrong genesis
+        /// time or slot length moves which finality records count as current.
         #[arg(long, env = "ETH2SWARM_BEACON")]
         beacon: Url,
     },

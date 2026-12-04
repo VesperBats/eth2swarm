@@ -10,7 +10,7 @@
 use alloy::primitives::B256;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use super::record::{Kind, Object, Record, SummariesProof, identifier};
 use super::source::{BeaconApi, ChainSpec};
@@ -165,7 +165,13 @@ impl Publisher {
             "{} updates served for period {p}",
             updates.len()
         );
-        let slot = self.verifier.apply_update(p, &updates[0])?;
+        // Served but refused is not a wait: this period's update has to be looked at, and
+        // until it is no later record is written (the records after it need its
+        // committee).
+        let slot = self
+            .verifier
+            .apply_update(p, &updates[0])
+            .inspect_err(|e| error!("lc1: the update served for period {p} is refused: {e:#}"))?;
         let spec = self.spec();
         info!("lc1: update {p}, attested at slot {slot}");
         Publication::new(spec, Kind::Update, p, slot, &updates[0])
@@ -175,14 +181,9 @@ impl Publisher {
     /// period the update's finalized header newly reaches.
     async fn finality(&mut self, e: u64) -> Result<Vec<Publication>> {
         let update = self.api.finality_update().await?;
-        let f = self.verifier.apply_finality(&update)?;
+        // An update signed before epoch `e`: the beacon node is behind.
+        let f = self.verifier.apply_finality_of(e, &update)?;
         let spec = self.spec().clone();
-        ensure!(
-            spec.epoch_of(f.signature_slot) >= e,
-            "the newest finality update is signed at slot {}, before epoch {e}: the beacon \
-             node is behind",
-            f.signature_slot
-        );
         let mut out = vec![Publication::new(
             &spec,
             Kind::Finality,
