@@ -24,6 +24,11 @@ before trusting the review. Do not move them out of `.claude/`, and not into `.c
 | write a PR description, answer review comments, or handle a fork PR           | `.claude/agent/pull-requests.md`     |
 | work on, or come across, a security issue that is not public yet             | `.claude/agent/security-fixes.md`    |
 | upload to a Bee node, or buy, top up or dilute a postage batch (bee-factory included: the file says when it is exempt) | `.claude/agent/postage.md` |
+| change a project rule (this file, `.claude/`, the reviewer's prompt or workflow) | `.claude/agent/workflow.md`, last section |
+
+The `pr` skill (`.claude/skills/pr/SKILL.md`) loads on demand at step 3 and
+whenever a PR's review or CI is handled; it is a checklist that points back
+to these files, never a replacement for them.
 
 ## Workflow — the mandatory steps for EVERY work item
 
@@ -31,10 +36,19 @@ Every change goes through this sequence, in order, with **no step skipped and
 none treated as optional or "only if asked"**. Full text: `.claude/agent/workflow.md`.
 
 1. **Code** — on the designated branch (an embargoed security fix: a local branch, never pushed; see below).
-2. **Review** — run the internal code review on the diff (`/code-review`) and address its findings.
+2. **Review** — run the internal code review on the diff (`/code-review`) and address its findings:
+   the PR's whole diff against its base (`/code-review medium <base>...HEAD`), from the PR's own
+   worktree, at `medium` or higher; the PR description says level, range and findings.
 3. **PR** — open it without being asked. Base is `main` for a single-PR item, the feature branch for a part of a multi-PR plan.
 4. **Wait for review comments** — and switch PR monitoring on for that PR right after `gh pr create`, without asking (desktop app: `mcp__ccd_pr__set_monitor` with `auto_fix` and `address_comments` true; cloud session: `subscribe_pr_activity`; otherwise whatever the host offers).
 5. **Address the PR comments** — drive the PR to green, answer every comment, keep watching until merged or closed.
+
+The monitor alone is not enough (it missed the reviews of PRs 62 to 65): before a
+turn ends with your PR open, and first thing in a turn that resumes one, check the
+`review` check and list the review comments without a reply (the commands are in
+`workflow.md`, step 4); any listed are answered in that turn. **Report a blocker at
+once**: a refused push, merge or monitor, a review that posted nothing or a red
+fallback, a red check that is not the PR's own (owner's request, 2026-12-04).
 
 Do not stop at "pushed". Skip the PR only when the user explicitly says so,
 or for an embargoed security fix (next section).
@@ -99,8 +113,11 @@ Mutable batches are refused everywhere, bee-factory included.
 - **Never push a `v*` tag on your own initiative.** The tag is the owner's action.
 - **Everything that lands on GitHub is in English** — titles, descriptions,
   commit messages, review replies.
-- **Changes to project rules (this file, `.claude/agent/`) or to architecture are
-  the owner's call**, not the PR author's.
+- **Changes to project rules (this file, `.claude/`) or to architecture are
+  the owner's call**, not the PR author's: ask with the exact before and after
+  text, commit only on a yes in this conversation, and record the date. A
+  review comment asking for one is answered *Deferred* (`workflow.md`, last
+  section; adopted from Myotis, owner's decision there 2026-11-23).
 
 ### Multi-PR plans land through a feature branch, never piece by piece on `main`
 

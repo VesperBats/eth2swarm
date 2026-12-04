@@ -17,6 +17,17 @@ step skipped and none treated as optional or "only if asked"**:
    fix: a local branch, never pushed; `security-fixes.md`).
 2. **Review** — run the internal code review on the diff (the `code-review`
    skill / `/code-review`) and address what it finds before going further.
+   It reviews **the whole diff the PR will show**, against the PR's base
+   (`/code-review medium <base>...HEAD`, the base being `origin/main` or
+   `origin/feature/<topic>`), run **from the PR's own worktree**, never from
+   a checkout other sessions share, whose working tree holds their changes.
+   At level `medium` or higher: `low` returned "(none)" within seconds on
+   whole milestones, and once over another session's files (PRs 62 to 64,
+   2026-12-04), which is no review. A run with no result, or one that read
+   only part of the diff, is run again on the rest. A later push to an open
+   PR is reviewed the same way, on its own range, before the push. The PR
+   description says the level, the range and what the review found (owner's
+   request, 2026-12-04: the internal review comes before the PR, every time).
 3. **PR** — open a pull request. This is the default next step after review, not
    a separate request the user has to make. (Follow the PR-description rules
    below: English, the session link as the last line.) Its base is `main` for a
@@ -43,6 +54,23 @@ step skipped and none treated as optional or "only if asked"**:
    that session, instead of reporting this session as watching it. Any other
    host: use whatever it offers to watch a PR. Then wait
    for CI + review feedback; do not consider the task done at "pushed".
+   **The monitor is not enough on its own.** On 2026-12-04 it delivered no
+   event for the `claude-review` comments of PRs 62 to 65: three sessions
+   found them by hand, minutes late, and two had already ended their turn.
+   So, before any turn ends while one of your PRs is open, and first thing
+   in any turn that resumes one, look for yourself:
+   ```bash
+   gh pr checks <n> -R VesperBats/eth2swarm | grep -i review
+   gh api repos/VesperBats/eth2swarm/pulls/<n>/comments --paginate --jq \
+     '(map(.in_reply_to_id | select(.)) | unique) as $answered
+      | .[] | select(.in_reply_to_id == null and (.id | IN($answered[]) | not))
+      | "\(.id) \(.user.login) \(.path):\(.line // .original_line)"'
+   ```
+   The second command lists the review comments that have no reply yet. If
+   any are listed, step 5 starts now, in this turn. If the `review` check is
+   still running, the turn may end, saying so: the next wake, whatever it
+   is, begins with these two commands. A review that finished and posted
+   nothing, or whose `Fallback review` job is red, is a blocker (below).
 5. **Address the PR comments** — drive the PR to green and answer every review
    comment per the rules below, then keep watching until it is merged or closed.
    **MERGING IS THE OWNER'S ACTION — NEVER MERGE A PR YOURSELF** (owner ruling,
@@ -72,6 +100,15 @@ step skipped and none treated as optional or "only if asked"**:
    (the queue built the PR on top of the entries ahead of it), fix it there,
    and report it ready again. For the final PR of a multi-PR plan that
    merge and its fix follow `multi-pr-plans.md` step 4.
+
+**Report a blocker at once** (owner's request, 2026-12-04). When a step of
+this workflow cannot be done, tell the owner in the same turn, naming the
+step and what they can do about it, and carry on with what does not depend
+on it. Blockers include: a permission check that refuses a push, a
+`gh pr merge` into a feature branch, or a PR monitor; a `claude-review` that
+ended without posting, or whose fallback job is red; a red check that is not
+the PR's own; a PR monitor that reports another session watching the PR.
+Never leave one for the owner to find in the PR.
 
 Short form: **code → review → PR → wait for review comments → address them.**
 Do not stop at "pushed" and do not ask whether to open the PR or run the review —
@@ -104,3 +141,39 @@ an unattended session (scheduled, remote-triggered) is declined — a decline is
 fine, say so in the report, do not retry. A subagent cannot rename the session
 it runs in; the main session does it. Outside the desktop app (a plain `claude`
 terminal, CI) there is no session title and this rule is inapplicable.
+
+## A rule change is a decision the owner signs off
+
+Adopted from the Myotis repository (`.claude/agent/workflow.md`, owner's
+decision there, 2026-11-23, made after a rule about who tags changed
+without the owner deciding it: it came in as the fix of a review finding,
+myotis#485). It covers the project rules (`CLAUDE.md`, everything under
+`.claude/`, `.github/claude-review-prompt.md`,
+`.github/workflows/claude-review.yml`) and architecture.
+
+1. **Ask.** Put each rule change to the owner as an explicit question
+   (`AskUserQuestion` where the host has it; elsewhere a question in the chat,
+   and stop until it is answered). It shows the exact before and after text
+   and why, including when a review asked for it. An unattended session
+   (scheduled, remote-triggered) does not commit the change: it reports the
+   proposed before/after text to the owner as the question, and stops there.
+2. **Commit only on a yes in THIS conversation**, never inferred from a
+   standing instruction, an earlier release, a review comment or a merged PR.
+   An answer that changes the text is asked again with that text.
+3. **Record it.** The rule says `(owner's decision, <date>)`; the commit
+   message and the PR description say the owner signed off, and when.
+
+It covers new, removed and reworded rules, and every "clarification" that
+fills a gap (naming an actor the rule left unnamed is one). Only a verbatim
+move needs no question; the PR says it is verbatim. A reference that a rename
+in the same PR forces (the old path no longer exists) needs no question
+either; the PR lists each one. A review comment proposing
+a rule change is answered *Deferred* and becomes such a question; it is never
+applied first.
+
+**When in doubt who decides, ask.** If it is unclear whether a decision or an
+action is the owner's or the agent's (a rule that names no actor, two rules
+that seem to disagree, a case no rule covers), ask the owner before acting.
+Do not fill the gap with the author's judgment, a reviewer's suggestion or
+what an earlier session did. When the answer is a lasting rule, it becomes a
+rule change under this section.
