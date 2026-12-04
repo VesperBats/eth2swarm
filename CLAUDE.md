@@ -24,11 +24,11 @@ before trusting the review. Do not move them out of `.claude/`, and not into `.c
 | write a PR description, answer review comments, or handle a fork PR           | `.claude/agent/pull-requests.md`     |
 | work on, or come across, a security issue that is not public yet             | `.claude/agent/security-fixes.md`    |
 | upload to a Bee node, or buy, top up or dilute a postage batch (bee-factory included: the file says when it is exempt) | `.claude/agent/postage.md` |
-| change a project rule (this file, `.claude/`, the reviewer's prompt or workflow) | `.claude/agent/workflow.md`, last section |
+| change a project rule (this file, `.claude/`, the reviewer's prompt or workflow) | `.claude/agent/workflow.md`, "A rule change is a decision the owner signs off" |
 
-The `pr` skill (`.claude/skills/pr/SKILL.md`) loads on demand at step 3 and
-whenever a PR's review or CI is handled; it is a checklist that points back
-to these files, never a replacement for them.
+The `pr` skill (`.claude/skills/pr/SKILL.md`) only points to these files;
+it holds no rule of its own. Invoking it is not a step: reading the files
+above is.
 
 ## Workflow — the mandatory steps for EVERY work item
 
@@ -46,7 +46,7 @@ none treated as optional or "only if asked"**. Full text: `.claude/agent/workflo
 
 The monitor alone is not enough (it missed the reviews of PRs 62 to 65): before a
 turn ends with your PR open, and first thing in a turn that resumes one, check the
-`review` check and what waits for your answer with `scripts/pr-feedback.sh <n>` (`workflow.md`, step 4);
+newest `claude-review` run and what waits for your answer with `scripts/pr-feedback.sh <n>` (`workflow.md`, step 4);
 an unresolved thread it lists, an item it marks `new`, a summary you never quoted, and a
 resolved thread you never answered or that was continued are answered in that turn. **Report a blocker at
 once**: a refused push, merge or monitor, a review that posted nothing or a red
@@ -119,8 +119,8 @@ Mutable batches are refused everywhere, bee-factory included.
   `.github/workflows/claude-review.yml`) or to architecture are
   the owner's call**, not the PR author's: ask with the exact before and after
   text, commit only on a yes in this conversation, and record the date. A
-  review comment asking for one is answered *Deferred* (`workflow.md`, last
-  section; adopted from Myotis, owner's decision there 2026-11-23).
+  review comment asking for one is answered *Deferred* (`workflow.md`, "A rule
+  change is a decision the owner signs off"; adopted from Myotis, owner's decision there 2026-11-23).
 
 ### Multi-PR plans land through a feature branch, never piece by piece on `main`
 
