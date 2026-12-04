@@ -10,12 +10,18 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use alloy::primitives::B256;
-use alloy::transports::http::reqwest::{self, StatusCode, Url};
+use alloy::transports::http::reqwest::Url;
 use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, TryStreamExt, stream};
+use reqwest::StatusCode;
 
 use super::beacon::{BeaconEras, Entry, SLOTS_PER_PERIOD, VectorTree};
 use super::ssz::{HashedBlock, hash_signed_block};
+use crate::swarm::bee::read_capped;
+
+/// The most bytes read for one block: above the 10 MiB a block may have on the wire. The node
+/// is untrusted, so no body is read whole.
+const BLOCK_MAX: usize = 16 << 20;
 
 /// How far back before a period a beacon block is looked for, when the period's first slots
 /// are missed.
@@ -87,7 +93,7 @@ impl BeaconBlocks {
             "the node says slot {slot} is {version:?}, this build has it in {}",
             fork.name()
         );
-        let ssz = resp.bytes().await?;
+        let ssz = read_capped(resp, BLOCK_MAX).await?;
         let h = hash_signed_block(fork, &ssz)?;
         ensure!(
             h.slot == slot,
@@ -123,10 +129,13 @@ impl BeaconSource for BeaconBlocks {
 /// 5xx or 429 answer. A block that fails a check (its fork, content type, slot or SSZ) fails
 /// the same way every time.
 fn transient(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<reqwest::Error>().is_some_and(|e| {
-        e.status()
-            .is_none_or(|s| s.is_server_error() || s == StatusCode::TOO_MANY_REQUESTS)
-    })
+    // The whole chain: a body cut off mid-read is a reqwest error under `read_capped`'s.
+    e.chain()
+        .filter_map(|c| c.downcast_ref::<reqwest::Error>())
+        .any(|e| {
+            e.status()
+                .is_none_or(|s| s.is_server_error() || s == StatusCode::TOO_MANY_REQUESTS)
+        })
 }
 
 /// Beacon blocks fetched at once while a period is built.
@@ -158,6 +167,13 @@ pub async fn build(
         .buffered(CONCURRENCY)
         .try_collect()
         .await?;
+    // A node without the period (pruned, still backfilling, a wrong URL) answers every slot
+    // as missed: said before the look-back below takes it for missed slots on chain.
+    ensure!(
+        fetched.iter().any(Option::is_some),
+        "period {period}: the beacon node has no block of it (pruned, not backfilled, or a \
+         wrong URL?)"
+    );
     let mut roots = Vec::with_capacity(SLOTS_PER_PERIOD as usize);
     let mut blocks: Vec<Option<HashedBlock>> = Vec::with_capacity(SLOTS_PER_PERIOD as usize);
     // `block_roots[i]` is the root of the newest block at or before slot `first_slot + i`: a
@@ -177,15 +193,13 @@ pub async fn build(
             None => {}
         }
         roots.push(newest.with_context(|| {
-            format!("no beacon block in the {LOOK_BACK} slots before period {period}")
+            format!(
+                "no beacon block in the {LOOK_BACK} slots before period {period}: a node \
+                 without that history (pruned or backfilling) is likelier than missed slots"
+            )
         })?);
         blocks.push(b);
     }
-    ensure!(
-        blocks.iter().any(Option::is_some),
-        "period {period}: the beacon node has no block of it (pruned, not backfilled, or a \
-         wrong URL?)"
-    );
     let tree = VectorTree::new(&roots);
     ensure!(
         tree.root() == *block_summary_root,
@@ -348,13 +362,110 @@ mod tests {
         assert!(e.to_string().contains("no beacon block"), "{e}");
     }
 
+    /// A local HTTP server answering its n-th connection with `responses[n]`, then closing it.
+    fn serve(responses: Vec<Vec<u8>>) -> Url {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        std::thread::spawn(move || {
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap();
+                // The base's path is kept: `new` adds the slash `join` needs.
+                assert!(buf[..n].starts_with(b"GET /api/eth/v2/beacon/blocks/"));
+                let _ = stream.write_all(&response);
+            }
+        });
+        url
+    }
+
+    fn http(status: &str, kind: &str, version: &str, body: &[u8]) -> Vec<u8> {
+        let mut r = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nEth-Consensus-Version: {version}\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        r.extend_from_slice(body);
+        r
+    }
+
+    const FULU_SLOT: u64 = 13_164_600;
+
+    fn fulu_block() -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/testdata/blocks1/beacon-{FULU_SLOT}.ssz",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_beacon_api_client_checks_what_it_reads() {
+        let ssz = fulu_block();
+        let ok = || http("200 OK", "application/octet-stream", "fulu", &ssz);
+        let api = |r: Vec<Vec<u8>>| BeaconBlocks::new(serve(r), BeaconEras::mainnet()).unwrap();
+        // A block, and a missed slot.
+        let b = api(vec![ok()]).block(FULU_SLOT).await.unwrap().unwrap();
+        assert_eq!(b.execution_block_number, 23_935_741);
+        let none = http("404 Not Found", "application/json", "", b"{}");
+        assert!(api(vec![none]).block(FULU_SLOT).await.unwrap().is_none());
+        // A 500 is tried again (after 2 s).
+        let busy = http("500 Internal Server Error", "text/plain", "", b"busy");
+        assert!(
+            api(vec![busy, ok()])
+                .block(FULU_SLOT)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        // Refused at once, with one answer only (a retry would find no server): another fork,
+        // JSON, another slot's block.
+        for (answer, slot, says) in [
+            (
+                http("200 OK", "application/octet-stream", "electra", &ssz),
+                FULU_SLOT,
+                "this build has it in fulu",
+            ),
+            (
+                http("200 OK", "application/json", "fulu", b"{}"),
+                FULU_SLOT,
+                "not SSZ",
+            ),
+            (ok(), FULU_SLOT + 1, "asked for slot"),
+        ] {
+            let e = api(vec![answer]).block(slot).await.unwrap_err();
+            assert!(format!("{e:#}").contains(says), "{e:#}");
+        }
+        // A body past the cap is not read whole.
+        let mut huge = http("200 OK", "application/octet-stream", "fulu", b"");
+        let at = huge.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8(huge[..at].to_vec()).unwrap().replace(
+            "Content-Length: 0",
+            &format!("Content-Length: {}", BLOCK_MAX + 1),
+        );
+        huge = format!("{head}\r\n\r\n").into_bytes();
+        huge.resize(huge.len() + BLOCK_MAX + 1, 0);
+        let e = api(vec![huge]).block(FULU_SLOT).await.unwrap_err();
+        assert!(format!("{e:#}").contains("exceeds"), "{e:#}");
+    }
+
+    #[test]
+    fn a_url_with_a_query_and_permanent_errors() {
+        let url = "http://localhost:5052/?key=secret".parse().unwrap();
+        assert!(BeaconBlocks::new(url, BeaconEras::mainnet()).is_err());
+        assert!(!transient(&anyhow::anyhow!("the node answered JSON")));
+    }
+
     /// Against a real beacon node: `ETH2SWARM_BEACON=<url> cargo test -- --ignored
     /// beacon_api`: one Fulu block, hashed to its root.
     #[tokio::test]
-    #[ignore]
+    #[ignore = "needs a live beacon node (ETH2SWARM_BEACON)"]
     async fn beacon_api() {
-        let url = std::env::var("ETH2SWARM_BEACON")
-            .unwrap_or_else(|_| "https://lodestar-mainnet.chainsafe.io/".into());
+        let url = std::env::var("ETH2SWARM_BEACON").expect("ETH2SWARM_BEACON");
         let api = BeaconBlocks::new(url.parse().unwrap(), BeaconEras::mainnet()).unwrap();
         let b = api.block(13_164_600).await.unwrap().unwrap();
         assert_eq!(

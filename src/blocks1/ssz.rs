@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 use alloy::primitives::B256;
 use anyhow::{Result, bail, ensure};
 
-use super::beacon::{Fork, sha256_pair};
+use super::beacon::{Fork, VectorTree, sha256_pair};
 
 /// An SSZ type, as far as hashing needs it.
 #[derive(Debug, Clone)]
@@ -383,16 +383,9 @@ fn branch(leaves: &[B256], width: usize, index: usize) -> Result<Vec<B256>> {
         "a branch to leaf {index} of {} in a tree of {width}",
         leaves.len()
     );
-    let mut level = leaves.to_vec();
-    level.resize(width, B256::ZERO);
-    let mut out = Vec::new();
-    let mut i = index;
-    while level.len() > 1 {
-        out.push(level[i ^ 1]);
-        level = level.chunks(2).map(|p| sha256_pair(&p[0], &p[1])).collect();
-        i /= 2;
-    }
-    Ok(out)
+    let mut padded = leaves.to_vec();
+    padded.resize(width, B256::ZERO);
+    Ok(VectorTree::new(&padded).branch(index))
 }
 
 /// Hashes a `SignedBeaconBlock` of `fork` from its SSZ bytes.
@@ -500,37 +493,94 @@ mod tests {
 
     /// Mainnet beacon blocks as the public Lodestar node served them on 2026-12-03, one per
     /// fork, with the block roots its headers endpoint gave for their slots.
-    const BLOCKS: &[(Fork, u64, &str)] = &[
+    /// One mainnet block per fork: slot, beacon block root, execution block number.
+    const BLOCKS: &[(Fork, u64, &str, u64)] = &[
         (
             Fork::Bellatrix,
             4_700_100,
             "0x287fa081d5bc8551ec3165b8fa4f4f07c6b4a545e2472598032cf2b37daf10ac",
+            15_537_480,
         ),
         (
             Fork::Capella,
             6_209_600,
             "0x92a13e7c59d8e68a542a2ebbefa891ea08ea13baab950250e7cac539360d8ab4",
+            17_034_921,
         ),
         (
             Fork::Deneb,
             8_626_200,
             "0xf63c847f2ace74d32cb4ad472626482c55c9ea53432d5616dd39c8b9716a967b",
+            19_426_611,
         ),
         (
             Fork::Electra,
             11_649_100,
             "0xbfe2b2398b9a2d8f1303fb72481a8bbaa0db398df9b6fa1a241aae92c824ea46",
+            22_431_155,
         ),
         (
             Fork::Fulu,
             13_164_600,
             "0x6dcba51812e7d8acfb494c02956a50be57411a37dc99f67342e02461f849e23c",
+            23_935_741,
         ),
     ];
 
+    fn fixture(slot: u64) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/testdata/blocks1/beacon-{slot}.ssz",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    /// Untrusted bytes give an error or a root, never a panic: a block cut at many lengths, and
+    /// every 4-byte word of its head (where the offsets are) overwritten with edge values.
+    #[test]
+    fn malformed_blocks_are_errors() {
+        let ssz = fixture(11_649_100);
+        let mut cuts: Vec<usize> = (0..2048).collect();
+        cuts.extend((2048..ssz.len()).step_by(4093));
+        for n in cuts {
+            assert!(
+                hash_signed_block(Fork::Electra, &ssz[..n]).is_err(),
+                "cut at {n}"
+            );
+        }
+        let len = ssz.len() as u32;
+        // The offsets of the signed block, the block and the body's fixed part sit on 4-byte
+        // boundaries in the first 400 bytes.
+        for at in (0..400).step_by(4) {
+            for v in [0, len, len + 1, u32::MAX] {
+                let mut b = ssz.clone();
+                b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+                let _ = hash_signed_block(Fork::Electra, &b);
+            }
+        }
+        // Another fork's schema on these bytes, and Gloas, are refused.
+        assert!(hash_signed_block(Fork::Deneb, &ssz).is_err());
+        let e = hash_signed_block(Fork::Gloas, &ssz)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("Gloas"), "{e}");
+    }
+
+    #[test]
+    fn padding_bits_and_out_of_range_branches_are_errors() {
+        assert!(root(&Bitvector(5), &[0b0001_1111]).is_ok());
+        assert!(root(&Bitvector(5), &[0b0010_0000]).is_err());
+        assert!(root(&Bitvector(8), &[0xff]).is_ok());
+        let leaves = [B256::repeat_byte(1); 3];
+        assert_eq!(branch(&leaves, 4, 3).unwrap().len(), 2);
+        assert!(branch(&leaves, 4, 4).is_err());
+        assert!(branch(&leaves, 2, 0).is_err());
+        assert!(branch(&leaves, 3, 0).is_err());
+    }
+
     #[test]
     fn mainnet_blocks_hash_to_their_roots() {
-        for (fork, slot, want) in BLOCKS {
+        for (fork, slot, want, number) in BLOCKS {
             let path = format!(
                 "{}/testdata/blocks1/beacon-{slot}.ssz",
                 env!("CARGO_MANIFEST_DIR")
@@ -538,6 +588,7 @@ mod tests {
             let ssz = std::fs::read(path).unwrap();
             let h = hash_signed_block(*fork, &ssz).unwrap();
             assert_eq!(h.slot, *slot);
+            assert_eq!(h.execution_block_number, *number, "slot {slot}");
             assert_eq!(h.root, want.parse::<B256>().unwrap(), "slot {slot}");
             assert_eq!(
                 branch_root(
