@@ -332,15 +332,16 @@ kind 3, a verified `historical_summaries` and a verified finalized execution hea
      the parent of the block the walk stands on, and jump to its first header;
    - else read the header record of the parent and check its hash.
 
-   A reader may keep the headers it verified against one `F_k` (by this walk, or by step 3)
-   and start a later walk against the same `F_k` from the nearest of them above `n` instead:
+   A reader may keep the headers this walk verified against one `F_k` (a whole group file
+   once its last header is tied to the chain) and start a later walk against the same `F_k` from the nearest of them above `n` instead:
    each is verified already. Headers verified against another `F_k` are not used, so a newer
    `F_k` walks again.
 
    The walk never crosses into a period whose record is known to exist: from there it takes
-   step 3. So it covers at most the period of `F_k` and the one before (whose record is not
-   out yet in the minutes its build takes), at most about 256 group files and 126 header
-   records, and usually far fewer: an explorer shows recent blocks most.
+   step 3. So it covers at most the period of `F_k`: the record of the period before is out
+   before `hdr:<F_k>` (*Publishing*, step 6), so that period takes step 3. That is at most
+   about 128 group files and 126 header records, and usually far fewer: an explorer shows
+   recent blocks most.
 
    **An ended dataset.** When the header record of `F` is missing and no finality record
    within reach names a block the dataset holds, the reader reads the end record and checks

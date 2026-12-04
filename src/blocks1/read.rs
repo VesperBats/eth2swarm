@@ -9,12 +9,14 @@
 //! block, the origin may be missing for the time of one `put_record`; that read fails, and the
 //! caller tries again.
 //!
-//! Every header verified against a [`Trusted`] is kept in it (number, hash and parent hash),
-//! and a later walk against it starts from the nearest one above its block instead of from the
-//! trusted block: verifying the newest blocks one by one walks each block once per `Trusted`
-//! (a new one, for a newer finalized block, walks again). A kept header was checked either
-//! along the chain to the trusted block or by its period record and `historical_summaries`,
-//! as `verify` checks any block; one is never taken from another `Trusted`.
+//! Every header a walk verifies against a [`Trusted`] is kept in it (number, hash and parent
+//! hash), the whole group file once its last header is tied to the chain, and a later walk
+//! against it starts from the nearest one above its block instead of from the trusted block:
+//! verifying the newest blocks one by one walks each block once per `Trusted` (a new one, for
+//! a newer finalized block, walks again). A kept header was checked along the chain to the
+//! trusted block; one is never taken from another `Trusted`. Blocks proven by their period
+//! record are not kept: no walk can start from them, since a walk stays above the periods
+//! whose records are known.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -280,7 +282,6 @@ impl<S: ChunkSource> Reader<S> {
                     })?;
                 let (rec, leaf) = self.period_entry(period, slot).await?;
                 self.check_entry(&rec, &leaf, n, &hash, slot, root)?;
-                trusted.keep(n, hash, header.parent_hash);
                 return Ok(Verified {
                     hash,
                     header,
@@ -380,21 +381,20 @@ impl<S: ChunkSource> Reader<S> {
             };
             match headers {
                 Some(hs) => {
-                    // Oldest first; each one the parent of the next, the last the parent of
-                    // block `at`.
-                    for h in hs.iter().rev() {
-                        let (number, h_hash) = (h.0.number, h.1);
-                        ensure!(
-                            h_hash == parent,
-                            "group {group}: block {number} hashes to {h_hash}, its child names \
-                             {parent}"
-                        );
-                        (at, hash, parent) = (number, h_hash, h.0.parent_hash);
-                        trusted.keep(at, hash, parent);
-                        if at == n {
-                            break;
-                        }
+                    // Oldest first, each one the parent of the next (`group_headers`): once the
+                    // last is the parent of block `at`, every header of the file is verified,
+                    // and all are kept, those below `n` too.
+                    let (last, last_hash) = hs.last().context("an empty group file")?;
+                    ensure!(
+                        *last_hash == parent,
+                        "group {group}: block {} hashes to {last_hash}, its child names {parent}",
+                        last.number
+                    );
+                    for (h, h_hash) in &hs {
+                        trusted.keep(h.number, *h_hash, h.parent_hash);
                     }
+                    let (h, h_hash) = &hs[n.saturating_sub(hs[0].0.number) as usize];
+                    (at, hash, parent) = (h.number, *h_hash, h.parent_hash);
                 }
                 // Block `n`'s own record is the caller's: compared, not read again.
                 None if before == n => (at, hash) = (n, parent),
@@ -665,12 +665,17 @@ mod tests {
         // though the higher one holds the real chain below it.
         let (h, b) = block(FIRST + 120, SLOT0 + 120, B256::repeat_byte(1));
         let p = Publisher::new(1, State::default()).unwrap();
-        store.put(&signer, p.block(&h, &b, &[]).unwrap());
+        // The header record only: a fresh publisher also plans an origin, which would move
+        // the dataset's first block to 120 and refuse block 110 before any walk.
+        let mut forged = p.block(&h, &b, &[]).unwrap();
+        forged.records.truncate(1);
+        store.put(&signer, forged);
         let low = r
             .trusted((FIRST + 130, hashes[130]), false, &[])
             .await
             .unwrap();
-        assert!(r.verify(FIRST + 110, &low).await.is_err());
+        let e = r.verify(FIRST + 110, &low).await.unwrap_err();
+        assert!(format!("{e:#}").contains("its child names"), "{e:#}");
         // The higher one walks from what it kept, and never reads 120 again.
         assert_eq!(
             r.verify(FIRST + 110, &high).await.unwrap().hash,
@@ -683,7 +688,9 @@ mod tests {
         let (store, signer, hashes, _) = chain();
         let (h, b) = block(FIRST + 10, SLOT0 + 10, B256::repeat_byte(1));
         let p = Publisher::new(1, State::default()).unwrap();
-        store.put(&signer, p.block(&h, &b, &[]).unwrap());
+        let mut forged = p.block(&h, &b, &[]).unwrap();
+        forged.records.truncate(1);
+        store.put(&signer, forged);
         // The owner signed a header record for block 10 that is not the chain's: the record
         // checks out on its own, and only the walk from the finalized block refuses it.
         let r = reader(&store, &signer);
