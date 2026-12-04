@@ -224,7 +224,7 @@ def main(argv):
     elif command == "analyze":
         analyze(argv[2], argv[3] if len(argv) > 3 else None)
     elif command == "proofs" and 4 <= len(argv) <= 6:
-        if len(argv) > 4 and not argv[4].isdigit() or len(argv) == 6 and argv[5] != "latest":
+        if len(argv) > 4 and not (argv[4].isascii() and argv[4].isdigit() and int(argv[4]) > 0) or len(argv) == 6 and argv[5] != "latest":
             sys.exit(__doc__)
         proofs(argv[2], argv[3], int(argv[4]) if len(argv) > 4 else 1_000_000,
                pin=len(argv) < 6)

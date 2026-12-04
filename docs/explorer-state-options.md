@@ -175,7 +175,7 @@ match header root"). It runs `--prune.mode=archive` without commitment history; 
 is said to serve older proofs with `--prune.include-commitment-history`, not checked here
 and a re-sync if so. geth proves only its last 128 blocks, about 25 minutes. One request at
 a time, geth answered 7–370 accounts a second in five runs, depending on its load, and
-Erigon 10. For 9–11 M accounts that is 10 to a few hundred hours on geth and 250–300 on
+Erigon 10. For 9–11 M accounts that is 7 to a few hundred hours on geth and 250–300 on
 Erigon, far past geth's 128 blocks even with parallel requests. The publisher therefore
 needs a node frozen at `E` for that time (its consensus client stopped after `E`), or
 builds the proofs itself from a flat state dump, which is C's source anyway.
