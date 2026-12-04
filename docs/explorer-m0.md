@@ -59,7 +59,7 @@ worker1 with 1 M chunks of random 4 MiB files per stage, plus 500 tracer chunks 
 500 pinned tracers before the first. After each stage it waited for pull sync to settle and
 asked every node, with `HEAD /chunks`, which tracers it holds, and the queen whether it can
 retrieve each one. One immutable depth-24 batch (`e3af053a…f285`, label m0-fill), stages 0–6
-from 2026-12-02 22:00 to 2026-12-04 01:47 CET; stage 7 was cut off by a reboot. The raw
+from 2026-12-02 21:33 to 2026-12-04 01:47 CET; stage 7 was cut off by a reboot. The raw
 records are `stages.jsonl` and `run.log` in the run directory (`~/m0-fill` on the nuc).
 
 | Stage | Uploaded, total | Node reserves | Radius | Upload rate | Tracers the queen retrieves |
@@ -96,7 +96,7 @@ half of them at radius 1. The queen retrieved all 500 every time.
 uploads took over five minutes often enough that the script now counts and skips them
 (commit ac696e0); stage 7 ran at 19–49 chunks per second before the reboot. The week needs
 about 45 chunks per second sustained, which a cluster past one reserve does not reliably
-give. Stages 4 and 5 overlap the nuc's swap-thrash freeze of 2026-12-03, and the Gnosis
+give. Stage 4 overlaps the nuc's swap-thrash freeze of 2026-12-03, and the Gnosis
 import ran throughout, so part of the drop is the nuc's load; stage 6 (81 chunks/s, no
 failures) is the cleanest figure above one reserve. These are random-data uploads through
 `/bytes`, not the follower's Erigon-to-Bee path, which M1 measures.
