@@ -111,6 +111,8 @@ it. If a first part has already landed on `main` and left it unreleasable, tell
 the owner rather than stacking more parts on `main`. Skipping the feature branch
 for a multi-PR plan is the owner's call for that task, never the author's.
 Releases are unaffected: whatever is still on a feature branch is simply not in
-a release cut from `main`. This rests on the `pull_request_target` trigger of
+a release cut from `main`. This rests on the `pull_request` trigger of
 `claude-review.yml` being unscoped (any base branch), which is what gives part
-PRs the Claude review; do not narrow it to `main`.
+PRs the Claude review; do not narrow it to `main`. That trigger runs the copy
+in the PR's merge commit, so a feature branch gets the review only while it
+carries `main`'s current workflow: merge `main` into it after a change there.

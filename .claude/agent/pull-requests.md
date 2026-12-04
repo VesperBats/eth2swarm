@@ -21,8 +21,9 @@ on its allowlist.
 **External / fork PRs are reviewed MANUALLY, never by the CI reviewer (owner's
 decision, 2026-08-15).** The `claude-review` workflow deliberately skips forks
 (`head.repo.full_name == github.repository` in its `if:`). It runs on
-`pull_request_target`, which hands a fork's run the repository's secrets, so
-that `if:` is also what keeps them from forks — but the deeper reason is trust: a fork PR's
+`pull_request` (since 2026-12-04; GitHub blocks `pull_request_target` by
+default in public repositories), where a fork's run gets no secrets anyway —
+but the deeper reason is trust: a fork PR's
 tree is attacker-controlled, and an automated reviewer that reads it can be
 prompt-injected. A PR can no longer rewrite the reviewer's prompt file (the
 workflow reads it from the PR's base commit) or its root `CLAUDE.md`
@@ -136,10 +137,16 @@ that produced this note.
   (`ANTHROPIC_API_KEY` is optional, for its last attempt only). Until the
   owner has added it, the `review` job ends green and `Fallback review (latest
   Opus)` red, with no review posted — state that as the blocker and do not
-  try to fix it. A PR whose base branch has no `claude-review.yml` (a feature
-  branch cut before the workflow landed, or the PR that adds the workflow)
-  gets no run at all, since `pull_request_target` runs the base branch's copy:
-  say so in the PR; it is reviewed by hand.
+  try to fix it. A PR gets no run at all when its merge commit has no
+  `claude-review.yml` with the `pull_request` trigger (a base branch that
+  lacks it or still has the old `pull_request_target` one, and a PR that does
+  not bring it), since `pull_request` runs the merge commit's copy: say so in
+  the PR; it is reviewed by hand, or merge `main` into that base first. Nor
+  does a PR that conflicts with its base, which has no merge commit: resolve
+  the conflict, then close and reopen it for its review. A PR that edits
+  `.github/workflows/` runs its own copy of them, with the repository's
+  secrets: read that diff yourself before trusting its review, and say so in
+  the PR.
 - **Never merge a PR yourself** — not with `gh pr merge`, not by enabling
   auto-merge, not by adding it to the merge queue. No earlier task
   description or standing instruction authorizes it. The end state of the author's work is "green, answered, ready to merge";
