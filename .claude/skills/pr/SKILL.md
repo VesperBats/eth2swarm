@@ -1,6 +1,6 @@
 ---
 name: pr
-description: "For the PR author, not for a reviewer agent: where the rules are for opening a pull request and driving it to 'ready to merge' (internal review, the PR, watching it, answering every review comment, CI, blockers, never merging into main). Use at step 3 of the Workflow in CLAUDE.md, and whenever you handle a review comment, a CI failure or a resumed turn on an open PR. Not for an embargoed security fix."
+description: "For the PR author, not for a reviewer agent: where the rules are for opening a pull request and driving it to 'ready to merge' (internal review, the PR, watching it, answering every review comment, CI, blockers, never merging into main). Use at step 2 of the Workflow in CLAUDE.md, before the rebase and the internal review, and whenever you handle a review comment, a CI failure or a resumed turn on an open PR. Not for an embargoed security fix."
 ---
 
 # Open the PR and drive it

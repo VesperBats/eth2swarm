@@ -16,8 +16,8 @@ step skipped and none treated as optional or "only if asked"**:
 1. **Code** — make the change on the designated branch (an embargoed security
    fix: a local branch, never pushed; `security-fixes.md`).
 2. **Review** — first **rebase onto the base** (owner's decision,
-   2026-12-04, after PR 69): `git fetch origin <base> && git rebase
-   origin/<base>`, so the PR opens without a conflict and the review reads
+   2026-12-04, after PR 69): `git fetch origin && git rebase origin/main`
+   (or `origin/feature/<topic>` for a part), so the PR opens without a conflict and the review reads
    the tree the PR will show. GitHub runs no `pull_request` workflow while
    a PR conflicts with its base, and a later push is no event
    `claude-review` runs on, so a PR opened with a conflict never gets its
