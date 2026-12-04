@@ -3,7 +3,7 @@
 // `the_node_fixture_is_current` keeps in step). Run after building the module:
 //
 //   cargo build -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
-//   node --test crates/wasm/js/test/
+//   node --test crates/wasm/js/test/*.test.mjs
 //
 // E2S_WASM names another module file.
 

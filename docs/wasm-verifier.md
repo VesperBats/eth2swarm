@@ -56,7 +56,7 @@ once it has matured (app plan, decision 3).
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
-node --test crates/wasm/js/test/
+node --test crates/wasm/js/test/*.test.mjs
 ```
 
 `blst` compiles its C for wasm32 through clang, which needs the WebAssembly backend:
