@@ -1,5 +1,6 @@
 mod accumulator;
 mod addr;
+mod blocks1;
 mod chain;
 mod checkpoints;
 mod client;

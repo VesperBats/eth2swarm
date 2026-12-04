@@ -2046,7 +2046,7 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
- "myotis-consensus",
+ "ethswarm-verify",
  "reqwest",
  "serde",
  "serde_json",
@@ -2054,6 +2054,27 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "ethswarm-verify"
+version = "0.1.0"
+dependencies = [
+ "alloy-primitives",
+ "anyhow",
+ "myotis-consensus",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "ethswarm-wasm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ethswarm-verify",
+ "k256",
+ "serde_json",
 ]
 
 [[package]]
@@ -2885,6 +2906,7 @@ dependencies = [
  "once_cell",
  "serdect",
  "sha2",
+ "signature",
 ]
 
 [[package]]

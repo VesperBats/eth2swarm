@@ -446,8 +446,7 @@ reconsidered only if M10 needs it.
 ### Verifying a header
 
 For block `n` with slot `s` (from its timestamp) and period `p = s / 8192`
-(blocks1, *Reading a header*; the blocks1 spec is `docs/blocks1.md` on the nuc's branch
-`claude/project-thread-uzmp1j`, not in a PR yet):
+(blocks1, *Reading a header*, `docs/blocks1.md`):
 
 - **Closed period** (`p − 758 < len(historical_summaries)`): read `summaries:<q>` once per
   period, where `q` is the period of the finalized header the light client holds (that
@@ -545,8 +544,9 @@ transaction pages of the same block share the cached body and receipts.
 
 The record codecs and cover math live in this repository's binary crate today, with
 alloy, tokio and reqwest. M7 needs them in a crate that builds for `wasm32-unknown-unknown`
-without I/O, next to `myotis-consensus` and Myotis's `myotis-addr1`; where that crate lives
-is decision 3.
+without I/O, next to `myotis-consensus` and Myotis's `myotis-addr1`. Decision 3 (owner,
+2026-12-04): in this repository for now, `crates/verify`, with the module in `crates/wasm`
+([wasm-verifier.md](wasm-verifier.md)); it may move to Myotis once it has matured.
 
 ## Gaps and proposed dataset changes
 
@@ -555,7 +555,7 @@ proposals. The dataset branches belong to M2, M3, M4 and M6.
 
 | # | Gap | Effect on the app | Proposal |
 |---|---|---|---|
-| G1 | **The week is not readable after the follower stops.** lc1 is a dataset of the same follower process: it runs on its own clock (`lc1.md`, *Publication*), but only while the follower runs, so its finality records stop with it. | About 51 minutes (8 epochs) after the stop, *Getting `F`* fails on every page. If lc1 kept running instead, `F` would lie beyond the dataset with no headers to walk from, and the week's last, still open period (up to 27 hours) would have no path to the anchor until its `period:<p>` record, which a stopped follower never writes. And a frozen lc1 fails first visits 13 periods after its last record. | Three parts. (a) **lc1 keeps publishing** after the window's last block, on its own clock (finality, period updates, summaries, bootstraps: about 260 chunks a day) for as long as the explorer should open, and blocks1 writes the last `period:<p>` once that period is final. (b) The window **ends at a finalized block**, and a blocks1 **end record** (kind 15, the last of blocks1's range), `eth:<chain>:blocks1:end`, names it: the last block, its hash, and the epoch `e` whose `finality:<e>` names that block as its finalized one. A finality record carries one execution header, so the follower stops at `F_e` of a just-published `finality:<e>`, not at a unit boundary; the blocks after the last complete unit are in blocks1 but in no tx1 or addr1 unit, and tx1's and addr1's heads follow from that unit. The app reads it when no finality record within reach names a published block; it then reads `finality:<e>` by name, so the last block's hash comes from the light client, not the owner's word, and the last open period is walked from it. (c) Without (a), an "ended dataset" mode that says how long first visits keep working. M11's retention field can absorb (b). |
+| G1 | **The week is not readable after the follower stops.** lc1 is a dataset of the same follower process: it runs on its own clock (`lc1.md`, *Publication*), but only while the follower runs, so its finality records stop with it. | About 51 minutes (8 epochs) after the stop, *Getting `F`* fails on every page. If lc1 kept running instead, `F` would lie beyond the dataset with no headers to walk from, and the week's last, still open period (up to 27 hours) would have no path to the anchor until its `period:<p>` record, which a stopped follower never writes. And a frozen lc1 fails first visits 13 periods after its last record. | Three parts. (a) **lc1 keeps publishing** after the window's last block, on its own clock (finality, period updates, summaries, bootstraps: about 260 chunks a day) for as long as the explorer should open, and blocks1 writes the last `period:<p>` once that period is final. (b) The window **ends at a finalized block**, and a blocks1 **end record** (kind 15, the last of blocks1's range), `eth:<chain>:blocks1:end`, names it: the last block, its hash, and its period. blocks1 ends on a **period boundary** (refined in the review of VesperBats/eth2swarm#62): on a stop for good it publishes on to the last block of the current period, writes that period's record, then the end record, so the app, which reads it when no finality record within reach names a published block, proves the last block through the period record and lc1's `historical_summaries`. The hash comes from the anchor, not the owner's word, and no period is left open. (An end record checked against `finality:<e>` would stop being verifiable once a reader's light client leaves the committee period of `e`.) A period boundary is not a unit boundary: the blocks after the last complete unit are in blocks1 but in no tx1 or addr1 unit, and tx1's and addr1's heads follow from that unit (`docs/blocks1.md`, *`EndRecord`*). (c) Without (a), an "ended dataset" mode that says how long first visits keep working. M11's retention field can absorb (b). |
 | G2 | **One transaction costs the whole block** (blocks1's open point on a single transaction without the whole body). | A tx page reads about 72 chunks; an address page about 42 per row it verifies, 1,000 chunks for 25 rows from 25 blocks. | Raise blocks1 open point 2 for the explorer: transaction offsets and trie nodes in a second header record version, 11–23 KB per transaction and as much for its receipt (address-index.md, *Verification data*). Until then the address page verifies on screen only, in the background. |
 | G3 | **No lookup by block hash.** | A pasted block hash is refused. | A `blockhash` tx1-style index (hash → number), or a SOC per block `eth:<chain>:blocks1:hash:<h>` naming the number (one chunk per block, 1.4 % on top of blocks1). Low priority. |
 | G4 | **Misses and completeness are not provable** (tx1, addr1), **`TRACE` is not verifiable**. | Shown as such (*What is not proven*). | None for the explorer; completeness-proofs.md is the long road. |
@@ -601,7 +601,11 @@ Within M7 and M8 of the follower plan:
 
 1. **M7a:** the wasm crate with the light client and `file_reference`, `verify_soc`;
    a worker that syncs `lc1` from an anchor and prints `F`. Against bee-factory with lc1 from
-   the follower.
+   the follower. *Built in PR 66 ([wasm-verifier.md](wasm-verifier.md)): the crates, the
+   exports and `js/lc1.mjs`, which syncs from an anchor, tested in Node on mainnet's lc1
+   objects. Still open: the Web Worker around it and its run against bee-factory, which
+   need lc1 published by the follower (M6 part 3 on M1); and whether bee-js's downloads
+   stream, which M8a settles when it wires the worker's reads.*
 2. **M7b:** blocks1 header verification (parent walk, period entry), body and receipts
    checks; tx1 and addr1 lookups with their conformance vectors
    (`testdata/tx1-reader-vectors.txt`, `testdata/addr1-reader-vectors.txt`) run in wasm.
@@ -617,7 +621,8 @@ Within M7 and M8 of the follower plan:
    manifest needs a batch of its own (`.claude/agent/postage.md`): proposed to the owner,
    never bought here, immutable, with a lifetime that covers the time the ENS name points
    at the release, and stamped again by every release with a fresh anchor (a few chunks:
-   the HTML, the bundle, the wasm module of about 33 KB gzipped). The follower plan's batch
+   the HTML, the bundle, the wasm module: about 420 KB raw and 151 KB gzipped as M7a
+   measured it, so over 100 chunks, unless M7b's trimming brings it down). The follower plan's batch
    table has no row for it yet.
 
 ### Testing the end of a window on bee-factory
@@ -680,7 +685,8 @@ exists, and a clock slot more than 8 epochs past the newest finality record driv
 4. **Dataset proposals G1–G3:** G1 (a) lc1 keeps publishing after the week, for as long
    as the explorer should open, and (b) the window ends at a finalized block, named by the
    blocks1 end record, both for the first week run. *Decided 2026-12-04 (owner): yes to
-   both.* How long the explorer stays open is not set yet: it is the lifetime of every
+   both.* Refined in the review of VesperBats/eth2swarm#62: the window ends on a period
+   boundary, and the end record is proven through its last period's record (G1). How long the explorer stays open is not set yet: it is the lifetime of every
    batch of the week, since the data must stay retrievable as long as lc1 leads to it, and
    the owner sets it with M9's batch proposal (`.claude/agent/postage.md` wants the
    lifetime and its reason in each proposal). Recorded in the follower plan too (*A fixed

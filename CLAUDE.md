@@ -24,6 +24,11 @@ before trusting the review. Do not move them out of `.claude/`, and not into `.c
 | write a PR description, answer review comments, or handle a fork PR           | `.claude/agent/pull-requests.md`     |
 | work on, or come across, a security issue that is not public yet             | `.claude/agent/security-fixes.md`    |
 | upload to a Bee node, or buy, top up or dilute a postage batch (bee-factory included: the file says when it is exempt) | `.claude/agent/postage.md` |
+| change a project rule (this file, `.claude/`, the reviewer's prompt or workflow) | `.claude/agent/workflow.md`, "A rule change is a decision the owner signs off" |
+
+The `pr` skill (`.claude/skills/pr/SKILL.md`) only points to these files;
+it holds no rule of its own (owner's decision, 2026-12-04, PR 68). Invoking it is
+not a step: reading the files above is.
 
 ## Workflow — the mandatory steps for EVERY work item
 
@@ -31,10 +36,26 @@ Every change goes through this sequence, in order, with **no step skipped and
 none treated as optional or "only if asked"**. Full text: `.claude/agent/workflow.md`.
 
 1. **Code** — on the designated branch (an embargoed security fix: a local branch, never pushed; see below).
-2. **Review** — run the internal code review on the diff (`/code-review`) and address its findings.
+2. **Review** — first rebase onto the base, so the PR opens without a conflict (a conflicting PR runs
+   no `pull_request` workflow and never gets its claude-review; owner's decision, 2026-12-04, after
+   PR 69). Never rebase an open PR's branch or `feature/<topic>`, nor a branch holding other merges:
+   merge the base in (an open PR: then close and reopen it, or mark a draft ready). Then
+   run the internal code review on the diff (`/code-review`) and address its findings:
+   the PR's whole diff against its base (`/code-review medium <base>...HEAD`), from the PR's own
+   worktree, at `medium` or higher; the PR description says level, range and findings. A later
+   push is reviewed on the commits it adds, never on a merged range of the base.
 3. **PR** — open it without being asked. Base is `main` for a single-PR item, the feature branch for a part of a multi-PR plan.
 4. **Wait for review comments** — and switch PR monitoring on for that PR right after `gh pr create`, without asking (desktop app: `mcp__ccd_pr__set_monitor` with `auto_fix` and `address_comments` true; cloud session: `subscribe_pr_activity`; otherwise whatever the host offers).
 5. **Address the PR comments** — drive the PR to green, answer every comment, keep watching until merged or closed.
+
+The monitor alone is not enough (it missed the reviews of PRs 62 to 65): before a
+turn ends with your PR open, and first thing in a turn that resumes one, check the
+newest `claude-review` run and what waits for your answer with `scripts/pr-feedback.sh <n>` (`workflow.md`, step 4);
+an unresolved thread it lists, an item it marks `new`, a summary you never quoted, and a
+resolved thread you never answered or that was continued are answered in that turn. **Report a blocker at
+once**: a refused push, merge or monitor, a review that posted nothing or a red
+fallback, a red check that is not the PR's own. (Owner's decisions, 2026-12-04, PR 68: this
+check, the blocker report, and the review level and range in step 2.)
 
 Do not stop at "pushed". Skip the PR only when the user explicitly says so,
 or for an embargoed security fix (next section).
@@ -99,8 +120,15 @@ Mutable batches are refused everywhere, bee-factory included.
 - **Never push a `v*` tag on your own initiative.** The tag is the owner's action.
 - **Everything that lands on GitHub is in English** — titles, descriptions,
   commit messages, review replies.
-- **Changes to project rules (this file, `.claude/agent/`) or to architecture are
-  the owner's call**, not the PR author's.
+- **Changes to project rules (this file, `.claude/`, `.github/claude-review-prompt.md`,
+  `.github/workflows/claude-review.yml`) or to architecture are
+  the owner's call**, not the PR author's: ask with the exact before and after
+  text, commit only on a yes in this conversation (a PR that is the question waits for the
+  owner's written yes before it is ready to merge), and record the date. A
+  review comment asking for one is answered *Deferred* (`workflow.md`, "A rule
+  change is a decision the owner signs off"; adopted from Myotis, owner's decision there
+  2026-11-23, here 2026-12-04, PR 68). A PR can be the question when it shows the proposed text; the yes is written out,
+  never a merge alone.
 
 ### Multi-PR plans land through a feature branch, never piece by piece on `main`
 
@@ -128,7 +156,8 @@ mechanics below.
   (`gh api repos/<owner>/<repo>/pulls/<n>/comments/<comment_id>/replies -f body='…'`).
 - Verify every claim against the source before replying. State a plain verdict:
   *Accepted* (what changed, which commit), *Disputed* (with evidence), or
-  *Deferred* (who decides).
+  *Deferred* (who decides; a rule change is always Deferred and put to the owner as a
+  sign-off question, `workflow.md`).
 - Do not mark a thread resolved yourself.
 - Fix review comments on the PR's own branch, never through a separate PR
   (one exception, on a feature branch: a bug in code `main` also carries is
@@ -142,8 +171,8 @@ mechanics below.
   fallback job is red with no review: state that as the blocker. A PR whose
   merge with its base has no `claude-review.yml` on the `pull_request`
   trigger gets no review run at all: say so, it is reviewed by hand. Nor does
-  one that conflicts with its base: resolve the conflict, then close and
-  reopen it for its review. A PR that edits `.github/workflows/` runs its own
+  one that conflicts with its base: merge the base in, then close and reopen it
+  for its review, or mark a draft ready (rebasing before opening prevents it). A PR that edits `.github/workflows/` runs its own
   copy of the reviewer: say so, and leave that diff to the owner.
 - **External / fork PRs are reviewed MANUALLY**: never wire them into the CI
   reviewer, and never build or run a fork tree locally.

@@ -329,15 +329,15 @@ datasets stop at the end of their window, or keep going only as long as their ba
 **What happens after the window** (owner, 2026-12-04, decision 4 of
 [explorer-app-plan.md](explorer-app-plan.md), its G1 (a) and (b)):
 
-- **The window ends at a finalized block**, the one a just-published `finality:<e>` names,
-  not at a unit boundary, and blocks1 writes an **end record** naming that block, its hash
-  and `e`. The blocks after the last complete unit are in blocks1 but in no tx1 or addr1
-  unit. A bounded run's `finish` (`explorer-follower-interfaces.md`) ends blocks1, tx1 and
-  addr1 there.
+- **The window ends at a finalized block on a period boundary** (refined in the review of
+  VesperBats/eth2swarm#62): blocks1 publishes on to the last block of the current period,
+  writes that period's `period:<p>` once it is final (up to 27 hours later), then an **end
+  record** naming the last block, its hash and its period, proven through that period
+  record (`blocks1.md`, *`EndRecord`*). A period boundary is not a unit boundary: the blocks
+  after the last complete unit are in blocks1 but in no tx1 or addr1 unit. A bounded run's
+  `finish` (`explorer-follower-interfaces.md`) ends blocks1, tx1 and addr1 there.
 - **lc1 keeps running** on its own clock after that, for as long as the explorer should
-  stay open, and blocks1 writes the window's last `period:<p>` once that period is final
-  (up to 27 hours later). Without it the week becomes unreadable about 51 minutes after
-  the stop.
+  stay open. Without it the week becomes unreadable about 51 minutes after the stop.
 - **How long** is not set yet. It is the lifetime of every batch of the week, not only
   lc1's, since the data has to stay retrievable as long as lc1 leads to it; the owner sets
   it with M9's batch proposal.
@@ -415,8 +415,8 @@ Hours exclude the state plan's own parts.
   proofs, body, lean receipts, origin record, period proof records, the anchor kinds of all
   three eras; a reader that checks a header from
   `historical_summaries` and by parent-hash walk; the end record (kind 15) and the window
-  ending at a finalized block, then the last `period:<p>` once it is final (*A fixed week
-  first*).
+  ending at a finalized block on a period boundary, after the last `period:<p>` (*A fixed
+  week first*).
 - [ ] **M3. tx1** (15–25 h; after M1). tx hash → (block, index) in addr1-style slices
   sharing `src/addr/slice.rs`; reader conformance vectors.
 - [ ] **M4. addr1 in the follower** (5–10 h; after M1). A new index from the window's
