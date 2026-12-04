@@ -23,7 +23,7 @@ See “Alternative: global Swarm” at the bottom.
 brew install node docker        # Docker Desktop app works too
 ```
 
-### Linux (nuc / DAppNode)
+### Linux (nuc)
 
 Node 26 is already installed under `/usr/local`; `bee-factory` was installed with a
 user-level npm prefix (system-wide `/usr/local` requires root):
@@ -46,8 +46,8 @@ bee-factory --help
 ## Port patch (runs alongside everything else)
 
 Upstream bee-factory hardcodes Anvil on `8545` and Bee on `1633`–`1642`. On the nuc those
-clash with `nethermind` (Gnosis EL, `8545`) and the DAppNode Bee package (`1634`), so we run a
-**patched copy** on different ports instead of stopping those containers:
+clash with `nethermind` (Gnosis EL, `8545`) and the standalone mainnet Bee (`bee-mainnet`, API on `1633`), so we run a
+**patched copy** on different ports instead of stopping those services:
 
 | Service   | Default      | Patched      |
 |-----------|--------------|--------------|
@@ -64,7 +64,7 @@ scripts/patch-bee-factory-ports.sh
 ```
 
 With the patch, bee-factory and the Gnosis stack run **simultaneously** — no need to stop
-nethermind or the DAppNode Bee. (Skip the patch on a clean machine where the default ports
+nethermind or `bee-mainnet`. (Skip the patch on a clean machine where the default ports
 are free; then the port table below reads 8545/1633–1642.)
 
 Check for whatever else sits on the ports (macOS/Linux):
