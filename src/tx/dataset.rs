@@ -81,6 +81,8 @@ impl Tx1 {
 }
 
 /// A new index must not reuse a key that published one already: its origin is write-once.
+/// Best effort, as addr-import's: Bee answers a missing chunk and a failed retrieval alike, so
+/// only finding the origin is conclusive.
 async fn refuse_published_origin(
     bee: &crate::swarm::bee::Bee,
     chain_id: u64,
