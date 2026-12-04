@@ -9,11 +9,12 @@
 //! block, the origin may be missing for the time of one `put_record`; that read fails, and the
 //! caller tries again.
 //!
-//! Every header verified against a [`Trusted`], by either path, is kept in it (number, hash
-//! and parent hash), and a later walk against it starts from the nearest one above its block
-//! instead of from the trusted block: verifying the newest blocks one by one walks each block
-//! once. A header is never taken from another `Trusted`, so every check still ends at the
-//! block its own `Trusted` names.
+//! Every header verified against a [`Trusted`] is kept in it (number, hash and parent hash),
+//! and a later walk against it starts from the nearest one above its block instead of from the
+//! trusted block: verifying the newest blocks one by one walks each block once per `Trusted`
+//! (a new one, for a newer finalized block, walks again). A kept header was checked either
+//! along the chain to the trusted block or by its period record and `historical_summaries`,
+//! as `verify` checks any block; one is never taken from another `Trusted`.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -55,9 +56,13 @@ pub struct Trusted<'a> {
     first_block: u64,
     /// Headers verified against this one: number → (hash, parent hash).
     verified: Mutex<BTreeMap<u64, (B256, B256)>>,
+    /// The dataset it was read from: a `Trusted` serves only the reader that made it.
+    owner: Address,
+    chain_id: u64,
 }
 
-/// The most headers a [`Trusted`] keeps; past it, the oldest go.
+/// The most headers a [`Trusted`] keeps; past it, the lowest go, so a walk further down than
+/// that keeps none of its headers (a week of blocks is about 50,400).
 const VERIFIED_MAX: usize = 1 << 16;
 
 impl Trusted<'_> {
@@ -192,6 +197,8 @@ impl<S: ChunkSource> Reader<S> {
             periods_known,
             first_block: self.origin().await?.first_block,
             verified: Mutex::default(),
+            owner: self.owner,
+            chain_id: self.chain_id,
         };
         trusted.keep(finalized.0, hash, header.parent_hash);
         Ok(trusted)
@@ -237,6 +244,12 @@ impl<S: ChunkSource> Reader<S> {
     /// record exists, else by walking parent hashes from the finalized block.
     pub async fn verify(&self, n: u64, trusted: &Trusted<'_>) -> Result<Verified> {
         let (finalized, _) = trusted.finalized;
+        ensure!(
+            (trusted.owner, trusted.chain_id) == (self.owner, self.chain_id),
+            "a Trusted made by the reader of owner {} on chain {}",
+            trusted.owner,
+            trusted.chain_id
+        );
         ensure!(
             n <= finalized,
             "block {n} is after the finalized block {finalized}"
@@ -629,6 +642,40 @@ mod tests {
         assert!(e.contains("before the dataset's first block"), "{e}");
         // A trusted hash the record does not have.
         assert!(r.trusted((top.0, B256::ZERO), false, &[]).await.is_err());
+        // Another reader's Trusted is refused.
+        let other = PrivateKeySigner::from_bytes(&B256::repeat_byte(6)).unwrap();
+        assert!(
+            reader(&store, &other)
+                .verify(FIRST, &trusted)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_walk_uses_only_its_own_trusted_headers() {
+        let (store, signer, hashes, _) = chain();
+        let r = reader(&store, &signer);
+        let high = r
+            .trusted((FIRST + 199, hashes[199]), false, &[])
+            .await
+            .unwrap();
+        r.verify(FIRST + 100, &high).await.unwrap();
+        // Header record 120 forged after that: a lower Trusted walks it and refuses it, even
+        // though the higher one holds the real chain below it.
+        let (h, b) = block(FIRST + 120, SLOT0 + 120, B256::repeat_byte(1));
+        let p = Publisher::new(1, State::default()).unwrap();
+        store.put(&signer, p.block(&h, &b, &[]).unwrap());
+        let low = r
+            .trusted((FIRST + 130, hashes[130]), false, &[])
+            .await
+            .unwrap();
+        assert!(r.verify(FIRST + 110, &low).await.is_err());
+        // The higher one walks from what it kept, and never reads 120 again.
+        assert_eq!(
+            r.verify(FIRST + 110, &high).await.unwrap().hash,
+            hashes[110]
+        );
     }
 
     #[tokio::test]

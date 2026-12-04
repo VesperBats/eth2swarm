@@ -332,9 +332,10 @@ kind 3, a verified `historical_summaries` and a verified finalized execution hea
      the parent of the block the walk stands on, and jump to its first header;
    - else read the header record of the parent and check its hash.
 
-   A reader may keep the headers it verified against one `F_k` and start a later walk
-   against the same `F_k` from the nearest of them above `n` instead: the chain from there
-   to `F_k` is checked already. Headers verified against another `F_k` are not used.
+   A reader may keep the headers it verified against one `F_k` (by this walk, or by step 3)
+   and start a later walk against the same `F_k` from the nearest of them above `n` instead:
+   each is verified already. Headers verified against another `F_k` are not used, so a newer
+   `F_k` walks again.
 
    The walk never crosses into a period whose record is known to exist: from there it takes
    step 3. So it covers at most the period of `F_k` and the one before (whose record is not
