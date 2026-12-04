@@ -16,7 +16,7 @@ use alloy::hex;
 use alloy::primitives::{B256, keccak256};
 
 use super::build::{BuiltSlice, build_slice};
-use super::layout::{TxBucketBody, TxBucketRecord, TxRecord, TxSliceRecord};
+use super::layout::{TxBucketBody, TxBucketRecord, TxRecord, TxSliceRecord, decode_page};
 use super::lookup::{bucket, find};
 use crate::addr::layout::{PAGE_SIZE, first_block, held_first_block};
 use crate::addr::slice::SliceId;
@@ -105,11 +105,17 @@ fn cases() -> Vec<Case> {
     out.push(Case {
         name: "page-full",
         about: "a paged bucket whose first page is filled to its last byte (2 + 405 · 10 + 4 · 11), \
-                three pages",
+                three pages; one fingerprint ends page 0 and starts page 1",
         slice: (0, 6),
         first_unit: 0,
         // 405 + 4 fill page 0; the rest are 11 bytes too and fill the next pages greedily.
-        txs: sized(base, 405, 4 + 600),
+        // Record 409, the first of page 1, takes record 408's fingerprint (another hash): a
+        // run of one fingerprint across a page boundary.
+        txs: {
+            let mut t = sized(base, 405, 4 + 600);
+            t[409].0 = low(409, 0x22);
+            t
+        },
         absent: vec![low(0xdead, 0x11)],
         edge: Edge::PageFull(3),
     });
@@ -263,6 +269,11 @@ fn check_edge(case: &Case, built: &BuiltSlice) {
                 TxRecord::decode(&mut rest, first, built.record.last_block()).unwrap();
             }
             assert!(rest.is_empty(), "{}: page 0 has padding", case.name);
+            // The last record of page 0 and the first of page 1 share a fingerprint.
+            let next = &file[PAGE_SIZE..2 * PAGE_SIZE];
+            let last0 = decode_page(page, first, built.record.last_block()).unwrap();
+            let first1 = decode_page(next, first, built.record.last_block()).unwrap();
+            assert_eq!(last0.last().unwrap().fp, first1[0].fp, "{}", case.name);
         }
     }
 }
@@ -347,11 +358,12 @@ fn render() -> String {
 #[test]
 fn reader_vectors_are_what_the_builder_writes() {
     let text = render();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(PATH);
     if std::env::var("ETH2SWARM_WRITE_VECTORS").as_deref() == Ok("1") {
-        std::fs::write(PATH, &text).unwrap();
+        std::fs::write(&path, &text).unwrap();
         return;
     }
-    let stored = std::fs::read_to_string(PATH).unwrap_or_default();
+    let stored = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(
         stored == text,
         "{PATH} differs from what the builder writes now: a format change? If intended, \

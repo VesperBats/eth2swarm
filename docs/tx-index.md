@@ -29,7 +29,7 @@ where
 Every transaction of the body counts, whatever its type. Withdrawals, uncles and the
 block's beneficiary are not transactions and have no entry. The importer takes the
 transactions from a body it verified against the header's `transactionsRoot` (as addr1's
-importer does, `fetch_verified_block` in `src/addr/fetch.rs`) and hashes them itself; it
+importer does, `fetch_verified_block` in `src/chain.rs`) and hashes them itself; it
 does not trust a hash the node reports.
 
 A hash appears once on a valid chain, because a transaction's nonce can be used only once.
@@ -160,11 +160,15 @@ level 0, 4,194,304 at level 16) and 1–2 for the position. A bucket of `T` byte
 records go to a pages file of 4096-byte pages, `count (u16) ‖ records`, filled greedily in
 bucket order, zero-padded except the last; page `p` is the `p`-th data chunk of the file,
 uploaded with Bee's default chunker, unencrypted, redundancy level 0. A client
-binary-searches the pages by the fingerprint of their first record. Paging is rare by chance
+binary-searches the pages by the fingerprint of their first record. The records of one
+fingerprint can cross a page boundary: they start on the last page whose first fingerprint
+is below `fp` (or on page 0) and go on into every following page whose first fingerprint
+is `fp`, so a reader reads that run of pages, not just the last page whose first
+fingerprint is at most `fp`. Paging is rare by chance
 and needs about 340 included transactions whose hashes share `t[0..4]` to force; it keeps
-every bucket SOC one chunk. A reader of a whole pages file checks that its records continue
-the bucket order across pages, that there are `count` of them, and that they would not have
-fit inline.
+every bucket SOC one chunk. A reader of a whole pages file checks that there are `count`
+records, that they would not have fit inline, and that the file is exactly what greedy
+paging of them gives.
 
 ## Client lookup
 
@@ -259,8 +263,8 @@ from the slice):
 `testdata/tx1-reader-vectors.txt` gives independent readers (the wasm verifier of M7
 among them) slices built by the builder at the edges of the format: an empty slice, a
 bucket of exactly 4096 bytes inline and one of 4097 paged, a pages file of several pages
-with a page filled to its last byte, two hashes sharing a fingerprint, a hash appearing
-twice, a slice of an index that starts inside it, and a slice at mainnet height with deltas
+with a page filled to its last byte and one fingerprint across its boundary, two hashes
+sharing a fingerprint, a hash appearing twice, a slice of an index that starts inside it, and a slice at mainnet height with deltas
 of three and four bytes. For each it lists every bucket, every hash's records as read back
 from those bytes, and a hash the slice does not hold. A test fails when the builder's
 output changes, so a format change shows up as a diff of that file.

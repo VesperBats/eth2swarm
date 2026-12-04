@@ -59,6 +59,8 @@ pub struct ExternalSort<const N: usize> {
     tmp_parent: PathBuf,
     tmp: Option<TempDir>,
     runs: Vec<PathBuf>,
+    /// Items pushed: what reading back must give.
+    pushed: u64,
     cancel: Arc<AtomicBool>,
 }
 
@@ -78,6 +80,7 @@ impl<const N: usize> ExternalSort<N> {
             tmp_parent: tmp_parent.to_path_buf(),
             tmp: None,
             runs: Vec::new(),
+            pushed: 0,
             cancel,
         }
     }
@@ -89,6 +92,7 @@ impl<const N: usize> ExternalSort<N> {
             self.buf.reserve_exact(self.cap);
         }
         self.buf.push(item);
+        self.pushed += 1;
         if self.buf.len() >= self.cap {
             self.spill_run()?;
         }
@@ -121,6 +125,7 @@ impl<const N: usize> ExternalSort<N> {
             return Ok(Sorted {
                 source: Source::Memory(std::mem::take(&mut self.buf).into_iter()),
                 _tmp: None,
+                left: self.pushed,
             });
         }
         if !self.buf.is_empty() {
@@ -132,6 +137,7 @@ impl<const N: usize> ExternalSort<N> {
         Ok(Sorted {
             source: Source::Runs(merge),
             _tmp: Some(tmp),
+            left: self.pushed,
         })
     }
 }
@@ -140,14 +146,28 @@ impl<const N: usize> ExternalSort<N> {
 pub struct Sorted<const N: usize> {
     source: Source<N>,
     _tmp: Option<TempDir>,
+    /// Items still to come: reading back gives exactly what was pushed, or fails.
+    left: u64,
 }
 
 impl<const N: usize> Sorted<N> {
     pub fn next_item(&mut self) -> Result<Option<[u8; N]>> {
-        match &mut self.source {
-            Source::Memory(it) => Ok(it.next()),
-            Source::Runs(m) => m.next_item(),
+        let item = match &mut self.source {
+            Source::Memory(it) => it.next(),
+            Source::Runs(m) => m.next_item()?,
+        };
+        match item {
+            Some(_) => {
+                ensure!(self.left > 0, "the sort gave more items than were pushed");
+                self.left -= 1;
+            }
+            None => ensure!(
+                self.left == 0,
+                "the sort lost {} of the items pushed",
+                self.left
+            ),
         }
+        Ok(item)
     }
 }
 
@@ -204,7 +224,15 @@ impl<const N: usize> Merge<N> {
         let mut readers = Vec::with_capacity(runs.len());
         let mut heap = BinaryHeap::with_capacity(runs.len());
         for (i, path) in runs.iter().enumerate() {
-            let mut r = BufReader::with_capacity(1 << 16, File::open(path)?);
+            let f = File::open(path)?;
+            // A run is whole items: one cut inside an item would read as a clean end.
+            let len = f.metadata()?.len();
+            ensure!(
+                len.is_multiple_of(N as u64),
+                "sort run {} of {len} bytes is not whole {N}-byte items",
+                path.display()
+            );
+            let mut r = BufReader::with_capacity(1 << 16, f);
             if let Some(item) = read_item::<N>(&mut r)? {
                 heap.push(Reverse((item, i)));
             }

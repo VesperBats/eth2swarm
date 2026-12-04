@@ -392,8 +392,8 @@ enum Command {
         concurrency: usize,
         /// The builder's sort buffer; a slice with more transactions sorts through runs on
         /// disk (the read-back check is held in memory regardless).
-        #[arg(long, default_value_t = 128)]
-        sort_memory_mb: usize,
+        #[arg(long, default_value_t = 128, value_parser = clap::value_parser!(u64).range(1..=1 << 20))]
+        sort_memory_mb: u64,
         /// Where sort runs go.
         #[arg(long, default_value_os_t = std::env::temp_dir())]
         sort_dir: std::path::PathBuf,
@@ -793,7 +793,7 @@ async fn main() -> Result<()> {
                 (level, index),
                 first_unit,
                 concurrency,
-                sort_memory_mb << 20,
+                usize::try_from(sort_memory_mb << 20)?,
                 &sort_dir,
             )
             .await?;

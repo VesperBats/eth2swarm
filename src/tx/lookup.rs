@@ -7,7 +7,7 @@ use alloy::primitives::B256;
 use anyhow::{Result, ensure};
 
 use super::layout::{
-    TxBucketBody, TxBucketRecord, TxRecord, TxSliceRecord, decode_page, fingerprint,
+    TxBucketBody, TxBucketRecord, TxRecord, TxSliceRecord, decode_page, fingerprint, pages_file,
 };
 use crate::addr::layout::{HeadRecord, PAGE_SIZE};
 use crate::addr::slice::{SliceId, bucket_of, held, resolve};
@@ -157,6 +157,12 @@ pub fn find(
                 records.len() == count as usize,
                 "pages hold {} records, bucket says {count}",
                 records.len()
+            );
+            // Greedy pages, the last one unpadded: one file per bucket, as `pages_file`
+            // writes it (the page search relies on it).
+            ensure!(
+                pages_file(&records, slice.first_block) == *file,
+                "pages file {pages_ref} is not the canonical encoding of its records"
             );
             let inline = TxBucketRecord::INLINE_HEADER
                 + records

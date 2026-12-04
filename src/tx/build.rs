@@ -139,8 +139,13 @@ impl TxSliceBuilder {
             if u64::from(k).is_multiple_of(CANCEL_EVERY) {
                 check(&cancel)?;
             }
-            // Bucket order: (fingerprint, block, position).
+            // Bucket order: (fingerprint, block, position), strictly: a bucket the decoder
+            // refuses must never be written (bucket SOCs are write-once).
             group.sort_unstable();
+            ensure!(
+                group.windows(2).all(|w| w[0] < w[1]),
+                "slice ({level}, {index}): bucket {k} holds a transaction twice"
+            );
             let inline_len = TxBucketRecord::INLINE_HEADER
                 + group
                     .iter()
@@ -338,6 +343,15 @@ mod tests {
             .store(true, std::sync::atomic::Ordering::Relaxed);
         let err = b.finish(B256::ZERO, None, &mut |_| Ok(())).unwrap_err();
         assert!(err.to_string().contains("cancelled"), "{err}");
+    }
+
+    #[test]
+    fn a_transaction_pushed_twice_fails_the_build() {
+        let mut b = TxSliceBuilder::new((0, 0), 0, &std::env::temp_dir(), 1 << 20).unwrap();
+        b.push(&hash(1), 3, 0).unwrap();
+        b.push(&hash(1), 3, 0).unwrap();
+        let err = b.finish(B256::ZERO, None, &mut |_| Ok(())).unwrap_err();
+        assert!(err.to_string().contains("twice"), "{err}");
     }
 
     #[test]
