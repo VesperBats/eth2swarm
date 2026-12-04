@@ -112,15 +112,15 @@ impl<P: Provider + Clone + 'static> Blocks1<P> {
                 "blocks1: --beacon's finalized state (slot {slot}) holds {} summaries",
                 roots.len()
             ),
-            Err(e)
-                if period::refused(&e)
-                    || period::not_found(&e) && blocks.synced().await.unwrap_or(false) =>
-            {
-                bail!(
-                    "--beacon's finalized state (/eth/v2/debug/beacon/states/finalized), which \
-                     blocks1's period records need: {e:#}"
-                )
-            }
+            Err(e) if period::refused(&e) => bail!(
+                "--beacon's finalized state (/eth/v2/debug/beacon/states/finalized), which \
+                 blocks1's period records need: {e:#}"
+            ),
+            Err(e) if period::not_found(&e) && blocks.synced().await.unwrap_or(false) => bail!(
+                "--beacon says it is synced but has no finalized state \
+                 (/eth/v2/debug/beacon/states/finalized), which blocks1's period records need: \
+                 it most likely serves no debug API ({e:#})"
+            ),
             Err(e) => {
                 warn!("blocks1: --beacon's finalized state: {e:#} (read again at a period close)")
             }
