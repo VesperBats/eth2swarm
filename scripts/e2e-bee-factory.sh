@@ -392,12 +392,18 @@ cp_lost() {
 OUT=$(ETH2SWARM_ADDR_FAILPOINT=slice-checkpoint cp_lost --init) || true
 echo "$OUT" | grep -q "failpoint slice-checkpoint" \
   || { echo "FAIL: failpoint slice-checkpoint did not stop the second backfill: $OUT"; exit 1; }
-# The directory the checkpoint names (the file is pretty-printed JSON, one field per line).
-CP_DIR=$(sed -n 's/^ *"dir": "\(.*\)",$/\1/p' "$CP_ROOT/lost-state/addr-import-slice.json" || true)
+# The directory the checkpoint names (the file is pretty-printed JSON, one field per line; the
+# temporary path needs no JSON escaping).
+CP_FILE="$CP_ROOT/lost-state/addr-import-slice.json"
+CP_DIR=$(sed -n 's/^ *"dir": "\(.*\)",\{0,1\}$/\1/p' "$CP_FILE" || true)
 [ -n "$CP_DIR" ] && [ -d "$CP_DIR" ] \
   || { echo "FAIL: the first checkpoint names no kept directory ('$CP_DIR')"; exit 1; }
 LOST_RUN=0
-if [ -f "$CP_DIR/run-0" ]; then rm -f "$CP_DIR/run-0"; LOST_RUN=1; else rm -rf "$CP_DIR"; fi
+if grep -q '"run-0"' "$CP_FILE"; then
+  rm -f "$CP_DIR/run-0"; LOST_RUN=1; echo "   (the checkpoint lost its run-0)"
+else
+  rm -rf "$CP_DIR"; echo "   (the checkpoint listed no run: its directory removed)"
+fi
 OUT=$(cp_lost) || { echo "FAIL: a backfill whose checkpoint lost its runs"; echo "$OUT"; exit 1; }
 echo "$OUT" | grep -q "fetching slice (2, 0) from its start, not from the checkpoint" \
   || { echo "FAIL: a checkpoint that lost its runs was not dropped: $OUT"; exit 1; }
