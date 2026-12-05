@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""The tamper demo's second step (docs/tamper-demo.md): signs copies of honest records under a
+test key of its own, some of them altered, and uploads them to a bee-factory node, so that a
+test build of the explorer that trusts that key shows the app refusing them.
+
+  forge.py data <bee> <batch> <key-file> <socs.json> <tampers.json>
+      the SOCs collect.mjs wrote, each signed anew with the key; the records the tampers
+      name are altered first (below). Bodies are uploaded as new files.
+  forge.py lc1 <bee> <batch> <key-file> <honest-owner> <beacon> <period> <block-root>
+      an lc1 dataset of two records under the key: `bootstrap:<period>` for <block-root>,
+      honest, from the beacon node, and `update:<period>`, the honest owner's record with
+      its sync committee's signature broken. A build anchored at (<period>, <block-root>)
+      refuses it on its first sync.
+
+Tampers (a JSON list):
+  {"kind": "body-value", "block": n, "tx": i, "factor": f}   the value of transaction i of
+      block n's body multiplied by f: a new body file the header record names
+  {"kind": "header-beneficiary", "block": n, "to": "0x…"}   the fee recipient in the header
+      record's header changed: its hash is no longer the block's
+  {"kind": "addr1-entry", "address": "0x…", "block": n, "slot": s, "roles": r}   an entry
+      added to the address's record in the bucket that holds its newest entries before n
+
+Refuses any node that does not report bee-factory's chain 1337 (GET /wallet): the demo's
+data never goes to a real network. Needs eth_keys and eth_utils.
+"""
+import json
+import sys
+import urllib.request
+
+from eth_keys import keys
+from eth_utils import keccak
+
+SPAN = 8
+
+
+def http(method, url, body=None, headers=None):
+    req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        return r.read()
+
+
+def bee_factory(bee):
+    chain = json.loads(http("GET", f"{bee}/wallet")).get("chainID")
+    if chain != 1337:
+        sys.exit(f"{bee} reports chain {chain}, not bee-factory's 1337: refusing to upload")
+
+
+# --- Swarm ---------------------------------------------------------------------------
+
+
+def bmt_root(payload):
+    level = payload + bytes(4096 - len(payload))
+    while len(level) > 32:
+        level = b"".join(keccak(level[i:i + 64]) for i in range(0, len(level), 64))
+    return level
+
+
+def cac_address(span, payload):
+    return keccak(span + bmt_root(payload))
+
+
+def sign_soc(key, ident, span, payload):
+    """EIP-191 personal-sign over keccak256(identifier ‖ cac), as r ‖ s ‖ v (27/28)."""
+    digest = keccak(ident + cac_address(span, payload))
+    msg = keccak(b"\x19Ethereum Signed Message:\n32" + digest)
+    sig = key.sign_msg_hash(msg)
+    return sig.r.to_bytes(32, "big") + sig.s.to_bytes(32, "big") + bytes([sig.v + 27])
+
+
+def put_soc(bee, batch, key, ident, payload):
+    span = len(payload).to_bytes(SPAN, "little")
+    assert len(payload) <= 4096, f"SOC payload of {len(payload)} bytes"
+    sig = sign_soc(key, ident, span, payload)
+    owner = key.public_key.to_canonical_address().hex()
+    http("POST", f"{bee}/soc/{owner}/{ident.hex()}?sig={sig.hex()}", span + payload,
+         {"Swarm-Postage-Batch-Id": batch, "Swarm-Deferred-Upload": "false",
+          "Content-Type": "application/octet-stream"})
+    return keccak(ident + key.public_key.to_canonical_address())
+
+
+def put_file(bee, batch, data):
+    out = http("POST", f"{bee}/bytes", data,
+               {"Swarm-Postage-Batch-Id": batch, "Swarm-Deferred-Upload": "false",
+                "Swarm-Redundancy-Level": "0", "Content-Type": "application/octet-stream"})
+    return bytes.fromhex(json.loads(out)["reference"])
+
+
+def get_file(bee, ref):
+    return http("GET", f"{bee}/bytes/{ref.hex()}")
+
+
+# --- RLP ------------------------------------------------------------------------------
+
+
+def rlp_decode(b, i=0):
+    """(item, next offset): bytes, or a list of items."""
+    p = b[i]
+    if p < 0x80:
+        return b[i:i + 1], i + 1
+    if p < 0xb8:
+        n = p - 0x80
+        return b[i + 1:i + 1 + n], i + 1 + n
+    if p < 0xc0:
+        ll = p - 0xb7
+        n = int.from_bytes(b[i + 1:i + 1 + ll], "big")
+        s = i + 1 + ll
+        return b[s:s + n], s + n
+    if p < 0xf8:
+        n, s = p - 0xc0, i + 1
+    else:
+        ll = p - 0xf7
+        n = int.from_bytes(b[i + 1:i + 1 + ll], "big")
+        s = i + 1 + ll
+    out, j = [], s
+    while j < s + n:
+        x, j = rlp_decode(b, j)
+        out.append(x)
+    assert j == s + n, "RLP list length"
+    return out, s + n
+
+
+def rlp_len(n, short, long_):
+    if n < 56:
+        return bytes([short + n])
+    nb = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([long_ + len(nb)]) + nb
+
+
+def rlp_encode(x):
+    if isinstance(x, list):
+        body = b"".join(rlp_encode(y) for y in x)
+        return rlp_len(len(body), 0xc0, 0xf7) + body
+    if len(x) == 1 and x[0] < 0x80:
+        return x
+    return rlp_len(len(x), 0x80, 0xb7) + x
+
+
+def rlp_whole(b):
+    x, end = rlp_decode(b)
+    assert end == len(b), "bytes after the RLP item"
+    return x
+
+
+# --- blocks1 --------------------------------------------------------------------------
+# HeaderRecord (kind 11): "E2S" 01 0b ‖ anchor u8 ‖ header_rlp (u16 length) ‖ body_ref ‖
+# receipts_ref ‖ accumulator proof (anchor 1 only), docs/blocks1.md.
+
+
+def header_record(p):
+    assert p[:5] == b"E2S\x01\x0b", "not a blocks1 header record"
+    n = int.from_bytes(p[6:8], "big")
+    rlp = p[8:8 + n]
+    return {"anchor": p[5], "rlp": rlp, "body": p[8 + n:40 + n], "receipts": p[40 + n:72 + n],
+            "rest": p[72 + n:]}
+
+
+def header_payload(r):
+    return (b"E2S\x01\x0b" + bytes([r["anchor"]]) + len(r["rlp"]).to_bytes(2, "big") + r["rlp"]
+            + r["body"] + r["receipts"] + r["rest"])
+
+
+def header_number(r):
+    return int.from_bytes(rlp_whole(r["rlp"])[8], "big")
+
+
+def tamper_body_value(bee, batch, rec, t):
+    body = rlp_whole(get_file(bee, rec["body"]))
+    tx = body[0][t["tx"]]
+    assert isinstance(tx, bytes) and tx[0] in (1, 2, 3, 4), "a typed transaction is needed"
+    inner = rlp_whole(tx[1:])
+    at = 5 if tx[0] == 1 else 6  # value: after to (type 1: chainId, nonce, gasPrice, gas, to)
+    value = int.from_bytes(inner[at], "big")
+    new = value * t["factor"]
+    inner[at] = new.to_bytes((new.bit_length() + 7) // 8, "big")
+    body[0][t["tx"]] = tx[:1] + rlp_encode(inner)
+    rec["body"] = put_file(bee, batch, rlp_encode(body))
+    return f"tx {t['tx']} value {value} -> {new} wei, body {rec['body'].hex()}"
+
+
+def tamper_beneficiary(rec, t):
+    h = rlp_whole(rec["rlp"])
+    old = h[2]
+    h[2] = bytes.fromhex(t["to"].removeprefix("0x"))
+    assert len(h[2]) == 20
+    rec["rlp"] = rlp_encode(h)
+    return f"beneficiary 0x{old.hex()} -> {t['to']}"
+
+
+# --- addr1 ----------------------------------------------------------------------------
+# SliceRecord (kind 4), BucketRecord (kind 5), docs/address-index.md, *Record formats*.
+
+
+def varint(b, i):
+    v = s = 0
+    while True:
+        x = b[i]
+        v |= (x & 0x7f) << s
+        i += 1
+        if x < 0x80:
+            return v, i
+        s += 7
+
+
+def enc_varint(v):
+    out = bytearray()
+    while True:
+        x = v & 0x7f
+        v >>= 7
+        if v:
+            out.append(x | 0x80)
+        else:
+            out.append(x)
+            return bytes(out)
+
+
+def slice_record(p):
+    assert p[:5] == b"E2S\x01\x04", "not an addr1 slice record"
+    return {"level": p[9], "index": int.from_bytes(p[10:14], "big"),
+            "first": int.from_bytes(p[14:22], "big"), "last": int.from_bytes(p[22:30], "big"),
+            "buckets": int.from_bytes(p[62:66], "big")}
+
+
+def tamper_addr1_entry(socs, t):
+    """The bucket record of the slice holding block t["block"] with the address's record."""
+    a = bytes.fromhex(t["address"].removeprefix("0x"))
+    hsh = keccak(a)
+    fp = hsh[4:12]
+    slices = {}
+    for s in socs:
+        p = s["payload"]
+        if p[:5] == b"E2S\x01\x04":
+            r = slice_record(p)
+            slices[(r["level"], r["index"])] = r
+    for s in socs:
+        p = s["payload"]
+        if p[:5] != b"E2S\x01\x05":
+            continue
+        level, index, k = p[5], int.from_bytes(p[6:10], "big"), int.from_bytes(p[10:14], "big")
+        sl = slices[(level, index)]
+        if not sl["first"] <= t["block"] <= sl["last"]:
+            continue
+        if k != (int.from_bytes(hsh[:4], "big") * sl["buckets"]) >> 32:
+            continue
+        assert p[14] == 0, "a paged bucket: not supported"
+        count = int.from_bytes(p[15:19], "big")
+        i = 19
+        for _ in range(count):
+            start = i
+            rfp = p[i:i + 8]
+            n_spill, i = varint(p, i + 8)
+            n, spilled = n_spill >> 1, n_spill & 1
+            if spilled:
+                i += 32
+                assert rfp != fp, "the address's entries are spilled: not supported"
+                continue
+            block, entries = sl["first"], []
+            for _ in range(n):
+                d, i = varint(p, i)
+                slot, i = varint(p, i)
+                role = p[i]
+                i += 1
+                block += d
+                entries.append((block, slot, role))
+            if rfp != fp:
+                continue
+            new = sorted(entries + [(t["block"], t["slot"], t["roles"])])
+            assert new[-1] == (t["block"], t["slot"], t["roles"]), "the forged entry must be the newest"
+            out, prev = bytearray(rfp + enc_varint(len(new) << 1)), sl["first"]
+            for (b, sl_, r) in new:
+                out += enc_varint(b - prev) + enc_varint(sl_) + bytes([r])
+                prev = b
+            s["payload"] = p[:start] + bytes(out) + p[i:]
+            return f"bucket {level}:{index}:{k}: entry block {t['block']} slot {t['slot']} roles {t['roles']} added to {entries}"
+    sys.exit(f"no bucket among the SOCs holds {t['address']} in a slice with block {t['block']}")
+
+
+# --- the steps ------------------------------------------------------------------------
+
+
+def load_key(path):
+    return keys.PrivateKey(bytes.fromhex(open(path).read().strip().removeprefix("0x")))
+
+
+def do_data(bee, batch, key_file, socs_file, tampers_file):
+    bee_factory(bee)
+    key = load_key(key_file)
+    kinds = {"blocks1": range(11, 16), "addr1": range(4, 7)}
+    socs = []
+    for s in json.load(open(socs_file)):
+        p = bytes.fromhex(s["payload"])
+        # The honest owner signs lc1 too; its records stay the honest owner's.
+        if p[:4] == b"E2S\x01" and p[4] in kinds[s["dataset"]]:
+            socs.append({**s, "id": bytes.fromhex(s["id"]), "payload": p})
+    for t in json.load(open(tampers_file)):
+        if t["kind"] == "addr1-entry":
+            print("addr1:", tamper_addr1_entry(socs, t))
+            continue
+        for s in socs:
+            if s["payload"][:5] != b"E2S\x01\x0b":
+                continue
+            rec = header_record(s["payload"])
+            if header_number(rec) != t["block"]:
+                continue
+            if t["kind"] == "body-value":
+                what = tamper_body_value(bee, batch, rec, t)
+            elif t["kind"] == "header-beneficiary":
+                what = tamper_beneficiary(rec, t)
+            else:
+                sys.exit(f"unknown tamper {t['kind']}")
+            s["payload"] = header_payload(rec)
+            print(f"blocks1 block {t['block']}: {what}")
+            break
+        else:
+            sys.exit(f"no header record of block {t['block']} among the SOCs")
+    for s in socs:
+        put_soc(bee, batch, key, s["id"], s["payload"])
+    print(f"{len(socs)} SOCs under {key.public_key.to_checksum_address()}")
+
+
+def lc1_id(kind, key):
+    return keccak(f"eth:1:lc1:{kind}:{key}".encode())
+
+
+def lc1_record(kind_byte, key, fork, obj_ref, length):
+    # "E2S" 01 kind ‖ key u64 ‖ fork_version ‖ storage (1: file) ‖ length u32 ‖ reference (docs/lc1.md)
+    return (b"E2S\x01" + bytes([kind_byte]) + key.to_bytes(8, "big") + fork + b"\x01"
+            + length.to_bytes(4, "big") + obj_ref)
+
+
+def do_lc1(bee, batch, key_file, honest, beacon, period, root):
+    bee_factory(bee)
+    key = load_key(key_file)
+    period = int(period)
+    # bootstrap:<period>, honest, from the beacon node.
+    req = urllib.request.Request(f"{beacon}/eth/v1/beacon/light_client/bootstrap/{root}",
+                                 headers={"Accept": "application/octet-stream"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        boot, version = r.read(), r.headers["Eth-Consensus-Version"]
+    fork = {"electra": bytes.fromhex("05000000"), "fulu": bytes.fromhex("06000000")}[version]
+    put_soc(bee, batch, key, lc1_id("bootstrap", period),
+            lc1_record(20, period, fork, put_file(bee, batch, boot), len(boot)))
+    # update:<period>: the honest owner's, its signature broken.
+    owner = bytes.fromhex(honest.removeprefix("0x"))
+    wire = http("GET", f"{bee}/chunks/{keccak(lc1_id('update', period) + owner).hex()}")
+    p = wire[105:]
+    assert p[:5] == b"E2S\x01\x10" and p[17] == 1, "update record: a file was expected"
+    length = int.from_bytes(p[18:22], "big")
+    obj = bytearray(get_file(bee, p[22:54])[:length])
+    # LightClientUpdate's fixed part ends with sync_aggregate (bits 64, signature 96) and
+    # signature_slot (8); the first offset (attested_header's) is where the fixed part ends.
+    end = int.from_bytes(obj[0:4], "little")
+    bits = end - 8 - 96 - 64
+    # One participant left out of the bits: the aggregate key changes, the signature no longer
+    # verifies, and well over two thirds still take part.
+    i = next(j for j in range(bits, bits + 64) if obj[j])
+    obj[i] &= obj[i] - 1
+    put_soc(bee, batch, key, lc1_id("update", period),
+            lc1_record(16, period, p[13:17], put_file(bee, batch, bytes(obj)), length))
+    print(f"lc1 bootstrap:{period} and update:{period} (one sync-committee bit cleared) under "
+          f"{key.public_key.to_checksum_address()}; anchor {period}:{root}")
+
+
+if __name__ == "__main__":
+    cmd, *args = sys.argv[1:] or [""]
+    if cmd == "data" and len(args) == 5:
+        do_data(*args)
+    elif cmd == "lc1" and len(args) == 7:
+        do_lc1(*args)
+    else:
+        sys.exit(__doc__)

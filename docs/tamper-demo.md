@@ -1,0 +1,77 @@
+# Tamper demo: data that does not verify
+
+Status: built and uploaded to the nuc's bee-factory on 2026-12-05, for showing colleagues the
+explorer refusing forged data. Test data only: nothing here goes to a real Swarm network, and
+the real datasets (the five-day set, the live set) are untouched.
+
+## What it shows
+
+Four forgeries, each reached by a link on one page (`scripts/tamper-demo/index.html`):
+
+| Case | What was forged | What the app says |
+|---|---|---|
+| Block body | block 26,550,000, transaction 25: value 0.7667 ETH made 766.7 ETH (a new body file the header record names) | `transactions root … != header …`: the block page shows nothing |
+| Header record | block 26,550,003: fee recipient replaced by `0x…dEaD`, the record correctly signed | `the execution branch leads to …, not to beacon block …` |
+| addr1 entry | `0xdb93…7332` given a third appearance, as the sender of transaction 3 of block 26,550,005 | the row says `the block does not show it as from: the index's claim is wrong`; the two real rows say `verified` |
+| lc1 update | `update:1928` with one sync-committee participant bit cleared, so the aggregate signature no longer verifies | `the update of period 1928 does not verify`: no page loads |
+
+A forged record cannot sit beside the honest one: under the honest key it would have the
+honest record's address and replace it. Each forgery
+therefore lives under a test key of its own, as a sparse copy of the honest dataset: the
+records the demo's pages read, signed anew, a few of them altered. Content-addressed files
+(bodies, receipts, period proofs, bucket pages) are not copied: a copied record names the
+honest file, which the node already holds.
+
+- **Data key** `0xefe1cdddc42a02084152a087278957ae0041a650`: blocks1 (origin, end, period
+  records, the header records of blocks 26,549,998 to 26,550,006 and of the last 10 blocks, the
+  blocks of the address's entries) and addr1 (origin, head, the slices and buckets of the one
+  address). Build `explorer/configs/tamper-data.json`: lc1 is the honest owner's, tx1 none.
+  Other blocks are not copied, and their pages say so (`Not published on Swarm`).
+- **lc1 key** `0xfd5da3199826161656751253fa0643b52c770036`: `bootstrap:1928` (honest, from
+  zbox's Nimbus, for block root `0x810ab346…5069`, slot 15,802,336) and the forged
+  `update:1928`. Build `explorer/configs/tamper-lc1.json`, anchored at that checkpoint: it
+  reads the forged update on every first sync. A forged *finality* record would not show: the
+  light client steps over a finality record it cannot verify (docs/lc1.md, step 3) and shows
+  the newest one that does.
+
+Both builds are served as `/bzz/<ref>/` sites, so the app keeps its state in memory there
+(explorer/src/store.mjs): they never write into, or read from, the IndexedDB of the demo on the
+same origin.
+
+## Uploaded (2026-12-05)
+
+On bee-factory, through worker `nuc:1735`, batch `ce73e5b0…1151` (immutable, depth 21, the
+batch of the explorer's bzz demo site; bee-factory, so no postage question, `.claude/agent/postage.md`):
+
+| What | Reference |
+|---|---|
+| Index page | `d35c34f76326081f6c8ec960230a34e8b36a5568d8e876f843cff903bc1cc6b4` |
+| Data build | `146f5c38af4f4cb0f8b509b49fe8f943a7ef7e049fda7c4e126b486d9c7a1509` |
+| lc1 build | `a675c237af24a1b9b90118756e5f6e977ed2322ec312f10c2a1ab81611a81145` |
+
+The index page is `https://netcup.jaeckel.com/bzz/d35c34f7…c6b4/` (Caddy sends `/bzz` to the
+queen) or `http://nuc.tail2ab6c8.ts.net:1733/bzz/d35c34f7…c6b4/` on the tailnet. A bee-factory
+restart loses all of it: run the steps again.
+
+## Making it again
+
+The keys are in `~/bf-tamper` on zbox (`key-data`, `key-lc1`, made with `os.urandom`), with
+copies of `scripts/tamper-demo/plan-data.json` and `tampers-data.json`. `collect.mjs` needs a tree whose `crates/wasm/js` has `addr1.mjs` and
+the matching wasm module; `forge.py` needs `eth_keys` and `eth_utils`, and refuses any node
+whose `GET /wallet` does not report bee-factory's chain 1337.
+
+```bash
+cd ~/bf-tamper
+E2S_WASM=<wasm> node <repo>/scripts/tamper-demo/collect.mjs <repo> http://nuc.tail2ab6c8.ts.net:1733 plan-data.json work/socs-data.json
+python3 <repo>/scripts/tamper-demo/forge.py data http://nuc.tail2ab6c8.ts.net:1735 <batch> key-data work/socs-data.json tampers-data.json
+python3 <repo>/scripts/tamper-demo/forge.py lc1 http://nuc.tail2ab6c8.ts.net:1735 <batch> key-lc1 \
+  0x471905dcad3bebc432c490d9308a60d2fcb85a66 http://localhost:5054 1928 0x810ab3467b5379845b2876a0d3ee7f0d31ccd9e983ebdcfacd340e24f3b25069
+```
+
+`plan-data.json` names the honest owner and anchor, the blocks read whole, `recent` (10) and
+the address; `tampers-data.json` the three data forgeries (`forge.py`'s header lists the kinds).
+
+Then each build with `E2S_CONFIG=explorer/configs/tamper-<data|lc1>.json explorer/build.sh <dir>`,
+uploaded as a tar to `POST /bzz` (`Swarm-Collection: true`, `Swarm-Index-Document: index.html`),
+and the index page with `{{DATA}}`, `{{LC1}}`, `{{DATA_OWNER}}` and `{{LC1_OWNER}}` filled in,
+uploaded the same way.

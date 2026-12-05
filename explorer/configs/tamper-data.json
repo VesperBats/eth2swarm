@@ -1,0 +1,12 @@
+{
+  "chain": 1,
+  "release": "tamper demo (bee-factory): blocks1 and addr1 copies with forged records, under test key 0xefe1cdddc42a02084152a087278957ae0041a650",
+  "anchor": { "period": 1929, "root": "0x980f1397ee8c616919d96ccc0735a83db33cb10f3a02f02c801531e21ed4f339" },
+  "owners": {
+    "blocks1": "0xefe1cdddc42a02084152a087278957ae0041a650",
+    "tx1": null,
+    "addr1": "0xefe1cdddc42a02084152a087278957ae0041a650",
+    "lc1": "0x471905dcad3bebc432c490d9308a60d2fcb85a66",
+    "state1": null
+  }
+}
