@@ -83,10 +83,11 @@ branch. **Not yet run in Freedom Browser**: only a fake provider tests it.
 A rate-limited read waits in the queue for the next window, up to three times; a read ends
 after 300 s (the shim's own limit for `swarm_readData`). A chunk read tries the SOC method
 first; a reader that wants a content-addressed chunk can say so (`chunk(address, 'cac')`)
-and spend one request instead of two. When Freedom's node refuses reads (`4900`, or `4100`
-for this page's origin), the app moves to the next node once and says why in the footer. A node chosen in the settings or
-accepted from a link is used only once it answers `GET /health`, asked from the main
-thread, where Chrome shows its Local Network Access prompt.
+and spend one request instead of two. When Freedom's node refuses reads (`4900`, or
+`4100` for this page's origin), the app moves to the next node once and says why in the
+footer. A node chosen in the settings or accepted from a link is used only once it answers
+`GET /health`, asked from the main thread, where Chrome shows its Local Network Access
+prompt.
 
 ## Building and running
 

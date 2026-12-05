@@ -183,8 +183,11 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
         throw new RateLimited('Freedom Browser: the read budget is spent');
       }
       if (reason === 'data_too_large') throw new TooLarge(`Freedom Browser: ${e.message}`);
-      if (e?.code === 4900) throw new Unavailable(`Freedom Browser's node is not available: ${e.message} (Settings → Advanced → Enable Identity & Wallet reads through it)`, reason);
-      if (e?.code === 4100) throw new Unavailable(`Freedom Browser does not let this page read through its node: ${e.message} (it permits https pages and http on loopback)`, reason);
+      // Short reasons for the footer; Freedom's own words go to the console. Reads need no
+      // `swarm_requestAccess`, so a `4100` on one is the origin refused (checked 2026-12-05).
+      if (e?.code === 4900 || e?.code === 4100) console.warn(`Freedom Browser: ${method}: ${e.code} ${e.message}`);
+      if (e?.code === 4900) throw new Unavailable("Freedom's node is not available: Settings → Advanced → Enable Identity & Wallet reads through it", reason);
+      if (e?.code === 4100) throw new Unavailable("Freedom Browser does not let this page's origin read through its node", reason);
       if (e instanceof TooLarge || e instanceof NodeError) throw e;
       throw new NodeError(`Freedom Browser: ${e?.message ?? e}`, { reason });
     }

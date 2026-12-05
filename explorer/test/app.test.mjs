@@ -339,7 +339,7 @@ test('Freedom unavailable and refused methods', async () => {
   worker2.postMessage = deliver(refusing);
   serveFreedom(refusing, { isFreedomBrowser: true, async request() { throw Object.assign(new Error('Origin not permitted'), { code: 4100 }); } });
   const src2 = freedomSource(freedomCaller(worker2), new ReadQueue());
-  await assert.rejects(src2.chunk('0x' + '12'.repeat(32)), (e) => e instanceof Unavailable && /Origin not permitted/.test(e.message));
+  await assert.rejects(src2.chunk('0x' + '12'.repeat(32)), (e) => e instanceof Unavailable && /origin/.test(e.message));
 });
 
 test('a Freedom read that never settles ends', async () => {
