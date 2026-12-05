@@ -33,6 +33,7 @@ export class Chain {
     this.pendingHead = null;
     this.summaries = null;
     this.tx1Head = null; // {epoch, head}
+    this.progress = null; // the last `#progress` check: {reader, number, at, since, stalledSince}
     this.setSource(src);
   }
 
@@ -138,6 +139,8 @@ export class Chain {
           } catch (e) {
             // The failure of a node since left is not this read's: the loop tries the new one.
             if (left()) return;
+            // blocks1 holds nothing the light client reaches yet: how far it has got.
+            if (e?.name === 'Missing') e.progress = await this.#progress(reader, lc.state.blockNumber).catch(() => null);
             throw e;
           }
           const head = { epoch: lc.epoch, trusted: r.trusted, reader, behind: r.behind, ended: r.ended, uses: 0, retired: false };
@@ -153,6 +156,35 @@ export class Chain {
       }
       await this.pendingHead;
     }
+  }
+
+  /**
+   * A guess of when blocks1 reaches the light client's block `F`, for a page that waits:
+   * the newest header record published (`Blocks1.published`, signed by the owner but not
+   * checked against the chain), and the rate it grew at between this page's checks.
+   * `{published, timestamp, target, firstBlock, perMinute, etaSeconds, stalledSince}`;
+   * `published` null when nothing is there yet. Not a verified value: the page says so.
+   */
+  async #progress(reader, F) {
+    if (F === null) return null;
+    const now = this.now();
+    const prev = this.progress?.reader === reader ? this.progress : null;
+    const p = await reader.published(F, prev?.number ?? undefined);
+    const { firstBlock } = await reader.origin().catch(() => ({ firstBlock: null }));
+    const number = p?.number ?? null;
+    const since = prev?.since && number !== null && number >= prev.since.number ? prev.since : { number, at: now };
+    const changed = !prev || number !== prev.number;
+    const stalledSince = changed ? null : prev.stalledSince ?? prev.at;
+    this.progress = { reader, number, at: now, since, stalledSince };
+    const out = { published: number, timestamp: p?.timestamp ?? null, target: F, firstBlock, perMinute: null, etaSeconds: null, stalledSince };
+    const span = now - since.at;
+    // No estimate while it stands still: the rate since the start would promise too much.
+    if (stalledSince === null && number !== null && since.number !== null && number > since.number && span >= 30) {
+      const perSecond = (number - since.number) / span;
+      out.perMinute = perSecond * 60;
+      out.etaSeconds = Math.max(0, (F - number) / perSecond);
+    }
+    return out;
   }
 
   #headerOut(h) {

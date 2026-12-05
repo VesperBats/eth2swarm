@@ -294,6 +294,58 @@ export class Blocks1 {
     return { ...headerOut(view), by };
   }
 
+  /**
+   * How far the publisher has got, for a page that waits on blocks1: a guess, not a
+   * verified value. The newest block in `[from, to]` whose header record is there, found
+   * by bisection on the assumption that header records are put in block order (the
+   * follower and an export's upload both do). Each record read is the owner's (its
+   * signature is checked) and names the block asked for, but its header is not checked
+   * against the chain. `from` defaults to the window's first block; a `from` whose record
+   * is not there falls back to it. Answers `{number, timestamp}`, or null when no record
+   * in the range is there (or the origin is not).
+   */
+  async published(to, from) {
+    let first;
+    try {
+      first = (await this.origin()).firstBlock;
+    } catch (e) {
+      if (e instanceof Missing) return null;
+      throw e;
+    }
+    const at = async (n) => {
+      try {
+        return await this.#headerPayload(n);
+      } catch (e) {
+        if (e instanceof Missing) return null;
+        throw e;
+      }
+    };
+    const view = (n, p) => this.#json([p], (a, len) => this.e2s.x.blocks1_header(BigInt(this.chainId), BigInt(n), a, len));
+    let lo = Math.max(from ?? first, first);
+    let hi = to;
+    if (hi < lo) return null;
+    let p = await at(lo);
+    if (!p && lo > first) {
+      lo = first;
+      p = await at(lo);
+    }
+    if (!p) return null;
+    const top = await at(hi);
+    if (top) return { number: hi, timestamp: view(hi, top).timestamp };
+    hi--;
+    while (lo < hi) {
+      const mid = lo + Math.ceil((hi - lo) / 2);
+      const q = await at(mid);
+      if (q) {
+        lo = mid;
+        p = q;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return { number: lo, timestamp: view(lo, p).timestamp };
+  }
+
   /** The trusted block and up to `count − 1` below it, newest first, never below the first block. */
   async recent(count, trusted) {
     this.#mine(trusted);

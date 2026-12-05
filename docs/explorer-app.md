@@ -120,3 +120,18 @@ python3 -m http.server -d target/explorer-bf 8080
 
 The home page lists the newest blocks of the window (it has ended, so the newest is its
 last block); a block number opens the block with its transactions.
+
+### While blocks1 is not there yet
+
+When blocks1 holds nothing the light client reaches (an upload or a follower still
+catching up, or an ended window whose end record is not written yet), the home page says
+how far the publisher has got, from what the node already holds, with no change to the
+publisher (the owner's request, 2026-12-05): `Blocks1.published` bisects for the newest
+header record between the window's first block and the light client's block, about 16
+reads, assuming records are put in block order (the follower and an export's upload both
+do). The page checks again every minute, from the last answer up; between two checks the
+rate gives an estimate of when blocks1 reaches the light client's block ("At the 252
+blocks a minute seen since this page started watching, it gets there in about 60 min").
+When the number stands still the page says since when, and that an ended window waits for
+its end record. Each record read is the owner's SOC for the block asked for, but its header
+is not checked against the chain, so the page labels it as a guess.

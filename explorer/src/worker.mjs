@@ -158,6 +158,6 @@ self.addEventListener('message', async (event) => {
     const value = await op(m.args ?? {});
     self.postMessage({ type: 'reply', id: m.id, ok: true, value });
   } catch (e) {
-    self.postMessage({ type: 'reply', id: m.id, ok: false, error: { name: e?.name ?? 'Error', message: String(e?.message ?? e) } });
+    self.postMessage({ type: 'reply', id: m.id, ok: false, error: { name: e?.name ?? 'Error', message: String(e?.message ?? e), progress: e?.progress ?? null } });
   }
 });

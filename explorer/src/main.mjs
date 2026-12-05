@@ -8,7 +8,7 @@ import { parseRoute, href, classifySearch } from './routes.mjs';
 import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, LOCAL_NODE } from './node.mjs';
 import { isFreedom, serveFreedom } from './freedom.mjs';
 import { h, clear } from './dom.mjs';
-import { age, count, eth, gwei, short } from './format.mjs';
+import { age, count, eth, gwei, progressText, short } from './format.mjs';
 
 const app = {
   config: null,
@@ -97,7 +97,7 @@ function onWorkerMessage(event) {
     if (!c) return;
     app.calls.delete(m.id);
     if (m.ok) c.resolve(m.value);
-    else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name }));
+    else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name, progress: m.error.progress ?? null }));
   } else if (m?.type === 'event' && m.name === 'budget') {
     app.budgetLeft = m.msLeft;
     clearTimeout(app.budgetTimer);
@@ -234,7 +234,7 @@ const trusted = () => askx('trust');
 
 // What the page says for the readers' refusals (docs/wasm-readers.md, *Errors*).
 function explain(e) {
-  const out = (msg) => Object.assign(new Error(msg), { name: e.name });
+  const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null });
   if (e.name === 'NotPublished') return out('This release names no lc1 owner yet, so there is no light client to start: the datasets are not published.');
   if (e.name === 'Stale') return out(`${e.message}. Open a link with anchor=<period>:<root> from a source you trust, or a newer release of the explorer.`);
   if (e.name === 'Missing') return out(`Not published on Swarm (yet): ${e.message}. Try again later.`);
@@ -287,7 +287,10 @@ const pages = {
     } catch (e) {
       // The light client's block stays on the page when the block list cannot be read.
       if (e.name === 'NoDataset') return [...out, h('p', { class: 'todo' }, e.message)];
-      return [...out, h('p', { class: 'warn' }, e.message)];
+      // While blocks1 does not reach the light client yet: how far it has got, checked
+      // again on the next minute's tick (a shown key no block matches).
+      if (e.progress) app.shown = null;
+      return [...out, h('p', { class: 'warn' }, e.message), ...progressText(e.progress).map((s) => h('p', {}, s))];
     }
     if (r.behind && !r.ended) out.push(h('p', { class: 'warn' }, 'blocks1 is behind the light client: these are the newest blocks it has published.'));
     if (r.ended) out.push(h('p', { class: 'warn' }, "This explorer's window has ended: the last block is its final one."));

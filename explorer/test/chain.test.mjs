@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { Chain, NoDataset, BLOCK_CACHE } from '../src/chain.mjs';
-import { eip55, units, eth, gwei, short, count, age } from '../src/format.mjs';
+import { eip55, units, eth, gwei, short, count, age, progressText, duration } from '../src/format.mjs';
 
 // keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
 // minimal keccak-f[1600] for the test.
@@ -75,19 +75,21 @@ function body(n) {
 }
 const receipts = (n) => [0, 1].map((i) => ({ index: i, status: i === 0, gasUsed: 21000, effectiveGasPrice: 8n, contractAddress: i ? addr(9) : null, logs: [] }));
 
-function readers({ stale = 0, log = [], gate = null, ended = false, missing = null } = {}) {
+function readers({ stale = 0, log = [], gate = null, ended = false, missing = null, published = null } = {}) {
   let staleLeft = stale;
   let made = 0;
   class Blocks1 {
     constructor(e2s, src, opts) { this.opts = opts; this.src = src; }
     async trust(synced, { summaries }) {
       log.push(['trust', summaries]);
+      if (published) throw named('Missing', 'blocks1 end is not there');
       if (gate && this.src.n === 1) await gate.wait;
       const id = ++made;
       const trusted = { id, reader: this, number: 100, hash: hash(100), summaries: (r) => log.push(['handed', r]), drop: () => log.push(['drop', id]) };
       return { trusted, behind: false, ended };
     }
     async origin() { return { firstBlock: 50, firstBlockHash: hash(50) }; }
+    async published(to, from) { log.push(['published', to, from]); const n = published(); return n === null ? null : { number: Math.min(n, to), timestamp: 1000 + n }; }
     async recent(count, trusted) {
       return Array.from({ length: count }, (_, i) => header(trusted.number - i));
     }
@@ -285,4 +287,45 @@ test('a block page bounds its links by the window', async () => {
   assert.deepEqual([b.firstBlock, b.newest], [50, 100]);
   c.setSource({ n: 2 });
   assert.equal((await c.block(50)).newest, null, 'a cached block after a node change does not call itself the newest');
+});
+
+test('while blocks1 does not reach the light client: how far it has got, and when it gets there', async () => {
+  const log = [];
+  let n = 60;
+  let now = 10_000;
+  const t = trust();
+  const c = new Chain({ e2s, src: {}, config, trust: t, readers: readers({ log, published: () => n }), now: () => now });
+  const first = await c.recent(3).catch((e) => e);
+  assert.equal(first.name, 'Missing');
+  assert.deepEqual({ ...first.progress }, { published: 60, timestamp: 1060, target: 100, firstBlock: 50, perMinute: null, etaSeconds: null, stalledSince: null });
+  now += 60;
+  n = 70;
+  const second = await c.recent(3).catch((e) => e);
+  assert.equal(second.progress.perMinute, 10);
+  assert.equal(second.progress.etaSeconds, 180);
+  assert.deepEqual(log.filter((x) => x[0] === 'published').at(-1), ['published', 100, 60], 'searched from the last answer');
+  now += 120;
+  const third = await c.recent(3).catch((e) => e);
+  assert.equal(third.progress.stalledSince, 10_060, 'no new block since the last check');
+  assert.equal(third.progress.etaSeconds, null, 'no estimate while it stands still');
+  now += 60;
+  n = 90;
+  const fourth = await c.recent(3).catch((e) => e);
+  assert.equal(fourth.progress.stalledSince, null);
+  assert.equal(fourth.progress.perMinute, 7.5, 'the rate over the whole watch: 30 blocks in 4 min');
+});
+
+test('the progress text', () => {
+  const now = 100_000;
+  const base = { published: 26_547_135, timestamp: now - 3600, target: 26_562_237, firstBlock: 26_526_205, perMinute: null, etaSeconds: null, stalledSince: null };
+  const a = progressText(base, now);
+  assert.match(a[0], /^blocks1 has published up to block 26,547,135, a block from 60 min ago; the light client is at 26,562,237, 15,102 blocks further \(58 % of the way/);
+  assert.match(a[1], /next check/);
+  assert.match(a.at(-1), /not yet verified/);
+  assert.match(progressText({ ...base, perMinute: 252, etaSeconds: 3600 }, now)[1], /^At the 252 blocks a minute .* in about 60 min\.$/);
+  assert.match(progressText({ ...base, stalledSince: now - 600 }, now)[1], /^No new block since 10 min ago/);
+  assert.match(progressText({ ...base, published: null, firstBlock: null }, now)[0], /upload has not started/);
+  assert.deepEqual(progressText(null), []);
+  assert.equal(duration(30), 'about a minute');
+  assert.equal(duration(7200), 'about 2 h');
 });
