@@ -101,6 +101,10 @@ systemd-run --user --unit a1tr-export -p MemoryHigh=3G -p MemoryMax=6G \
 # same command. The finished ranges before it are kept.
 ```
 
+- **Long jobs (`.claude/agent/long-jobs.md`):** the full export does not meet the rule. A
+  range's files show it finished, but the loop does not look for them: after a failure
+  START is read from the log and passed by hand. Each full-export start or restart is put
+  to the owner first. The month is well under 8 hours.
 - **Files:** one per 100,000 blocks (`--blocks-per-file`), named `trace-<first>-<last>.a1tr`,
   aligned to multiples of 100,000 and clipped to `--from`/`--to`.
 - **A stopped run writes nothing.** The export first scans every index file of its range,
@@ -173,6 +177,9 @@ off the command line systemd records.
   finished slice" and truncates the export to that slice's end. A level-16 slice takes
   1 to 27 hours on the nuc. A state from an importer before this has no slice progress, so
   its backfill still starts over once.
+- **Long jobs (`.claude/agent/long-jobs.md`):** the full backfill resumes by itself, but a
+  slice is a unit, and one can take longer than 8 hours, so it does not meet the rule. Each
+  full start or resume is put to the owner first. The month is under 8 hours.
 - **An export's `committed` advances after every backfill slice,** not only at the end. An
   `addr-upload` started during the backfill therefore uploads, and stamps, the finished
   slices days before head 0 exists. That is safe (a client reads nothing without a head),
@@ -222,6 +229,10 @@ ethswarm --bee <bee> addr-upload ~/addr1-<name>/export --batch <permanent batch>
 
 - **Resumable:** an upload resumes where the last one of the directory stopped.
   `--from-start` sends everything again, which another batch requires.
+- **Long jobs (`.claude/agent/long-jobs.md`):** an upload resumes by itself from
+  `uploaded.json`; the batches are asked for again before it (`postage.md`). The end-to-end test
+  resumes only an upload that had finished: an upload stopped part way and resumed is still
+  to be checked before its first run longer than 8 hours.
 - **`--batch` is required** on every node but bee-factory, even to resume.
 - **Capacity check:** before sending anything, the upload counts its chunks per bucket of
   each batch and refuses a batch that cannot take them. `stamps plan` sizes one that can.
