@@ -108,6 +108,9 @@ pub struct Walk {
     pub summaries_period: Option<u64>,
     pub closed_periods: u64,
     pub bootstrap_slot: Option<u64>,
+    /// `block_summary_root` of every verified `historical_summaries` entry, from Capella's
+    /// period on: what blocks1's period records are checked against.
+    pub block_summary_roots: Vec<B256>,
 }
 
 /// Walks from the anchor `(period, root)` to the newest finality record before the clock
@@ -232,6 +235,7 @@ pub async fn check(
     walk.summaries_period = Some(p);
     walk.closed_periods = closed;
     walk.bootstrap_slot = Some(slot);
+    walk.block_summary_roots = proof.summaries.iter().map(|(b, _)| *b).collect();
     Ok(walk)
 }
 
