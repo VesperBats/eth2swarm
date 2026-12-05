@@ -11,8 +11,16 @@ export { Missing };
 
 const u32 = (out) => new DataView(out.buffer).getUint32(0, true);
 
-/** A `nibble` on a flat-cut base, which has no parts: the one failed open that is kept. */
-class NoParts extends TypeError {}
+/**
+ * A `nibble` on a flat-cut base, which has no parts: a `TypeError` of the page's
+ * configuration, and the one failed open that is kept (another try repeats it).
+ */
+export class NoParts extends TypeError {
+  constructor(message) {
+    super(message);
+    this.name = 'NoParts';
+  }
+}
 
 /** Kinds of `state1_identifier`. */
 const KIND = { crown: 1, path: 2, bucket: 3 };

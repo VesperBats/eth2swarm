@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { load, hex, VerifyError } from '../e2s.mjs';
 import { Blocks1 } from '../blocks1.mjs';
-import { Missing, State1 } from '../state1.mjs';
+import { Missing, NoParts, State1 } from '../state1.mjs';
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 const wasmPath = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm`;
@@ -163,11 +163,11 @@ test('a part of the base answers outside for an address of another nibble, readi
   // A flat base has no parts.
   const flatSeen = [];
   const flat = await setup('flat', { seen: flatSeen }, 0);
-  await assert.rejects(flat.state.base(), TypeError);
+  await assert.rejects(flat.state.base(), NoParts);
   flatSeen.length = 0;
-  await assert.rejects(flat.state.base(), TypeError);
+  await assert.rejects(flat.state.base(), NoParts);
   assert.deepEqual(flatSeen, [], 'refused again without a read');
-  await assert.rejects(flat.state.account(meta.absent.flat, flat.header), TypeError);
+  await assert.rejects(flat.state.account(meta.absent.flat, flat.header), NoParts);
 });
 
 test('close() drops the base, pending or open, and the next read opens it again', async () => {
@@ -277,6 +277,6 @@ test('an open that failed is tried again, a network TypeError included', async (
     },
   };
   const state = new State1(e2s, src, { chainId: 1, owner: meta.flatOwner });
-  await assert.rejects(state.base(), TypeError);
+  await assert.rejects(state.base(), { name: 'TypeError', message: 'Failed to fetch' });
   assert.deepEqual(await state.base(), { block: meta.flatAt, blockHash: hashOf(meta.flatAt), cut: 'flat' });
 });
