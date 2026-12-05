@@ -176,8 +176,11 @@ test('transactions: hint, wrong hint, tx1, unverified, missing', async () => {
   assert.equal(b.hintWrong, true);
   assert.equal(b.header.number, 70);
 
-  const d = await c.tx(txHash(70, 0), { block: 200, index: 0 });
-  assert.equal(d.hintWrong, true, 'a hint outside the window is a wrong hint');
+  const d = await c.tx(txHash(70, 0), { block: 20, index: 0 });
+  assert.equal(d.hintWrong, true, 'a hint below the window is a wrong hint');
+  assert.equal(d.tx.hash, txHash(70, 0));
+  const d2 = await c.tx(txHash(70, 0), { block: 200, index: 0 });
+  assert.equal(d2.hintWrong, false, 'a hint above the trusted block is not shown wrong');
   assert.equal(d.tx.hash, txHash(70, 0));
 
   const u = await c.tx(hash(0xdead), null);
@@ -251,7 +254,8 @@ test('a hinted block the node did not return is a failure to retry, not a wrong 
 test('without tx1 a wrong hint says why', async () => {
   const noTx1 = { chain: 1, owners: { ...config.owners, tx1: null } };
   const c = new Chain({ e2s, src: {}, config: noTx1, trust: trust(), readers: readers() });
-  await assert.rejects(c.tx(txHash(70, 1), { block: 200, index: 1 }), (e) => e.name === 'OutOfWindow');
+  await assert.rejects(c.tx(txHash(70, 1), { block: 200, index: 1 }), (e) => e.name === 'NotYet', 'above the trusted block: not verified yet');
+  await assert.rejects(c.tx(txHash(70, 1), { block: 20, index: 1 }), (e) => e instanceof NoDataset && /do not hold/.test(e.message), 'below the window');
   await assert.rejects(c.tx(txHash(70, 1), { block: 71, index: 1 }), (e) => e instanceof NoDataset && /do not hold this transaction/.test(e.message));
   await assert.rejects(c.tx(txHash(70, 1), { block: 70, index: 5 }), (e) => e instanceof NoDataset && /do not hold/.test(e.message), 'no such position');
 });

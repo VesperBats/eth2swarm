@@ -114,7 +114,9 @@ export class Chain {
     for (;;) {
       if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
       const lc = await this.trust.refresh(this.now());
-      // An ended window's head cannot change: kept for the reader's life.
+      // An ended window's head cannot change: its end record is final (nothing is written
+      // past it, docs/wasm-readers.md, `head(n)`), and its `Trusted` already holds summaries
+      // that list its last period (`recent`). Kept for the reader's life.
       if (this.head && (this.head.ended || this.head.epoch === lc.epoch)) {
         this.head.uses++;
         return { lc, head: this.head };
@@ -194,7 +196,9 @@ export class Chain {
       const body = await head.reader.body(header);
       // `receipts()` answers `{receipts, file}` (docs/wasm-readers.md, `Receipts`).
       const { receipts } = await head.reader.receipts(header, body);
-      return { header, body, receipts };
+      // The window's first block, for the page's links: read once by the reader (trust()).
+      const { firstBlock } = await head.reader.origin();
+      return { header, body, receipts, firstBlock };
     });
     this.blocks.set(n, b);
     while (this.blocks.size > BLOCK_CACHE) this.blocks.delete(this.blocks.keys().next().value);
@@ -230,13 +234,11 @@ export class Chain {
    * newest verified block now (`null` when no head is held, e.g. after a node change).
    */
   async block(n) {
-    const { header, body, receipts } = await this.#block(n);
-    const reader = this.blocks1;
-    const { firstBlock } = await reader.origin();
+    const { header, body, receipts, firstBlock } = await this.#block(n);
     return {
       header: this.#headerOut(header),
       firstBlock,
-      newest: this.head?.reader === reader ? this.head.trusted.number : null,
+      newest: this.head?.reader === this.blocks1 ? this.head.trusted.number : null,
       transactions: body.transactions.map((tx, i) => {
         const r = receipts[i];
         return {
@@ -262,12 +264,14 @@ export class Chain {
    * `{missing, window}` ("not in this explorer's window", not a proof).
    * With a hint (`{block, index}`) the block is read and the transaction at the position
    * must hash to `hash`. A hint shown wrong (another transaction there, no such position,
-   * or a block outside the window) is noted and the hash is looked up through tx1; any
-   * other failure (`Missing`: the node did not return a record) is thrown, to retry.
+   * or a block below the window) is noted and the hash is looked up through tx1. A block
+   * above the trusted one is not verified yet: looked up through tx1 (which lists it as
+   * unverified), or without tx1 a `NotYet` to retry. Any other failure (`Missing`: the node
+   * did not return a record) is thrown, to retry.
    */
   async tx(hash, hint) {
     let hintWrong = false;
-    let hintError = null;
+    let notYet = null;
     if (hint) {
       try {
         const { header, body, receipts } = await this.#block(hint.block);
@@ -276,12 +280,13 @@ export class Chain {
         hintWrong = true;
       } catch (e) {
         if (e?.name !== 'OutOfWindow') throw e;
-        hintWrong = true;
-        hintError = e;
+        const { firstBlock } = await this.blocks1.origin();
+        if (hint.block < firstBlock) hintWrong = true;
+        else notYet = Object.assign(new Error(`Block ${hint.block} is newer than the newest block verified yet: try again in a few minutes`), { name: 'NotYet' });
       }
     }
     if (!this.tx1) {
-      if (hintError) throw hintError;
+      if (notYet) throw notYet;
       if (hintWrong) throw new NoDataset('The link named a block and position that do not hold this transaction, and tx1 is not published for this release yet, so it cannot be looked up by its hash');
       throw new NoDataset('tx1 is not published for this release yet, so a transaction is found only from a link that names its block');
     }
@@ -299,7 +304,7 @@ export class Chain {
       const r = await this.#withSummaries(b, () => tx1.find(hash, head, b.reader, b.trusted));
       const window = { firstBlock: head.firstBlock, lastBlock: head.lastBlock };
       if (r === null) return { missing: true, window, hintWrong };
-      if (r.unverified || r.outside) return { unverified: r.unverified ?? [], outside: r.outside ?? [], window, hintWrong };
+      if (r.unverified?.length || r.outside?.length) return { unverified: r.unverified ?? [], outside: r.outside ?? [], window, hintWrong };
       const { receipts } = await b.reader.receipts(r.header, r.body);
       return { tx: this.#txOut(r.tx, receipts[r.position]), header: this.#headerOut(r.header), hintWrong };
     });

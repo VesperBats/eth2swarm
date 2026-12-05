@@ -367,7 +367,7 @@ test('an aborted Freedom call forgets its id and drops the late answer', async (
 });
 
 test('the bee-factory test config parses, and a build embeds it', async () => {
-  const { readFileSync, mkdtempSync, rmSync } = await import('node:fs');
+  const { readFileSync, mkdtempSync, rmSync, existsSync } = await import('node:fs');
   const { execFileSync } = await import('node:child_process');
   const { tmpdir } = await import('node:os');
   const repo = new URL('../../', import.meta.url).pathname;
@@ -375,11 +375,12 @@ test('the bee-factory test config parses, and a build embeds it', async () => {
   const c = parseConfig(readFileSync(file, 'utf8'));
   assert.equal(c.chain, 1);
   assert.equal(c.node, 'http://localhost:1733');
-  const wasm = process.env.E2S_WASM;
-  if (!wasm) return; // the build needs the module; CI's Wasm module job sets it
+  // The build needs the module: E2S_WASM, or where cargo puts it (CI's Wasm module job).
+  const wasm = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm`;
+  if (!existsSync(wasm)) return;
   const out = mkdtempSync(`${tmpdir()}/e2s-site-`);
   try {
-    execFileSync('bash', [`${repo}explorer/build.sh`, `${out}/site`], { env: { ...process.env, E2S_CONFIG: file } });
+    execFileSync('bash', [`${repo}explorer/build.sh`, `${out}/site`], { env: { ...process.env, E2S_CONFIG: file, E2S_WASM: wasm } });
     const page = readFileSync(`${out}/site/index.html`, 'utf8');
     const m = page.match(/<script type="application\/json" id="e2s-config">([\s\S]*?)<\/script>/);
     assert.deepEqual(parseConfig(m[1]), c);

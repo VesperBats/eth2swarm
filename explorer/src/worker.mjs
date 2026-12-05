@@ -29,7 +29,9 @@ async function loadReaders() {
   try {
     Tx1 = (await import('../wasm/tx1.mjs')).Tx1;
   } catch (e) {
-    const absent = /404|not found|failed to fetch|cannot find/i.test(String(e?.message ?? e));
+    // Chrome: "Failed to fetch dynamically imported module", Firefox: "error loading
+    // dynamically imported module", Safari: "Importing a module script failed".
+    const absent = /404|not found|failed to fetch|cannot find|dynamically imported module|module script failed/i.test(String(e?.message ?? e));
     if (!absent) console.warn('tx1.mjs did not load:', e);
   }
   return { Blocks1, Tx1, checkSummaries };
