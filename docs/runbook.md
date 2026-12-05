@@ -195,13 +195,14 @@ off the command line systemd records.
   takes 1 to 27 hours in all); with `--bee` the slice's uploads are redone and stamped again
   too. The end-to-end test stops it right after a fetch checkpoint, between a slice's write
   and its save, and between slices; the second of these is where the build's check stops it
-  under the rule. Still to do: a stop late in a checkpoint interval (the fetch's worst
-  place), the build's stop with `--bee`, and the estimate for a level-16 build. A slice's
-  build takes minutes to an hour for an export, not measured for a level-16 slice yet. Each
-  start or resume of a backfill that can run longer than 8 hours (the full history, and the
-  year of `docs/address-index.md`) is put to the owner first. Keeping the fetch through the
-  build is the first condition for that to change; the change to "meets" is the owner's,
-  with the evidence. The month is under 8 hours.
+  under the rule. The test stops the build with `--bee` and the other two with `--out`.
+  Still to do: a stop late in a checkpoint interval (the fetch's worst place), the fetch and
+  between-slices stops with `--bee`, and the estimate for a level-16 build. A slice's build
+  takes minutes to an hour for an export, not measured for a level-16 slice yet. Each start
+  or resume of a backfill that can run longer than 8 hours (the full history, and the year
+  of `docs/address-index.md`) is put to the owner first. Keeping the fetch through the build
+  is the first condition for that to change; the change to "meets" is the owner's, with the
+  evidence. The month is under 8 hours.
 - **An export's `committed` advances after every backfill slice,** not only at the end. An
   `addr-upload` started during the backfill therefore uploads, and stamps, the finished
   slices days before head 0 exists. That is safe (a client reads nothing without a head),

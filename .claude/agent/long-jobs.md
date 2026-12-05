@@ -38,12 +38,12 @@ a phase throws away (a build that removes the fetch's checkpoint loses the fetch
   (no record cut off, no range with only some of its files).
 - **A unit is bounded.** The default is a journal: the job records its progress regularly,
   every few minutes where that is cheap, as one of the records above (an appended journal
-  counts as output that shows what is finished, checked against the data, its last entry
-  whole), and a stop loses only what came after the last record it keeps. A unit longer
-  than a few minutes is for a phase where recording partway is costly (an in-memory
-  build); the design says why. No stop loses more than 8 hours, counted from the last
-  record that survives it. With parallel work, each worker loses at most its own work
-  since its last surviving record.
+  is such a record: checked against the data, its last entry whole, and not part of the
+  output the next bullet compares), and a stop loses only what came after the last record
+  it keeps. A unit longer than a few minutes is for a phase where recording partway is
+  costly (an in-memory build); the design says why. No stop loses more than 8 hours,
+  counted from the last record that survives it. With parallel work, each worker loses at
+  most its own work since its last surviving record.
 - **A resume never writes a second version of anything already written, and ends where
   an uninterrupted run ends.** What it writes again is byte-identical; a record whose
   content depends on when it is built (a head, an origin) is saved in the state before it
@@ -59,13 +59,13 @@ a phase throws away (a build that removes the fetch's checkpoint loses the fetch
   hours is estimated, not timed to the minute: measure the rate on a sample of the work
   (blocks, chunks, records) where it is slowest, on the machine the job runs on, and
   extrapolate to the most a stop redoes. For an upload the rate is that of the node it
-  talks to. The check and the estimate are made again when the resume code or the machine
-  changes; the estimate also for an input whose slowest stretch may be slower than the one
-  sampled (another chain, a later range, a higher slice level). The work item's PR or issue says
-  which check, where it interrupted, what was redone, how it went (where it ended, and
-  that its output is an uninterrupted run's), and the estimate with its sample and
-  machine. For an upload that check runs on bee-factory, or on batches the owner approved
-  under `postage.md`.
+  talks to. The check is made again when the resume code changes; the estimate when the
+  machine it was measured on changes, or for an input whose slowest stretch may be slower
+  than the one sampled (another chain, a later range, a higher slice level). The work
+  item's PR or issue says which check, where it interrupted, what was redone, how it went
+  (where it ended, and that its output is an uninterrupted run's), and the estimate with
+  its sample and machine. For an upload that check runs on bee-factory, or on batches the
+  owner approved under `postage.md`.
 - **Uploads follow `postage.md`** on resume like on start: a later conversation asks for
   the batches again before it continues.
 - **A job that does not meet this** is split into steps that are each short enough to run
