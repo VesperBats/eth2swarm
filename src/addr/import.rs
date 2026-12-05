@@ -110,6 +110,8 @@ impl SliceCheckpoint {
 fn drop_checkpoint(path: &Path, name: &str, sort_dir: &Path) -> Result<()> {
     remove_checkpoint(path)?;
     let runs = sort_dir.join(name);
+    // The name check first: a `name` with `/` or `..` whose last part looks like a slice
+    // directory must not reach outside the sort directory.
     if is_slice_dir_name(name) && is_slice_dir(&runs) {
         std::fs::remove_dir_all(&runs).with_context(|| format!("removing {}", runs.display()))?;
     }
@@ -546,8 +548,10 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                 Err(e) => {
                     tracing::warn!(
                         "fetching slice ({level}, {index}) from its start, not from the \
-                         checkpoint {}: {e:#}",
-                        path.display()
+                         checkpoint {}: {e:#} (its runs are looked for in this run's sort \
+                         directory {}: one an earlier run left in another is not removed)",
+                        path.display(),
+                        self.sort_dir.display()
                     );
                     if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
                         tracing::warn!("dropping the slice checkpoint {}: {e:#}", path.display());
@@ -1168,30 +1172,43 @@ where
     // one is dropped, with a warning (its runs go with the sort directory's cleanup). Its runs
     // are looked for in this run's sort directory, by name: there `publish` checks them.
     let checkpoint_file = dir.join(CHECKPOINT_FILE);
-    let checkpoint = match SliceCheckpoint::load(dir)? {
-        None => None,
+    let checkpoint = match SliceCheckpoint::load(dir)
+        .with_context(|| format!("reading the slice checkpoint in {}", dir.display()))?
+    {
+        // None there, or one `load` warned it ignores (damaged, another format).
+        None => {
+            remove_checkpoint(&checkpoint_file)?;
+            None
+        }
         Some(cp) => {
             let next = match &existing {
                 Some(s) if s.backfilling => {
                     let done = s.backfill_progress.as_ref().map_or(0, |p| p.slices);
-                    backfill_slices(s.n0, s.first_unit, opts.max_level)?
+                    backfill_slices(s.n0, s.first_unit, opts.max_level)
+                        .context("the backfill's slices, to match its slice checkpoint")?
                         .get(done)
                         .copied()
                 }
                 _ => None,
             };
-            if next == Some(cp.slice) && is_slice_dir_name(&cp.dir) {
-                Some(cp)
+            let why = if next != Some(cp.slice) {
+                Some(format!("the backfill continues with {next:?}"))
+            } else if !is_slice_dir_name(&cp.dir) {
+                Some(format!("{:?} is not a slice directory's name", cp.dir))
             } else {
-                tracing::warn!(
-                    "dropping the slice checkpoint {} of slice {:?} (directory {:?}): the \
-                     backfill continues with {next:?}",
-                    checkpoint_file.display(),
-                    cp.slice,
-                    cp.dir
-                );
-                remove_checkpoint(&checkpoint_file)?;
                 None
+            };
+            match why {
+                None => Some(cp),
+                Some(why) => {
+                    tracing::warn!(
+                        "dropping the slice checkpoint {} of slice {:?}: {why}",
+                        checkpoint_file.display(),
+                        cp.slice
+                    );
+                    remove_checkpoint(&checkpoint_file)?;
+                    None
+                }
             }
         }
     };

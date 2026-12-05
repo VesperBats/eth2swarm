@@ -442,7 +442,9 @@ own sort directory, so it needs the same `--state` and `--sort-dir`) and `runs` 
 in it, all synced before the file is written). A run that continues the backfill with exactly this slice reads
 the runs and fetches from `next_block`, and logs "continuing the slice from its checkpoint"; a
 checkpoint of another slice, one whose runs are missing or not their recorded length, or one
-that does not parse is dropped with a warning, and that slice is fetched from its start. Deleting the file (with or without its directory) is always safe: it only spares work.
+that does not parse is dropped with a warning, and that slice is fetched from its start. Its
+runs are looked for in the run's own sort directory only: after a change of `--sort-dir`
+those an earlier run left in the old one stay there, to be deleted by hand. Deleting the file (with or without its directory) is always safe: it only spares work.
 
 `addr-import.json` fields:
 
