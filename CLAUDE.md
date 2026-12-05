@@ -108,19 +108,21 @@ Mutable batches are refused everywhere, bee-factory included.
 
 Full text: `.claude/agent/long-jobs.md` (owner's decision, 2026-12-05; signed off on
 PR 82, 2026-12-05; the follow-ups to PR 82's and PR 92's reviews signed off in the
-project chat, 2026-12-05). A job that ends and can run longer than 8 hours where it
-runs, on its full input (a dump, an upload, a backfill), must resume by itself, and a stop
-loses at most 8 hours of wall-clock time: what is finished is recorded (an
-atomically replaced state file, or output that shows it), no unit runs longer than 8
-hours, and a resume never writes a second version of anything already written and
-ends where an uninterrupted run ends; it checks the record against the data and
-keeps only whole output. Its resume is checked by an interrupt in each phase, where
-a stop there loses most, and a resume that redoes no more than the design says
-(hours estimated from a measured rate), again after its resume code changes, noted in the PR or issue (an upload: on
+project chat, 2026-12-05; the final wording: owner's yes pending). A job that ends
+and can run longer than 8 hours where it runs, on its full input (a dump, an upload,
+a backfill), must resume by itself, and a stop loses at most 8 hours of wall-clock
+time: what is finished is recorded (an atomically replaced state file, or output
+that shows it), no unit runs longer than 8 hours, and a resume never writes a second
+version of anything already written and ends where an uninterrupted run ends; it
+checks the record against the data and keeps only whole output. Its resume is
+checked by an interrupt in each phase, where a stop there loses most, and a resume
+that redoes no more than the design says (hours estimated from a measured rate),
+again after its resume code changes, noted in the PR or issue (an upload: on
 bee-factory or approved batches; a resume in a later conversation asks for its
 batches again). One that does not meet this is split into steps short enough to run
-again, held to all of the above with its steps as units, or put to the owner before
-each start or resume. A follower's catch-up counts; its following does not.
+again, finding its next step by itself and held to all of the above with its steps
+as units, or put to the owner before each start or resume. A follower's catch-up
+counts; its following does not.
 `docs/runbook.md` says, per step, whether its job meets it and on which conditions;
 a change to "meets" is put to the owner.
 

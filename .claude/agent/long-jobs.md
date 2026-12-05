@@ -3,11 +3,12 @@
 > The owner's decision of 2026-12-05 (said in the project chat; signed off on PR 82
 > on 2026-12-05, in writing in the project chat after its merge). The worst-place check
 > and the split job's own restart point: the owner's written yes of 2026-12-05 in the
-> project chat, to the questions the last review of PR 82 raised (the worst-place check
-> since replaced by the check in each phase). The check in each phase,
-> the estimate from a measured rate, split jobs held to every bullet, and the batch wording:
-> the owner's written yes of 2026-12-05 in the project chat, to the proposals of PR 92's
-> review.
+> project chat, to the questions the last review of PR 82 raised (the worst place is now
+> sought within each phase). The check in each phase, the estimate from a measured rate,
+> split jobs held to every bullet, and the batch wording: the owner's written yes of
+> 2026-12-05 in the project chat, to the proposals of PR 92's review. The wording as it
+> stands, with the internal review's fixes (what a phase is, the worst place within each
+> phase, a phase that records nothing): OWNER'S YES PENDING, asked on the PR that adds it.
 > `CLAUDE.md` (the always-loaded core) keeps a summary and points here.
 
 **Scope.** A job that ends, and can run longer than 8 hours on the machine it will run on,
@@ -19,7 +20,7 @@ continues from there, and a stop loses at most 8 hours of wall-clock time (each 
 most its unit in progress). A start point a person or a session reads from a log and
 passes by hand is not a resume. A phase is a stretch of the job with its own resume
 behaviour (a fetch, a build, an upload), whether it records anything or not; a unit is the
-work one record covers.
+work one record covers, and a phase that records nothing is one unit.
 
 - **What is finished is recorded.** Either a state file, replaced atomically (written to
   a temporary file, synced, renamed) after each unit of work, or output that itself shows
@@ -40,12 +41,12 @@ work one record covers.
   what is recorded and the most a stop there loses. Before its first long run, a test or a
   manual check interrupts it once in each phase, where a stop there loses most (just
   before its next record, or late in a phase that records nothing), resumes it, and shows
-  what the resumed run did again; that must be no more than the design says. The loss in hours is estimated, not
-  timed to the minute: measure how long a sample of units takes on the machine the job runs
-  on and extrapolate. That holds until the resume code changes; the work item's PR or issue
-  says which check, where it interrupted, what was redone, and the estimate. For an
-  upload that check runs on bee-factory, or on batches the owner approved under
-  `postage.md`.
+  what the resumed run did again; that must be no more than the design says. The loss in
+  hours is estimated, not timed to the minute: measure how long a sample of units takes on
+  the machine the job runs on and extrapolate. That holds until the resume code changes;
+  the work item's PR or issue says which check, where it interrupted, what was redone, and
+  the estimate. For an upload that check runs on bee-factory, or on batches the owner
+  approved under `postage.md`.
 - **Uploads follow `postage.md`** on resume like on start: a later conversation asks for
   the batches again before it continues.
 - **A job that does not meet this** is split into steps that are each short enough to run
