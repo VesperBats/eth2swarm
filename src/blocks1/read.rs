@@ -659,9 +659,11 @@ mod tests {
     /// The Node test's blocks1 (`crates/wasm/js/test/blocks1.test.mjs`): the 200 blocks of
     /// [`chain`] (tag 0); what [`close`] adds (period 1,700's record and block 200) and what
     /// an end after block 199 adds instead (the period record and the end record), tagged 1
-    /// for the closed chain only, 2 for the ended one only, 3 for both; each chunk `tag ‖
-    /// address ‖ length (u32 LE) ‖ wire`. Then `0xff`, the owner (20 bytes), the period's
-    /// `block_summary_root` and every block's hash (201).
+    /// for the closed chain only, 2 for the ended one only, 3 for both, 4 the tip records of
+    /// blocks 200 to 203 on top of block 199 and a forged one (203's header under the hash
+    /// `0xf0…`); each chunk `tag ‖ address ‖ length (u32 LE) ‖ wire`. Then `0xff`, the owner
+    /// (20 bytes), the period's `block_summary_root`, every block's hash (201) and the five
+    /// tips' hashes.
     fn node_fixture() -> Vec<u8> {
         let (store, signer, mut hashes, p) = chain();
         let base = store.0.lock().unwrap().clone();
@@ -701,10 +703,38 @@ mod tests {
             &mut out,
             3,
         );
+        // Tip records of four head blocks after block 199 (docs/explorer-live.md), tag 4.
+        let mut tip_store = HashMap::new();
+        let mut parent = hashes[199];
+        let mut tips = Vec::new();
+        for i in 200..205 {
+            let (h, _) = if i < 204 {
+                block(FIRST + i, SLOT0 + i, parent)
+            } else {
+                // Forged: block 203's header filed under another hash, signed by the owner.
+                block(FIRST + 203, SLOT0 + 203, tips[2])
+            };
+            parent = if i < 204 {
+                h.hash_slow()
+            } else {
+                B256::repeat_byte(0xf0)
+            };
+            let id = super::super::layout::tip_id(1, &parent);
+            let record = super::super::layout::TipRecord {
+                header: h,
+                body_ref: B256::ZERO,
+                receipts_ref: B256::ZERO,
+            };
+            let soc = soc::sign(&signer, id, record.encode().unwrap()).unwrap();
+            tip_store.insert(soc_address(&id, &signer.address()), soc.wire());
+            tips.push(parent);
+        }
+        put_chunks(tip_store.iter().collect(), &mut out, 4);
         out.push(0xff);
         out.extend(signer.address().as_slice());
         out.extend(root.as_slice());
         hashes.iter().for_each(|h| out.extend(h.as_slice()));
+        tips.iter().for_each(|h| out.extend(h.as_slice()));
         out
     }
 

@@ -19,6 +19,8 @@ const KIND_ORIGIN: u8 = 12;
 const KIND_GROUP: u8 = 13;
 const KIND_PERIOD: u8 = 14;
 const KIND_END: u8 = 15;
+/// After state1's 21 to 26 (docs/explorer-live.md, *Head blocks*).
+const KIND_TIP: u8 = 27;
 
 /// Blocks per group file.
 pub const GROUP_BLOCKS: u64 = 64;
@@ -41,6 +43,12 @@ pub fn period_id(chain_id: u64, period: u64) -> B256 {
 
 pub fn end_id(chain_id: u64) -> B256 {
     keccak256(format!("eth:{chain_id}:blocks1:end"))
+}
+
+/// The tip record of the block with hash `hash`: a block not final yet, named by its hash
+/// so that a reorg replaces nothing (docs/explorer-live.md).
+pub fn tip_id(chain_id: u64, hash: &B256) -> B256 {
+    keccak256(format!("eth:{chain_id}:blocks1:tip:{hash:#x}"))
 }
 
 /// What a header is verified against, by era (`docs/blocks1.md`, "Anchors").
@@ -160,6 +168,55 @@ impl OriginRecord {
             first_block_hash: r.hash()?,
         };
         r.finish()?;
+        Ok(rec)
+    }
+}
+
+/// A block not final yet, under `tip:<hash>`: its header and where its body and receipts
+/// are, as [`HeaderRecord`] without an anchor. The reader verifies it by its hash alone,
+/// which the light client's optimistic update, or a verified child's parent hash, names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TipRecord {
+    pub header: Header,
+    pub body_ref: B256,
+    pub receipts_ref: B256,
+}
+
+impl TipRecord {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let mut rlp = Vec::with_capacity(self.header.length());
+        self.header.encode(&mut rlp);
+        ensure!(
+            rlp.len() <= u16::MAX as usize,
+            "header RLP of {} bytes",
+            rlp.len()
+        );
+        let mut w = Writer::new(KIND_TIP);
+        w.bytes(&rlp);
+        w.hash(&self.body_ref);
+        w.hash(&self.receipts_ref);
+        Ok(w.0)
+    }
+
+    /// The record fetched under `tip:<hash>`: refused unless its header RLP is canonical
+    /// and hashes to `hash`.
+    pub fn decode(buf: &[u8], hash: &B256) -> Result<Self> {
+        let mut r = Reader::new(buf, KIND_TIP)?;
+        let rlp = r.bytes()?;
+        let rec = Self {
+            header: Header::decode(&mut rlp.as_slice()).context("decoding header")?,
+            body_ref: r.hash()?,
+            receipts_ref: r.hash()?,
+        };
+        r.finish()?;
+        let mut canonical = Vec::with_capacity(rlp.len());
+        rec.header.encode(&mut canonical);
+        ensure!(canonical == rlp, "header RLP is not canonical");
+        let actual = keccak256(&rlp);
+        ensure!(
+            actual == *hash,
+            "record tip:{hash} holds the header of block {actual}"
+        );
         Ok(rec)
     }
 }
@@ -400,6 +457,31 @@ mod tests {
         assert_eq!(EndRecord::decode(&e.encode().unwrap()).unwrap(), e);
         assert_eq!(&e.encode().unwrap()[..5], b"E2S\x01\x0f");
         assert!(OriginRecord::decode(&e.encode().unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_tip_record_holds_the_block_of_its_hash() {
+        let rec = TipRecord {
+            header: header(7),
+            body_ref: keccak256(b"body"),
+            receipts_ref: keccak256(b"receipts"),
+        };
+        let hash = rec.header.hash_slow();
+        let buf = rec.encode().unwrap();
+        assert_eq!(TipRecord::decode(&buf, &hash).unwrap(), rec);
+        assert!(TipRecord::decode(&buf, &header(8).hash_slow()).is_err());
+        // Another kind's payload is refused.
+        let hdr = header_record(Anchor::HistoricalSummaries, 7)
+            .encode()
+            .unwrap();
+        assert!(TipRecord::decode(&hdr, &hash).is_err());
+        assert_eq!(
+            tip_id(1, &hash),
+            keccak256(format!(
+                "eth:1:blocks1:tip:0x{}",
+                alloy_primitives::hex::encode(hash)
+            ))
+        );
     }
 
     #[test]

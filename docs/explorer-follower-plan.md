@@ -486,7 +486,8 @@ Hours exclude the state plan's own parts, except M5, which does their account-tr
   `runbook.md` updated.
 - [ ] **M10. Head following** (20–30 h, later, not in the total; after M9). Tip records by
   block hash for blocks1 and tx1, addr1's tip index, optimistic `lc1` updates, a reorg test
-  on Anvil.
+  on Anvil. blocks1's tip records and the optimistic updates came first, on 2026-12-05
+  (`explorer-live.md`, part 2); tx1's and addr1's tip indexes remain.
 - [ ] **M11. Rolling window** (20–30 h, later, not in the total; after M9). A retention
   length in the origin records of addr1, tx1 and blocks1, readers that derive the start
   from it, a merge-level cap; format notes in the docs first.
@@ -533,7 +534,9 @@ M0 ──▶ M1 ──┬──▶ M2 blocks1 ──┐
    `generation_bits = 0` ([state1.md](state1.md), *Publishing*), off state1's grid, so the
    week need not wait for a 2^16 boundary.
 7. **Head following:** whether finalized (about 15 minutes behind) is good enough for the
-   first explorer, with M10 later.
+   first explorer, with M10 later. *Answered 2026-12-05, to be confirmed in writing on PR 103:* head blocks now, through
+   optimistic updates and blocks1 tip records; tx1's and addr1's tip indexes stay in M10
+   (`explorer-live.md`, owner decision 2).
 8. **Release cadence of the app:** a new build with a fresh anchor at least every 13
    sync-committee periods (about two weeks), or first visits accept a pasted checkpoint
    once the shipped one is too old.

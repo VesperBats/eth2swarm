@@ -467,6 +467,37 @@ pub unsafe extern "C" fn lc_apply_finality(
     }))
 }
 
+/// Checks `optimistic:<slot>`'s object against light client `h` at the clock slot
+/// `now_slot`, without changing the client (docs/explorer-live.md, *Head blocks*). Returns
+/// JSON: `signatureSlot`, `attestedSlot`, `attestedRoot`, the attested header's execution
+/// block `blockNumber` (null in the Gloas shape) and `blockHash`, and `participants` (of
+/// 512, at least two thirds).
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lc_check_optimistic(
+    h: u32,
+    slot: u64,
+    now_slot: u64,
+    ptr: *const u8,
+    len: usize,
+) -> i32 {
+    // SAFETY: the caller's input.
+    let ssz = unsafe { input(ptr, len) };
+    finish(with_client(h, |v| {
+        let o = v.check_optimistic(slot, now_slot, ssz)?;
+        json_out(json!({
+            "signatureSlot": o.signature_slot,
+            "attestedSlot": o.attested.slot,
+            "attestedRoot": o.attested_root.to_string(),
+            "blockNumber": o.execution.0,
+            "blockHash": o.execution.1.to_string(),
+            "participants": o.participants,
+        }))
+    }))
+}
+
 /// Checks `summaries:<period>`'s object and applies the finality update inside. Returns
 /// JSON: the finality fields as [`lc_apply_finality`], `summaries`, the number of
 /// entries (closed periods since Capella), and `blockSummaryRoots`, their

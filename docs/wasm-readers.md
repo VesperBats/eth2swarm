@@ -125,6 +125,8 @@ the cache, with a header read this session, is as good as one just read, or thro
 | `recent(count, trusted)` | `Header[]`, newest first | the home page: the trusted block and up to `count − 1` below it, never below `firstBlock` (fewer headers near the window's start), each as `header()` reads it: a block in a period whose record is known to exist takes the period path, so for a `trusted` among its period's first blocks it throws `StaleSummaries` when no summaries (or older ones) were handed over, which the home page handles as above. An ended dataset's `Trusted` already holds summaries that list its last period, and so every earlier one from Capella on (blocks1's windows start at or after Capella: the readers take kind 3 anchors only) |
 | `published(to, from?)` | `{ number, timestamp }` or null | a guess for a page that waits on blocks1, not a verified value: the newest block in `[from, to]` whose header record is there, by bisection, on the assumption that header records are put in block order. Each record read is the owner's SOC and names the block asked for; its header is not checked against the chain. `from` defaults to `firstBlock`, and a `from` whose record is not there falls back to it; null when the origin or every record in the range is missing |
 | `body(header)` | a `Body` | the body file, checked against `transactionsRoot`, `ommersHash` and `withdrawalsRoot`; senders recovered |
+| `tip(hash)` | a `Header` with `by: 'tip'` | the tip record of the block of `hash` (`blocks1.md`, *`TipRecord`*), refused unless its header hashes to `hash`. Verified only as far as `hash` is: take it from `lc1.head()` or a verified child's `parentHash` |
+| `tips(top, count, stopAt)` | `{ headers, reaches }` | up to `count` blocks from `top` (`{ blockNumber, blockHash }` of `lc1.head()`) down by parent hash, newest first, stopping above `stopAt` (`{ number, hash }` of `F`); a block with no tip record is taken from its `hdr:<n>` when that is the block of the hash. `reaches`: the walk met `stopAt`'s hash, the only thing that shows the blocks are the head's chain. The reads are a chain (each hash comes from the record above): about 80 to 95 one after the other from the head to `F` |
 | `receipts(header, body)` | `Receipts` | `body.file` checked against the header again, then the receipts file, its blooms rebuilt, checked against `receiptsRoot` and `logsBloom`; `gasUsed`, `effectiveGasPrice` and `contractAddress` derived with the body |
 
 `Trusted`: `{ number, hash }` and the headers its walks verified, which a later walk against
@@ -226,7 +228,9 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   `file`, a copy). The reader's state behind a `Trusted`, as a handle: `b1_trust`,
   `b1_summaries`, `b1_route` (period path, walk, stale or out of window),
   `b1_check_period`, `b1_walk` (the next group or header record to read, or done),
-  `b1_feed_group`, `b1_feed_header`, `b1_drop`.
+  `b1_feed_group`, `b1_feed_header`, `b1_drop`. The head's tip records:
+  `blocks1_tip_identifier` (hash → identifier), `blocks1_tip` (hash, verified SOC payload →
+  `Header` fields and the file references, refused unless the header hashes to the hash).
 - files: `file_descend` (one chunk of a file's tree → the child for an offset), so a leaf
   of the proofs file is read without the whole file.
 - tx1: `tx1_identifier` (origin, head update, slice descriptor, bucket), `tx1_origin`,
@@ -249,7 +253,9 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   Part 4b: `addr1_detect` (header RLP, body file, receipts file or none → the address's
   appearances and the undecided bits; the files, not decoded lists, so each is checked
   against the header again).
-- lc1: `lc_check_summaries` also returns `blockSummaryRoots`; `lc_apply_finality` (and
+- lc1: `lc_check_optimistic`, behind `lc1.mjs`'s `head(e2s, src, client, { chainId,
+  owner, now })`: the newest optimistic record that verifies within 8 slots of the clock,
+  or `null` (`lc1.md`, reader step 5). `lc_check_summaries` also returns `blockSummaryRoots`; `lc_apply_finality` (and
   `Finality`) also return the execution block of the record's own finalized header,
   `blockNumber` (null in the Gloas shape) and `blockHash`, whether or not the record moved
   the store.
