@@ -576,8 +576,8 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                     })?;
                     remove_runs(&cp.dir, &self.sort_dir).with_context(|| {
                         format!(
-                            "removing the runs of the dropped slice checkpoint: delete {}, then \
-                             run again",
+                            "removing the runs of the dropped slice checkpoint ({e:#}): delete {}, \
+                             then run again",
                             self.sort_dir.join(&cp.dir).display()
                         )
                     })?;
@@ -617,8 +617,6 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         let from = resume.as_ref().map_or(first, |cp| cp.next_block);
         let mut since = std::time::Instant::now();
         let mut broken = false;
-        // The directory of the slice's checkpoint on disk, resumed or written by this run.
-        let mut kept = resume.as_ref().map(|cp| cp.dir.clone());
         let fetched = fetch_appearances(
             &self.provider,
             from..=last,
@@ -677,15 +675,11 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                             first_parent: first_parent.expect("set by this block"),
                             last_hash,
                             last_timestamp,
-                            dir: dir.clone(),
+                            dir,
                             runs,
                         }
                         .save(path)
-                        .map(|()| (n, dir))
-                    })
-                    .map(|(n, dir)| {
-                        kept = Some(dir);
-                        n
+                        .map(|()| n)
                     })?;
                     info!(
                         level,
@@ -728,19 +722,14 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
             (Err(e), Some(cp)) if broken => return Err(dropped(e, &cp.dir)),
             (fetched, _) => fetched?,
         }
+        // Not reached with a wrong first parent: the fetch checks it at the first block (before
+        // any checkpoint holds it), and a resume refuses a checkpoint that holds another one.
         if let (Some(expected), Some(got)) = (parent, first_parent) {
-            let e = anyhow::anyhow!(
+            ensure!(
+                got == expected,
                 "slice ({level}, {index}): block {first}'s parent is {got}, not the published \
-                 {expected} (reorg or another chain?)"
+                 {expected} (a bug: it is checked at the first block)"
             );
-            // A safety net: the fetch checks the first block, and a resume its checkpoint's
-            // first parent. Every checkpoint of the slice holds this first parent.
-            if got != expected {
-                return Err(match &kept {
-                    Some(dir) => dropped(e, dir),
-                    None => e,
-                });
-            }
         }
         // Only a merge passes `end`, and a merge keeps no checkpoint: nothing to drop here.
         if let Some(end) = end {
