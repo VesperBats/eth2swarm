@@ -267,7 +267,8 @@ pub async fn lookup(
         first_block: min_block,
         ..Default::default()
     };
-    // The browser's check (`ethswarm_verify::addr::read`).
+    // The browser's check (`ethswarm_verify::addr::read`), on the slices read: with `since`,
+    // a subset of the head's (the browser compares all of them).
     let roles: Vec<(usize, u8)> = results.iter().rev().map(|(i, r)| (*i, r.2)).collect();
     let roles = match roles.first() {
         None => None,
