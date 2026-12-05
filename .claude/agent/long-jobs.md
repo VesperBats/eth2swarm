@@ -32,9 +32,11 @@ fetch too); that is what the 8 hours bound, phase by phase.
   it truncates to, or the input it continues from), and that the output it keeps is whole
   (no record cut off, no range with only some of its files).
 - **A unit is bounded.** The default is a journal: the job records its progress regularly,
-  every few minutes where that is cheap, and a stop loses only what was not yet recorded.
-  A longer unit is for a step where recording partway is costly (an in-memory build), and
-  no unit runs longer than 8 hours, so no stop costs more. With parallel work, at most the
+  every few minutes where that is cheap, as one of the records above (an appended journal
+  counts as output that shows what is finished, its last entry checked for being whole),
+  and a stop loses only what was not yet recorded, plus earlier work a phase throws away.
+  A unit longer than a few minutes is for a step where recording partway is costly (an
+  in-memory build), and no unit runs longer than 8 hours. With parallel work, at most the
   units in progress are redone, one per worker.
 - **A resume never writes a second version of anything already written, and ends where
   an uninterrupted run ends.** What it writes again is byte-identical; a record whose
