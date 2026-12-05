@@ -49,15 +49,21 @@ def http(method, url, body=None, headers=None):
 
 
 def bee_factory(bee, batch):
-    chain = json.loads(http("GET", f"{bee}/wallet")).get("chainID")
+    try:
+        chain = json.loads(http("GET", f"{bee}/wallet")).get("chainID")
+    except urllib.error.URLError as e:
+        sys.exit(f"{bee} does not answer GET /wallet ({e}): refusing to upload")
     if chain != 1337:
         sys.exit(f"{bee} reports chain {chain}, not bee-factory's 1337: refusing to upload")
     try:
         stamp = json.loads(http("GET", f"{bee}/stamps/{batch}"))
     except urllib.error.HTTPError as e:
-        sys.exit(f"{bee} does not know batch {batch} ({e.code}): refusing to upload")
+        why = "does not know" if e.code == 404 else f"answers {e.code} for"
+        sys.exit(f"{bee} {why} batch {batch}: refusing to upload")
     if not stamp.get("immutableFlag"):
         sys.exit(f"batch {batch} is not immutable: refusing to upload (.claude/agent/postage.md, rule 5)")
+    if not stamp.get("usable"):
+        sys.exit(f"batch {batch} is not usable (yet): refusing to upload")
 
 
 # --- Swarm ---------------------------------------------------------------------------
