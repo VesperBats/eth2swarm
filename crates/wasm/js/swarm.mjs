@@ -46,8 +46,8 @@ export async function readFile(e2s, src, reference, { length, max }, name) {
   if (!ok && length === undefined && data.length >= max) {
     // Cut off at `max`, or forged: the root chunk's span, which its address proves, tells.
     const wire = await src.chunk(reference);
-    if (!wire) throw new Missing(`the root chunk of ${name} (${hex(reference)}) is not there`);
-    if (e2s.checkedFileChunk(wire, reference).span > BigInt(max)) {
+    // Without the root chunk the size is not proven: the answer stays refused.
+    if (wire && e2s.checkedFileChunk(wire, reference).span > BigInt(max)) {
       throw new TooLarge(`${name} (${hex(reference)}) is larger than ${max} bytes`);
     }
   }
