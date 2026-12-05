@@ -557,6 +557,15 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                     resumed = Some((cp, b));
                 }
                 Err(e) => {
+                    // The file first, stopping now if it cannot go: the build removes it too,
+                    // and would fail alike, after a fetch of hours.
+                    remove_checkpoint(path).with_context(|| {
+                        format!(
+                            "dropping the unusable slice checkpoint ({e:#}): delete {}, then \
+                             run again",
+                            path.display()
+                        )
+                    })?;
                     tracing::warn!(
                         "fetching slice ({level}, {index}) from its start, not from the \
                          checkpoint {}: {e:#} (its runs are looked for in this run's sort \
@@ -564,16 +573,11 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                         path.display(),
                         self.sort_dir.display()
                     );
-                    // Stopping now, not after a fetch of hours: the build removes the file
-                    // too, and would fail alike.
-                    drop_checkpoint(path, &cp.dir, &self.sort_dir).with_context(|| {
-                        format!(
-                            "dropping the unusable slice checkpoint {}: delete it and the \
-                             directory {} if they are still there, then run again",
-                            path.display(),
-                            self.sort_dir.join(&cp.dir).display()
-                        )
-                    })?;
+                    // Without the file its runs are never resumed: a failure here only leaves
+                    // them for the next run's cleanup.
+                    if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
+                        tracing::warn!("removing the runs of the dropped slice checkpoint: {e:#}");
+                    }
                 }
             }
         }
