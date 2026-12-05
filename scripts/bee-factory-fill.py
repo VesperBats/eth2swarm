@@ -225,7 +225,8 @@ def load_tracers(d):
 
 def chunk_answer(method, url, headers=None, tries=3):
     """True for 200, False for a chunk that is not there: 404, or the 500 "read chunk
-    failed" Bee 2.8.3 gives a GET no node can serve (checked on bee-factory, 2026-12-05).
+    failed" Bee 2.8.3 gives a GET no node can serve (checked on bee-factory, 2026-12-05)
+    on every try.
     Any other status or a transport error is retried and then None, which the probe
     counts under probe_errors, never as missing."""
     for attempt in range(tries):
@@ -235,11 +236,14 @@ def chunk_answer(method, url, headers=None, tries=3):
             status, body = None, b""
         if status == 200:
             return method == "HEAD" or len(body) > 8
-        if status == 404 or (status == 500 and b"read chunk failed" in body):
+        if status == 404:
             return False
+        # Bee also says "read chunk failed" for a retrieval that failed in passing, so
+        # it counts as missing only when every try says it.
+        missing = status == 500 and b"read chunk failed" in body
         if attempt < tries - 1:
             time.sleep(2 ** attempt)
-    return None
+    return False if missing else None
 
 
 def probe(d, stage):
@@ -342,20 +346,20 @@ def upload_stage(sd, stage, args, restarted):
 def run(args):
     d = pathlib.Path(args.dir)
     d.mkdir(parents=True, exist_ok=True)
-    info = check_cluster(args.batch)
-    print(f"batch {args.batch}: depth {info['depth']}, utilization {info['utilization']}, "
+    args.batch = batch = args.batch.lower().removeprefix("0x")
+    info = check_cluster(batch)
+    print(f"batch {batch}: depth {info['depth']}, utilization {info['utilization']}, "
           f"TTL {info['batchTTL']} s")
     # DIR belongs to one batch: after a bee-factory restart the cluster is empty, and
     # going on in the same DIR with a new batch would record every earlier tracer as lost.
-    batch = args.batch.lower().removeprefix("0x")
     bound = d / "batch"
     if bound.exists():
-        if bound.read_text().strip() != batch:
+        if bound.read_text().strip().lower().removeprefix("0x") != batch:
             raise SystemExit(f"{d} was filled with batch {bound.read_text().strip()}, "
                              f"not {batch}: use a new --dir for a new cluster")
     elif (d / "stages.jsonl").exists() or any(d.glob("stage-*")):
         raise SystemExit(f"{d} holds stages from before the script recorded its batch: if they "
-                         f"were filled with {batch}, write that into {bound}; otherwise use a "
+                         f"were filled with {batch}, write that id into {bound}; otherwise use a "
                          f"new --dir")
     else:
         bound.write_text(batch + "\n")
@@ -382,23 +386,24 @@ def run(args):
             tmp = records.with_suffix(".jsonl.tmp")
             tmp.write_text(fixed)
             tmp.rename(records)
-    # The last recorded stage's duration, so a resumed run checks its first stage too.
-    last_stage_secs = 0
-    if records.exists() and records.read_text().strip():
-        last = json.loads(records.read_text().splitlines()[-1])
-        last_stage_secs = last.get("upload_secs", 0) + last.get("settle_secs", 0)
+    def stage_secs(r):
+        return r.get("upload_secs", 0) + r.get("settle_secs", 0) + r.get("probe_secs", 0)
+
+    # The longest recorded stage, so a resumed run checks its first stage too.
+    longest = max((stage_secs(json.loads(l)) for l in records.read_text().splitlines()),
+                  default=0) if records.exists() else 0
     for stage in range(args.stages):
         if stage in probed:
             continue
         # An expiring batch leaves every reserve, which a probe would read as eviction.
         sd = d / f"stage-{stage:02}"
-        ttl = check_cluster(args.batch)["batchTTL"]
-        # A stage whose uploads are done only settles and probes: about an hour at most.
-        need = 2 * 3600 if (sd / "uploaded.json").exists() else 2 * last_stage_secs
+        ttl = check_cluster(batch)["batchTTL"]
+        # Twice the longest stage so far, and at least two hours: a stage whose uploads
+        # are done only settles (an hour at most) and probes.
+        need = 2 * 3600 if (sd / "uploaded.json").exists() else max(2 * longest, 2 * 3600)
         if ttl < need:
             raise SystemExit(f"batch TTL {ttl} s is below the {need:.0f} s stage {stage} may "
                              f"take twice over: top the batch up first")
-        stage_start = time.monotonic()
         restarted = sd.exists() and not (sd / "uploaded.json").exists()
         if (sd / "uploaded.json").exists():
             print(f"stage {stage}: uploads done earlier, settling and probing again", flush=True)
@@ -406,12 +411,14 @@ def run(args):
         else:
             uploaded = upload_stage(sd, stage, args, restarted)
         status, settle_secs, settled, stale = settle()
+        probe_start = time.monotonic()
+        probed_now = probe(d, stage)
         done = [json.loads((p / "uploaded.json").read_text()) for p in stage_dirs(d)]
         total = sum(u["filler_chunks"] for u in done)
         record = {
             "stage": stage,
             "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "batch": args.batch,
+            "batch": batch,
             "batch_ttl_at_start": ttl,
             **uploaded,
             "filler_total": total,
@@ -421,12 +428,13 @@ def run(args):
             "settle_secs": round(settle_secs),
             "nodes": status,
             "nodes_stale": stale,
-            **probe(d, stage),
+            "probe_secs": round(time.monotonic() - probe_start),
+            **probed_now,
         }
         with records.open("a") as f:
             f.write(json.dumps(record) + "\n")
         print(json.dumps(record, indent=1), flush=True)
-        last_stage_secs = time.monotonic() - stage_start
+        longest = max(longest, stage_secs(record))
 
 
 def main():
