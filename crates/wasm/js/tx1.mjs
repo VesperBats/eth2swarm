@@ -4,7 +4,7 @@
 
 import { VerifyError, bytes, hex } from './e2s.mjs';
 import { StaleSummaries } from './blocks1.mjs';
-import { Missing, newestUpdate, readLeaf, readSoc } from './swarm.mjs';
+import { FileTooLarge, Missing, newestUpdate, readLeaf, readSoc } from './swarm.mjs';
 
 export { Missing };
 
@@ -143,8 +143,9 @@ export class Tx1 {
    * outside }` when candidates were skipped (above `trusted.number`, or below blocks1's first
    * block), or `null` (not in this window; not a proof of absence). A transaction hash is in
    * one block only, so any candidate that verifies is the answer: a candidate whose block
-   * cannot be read now (`Missing`, `StaleSummaries`) is passed over, and its error thrown
-   * only when no other candidate verifies, for the page to act on and retry.
+   * cannot be checked (`Missing`, `StaleSummaries`, `VerifyError`, `FileTooLarge`) is passed
+   * over, and its error thrown only when nothing verifies and nothing was skipped into
+   * `unverified` or `outside`, for the page to act on.
    */
   async find(hash, head, blocks1, trusted) {
     if (typeof trusted?.number !== 'number') throw new TypeError('find() needs a Trusted');
@@ -168,7 +169,8 @@ export class Tx1 {
         header = await blocks1.header(c.block, trusted);
         body = await blocks1.body(header);
       } catch (e) {
-        if (!(e instanceof Missing || e instanceof StaleSummaries)) throw e;
+        const blockError = [Missing, StaleSummaries, VerifyError, FileTooLarge].some((k) => e instanceof k);
+        if (!blockError) throw e;
         held ??= e;
         continue;
       }
@@ -178,8 +180,9 @@ export class Tx1 {
       const tx = body.transactions[c.position];
       if (tx && tx.hash === want) return { header, body, tx, position: c.position };
     }
+    if (unverified.length || outside.length) return { unverified, outside };
     if (held) throw held;
-    return unverified.length || outside.length ? { unverified, outside } : null;
+    return null;
   }
 }
 

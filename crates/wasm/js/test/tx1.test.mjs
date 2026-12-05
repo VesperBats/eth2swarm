@@ -287,9 +287,16 @@ test('a paged bucket is searched leaf by leaf, never read whole', async () => {
   // Per slice its descriptor and its bucket; for the paged one, the pages file's root chunk
   // and the leaves of a binary search, plus the pages the hash's records run over: fewer than
   // a walk over the pages.
+  assert.deepEqual(Object.keys(meta.pages), ['0:375000', '1:187500'], 'the paged slices');
+  assert.ok(head.slices.some(([l, i]) => l === 1 && i === 187_500));
   const pages = meta.pages['1:187500'];
   assert.ok(pages >= 12, `${pages} pages`);
-  const leaves = seen.size - 2 * head.slices.length - 1;
+  const socs = head.slices.flatMap(([level, index]) => [
+    tx1Address(2, { level, index }),
+    tx1Address(3, { level, index, bucket: 0 }),
+  ]);
+  // Every chunk read but the SOCs is the pages file's: its root, then leaves.
+  const leaves = [...seen].filter((a) => !socs.includes(a)).length - 1;
   assert.ok(leaves >= 1, 'a pages file read');
   assert.ok(leaves <= Math.ceil(Math.log2(pages)) + 2, `${leaves} of ${pages} pages read`);
 });
