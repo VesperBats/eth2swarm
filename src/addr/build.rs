@@ -415,24 +415,38 @@ impl SliceBuilder {
         runs: &[(String, u64)],
     ) -> Result<Self> {
         let mut b = Self::new(slice, first_unit, roles, tmp_parent, buffer_bytes)?;
+        let slice_dir = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("slice-"))
+            .is_some_and(|rest| {
+                let parts: Vec<&str> = rest.split('-').collect();
+                parts.len() == 4 && parts.iter().all(|p| p.parse::<u64>().is_ok())
+            });
         ensure!(
-            dir.parent() == Some(tmp_parent) && dir.is_dir() && !dir.is_symlink(),
-            "checkpoint directory {} is not a directory in {}",
+            slice_dir && dir.parent() == Some(tmp_parent) && dir.is_dir() && !dir.is_symlink(),
+            "checkpoint directory {} is not a builder's slice directory in {}",
             dir.display(),
             tmp_parent.display()
         );
-        for (name, want) in runs {
+        for (i, (name, want)) in runs.iter().enumerate() {
+            // `run-0`, `run-1`, … in order: the next run is written as `run-<count>`.
             ensure!(
-                !name.contains('/') && name.starts_with("run-"),
-                "checkpoint run {name:?} is not a run name"
+                *name == format!("run-{i}"),
+                "checkpoint run {name:?} is not run-{i}"
             );
             let path = dir.join(name);
             let len = std::fs::metadata(&path)
                 .with_context(|| format!("checkpoint run {}", path.display()))?
                 .len();
             ensure!(
-                len == *want && len % ITEM as u64 == 0,
-                "checkpoint run {} holds {len} bytes, the checkpoint {want}",
+                len == *want,
+                "checkpoint run {} holds {len} bytes, the checkpoint says {want}",
+                path.display()
+            );
+            ensure!(
+                len % ITEM as u64 == 0,
+                "checkpoint run {} holds {len} bytes, not whole items",
                 path.display()
             );
             b.runs.push(path);
@@ -953,6 +967,9 @@ mod tests {
             resume(&[("../x".to_string(), 0)]).is_err(),
             "not a run name"
         );
+        let mut twice = runs.clone();
+        twice.push(runs[0].clone());
+        assert!(resume(&twice).is_err(), "a run listed twice");
         let run = dir.join(&runs[0].0);
         let len = runs[0].1;
         let cut = |to| {

@@ -526,7 +526,9 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                          checkpoint {}: {e:#}",
                         path.display()
                     );
-                    drop_checkpoint(path, &cp.dir, &self.sort_dir)?;
+                    if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
+                        tracing::warn!("dropping the slice checkpoint {}: {e:#}", path.display());
+                    }
                 }
             }
         }
@@ -609,14 +611,24 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
             },
         )
         .await;
-        if broken && let (Some(cp), Some((path, _))) = (&resume, checkpoint) {
+        match (broken, &resume, checkpoint) {
             // The checkpoint's chain is not the node's: the next run starts the slice over. A
-            // failure to remove it must not hide why.
-            if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
-                tracing::warn!("dropping the slice checkpoint {}: {e:#}", path.display());
+            // failure to remove it must not hide why, nor leave the next run to fail alike.
+            (true, Some(cp), Some((path, _))) => {
+                if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
+                    fetched.with_context(|| {
+                        format!(
+                            "the slice checkpoint {} could not be dropped ({e:#}): delete it, \
+                             and the next run fetches the slice from its start",
+                            path.display()
+                        )
+                    })?;
+                } else {
+                    fetched?;
+                }
             }
+            _ => fetched?,
         }
-        fetched?;
         if let (Some(expected), Some(got)) = (parent, first_parent) {
             ensure!(
                 got == expected,
@@ -1608,6 +1620,10 @@ mod tests {
         std::fs::write(&path, "{not json").unwrap();
         assert_eq!(SliceCheckpoint::load(&dir).unwrap(), None);
         remove_checkpoint(&path).unwrap();
+        // A file that cannot be read stops the run: its runs are not thrown away.
+        std::fs::create_dir(&path).unwrap();
+        assert!(SliceCheckpoint::load(&dir).is_err());
+        std::fs::remove_dir(&path).unwrap();
         assert_eq!(SliceCheckpoint::load(&dir).unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
