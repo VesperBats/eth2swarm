@@ -383,6 +383,7 @@ echo "$OUT" | grep -q "continuing the slice from its checkpoint.*next_block=1 " 
 cmp "$CP_ROOT/whole-out/addr1.log" "$CP_ROOT/stopped-out/addr1.log" \
   || { echo "FAIL: the backfill continued from a checkpoint differs from the one never stopped"; exit 1; }
 # A checkpoint whose runs are gone is dropped: the slice is fetched from its start instead.
+# (The first checkpoint, after block 0, may hold no run yet: its directory goes.)
 cp_lost() {
   ETH2SWARM_ADDR_CHECKPOINT_EVERY_BLOCK=1 RUST_LOG=info cp_import lost "$@" 2>&1 \
     | sed 's/\x1b\[[0-9;]*m//g'
@@ -390,9 +391,9 @@ cp_lost() {
 OUT=$(ETH2SWARM_ADDR_FAILPOINT=slice-checkpoint cp_lost --init) || true
 echo "$OUT" | grep -q "failpoint slice-checkpoint" \
   || { echo "FAIL: failpoint slice-checkpoint did not stop the second backfill: $OUT"; exit 1; }
-ls "$CP_ROOT"/lost-state/ethswarm-sort/slice-*/run-0 >/dev/null 2>&1 \
-  || { echo "FAIL: the first checkpoint wrote no run-0"; exit 1; }
-rm -f "$CP_ROOT"/lost-state/ethswarm-sort/slice-*/run-0
+ls -d "$CP_ROOT"/lost-state/ethswarm-sort/slice-* >/dev/null 2>&1 \
+  || { echo "FAIL: the first checkpoint kept no slice directory"; exit 1; }
+rm -rf "$CP_ROOT"/lost-state/ethswarm-sort/slice-*
 OUT=$(cp_lost) || { echo "FAIL: a backfill whose checkpoint lost a run"; echo "$OUT"; exit 1; }
 echo "$OUT" | grep -q "fetching slice (2, 0) from its start, not from the checkpoint" \
   || { echo "FAIL: a checkpoint with a missing run was not dropped: $OUT"; exit 1; }
