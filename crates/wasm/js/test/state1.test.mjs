@@ -455,8 +455,9 @@ test('an address outside the part: the header is checked when given', async () =
   await assert.rejects(state.account(out.address, flat.header), TypeError);
   assert.equal((await state.account(out.address, header)).outside, true);
   // The module's check too: RLP that is not a header of the base's block, refused before the answer.
+  assert.ok(seen.includes(recordAddress('mainnet', 0, 0)), 'the origin is read by the first open');
   seen.length = 0;
-  await assert.rejects(state.account(out.address, { ...header, rlp: flat.header.rlp }), /a header of block/);
+  await assert.rejects(state.account(out.address, { ...header, rlp: flat.header.rlp }), (e) => e instanceof VerifyError && /a header of block/.test(e.message));
   assert.equal((await state.account(out.address, header)).outside, true);
   assert.ok(!seen.includes(recordAddress('mainnet', 0, 0)), 'the base is kept');
   await assert.rejects(state.account(accounts[0].address), TypeError);
