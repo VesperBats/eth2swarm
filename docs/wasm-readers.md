@@ -232,7 +232,7 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   `blockNumber` (null in the Gloas shape) and `blockHash`, whether or not the record moved
   the store.
 
-Sizes, measured with part 2 (2026-12-05, the `wasm` profile): 796 KB raw, 269 KB gzip -9,
+Sizes, measured with part 2 (2026-12-05, the `wasm` profile): 799 KB raw, 270 KB gzip -9,
 against M7a's 420 KB and 151 KB: alloy-consensus, the transaction types and the receipt and
 body codecs add about 370 KB raw. Trimming (`opt-level = "s"`, `wasm-opt`) is open, as in
 [wasm-verifier.md](wasm-verifier.md), *Size and speed*.
