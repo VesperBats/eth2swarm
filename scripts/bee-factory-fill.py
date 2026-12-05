@@ -43,7 +43,10 @@ chunks may have arrived, so filler_total is again a lower bound. A refusal
 Tracers that stall the same way are skipped and counted under failed_tracers
 and failed_pinned in uploaded.json. A stage record with nodes_stale: true
 holds an earlier poll's node status (or null): the last /status call after
-settling failed.
+settling failed. Each record also names the batch and its TTL when the stage
+started, and the nodes' overlays; a DIR is tied to its first batch, and a
+stage does not start while the batch's TTL is below twice the last stage's
+duration (top it up, or the expiry would read as eviction).
 Python 3 standard library only.
 """
 import argparse
@@ -169,7 +172,8 @@ def node_status():
         if not isinstance(s, dict):
             raise RuntimeError(f"{name}: /status is not a JSON object")
         out[name] = {k: s.get(k) for k in
-                     ("reserveSize", "reserveSizeWithinRadius", "storageRadius", "pullsyncRate")}
+                     ("overlay", "reserveSize", "reserveSizeWithinRadius", "storageRadius",
+                      "pullsyncRate")}
     return out
 
 
@@ -218,28 +222,35 @@ def load_tracers(d):
     return out
 
 
+def chunk_answer(method, url, headers=None, tries=3):
+    """True for 200, False for 404; any other status or a transport error is retried
+    and then None, which the probe counts under probe_errors, never as missing."""
+    for attempt in range(tries):
+        try:
+            status, body = request(method, url, headers=headers, timeout=60, tries=1)
+        except TRANSPORT:
+            status, body = None, b""
+        if status == 200:
+            return method == "HEAD" or len(body) > 8
+        if status == 404:
+            return False
+        time.sleep(2 ** attempt)
+    return None
+
+
 def probe(d, stage):
     tracers = load_tracers(d)
 
     def local(t):
-        held = {}
-        for name, api in NODES.items():
-            try:
-                held[name] = request("HEAD", f"{api}/chunks/{t['address']}", timeout=60)[0] == 200
-            except TRANSPORT:
-                held[name] = None
-        return held
+        return {name: chunk_answer("HEAD", f"{api}/chunks/{t['address']}")
+                for name, api in NODES.items()}
 
     with concurrent.futures.ThreadPoolExecutor(32) as pool:
         held = list(pool.map(local, tracers))
 
     def retrieve(t):
-        try:
-            status, body = request("GET", f"{NODES[QUEEN]}/chunks/{t['address']}",
-                                   headers={"Swarm-Cache": "false"}, timeout=60)
-        except TRANSPORT:
-            return None
-        return status == 200 and len(body) > 8
+        return chunk_answer("GET", f"{NODES[QUEEN]}/chunks/{t['address']}",
+                            headers={"Swarm-Cache": "false"})
 
     need = [t for t, h in zip(tracers, held) if h[QUEEN] is False]
     with concurrent.futures.ThreadPoolExecutor(16) as pool:
@@ -330,6 +341,13 @@ def run(args):
     info = check_cluster(args.batch)
     print(f"batch {args.batch}: depth {info['depth']}, utilization {info['utilization']}, "
           f"TTL {info['batchTTL']} s")
+    # DIR belongs to one batch: after a bee-factory restart the cluster is empty, and
+    # going on in the same DIR with a new batch would record every earlier tracer as lost.
+    bound = d / "batch"
+    if bound.exists() and bound.read_text().strip() != args.batch:
+        raise SystemExit(f"{d} was filled with batch {bound.read_text().strip()}, "
+                         f"not {args.batch}: use a new --dir for a new cluster")
+    bound.write_text(args.batch + "\n")
     records = d / "stages.jsonl"
     probed = set()
     if records.exists():
@@ -353,9 +371,16 @@ def run(args):
             tmp = records.with_suffix(".jsonl.tmp")
             tmp.write_text(fixed)
             tmp.rename(records)
+    last_stage_secs = 0
     for stage in range(args.stages):
         if stage in probed:
             continue
+        # An expiring batch leaves every reserve, which a probe would read as eviction.
+        ttl = check_cluster(args.batch)["batchTTL"]
+        if ttl < 2 * last_stage_secs:
+            raise SystemExit(f"batch TTL {ttl} s is below twice the last stage's "
+                             f"{last_stage_secs:.0f} s: top the batch up before stage {stage}")
+        stage_start = time.monotonic()
         sd = d / f"stage-{stage:02}"
         restarted = sd.exists() and not (sd / "uploaded.json").exists()
         if (sd / "uploaded.json").exists():
@@ -369,6 +394,8 @@ def run(args):
         record = {
             "stage": stage,
             "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "batch": args.batch,
+            "batch_ttl_at_start": ttl,
             **uploaded,
             "filler_total": total,
             "filler_total_is_lower_bound": any(
@@ -382,6 +409,7 @@ def run(args):
         with records.open("a") as f:
             f.write(json.dumps(record) + "\n")
         print(json.dumps(record, indent=1), flush=True)
+        last_stage_secs = time.monotonic() - stage_start
 
 
 def main():

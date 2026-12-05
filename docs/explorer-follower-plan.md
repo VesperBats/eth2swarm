@@ -76,7 +76,10 @@ is not fixed before it has.
 - With 5 nodes the storage radius starts at 0, so every node is responsible for every chunk
   and the cluster holds about one reserve. When a reserve runs over, Bee raises the radius
   and keeps its own neighbourhood, so five nodes may hold more than one reserve after the
-  first fill. Not tested in a running cluster yet: M0 records the radius after the fill.
+  first fill. M0 measured it ([explorer-m0.md](explorer-m0.md)): past one reserve all five
+  nodes move to radius 1 and the cluster holds about two reserves (8.0–8.2 M chunks) with
+  nothing lost; with bee-factory's overlays, radius 2 leaves half the address space without
+  a node.
 - Pinned chunks survive eviction: the chunk store counts references, and an upload with
   pinning adds one (`pkg/storer/uploadstore.go`, `pkg/storer/internal/chunkstore`). Whether
   the other nodes still retrieve a pinned chunk after their own reserves dropped it is not
@@ -413,6 +416,9 @@ Hours exclude the state plan's own parts.
   whether pinned chunks are still retrievable through the queen. Erigon → Bee chunks per
   second into bee-factory (exempt from the postage rules). The week needs about 45 chunks
   a second sustained; Swarm mainnet's rate is measured in M9.
+  Results: [explorer-m0.md](explorer-m0.md). Not measured there: eviction past two
+  reserves (the owner skipped that run), retrieval of a chunk only a pin holds, and the
+  Erigon → Bee rate.
 - [ ] **M1. Shared follower and chunk sinks** (15–25 h; after M0). `ethswarm follow` with
   Bee and directory sinks, state file with records written ahead, in-order publication,
   one batch per index and the utilization check; addr1's publication moved into a shared
