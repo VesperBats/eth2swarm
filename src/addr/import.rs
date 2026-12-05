@@ -518,7 +518,15 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         // dropped, and the slice is fetched from its start: it only ever spares work.
         let mut resumed = None;
         if let Some(cp) = resume.filter(|_| checkpointed) {
-            let usable = if cp.slice == slice && (first + 1..=last).contains(&cp.next_block) {
+            let usable = if parent.is_some_and(|p| p != cp.first_parent) {
+                // Its blocks do not continue the published chain: a fresh fetch finds out at
+                // the slice's first block instead of after the whole slice.
+                Err(anyhow::anyhow!(
+                    "its first parent {} is not the published {}",
+                    cp.first_parent,
+                    parent.unwrap_or_default()
+                ))
+            } else if cp.slice == slice && (first + 1..=last).contains(&cp.next_block) {
                 SliceBuilder::resume(
                     slice,
                     self.first_unit,
@@ -558,8 +566,8 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                     if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
                         tracing::warn!(
                             "dropping the slice checkpoint {} or its runs: {e:#} (this run \
-                             writes its own checkpoints to the file; delete the directory {} \
-                             if it is still there)",
+                             replaces the file with its own checkpoint or removes it when the \
+                             slice's build starts; delete the directory {} if it is still there)",
                             path.display(),
                             self.sort_dir.join(&cp.dir).display()
                         );
@@ -608,6 +616,17 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                         "block {}: parent {} is not {prev}, where the checkpoint of slice \
                          ({level}, {index}) ends (reorg or another chain?)",
                         b.number,
+                        b.parent_hash
+                    );
+                }
+                if first_parent.is_none()
+                    && let Some(expected) = parent
+                {
+                    // At the slice's first block, before any checkpoint holds it.
+                    ensure!(
+                        b.parent_hash == expected,
+                        "slice ({level}, {index}): block {first}'s parent is {}, not the \
+                         published {expected} (reorg or another chain?)",
                         b.parent_hash
                     );
                 }
@@ -698,8 +717,8 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                 "slice ({level}, {index}): block {first}'s parent is {got}, not the published \
                  {expected} (reorg or another chain?)"
             );
-            // Every checkpoint of the slice holds this first parent (a resumed one took it
-            // from its checkpoint, a fresh one wrote it into each).
+            // A safety net: the fetch checks the first block, and a resume its checkpoint's
+            // first parent. Every checkpoint of the slice holds this first parent.
             if got != expected {
                 return Err(match &kept {
                     Some(dir) => dropped(e, dir),
@@ -707,7 +726,7 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                 });
             }
         }
-        // The last block is never in a checkpoint: a mismatch here keeps it.
+        // Only a merge passes `end`, and a merge keeps no checkpoint: nothing to drop here.
         if let Some(end) = end {
             ensure!(
                 last_hash == end,
