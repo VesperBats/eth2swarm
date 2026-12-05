@@ -28,6 +28,18 @@ async function loadReaders() {
   return b ? { Blocks1: b.Blocks1, Tx1: t?.Tx1 ?? null, checkSummaries } : null;
 }
 
+// A read whose chain was replaced meanwhile (a checkpoint accepted) runs on the new one.
+async function onChain(fn) {
+  for (;;) {
+    const c = chain();
+    try {
+      return await fn(c);
+    } catch (e) {
+      if (e?.name !== 'Replaced' || state.chain === c) throw e;
+    }
+  }
+}
+
 function chain() {
   if (!state.chain) throw Object.assign(new Error('this build has no blocks1 reader'), { name: 'NoDataset' });
   return state.chain;
@@ -87,17 +99,17 @@ const ops = {
 
   /** The home page's newest headers: `{headers, behind, ended, lcBehind}`. */
   recent({ count }) {
-    return chain().recent(count);
+    return onChain((c) => c.recent(count));
   },
 
-  /** The block page: `{header, transactions, withdrawals, ommers}`. */
+  /** The block page: `{header, newest, transactions, withdrawals, ommers}`. */
   block({ number }) {
-    return chain().block(number);
+    return onChain((c) => c.block(number));
   },
 
   /** The transaction page (chain.mjs, `Chain.tx`). */
   tx({ hash, hint }) {
-    return chain().tx(hash, hint);
+    return onChain((c) => c.tx(hash, hint));
   },
 
   /**

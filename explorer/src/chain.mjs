@@ -65,10 +65,10 @@ export class Chain {
     if (head.uses === 0) head.trusted.drop();
   }
 
-  // Runs `fn(head)` with the head held, so it is not dropped under the read.
+  // Runs `fn({lc, head})` with the head held, so it is not dropped under the read: the use
+  // is counted in the same step that picks the head (`#held`).
   async #use(fn) {
-    const t = await this.trusted();
-    t.head.uses++;
+    const t = await this.#held();
     try {
       return await fn(t);
     } finally {
@@ -105,30 +105,41 @@ export class Chain {
 
   /**
    * The light client's answer and blocks1's trusted block below it, once per clock epoch:
-   * `{lc, head: {trusted, reader, behind, ended, …}}`. Read with `head.reader`, the
-   * `Blocks1` that made `head.trusted`.
+   * `{lc, head: {trusted, reader, behind, ended, …}}`, with one use of `head` counted, which
+   * the caller gives back (`#use`). Read with `head.reader`, the `Blocks1` that made
+   * `head.trusted`.
    */
-  async trusted() {
+  async #held() {
     if (!this.blocks1) throw new NoDataset('blocks1 is not published for this release yet: the config names no owner');
     for (;;) {
       if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
       const lc = await this.trust.refresh(this.now());
-      if (this.head?.epoch === lc.epoch) return { lc, head: this.head };
+      if (this.head?.epoch === lc.epoch) {
+        this.head.uses++;
+        return { lc, head: this.head };
+      }
       if (!this.pendingHead) {
         const reader = this.blocks1;
+        const left = () => this.disposed || reader !== this.blocks1;
         const pending = (async () => {
           const opts = () => ({ lc1Owner: this.config.owners.lc1, summaries: this.summaries, now: this.now() });
           let r;
           try {
-            r = await reader.trust(this.trust.synced, opts());
+            try {
+              r = await reader.trust(this.trust.synced, opts());
+            } catch (e) {
+              if (e?.name !== 'StaleSummaries') throw e;
+              await this.#refreshSummaries();
+              r = await reader.trust(this.trust.synced, opts());
+            }
           } catch (e) {
-            if (e?.name !== 'StaleSummaries') throw e;
-            await this.#refreshSummaries();
-            r = await reader.trust(this.trust.synced, opts());
+            // The failure of a node since left is not this read's: the loop tries the new one.
+            if (left()) return;
+            throw e;
           }
           const head = { epoch: lc.epoch, trusted: r.trusted, reader, behind: r.behind, ended: r.ended, uses: 0, retired: false };
           // Found for a reader since replaced (a node change) or a chain disposed: not kept.
-          if (this.disposed || reader !== this.blocks1) return this.#retire(head);
+          if (left()) return this.#retire(head);
           const old = this.head;
           this.head = head;
           if (old && old.trusted !== head.trusted) this.#retire(old);
@@ -178,11 +189,17 @@ export class Chain {
       return hit;
     }
     const b = await this.#use(async ({ head }) => {
-      const header = await this.#withSummaries(head, () => head.reader.header(n, head.trusted));
+      let header;
+      try {
+        header = await this.#withSummaries(head, () => head.reader.header(n, head.trusted));
+      } catch (e) {
+        e.atHeader = true; // the block itself is not there (tx(): a wrong hint), not its files
+        throw e;
+      }
       const body = await head.reader.body(header);
       // `receipts()` answers `{receipts, file}` (docs/wasm-readers.md, `Receipts`).
       const { receipts } = await head.reader.receipts(header, body);
-      return { header, body, receipts, newest: head.trusted.number };
+      return { header, body, receipts };
     });
     this.blocks.set(n, b);
     while (this.blocks.size > BLOCK_CACHE) this.blocks.delete(this.blocks.keys().next().value);
@@ -214,10 +231,11 @@ export class Chain {
 
   /** The block page: its header, its transactions with their receipts' outcome, its withdrawals. */
   async block(n) {
-    const { header, body, receipts, newest } = await this.#block(n);
+    const { header, body, receipts } = await this.#block(n);
     return {
       header: this.#headerOut(header),
-      newest, // the trusted block it was read under: no next block above it
+      // The newest verified block now (a cached block may be older than the head).
+      newest: this.head?.trusted.number ?? header.number,
       transactions: body.transactions.map((tx, i) => {
         const r = receipts[i];
         return {
@@ -253,17 +271,21 @@ export class Chain {
         hintWrong = true;
       } catch (e) {
         // A hint the window does not hold, or whose block is not on Swarm: looked up by hash.
-        if (e?.name !== 'OutOfWindow' && e?.name !== 'Missing') throw e;
+        if (!(e?.name === 'OutOfWindow' || (e?.name === 'Missing' && e.atHeader))) throw e;
         hintWrong = true;
       }
     }
     if (!this.tx1) throw new NoDataset('tx1 is not published for this release yet, so a transaction is found only from a link that names its block');
+    const tx1 = this.tx1;
     return this.#use(async ({ lc, head: b }) => {
       const F = lc.state.blockNumber;
       if (F === null) throw new Error('the light client names no execution block number (a Gloas header): tx1 cannot be searched yet');
-      if (this.tx1Head?.epoch !== b.epoch) this.tx1Head = { epoch: b.epoch, head: await this.tx1.head(F) };
-      const head = this.tx1Head.head;
-      const r = await this.#withSummaries(b, () => this.tx1.find(hash, head, b.reader, b.trusted));
+      let head = this.tx1Head?.tx1 === tx1 && this.tx1Head.epoch === b.epoch ? this.tx1Head.head : null;
+      if (!head) {
+        head = await tx1.head(F);
+        if (tx1 === this.tx1) this.tx1Head = { tx1, epoch: b.epoch, head };
+      }
+      const r = await this.#withSummaries(b, () => tx1.find(hash, head, b.reader, b.trusted));
       const window = { firstBlock: head.firstBlock, lastBlock: head.lastBlock };
       if (r === null) return { missing: true, window, hintWrong };
       if (r.unverified) return { unverified: r.unverified, window, hintWrong };

@@ -82,7 +82,7 @@ function readers({ stale = 0, log = [], gate = null } = {}) {
     constructor(e2s, src, opts) { this.opts = opts; this.src = src; }
     async trust(synced, { summaries }) {
       log.push(['trust', summaries]);
-      if (gate) await gate.wait;
+      if (gate && this.src.n === 1) await gate.wait;
       const id = ++made;
       const trusted = { id, reader: this, number: 100, hash: hash(100), summaries: (r) => log.push(['handed', r]), drop: () => log.push(['drop', id]) };
       return { trusted, behind: false, ended: false };
@@ -219,4 +219,15 @@ test('a head found by the reader of a node since left is not used', async () => 
   assert.equal(b.header.number, 70, 'read through the new node, not refused as another reader\'s');
   assert.deepEqual(log.filter((x) => x[0] === 'drop'), [['drop', 1]], 'the old reader\'s head dropped');
   assert.equal(b.newest, 100);
+});
+
+test('a node since left failing its head search is not the read\'s failure', async () => {
+  let fail;
+  const gate = { wait: new Promise((_, r) => (fail = r)) };
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: trust(), readers: readers({ gate }) });
+  const p = c.block(70);
+  await new Promise((r) => setTimeout(r, 5));
+  c.setSource({ n: 2 });
+  fail(new Error('node 1 is down'));
+  assert.equal((await p).header.number, 70);
 });

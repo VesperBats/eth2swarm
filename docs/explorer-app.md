@@ -104,7 +104,7 @@ there. CI's *Wasm module* job runs the tests and the build script.
 ### A test build on bee-factory
 
 `explorer/configs/bee-factory.json` is the trust config of the five days loaded into the
-local bee-factory (blocks 26,526,205 to 26,562,204, by the bee-factory test load): one test
+local bee-factory (blocks 26,526,205 to 26,562,204, loaded by `scripts/bee-factory-week.sh` from the bee-factory load work, not on this branch yet): one test
 key owns every dataset, the anchor is period 1929's (the publisher writes no bootstrap for the window's first periods; blocks1 is reached through its end record), and `node` names the bee-factory queen,
 which the app reads from before the gateway. Change `node` to where the queen answers.
 
