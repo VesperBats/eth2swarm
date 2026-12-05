@@ -103,9 +103,23 @@ function hexBytes(s, len, what) {
 }
 
 function spanBytes(span) {
+  let v;
+  try {
+    v = BigInt(span);
+  } catch {
+    throw new NodeError(`Freedom returned a malformed span: ${span}`);
+  }
+  if (v < 0n || v >= 1n << 64n) throw new NodeError(`Freedom returned a span out of range: ${span}`);
   const b = new Uint8Array(8);
-  new DataView(b.buffer).setBigUint64(0, BigInt(span), true);
+  new DataView(b.buffer).setBigUint64(0, v, true);
   return b;
+}
+
+// A chunk's payload is at most 4,096 bytes; Freedom's answer is held to that as a stream
+// read from a Bee node is held to its cap.
+function payload(data) {
+  if (data.length > 4096) throw new TooLarge(`Freedom returned a chunk payload of ${data.length} bytes`);
+  return data;
 }
 
 function concat(...parts) {
@@ -155,11 +169,11 @@ export function freedomSource(call, queue, { priority = () => 0 } = {}) {
       } catch (e) {
         if (e.reason !== 'chunk_type_mismatch') throw e;
         const c = await read(CAP.chunk, 'swarm_readChunk', { reference: a });
-        return c === null ? null : concat(spanBytes(c.span), c.data);
+        return c === null ? null : concat(spanBytes(c.span), payload(c.data));
       }
       if (r === null) return null;
       // The wire `/chunks` returns, which the module's SOC check takes.
-      return concat(hexBytes(r.identifier, 32, 'identifier'), hexBytes(r.signature, 65, 'signature'), spanBytes(r.span), r.data);
+      return concat(hexBytes(r.identifier, 32, 'identifier'), hexBytes(r.signature, 65, 'signature'), spanBytes(r.span), payload(r.data));
     },
     async bytes(reference, length) {
       const r = await read(length, 'swarm_readData', { reference: hex32(reference) });

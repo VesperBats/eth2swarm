@@ -191,6 +191,19 @@ test('the queue keeps to a budget window', async () => {
   await Promise.all(p);
   assert.deepEqual(ran, [1, 2, 3]);
   await assert.rejects(q.run(2000, async () => {}), TooLarge);
+
+  // The node says the budget is spent after our window has ended: a new window starts
+  // now, full, and reads wait for its end.
+  now += 500;
+  q.spent();
+  assert.equal(q.windowLeft(), 50);
+  const late = [];
+  const pl = q.run(10, async () => late.push(now));
+  await tick();
+  assert.deepEqual(late, []);
+  now += 50;
+  await pl;
+  assert.deepEqual(late, [now]);
 });
 
 test('http source', async () => {

@@ -120,7 +120,9 @@ export class ReadQueue {
   spent() {
     if (!this.budget) return;
     const now = this.now();
-    if (!this.window) this.window = { start: now, requests: 0, bytes: 0 };
+    // Freedom counts its own window, which need not match ours: if ours has ended, the
+    // node's is the one that is spent, so a fresh window starts now, full.
+    if (!this.window || now >= this.window.start + this.budget.windowMs) this.window = { start: now, requests: 0, bytes: 0 };
     this.window.requests = this.budget.requests;
     this.#pump();
   }

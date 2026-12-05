@@ -25,6 +25,11 @@ export function pageNode(location) {
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+/** Whether `url` names a node on this machine. */
+export function isLoopback(url) {
+  return LOOPBACK.has(new URL(url).hostname);
+}
+
 /**
  * A data node URL as typed or linked: `{url}` (origin plus path, no trailing slash) or
  * `{error}`. Only http(s), no credentials, no query or fragment.

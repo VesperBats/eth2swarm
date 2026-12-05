@@ -5,7 +5,7 @@
 
 import { parseConfig } from './config.mjs';
 import { parseRoute, href, classifySearch } from './routes.mjs';
-import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, LOCAL_NODE } from './node.mjs';
+import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, LOCAL_NODE } from './node.mjs';
 import { isFreedom, serveFreedom } from './freedom.mjs';
 import { h, clear } from './dom.mjs';
 
@@ -20,6 +20,8 @@ const app = {
   anchor: null, // an anchor accepted from a link for this session
   dismissed: new Set(), // `node=` / `anchor=` values the user declined this session
   budgetLeft: 0,
+  budgetTimer: null,
+  ready: false,
   error: null,
 };
 
@@ -44,6 +46,11 @@ function onWorkerMessage(event) {
     else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name }));
   } else if (m?.type === 'event' && m.name === 'budget') {
     app.budgetLeft = m.msLeft;
+    clearTimeout(app.budgetTimer);
+    app.budgetTimer = setTimeout(() => {
+      app.budgetLeft = 0;
+      renderFooter();
+    }, m.msLeft);
     renderFooter();
   }
 }
@@ -72,6 +79,19 @@ async function useNode() {
   renderFooter();
 }
 
+// An action from a button or form: a failure is shown in `where` (or the view), never lost.
+function guarded(fn, where) {
+  return async (...args) => {
+    try {
+      await fn(...args);
+    } catch (e) {
+      const msg = `That did not work: ${e?.message ?? e}`;
+      if (where) where.textContent = msg;
+      else view.prepend(h('p', { class: 'warn' }, msg));
+    }
+  };
+}
+
 function renderFooter() {
   clear(footer);
   if (!app.node) {
@@ -88,10 +108,12 @@ function renderFooter() {
 
 function linkPrompts(route) {
   const out = [];
-  if (route.node && !app.dismissed.has(`node=${route.node}`) && route.node !== app.chosen) {
-    const parsed = parseNodeUrl(route.node);
+  const parsed = route.node ? parseNodeUrl(route.node) : null;
+  if (parsed && !app.dismissed.has(`node=${route.node}`) && parsed.url !== app.chosen && parsed.url !== app.node?.url) {
     if (parsed.error) {
       out.push(h('div', { class: 'prompt' }, `The link names a data node that is not usable: ${parsed.error}`));
+    } else if (isFreedom(window.swarm) && isLoopback(parsed.url)) {
+      out.push(h('div', { class: 'prompt' }, `The link names a node on this machine (${parsed.url}); Freedom Browser's pages cannot reach it, so the explorer keeps reading through Freedom's own node.`));
     } else {
       const blocked = mixedContent(location.protocol, parsed.url);
       out.push(
@@ -99,7 +121,7 @@ function linkPrompts(route) {
           h('p', {}, 'This link asks the explorer to read from ', h('code', {}, parsed.url), ' instead of ',
             h('code', {}, app.node?.name ?? '…'), '. That node would see every lookup of this session and could withhold records.'),
           blocked ? h('p', { class: 'warn' }, blocked) : null,
-          h('button', { disabled: blocked ? true : null, onclick: async () => { app.chosen = parsed.url; await useNode(); render(); } }, 'Use it for this session'),
+          h('button', { disabled: blocked ? true : null, onclick: guarded(async () => { app.chosen = parsed.url; await useNode(); render(); }) }, 'Use it for this session'),
           ' ',
           h('button', { onclick: () => { app.dismissed.add(`node=${route.node}`); render(); } }, 'Ignore'),
         ),
@@ -150,7 +172,7 @@ const pages = {
   settings() {
     const input = h('input', { type: 'url', placeholder: 'https://…', value: app.chosen ?? '', size: 40 });
     const msg = h('p', { class: 'warn' });
-    const choose = async (text) => {
+    const choose = guarded(async (text) => {
       const p = parseNodeUrl(text);
       if (p.error) return void (msg.textContent = p.error);
       const blocked = mixedContent(location.protocol, p.url);
@@ -158,7 +180,7 @@ const pages = {
       app.chosen = p.url;
       await useNode();
       render();
-    };
+    }, msg);
     const freedom = isFreedom(window.swarm);
     return [
       h('h1', {}, 'Settings'),
@@ -171,7 +193,7 @@ const pages = {
         : h('p', {}, h('button', { onclick: () => choose(LOCAL_NODE) }, `Use my local node (${LOCAL_NODE})`),
           ' Your browser may ask whether this page may reach your local network. The node needs ',
           h('code', {}, `--cors-allowed-origins=${location.origin}`), '.'),
-      app.chosen ? h('p', {}, h('button', { onclick: async () => { app.chosen = null; await useNode(); render(); } }, 'Back to the default node')) : null,
+      app.chosen ? h('p', {}, h('button', { onclick: guarded(async () => { app.chosen = null; await useNode(); render(); }, msg) }, 'Back to the default node')) : null,
       msg,
       h('p', {}, 'A choice made here holds for this session.'),
       h('h2', {}, 'Trust anchor'),
@@ -192,8 +214,11 @@ async function render() {
   const seq = ++renderSeq;
   const route = parseRoute(location.hash);
   let content;
+  let prompts = [];
   try {
     if (app.error) throw app.error;
+    if (!app.ready) return; // start() renders once the worker is up
+    prompts = linkPrompts(route);
     if (route.error) content = pages.notfound(route);
     else content = await pages[route.page](route);
   } catch (e) {
@@ -201,7 +226,7 @@ async function render() {
   }
   if (seq !== renderSeq) return; // a newer navigation won
   clear(view);
-  view.append(...linkPrompts(route), ...content.filter(Boolean));
+  view.append(...prompts, ...content.filter(Boolean));
 }
 
 function onSearch(e) {
@@ -235,6 +260,7 @@ async function start() {
     const r = await call('init', { config: app.config, node });
     app.chain = r.chain;
     app.node = { ...node, name: r.node.name };
+    app.ready = true;
   } catch (e) {
     app.error = e;
   }

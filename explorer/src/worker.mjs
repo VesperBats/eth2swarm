@@ -21,7 +21,9 @@ function event(name, fields) {
 }
 
 function setNode(node) {
-  const budget = node.kind === 'freedom' ? (node.connected ? FREEDOM_BUDGET.connected : FREEDOM_BUDGET.unconnected) : null;
+  // Freedom's larger budget needs the origin connected (`swarm_requestAccess`), which the
+  // settings part asks for; until then the unconnected one.
+  const budget = node.kind === 'freedom' ? FREEDOM_BUDGET.unconnected : null;
   state.queue = new ReadQueue({ budget, onWait: (ms) => event('budget', { msLeft: ms }) });
   state.source = node.kind === 'freedom' ? freedomSource(callFreedom, state.queue) : httpSource(node.url, state.queue);
   return { kind: state.source.kind, name: state.source.name };
