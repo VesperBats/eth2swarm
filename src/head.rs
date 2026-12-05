@@ -61,8 +61,10 @@ const MAX_WALK: u64 = 384;
 /// How often the light client may be started again after an update it cannot check.
 const RESTART_EVERY: Duration = Duration::from_secs(60);
 
-/// How long a saved optimistic record is put again before it is given up.
-const PENDING_FOR: Duration = Duration::from_secs(60);
+/// For how many slots a saved optimistic record is put again before it is given up: the
+/// readers' step back (`lc1.mjs`, `OPTIMISTIC_LOOKBACK`), so newer slots are published
+/// again before readers run out of records to find.
+const PENDING_SLOTS: u64 = 8;
 
 /// Failures followed across steps.
 #[derive(Default)]
@@ -308,19 +310,19 @@ async fn step<P: Provider>(
     state: &mut State,
     tries: &mut Tries,
 ) -> Result<()> {
+    let pending_for = Duration::from_secs(PENDING_SLOTS * client.spec.seconds_per_slot);
     if let Some((id, payload)) = state.pending.clone() {
         let slot = state.last_slot.unwrap_or_default();
         match sink.put_record(id, payload.to_vec()).await {
             Ok(()) => tries.pending = None,
-            Err(e) if tries.pending.get_or_insert_with(Instant::now).elapsed() < PENDING_FOR => {
+            Err(e) if tries.pending.get_or_insert_with(Instant::now).elapsed() < pending_for => {
                 return Err(e.context(format!(
                     "putting the saved optimistic record of slot {slot} again"
                 )));
             }
             Err(e) => {
-                // Readers step back over a missing slot (`lc1.mjs`, `head()`, 8 slots), and
-                // find no head while a record is put again for longer; the next slot's
-                // record replaces it.
+                // Readers step back over a missing slot (`lc1.mjs`, `head()`); the next
+                // slot's record replaces it.
                 tracing::error!("head: the optimistic record of slot {slot} is lost: {e:#}");
                 tries.pending = None;
             }
@@ -381,8 +383,9 @@ async fn step<P: Provider>(
         if number - n >= 2 * MAX_WALK {
             // The tips from here up are on a branch the head left (a deep reorg, or a
             // catch-up on a branch the execution node later left): the walk passed their
-            // numbers with other hashes. Those below stay, and the next step goes on from
-            // them (`catch_up` drops any more it finds off the chain).
+            // numbers with other hashes. Those below stay; the next step goes on from them,
+            // and `catch_up` drops at once those of them off the node's chain. Below the
+            // floor none is used again, and `REMEMBER` lets them go.
             state.tips.retain(|(m, _)| *m < n);
             save(&args.state, state)?;
             anyhow::bail!(
@@ -418,7 +421,7 @@ async fn step<P: Provider>(
     save(&args.state, state)?;
     if let Err(e) = sink.put_record(p.identifier, p.payload).await {
         tries.pending = Some(Instant::now());
-        return Err(e);
+        return Err(e.context(format!("putting the optimistic record of slot {s}")));
     }
     state.pending = None;
     save(&args.state, state)?;
@@ -475,11 +478,23 @@ async fn catch_up<P: Provider>(
         if let Some(p) = parent
             && t.record.header.parent_hash != p
         {
-            // A reorg under the last tip: drop it, and the next step goes on from the one
-            // below, until the parent hashes meet.
-            state.tips.pop_back();
+            // A reorg under the last tips: drop those the execution node's chain no longer
+            // holds, and the next step goes on from the newest one it does.
+            while let Some(&(m, h)) = state.tips.back() {
+                let on_chain = provider
+                    .get_block_by_number(BlockNumberOrTag::Number(m))
+                    .await?
+                    .is_some_and(|b| b.header.hash == h);
+                if on_chain {
+                    break;
+                }
+                state.tips.pop_back();
+            }
             save(&args.state, state)?;
-            anyhow::bail!("block {n} is not the child of the last tip record: dropping it");
+            anyhow::bail!(
+                "block {n} is not the child of the last tip record: going on from block {:?}",
+                state.tips.back().map(|(m, _)| *m)
+            );
         }
         parent = Some(t.hash);
         put_tip(sink, state, t).await?;
