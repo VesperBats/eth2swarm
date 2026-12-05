@@ -1,0 +1,274 @@
+# state1: the account trie on Swarm (spec, base only)
+
+Status: **spec, not built** (2026-12-05). Part 1 of milestone M5 of the
+[explorer plan](explorer-follower-plan.md), option C of
+[explorer-state-options.md](explorer-state-options.md) (owner's choice, 2026-12-05): the
+account trie at one finalized block, with no slices, no storage tries and no contract code.
+It fixes the byte formats and identifiers of the base that
+[state-on-swarm.md](state-on-swarm.md) designs, for the account trie only. Slices, storage
+and code are later sections of this file; their identifiers are reserved below so that the
+week's dataset is a valid state1 dataset with an empty cover.
+
+A reader that holds a verified header of block `S` proves any account at `S`, or its
+absence, against the header's state root, trusting nothing but its light client and the
+publisher's owner address. It fetches the origin record, the head record, three crown
+records, one path record and one bucket record: two round trips after the header, and one
+more per split level (*Split buckets*).
+
+## The cut
+
+`state-on-swarm.md`, *Cutting the trie*, with mainnet's parameters (the **mainnet cut**). A key is
+`keccak256(address)`, 64 nibbles; a node's depth is the number of nibbles on its path.
+
+| Tier | Record | Holds |
+|---|---|---|
+| Crown | 3 `CrownRecord`s | the hashes of all 256 nodes at depth 2 |
+| Path | one `PathRecord` per 5-nibble prefix, 2^20 | the child references of the 4 branch nodes at depths 2, 3, 4 and 5 on that path |
+| Bucket | one `BucketRecord` per 23-bit prefix, 2^23 | every account whose key starts with the prefix: the subtrees of two neighbouring depth-6 nodes |
+| Node | `NodeRecord`s below a split bucket only | a trie node, or the accounts below it |
+
+**The structural requirement.** Every non-empty child slot at depths 1 to 5 on any path must
+hold a branch node: then the nodes above the buckets are fixed by position and need no
+paths of their own. On mainnet every node down to depth 5 is a full branch node (*measured*
+on 499 paths, state-on-swarm.md, *Numbers*). The builder checks it for the whole trie and
+refuses a state that breaks it.
+
+**Empty slots.** The format still allows an empty slot at depths 1 to 6, so that the
+requirement is about node kinds only. Below an empty slot every group is all zero bytes and
+every bucket is the leaf form with no accounts; those records are written all the same, so
+a reader never asks for one that does not exist. A reader that meets an all-zero group puts
+an empty reference into the slot above it instead of hashing a branch node (a branch node
+has at least two children).
+
+**The flat cut,** for small chains such as bee-factory's Anvil, where the root's children
+are leaves: `bucket_bits = 0`, no crown and no path records, and one bucket record for the
+whole trie. Its leaf form holds every account; its split form holds the root node, and
+node records hold the rest (*Split buckets*). The head record names the cut, and a reader
+accepts exactly these two. Account-trie nodes are never shorter than
+32 bytes, so no child is embedded in its parent: a reference is always a 32-byte hash. A
+reader refuses an embedded reference.
+
+**The 23-bit bucket.** The bucket prefix `b` is the key's first 23 bits: five nibbles and
+the top three bits `t = b mod 8` of the sixth. So a bucket covers the two depth-6 nodes
+whose sixth nibble is `2t` and `2t + 1`. On mainnet it holds about 53 accounts, about
+2.5 KB, and a record takes about 80.
+
+## Identifiers
+
+As in blocks1 and addr1, a SOC identifier is the keccak256 of an ASCII string, `<chain>` is
+the decimal chain ID and every number is decimal. The SOC address is
+`keccak256(identifier ‖ owner)`; a reader checks the SOC signature against the owner it was
+given. `<S>` is the base block's number.
+
+| Object | Identifier | Payload |
+|---|---|---|
+| Origin | `keccak256("eth:<chain>:state1:origin")` | `OriginRecord` (kind 21) |
+| Head of block `h` | `keccak256("eth:<chain>:state1:head:<h>")`, `<h>` the block hash as `0x` and 64 lower-case hex digits | `HeadRecord` (kind 22) |
+| Crown part `j`, `j` in 0..2 | `keccak256("eth:<chain>:state1:<S>:crown:<j>")` | `CrownRecord` (kind 23) |
+| Path of 20-bit prefix `p` | `keccak256("eth:<chain>:state1:<S>:path:<p>")` | `PathRecord` (kind 24) |
+| Bucket of 23-bit prefix `b` | `keccak256("eth:<chain>:state1:<S>:bucket:<b>")` | `BucketRecord` (kind 25) |
+| Node at nibble path `P` | `keccak256("eth:<chain>:state1:<S>:node:<P>")`, `<P>` the nibbles as lower-case hex digits, 1 to 64 of them | `NodeRecord` (kind 26) |
+
+Reserved for later sections, not written by the base: `eth:<chain>:state1:slice:…`,
+`eth:<chain>:state1:<S>:storage:…` and `eth:<chain>:state1:code:…`.
+
+Record kinds 21 to 26 belong to state1 (block store 1–3, addr1 4–8, tx1 9–10, blocks1
+11–15, `lc1` 16–20).
+
+As with the other datasets, one owner key publishes one state1 dataset per chain. A new
+dataset takes a new key.
+
+## Record formats
+
+All records start with `"E2S" ‖ 0x01 ‖ kind` and use the block store's encoder
+(`src/layout.rs`): big-endian integers, a hash as 32 bytes, a byte string as a u16 length
+and the bytes. A record is at most 4,096 bytes, the SOC payload. Decoders refuse trailing
+bytes, unknown versions and forms, and values out of range.
+
+An **empty reference** (an empty child slot) is written as 32 zero bytes. No node hashes to
+zero, so the value is unambiguous.
+
+### `OriginRecord` (kind 21)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `block` | u64 | `S`, the block of the dataset's base |
+| `block_hash` | 32 bytes | its hash |
+
+The fixed week has one base and no slices, so the origin names the one block a reader can
+read state at. Written last, as a record after everything else (*Publishing*), so a reader that finds it
+may rely on the rest having been written.
+
+### `HeadRecord` (kind 22)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `block` | u64 | the block this head describes |
+| `generation_start` | u64 | `S`, the base block, a multiple of `2^generation_bits` |
+| `generation_bits` | u8 | the generation length as a power of two: 16 for the explorer week, 20 at full scale |
+| `bucket_bits` | u8 | 23 for the mainnet cut, 0 for the flat cut |
+| `crown_depth` | u8 | 2 for the mainnet cut, 0 for the flat cut |
+| `path_depth` | u8 | 5 for the mainnet cut (the path record ends at the children of the depth-5 node), 0 for the flat cut |
+| `cover` | u16 | the number of slices that follow: 0 in this version |
+
+A reader refuses a head whose `block` or `generation_start` is not the origin's `block`,
+whose `generation_start` is not a multiple of `2^generation_bits`, whose three depths are
+neither (23, 2, 5) nor (0, 0, 0), or whose `cover` is not 0. The slice entries that follow a non-zero `cover` are specified with the
+slices.
+
+For the week, `block = generation_start = S`: the head of the base block itself.
+
+### `CrownRecord` (kind 23)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `part` | u8 | `j`: depth-1 nibbles `6j` to `min(6j + 5, 15)` |
+| `refs` | 96 or 64 hashes | the references of the depth-2 nodes below those depth-1 nibbles, in key order: 16 per depth-1 nibble |
+
+Parts 0 and 1 hold 6 depth-1 nibbles (3,072 bytes of hashes), part 2 holds 4. The count
+follows from `part`, so it is not written.
+
+### `PathRecord` (kind 24)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `prefix` | u32 | `p`, the key's first 20 bits; the top 12 bits are zero |
+| `groups` | 4 × 16 hashes | the child references of the branch nodes at `p[0..2]`, `p[0..3]`, `p[0..4]` and `p[0..5]`, each in nibble order |
+
+2,048 bytes of hashes. The record repeats the upper groups of its neighbours, about 1 M
+half-full chunks, so that a read needs one path record instead of three.
+
+### `BucketRecord` (kind 25)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `prefix` | u32 | `b`, the key's first 23 bits, the top 9 bits zero; 0 for the flat cut |
+| `form` | u8 | 0 leaves, 1 split |
+| then, for form 0: `count` | u16 | the number of accounts |
+| `accounts` | `count` × entry | sorted by key, strictly ascending |
+| or, for form 1: `nodes` | bytes, 2 or 1 times | the RLP of the nodes at the bucket's top (*Split buckets*): the depth-6 nodes with sixth nibble `2t` and `2t + 1` in the mainnet cut, the root in the flat cut; empty for an empty slot |
+
+An entry is `key` (32 bytes, the full key hash) and `account` (a u8 length and the
+account in **snap's slim encoding**: the RLP list `[nonce, balance, storageRoot,
+codeHash]` with an empty string in place of the empty-trie root and of the empty code
+hash). A reader refuses an entry whose key does not start with `b`, a full-form
+`storageRoot` or `codeHash` equal to the empty value (the encoding is canonical), and
+keys out of order.
+
+The leaf form is used when the record fits in 4,096 bytes, the split form otherwise.
+
+### `NodeRecord` (kind 26)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `path` | bytes | the nibble path `P`, one nibble a byte, 1 to 64 of them |
+| `form` | u8 | 0 leaves, 1 node |
+| then, for form 0: `count`, `accounts` | | as in `BucketRecord`: every account whose key starts with `P` |
+| or, for form 1: `node` | bytes | the RLP of the trie node at `P` |
+
+## Split buckets
+
+A bucket whose accounts do not fit one record is split. This refines state-on-swarm.md's
+rule (hash groups in the chunk, sub-buckets with a longer prefix): a split record holds the
+trie nodes themselves, and the records below follow the trie's own paths, extension nodes
+included, so the rule needs no assumption about the trie's shape below the cut. As there,
+the reader pays one fetch per extra level and never asks for a record that may not exist,
+because every split names its children.
+
+- The `BucketRecord` holds the RLP of the nodes at its top: two depth-6 nodes, each at most
+  532 bytes, in the mainnet cut; the root in the flat cut.
+- Below a node held in a record, every child is a `NodeRecord` at the child's path: for a
+  branch node, the path plus the child's nibble, for each non-empty slot; for an extension
+  node with nibbles `K`, the path plus `K`. A leaf node needs no child: it is the account.
+- A `NodeRecord` takes the leaf form when the accounts below its path fit, the node form
+  otherwise.
+
+A reader verifies a node by hashing its RLP and comparing it with the reference its parent
+holds, and the accounts of a leaf-form record by rebuilding the node at the record's path
+from them. A ground prefix (state-on-swarm.md, *Cutting the trie*) costs the reader one
+record per extra level, and each level costs the attacker 16 times the effort of the one above.
+
+**Mainnet today.** About 53 accounts in a bucket and room for about 80 in a record: for an
+even spread of key hashes about 0.02 % of the buckets overflow, some 1,800 of 8.4 M, more
+where contracts with long slim accounts cluster. The builder reports how many it split.
+
+## Reading an account
+
+A reader that holds the publisher's owner address and a verified header for every block it
+reads (blocks1 and `lc1`):
+
+1. **Origin.** Fetch the origin record: `S` and its hash. Verify header `S` (blocks1,
+   *Reading a header*), and check that its hash is the origin's. The state root `R` comes
+   from that header.
+2. **Head.** Fetch the head record for `S`'s hash and check it (*`HeadRecord`*).
+3. **One wave.** With `k = keccak256(address)`: the three crown records (cached for the
+   dataset's life), the path record of `k`'s first 20 bits and the bucket record of its
+   first 23 bits (the flat cut: the one bucket record only). Each must decode, carry the
+   prefix or part it was asked for, and come from the owner.
+4. **Below a split,** fetch the node records along `k`'s path until a leaf form or a leaf
+   node is reached, verifying each node's hash against its parent's reference.
+5. **Rebuild.**
+   - From the accounts of the leaf form, rebuild the node at its path (for a bucket, the
+     two depth-6 nodes it covers, or the root in the flat cut), as the trie builds it: keys relative to the path, the
+     full account RLP `[nonce, balance, storageRoot, codeHash]` as each leaf's value.
+     A subtree with no account is an empty reference.
+   - Put each rebuilt reference into its slot in the group above, hash that branch node,
+     and continue up the path record's four groups and through the crown: the depth-2 hash
+     goes into its crown slot, the 16 depth-1 nodes are hashed from the crown, and the root
+     from them.
+   - The result must equal `R`. Otherwise the read fails and nothing is returned.
+6. **Answer.** The account if `k` is among the leaves (or is a leaf node's key), else its
+   absence: the rebuilt root commits to every account below the path, so absence is proven
+   like presence.
+
+The reader substitutes what it computed at every level rather than comparing level by level:
+any record that is wrong anywhere changes the root. A child slot on `k`'s path that is empty
+at depth 6 or above proves absence directly, once the levels above it are verified.
+
+Caching: the crown, path and bucket records of a base never change, so a reader keeps them
+for the dataset's life.
+
+## Publishing
+
+The base is built from a complete flat dump of the account trie at `S`, in key order
+(part 4 of M5). The builder:
+
+1. Streams the accounts, sorted by key, and checks the order.
+2. Builds each bucket's records (splitting where needed), the path records and the crown,
+   and computes the state root from them.
+3. Compares that root with header `S`'s state root **before anything is written**. A
+   mismatch stops it.
+4. Writes the records through the sink (`--out` directory or Bee) in this order: buckets and
+   node records, path records, crown, the head record, and the origin last, as a record in
+   the sink's sense (`src/sink.rs`, *Order*: everything before it is stored first). Before
+   the origin, the upload checks that every earlier chunk can be fetched back (part 5). Every record is
+   deterministic, so a resumed run rewrites byte-identical chunks, and the run is
+   resumable from the last record written (owner's rule, 2026-12-05: a job that runs
+   longer than 8 hours must resume).
+
+`S` is a multiple of `2^16` (owner decision for M9, pending): the explorer week ends at `S`,
+and the base sits on state1's grid with a generation length of `2^16`.
+
+Postage: one immutable batch for the base, about 9.4 M chunks (depth 25 by `ethswarm stamps
+plan`'s half-full rule), proposed to the
+owner and never bought (`.claude/agent/postage.md`); its batch ID is recorded in the run's PR.
+
+## What a base costs (mainnet)
+
+| Object | Records |
+|---|---|
+| Buckets | 2^23, 8.4 M |
+| Node records | a few, below split buckets |
+| Path records | 2^20, 1.0 M |
+| Crown | 3 |
+| Head and origin | 2 |
+| **Total** | **about 9.4 M chunks** |
+
+## Out of this version
+
+- **Slices**, and a head record with a non-zero cover.
+- **Storage tries** and **contract code**: an account's `storageRoot` and `codeHash` are
+  proven, but nothing below them is published. The app shows whether an address is a
+  contract by its code hash (explorer-state-options.md, *Code*).
+- **More than one base**, and finding the newest one without probing: the week has one,
+  named by the origin.
