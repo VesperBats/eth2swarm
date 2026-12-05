@@ -40,5 +40,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 
 [dev-dependencies]
+# The reference trie for state1's builder tests (src/state1/base.rs).
+alloy-trie = "0.9.9"
 # A paused clock for the follower's time limits.
 tokio = { version = "1.54.1", features = ["test-util"] }
