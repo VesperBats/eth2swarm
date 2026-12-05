@@ -45,7 +45,13 @@ impl TestBase {
             match open.next()? {
                 Need::Record(id) => {
                     asked += 1;
-                    open.feed(id, self.records.get(&id).cloned().unwrap_or_default())?;
+                    open.feed(
+                        id,
+                        self.records
+                            .get(&id)
+                            .cloned()
+                            .ok_or_else(|| anyhow!("no record {id}"))?,
+                    )?;
                 }
                 Need::Done(base) => break base,
             }
@@ -55,7 +61,13 @@ impl TestBase {
             match read.next()? {
                 Need::Record(id) => {
                     asked += 1;
-                    read.feed(id, self.records.get(&id).cloned().unwrap_or_default())?;
+                    read.feed(
+                        id,
+                        self.records
+                            .get(&id)
+                            .cloned()
+                            .ok_or_else(|| anyhow!("no record {id}"))?,
+                    )?;
                 }
                 Need::Done(a) => return Ok((a, asked)),
             }
@@ -478,6 +490,11 @@ fn an_honest_leaf_record_below_an_extension_reads() {
     );
 }
 
+fn base_of(base: &TestBase) -> Base {
+    let mut f = base.fetch();
+    Base::open(CHAIN, &mut f).unwrap()
+}
+
 #[test]
 fn the_step_api_reads_what_the_callback_reads() {
     use super::step::{Need, OpenBase, StateRead};
@@ -502,7 +519,9 @@ fn the_step_api_reads_what_the_callback_reads() {
     };
     assert!(open.feed(id::crown(CHAIN, S, 0), vec![]).is_err());
     open.feed(first, base.records[&first].clone()).unwrap();
-    // A tampered record fails the read, at the latest when the last record arrives.
+    // A tampered record fails the read: at once where its format or its parent's reference
+    // catches it, otherwise when the last record rebuilds the root (a slot of the path
+    // record or crown next to the key's own).
     let k = accounts[150].0;
     let (_, asked) = base.read_steps(&k).unwrap();
     let mut fetched = Vec::new();
@@ -518,16 +537,68 @@ fn the_step_api_reads_what_the_callback_reads() {
         b.account(base.root, &k, &mut f).unwrap();
     }
     assert_eq!(fetched.len(), asked);
+    let (bytes, own) = tamper_positions(&k, &base.records);
     for id in &fetched {
-        let mut bad = TestBase {
-            records: base.records.clone(),
-            root: base.root,
-            splits: 0,
-        };
-        bad.records.get_mut(id).unwrap()[0] ^= 1;
-        assert!(bad.read_steps(&k).is_err(), "record {id}");
+        let len = base.records[id].len();
+        let mut at = vec![0, len - 1];
+        at.extend(bytes.get(id).into_iter().flatten());
+        for i in at {
+            if own.contains(&(*id, i)) {
+                continue;
+            }
+            let mut bad = TestBase {
+                records: base.records.clone(),
+                root: base.root,
+                splits: 0,
+            };
+            bad.records.get_mut(id).unwrap()[i] ^= 1;
+            assert!(bad.read_steps(&k).is_err(), "record {id} at byte {i}");
+        }
     }
-    // A finished read takes nothing more.
+    // A slot next to the key's own in the path record is only caught by the root, on the
+    // last feed: every feed before it is taken.
+    let path = id::path(CHAIN, S, bucket_of(&k) >> 3);
+    let i = *bytes[&path]
+        .iter()
+        .find(|i| !own.contains(&(path, **i)))
+        .unwrap();
+    let mut bad = base.records.clone();
+    bad.get_mut(&path).unwrap()[i] ^= 1;
+    let mut open = OpenBase::new(CHAIN);
+    let opened = loop {
+        match open.next().unwrap() {
+            Need::Record(id) => open.feed(id, bad[&id].clone()).unwrap(),
+            Need::Done(b) => break b,
+        }
+    };
+    let mut read = StateRead::new(opened, base.root, k);
+    let mut fed = Vec::new();
+    let refused = loop {
+        let Need::Record(id) = read.next().unwrap() else {
+            panic!("a tampered read answered")
+        };
+        match read.feed(id, bad[&id].clone()) {
+            Ok(()) => fed.push(id),
+            Err(_) => break id,
+        }
+    };
+    assert_eq!(fed.len() + 1 + 5, asked, "refused on the last record");
+    assert_eq!(*fetched.last().unwrap(), refused);
+    // The root cannot say which record was wrong: the honest last record is refused too,
+    // and the read starts over.
+    assert!(read.feed(refused, base.records[&refused].clone()).is_err());
+    // A record refused on arrival is not kept: the honest one fed next is taken.
+    let mut read = StateRead::new(base_of(&base), base.root, k);
+    let Need::Record(first) = read.next().unwrap() else {
+        panic!("the path record first")
+    };
+    assert!(read.feed(first, vec![0; 10]).is_err());
+    read.feed(first, base.records[&first].clone()).unwrap();
+    while let Need::Record(id) = read.next().unwrap() {
+        read.feed(id, base.records[&id].clone()).unwrap();
+    }
+    assert_eq!(read.next().unwrap(), Need::Done(base.read(&k).unwrap()));
+    // A finished open takes nothing more.
     let opened = loop {
         match open.next().unwrap() {
             Need::Record(id) => open.feed(id, base.records[&id].clone()).unwrap(),

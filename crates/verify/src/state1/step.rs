@@ -10,12 +10,17 @@
 //!   `base.origin.block_hash`; that header's state root is what the read proves against.
 //! - [`StateRead`]: one account, or its absence, at that state root.
 //!
-//! A step keeps only the records it asked for, in order, and runs the reader of
-//! [`super::read`] over them. `feed` runs it at once, so a record that the read can check on
+//! A step keeps only the records it asked for, and runs the reader of [`super::read`] over
+//! them: each run stops at the first record not fed yet, which is what `next` asks for.
+//! A caller may fetch ahead (the head and the crown once the origin names the block, or in
+//! the mainnet cut the path record and the bucket, whose identifiers `id::path` and
+//! `id::bucket` give), but feeds each record when `next` asks for it. `feed` runs it at once, so a record that the read can check on
 //! arrival (a node record against the reference its parent holds, a record's own format) is
 //! refused by the `feed` that brings it. The records on the path from the bucket up are
 //! checked together, by the root they rebuild, when the last one arrives: nothing is
-//! answered before that.
+//! answered before that. A record refused on arrival is not kept, so the caller may fetch it
+//! again elsewhere and feed that; a root that does not match cannot say which record was
+//! wrong, so that read is over and starts again from other sources.
 
 use super::account::Account;
 use super::read::Base;
@@ -76,6 +81,7 @@ impl Fed {
         payload: Vec<u8>,
         next: impl Fn(&Self) -> Result<Need<T>>,
     ) -> Result<()> {
+        // Before the read runs again: no oversized payload is held even briefly.
         ensure!(
             payload.len() <= MAX_RECORD,
             "state1: a record of {} bytes",
@@ -87,7 +93,11 @@ impl Fed {
             Need::Done(_) => bail!("state1: fed record {id} to a finished read"),
         }
         self.records.insert(id, payload);
-        next(self).map(|_| ())
+        if let Err(e) = next(self) {
+            self.records.remove(&id);
+            return Err(e);
+        }
+        Ok(())
     }
 }
 
