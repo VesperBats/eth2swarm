@@ -6,26 +6,27 @@
 > project chat, to the questions the last review of PR 82 raised (the worst place is now
 > sought within each phase). The check in each phase, the estimate from a measured rate,
 > split jobs held to every bullet, and the batch wording: the owner's written yes of
-> 2026-12-05 in the project chat, to the proposals of PR 92's review. The wording as it
-> stands, with the internal review's fixes (what a phase is, the worst place within each
-> phase, what a stop loses) and the journal as the default: the owner's written yes of
-> 2026-12-05 in the project chat, asked on PR 97. The answers to PR 97's reviews (the
-> journal as a record, the slowest sample, a new estimate on a new machine or input):
+> 2026-12-05 in the project chat, to the proposals of PR 92's review. The wording of
+> commit ace45f8, with the internal review's fixes (what a phase is, the worst place within
+> each phase, what a stop loses) and the journal as the default: the owner's written yes
+> of 2026-12-05 in the project chat, asked on PR 97. The answers to PR 97's reviews after
+> ace45f8 (the journal as a record, the slowest sample, when the estimate is made again,
+> the unit in progress and the work thrown away under 8 hours together, what a unit is):
 > OWNER'S YES PENDING, asked on PR 97.
 > `CLAUDE.md` (the always-loaded core) keeps a summary and points here.
 
 **Scope.** A job that ends, and can run longer than 8 hours on the machine it will run on,
 with its full input: a dump, an upload, a backfill, an index build, a long measurement. A
-service that runs until it is stopped (a follower, a follow loop) is not a job here while it
-follows; its backfill or catch-up before that, when it can run longer than 8 hours, is. A job
-must be resumable: after a crash, a reboot or a stop, it finds its place by itself and
-continues from there, and a stop loses at most 8 hours of wall-clock time (each worker at
-most its unit in progress). A start point a person or a session reads from a log and
+service that runs until it is stopped (a follower, a follow loop) is not a job here while
+it follows; its backfill or catch-up before that, when it can run longer than 8 hours, is.
+A job must be resumable: after a crash, a reboot or a stop, it finds its place by itself
+and continues from there, and a stop loses at most 8 hours of wall-clock time (each worker
+at most its unit in progress). A start point a person or a session reads from a log and
 passes by hand is not a resume. A phase is a stretch of the job with its own resume
 behaviour (a fetch, a build, an upload), whether it records anything or not; a unit is the
-work one record covers. What a stop loses is everything the resume does again, including
-earlier work a phase throws away (a build that removes the fetch's checkpoint loses the
-fetch too); that is what the 8 hours bound, phase by phase.
+work between one record and the next. What a stop loses is everything the resume does
+again, including earlier work a phase throws away (a build that removes the fetch's
+checkpoint loses the fetch too), and the 8 hours bound that loss, phase by phase.
 
 - **What is finished is recorded.** Either a state file, replaced atomically (written to
   a temporary file, synced, renamed) after each unit of work, or output that itself shows
@@ -35,12 +36,13 @@ fetch too); that is what the 8 hours bound, phase by phase.
   (no record cut off, no range with only some of its files).
 - **A unit is bounded.** The default is a journal: the job records its progress regularly,
   every few minutes where that is cheap, as one of the records above (an appended journal
-  counts as output that shows what is finished, its last entry checked for being whole),
-  and a stop loses only what was not yet recorded, plus earlier work a phase throws away.
-  A unit longer than a few minutes is for a step where recording partway is costly (an
-  in-memory build), and no unit runs longer than 8 hours: the unit in progress and the
-  earlier work a phase throws away stay under 8 hours together, so no stop costs more.
-  With parallel work, at most the units in progress are redone, one per worker.
+  is a record like a state file: checked against the data, its last entry whole), and a
+  stop loses only what was not yet recorded, plus earlier work a phase throws away. A unit
+  longer than a few minutes is for a phase where recording partway is costly (an in-memory
+  build), and the design says why, and no unit runs longer than 8 hours: the unit in
+  progress and the earlier work a phase throws away stay under 8 hours together, so no
+  stop costs more. With parallel work, at most the units in progress are redone, one per
+  worker.
 - **A resume never writes a second version of anything already written, and ends where
   an uninterrupted run ends.** What it writes again is byte-identical; a record whose
   content depends on when it is built (a head, an origin) is saved in the state before it
@@ -55,19 +57,23 @@ fetch too); that is what the 8 hours bound, phase by phase.
   what the resumed run did again; that must be no more than the design says. The loss in
   hours is estimated, not timed to the minute: measure the rate on a sample of the work
   (blocks, chunks, records) where it is slowest, on the machine the job runs on, and
-  extrapolate to the most a stop redoes. That holds until the resume code, the machine or
-  the input changes; the work item's PR or issue says which check, where it interrupted,
-  what was redone, and the estimate with its sample and machine. For an upload that check
-  runs on bee-factory, or on batches the owner approved under `postage.md`.
+  extrapolate to the most a stop redoes. For an upload the rate is that of the node it
+  talks to. The check holds until the resume code changes; the estimate also until the
+  machine changes, or an input whose slowest stretch may be slower than the one sampled
+  (another chain, a later range, a higher slice level). The work item's PR or issue says
+  which check, where it interrupted, what was redone, how it went (where it ended, and
+  that its output is an uninterrupted run's), and the estimate with its sample and
+  machine. For an upload that check runs on bee-factory, or on batches the owner approved
+  under `postage.md`.
 - **Uploads follow `postage.md`** on resume like on start: a later conversation asks for
   the batches again before it continues.
 - **A job that does not meet this** is split into steps that are each short enough to run
   again (under 8 hours), or put to the owner before each start or resume; the owner's
   answer covers that run, in that conversation, like a batch answer under `postage.md`. A
   split job is a resumable job whose units are its steps: it finds its next step from the
-  record by itself, every bullet above applies to it (its check interrupts each step's
-  phases), and a change saying it meets this is put to the owner, as below. A split whose
-  next step a person or a session picks by hand is not such a split.
+  record by itself, every bullet above applies to it (its check interrupts each phase of
+  each kind of step), and a change saying it meets this is put to the owner, as below. A
+  split whose next step a person or a session picks by hand is not such a split.
 
 Whether a job the runbook describes meets this is said in `docs/runbook.md`, at its step,
 with the conditions it depends on (flags, a check still to do). A session checks those
