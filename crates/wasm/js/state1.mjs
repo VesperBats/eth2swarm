@@ -66,7 +66,11 @@ export class State1 {
 
   /** Whether the base holds `address`'s key: always, unless it is a part (`nibble`). */
   covers(address) {
-    return this.nibble === null || this.key(address)[0] >> 4 === this.nibble;
+    return this.#holds(this.key(address));
+  }
+
+  #holds(key) {
+    return this.nibble === null || key[0] >> 4 === this.nibble;
   }
 
   /**
@@ -140,16 +144,15 @@ export class State1 {
 
   /**
    * Forgets the open base and drops it in the module. A read under way is not hurt: `s1_read`
-   * copied the base into its own step.
+   * copied the base into its own step, and `account()` calls it in the same turn as it gets
+   * the base, so before this drop runs (a test holds it).
    */
   #forget(p) {
     if (this.opened !== p) return;
     this.opened = null;
-    // A failed open dropped its handle already.
-    p.then(
-      ({ h }) => this.#drop(h),
-      () => {},
-    );
+    // A failed open dropped its handle already; a drop after the module trapped throws, which
+    // nobody could catch here.
+    p.then(({ h }) => this.#drop(h)).catch(() => {});
   }
 
   /**
@@ -168,7 +171,8 @@ export class State1 {
    * account}`, `account` `{nonce, balance, storageRoot, codeHash}` (`nonce` and `balance`
    * `bigint`) or `null` when the state proves the address absent. An address the base does
    * not hold (a part, `covers`) is `{block, blockHash, outside: true}`, read from nothing but
-   * the base. A record that does not verify is a `VerifyError`. Whatever shows the base
+   * the base: `header` checked as for any address when it is given, and may be left out (the
+   * base is then not proved). A record that does not verify is a `VerifyError`. Whatever shows the base
    * wrong against the header forgets it, so the next call opens it again: a header whose
    * hash is not the base's (`VerifyError`), and a read whose records rebuilt another state
    * root (`VerifyError` with `over`: any record from the bucket up, the crown included, may
@@ -181,7 +185,7 @@ export class State1 {
     const p = this.#opened();
     const { h: open, base } = await p;
     const at = { block: base.block, blockHash: base.blockHash };
-    if (!this.covers(address)) return { ...at, outside: true };
+    if (header === undefined && !this.#holds(key)) return { ...at, outside: true };
     if (header?.number !== base.block || typeof header.stateRoot !== 'string') {
       throw new TypeError(`account() needs the verified header of block ${base.block}`);
     }
@@ -189,6 +193,7 @@ export class State1 {
       this.#forget(p);
       throw new VerifyError(`the state1 base names block ${base.block} with hash ${base.blockHash}, the verified header has ${header.hash}`);
     }
+    if (!this.#holds(key)) return { ...at, outside: true };
     const h = u32(this.e2s._call([bytes(header.stateRoot, 32), key], (r, _, k) => this.#x().s1_read(open, r, k)));
     try {
       const prefix = ((key[0] << 24) | (key[1] << 16) | (key[2] << 8) | key[3]) >>> 0;

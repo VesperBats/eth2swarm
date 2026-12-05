@@ -281,3 +281,85 @@ test('an open that failed is tried again, a network TypeError included', async (
   await assert.rejects(state.base(), { name: 'TypeError', message: 'Failed to fetch' });
   assert.deepEqual(await state.base(), { block: meta.flatAt, blockHash: hashOf(meta.flatAt), cut: 'flat' });
 });
+
+/**
+ * `src` whose chunks answer only when `release()` is called: `waiting` holds the addresses
+ * asked for and not answered yet, so a test sees which requests were out at once.
+ */
+function held() {
+  const inner = source();
+  const waiting = new Map();
+  return {
+    waiting,
+    src: {
+      ...inner,
+      chunk(address, kind) {
+        const a = hex(address);
+        return new Promise((resolve) => waiting.set(a, () => resolve(inner.chunk(address, kind))));
+      },
+    },
+    release() {
+      const now = [...waiting.values()];
+      waiting.clear();
+      for (const r of now) r();
+    },
+  };
+}
+
+/** Runs `promise` against `h`, releasing what waits at each turn; the sets of requests out at once. */
+async function waves(h, promise) {
+  let done = false;
+  const settled = promise.finally(() => {
+    done = true;
+  });
+  const out = [];
+  while (!done) {
+    await new Promise((r) => setTimeout(r, 1));
+    if (h.waiting.size) out.push(new Set(h.waiting.keys()));
+    h.release();
+  }
+  return { result: await settled, waves: out };
+}
+
+test('the crown parts go out together, and the bucket with its path record', async () => {
+  const h = held();
+  const state = new State1(e2s, h.src, { chainId: 1, owner: meta.mainnetOwner });
+  const crown = [0, 1, 2].map((j) => recordAddress('mainnet', 1, j));
+  const open = await waves(h, state.base());
+  assert.ok(open.waves.some((w) => crown.every((c) => w.has(c))), 'the three crown parts in one wave');
+  // The header from the plain store, the read through the held one.
+  const { header } = await setup('mainnet');
+  const small = meta.accounts.find((a) => a.base === 'mainnet');
+  const p = prefixOf(state, small.address);
+  const read = await waves(h, state.account(small.address, header));
+  assert.deepEqual(read.result.account, expected(small));
+  assert.deepEqual(read.waves, [new Set([recordAddress('mainnet', 2, p >>> 12), recordAddress('mainnet', 3, p >>> 9)])]);
+});
+
+test('a base forgotten while reads are under way hurts none of them', async () => {
+  const accounts = meta.accounts.filter((x) => x.base === 'flat');
+  const { state, header } = await setup('flat');
+  await state.base();
+  // close() right after the call: the read already holds its copy of the base.
+  const r = state.account(accounts[0].address, header);
+  state.close();
+  assert.deepEqual((await r).account, expected(accounts[0]));
+  // Two reads at once, one of them against a root that does not rebuild, which forgets the
+  // base under the other.
+  const wrong = { ...header, stateRoot: '0x' + '11'.repeat(32) };
+  const [bad, good] = await Promise.allSettled([state.account(accounts[1].address, wrong), state.account(accounts[2].address, header)]);
+  assert.equal(bad.status, 'rejected');
+  assert.equal(bad.reason.over, true);
+  assert.deepEqual(good.value.account, expected(accounts[2]));
+});
+
+test('an address outside the part: the header is checked when given', async () => {
+  const accounts = meta.accounts.filter((a) => a.base === 'mainnet');
+  const probe = new State1(e2s, source(), { chainId: 1, owner: meta.mainnetOwner });
+  const nibble = probe.key(accounts[0].address)[0] >> 4;
+  const out = accounts.find((a) => probe.key(a.address)[0] >> 4 !== nibble);
+  const { state, header } = await setup('mainnet', {}, nibble);
+  assert.equal((await state.account(out.address)).outside, true);
+  await assert.rejects(state.account(out.address, { ...header, hash: hashOf(meta.mainnetAt - 1) }), VerifyError);
+  await assert.rejects(state.account(accounts[0].address), TypeError);
+});
