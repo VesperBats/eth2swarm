@@ -173,17 +173,36 @@ mod tests {
     }
 
     /// The Node test's mainnet block (`crates/wasm/js/test/blocks1.test.mjs`):
-    /// `crates/wasm/tests/blocks1-mainnet.bin`, the header's RLP (length u32 LE first), then
-    /// its lean receipts file; the body file is `testdata/blocks1/body-26547105.rlp`.
+    /// `crates/wasm/tests/blocks1-mainnet.bin`, each part its length (u32 LE) first: the
+    /// header's RLP, its lean receipts file, then the root chunks (wire form) of the body file
+    /// (`testdata/blocks1/body-26547105.rlp`) and of the receipts file, which a reader checks
+    /// a file's size against before it reads the file.
     #[test]
     fn the_node_mainnet_fixture_is_current() {
         use alloy_rlp::Encodable;
         let (header, receipts) = mainnet(26_547_105);
         let mut rlp = Vec::new();
         header.encode(&mut rlp);
-        let mut want = (rlp.len() as u32).to_le_bytes().to_vec();
-        want.extend(rlp);
-        want.extend(encode(&receipts));
+        let file = encode(&receipts);
+        let body = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/blocks1/body-26547105.rlp"
+        ))
+        .unwrap();
+        let root_chunk = |data: &[u8]| {
+            let mut last = Vec::new();
+            crate::file::file_tree(data, &mut |_, span, p| {
+                last = crate::file::chunk_wire(span, p);
+                Ok(())
+            })
+            .unwrap();
+            last
+        };
+        let mut want = Vec::new();
+        for part in [rlp, file.clone(), root_chunk(&body), root_chunk(&file)] {
+            want.extend((part.len() as u32).to_le_bytes());
+            want.extend(part);
+        }
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../wasm/tests/blocks1-mainnet.bin"

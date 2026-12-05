@@ -585,5 +585,39 @@ mod tests {
         let err = v.check_summaries(1927, &forged).unwrap_err().to_string();
         assert!(err.contains("does not verify"), "{err}");
         assert_eq!(v.finalized_slot(), 15_788_992);
+
+        // Behind the store, the record still names its own execution block, and a changed
+        // block number or hash in its finalized header's execution payload is refused.
+        let mut v = start();
+        v.apply_update(1925, &updates[0]).unwrap();
+        v.apply_update(1926, &updates[1]).unwrap();
+        let first = v.apply_finality(&proof.finality_update).unwrap();
+        let again = v.apply_finality(&proof.finality_update).unwrap();
+        assert!(!again.advanced);
+        assert_eq!(again.finalized_execution, first.finalized_execution);
+        assert!(first.finalized_execution.0.is_some());
+        // The finalized LightClientHeader: beacon header (112), the execution offset (4).
+        let exe = fin
+            + u32::from_le_bytes(
+                proof.finality_update[fin + 112..fin + 116]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+        // ExecutionPayloadHeader: block_number at 404, block_hash at 472.
+        let u = &proof.finality_update;
+        assert_eq!(
+            first.finalized_execution,
+            (
+                Some(u64::from_le_bytes(
+                    u[exe + 404..exe + 412].try_into().unwrap()
+                )),
+                B256::from_slice(&u[exe + 472..exe + 504])
+            )
+        );
+        for at in [exe + 404, exe + 472] {
+            let mut forged = proof.finality_update.clone();
+            forged[at] ^= 1;
+            assert!(v.apply_finality(&forged).is_err(), "byte {}", at - exe);
+        }
     }
 }

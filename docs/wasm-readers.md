@@ -64,8 +64,8 @@ The same object `lc1.mjs` takes, which the worker's request queue implements
 
 | Method | Request | Returns |
 |---|---|---|
-| `src.chunk(address)` | `GET /chunks/<address>`: a SOC, or a content-addressed chunk of a file's tree | the bytes, or `null` when the node says it does not have it |
-| `src.bytes(reference, maxLength)` | `GET /bytes/<reference>`, the answer cut off past `maxLength` | the bytes, or `null` |
+| `src.chunk(address, kind)` | `GET /chunks/<address>`: a SOC, or a content-addressed chunk of a file's tree; `kind` is `'cac'` when the reader knows it wants a file's chunk (a hint: Freedom's transport then spends one request, not two; HTTP ignores it) | the bytes, or `null` when the node says it does not have it |
+| `src.bytes(reference, length)` | `GET /bytes/<reference>`: a file whose size the reader knows, `length` (from the record that names it, or from the file's root chunk, read first and checked); `src` may refuse an answer longer than that, or reserve that many bytes in its budget | the bytes, or `null` |
 
 `address` and `reference` are 32 bytes (`Uint8Array`). Nothing `src` returns is trusted:
 every chunk is checked against the address and owner it was asked for, every file against
@@ -87,7 +87,7 @@ and pass what `src` throws on unchanged.
 | `VerifyError` (`e2s.mjs`'s) | something did not verify: a forged or corrupt record, or a record that contradicts the chain | an error naming the object; never shows the data |
 | `OutOfWindow` (new, `blocks1.mjs`) | a block before the dataset's first block, or after the trusted one | the range, without reading |
 | `StaleSummaries` (new, `blocks1.mjs`), with its `period` | the block's period record is out (or the dataset ended in that period), the light client's finalized period is past it, but the `summaries` given do not list it, or none were given | `checkSummaries` on the same `synced` (its list then reaches the period), hand the roots over with `trusted.summaries(roots)` (or to `trust`), and retry; the reader does not walk across a period whose record is out, `recent()` included |
-| `TooLarge` (`swarm.mjs`) | a file larger than an object of its kind can be, its size proven by its root chunk: a dataset bug, not a forged answer | an error naming the object; another node gives the same |
+| `FileTooLarge` (`swarm.mjs`) | a file larger than an object of its kind can be, its size proven by its root chunk before anything else of it is read: a dataset bug, not a forged answer. (An error `src` throws for an answer longer than it asked for is the node's, under "anything else") | an error naming the object; another node gives the same |
 | anything else | what `src` threw (a timeout, say), a bug, or the module trapped (`E2S` refuses further calls) | `src`'s errors as the app's queue defines them; otherwise reload |
 
 ### Values

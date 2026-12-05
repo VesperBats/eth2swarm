@@ -419,7 +419,15 @@ mod tests {
         for limit in [66, 70, 200] {
             let trusted = r.trusted(top, false, &[]).await.unwrap();
             trusted.inner.lock().unwrap().set_limit(limit);
-            for n in [FIRST + 150, FIRST + 40, FIRST, FIRST + 190] {
+            // Down, and then back up into a group above everything else kept.
+            for n in [
+                FIRST + 150,
+                FIRST + 40,
+                FIRST,
+                FIRST + 190,
+                FIRST + 150,
+                FIRST + 60,
+            ] {
                 let v = r.verify(n, &trusted).await.unwrap();
                 assert_eq!(
                     v.hash,

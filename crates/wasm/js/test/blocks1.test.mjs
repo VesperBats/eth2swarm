@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 import { load, hex, VerifyError } from '../e2s.mjs';
 import { Blocks1, Missing, OutOfWindow, StaleSummaries } from '../blocks1.mjs';
-import { readFile, TooLarge } from '../swarm.mjs';
+import { FileTooLarge, readFile } from '../swarm.mjs';
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 const wasmPath = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm`;
@@ -221,9 +221,15 @@ test('an ended dataset: its end record, through its period record', async () => 
 
 // Mainnet block 26,547,105: types 0, 2, 3 and 4, 139 transactions, 16 withdrawals.
 const main = new Uint8Array(readFileSync(`${repo}crates/wasm/tests/blocks1-mainnet.bin`));
-const rlpLen = new DataView(main.buffer, main.byteOffset, 4).getUint32(0, true);
-const mainRlp = main.slice(4, 4 + rlpLen);
-const mainReceipts = main.slice(4 + rlpLen);
+// Each part its length (u32 LE) first: the header's RLP, the receipts file, the root chunks
+// of the body and receipts files.
+const parts = [];
+for (let i = 0; i < main.length; ) {
+  const len = new DataView(main.buffer, main.byteOffset + i, 4).getUint32(0, true);
+  parts.push(main.slice(i + 4, i + 4 + len));
+  i += 4 + len;
+}
+const [mainRlp, mainReceipts, bodyRoot, receiptsRoot] = parts;
 const mainBody = new Uint8Array(readFileSync(`${repo}testdata/blocks1/body-26547105.rlp`));
 const mainBlock = JSON.parse(readFileSync(`${repo}testdata/blocks1/block-26547105.json`, 'utf8'));
 
@@ -238,7 +244,11 @@ test('a mainnet body and its receipts', async () => {
     bodyRef: hex(e2s.fileReference(mainBody)),
     receiptsRef: hex(e2s.fileReference(mainReceipts)),
   };
-  const b = new Blocks1(e2s, source(new Map(), { files }), { chainId: 1, owner });
+  const roots = new Map([
+    [header.bodyRef, bodyRoot],
+    [header.receiptsRef, receiptsRoot],
+  ]);
+  const b = new Blocks1(e2s, source(roots, { files }), { chainId: 1, owner });
   const body = await b.body(header);
   assert.equal(body.transactions.length, 139);
   assert.equal(body.withdrawals.length, 16);
@@ -278,7 +288,7 @@ test('a mainnet body and its receipts', async () => {
   // A body or receipts file that is not the one the header names.
   const swapped = new Blocks1(
     e2s,
-    source(new Map(), { files, tamper: [header.bodyRef, header.receiptsRef] }),
+    source(roots, { files, tamper: [header.bodyRef, header.receiptsRef] }),
     { chainId: 1, owner },
   );
   await assert.rejects(swapped.body(header), VerifyError);
@@ -286,23 +296,31 @@ test('a mainnet body and its receipts', async () => {
 });
 
 
-test('a file cut off at its cap is too large; a forged answer of that size is not', async () => {
+test('a file is read at the size its root chunk proves, and refused above the cap of its kind', async () => {
   const data = new Uint8Array(200).map((_, i) => i);
   const ref = e2s.fileReference(data);
   const wire = new Uint8Array(8 + data.length);
   new DataView(wire.buffer).setBigUint64(0, 200n, true);
   wire.set(data, 8);
-  const src = (answer) => ({
-    async chunk(a) {
-      return hex(a) === hex(ref) ? wire : null;
+  const asked = [];
+  const src = (answer, root = wire) => ({
+    async chunk(a, kind) {
+      assert.equal(kind, 'cac');
+      return hex(a) === hex(ref) ? root : null;
     },
     async bytes(_, length) {
+      asked.push(length);
       return answer.slice(0, length);
     },
   });
-  assert.deepEqual(await readFile(e2s, src(data), ref, { max: 200 }, 'f'), data);
-  await assert.rejects(readFile(e2s, src(data), ref, { max: 100 }, 'f'), TooLarge);
-  // As long as the cap, but not the file's start, or the file is not that long.
-  await assert.rejects(readFile(e2s, src(new Uint8Array(300)), ref, { max: 200 }, 'f'), VerifyError);
-  await assert.rejects(readFile(e2s, src(new Uint8Array(300)), ref, { max: 250 }, 'f'), VerifyError);
+  assert.deepEqual(await readFile(e2s, src(data), ref, { max: 1 << 20 }, 'f'), data);
+  assert.deepEqual(asked, [200], 'exactly the proven size is asked for');
+  await assert.rejects(readFile(e2s, src(data), ref, { max: 100 }, 'f'), FileTooLarge);
+  assert.equal(asked.length, 1, 'nothing read past the root chunk');
+  // An answer that is not the file; a root chunk that is not the reference's; none.
+  await assert.rejects(readFile(e2s, src(new Uint8Array(300)), ref, { max: 1 << 20 }, 'f'), VerifyError);
+  const forged = wire.slice();
+  forged[20] ^= 1;
+  await assert.rejects(readFile(e2s, src(data, forged), ref, { max: 1 << 20 }, 'f'), VerifyError);
+  await assert.rejects(readFile(e2s, src(data, null), ref, { max: 1 << 20 }, 'f'), Missing);
 });

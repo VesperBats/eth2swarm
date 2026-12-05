@@ -1,8 +1,10 @@
 // Reads every dataset reader shares: a SOC of a dataset's owner, a whole file, one leaf of a
 // file. `src` is the caller's I/O (docs/wasm-readers.md, *The I/O*):
 //
-//   src.chunk(address)            -> Uint8Array | null   GET /chunks/<address>; null when not found
-//   src.bytes(reference, length)  -> Uint8Array | null   GET /bytes/<reference>, at most `length` bytes
+//   src.chunk(address, kind?)     -> Uint8Array | null   GET /chunks/<address>; null when not found;
+//                                                        `kind` 'cac' for a file's chunk (a hint)
+//   src.bytes(reference, length)  -> Uint8Array | null   GET /bytes/<reference>: the file, which
+//                                                        the reader knows is `length` bytes
 //
 // Every answer is checked by the module before it is used; one that does not check throws
 // `VerifyError`, one that is not there `Missing`.
@@ -17,11 +19,15 @@ export class Missing extends Error {
   }
 }
 
-/** A file larger than an object of its kind can be: a dataset bug, not a forged answer. */
-export class TooLarge extends Error {
+/**
+ * A file larger than an object of its kind can be, its size proven by its root chunk: a
+ * dataset bug, not a forged answer. (A transport's own error for an answer longer than it
+ * asked for is another matter: the node's.)
+ */
+export class FileTooLarge extends Error {
   constructor(message) {
     super(message);
-    this.name = 'TooLarge';
+    this.name = 'FileTooLarge';
   }
 }
 
@@ -37,21 +43,27 @@ export async function readSoc(e2s, src, id, owner, name) {
 
 /**
  * The file `reference` names, checked against it. `length` is its exact size when the
- * caller knows it, else `max` caps what is read.
+ * caller knows it (a record names it); else the file's root chunk is read first and its span,
+ * which the chunk's address proves, is the size: above `max` (the largest object of its kind)
+ * it is refused before anything else is read, and `src.bytes` is asked for exactly that many
+ * bytes, so a read queue reserves only what the file needs.
  */
 export async function readFile(e2s, src, reference, { length, max }, name) {
-  const data = await src.bytes(reference, length ?? max);
-  if (!data) throw new Missing(`${name} (${hex(reference)}) is not there`);
-  const ok = (length === undefined || data.length === length) && equal(e2s.fileReference(data), reference);
-  if (!ok && length === undefined && data.length >= max) {
-    // Cut off at `max`, or forged: the root chunk's span, which its address proves, tells.
-    const wire = await src.chunk(reference);
-    // Without the root chunk the size is not proven: the answer stays refused.
-    if (wire && e2s.checkedFileChunk(wire, reference).span > BigInt(max)) {
-      throw new TooLarge(`${name} (${hex(reference)}) is larger than ${max} bytes`);
+  let size = length;
+  if (size === undefined) {
+    const wire = await src.chunk(reference, 'cac');
+    if (!wire) throw new Missing(`the root chunk of ${name} (${hex(reference)}) is not there`);
+    const span = e2s.checkedFileChunk(wire, reference).span;
+    if (span > BigInt(max)) {
+      throw new FileTooLarge(`${name} (${hex(reference)}) is ${span} bytes, above the ${max} an object of its kind can be`);
     }
+    size = Number(span);
   }
-  if (!ok) throw new VerifyError(`${name} is not the file ${hex(reference)}`);
+  const data = await src.bytes(reference, size);
+  if (!data) throw new Missing(`${name} (${hex(reference)}) is not there`);
+  if (data.length !== size || !equal(e2s.fileReference(data), reference)) {
+    throw new VerifyError(`${name} is not the file ${hex(reference)}`);
+  }
   return data;
 }
 
@@ -61,7 +73,7 @@ export async function readLeaf(e2s, src, root, index, name) {
   let span = null;
   let offset = BigInt(index) * 4096n;
   for (;;) {
-    const wire = await src.chunk(address);
+    const wire = await src.chunk(address, 'cac');
     if (!wire) throw new Missing(`a chunk of ${name} (${hex(address)}) is not there`);
     const step = e2s.fileDescend(wire, address, span, offset);
     if (step.leaf) return step.leaf;

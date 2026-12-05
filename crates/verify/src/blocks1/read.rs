@@ -23,8 +23,8 @@ use super::layout::{Anchor, EndRecord, GROUP_BLOCKS, GroupRecord, HeaderRecord, 
 use crate::bmt::CHUNK_SIZE;
 
 /// The most headers a [`Trusted`] keeps (a week of blocks is about 50,400); past it, the
-/// lowest go first, so a walk that goes below them keeps its upper headers until the bound and
-/// loses its lowest, and a later walk down there starts again from the lowest one still kept.
+/// highest below the trusted block go first (a walk goes down and stands on the lowest header
+/// it kept), and a group just fed is kept whole, so a walk always moves on.
 pub const VERIFIED_MAX: usize = 1 << 16;
 
 /// Header record `n` decoded and checked to hold block `n` under the anchor its era needs, with
@@ -380,9 +380,26 @@ impl Trusted {
             "group {g}: block {} hashes to {last_hash}, its child names {parent}",
             last.number
         );
-        // Highest first: the lowest, where the walk goes on from, is kept last.
-        for (h, hash) in headers.iter().rev() {
-            self.keep(h.number, *hash, h.parent_hash);
+        // The whole group, then down to the limit around it: the walk goes on from inside it.
+        for (h, hash) in &headers {
+            self.verified.insert(h.number, (*hash, h.parent_hash));
+        }
+        let (lo, hi) = (headers[0].0.number, last.number);
+        let top = self.finalized.0;
+        while self.verified.len() > self.limit {
+            let above = self
+                .verified
+                .range(hi + 1..top)
+                .next_back()
+                .map(|(k, _)| *k);
+            let k = match above {
+                Some(k) => k,
+                None => match self.verified.range(..lo).next().map(|(k, _)| *k) {
+                    Some(k) => k,
+                    None => break,
+                },
+            };
+            self.verified.remove(&k);
         }
         Ok(())
     }
