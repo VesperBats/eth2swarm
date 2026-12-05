@@ -100,7 +100,8 @@ zero, so the value is unambiguous.
 
 The fixed week has one base and no slices, so the origin names the one block a reader can
 read state at. Written last, as a record after everything else (*Publishing*), so a reader that finds it
-may rely on the rest having been written.
+may rely on the rest having been written (on a node that holds a part of the base, the rest
+of that part only: *A part of the base*).
 
 ### `HeadRecord` (kind 22)
 
@@ -337,10 +338,14 @@ one is run again whole.
 
 ```sh
 ethswarm state1-select base --out part --nibble <0-f>
-ethswarm --rpc <rpc> --bee <bee> state1-upload part
+ethswarm --rpc <rpc> --bee <bee> state1-upload part --batch <the part's own batch>
 ```
 
-**Who learns that the base is out.** The origin is written last, days after the week ends
+`state1-upload` locks a staged base exclusively for its whole run, so no part is selected
+from a base while it uploads.
+
+**Who learns that the base is out.** (A part on a demo node is out once its origin is,
+for its sixteenth only: *A part of the base*.) The origin is written last, days after the week ends
 (the upload alone takes about 2.4 days). Until it exists a reader would only miss, so the app learns of state1
 from its release: a build names state1's owner address only once the origin record can be
 fetched, and until then shows no balance and asks for nothing.

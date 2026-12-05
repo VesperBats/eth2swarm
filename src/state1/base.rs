@@ -627,6 +627,8 @@ mod tests {
         let built = build(&dump, &out, &spec).unwrap();
         assert!(built.done && built.root_checked);
         assert_eq!(built.accounts, 26);
+        let err = crate::state1::select::select(&out, &dir.join("part"), 1).unwrap_err();
+        assert!(format!("{err}").contains("flat cut"), "{err}");
         // Every account reads back against the state root.
         let all = records(&out);
         let mut fetch = |id: B256| all.get(&id).cloned().context("no record");
@@ -857,14 +859,6 @@ mod tests {
         let (pst, sel) = crate::state1::select::select(&whole_dir, &part, 1).unwrap();
         assert_eq!((sel.buckets, sel.paths, sel.nodes), (1 << 19, 1 << 16, 0));
         assert_eq!(pst.spec, spec);
-        assert_eq!(
-            crate::state1::select::select(&whole_dir, &part, 1)
-                .unwrap()
-                .1,
-            sel,
-            "a done part is taken as it is"
-        );
-        assert!(crate::state1::select::select(&whole_dir, &part, 2).is_err());
         let in_part = records(&part);
         let mut fetch = |id: B256| in_part.get(&id).cloned().context("no record");
         let base = Base::open(1, &mut fetch).unwrap();
@@ -985,6 +979,24 @@ mod tests {
             "the part's file holds what it counts"
         );
         assert_eq!(pst.records, kinds.0 + kinds.1);
+        // A done part is taken as it is; another nibble into it, a part into its own base,
+        // and a part into a directory whose upload began without one are refused.
+        use crate::state1::select::select;
+        assert_eq!(
+            select(&whole, &part, 1).unwrap().1,
+            sel,
+            "a done part is taken"
+        );
+        let refused = |r: Result<_>, text: &str| {
+            let err = r.map(|_: (BuildState, _)| ()).unwrap_err();
+            assert!(format!("{err:#}").contains(text), "{err:#}");
+        };
+        refused(select(&whole, &part, 2), "holds the part of nibble 1");
+        refused(select(&whole, &whole, 1), "another directory than its base");
+        let begun = dir.join("begun");
+        std::fs::create_dir_all(&begun).unwrap();
+        std::fs::write(begun.join("upload.json"), b"{}").unwrap();
+        refused(select(&whole, &begun, 1), "holds an upload but no part");
         let err = build(&dump, &part, &spec).unwrap_err();
         assert!(format!("{err}").contains("holds a part"), "{err}");
         let in_part = records(&part);

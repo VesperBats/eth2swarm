@@ -64,6 +64,11 @@ pub fn select(from: &Path, out: &Path, nibble: u8) -> Result<(BuildState, Select
         std::fs::canonicalize(from).ok() != std::fs::canonicalize(out).ok() || !out.exists(),
         "a part goes into another directory than its base"
     );
+    ensure!(
+        from.join("build.json").exists(),
+        "{} holds no state1 build",
+        from.display()
+    );
     let _from = lock_shared(from)?;
     let whole = load_done(from)?;
     ensure!(
@@ -212,8 +217,8 @@ pub fn select(from: &Path, out: &Path, nibble: u8) -> Result<(BuildState, Select
     Ok((state, sel))
 }
 
-/// A shared lock on the base's `build.lock`: selects read it side by side, a build or an
-/// upload of it (exclusive) waits.
+/// A shared lock on the base's `build.lock`: selects read it side by side, and a build or
+/// an upload of it (which lock it exclusively) is refused while one reads, and refuses one.
 fn lock_shared(dir: &Path) -> Result<File> {
     let path = dir.join("build.lock");
     let f = std::fs::OpenOptions::new()
