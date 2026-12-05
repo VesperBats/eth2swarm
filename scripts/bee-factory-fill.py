@@ -43,8 +43,8 @@ chunks may have arrived, so filler_total is again a lower bound. A refusal
 Tracers that stall the same way are skipped and counted under failed_tracers
 and failed_pinned in uploaded.json. A stage record with nodes_stale: true
 holds an earlier poll's node status (or null): the last /status call after
-settling failed. Each record also names the batch and its TTL when the stage
-started, and the nodes' overlays; a DIR is tied to its first batch, and a
+settling failed. Each record also names the batch, its TTL when the stage was
+checked to start (or to settle, for a resumed one), and the nodes' overlays; a DIR is tied to its first batch, and a
 stage does not start while the batch's TTL is below twice the longest
 recorded stage (all its uploads, settling and probing; records from before
 stage_upload_secs count the filler alone) or two hours, whichever is longer,
@@ -242,6 +242,8 @@ def chunk_answer(method, url, headers=None, tries=3):
             return method == "HEAD" or len(body) > 8
         if status == 404:
             return False
+        # A HEAD has no body, so a HEAD 500 is never "read chunk failed": it ends as a
+        # probe error. Bee answers a HEAD for a chunk the node lacks with 404.
         # Bee also says "read chunk failed" for a retrieval that failed in passing, so
         # it counts as missing only when every try says it.
         missing = missing and status == 500 and b"read chunk failed" in body
@@ -287,12 +289,15 @@ def probe(d, stage):
 
 def upload_stage(sd, stage, args, restarted):
     """Upload a stage's filler and tracers; uploaded.json marks it complete."""
-    stage_start = time.monotonic()
+    # Kept in the stage directory, so a restarted upload still counts the time before.
+    started = sd / "started"
+    sd.mkdir(exist_ok=True)
+    if not started.exists():
+        started.write_text(f"{time.time()}\n")
     per_file = file_chunks(FILE_BYTES)
     files = -(-args.stage_chunks // per_file)
     print(f"stage {stage}: {files} files of {FILE_BYTES >> 20} MiB "
           f"({files * per_file:,} chunks) + {TRACERS} tracers", flush=True)
-    sd.mkdir(exist_ok=True)
     tracers = []
     if stage == 0:
         def pinned(_):
@@ -338,7 +343,7 @@ def upload_stage(sd, stage, args, restarted):
     with (sd / "tracers.jsonl").open("w") as f:
         f.writelines(json.dumps(t) + "\n" for t in tracers)
     uploaded = {"filler_chunks": (files - failed) * per_file, "failed_files": failed,
-                "stage_upload_secs": round(time.monotonic() - stage_start, 1),
+                "stage_upload_secs": round(time.time() - float(started.read_text()), 1),
                 "failed_tracers": failed_tracers, "failed_pinned": failed_pinned,
                 "upload_secs": round(upload_secs, 1),
                 "chunks_per_sec": round((files - failed) * per_file / upload_secs),
@@ -372,14 +377,13 @@ def run(args):
     else:
         bound.write_text(batch + "\n")
     records = d / "stages.jsonl"
-    probed = set()
+    probed, keep = set(), []
     if records.exists():
         # A run stopped while appending leaves a cut-off last line, or a whole record
         # without its newline: keep what parses, drop a broken last line, and write the
         # file back newline-terminated before anything is appended.
         text = records.read_text()
         lines = [l for l in text.splitlines() if l.strip()]
-        keep = []
         for i, line in enumerate(lines):
             try:
                 probed.add(json.loads(line)["stage"])
@@ -395,11 +399,11 @@ def run(args):
             tmp.write_text(fixed)
             tmp.rename(records)
     def stage_secs(r):
-        return (r.get("stage_upload_secs", r.get("upload_secs", 0)) + r.get("settle_secs", 0)
-                + r.get("probe_secs", 0))
+        return ((r.get("stage_upload_secs") or r.get("upload_secs") or 0)
+                + (r.get("settle_secs") or 0) + (r.get("probe_secs") or 0))
 
     # The longest recorded stage and probe, so a resumed run checks its first stage too.
-    old = [json.loads(l) for l in records.read_text().splitlines()] if records.exists() else []
+    old = [json.loads(l) for l in keep]
     longest = max(map(stage_secs, old), default=0)
     longest_probe = max((r.get("probe_secs", 0) for r in old), default=0)
     for stage in range(args.stages):
@@ -407,7 +411,15 @@ def run(args):
             continue
         # An expiring batch leaves every reserve, which a probe would read as eviction.
         sd = d / f"stage-{stage:02}"
-        ttl = check_cluster(batch)["batchTTL"]
+        for attempt in range(10):  # a passing blip between stages must not end the run
+            try:
+                ttl = check_cluster(batch)["batchTTL"]
+                break
+            except (*TRANSPORT, RuntimeError, ValueError) as e:
+                if attempt == 9:
+                    raise
+                print(f"  batch check failed ({e}), retrying in a minute", flush=True)
+                time.sleep(60)
         # Twice the longest stage so far, and at least two hours; a stage whose uploads
         # are done only settles (an hour at most) and probes.
         if (sd / "uploaded.json").exists():
@@ -434,7 +446,7 @@ def run(args):
             "stage": stage,
             "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "batch": batch,
-            "batch_ttl_at_start": ttl,
+            "batch_ttl_at_check": ttl,
             **uploaded,
             "filler_total": total,
             "filler_total_is_lower_bound": any(

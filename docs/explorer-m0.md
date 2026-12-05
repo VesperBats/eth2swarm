@@ -157,7 +157,7 @@ bee-factory stop && bee-factory start --tag v2.8.3
 curl -s localhost:1735/wallet                     # must say "chainID": 1337 before any purchase
 # about 4.2e-5 s of TTL per unit of amount on bee-factory (2e9 gave 83,309 s): 8e9 is
 # about 93 h, enough for 10 stages at the rates above; the script refuses to start a stage while
-# the TTL is below twice the last recorded stage's duration
+# the TTL is below twice the longest recorded stage or two hours, whichever is longer
 curl -s -X POST -H 'immutable: true' 'localhost:1735/stamps/8000000000/24?label=m0-fill'
 # a new --dir for every bee-factory start: the script refuses a DIR filled with another batch
 scripts/bee-factory-fill.py run --dir <dir> --batch <id> --stages 10 --stage-chunks 1000000
