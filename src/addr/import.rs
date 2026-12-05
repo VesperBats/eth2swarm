@@ -690,23 +690,25 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
             }
             Ok(())
         })();
-        // Checkpoints of a slice that does not link up hold blocks of the wrong chain (a
-        // resumed one keeps its first parent from them): the next run fetches it from its start.
+        // A resumed slice that does not link up took its first parent from its checkpoint,
+        // which may hold blocks of the wrong chain: the next run fetches it from its start (if
+        // the node agrees with the checkpoint, that run keeps failing on its own fetch).
         if let Err(e) = linked {
-            if checkpointed
-                && let Err(d) = SliceCheckpoint::load(path.parent().unwrap_or(Path::new(".")))
-                    .and_then(|cp| match cp {
-                        Some(cp) => drop_checkpoint(path, &cp.dir, &self.sort_dir),
-                        None => Ok(()),
-                    })
-            {
-                return Err(e.context(format!(
+            let Some(cp) = resume.filter(|_| checkpointed) else {
+                return Err(e);
+            };
+            return Err(match drop_checkpoint(path, &cp.dir, &self.sort_dir) {
+                Ok(()) => e.context(format!(
+                    "the slice checkpoint {} was dropped: the next run fetches the slice from \
+                     its start",
+                    path.display()
+                )),
+                Err(d) => e.context(format!(
                     "the slice checkpoint {} could not be dropped ({d:#}): delete it, and the \
                      next run fetches the slice from its start",
                     path.display()
-                )));
-            }
-            return Err(e);
+                )),
+            });
         }
 
         // The build reads the runs up: from here a failure starts the slice over (for a Bee
