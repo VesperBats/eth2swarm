@@ -3,13 +3,15 @@
 //! publisher (part 4) streams buckets through this; the reader's tests build bases with it.
 
 use super::account::Account;
-use super::records::{Body, Bucket, Cut, MAX_RECORD, NodeRec, id, in_bucket, leaves_size, under};
+use super::records::{Body, Bucket, Cut, MAX_RECORD, NodeRec, id, in_bucket, leaves_size};
 use super::trie::{Node, NodeRef, branch_rlp, nibbles, subtree_rlp};
 use alloy_primitives::{B256, keccak256};
 use anyhow::{Result, bail, ensure};
 
+/// An account under its key.
+pub type Entry = (B256, Account);
 /// Accounts by key, sorted.
-pub type Accounts = Vec<(B256, Account)>;
+pub type Accounts = Vec<Entry>;
 
 /// A reference as a record stores it: 32 zero bytes for an empty slot.
 pub fn ref_bytes(r: &NodeRef) -> Result<B256> {
@@ -30,13 +32,17 @@ pub fn stored_ref(h: B256) -> NodeRef {
 }
 
 /// The reference to the branch node whose children are `group`, or zero when every child
-/// is empty (an empty slot: no branch node has fewer than two children).
-pub fn group_ref(group: &[B256]) -> B256 {
-    if group.iter().all(|h| *h == B256::ZERO) {
-        return B256::ZERO;
+/// is empty (an empty slot). A group with exactly one child is refused: no branch node has
+/// fewer than two children, so such a trie breaks the structural requirement.
+pub fn group_ref(group: &[B256]) -> Result<B256> {
+    match group.iter().filter(|h| **h != B256::ZERO).count() {
+        0 => Ok(B256::ZERO),
+        1 => bail!("state1: a branch node with one child (the structural requirement)"),
+        _ => {
+            let children: [NodeRef; 16] = std::array::from_fn(|i| stored_ref(group[i]));
+            Ok(keccak256(branch_rlp(&children)))
+        }
     }
-    let children: [NodeRef; 16] = std::array::from_fn(|i| stored_ref(group[i]));
-    keccak256(branch_rlp(&children))
 }
 
 /// The leaves of a trie: each key with its account's full encoding.
@@ -68,25 +74,23 @@ pub struct BuiltBucket {
     pub split: bool,
 }
 
-/// The accounts of each top node of a bucket.
-fn halves(cut: Cut, prefix: u32, accounts: &[(B256, Account)]) -> Vec<(Vec<u8>, Accounts)> {
+/// Each top node of a bucket: its path and its accounts (a contiguous range, the keys being
+/// sorted).
+fn halves(cut: Cut, prefix: u32, accounts: &[(B256, Account)]) -> Vec<(Vec<u8>, &[Entry])> {
     match cut {
-        Cut::Flat => vec![(vec![], accounts.to_vec())],
-        Cut::Mainnet => (0..2u32)
-            .map(|h| {
-                let six = (prefix << 1) | h;
-                let path: Vec<u8> = (0..6)
+        Cut::Flat => vec![(vec![], accounts)],
+        Cut::Mainnet => {
+            let six = prefix << 1;
+            let path = |h: u32| -> Vec<u8> {
+                (0..6)
                     .rev()
-                    .map(|i| ((six >> (4 * i)) & 0xf) as u8)
-                    .collect();
-                let below = accounts
-                    .iter()
-                    .filter(|(k, _)| nibbles(k)[5] as u32 == six & 0xf)
-                    .cloned()
-                    .collect();
-                (path, below)
-            })
-            .collect(),
+                    .map(|i| (((six | h) >> (4 * i)) & 0xf) as u8)
+                    .collect()
+            };
+            let low = (six & 0xf) as u8;
+            let mid = accounts.partition_point(|(k, _)| nibbles(k)[5] == low);
+            vec![(path(0), &accounts[..mid]), (path(1), &accounts[mid..])]
+        }
     }
 }
 
@@ -111,31 +115,37 @@ pub fn bucket(
         }
         Cut::Flat => ensure!(prefix == 0, "state1: flat bucket prefix {prefix}"),
     }
-    let tops_accounts = halves(cut, prefix, accounts);
     let depth = match cut {
         Cut::Mainnet => 6,
         Cut::Flat => 0,
     };
-    let tops = tops_accounts
-        .iter()
-        .map(|(_, a)| node_ref(a, depth))
-        .collect::<Result<Vec<_>>>()?;
-    let mut records = Vec::new();
     let split = leaves_size(4, accounts) > MAX_RECORD;
-    let body = if !split {
-        Body::Leaves(accounts.to_vec())
-    } else {
-        let mut nodes = Vec::new();
-        for (path, below) in &tops_accounts {
-            match subtree_rlp(&trie_entries(below), depth)? {
-                None => nodes.push(vec![]),
-                Some(rlp) => {
-                    children(chain, s, path, &rlp, below, &mut records)?;
-                    nodes.push(rlp);
-                }
+    let mut records = Vec::new();
+    let mut tops = Vec::new();
+    let mut nodes = Vec::new();
+    for (path, below) in halves(cut, prefix, accounts) {
+        let rlp = subtree_rlp(&trie_entries(below), depth)?;
+        tops.push(match &rlp {
+            None => NodeRef::Empty,
+            Some(r) => {
+                ensure!(
+                    r.len() >= 32,
+                    "state1: an account-trie node shorter than 32 bytes"
+                );
+                NodeRef::Hash(keccak256(r))
             }
+        });
+        if split {
+            if let Some(r) = &rlp {
+                children(chain, s, &path, r, below, &mut records)?;
+            }
+            nodes.push(rlp.unwrap_or_default());
         }
+    }
+    let body = if split {
         Body::Nodes(nodes)
+    } else {
+        Body::Leaves(accounts.to_vec())
     };
     records.push((
         id::bucket(chain, s, prefix),
@@ -169,12 +179,11 @@ fn children(
                     continue;
                 }
                 let child = [path, &[nib as u8]].concat();
-                let below: Vec<_> = accounts
-                    .iter()
-                    .filter(|(k, _)| under(k, &child))
-                    .cloned()
-                    .collect();
-                node_record(chain, s, &child, &below, out)?;
+                // The accounts are sorted, so those below the child are a range.
+                let d = path.len();
+                let start = accounts.partition_point(|(k, _)| nibbles(k)[d] < nib as u8);
+                let end = accounts.partition_point(|(k, _)| nibbles(k)[d] <= nib as u8);
+                node_record(chain, s, &child, &accounts[start..end], out)?;
             }
             Ok(())
         }
@@ -200,7 +209,7 @@ fn node_record(
         Body::Nodes(vec![rlp])
     };
     out.push((
-        id::node(chain, s, path),
+        id::node(chain, s, path)?,
         NodeRec {
             path: path.to_vec(),
             body,

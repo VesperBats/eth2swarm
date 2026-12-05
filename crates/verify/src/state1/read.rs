@@ -173,18 +173,19 @@ impl Base {
         let mut groups = path.groups;
         groups[3][2 * t] = tops[0];
         groups[3][2 * t + 1] = tops[1];
+        // groups[l] holds the children of the node at depth l + 2, indexed by nibble l + 2.
         for level in (0..3).rev() {
-            groups[level][k[level + 2] as usize] = group_ref(&groups[level + 1]);
+            groups[level][k[level + 2] as usize] = group_ref(&groups[level + 1])?;
         }
-        let depth2 = group_ref(&groups[0]);
+        let depth2 = group_ref(&groups[0])?;
         // Through the crown: 256 depth-2 references, 16 per depth-1 nibble.
         let mut refs: Vec<B256> = crown.into_iter().flat_map(|c| c.refs).collect();
         debug_assert_eq!(refs.len(), 256);
         refs[16 * k[0] as usize + k[1] as usize] = depth2;
         let depth1: Vec<B256> = (0..16)
             .map(|n| group_ref(&refs[16 * n..16 * n + 16]))
-            .collect();
-        let root = match group_ref(&depth1) {
+            .collect::<Result<_>>()?;
+        let root = match group_ref(&depth1)? {
             h if h == B256::ZERO => EMPTY_ROOT,
             h => h,
         };
@@ -245,7 +246,7 @@ impl Base {
         let NodeRef::Hash(expect) = *expect else {
             bail!("state1: an embedded reference")
         };
-        let rec = NodeRec::decode(&fetch(id::node(self.chain, self.origin.block, path))?)?;
+        let rec = NodeRec::decode(&fetch(id::node(self.chain, self.origin.block, path)?)?)?;
         ensure!(rec.path == path, "state1: node record for another path");
         match rec.body {
             Body::Leaves(accounts) => {

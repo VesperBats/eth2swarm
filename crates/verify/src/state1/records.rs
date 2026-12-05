@@ -71,12 +71,20 @@ pub mod id {
     }
 
     /// The node record at a nibble path of 1 to 64 nibbles.
-    pub fn node(chain: u64, s: u64, path: &[u8]) -> B256 {
-        let hex: String = path
+    pub fn node(chain: u64, s: u64, path: &[u8]) -> Result<B256> {
+        ensure!(
+            (1..=64).contains(&path.len()),
+            "state1: node path of {}",
+            path.len()
+        );
+        let hex = path
             .iter()
-            .map(|n| char::from_digit(*n as u32, 16).unwrap())
-            .collect();
-        named(format!("eth:{chain}:state1:{s}:node:{hex}"))
+            .map(|n| {
+                char::from_digit(*n as u32, 16)
+                    .ok_or_else(|| anyhow::anyhow!("state1: node path not nibbles"))
+            })
+            .collect::<Result<String>>()?;
+        Ok(named(format!("eth:{chain}:state1:{s}:node:{hex}")))
     }
 }
 
@@ -165,7 +173,10 @@ impl Head {
         buf.extend(self.generation_start.to_be_bytes());
         buf.extend([self.generation_bits, b, c, p]);
         buf.extend(self.cover.to_be_bytes());
-        finish(buf)
+        // The publisher writes nothing its readers refuse.
+        let rec = finish(buf)?;
+        Self::decode(&rec)?;
+        Ok(rec)
     }
 
     /// Decodes a head record, refusing what this version cannot read: a generation length
@@ -293,7 +304,8 @@ fn put_leaves(buf: &mut Vec<u8>, accounts: &[(B256, Account)]) -> Result<()> {
 /// Reads form 0's accounts, refusing keys out of order or outside `starts`.
 fn leaves(r: &mut Reader, starts: impl Fn(&B256) -> bool) -> Result<Vec<(B256, Account)>> {
     let count = u16_(r)? as usize;
-    let mut out: Vec<(B256, Account)> = Vec::with_capacity(count);
+    // A count the record's bytes cannot hold allocates no more than they could.
+    let mut out: Vec<(B256, Account)> = Vec::with_capacity(count.min(r.0.len() / 34));
     for _ in 0..count {
         let key = r.hash()?;
         let len = r.u8()? as usize;
@@ -344,7 +356,9 @@ impl Bucket {
                 }
             }
         }
-        finish(buf)
+        let rec = finish(buf)?;
+        Self::decode(&rec, cut)?;
+        Ok(rec)
     }
 
     pub fn decode(buf: &[u8], cut: Cut) -> Result<Self> {
@@ -414,7 +428,9 @@ impl NodeRec {
                 put_bytes(&mut buf, &n[0])?;
             }
         }
-        finish(buf)
+        let rec = finish(buf)?;
+        Self::decode(&rec)?;
+        Ok(rec)
     }
 
     pub fn decode(buf: &[u8]) -> Result<Self> {
@@ -513,45 +529,46 @@ mod tests {
         assert_eq!(NodeRec::decode(&n.encode().unwrap()).unwrap(), n);
     }
 
-    #[test]
-    fn decoders_refuse_what_the_spec_refuses() {
-        for bits in [1u8, 17] {
-            let h = Head {
-                block: 0,
-                generation_start: 0,
-                generation_bits: bits,
-                cut: Cut::Flat,
-                cover: 0,
-            };
-            assert!(Head::decode(&h.encode().unwrap()).is_err());
-        }
-        let off = Head {
-            block: 5,
-            generation_start: 5,
+    /// A head record, valid, with byte `at` set to `v`.
+    fn head_with(at: usize, v: u8) -> Vec<u8> {
+        let h = Head {
+            block: 1 << 16,
+            generation_start: 1 << 16,
             generation_bits: 16,
-            cut: Cut::Flat,
-            cover: 0,
-        };
-        assert!(Head::decode(&off.encode().unwrap()).is_err());
-        let cover = Head {
-            block: 0,
-            generation_start: 0,
-            generation_bits: 0,
-            cut: Cut::Flat,
-            cover: 1,
-        };
-        assert!(Head::decode(&cover.encode().unwrap()).is_err());
-        let mut odd = Head {
-            block: 0,
-            generation_start: 0,
-            generation_bits: 0,
             cut: Cut::Mainnet,
             cover: 0,
-        }
-        .encode()
-        .unwrap();
-        odd[5 + 17] = 22;
-        assert!(Head::decode(&odd).is_err(), "cut (22, 2, 5)");
+        };
+        let mut buf = h.encode().unwrap();
+        buf[at] = v;
+        buf
+    }
+
+    fn raw_bucket(prefix: u32, accounts: &[(B256, Account)]) -> Vec<u8> {
+        let mut buf = header(KIND_BUCKET);
+        buf.extend(prefix.to_be_bytes());
+        put_leaves(&mut buf, accounts).unwrap();
+        buf
+    }
+
+    fn raw_node(path: &[u8], accounts: &[(B256, Account)]) -> Vec<u8> {
+        let mut buf = header(KIND_NODE);
+        put_bytes(&mut buf, path).unwrap();
+        put_leaves(&mut buf, accounts).unwrap();
+        buf
+    }
+
+    #[test]
+    fn decoders_refuse_what_the_spec_refuses() {
+        // Head: generation bits 1 and 17, a start off the 2^16 grid, a cover, a cut.
+        assert!(Head::decode(&head_with(5, 0)).is_ok());
+        assert!(Head::decode(&head_with(21, 1)).is_err());
+        assert!(Head::decode(&head_with(21, 17)).is_err());
+        assert!(
+            Head::decode(&head_with(20, 1)).is_err(),
+            "start off the grid"
+        );
+        assert!(Head::decode(&head_with(26, 1)).is_err(), "a cover");
+        assert!(Head::decode(&head_with(22, 22)).is_err(), "cut (22, 2, 5)");
         let mut trailing = Origin {
             block: 1,
             block_hash: B256::ZERO,
@@ -560,25 +577,52 @@ mod tests {
         .unwrap();
         trailing.push(0);
         assert!(Origin::decode(&trailing).is_err());
-        // A key outside the bucket, and keys out of order.
-        let outside = Bucket {
-            prefix: 1,
-            body: Body::Leaves(vec![(B256::ZERO, acct(1))]),
+        // Leaves: a key outside the bucket or the node's path, keys out of order.
+        let k = |b: u8| B256::with_last_byte(b);
+        assert!(Bucket::decode(&raw_bucket(0, &[(k(1), acct(1))]), Cut::Mainnet).is_ok());
+        assert!(Bucket::decode(&raw_bucket(1, &[(k(1), acct(1))]), Cut::Mainnet).is_err());
+        assert!(Bucket::decode(&raw_bucket(1 << 23, &[]), Cut::Mainnet).is_err());
+        assert!(Bucket::decode(&raw_bucket(1, &[]), Cut::Flat).is_err());
+        let unsorted = [(k(2), acct(1)), (k(1), acct(2))];
+        assert!(Bucket::decode(&raw_bucket(0, &unsorted), Cut::Mainnet).is_err());
+        assert!(NodeRec::decode(&raw_node(&[0], &unsorted)).is_err());
+        assert!(NodeRec::decode(&raw_node(&[1], &[(k(1), acct(1))])).is_err());
+        assert!(NodeRec::decode(&raw_node(&[], &[])).is_err());
+        assert!(NodeRec::decode(&raw_node(&[16], &[])).is_err());
+        // A count its bytes cannot hold.
+        let mut short = raw_bucket(0, &[]);
+        let n = short.len();
+        short[n - 2..].copy_from_slice(&u16::MAX.to_be_bytes());
+        assert!(Bucket::decode(&short, Cut::Mainnet).is_err());
+    }
+
+    #[test]
+    fn encoders_refuse_what_decoders_refuse() {
+        let bad_head = Head {
+            block: 5,
+            generation_start: 5,
+            generation_bits: 16,
+            cut: Cut::Flat,
+            cover: 0,
         };
-        assert!(Bucket::decode(&outside.encode(Cut::Mainnet).unwrap(), Cut::Mainnet).is_err());
-        let unsorted = NodeRec {
-            path: vec![0],
-            body: Body::Leaves(vec![
-                (B256::with_last_byte(2), acct(1)),
-                (B256::with_last_byte(1), acct(2)),
-            ]),
-        };
-        assert!(NodeRec::decode(&unsorted.encode().unwrap()).is_err());
-        let foreign = NodeRec {
-            path: vec![1],
-            body: Body::Leaves(vec![(B256::ZERO, acct(1))]),
-        };
-        assert!(NodeRec::decode(&foreign.encode().unwrap()).is_err());
+        assert!(bad_head.encode().is_err());
+        let k = |b: u8| B256::with_last_byte(b);
+        assert!(
+            Bucket {
+                prefix: 1,
+                body: Body::Leaves(vec![(k(1), acct(1))])
+            }
+            .encode(Cut::Mainnet)
+            .is_err()
+        );
+        assert!(
+            NodeRec {
+                path: vec![1],
+                body: Body::Leaves(vec![(k(1), acct(1))])
+            }
+            .encode()
+            .is_err()
+        );
         assert!(
             NodeRec {
                 path: vec![],
@@ -587,14 +631,8 @@ mod tests {
             .encode()
             .is_err()
         );
-        assert!(
-            NodeRec {
-                path: vec![16],
-                body: Body::Leaves(vec![])
-            }
-            .encode()
-            .is_err()
-        );
+        assert!(id::node(1, 1, &[16]).is_err());
+        assert!(id::node(1, 1, &[]).is_err());
         // Too large for a chunk.
         let many: Vec<_> = (0..120u64)
             .map(|i| (B256::left_padding_from(&i.to_be_bytes()), acct(i)))
@@ -614,7 +652,7 @@ mod tests {
         assert_eq!(id::origin(1), keccak256(b"eth:1:state1:origin"));
         assert_eq!(id::bucket(1, 99, 5), keccak256(b"eth:1:state1:99:bucket:5"));
         assert_eq!(
-            id::node(1, 99, &[0, 10, 15]),
+            id::node(1, 99, &[0, 10, 15]).unwrap(),
             keccak256(b"eth:1:state1:99:node:0af")
         );
         let h = B256::repeat_byte(0xab);
