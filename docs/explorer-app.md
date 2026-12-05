@@ -1,7 +1,9 @@
 # The explorer web app (M8)
 
-Status: **M8a part 1 built** (2026-12-05): the shell, hash routes, the worker with its
-read queue, and the data-node choice. The pages show no chain data yet. The design is
+Status: **M8a parts 1 and 2 built** (2026-12-05): the shell, hash routes, the worker with
+its read queue, the data-node choice, and the light client, which the home page shows the
+newest finalized block of. The block, transaction and address pages show no chain data
+yet. The design is
 [explorer-app-plan.md](explorer-app-plan.md); the wasm module it runs is
 [wasm-verifier.md](wasm-verifier.md).
 
@@ -9,10 +11,10 @@ read queue, and the data-node choice. The pages show no chain data yet. The desi
 
 Part PRs into `feature/explorer-week`:
 
-1. **Shell and reads** (this): `explorer/index.html` with the trust config, hash routes,
+1. **Shell and reads** (PR 80): `explorer/index.html` with the trust config, hash routes,
    the page layout, the worker and its read queue, the HTTP and Freedom Browser
    transports, and the choice of data node.
-2. **Trust anchor:** the worker syncs the light client from the anchor
+2. **Trust anchor** (this): syncs the light client from the anchor
    (`crates/wasm/js/lc1.mjs`), keeps its state in IndexedDB on an origin of its own,
    polls one finality record per epoch and shows the newest finalized block.
 3. **Home, block and transaction pages** on M7b's blocks1 and tx1 readers.
@@ -33,6 +35,9 @@ Uploading the site and the ENS contenthash (M8c) come with M9.
 | `explorer/src/queue.mjs` | The read queue: 16 in flight, answers capped while they stream, 64 MiB reserved at most, Freedom's per-minute budget. |
 | `explorer/src/transport.mjs` | Sources over a Bee API (`/chunks`, `/bytes`) and over Freedom's read methods, both shaped as `lc1.mjs` reads. |
 | `explorer/src/freedom.mjs` | Passes the worker's Freedom reads to the main thread, which alone has `window.swarm`. |
+| `explorer/src/trust.mjs` | The light client: `lc1.mjs`'s `sync` from the stored state or the anchor, at most once per clock epoch, its state stored per chain and lc1 owner. A checkpoint accepted from a link (`anchor=`) starts over from it and is never stored. |
+| `explorer/src/store.mjs` | IndexedDB on an origin of its own, memory under `/bzz/` (*Shared origins*) or where IndexedDB is refused. |
+| `explorer/wasm` | A link to `crates/wasm/js`, so the modules import `../wasm/…` in the repository as on the site. |
 | `explorer/src/config.mjs` | Checks the trust config's shape. |
 | `explorer/src/dom.mjs` | A DOM builder that only ever adds text as text. |
 | `explorer/build.sh` | Assembles the site, with `crates/wasm/js` and the module, into one directory. |
@@ -81,8 +86,10 @@ thread, where Chrome shows its Local Network Access prompt.
 cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
 explorer/build.sh                       # into target/explorer
 python3 -m http.server -d target/explorer 8080
-node --test explorer/test/*.test.mjs    # the pure modules, no wasm needed
+node --test explorer/test/*.test.mjs    # trust.test.mjs needs the module (E2S_WASM names another)
 ```
 
-Open `http://localhost:8080/`. `file:` does not work: browsers refuse module workers
+Open `http://localhost:8080/`. Until lc1 is published the config names no lc1 owner and
+the home page says so; `explorer/test/trust.test.mjs`'s fixture (mainnet's lc1 objects
+signed by a test key) is what the light client is tested on. `file:` does not work: browsers refuse module workers
 there. CI's *Wasm module* job runs the tests and the build script.

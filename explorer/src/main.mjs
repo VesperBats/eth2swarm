@@ -22,6 +22,9 @@ const app = {
   nodeSeq: 0, // the newest node switch: an older one that ends later is not applied
   anchor: null, // an anchor accepted from a link for this session
   dismissed: new Set(), // `node=` / `anchor=` values the user declined this session
+  freedomOff: false, // Freedom's node refused reads (Identity & Wallet off, node stopped)
+  fallback: null, // the one switch away from Freedom's node, shared by concurrent renders
+  persistent: false,
   budgetLeft: 0,
   budgetTimer: null,
   ready: false,
@@ -202,7 +205,7 @@ function linkPrompts(route) {
       h('div', { class: 'prompt' },
         h('p', {}, `This link names a checkpoint for period ${a.period}: `, h('code', {}, a.root), '. The explorer holds ',
           h('code', {}, `${held.period}:${held.root}`), '. Use it only if a source you trust gave you that root.'),
-        h('button', { onclick: () => { app.anchor = a; render(); } }, 'Use it for this session'),
+        h('button', { onclick: guarded(async () => { await call('setAnchor', { anchor: a }); app.anchor = a; render(); }) }, 'Use it for this session'),
         ' ',
         h('button', { onclick: () => { app.dismissed.add(`anchor=${a.period}:${a.root}`); render(); } }, 'Ignore'),
       ),
@@ -213,13 +216,49 @@ function linkPrompts(route) {
 
 // ---- Pages ----
 
+/** "3 min ago" for a unix time. */
+function age(unix) {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - unix));
+  if (s < 90) return `${s} s ago`;
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 172800) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+}
+
+/** The light client's newest finalized block (through `ask`, so a refusing Freedom node is left once). */
+async function trusted() {
+  try {
+    return await ask('trust');
+  } catch (e) {
+    throw explain(e);
+  }
+}
+
+// What the page says for the light client's refusals.
+function explain(e) {
+  if (e.name === 'NotPublished') return new Error('This release names no lc1 owner yet, so there is no light client to start: the datasets are not published.');
+  if (e.name === 'Stale') return new Error(`${e.message}. Open a link with anchor=<period>:<root> from a source you trust, or a newer release of the explorer.`);
+  if (e.name === 'Missing') return new Error(`A light-client record is not on Swarm (yet): ${e.message}.`);
+  return e;
+}
+
 const pages = {
   async home() {
-    const t = await ask('clock');
+    const t = await trusted();
+    const s = t.state;
+    const at = app.chain.genesisTime + s.finalizedSlot * app.chain.secondsPerSlot;
     return [
       h('h1', {}, 'Newest blocks'),
-      h('p', {}, `Chain ${app.chain.chainId}, slot ${t.slot}, epoch ${t.epoch}, period ${t.period} by this browser's clock.`),
-      h('p', { class: 'todo' }, 'The light client and the block list come in the next parts of M8.'),
+      h('p', {}, 'Newest finalized block: ',
+        s.blockNumber === null || s.blockNumber === undefined
+          ? 'the light client holds no execution block (a header before Capella)'
+          : h('a', { href: href({ page: 'block', number: s.blockNumber }) }, `${s.blockNumber}`),
+        ', ', h('code', {}, s.blockHash ?? ''), `, slot ${s.finalizedSlot}, ${age(at)}.`),
+      t.behind
+        ? h('p', { class: 'warn' }, 'No finality record of the last 8 epochs verified: the publisher is behind, or finality has stalled. This is the newest block the light client could verify.')
+        : null,
+      h('p', { class: 'muted' }, t.from === 'saved' ? 'Light client resumed from the state kept in this browser.' : `Light client synced from the anchor of period ${(app.anchor ?? app.config.anchor).period}.`),
+      h('p', { class: 'todo' }, 'The block list comes with the blocks1 reader.'),
     ];
   },
   block(r) {
@@ -267,7 +306,15 @@ const pages = {
         app.anchor ? ' (from a link, this session only).' : ' (shipped with this release).'),
       sharedOrigin(location)
         ? h('p', {}, 'This page shares its origin with other Swarm sites on its node, so it keeps nothing in the browser.')
-        : null,
+        : app.persistent && navigator.storage?.persist
+          ? h('p', {},
+            'The light client keeps its state in this browser, so a returning visit reads only what is new. ',
+            // Asked on a click only: Firefox answers persist() with a prompt.
+            h('button', { onclick: guarded(async (e) => {
+              const ok = await navigator.storage.persist();
+              e.target.replaceWith(ok ? 'The browser will keep it.' : 'The browser did not agree to keep it; it may evict it when space runs short.');
+            }) }, 'Ask the browser to keep it'))
+          : null,
     ];
   },
   notfound(r) {
@@ -325,10 +372,15 @@ async function start() {
     app.worker.addEventListener('messageerror', onWorkerError);
     if (isFreedom(window.swarm)) serveFreedom(app.worker, window.swarm);
     const node = await chooseNode();
-    const r = await call('init', { config: app.config, node });
+    const r = await call('init', { config: app.config, node, shared: sharedOrigin(location) });
     app.chain = r.chain;
     app.node = { ...node, name: r.node.name };
+    app.persistent = r.persistent;
     app.ready = true;
+    // One finality record per epoch (6.4 minutes): the worker reads at most that often.
+    setInterval(() => {
+      if (parseRoute(location.hash).page === 'home' && document.visibilityState === 'visible') render();
+    }, 60_000);
   } catch (e) {
     app.error = e;
   }

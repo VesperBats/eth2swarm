@@ -12,11 +12,13 @@ import { clock } from '../wasm/lc1.mjs';
 import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
 import { httpSource, freedomSource } from './transport.mjs';
 import { freedomCaller } from './freedom.mjs';
+import { openStore } from './store.mjs';
+import { Trust } from './trust.mjs';
 
 // One queue for the worker's life: its limits hold over every node, and Freedom's window
 // is remembered across node changes (setBudget).
 const queue = new ReadQueue({ onWait: (ms) => event('budget', { msLeft: ms }) });
-const state = { e2s: null, spec: null, config: null, source: null };
+const state = { e2s: null, spec: null, config: null, source: null, store: null, trust: null };
 const callFreedom = freedomCaller(self);
 
 function event(name, fields) {
@@ -29,17 +31,41 @@ function setNode(node) {
   // Reads already waiting in the queue keep the source they were made for.
   queue.setBudget(node.kind === 'freedom' ? FREEDOM_BUDGET.unconnected : null);
   state.source = node.kind === 'freedom' ? freedomSource(callFreedom, queue) : httpSource(node.url, queue);
+  state.trust?.setSource(state.source);
   return { kind: state.source.kind, name: state.source.name };
 }
 
+function newTrust(anchor, sessionAnchor) {
+  state.trust?.dispose();
+  const { chain, owners } = state.config;
+  state.trust = new Trust(state.e2s, state.source, { chainId: chain, owner: owners.lc1, anchor, store: state.store, sessionAnchor });
+}
+
 const ops = {
-  async init({ config, node }) {
+  async init({ config, node, shared }) {
     const wasm = await fetch(new URL('../wasm/ethswarm_wasm.wasm', import.meta.url));
     if (!wasm.ok) throw new Error(`the wasm module did not load: HTTP ${wasm.status}`);
     state.e2s = await load(new Uint8Array(await wasm.arrayBuffer()));
     state.spec = state.e2s.chain(config.chain);
     state.config = config;
-    return { chain: state.spec, node: setNode(node) };
+    state.store = await openStore({ shared });
+    const info = setNode(node);
+    newTrust(config.anchor, false);
+    return { chain: state.spec, node: info, persistent: state.store.persistent };
+  },
+
+  /** Starts over from a checkpoint the user accepted for this session (never stored). */
+  setAnchor({ anchor }) {
+    newTrust(anchor ?? state.config.anchor, Boolean(anchor));
+    return true;
+  },
+
+  /**
+   * The newest finalized block the light client verified:
+   * `{state: {blockNumber, blockHash, finalizedSlot, period, …}, from, behind, finality, epoch}`.
+   */
+  trust() {
+    return state.trust.refresh(Date.now() / 1000);
   },
 
   setNode({ node }) {

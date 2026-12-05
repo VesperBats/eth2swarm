@@ -3,7 +3,7 @@
 # every URL relative, so the same files work under eth.limo, `/bzz/<ref>/` and a dev
 # server:
 #
-#   index.html  style.css  src/*.mjs  wasm/{e2s,lc1}.mjs  wasm/ethswarm_wasm.wasm
+#   index.html  style.css  src/*.mjs  wasm/*.mjs (crates/wasm/js)  wasm/ethswarm_wasm.wasm
 #
 # Usage: explorer/build.sh [out-dir]   (default target/explorer)
 # Needs the wasm module built first:
@@ -27,6 +27,6 @@ mkdir -p -- "$out/src" "$out/wasm"
 touch -- "$out/$marker"
 cp "$repo/explorer/index.html" "$repo/explorer/style.css" "$out/"
 cp "$repo"/explorer/src/*.mjs "$out/src/"
-cp "$repo/crates/wasm/js/e2s.mjs" "$repo/crates/wasm/js/lc1.mjs" "$out/wasm/"
+cp "$repo"/crates/wasm/js/*.mjs "$out/wasm/"
 cp "$wasm" "$out/wasm/ethswarm_wasm.wasm"
 echo "explorer site in $out ($(du -sk "$out" | cut -f1) KiB)"
