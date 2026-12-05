@@ -11,6 +11,8 @@ test build of the explorer that trusts that key shows the app refusing them.
       honest, from the beacon node, and `update:<period>`, the honest owner's record with
       its sync committee's signature broken. A build anchored at (<period>, <block-root>)
       refuses it on its first sync.
+  forge.py site <bee> <batch> <dir>
+      uploads <dir> as a website (POST /bzz, index.html) and prints its reference
 
 Tampers (a JSON list):
   {"kind": "body-value", "block": n, "tx": i, "factor": f}   the value of transaction i of
@@ -21,11 +23,11 @@ Tampers (a JSON list):
       added to the address's record in the slice that holds block n (the address must have
       a record there, inline). The slice record is copied as it is: its `appearances` and
       `buckets_root` still count the honest bucket, which no reader checks
-      (docs/address-index.md, *SliceRecord*)
-  forge.py site <bee> <batch> <dir>
-      uploads <dir> as a website (POST /bzz, index.html) and prints its reference
+      (docs/address-index.md, *SliceRecord*). Block n must be in the plan's `blocks` or
+      `extraHeaders`, so that the forged entry's block has a header record to check it with
 
-Mainnet only (chain 1 in the lc1 identifiers, Electra or Fulu objects). Refuses any node that does not report bee-factory's chain 1337 (GET /wallet): the demo's
+Mainnet only (chain 1 in the lc1 identifiers, Electra or Fulu objects).
+Refuses any node that does not report bee-factory's chain 1337 (GET /wallet): the demo's
 data never goes to a real network. Needs eth_keys and eth_utils.
 """
 import json
@@ -230,12 +232,16 @@ def tamper_addr1_entry(socs, t):
     a = bytes.fromhex(t["address"].removeprefix("0x"))
     hsh = keccak(a)
     fp = hsh[4:12]
+    if not any(s["payload"][:5] == b"E2S\x01\x0b" and header_number(header_record(s["payload"])) == t["block"]
+               for s in socs):
+        sys.exit(f"no header record of block {t['block']}: add it to the plan's extraHeaders")
     slices = {}
     for s in socs:
         p = s["payload"]
         if p[:5] == b"E2S\x01\x04":
             r = slice_record(p)
             slices[(r["level"], r["index"])] = r
+    done = None
     for s in socs:
         p = s["payload"]
         if p[:5] != b"E2S\x01\x05":
@@ -275,8 +281,18 @@ def tamper_addr1_entry(socs, t):
             for (b, sl_, r) in new:
                 out += enc_varint(b - prev) + enc_varint(sl_) + bytes([r])
                 prev = b
-            s["payload"] = p[:start] + bytes(out) + p[i:]
-            return f"bucket {level}:{index}:{k}: entry block {t['block']} slot {t['slot']} roles {t['roles']} added to {entries}"
+            if len(out) - 8 - len(enc_varint(len(new) << 1)) > 256:
+                sys.exit("the forged record's entries pass the 256-byte spill threshold: pick another address")
+            payload = p[:start] + bytes(out) + p[i:]
+            if len(payload) > 4096:
+                sys.exit("the forged bucket passes 4096 bytes: pick another address")
+            if done:
+                sys.exit(f"two slices hold block {t['block']} with a record of {t['address']}: not supported")
+            s["payload"] = payload
+            done = f"bucket {level}:{index}:{k}: entry block {t['block']} slot {t['slot']} roles {t['roles']} added to {entries}"
+            break
+    if done:
+        return done
     sys.exit(f"no bucket among the SOCs holds {t['address']} in a slice with block {t['block']}")
 
 
@@ -361,11 +377,14 @@ def do_lc1(bee, batch, key_file, honest, beacon, period, root):
     bits = end - 8 - 96 - 64
     # One participant left out of the bits: the aggregate key changes, the signature no longer
     # verifies, and well over two thirds still take part.
-    i = next(j for j in range(bits, bits + 64) if obj[j])
+    i = next((j for j in range(bits, bits + 64) if obj[j]), None)
+    if i is None:
+        sys.exit("the update's sync-committee bits are all zero")
     obj[i] &= obj[i] - 1
     count = sum(bin(x).count("1") for x in obj[bits:bits + 64])
     # Still a supermajority: the update then fails on its signature, not on participation.
-    assert 3 * count >= 2 * 512 + 30, f"only {count} participants left"
+    if 3 * count < 2 * 512 + 30:
+        sys.exit(f"only {count} participants left: the update would fail on participation")
     put_soc(bee, batch, key, lc1_id("update", period),
             lc1_record(16, period, p[13:17], put_file(bee, batch, bytes(obj)), length))
     print(f"lc1 bootstrap:{period} and update:{period} (one sync-committee bit cleared) under "
@@ -379,12 +398,15 @@ def do_site(bee, batch, path):
     bee_factory(bee)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
-        for root, _, files in os.walk(path):
+        if not os.path.isfile(os.path.join(path, "index.html")):
+            sys.exit(f"{path} has no index.html")
+        for root, dirs, files in os.walk(path):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
             for f in files:
                 if f.startswith("."):
                     continue
                 full = os.path.join(root, f)
-                tar.add(full, arcname=os.path.relpath(full, path))
+                tar.add(os.path.realpath(full), arcname=os.path.relpath(full, path))
     out = http("POST", f"{bee}/bzz", buf.getvalue(),
                {"Swarm-Postage-Batch-Id": batch, "Swarm-Deferred-Upload": "false",
                 "Swarm-Collection": "true", "Swarm-Index-Document": "index.html",
