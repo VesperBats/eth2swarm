@@ -24,7 +24,7 @@ const e2s = await load(readFileSync(wasmPath));
 // closed chain only, 2 the ended one only, 3 both), then 0xff, the owner, the period's
 // `block_summary_root` and the hashes of blocks FIRST..=FIRST+200.
 const fixture = new Uint8Array(readFileSync(`${repo}crates/wasm/tests/blocks1-store.bin`));
-const tagged = [[], [], [], []];
+const tagged = [[], [], [], [], []];
 let at = 0;
 while (fixture[at] !== 0xff) {
   const tag = fixture[at];
@@ -37,7 +37,10 @@ const owner = fixture.slice(at + 1, at + 21);
 const root = hex(fixture.slice(at + 21, at + 53));
 const hashes = [];
 for (let i = at + 53; i < fixture.length; i += 32) hashes.push(hex(fixture.slice(i, i + 32)));
+// The tip records' blocks, 200 to 203 above block 199, then a forged one's hash (tag 4).
+const tipHashes = hashes.splice(201);
 assert.equal(hashes.length, 201);
+assert.equal(tipHashes.length, 5);
 
 const FIRST = 24_000_030;
 const PERIOD = 1_700;
@@ -48,6 +51,7 @@ const stores = {
   open: new Map(tagged[0]),
   closed: new Map([...tagged[0], ...tagged[1], ...tagged[3]]),
   ended: new Map([...tagged[0], ...tagged[2], ...tagged[3]]),
+  head: new Map([...tagged[0], ...tagged[4]]),
 };
 
 /** A file's bytes, joined from its chunk tree in `chunks` (`GET /bytes`). */
@@ -325,4 +329,36 @@ test('a file is read at the size its root chunk proves, and refused above the ca
   forged[20] ^= 1;
   await assert.rejects(readFile(e2s, src(data, forged), ref, { max: 1 << 20 }, 'f'), VerifyError);
   await assert.rejects(readFile(e2s, src(data, null), ref, { max: 1 << 20 }, 'f'), Missing);
+});
+
+test('head blocks: tip records walked down by parent hash to the finalized block', async () => {
+  const r = reader(stores.head);
+  const top = { blockNumber: FIRST + 203, blockHash: tipHashes[3] };
+  const t = await r.tip(tipHashes[3]);
+  assert.equal(t.number, FIRST + 203);
+  assert.equal(t.by, 'tip');
+  assert.equal(t.parentHash, tipHashes[2]);
+  // Down to block 196: 203 to 200 by their tip records, 199 to 197 by their finalized
+  // records (no tip record, the hash matches), and 197's parent is 196's hash.
+  const stopAt = { number: FIRST + 196, hash: hashes[196] };
+  const { headers, reaches } = await r.tips(top, 20, stopAt);
+  assert.deepEqual(headers.map((h) => h.number), [203, 202, 201, 200, 199, 198, 197].map((i) => FIRST + i));
+  assert.ok(headers.every((h) => h.by === 'tip'));
+  assert.equal(reaches, true);
+  // Fewer than the way down: stops at the count, not reached.
+  const few = await r.tips(top, 3, stopAt);
+  assert.equal(few.headers.length, 3);
+  assert.equal(few.reaches, false);
+  // Another block's hash as the finalized one: the walk does not reach it.
+  const off = await r.tips(top, 20, { number: FIRST + 196, hash: hashes[195] });
+  assert.equal(off.reaches, false);
+});
+
+test('a tip record that is not the block of its hash is refused', async () => {
+  // Signed by the owner under the hash 0xf0…, holding block 203's header.
+  await assert.rejects(reader(stores.head).tip(tipHashes[4]), VerifyError);
+  // A walk that meets it stops with an error, never shows it.
+  await assert.rejects(reader(stores.head).tips({ blockNumber: FIRST + 203, blockHash: tipHashes[4] }, 5), VerifyError);
+  // None published: Missing.
+  await assert.rejects(reader(stores.open).tip(tipHashes[3]), Missing);
 });

@@ -42,21 +42,39 @@ publish a second copy under their own key.
    stepped back over like a missing one: the records of the last epochs of `P − 1` were
    signed by committee `P − 1`, so a reader stays current through the grace epoch, at
    most one epoch behind, and keeps the newest finalized header it verified.
-   **Head** (docs/explorer-live.md): the same holds for `optimistic:<s>`, whose signature
-   slot is not signed either. Its attested slot must be before `s` and at most 8 slots
-   before it (an honest update attests the block before `s`, further back only over missed
-   slots), and at least two thirds of the committee must have signed; a record that fails
-   this counts as missing (`Verifier::check_optimistic`).
 4. **Closed periods.** When blocks1 needs a period proof, it reads `summaries:<p>` for the
    period `p` of the finalized header it verified in step 3 (not the clock's period, which
    finality reaches only a few epochs in). It checks the finality update inside and the
    branch from `historical_summaries` to that update's finalized `state_root`. The list's
    length says which periods are closed, up to `p − 1`: the reader asks blocks1 only for
    period records that exist.
+5. **Head** (optional; docs/explorer-live.md, *Head blocks*). From the clock's slot `t` it
+   reads `optimistic:<s>` for `s = t, t − 1, …`, at most 8 slots, and takes the first that
+   verifies, without changing the light client (`Verifier::check_optimistic`,
+   `lc_check_optimistic`, `lc1.mjs` `head()`):
+   - its `signature_slot` is `s`, and `s` is not after the clock's slot;
+   - it is checked with the committee of `s`'s period: the current one, or the next one the
+     light client learned from `update:<P − 1>`; a slot of a period past those is stepped
+     back over (the head pauses for some minutes at a period start, until that update is
+     read);
+   - at least two thirds of the 512 members signed;
+   - its attested slot is before `s` and at most 8 slots before it. The signature slot is
+     not signed (step 3), so this bounds how old a head an update relabelled with a newer
+     slot can show;
+   - the attested header's execution branch verifies, giving the execution block number and
+     hash.
+   A record that is missing or fails these is stepped back over; a record not signed by the
+   owner at its address is an error, as in step 3. The records may be under another owner
+   than the rest of `lc1` (`ethswarm head` runs under the live dataset's key): the app's
+   configuration names it. **What it proves:** the newest head a sync-committee majority
+   signed, not finality: a reorg may still replace it. Blocks between `F` and this head are
+   shown as unfinalized, and only after the walk from it down to `F`'s hash (blocks1.md,
+   *`TipRecord`*). A wrong or old record stalls the head at most 8 slots back, or as old as
+   the bound above, and never passes a block that is not the head's chain as finalized.
 
 Every identifier follows from the clock, the anchor, the chain's parameters and what the
-reader has verified, so the reader never lists or probes, except the bounded step back in
-3, which absorbs a publisher that is a little late. `summaries:<p>` exists whenever a
+reader has verified, so the reader never lists or probes, except the bounded steps back in
+3 and 5, which absorb a publisher that is a little late. `summaries:<p>` exists whenever a
 finality record with a finalized header in `p` does: the publisher writes it first
 (*Publication*).
 
@@ -75,7 +93,8 @@ owned by the publisher's key (the explorer's key for the first publisher).
 | Bootstrap | `eth:<chain>:lc1:bootstrap:<p>` | 20 | `LightClientBootstrap` for the finalized header inside `summaries:<p>` | once, with `summaries:<p>` |
 
 Kinds share the byte space of the other datasets: block store 1–3, addr1 4–6 (7 and 8
-reserved by addr1's tip-index design), tx1 and blocks1 below 16.
+reserved by addr1's tip-index design), tx1 and blocks1 below 16, state1 21–26, and
+blocks1's tip record 27.
 
 **Changes from the plan's table.** The plan names finality and summaries records by slot.
 A finalized slot is not computable from the clock (finality can stall, and the checkpoint

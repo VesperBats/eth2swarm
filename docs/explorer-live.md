@@ -71,11 +71,16 @@ is not a bee-factory workaround.
   `explorer-m0.md`), and each node holds 4.06 M today. A live dataset writes about 1 M
   chunks a day (blocks1 0.52 M, tx1 0.11 M, addr1 0.34 M; the plan's table), so the cluster
   is full in about **four days**. Past one reserve the upload rate fell to 36 to 81 chunks a
-  second in M0, still above the 12 a second a live dataset needs. Before it reaches two
-  reserves the run stops, or bee-factory is rebuilt with only the live data.
-- **Resumable:** the follower keeps its state file and writes records ahead (plan,
-  *Resume*), so a run of days survives a restart, as the rule for runs over eight hours
-  asks.
+  second in M0, still above what a live dataset needs: 12 a second, plus about 6 a second
+  for the head publisher, which uploads every block's body and receipts before the
+  follower uploads them again (*Head blocks*, below). Before it reaches two reserves the run
+  stops, or bee-factory is rebuilt with only the live data.
+- **Restarts:** the follower keeps its state file and writes records ahead (plan,
+  *Resume*). While it follows it is a service, not a job under `long-jobs.md`; its catch-up
+  from block 26,562,205 (or after a long stop) is one, and whether it meets that rule is
+  for a `docs/runbook.md` step with its evidence, not this note. `head`'s catch-up is bounded
+  by construction: from at most 128 blocks below the finalized one, 384 blocks a step, each
+  saved.
 - **Postage:** bee-factory (`chainID` 1337) is exempt from `postage.md`'s owner questions;
   the batches are immutable, as everywhere.
 - **Where it runs:** zbox, like the five-day export, reading Erigon and the beacon node as
@@ -109,10 +114,15 @@ about 16 slots old.
 - **In order:** the publisher puts the tip records of every block from `F + 1` to `H`
   before `optimistic:<s>`, so an optimistic record existing means the blocks it names
   exist, and the reader never probes for a block.
-- **No double storage:** bodies and receipts are Swarm files, content-addressed. When the
-  block is finalized, the follower's normal `hdr:<n>` record references the same files; it
-  keeps their references from the tip step and uploads them once. Head following adds
-  about two chunks a block (the tip record and the optimistic record), about 14,400 a day.
+- **Stored once, uploaded twice:** bodies and receipts are Swarm files, content-addressed.
+  When the block is final, `follow` (a separate process with its own state) fetches it
+  again and uploads the same files under the same references, so Swarm keeps one copy of
+  their chunks, but both processes stamp and push them: the upload traffic for bodies and
+  receipts, most of blocks1's 0.52 M chunks a day, doubles (*Capacity*, above). Whether the
+  second stamp takes a second slot of the batch was not counted; both upload through the
+  same node (worker1, Bee 2.8.3), whose stamp store keys a stamp by batch and chunk. Head
+  following stores about two chunks a block of its own (the tip record and the optimistic
+  record), about 14,400 a day.
 - **Publisher:** `ethswarm head` (`src/head.rs`) asks the beacon node for
   `/eth/v1/beacon/light_client/optimistic_update` every two seconds, checks each new update
   with its own light client (started from the node's finalized block and the update of
@@ -129,8 +139,15 @@ about 16 slots old.
   (the app's config names it as the head's owner), not `lc1`'s: they are new identifiers,
   and the reader checks an optimistic update with the light client it already synced from
   `lc1`'s records, whoever published it.
-- **Postage:** the tip records, bodies and receipts are stamped on the live blocks1 batch,
-  whose later `hdr:<n>` upload stores the same bodies and receipts again.
+- **Postage:** on bee-factory the tip records, the optimistic records, bodies and receipts
+  are stamped on the live blocks1 batch, whose later `hdr:<n>` upload stores the same bodies
+  and receipts again. Whether the head records keep sharing blocks1's batch on mainnet or
+  get their own (`postage.md`: one index per batch) is owner decision 4 below. `head` stops
+  putting at `--max-fill`, as `follow` does, and records every batch it stamped with in
+  `head.json`.
+- **Stops and restarts:** one `head` per state directory (`head.lock`); Ctrl-C is seen
+  between blocks; a failed step waits a poll before the next. The walk down from the head
+  reads hashes only, then fetches and puts one block at a time, oldest first.
 
 ### What the app reads and verifies
 
@@ -140,9 +157,13 @@ about 16 slots old.
    (`lc1.mjs`, `head()`; the module's `lc_check_optimistic`, Rust's
    `Verifier::check_optimistic`, which leaves the light client unchanged).
 2. **Blocks above `F`** (`blocks1.mjs`, `tip()` and `tips()`): read `tip:<hash of H>`, check that the header hashes to it, then
-   follow `parent_hash` down to `F + 1`, whose parent must be `F`'s verified hash. About 80
-   to 95 reads, one chunk each, run eight at a time; the home page needs only the newest
-   ten, and a block page the blocks from `H` down to its own.
+   follow `parent_hash` down to `F + 1`, whose parent must be `F`'s verified hash. The reads
+   are a chain, one after the other (each hash comes from the record above): about 80 to 95
+   reads of one chunk each from the head to `F`, 4 to 10 seconds at 50 to 100 ms a read.
+   The home page needs only the newest ten; a block page the blocks from `H` down to its
+   own, and the app keeps the walk between refreshes. A tip record that also carried a few
+   ancestors' hashes would let the reads run in parallel; that is a change of kind 27's
+   layout, left to the app's measurements.
 3. **At a period boundary** the head pauses for some minutes: an update signed in period
    `P` needs `P`'s committee, which the reader learns from `update:<P − 1>`, published one
    epoch after `P` starts (plus the upload's delay). Until then `head()` finds no record it
@@ -177,7 +198,9 @@ about 16 slots old.
    app.
 2. **Head:** spec changes in `lc1.md` (optimistic records) and `blocks1.md` (tip records),
    the publisher loop, the readers in the verifier crate and wasm, the app's head view.
-   Tested on bee-factory against mainnet's head, and a reorg test on Anvil as M10 plans.
+   Tested on bee-factory against mainnet's head; reorgs, a long stop, a failed put and a
+   restart in `src/head.rs`'s tests on a made-up chain, in place of the Anvil test M10
+   plans.
 
 Each step is a PR into `feature/explorer-week`; the app's view parts are coordinated with
 the explorer web app's own work (M8).
@@ -186,9 +209,17 @@ the explorer web app's own work (M8).
 
 1. **Finalized updates:** a live dataset beside the fixed five days, as above
    (recommended), or the rolling window (M11) first, so that old blocks expire and a run
-   never fills the cluster.
+   never fills the cluster. *Answered 2026-12-05 in the project thread:* "Please do." to the
+   live updates, with the goal that a colleague sees current data on Monday that they can
+   verify in the browser; to be confirmed in writing on PR 103.
 2. **Head:** head blocks through optimistic updates and tip records now, with tx search and
    address history for head blocks later (recommended), the whole of M10 now (tx1 and addr1
-   tip indexes too), or finalized only.
+   tip indexes too), or finalized only. *Answered 2026-12-05 in the project thread:* "Can
+   you add all that now?", after the freshest block time, even unverified, was asked for:
+   head blocks now, the rest of M10 later; to be confirmed in writing on PR 103. This answers the
+   plan's owner decision 7 (`explorer-follower-plan.md`).
 3. **On bee-factory, after about four days:** stop the live run, or rebuild bee-factory
    with only the live data and keep going.
+4. **The head records' batch on mainnet:** the live blocks1 batch, as on bee-factory (the
+   head records are blocks1's and `lc1`'s newest blocks, under the live key), or a batch of
+   their own, short-lived, as `postage.md` asks of a separate index.

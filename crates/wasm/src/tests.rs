@@ -12,6 +12,9 @@ use k256::ecdsa::SigningKey;
 
 const ROOT_1925: &str = "0x3a7148994e64106d40403b4639a49f6a8f1da5cec1b26051ec38459c73666839";
 const FULU: [u8; 4] = [6, 0, 0, 0];
+/// The anchor of the head's light client: a finalized block of period 1,929.
+const ROOT_1929: &str = "0x8fca0358556a29306b47583d45af54a87f230875c810282a7586a8ba676ccd3d";
+const OPTIMISTIC_SLOT: u64 = 15_805_532;
 
 fn testdata(name: &str) -> Vec<u8> {
     std::fs::read(format!(
@@ -74,6 +77,7 @@ fn objects() -> Objects {
 /// Every SOC of the walk, `(address, wire)`, in a fixed order.
 fn socs() -> Vec<(B256, Vec<u8>)> {
     let o = objects();
+    let optimistic = testdata("optimistic-mainnet-15805532.ssz");
     let records = [
         (Kind::Bootstrap, 1925, &o.bootstrap),
         (Kind::Update, 1925, &o.updates[0]),
@@ -83,6 +87,11 @@ fn socs() -> Vec<(B256, Vec<u8>)> {
         // Mislabelled: period 1,925's bootstrap filed under 1,926 (the Node test's anchor
         // whose period is not its block's).
         (Kind::Bootstrap, 1926, &o.bootstrap),
+        // The head (docs/explorer-live.md): the optimistic update signed at slot
+        // 15,805,532, and the same one filed under the next slot, which a reader steps
+        // back over.
+        (Kind::Optimistic, OPTIMISTIC_SLOT, &optimistic),
+        (Kind::Optimistic, OPTIMISTIC_SLOT + 1, &optimistic),
     ];
     records
         .into_iter()
@@ -206,6 +215,44 @@ fn walks_from_the_anchor_to_the_summaries_through_the_exports() {
     let sum = json(unsafe { lc_check_summaries(h, 1927, s.as_ptr(), s.len()) });
     assert_eq!(sum["summaries"], 1927 - 758);
     assert!(call(unsafe { lc_check_summaries(h, 1928, s.as_ptr(), s.len()) }).is_err());
+    call(lc_drop(h)).unwrap();
+}
+
+#[test]
+fn checks_an_optimistic_record_through_the_exports() {
+    let socs = socs();
+    let owner = owner();
+    let read = |i: usize, key: u64| {
+        let id = call(lc1_identifier(1, Kind::Optimistic as u8, key)).unwrap();
+        let address = call(unsafe { soc_address(id.as_ptr(), owner.as_ptr()) }).unwrap();
+        let (a, wire) = &socs[i];
+        assert_eq!(a.as_slice(), &address[..]);
+        let payload = call(unsafe {
+            verify_soc(wire.as_ptr(), wire.len(), address.as_ptr(), owner.as_ptr())
+        })
+        .unwrap();
+        object_of(&payload, Kind::Optimistic, key, &[])
+    };
+    let root: B256 = ROOT_1929.parse().unwrap();
+    let boot = testdata("bootstrap-mainnet-0x8fca0358.ssz");
+    let h = call(unsafe { lc_bootstrap(1, root.as_ptr(), boot.as_ptr(), boot.len()) }).unwrap();
+    let h = u32::from_le_bytes(h.try_into().unwrap());
+    let now = OPTIMISTIC_SLOT + 8;
+
+    let u = read(6, OPTIMISTIC_SLOT);
+    let o = json(unsafe { lc_check_optimistic(h, OPTIMISTIC_SLOT, now, u.as_ptr(), u.len()) });
+    assert_eq!(o["signatureSlot"], OPTIMISTIC_SLOT);
+    assert_eq!(o["attestedSlot"], OPTIMISTIC_SLOT - 1);
+    assert_eq!(o["blockNumber"], 26_565_361);
+    assert!(o["participants"].as_u64().unwrap() * 3 >= 512 * 2);
+    // Checked without changing the light client.
+    assert_eq!(json(lc_state(h))["period"], 1929);
+
+    // Filed under the next slot: refused.
+    let u = read(7, OPTIMISTIC_SLOT + 1);
+    let err =
+        call(unsafe { lc_check_optimistic(h, OPTIMISTIC_SLOT + 1, now, u.as_ptr(), u.len()) });
+    assert!(err.unwrap_err().contains("holds an update signed at slot"));
     call(lc_drop(h)).unwrap();
 }
 

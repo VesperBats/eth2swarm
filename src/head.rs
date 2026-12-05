@@ -28,6 +28,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tokio::sync::watch;
+
 use alloy::eips::{BlockId, BlockNumberOrTag};
 use alloy::primitives::B256;
 use alloy::providers::Provider;
@@ -79,6 +81,8 @@ pub struct HeadArgs {
     pub batch: Option<B256>,
     pub poll: Duration,
     pub concurrency: usize,
+    /// Stop putting once the batch's fullest bucket is this full (as `follow --max-fill`).
+    pub max_fill: f64,
     pub grace_days: u64,
     pub slot_secs: u64,
 }
@@ -97,6 +101,9 @@ pub struct State {
     /// slot (more signatures), which would make a second version of a write-once SOC.
     #[serde(default)]
     pub pending: Option<(B256, alloy::primitives::Bytes)>,
+    /// Every batch the records were stamped with (`.claude/agent/postage.md`, rule 3).
+    #[serde(default)]
+    pub batches: Vec<B256>,
 }
 
 impl State {
@@ -121,11 +128,27 @@ fn load(dir: &Path) -> Result<Option<State>> {
 }
 
 fn save(dir: &Path, s: &State) -> Result<()> {
-    let p = state_path(dir);
-    let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
-    std::fs::File::open(&tmp)?.sync_all()?;
-    std::fs::rename(&tmp, &p).with_context(|| format!("writing {}", p.display()))
+    crate::addr::io::write_atomic(&state_path(dir), &serde_json::to_vec_pretty(s)?)
+}
+
+/// One `ethswarm head` per state directory: two would keep two `last_slot`s and could put
+/// two versions of one slot's optimistic record.
+struct StateLock(#[allow(dead_code)] std::fs::File);
+
+impl StateLock {
+    fn acquire(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let path = dir.join("head.lock");
+        let f =
+            std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+        f.try_lock().map_err(|_| {
+            anyhow::anyhow!(
+                "another ethswarm head holds {} (one per state directory)",
+                path.display()
+            )
+        })?;
+        Ok(Self(f))
+    }
 }
 
 /// A light client the publisher checks updates with. Started from the beacon node's
@@ -174,50 +197,119 @@ struct Tip {
     receipts: Vec<u8>,
 }
 
-/// Block `number` with its receipts, if the node's block of that number has hash `hash`
-/// (any hash when `None`; else `None` is returned: the node is behind, or on another
-/// branch, and the next update tells).
-async fn tip<P: Provider>(provider: &P, number: u64, hash: Option<B256>) -> Result<Option<Tip>> {
-    let quick = provider
-        .get_block_by_number(BlockNumberOrTag::Number(number))
-        .await
-        .with_context(|| format!("querying block {number}"))?;
-    let Some(quick) = quick else {
-        return Ok(None);
-    };
-    if hash.is_some_and(|h| quick.header.hash != h) {
-        return Ok(None);
+/// Where a step reads blocks: the execution node (tests: a made-up chain).
+trait Blocks {
+    /// The hash and parent hash of the node's block `n`, if it has one: the cheap lookup a
+    /// walk is made of.
+    async fn hash_at(&self, n: u64) -> Result<Option<(B256, B256)>>;
+    /// Block `n` with its receipts, checked, if the node's block of that number has hash
+    /// `hash` (else `None`: the node is behind, or on another branch, and the next update
+    /// tells).
+    async fn tip(&self, n: u64, hash: B256) -> Result<Option<Tip>>;
+}
+
+/// Where a step puts what it publishes: a Bee node (tests: memory).
+trait Out {
+    /// A block's body and receipts, then its tip record.
+    async fn put_tip(&self, chain_id: u64, t: Tip) -> Result<()>;
+    async fn put_record(&self, id: B256, payload: Vec<u8>) -> Result<()>;
+}
+
+struct Node<'a, P>(&'a P);
+
+impl<P: Provider> Blocks for Node<'_, P> {
+    async fn hash_at(&self, n: u64) -> Result<Option<(B256, B256)>> {
+        Ok(self
+            .0
+            .get_block_by_number(BlockNumberOrTag::Number(n))
+            .await
+            .with_context(|| format!("querying block {n}"))?
+            .map(|b| (b.header.hash, b.header.parent_hash)))
     }
-    let b = crate::chain::fetch_verified_block(provider, number).await?;
-    if b.hash != quick.header.hash {
-        return Ok(None);
+
+    async fn tip(&self, number: u64, hash: B256) -> Result<Option<Tip>> {
+        let provider = self.0;
+        let b = crate::chain::fetch_verified_block(provider, number).await?;
+        if b.hash != hash {
+            return Ok(None);
+        }
+        ensure!(b.aura.is_none(), "block {number} is sealed by AuRa");
+        let rs = provider
+            .get_block_receipts(BlockId::hash(hash))
+            .await
+            .with_context(|| format!("querying receipts of block {number}"))?
+            .with_context(|| format!("no receipts for block {number}"))?;
+        let rs: Vec<_> = rs
+            .iter()
+            .map(|r| r.inner.clone().into_primitives_receipt())
+            .collect();
+        // The root check, as blocks1's publisher does for a final block.
+        receipts::check(&b.header, &rs)?;
+        let body = alloy::rlp::encode(&b.body);
+        let receipts = receipts::encode(&rs);
+        Ok(Some(Tip {
+            number,
+            hash,
+            record: TipRecord {
+                header: b.header,
+                body_ref: file_reference(&body),
+                receipts_ref: file_reference(&receipts),
+            },
+            body,
+            receipts,
+        }))
     }
-    let hash = b.hash;
-    ensure!(b.aura.is_none(), "block {number} is sealed by AuRa");
-    let rs = provider
-        .get_block_receipts(BlockId::hash(hash))
-        .await
-        .with_context(|| format!("querying receipts of block {number}"))?
-        .with_context(|| format!("no receipts for block {number}"))?;
-    let rs: Vec<_> = rs
-        .iter()
-        .map(|r| r.inner.clone().into_primitives_receipt())
-        .collect();
-    // The root check, as blocks1's publisher does for a final block.
-    receipts::check(&b.header, &rs)?;
-    let body = alloy::rlp::encode(&b.body);
-    let receipts = receipts::encode(&rs);
-    Ok(Some(Tip {
-        number,
-        hash,
-        record: TipRecord {
-            header: b.header,
-            body_ref: file_reference(&body),
-            receipts_ref: file_reference(&receipts),
-        },
-        body,
-        receipts,
-    }))
+}
+
+impl Out for Sink {
+    async fn put_tip(&self, chain_id: u64, t: Tip) -> Result<()> {
+        let mut w = self.writer(self.stamp(None).await?);
+        w.put(Object::File {
+            reference: t.record.body_ref,
+            data: t.body,
+        })
+        .await?;
+        w.put(Object::File {
+            reference: t.record.receipts_ref,
+            data: t.receipts,
+        })
+        .await?;
+        w.finish().await?;
+        Sink::put_record(self, tip_id(chain_id, &t.hash), t.record.encode()?).await
+    }
+
+    async fn put_record(&self, id: B256, payload: Vec<u8>) -> Result<()> {
+        Sink::put_record(self, id, payload).await
+    }
+}
+
+/// Ctrl-C, watched for the whole run: a step looks at it between blocks. A second one stops
+/// at once (a restart redoes what was cut off; records are written once).
+fn ctrl_c_watch(tx: watch::Sender<bool>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        let mut signals =
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!("head: Ctrl-C cannot be caught ({e}); stop it with a kill");
+                    return;
+                }
+            };
+        #[cfg(unix)]
+        let mut next = async || signals.recv().await.is_some();
+        #[cfg(not(unix))]
+        let next = async || tokio::signal::ctrl_c().await.is_ok();
+        if !next().await {
+            return;
+        }
+        tracing::info!("head: stopping after the block being put; Ctrl-C again stops at once");
+        let _ = tx.send(true);
+        if next().await {
+            tracing::warn!("head: stopped at once");
+            std::process::exit(130);
+        }
+    })
 }
 
 pub async fn cli<P: Provider + Clone + 'static>(
@@ -226,7 +318,7 @@ pub async fn cli<P: Provider + Clone + 'static>(
     signer: &PrivateKeySigner,
     args: HeadArgs,
 ) -> Result<()> {
-    std::fs::create_dir_all(&args.state)?;
+    let _lock = StateLock::acquire(&args.state)?;
     let chain_id = provider.get_chain_id().await?;
     let owner = format!("{:#x}", signer.address());
     let mut state = match load(&args.state)? {
@@ -265,71 +357,73 @@ pub async fn cli<P: Provider + Clone + 'static>(
         args.slot_secs,
     )
     .await?;
-    let sink = Sink::bee(
+    let sink = Sink::bee_with_fill_limit(
         bee.clone(),
         Arc::new(stamps),
         signer.clone(),
         args.concurrency,
+        args.max_fill,
     );
+    crate::addr::stamps::record_batches(&mut state.batches, [batch]);
+    save(&args.state, &state)?;
     let mut client = Client::start(&beacon, &spec).await?;
-    tracing::info!(%owner, chain_id, last_slot = ?state.last_slot, "head: following");
+    tracing::info!(%owner, chain_id, %batch, last_slot = ?state.last_slot, "head: following");
+    let (stop_tx, mut stop) = watch::channel(false);
+    let watching = ctrl_c_watch(stop_tx);
     let mut tries = Tries::default();
     let mut tick = tokio::time::interval(args.poll);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let blocks = Node(provider);
     loop {
         tokio::select! {
             _ = tick.tick() => {}
-            _ = tokio::signal::ctrl_c() => {
-                tracing::info!("head: stopped");
-                return Ok(());
-            }
+            _ = stop.changed() => {}
+        }
+        if *stop.borrow() {
+            break;
         }
         if let Err(e) = step(
+            &blocks,
             provider,
             &beacon,
             &mut client,
             &sink,
-            &args,
+            &args.state,
             &mut state,
             &mut tries,
+            &stop,
         )
         .await
         {
-            // A failed step publishes nothing it has not saved; the next tick tries again.
+            // A failed step publishes nothing it has not saved. The next one waits a poll,
+            // also when the step took longer than one (a Bee node down, a full batch).
             tracing::warn!("head: {e:#}");
+            tokio::select! {
+                _ = tokio::time::sleep(args.poll) => {}
+                _ = stop.changed() => {}
+            }
+            tick.reset();
         }
     }
+    watching.abort();
+    tracing::info!("head: stopped");
+    Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn step<P: Provider>(
+    blocks: &impl Blocks,
     provider: &P,
     beacon: &BeaconApi,
     client: &mut Client,
-    sink: &Sink,
-    args: &HeadArgs,
+    out: &impl Out,
+    dir: &Path,
     state: &mut State,
     tries: &mut Tries,
+    stop: &watch::Receiver<bool>,
 ) -> Result<()> {
     let pending_for = Duration::from_secs(PENDING_SLOTS * client.spec.seconds_per_slot);
-    if let Some((id, payload)) = state.pending.clone() {
-        let slot = state.last_slot.unwrap_or_default();
-        match sink.put_record(id, payload.to_vec()).await {
-            Ok(()) => tries.pending = None,
-            Err(e) if tries.pending.get_or_insert_with(Instant::now).elapsed() < pending_for => {
-                return Err(e.context(format!(
-                    "putting the saved optimistic record of slot {slot} again"
-                )));
-            }
-            Err(e) => {
-                // Readers step back over a missing slot (`lc1.mjs`, `head()`); the next
-                // slot's record replaces it.
-                tracing::error!("head: the optimistic record of slot {slot} is lost: {e:#}");
-                tries.pending = None;
-            }
-        }
-        state.pending = None;
-        save(&args.state, state)?;
-    }
+    put_pending(out, dir, state, tries, pending_for).await?;
     let ssz = beacon.optimistic_update().await?;
     let s = client.verifier.optimistic_signature_slot(&ssz)?;
     if state.last_slot.is_some_and(|l| s <= l) {
@@ -370,72 +464,16 @@ async fn step<P: Provider>(
         .context("the execution node has no finalized block")?
         .header
         .number;
-
-    // Down from the head to a block already published, or `BELOW_FINAL` below the
-    // finalized one. Further than `MAX_WALK`: caught up from below instead (`catch_up`).
     let floor = finalized.saturating_sub(BELOW_FINAL);
-    let base = state.tips.back().copied().filter(|(n, _)| *n >= floor);
-    let from = base.map_or(floor, |(n, _)| n);
-    if number > from + MAX_WALK {
-        return catch_up(
-            provider,
-            sink,
-            args,
-            state,
-            floor,
-            from,
-            base.map(|(_, h)| h),
-        )
-        .await;
-    }
-    let mut chain = Vec::new();
-    let (mut n, mut h) = (number, hash);
-    while n > floor && !state.has(&h) {
-        if number - n >= 2 * MAX_WALK {
-            // The tips from here up are on a branch the head left (a deep reorg, or a
-            // catch-up on a branch the execution node later left): the walk passed their
-            // numbers with other hashes. Those below stay; the next step goes on from them,
-            // and `catch_up` drops at once those of them off the node's chain. Below the
-            // floor none is used again, and `REMEMBER` lets them go.
-            state.tips.retain(|(m, _)| *m < n);
-            save(&args.state, state)?;
-            anyhow::bail!(
-                "the head {number} does not meet the blocks published below it within \
-                 {} blocks: dropping the tip records from block {n} up",
-                2 * MAX_WALK
-            );
-        }
-        let Some(t) = tip(provider, n, Some(h)).await? else {
-            tracing::debug!(n, %h, "head: the execution node does not have it yet");
-            return Ok(());
-        };
-        h = t.record.header.parent_hash;
-        n -= 1;
-        chain.push(t);
-    }
-
-    // Oldest first: a tip record only after its parent's, and all before the optimistic
-    // record that leads to them.
-    for t in chain.into_iter().rev() {
-        put_tip(sink, state, t).await?;
-        // Saved after each block, so a restart does not put again what is published.
-        save(&args.state, state)?;
+    if publish_tips(blocks, out, dir, state, floor, number, hash, stop).await? != Reached::Head {
+        return Ok(());
     }
     let p = Publication::new(&client.spec, Kind::Optimistic, s, o.attested.slot, &ssz)?;
     ensure!(
         p.files.is_empty(),
         "an optimistic update too large for one SOC"
     );
-    // Saved before it is put: a restart never builds a second record for this slot.
-    state.last_slot = Some(s);
-    state.pending = Some((p.identifier, p.payload.clone().into()));
-    save(&args.state, state)?;
-    if let Err(e) = sink.put_record(p.identifier, p.payload).await {
-        tries.pending = Some(Instant::now());
-        return Err(e.context(format!("putting the optimistic record of slot {s}")));
-    }
-    state.pending = None;
-    save(&args.state, state)?;
+    put_optimistic(out, dir, state, tries, s, p.identifier, p.payload).await?;
     tracing::info!(
         slot = s,
         block = number,
@@ -447,61 +485,188 @@ async fn step<P: Provider>(
     Ok(())
 }
 
-/// Stores a block's body and receipts, then its tip record, and remembers it.
-async fn put_tip(sink: &Sink, state: &mut State, t: Tip) -> Result<()> {
-    let mut w = sink.writer(sink.stamp(None).await?);
-    w.put(Object::File {
-        reference: t.record.body_ref,
-        data: t.body,
-    })
-    .await?;
-    w.put(Object::File {
-        reference: t.record.receipts_ref,
-        data: t.receipts,
-    })
-    .await?;
-    w.finish().await?;
-    sink.put_record(tip_id(state.chain_id, &t.hash), t.record.encode()?)
+/// Puts the optimistic record a run saved but did not put, unchanged. An error while it is
+/// retried, for [`PENDING_SLOTS`] slots: readers step back over a missing slot
+/// (`lc1.mjs`, `head()`), and after that the next slot's record replaces it.
+async fn put_pending(
+    out: &impl Out,
+    dir: &Path,
+    state: &mut State,
+    tries: &mut Tries,
+    pending_for: Duration,
+) -> Result<()> {
+    let Some((id, payload)) = state.pending.clone() else {
+        return Ok(());
+    };
+    let slot = state.last_slot.unwrap_or_default();
+    match out.put_record(id, payload.to_vec()).await {
+        Ok(()) => tries.pending = None,
+        Err(e) if tries.pending.get_or_insert_with(Instant::now).elapsed() < pending_for => {
+            return Err(e.context(format!(
+                "putting the saved optimistic record of slot {slot} again"
+            )));
+        }
+        Err(e) => {
+            tracing::error!("head: the optimistic record of slot {slot} is lost: {e:#}");
+            tries.pending = None;
+        }
+    }
+    state.pending = None;
+    save(dir, state)
+}
+
+/// Saves the record before it is put: a restart never builds a second record for slot `s`
+/// (the source may serve another update for it), it puts this one again.
+async fn put_optimistic(
+    out: &impl Out,
+    dir: &Path,
+    state: &mut State,
+    tries: &mut Tries,
+    s: u64,
+    id: B256,
+    payload: Vec<u8>,
+) -> Result<()> {
+    state.last_slot = Some(s);
+    state.pending = Some((id, payload.clone().into()));
+    save(dir, state)?;
+    if let Err(e) = out.put_record(id, payload).await {
+        tries.pending = Some(Instant::now());
+        return Err(e.context(format!("putting the optimistic record of slot {s}")));
+    }
+    state.pending = None;
+    save(dir, state)
+}
+
+/// How far [`publish_tips`] got.
+#[derive(Debug, PartialEq, Eq)]
+enum Reached {
+    /// Every block up to the head has its tip record: its optimistic record may follow.
+    Head,
+    /// Not yet: the node does not have the head's chain (yet), a catch-up step, or a stop.
+    NotYet,
+}
+
+/// Tip records of every block from the last one published (or `BELOW_FINAL` below the
+/// finalized one, `floor`) up to block `number`, hash `hash`, oldest first, one block
+/// fetched and put at a time, the state saved after each. Further than `MAX_WALK`: caught
+/// up from below instead ([`catch_up`]).
+#[allow(clippy::too_many_arguments)]
+async fn publish_tips(
+    blocks: &impl Blocks,
+    out: &impl Out,
+    dir: &Path,
+    state: &mut State,
+    floor: u64,
+    number: u64,
+    hash: B256,
+    stop: &watch::Receiver<bool>,
+) -> Result<Reached> {
+    let base = state.tips.back().copied().filter(|(n, _)| *n >= floor);
+    let from = base.map_or(floor, |(n, _)| n);
+    if number > from + MAX_WALK {
+        catch_up(
+            blocks,
+            out,
+            dir,
+            state,
+            floor,
+            from,
+            base.map(|(_, h)| h),
+            stop,
+        )
         .await?;
-    state.tips.push_back((t.number, t.hash));
+        return Ok(Reached::NotYet);
+    }
+    // Down by hash alone, the cheap lookup, to a block published or the floor.
+    let mut down = Vec::new();
+    let (mut n, mut h) = (number, hash);
+    while n > floor && !state.has(&h) {
+        if number - n >= 2 * MAX_WALK {
+            // The tips from here up are on a branch the head left (a deep reorg, or a
+            // catch-up on a branch the execution node later left): the walk passed their
+            // numbers with other hashes. Those below stay; the next step goes on from them,
+            // and `catch_up` drops at once those of them off the node's chain. Below the
+            // floor none is used again, and `REMEMBER` lets them go.
+            state.tips.retain(|(m, _)| *m < n);
+            save(dir, state)?;
+            anyhow::bail!(
+                "the head {number} does not meet the blocks published below it within \
+                 {} blocks: dropping the tip records from block {n} up",
+                2 * MAX_WALK
+            );
+        }
+        match blocks.hash_at(n).await? {
+            Some((got, parent)) if got == h => {
+                down.push((n, h));
+                h = parent;
+                n -= 1;
+            }
+            _ => {
+                tracing::debug!(n, %h, "head: the execution node does not have it yet");
+                return Ok(Reached::NotYet);
+            }
+        }
+    }
+    // Oldest first: a tip record only after its parent's, and all before the optimistic
+    // record that leads to them.
+    for (n, h) in down.into_iter().rev() {
+        if *stop.borrow() {
+            return Ok(Reached::NotYet);
+        }
+        let Some(t) = blocks.tip(n, h).await? else {
+            return Ok(Reached::NotYet);
+        };
+        put_tip(out, dir, state, t).await?;
+    }
+    Ok(Reached::Head)
+}
+
+/// Puts a block's tip record, remembers it and saves: a restart does not put again what is
+/// published.
+async fn put_tip(out: &impl Out, dir: &Path, state: &mut State, t: Tip) -> Result<()> {
+    let (number, hash) = (t.number, t.hash);
+    out.put_tip(state.chain_id, t).await?;
+    state.tips.push_back((number, hash));
     while state.tips.len() > REMEMBER {
         state.tips.pop_front();
     }
-    Ok(())
+    save(dir, state)
 }
 
 /// Tip records for the `MAX_WALK` blocks after `from`, by number, each the child of the one
 /// before (of `parent`, the hash of `from`, when known), and no optimistic record: the
 /// head is too far above to walk down to them in one step. A later step goes on from the
 /// last of them, and the walk down from the head meets them once they are close.
-async fn catch_up<P: Provider>(
-    provider: &P,
-    sink: &Sink,
-    args: &HeadArgs,
+#[allow(clippy::too_many_arguments)]
+async fn catch_up(
+    blocks: &impl Blocks,
+    out: &impl Out,
+    dir: &Path,
     state: &mut State,
     floor: u64,
     from: u64,
     mut parent: Option<B256>,
+    stop: &watch::Receiver<bool>,
 ) -> Result<()> {
     for n in from + 1..=from + MAX_WALK {
-        let Some(t) = tip(provider, n, None).await? else {
+        if *stop.borrow() {
+            return Ok(());
+        }
+        let Some((h, p_hash)) = blocks.hash_at(n).await? else {
             break;
         };
         if let Some(p) = parent
-            && t.record.header.parent_hash != p
+            && p_hash != p
         {
             // A reorg under the last tips: drop those the execution node holds another
             // block for, down to the floor, and the next step goes on from the newest
             // left. A number the node does not answer for stops it, dropping nothing more.
             let mut checked = Ok(());
-            while let Some(&(m, h)) = state.tips.back()
+            while let Some(&(m, mh)) = state.tips.back()
                 && m >= floor
             {
-                match provider
-                    .get_block_by_number(BlockNumberOrTag::Number(m))
-                    .await
-                {
-                    Ok(Some(b)) if b.header.hash != h => state.tips.pop_back(),
+                match blocks.hash_at(m).await {
+                    Ok(Some((got, _))) if got != mh => state.tips.pop_back(),
                     Ok(_) => break,
                     Err(e) => {
                         checked = Err(e);
@@ -509,26 +674,398 @@ async fn catch_up<P: Provider>(
                     }
                 };
             }
-            save(&args.state, state)?;
+            save(dir, state)?;
             checked?;
-            match state.tips.back() {
-                Some((m, _)) if *m >= floor => anyhow::bail!(
-                    "block {n} is not the child of the last tip record: going on from block {m}"
-                ),
-                _ => anyhow::bail!(
-                    "block {n} is not the child of the last tip record: going on from block \
-                     {floor}"
-                ),
-            }
+            let go_on = match state.tips.back() {
+                Some((m, _)) if *m >= floor => *m,
+                _ => floor,
+            };
+            anyhow::bail!(
+                "block {n} is not the child of the last tip record: going on from block {go_on}"
+            );
         }
-        parent = Some(t.hash);
-        put_tip(sink, state, t).await?;
-        // Saved after each block, so a restart does not put again what is published.
-        save(&args.state, state)?;
+        let Some(t) = blocks.tip(n, h).await? else {
+            break;
+        };
+        parent = Some(h);
+        put_tip(out, dir, state, t).await?;
     }
     tracing::info!(
         to = state.tips.back().map(|(n, _)| *n),
         "head: catching up below the head"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloy::consensus::Header;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// A made-up chain the node serves: block number to header.
+    #[derive(Default)]
+    struct Made(Mutex<HashMap<u64, Header>>);
+
+    impl Made {
+        /// Blocks `from..=to`, children of the node's block `from - 1` (or of `0xaa…`);
+        /// `salt` tells branches apart.
+        fn extend(&self, from: u64, to: u64, salt: u8) {
+            let mut m = self.0.lock().unwrap();
+            for n in from..=to {
+                let parent = m
+                    .get(&(n - 1))
+                    .map_or(B256::repeat_byte(0xaa), |h| h.hash_slow());
+                let h = Header {
+                    number: n,
+                    parent_hash: parent,
+                    extra_data: vec![salt].into(),
+                    ..Default::default()
+                };
+                m.insert(n, h);
+            }
+            m.retain(|k, _| *k <= to);
+        }
+        fn hash(&self, n: u64) -> B256 {
+            self.0.lock().unwrap()[&n].hash_slow()
+        }
+    }
+
+    impl Blocks for Made {
+        async fn hash_at(&self, n: u64) -> Result<Option<(B256, B256)>> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .get(&n)
+                .map(|h| (h.hash_slow(), h.parent_hash)))
+        }
+        async fn tip(&self, n: u64, hash: B256) -> Result<Option<Tip>> {
+            let Some(header) = self.0.lock().unwrap().get(&n).cloned() else {
+                return Ok(None);
+            };
+            if header.hash_slow() != hash {
+                return Ok(None);
+            }
+            Ok(Some(Tip {
+                number: n,
+                hash,
+                record: TipRecord {
+                    header,
+                    body_ref: B256::ZERO,
+                    receipts_ref: B256::ZERO,
+                },
+                body: Vec::new(),
+                receipts: Vec::new(),
+            }))
+        }
+    }
+
+    /// What was put, in order; the puts from `fail_from` on fail.
+    #[derive(Default)]
+    struct Puts {
+        tips: Mutex<Vec<u64>>,
+        records: Mutex<Vec<(B256, Vec<u8>)>>,
+        fail_from: Mutex<Option<usize>>,
+    }
+
+    impl Puts {
+        fn fails(&self) -> bool {
+            let n = self.tips.lock().unwrap().len() + self.records.lock().unwrap().len();
+            self.fail_from.lock().unwrap().is_some_and(|f| n >= f)
+        }
+        fn tips(&self) -> Vec<u64> {
+            std::mem::take(&mut *self.tips.lock().unwrap())
+        }
+    }
+
+    impl Out for Puts {
+        async fn put_tip(&self, _chain_id: u64, t: Tip) -> Result<()> {
+            ensure!(!self.fails(), "Bee is down");
+            self.tips.lock().unwrap().push(t.number);
+            Ok(())
+        }
+        async fn put_record(&self, id: B256, payload: Vec<u8>) -> Result<()> {
+            ensure!(!self.fails(), "Bee is down");
+            self.records.lock().unwrap().push((id, payload));
+            Ok(())
+        }
+    }
+
+    fn dir(name: &str) -> PathBuf {
+        // In memory where there is one: a step saves after every block, synced.
+        let shm = Path::new("/dev/shm");
+        let root = if shm.is_dir() {
+            shm.to_path_buf()
+        } else {
+            std::env::temp_dir()
+        };
+        let d = root.join(format!("ethswarm-head-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn numbers(s: &State) -> Vec<u64> {
+        s.tips.iter().map(|(n, _)| *n).collect()
+    }
+
+    #[tokio::test]
+    async fn publishes_up_to_the_head_oldest_first_and_only_what_is_new() {
+        let (chain, out, d) = (Made::default(), Puts::default(), dir("new"));
+        let (_tx, stop) = watch::channel(false);
+        let mut state = State::default();
+        chain.extend(1, 10, 0);
+        // From the floor (5) up: 6 to 10.
+        let r = publish_tips(&chain, &out, &d, &mut state, 5, 10, chain.hash(10), &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        assert_eq!(out.tips(), vec![6, 7, 8, 9, 10]);
+        // Two more: only those.
+        chain.extend(11, 12, 0);
+        let r = publish_tips(&chain, &out, &d, &mut state, 5, 12, chain.hash(12), &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        assert_eq!(out.tips(), vec![11, 12]);
+        // Saved after each block.
+        assert_eq!(
+            numbers(&load(&d).unwrap().unwrap()),
+            (6..=12).collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reorg_publishes_the_new_branch_from_the_fork() {
+        let (chain, out, d) = (Made::default(), Puts::default(), dir("reorg"));
+        let (_tx, stop) = watch::channel(false);
+        let mut state = State::default();
+        chain.extend(1, 10, 0);
+        publish_tips(&chain, &out, &d, &mut state, 5, 10, chain.hash(10), &stop)
+            .await
+            .unwrap();
+        out.tips();
+        // 9 and 10 replaced, and 11 on top.
+        chain.extend(9, 11, 1);
+        let r = publish_tips(&chain, &out, &d, &mut state, 5, 11, chain.hash(11), &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        assert_eq!(out.tips(), vec![9, 10, 11]);
+    }
+
+    #[tokio::test]
+    async fn a_head_the_node_does_not_have_yet_publishes_nothing() {
+        let (chain, out, d) = (Made::default(), Puts::default(), dir("behind"));
+        let (_tx, stop) = watch::channel(false);
+        let mut state = State::default();
+        chain.extend(1, 10, 0);
+        let r = publish_tips(
+            &chain,
+            &out,
+            &d,
+            &mut state,
+            5,
+            11,
+            B256::repeat_byte(1),
+            &stop,
+        );
+        assert_eq!(r.await.unwrap(), Reached::NotYet);
+        // Another branch's head at a number the node has.
+        let r = publish_tips(
+            &chain,
+            &out,
+            &d,
+            &mut state,
+            5,
+            10,
+            B256::repeat_byte(1),
+            &stop,
+        );
+        assert_eq!(r.await.unwrap(), Reached::NotYet);
+        assert!(out.tips().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_put_keeps_what_was_published_and_a_restart_goes_on() {
+        let (chain, out, d) = (Made::default(), Puts::default(), dir("fail"));
+        let (_tx, stop) = watch::channel(false);
+        let mut state = State::default();
+        chain.extend(1, 10, 0);
+        *out.fail_from.lock().unwrap() = Some(2);
+        let r = publish_tips(&chain, &out, &d, &mut state, 5, 10, chain.hash(10), &stop);
+        assert!(r.await.is_err());
+        assert_eq!(out.tips(), vec![6, 7]);
+        // A restart from the saved state puts 8 to 10 only.
+        *out.fail_from.lock().unwrap() = None;
+        let mut state = load(&d).unwrap().unwrap();
+        assert_eq!(numbers(&state), vec![6, 7]);
+        let r = publish_tips(&chain, &out, &d, &mut state, 5, 10, chain.hash(10), &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        assert_eq!(out.tips(), vec![8, 9, 10]);
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_the_step_between_blocks() {
+        let (chain, out, d) = (Made::default(), Puts::default(), dir("stop"));
+        let (tx, stop) = watch::channel(false);
+        let mut state = State::default();
+        chain.extend(1, 10, 0);
+        tx.send(true).unwrap();
+        let r = publish_tips(&chain, &out, &d, &mut state, 5, 10, chain.hash(10), &stop);
+        assert_eq!(r.await.unwrap(), Reached::NotYet);
+        assert!(out.tips().is_empty());
+        let r = publish_tips(&chain, &out, &d, &mut state, 0, 1000, chain.hash(10), &stop);
+        assert_eq!(r.await.unwrap(), Reached::NotYet);
+        assert!(out.tips().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_long_stop_is_caught_up_from_below_and_a_reorg_under_it_dropped() {
+        let (chain, out, d) = (Made::default(), Puts::default(), dir("catch"));
+        let (_tx, stop) = watch::channel(false);
+        let mut state = State::default();
+        let top = 2 * MAX_WALK + 50;
+        chain.extend(1, top, 0);
+        let head = chain.hash(top);
+        // From the floor (0): two catch-up steps, then the walk meets them.
+        for k in 1..=2 {
+            let r = publish_tips(&chain, &out, &d, &mut state, 0, top, head, &stop);
+            assert_eq!(r.await.unwrap(), Reached::NotYet);
+            assert_eq!(state.tips.back().unwrap().0, k * MAX_WALK);
+        }
+        let r = publish_tips(&chain, &out, &d, &mut state, 0, top, head, &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        assert_eq!(out.tips(), (1..=top).collect::<Vec<_>>());
+
+        // A reorg 10 blocks under the last tips, and a head far above: the catch-up drops
+        // the 10 in one step and goes on from the fork.
+        let fork = top - 10;
+        let top2 = top + MAX_WALK + 20;
+        chain.extend(fork + 1, top2, 1);
+        let head2 = chain.hash(top2);
+        let r = publish_tips(&chain, &out, &d, &mut state, 0, top2, head2, &stop);
+        assert!(
+            r.await
+                .unwrap_err()
+                .to_string()
+                .contains(&format!("going on from block {fork}"))
+        );
+        assert_eq!(state.tips.back().unwrap().0, fork);
+        let r = publish_tips(&chain, &out, &d, &mut state, 0, top2, head2, &stop);
+        assert_eq!(r.await.unwrap(), Reached::NotYet);
+        let r = publish_tips(&chain, &out, &d, &mut state, 0, top2, head2, &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        assert_eq!(out.tips(), (fork + 1..=top2).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn a_walk_that_never_meets_the_tips_drops_those_it_passed() {
+        let (chain, out, d) = (Made::default(), Puts::default(), dir("deep"));
+        let (_tx, stop) = watch::channel(false);
+        // Tips 1 to 1000 (finality stalled at the floor, 0), then the node's chain forks
+        // at 400 and runs to 1300.
+        chain.extend(1, 1000, 0);
+        let mut state = State {
+            tips: (1..=1000).map(|n| (n, chain.hash(n))).collect(),
+            ..Default::default()
+        };
+        chain.extend(401, 1300, 1);
+        let r = publish_tips(
+            &chain,
+            &out,
+            &d,
+            &mut state,
+            0,
+            1300,
+            chain.hash(1300),
+            &stop,
+        );
+        let e = r.await.unwrap_err().to_string();
+        assert!(
+            e.contains("dropping the tip records from block 532 up"),
+            "{e}"
+        );
+        assert_eq!(state.tips.back().unwrap().0, 531);
+        // The next step's catch-up finds the fork and drops the rest in one step.
+        let r = publish_tips(
+            &chain,
+            &out,
+            &d,
+            &mut state,
+            0,
+            1300,
+            chain.hash(1300),
+            &stop,
+        );
+        assert!(
+            r.await
+                .unwrap_err()
+                .to_string()
+                .contains("going on from block 400")
+        );
+        assert_eq!(state.tips.back().unwrap().0, 400);
+        let r = publish_tips(
+            &chain,
+            &out,
+            &d,
+            &mut state,
+            0,
+            1300,
+            chain.hash(1300),
+            &stop,
+        );
+        assert_eq!(r.await.unwrap(), Reached::NotYet);
+        // A second catch-up step (785 to 1168), then the walk from the head.
+        for want in [Reached::NotYet, Reached::Head] {
+            let r = publish_tips(
+                &chain,
+                &out,
+                &d,
+                &mut state,
+                0,
+                1300,
+                chain.hash(1300),
+                &stop,
+            );
+            assert_eq!(r.await.unwrap(), want);
+        }
+        assert_eq!(out.tips(), (401..=1300).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn a_saved_optimistic_record_is_put_again_unchanged_then_given_up() {
+        let (out, d) = (Puts::default(), dir("pending"));
+        let mut state = State::default();
+        let mut tries = Tries::default();
+        let id = B256::repeat_byte(7);
+        // The first put fails: saved as pending, the slot marked done.
+        *out.fail_from.lock().unwrap() = Some(0);
+        let r = put_optimistic(&out, &d, &mut state, &mut tries, 9, id, vec![1, 2, 3]);
+        assert!(r.await.is_err());
+        let mut state = load(&d).unwrap().unwrap();
+        assert_eq!(state.last_slot, Some(9));
+        assert_eq!(state.pending, Some((id, vec![1, 2, 3].into())));
+        // A restart puts the same payload again.
+        *out.fail_from.lock().unwrap() = None;
+        let mut tries = Tries::default();
+        put_pending(&out, &d, &mut state, &mut tries, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(*out.records.lock().unwrap(), vec![(id, vec![1, 2, 3])]);
+        assert_eq!(load(&d).unwrap().unwrap().pending, None);
+        // Failing for longer than it is retried: given up, and the step goes on.
+        state.pending = Some((id, vec![4].into()));
+        *out.fail_from.lock().unwrap() = Some(0);
+        let r = put_pending(&out, &d, &mut state, &mut tries, Duration::from_secs(60));
+        assert!(r.await.is_err());
+        assert!(state.pending.is_some());
+        put_pending(&out, &d, &mut state, &mut tries, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(state.pending, None);
+    }
+
+    #[test]
+    fn one_publisher_per_state_directory() {
+        let d = dir("lock");
+        let _held = StateLock::acquire(&d).unwrap();
+        assert!(StateLock::acquire(&d).is_err());
+    }
 }

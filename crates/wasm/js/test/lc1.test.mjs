@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { load, hex, VerifyError } from '../e2s.mjs';
-import { sync, checkSummaries, readObject, KIND, Stale, Missing } from '../lc1.mjs';
+import { sync, checkSummaries, readObject, head, KIND, Stale, Missing } from '../lc1.mjs';
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 const wasmPath = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm`;
@@ -34,7 +34,7 @@ while (fixture.length - at > 20) {
   at += 36 + len;
 }
 const owner = fixture.slice(at);
-assert.equal(chunks.size, 6);
+assert.equal(chunks.size, 8);
 
 // The files the records name, served by their reference, as `GET /bytes` does.
 function splitUpdates(body) {
@@ -156,6 +156,33 @@ test('anything not signed by the owner at its address is refused', async () => {
   const raw = chunks.get(address(KIND.update, 1926));
   const wrong = { ...source(), chunk: async () => raw };
   await assert.rejects(readObject(e2s, wrong, opts, KIND.update, 1925), VerifyError);
+});
+
+// The head (docs/explorer-live.md): a light client anchored in period 1,929, and the
+// optimistic update signed at slot 15,805,532 (block 26,565,361), also filed under 533.
+const OPTIMISTIC = 15_805_532;
+const headClient = () =>
+  e2s.bootstrap(
+    1,
+    '0x8fca0358556a29306b47583d45af54a87f230875c810282a7586a8ba676ccd3d',
+    testdata('bootstrap-mainnet-0x8fca0358.ssz'),
+  );
+const atSlot = (slot) => mainnet.genesisTime + slot * mainnet.secondsPerSlot + 1;
+
+test('the head: the newest optimistic record that verifies, over missing and misfiled ones', async () => {
+  const client = headClient();
+  const hopts = { chainId: 1, owner, now: atSlot(OPTIMISTIC + 3) };
+  // 535 and 534 are missing, 533 holds the update of 532: stepped back over.
+  const h = await head(e2s, source(), client, hopts);
+  assert.equal(h.signatureSlot, OPTIMISTIC);
+  assert.equal(h.attestedSlot, OPTIMISTIC - 1);
+  assert.equal(h.blockNumber, 26_565_361);
+  assert.ok(h.participants * 3 >= 512 * 2);
+  // Eight slots on, out of reach: no head.
+  assert.equal(await head(e2s, source(), client, { ...hopts, now: atSlot(OPTIMISTIC + 8) }), null);
+  // A record not signed by the owner at its address is an error, not a missing slot.
+  await assert.rejects(head(e2s, source({ tamper: [address(KIND.optimistic, OPTIMISTIC)] }), client, hopts), VerifyError);
+  client.drop();
 });
 
 test('an anchor past the weak-subjectivity bound is refused, and so is a clock that is not one', async () => {

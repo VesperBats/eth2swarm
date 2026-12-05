@@ -35,7 +35,10 @@ once it has matured (app plan, decision 3).
   `soc_address`, `verify_soc`, `file_reference_of`, `checked_file_chunk`,
   `lc1_identifier`, `lc1_record`, `lc_bootstrap`, `lc_restore`, `lc_save`, `lc_drop`,
   `lc_state`, `lc_apply_update`, `lc_apply_finality` (with the record's own execution
-  block), `lc_check_summaries` (with `blockSummaryRoots`), `file_descend`; blocks1's, listed
+  block), `lc_check_summaries` (with `blockSummaryRoots`), `lc_check_optimistic` (an
+  optimistic record checked without changing the store: `signatureSlot`, `attestedSlot`,
+  `attestedRoot`, `blockNumber`, `blockHash`, `participants`; `lc1.md`, reader step 5),
+  `file_descend`; blocks1's, listed
   in [wasm-readers.md](wasm-readers.md), *What the module adds*.
 - **Chain parameters** come from the table compiled into the module
   (`ChainSpec::known`: mainnet and Gnosis Chain), checked in the tests against the specs

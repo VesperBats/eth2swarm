@@ -303,6 +303,10 @@ enum Command {
         /// Chunks uploaded in parallel.
         #[arg(long, default_value_t = 16)]
         concurrency: usize,
+        /// Stop putting once the batch's fullest bucket is this full (a share, 0 to 1), as
+        /// `follow --max-fill`.
+        #[arg(long, default_value_t = 0.9)]
+        max_fill: f64,
     },
     /// Publish the explorer's datasets block by block (docs/explorer-follower-plan.md):
     /// every finalized block from --from on, streamed to Bee, or with --out written to one
@@ -913,6 +917,7 @@ async fn main() -> Result<()> {
             batch,
             poll_ms,
             concurrency,
+            max_fill,
         } => {
             let args = head::HeadArgs {
                 state,
@@ -920,6 +925,7 @@ async fn main() -> Result<()> {
                 batch,
                 poll: std::time::Duration::from_millis(poll_ms.max(200)),
                 concurrency,
+                max_fill,
                 grace_days: addr::stamps::GRACE_DAYS,
                 slot_secs: addr::stamps::SLOT_SECS,
             };
