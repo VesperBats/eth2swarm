@@ -870,7 +870,15 @@ case "$CHAIN_ID" in
     curl -s -X POST -H 'content-type: application/json' \
       --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}" "$ETH2SWARM_RPC"
   }
-  S=$(rpc eth_blockNumber '[]' | python3 -c 'import json, sys; print(int(json.load(sys.stdin)["result"], 16))')
+  bn() { rpc eth_blockNumber '[]' | python3 -c 'import json, sys; print(int(json.load(sys.stdin)["result"], 16))'; }
+  # 150 funded accounts more, so the one bucket does not fit a record and splits into node
+  # records: several groups, and a walk below a split on every read.
+  for i in $(seq 1 150); do
+    rpc anvil_setBalance "[\"0x$(printf '%040x' $((0x5a000 + i)))\", \"0x$(printf '%x' $((i * 1000)))\"]" >/dev/null
+  done
+  FUNDED=$(bn)
+  for ((i = 0; i < 30; i++)); do [ "$(bn)" -gt $((FUNDED + 1)) ] && break; sleep 1; done
+  S=$(bn)
   # Every account Anvil holds now (anvil_dumpState: gzipped JSON, or plain in older Anvils).
   # Those created after S come back empty and are left out; the build proves the rest whole.
   rpc anvil_dumpState '[]' | python3 -c '
@@ -892,6 +900,9 @@ for a in json.loads(raw)["accounts"]:
     --block "$S" --block-hash "$S_HASH" --state-root "$S_ROOT" --flat) \
     || { echo "FAIL: state1-build of block $S"; echo "$OUT"; exit 1; }
   echo "$OUT"
+  N_RECORDS=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["records"])' "$ST/base/build.json")
+  # Groups of 2: at least three groups, so a stop falls inside buckets.bin with records left.
+  [ "$N_RECORDS" -gt 4 ] || { echo "FAIL: $N_RECORDS records: the bucket did not split, no stop falls inside buckets.bin"; exit 1; }
   # A base built for another hash is refused before anything is sent.
   WRONG=$(mktemp -d)
   $BIN state1-build --dump "$ST/dump.bin" --out "$WRONG" --chain-id "$CHAIN_ID" --block "$S" \
@@ -904,23 +915,40 @@ for a in json.loads(raw)["accounts"]:
   echo "$OUT" | grep -q "the base was built for" || { echo "FAIL: unexpected refusal: $OUT"; exit 1; }
   [ ! -e "$WRONG/upload.json" ] || { echo "FAIL: the refused upload saved a state"; exit 1; }
   rm -rf "$WRONG"
-  # Groups of 4 records, so the bucket's node records take several; a stop at each phase.
-  up() { ETH2SWARM_STATE1_GROUP=4 $BIN --bee "$UPLOAD_BEE" state1-upload "$ST/base" --key "$ST_KEY" "$@"; }
+  # A stop at each phase. The run that stops in the check also finds its first record
+  # missing (ETH2SWARM_STATE1_MISS), and sends it again.
+  up() { ETH2SWARM_STATE1_GROUP=2 $BIN --bee "$UPLOAD_BEE" state1-upload "$ST/base" --key "$ST_KEY" "$@"; }
   for fp in stored-group head checked-group origin; do
-    if OUT=$(ETH2SWARM_STATE1_FAILPOINT=$fp up 2>&1); then
+    miss=0; [ "$fp" = checked-group ] && miss=1
+    if OUT=$(ETH2SWARM_STATE1_MISS=$miss ETH2SWARM_STATE1_FAILPOINT=$fp up 2>&1); then
       echo "FAIL: failpoint $fp did not stop the upload: $OUT"; exit 1
     fi
     echo "$OUT" | grep -q "failpoint $fp" || { echo "FAIL: the upload stopped elsewhere than $fp: $OUT"; exit 1; }
+    [ "$miss" = 0 ] || echo "$OUT" | grep -q "not found, sending it again" \
+      || { echo "FAIL: a record missing at its fetch-back was not sent again: $OUT"; exit 1; }
   done
   OUT=$(up) || { echo "FAIL: resuming state1-upload"; echo "$OUT"; exit 1; }
   echo "$OUT"
   ST_OWNER=$(echo "$OUT" | awk '/uploaded under owner/ {print $9}')
   # The counts an uninterrupted upload ends with: every staged record once, all fetched back.
-  N_RECORDS=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["records"])' "$ST/base/build.json")
   echo "$OUT" | grep -q ": $((N_RECORDS + 2)) records, $((N_RECORDS + 1)) fetched back" \
     || { echo "FAIL: the resumed upload's counts, expected $((N_RECORDS + 2)) records: $OUT"; exit 1; }
   OUT=$(up 2>&1) || { echo "FAIL: a finished upload run again"; echo "$OUT"; exit 1; }
   echo "$OUT" | grep -q "already uploaded" || { echo "FAIL: a finished upload did not say so: $OUT"; exit 1; }
+  # Another base under the same key is refused before anything is sent: its origin would
+  # take the same SOC address.
+  S2=$(bn)
+  $BIN state1-dump-dev --addresses "$ST/addresses" --block "$S2" --out "$ST/dump2.bin" >/dev/null \
+    || { echo "FAIL: state1-dump-dev of block $S2"; exit 1; }
+  read -r S2_HASH S2_ROOT < <(rpc eth_getBlockByNumber "[\"$(printf '0x%x' "$S2")\", false]" \
+    | python3 -c 'import json, sys; b = json.load(sys.stdin)["result"]; print(b["hash"], b["stateRoot"])')
+  $BIN state1-build --dump "$ST/dump2.bin" --out "$ST/base2" --chain-id "$CHAIN_ID" --block "$S2" \
+    --block-hash "$S2_HASH" --state-root "$S2_ROOT" --flat >/dev/null \
+    || { echo "FAIL: state1-build of block $S2"; exit 1; }
+  if OUT=$($BIN --bee "$UPLOAD_BEE" state1-upload "$ST/base2" --key "$ST_KEY" 2>&1); then
+    echo "FAIL: a second state1 base was uploaded under the same key"; exit 1
+  fi
+  echo "$OUT" | grep -q "already published a state1 base" || { echo "FAIL: unexpected refusal: $OUT"; exit 1; }
   # Every account of the dump, read through the queen against the header's state root, and
   # one that is not there proved absent.
   n=0

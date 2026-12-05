@@ -157,7 +157,10 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
     match lock.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
-            bail!("another state1-build holds {}", lock_path.display())
+            bail!(
+                "another state1-build or a state1-upload holds {}",
+                lock_path.display()
+            )
         }
         Err(std::fs::TryLockError::Error(e)) => {
             return Err(e).with_context(|| format!("locking {}", lock_path.display()));

@@ -143,8 +143,8 @@ pub async fn upload(
         "{} is not a staging directory of state1-build (no build.json)",
         dir.display()
     );
-    let _build = lock(dir, "build.lock", "a state1-build")?;
     let _upload = lock(dir, "upload.lock", "another state1-upload")?;
+    let _build = lock(dir, "build.lock", "a state1-build")?;
     let build = load_done(dir)?;
     let spec = build.spec.clone();
     let owner = signer.address();
@@ -248,6 +248,7 @@ pub async fn upload(
         return Ok(state);
     }
     let stamps = Stamps::open(bee.clone(), batch, Vec::new(), GRACE_DAYS, SLOT_SECS).await?;
+    check_origin(bee, dir, spec.chain, owner).await?;
     check_capacity(bee, dir, names, owner, batch, resumed).await?;
     state.save(dir)?;
     let sink = Sink::bee(bee.clone(), Arc::new(stamps), signer, concurrency);
@@ -310,8 +311,9 @@ pub async fn upload(
                 break;
             };
             let n = some.len() as u64;
+            let sink = &sink;
             stream::iter(some)
-                .map(|(id, payload, _)| async move { fetch_back(bee, owner, id, &payload).await })
+                .map(|(id, payload, _)| async move { fetch_back(bee, sink, id, payload).await })
                 .buffer_unordered(concurrency.max(1))
                 .try_collect::<Vec<()>>()
                 .await?;
@@ -343,19 +345,71 @@ pub async fn upload(
     Ok(state)
 }
 
-/// Fetches record `id` back and checks it is the staged one, signed by `owner`.
-async fn fetch_back(bee: &Bee, owner: Address, id: B256, payload: &[u8]) -> Result<()> {
+/// Fetches record `id` back and checks it is the staged one, signed by the sink's owner. A
+/// record Bee does not have is sent again (the same bytes into the same slot) and fetched
+/// once more, so a resume can finish without the stored phase; a record that comes back
+/// different stays fatal.
+async fn fetch_back(bee: &Bee, sink: &Sink, id: B256, payload: Vec<u8>) -> Result<()> {
+    let owner = sink.owner();
     let address = soc::soc_address(&id, &owner);
-    let raw = bee
-        .get_chunk(&address)
-        .await
-        .with_context(|| format!("fetching record {id} back (chunk {address})"))?;
+    // The test's miss (`ETH2SWARM_STATE1_MISS=1`): the first record a run checks acts as if
+    // Bee did not have it.
+    let missed =
+        std::env::var("ETH2SWARM_STATE1_MISS").is_ok_and(|v| v == "1") && MISSED.set(()).is_ok();
+    let raw = match bee.get_chunk_if_any(&address).await {
+        Ok(Some(raw)) if !missed => raw,
+        Ok(_) => {
+            eprintln!("state1 upload: record {id} (chunk {address}) not found, sending it again");
+            sink.put(
+                Object::Soc {
+                    identifier: id,
+                    payload: payload.clone(),
+                },
+                sink.stamp(None).await?,
+            )
+            .await?;
+            bee.get_chunk(&address).await.with_context(|| {
+                format!("fetching record {id} back (chunk {address}), sent again")
+            })?
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("fetching record {id} back (chunk {address})"));
+        }
+    };
     let got = soc::verify(&raw, &address, &owner)
         .with_context(|| format!("record {id} fetched back (chunk {address})"))?;
     ensure!(
         got == payload,
         "record {id} fetched back (chunk {address}) is not the staged one"
     );
+    Ok(())
+}
+
+/// Set once the test's miss was taken.
+static MISSED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// Refuses a key that published another state1 base: the origin's identifier names no block,
+/// so a second base would write a second origin over the same SOC address (docs/state1.md,
+/// *Identifiers*: a new dataset takes a new key). The staged origin found there is this base's
+/// own, from an earlier run. The read is best effort, as `addr-import`'s: Bee answers a
+/// missing chunk and one it cannot reach alike.
+async fn check_origin(bee: &Bee, dir: &Path, chain: u64, owner: Address) -> Result<()> {
+    let (id, staged) = single(dir, "origin.bin")?;
+    let address = soc::soc_address(&id, &owner);
+    if let Some(raw) = bee.get_chunk_if_any(&address).await.ok().flatten() {
+        let what = match soc::verify(&raw, &address, &owner) {
+            Ok(p) if p == staged => return Ok(()),
+            Ok(p) => match ethswarm_verify::state1::records::Origin::decode(&p) {
+                Ok(o) => format!("the base of block {} ({})", o.block, o.block_hash),
+                Err(e) => format!("an origin this version cannot read: {e:#}"),
+            },
+            Err(e) => format!("a chunk that does not verify: {e:#}"),
+        };
+        bail!(
+            "owner {owner} already published a state1 base on chain {chain}: {what}. A new base \
+             takes a new key"
+        );
+    }
     Ok(())
 }
 

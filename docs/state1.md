@@ -265,15 +265,18 @@ afterwards. The builder:
    and computes the state root from them.
 3. Compares that root with header `S`'s state root **before anything is written**. A
    mismatch stops it.
-4. Writes the records through the sink (a Bee node; `state1-upload`) in this order: buckets and
-   node records, path records, crown, the head record, and the origin last. The head and
-   the origin are records in the sink's sense (`src/sink.rs`, *Order*): `put_record` is the
-   barrier that stores everything before each first, and saving each in the state file
-   before it lets a resumed run republish exactly that record. Before
-   the origin, the upload checks that every earlier chunk can be fetched back (part 5). Every record is
-   deterministic, so a resumed run rewrites byte-identical chunks, and the run is
-   resumable from the last record written (owner's rule, 2026-12-05: a job that runs
-   longer than 8 hours must resume).
+4. Stages the records in files, in upload order (`state1-build`).
+
+The upload (`state1-upload`) then writes them through the sink to a Bee node in that order:
+buckets and node records, path records, crown, the head record, and the origin last. The
+head and the origin are records in the sink's sense (`src/sink.rs`, *Order*): `put_record`
+is the barrier that stores everything before each first. They are the staged `head.bin` and
+`origin.bin`, and `state1-build` refuses to restage them once `upload.json` exists, so a
+resumed run republishes exactly those records. Before the origin, the upload checks that
+every earlier record can be fetched back, and sends one that cannot again. Every record is
+deterministic, so a resumed run rewrites byte-identical chunks from the last group saved.
+A key that published another base's origin is refused before anything is sent: the
+origin's identifier names no block.
 
 `S` is blocks1's last block, and the week's head carries `generation_bits = 0` (owner's
 decision 6 of the [explorer plan](explorer-follower-plan.md), 2026-12-05). blocks1
@@ -281,8 +284,10 @@ ends a window only on the last block of a beacon period (blocks1.md, *Ending a w
 which is a multiple of `2^16` about once in 65,536 periods, so a base on state1's grid
 cannot sit at the window's end.
 
-**Running it.** Each step resumes after a stop, from its own record of what is finished
-(`.claude/agent/long-jobs.md`):
+**Running it.** Each step keeps its own record of what is finished, and a run after a stop
+continues from it. Whether each meets `.claude/agent/long-jobs.md` is the owner's to sign
+off; it is put to the owner in the PR of M5's part 5 (#93), with the conditions below, and
+goes into `docs/runbook.md` with M9.
 
 ```sh
 # 1. The dump: geth stopped at S (mainnet), or from eth_getProof on a dev chain (Anvil)
@@ -304,8 +309,11 @@ ethswarm --rpc <rpc> --bee <bee> state-get account <address> --owner <owner> --c
 - **The upload** saves `upload.json` after every 4,096 records stored, then after the head,
   after every 4,096 records fetched back, and after the origin; a stop loses one group.
   `--batch` is required on every node but bee-factory, also to resume, and a resume in a
-  later conversation asks the owner for it again (`.claude/agent/postage.md`). The
-  end-to-end test stops it once in each phase and resumes it.
+  later conversation asks the owner for it again (`.claude/agent/postage.md`). A record
+  that cannot be fetched back is sent again and fetched once more. The end-to-end test
+  stops it once in each phase, on a flat cut whose bucket splits into several groups of
+  records, makes one record miss at its fetch-back, and resumes it. The mainnet cut's step
+  from one staged file to the next is not covered there: the flat cut has one file.
 - **State-get** fetches the records through the step API (`ethswarm_verify::state1::step`),
   as the wasm module does, and verifies header `S` from `--rpc` against the origin's hash.
 
