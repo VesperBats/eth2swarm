@@ -84,8 +84,8 @@ arguments. A newer data anchor also needs a `summaries` record the honest lc1 ha
 The keys are in `~/bf-tamper` on zbox (`key-data`, `key-lc1`, made with `os.urandom`), with
 copies of `scripts/tamper-demo/plan-data.json` and `tampers-data.json`. `collect.mjs` needs a tree whose `crates/wasm/js` has `addr1.mjs`
 (`m8-demo`, above) and the matching wasm module; `forge.py` needs `eth_keys` and `eth_utils`,
-and refuses a mutable batch and any node whose `GET /wallet` does not report bee-factory's
-chain 1337.
+and refuses a mutable, unusable or full batch, and any node whose `GET /wallet` does not
+report bee-factory's chain 1337.
 
 ```bash
 cd ~/bf-tamper

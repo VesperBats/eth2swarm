@@ -28,8 +28,8 @@ Tampers (a JSON list):
       `extraHeaders`, so that the forged entry's block has a header record to check it with
 
 Mainnet only (chain 1 in the lc1 identifiers, Electra or Fulu objects).
-Refuses a mutable batch (.claude/agent/postage.md, rule 5), and any node that does not report
-bee-factory's chain 1337 (GET /wallet): the demo's data never goes to a real network. Needs eth_keys and eth_utils.
+Refuses a mutable, unusable or full batch (.claude/agent/postage.md, rule 5), and any node that
+does not report bee-factory's chain 1337 (GET /wallet), or does not answer: the demo's data never goes to a real network. Needs eth_keys and eth_utils.
 """
 import json
 import sys
@@ -48,22 +48,31 @@ def http(method, url, body=None, headers=None):
         return r.read()
 
 
-def bee_factory(bee, batch):
+def ask(bee, path):
+    """GET <path> as a JSON object, or a refusal that names what went wrong."""
     try:
-        chain = json.loads(http("GET", f"{bee}/wallet")).get("chainID")
-    except urllib.error.URLError as e:
-        sys.exit(f"{bee} does not answer GET /wallet ({e}): refusing to upload")
+        out = json.loads(http("GET", f"{bee}{path}"))
+    except urllib.error.HTTPError as e:
+        sys.exit(f"{bee} answers {e.code} to GET {path}: refusing to upload")
+    except (OSError, ValueError) as e:
+        sys.exit(f"{bee} gives no usable answer to GET {path} ({e}): refusing to upload")
+    if not isinstance(out, dict):
+        sys.exit(f"{bee} answers GET {path} with no JSON object: refusing to upload")
+    return out
+
+
+def bee_factory(bee, batch):
+    """A bee-factory node (chain 1337) and an immutable, usable batch with room left."""
+    chain = ask(bee, "/wallet").get("chainID")
     if chain != 1337:
         sys.exit(f"{bee} reports chain {chain}, not bee-factory's 1337: refusing to upload")
-    try:
-        stamp = json.loads(http("GET", f"{bee}/stamps/{batch}"))
-    except urllib.error.HTTPError as e:
-        why = "does not know" if e.code == 404 else f"answers {e.code} for"
-        sys.exit(f"{bee} {why} batch {batch}: refusing to upload")
+    stamp = ask(bee, f"/stamps/{batch}")
     if not stamp.get("immutableFlag"):
         sys.exit(f"batch {batch} is not immutable: refusing to upload (.claude/agent/postage.md, rule 5)")
     if not stamp.get("usable"):
         sys.exit(f"batch {batch} is not usable (yet): refusing to upload")
+    if stamp.get("utilization", 0) >= 2 ** (stamp["depth"] - stamp["bucketDepth"]):
+        sys.exit(f"batch {batch} is full: refusing to upload")
 
 
 # --- Swarm ---------------------------------------------------------------------------
