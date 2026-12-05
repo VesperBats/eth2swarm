@@ -61,13 +61,14 @@ const MAX_WALK: u64 = 384;
 /// How often the light client may be started again after an update it cannot check.
 const RESTART_EVERY: Duration = Duration::from_secs(60);
 
-/// Tries to put a saved optimistic record again before it is given up (about a minute).
-const PENDING_TRIES: u32 = 30;
+/// How long a saved optimistic record is put again before it is given up.
+const PENDING_FOR: Duration = Duration::from_secs(60);
 
-/// Failures counted across steps.
+/// Failures followed across steps.
 #[derive(Default)]
 struct Tries {
-    pending: u32,
+    /// When putting the saved optimistic record first failed.
+    pending: Option<Instant>,
 }
 
 pub struct HeadArgs {
@@ -310,17 +311,17 @@ async fn step<P: Provider>(
     if let Some((id, payload)) = state.pending.clone() {
         let slot = state.last_slot.unwrap_or_default();
         match sink.put_record(id, payload.to_vec()).await {
-            Ok(()) => tries.pending = 0,
-            Err(e) if tries.pending + 1 < PENDING_TRIES => {
-                tries.pending += 1;
+            Ok(()) => tries.pending = None,
+            Err(e) if tries.pending.get_or_insert_with(Instant::now).elapsed() < PENDING_FOR => {
                 return Err(e.context(format!(
-                    "putting the saved optimistic record of slot {slot} again (try {})",
-                    tries.pending
+                    "putting the saved optimistic record of slot {slot} again"
                 )));
             }
             Err(e) => {
+                // Readers step back over a missing slot (`lc1.mjs`, `head()`); the next
+                // slot's record replaces it.
                 tracing::error!("head: the optimistic record of slot {slot} is lost: {e:#}");
-                tries.pending = 0;
+                tries.pending = None;
             }
         }
         state.pending = None;
@@ -344,9 +345,14 @@ async fn step<P: Provider>(
     // more. At most once a minute, failed starts included, so a node that cannot serve them
     // yet (finality stalled, an update not served) is asked again, not hammered.
     let mut checked = client.verifier.check_optimistic(s, now_slot, &ssz);
-    if checked.is_err() && client.tried.elapsed() >= RESTART_EVERY {
+    if let Err(e) = &checked
+        && client.tried.elapsed() >= RESTART_EVERY
+    {
         client.tried = Instant::now();
-        *client = Client::start(beacon, &client.spec).await?;
+        let started = Client::start(beacon, &client.spec).await;
+        *client = started.with_context(|| {
+            format!("starting the light client again after the update of slot {s} failed: {e:#}")
+        })?;
         checked = client.verifier.check_optimistic(s, now_slot, &ssz);
     }
     let o = checked?;
@@ -371,11 +377,18 @@ async fn step<P: Provider>(
     let mut chain = Vec::new();
     let (mut n, mut h) = (number, hash);
     while n > floor && !state.has(&h) {
-        ensure!(
-            number - n < 2 * MAX_WALK,
-            "the head {number} does not meet the blocks published below it (a reorg deeper \
-             than {MAX_WALK} blocks?)"
-        );
+        if number - n >= 2 * MAX_WALK {
+            // The tips are on a branch the head left (a deep reorg, or a catch-up on a
+            // branch the execution node later left): the next step starts again from the
+            // floor.
+            state.tips.clear();
+            save(&args.state, state)?;
+            anyhow::bail!(
+                "the head {number} does not meet the blocks published below it within \
+                 {} blocks: starting again from block {floor}",
+                2 * MAX_WALK
+            );
+        }
         let Some(t) = tip(provider, n, Some(h)).await? else {
             tracing::debug!(n, %h, "head: the execution node does not have it yet");
             return Ok(());
@@ -455,15 +468,18 @@ async fn catch_up<P: Provider>(
         if let Some(p) = parent
             && t.record.header.parent_hash != p
         {
-            // A reorg under the last tip: the next step starts below finality again.
-            state.tips.clear();
+            // A reorg under the last tip: drop it, and the next step goes on from the one
+            // below, until the parent hashes meet.
+            state.tips.pop_back();
             save(&args.state, state)?;
-            anyhow::bail!("block {n} is not the child of the last tip record: starting again");
+            anyhow::bail!("block {n} is not the child of the last tip record: dropping it");
         }
         parent = Some(t.hash);
-        put_tip(sink, state, t).await?;
+        let put = put_tip(sink, state, t).await;
+        // Saved after each block, so a restart does not put again what is published.
+        save(&args.state, state)?;
+        put?;
     }
-    save(&args.state, state)?;
     tracing::info!(
         to = state.tips.back().map(|(n, _)| *n),
         "head: catching up below the head"
