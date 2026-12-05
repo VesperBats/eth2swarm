@@ -518,7 +518,14 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         // dropped, and the slice is fetched from its start: it only ever spares work.
         let mut resumed = None;
         if let Some(cp) = resume.filter(|_| checkpointed) {
-            let usable = if parent.is_some_and(|p| p != cp.first_parent) {
+            let usable = if cp.slice != slice || !(first + 1..=last).contains(&cp.next_block) {
+                Err(anyhow::anyhow!(
+                    "it is of slice {:?} at block {}, not of slice ({level}, {index}), blocks \
+                     {first}..={last}",
+                    cp.slice,
+                    cp.next_block
+                ))
+            } else if parent.is_some_and(|p| p != cp.first_parent) {
                 // Its blocks do not continue the published chain: a fresh fetch finds out at
                 // the slice's first block instead of after the whole slice.
                 Err(anyhow::anyhow!(
@@ -526,7 +533,7 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                     cp.first_parent,
                     parent.unwrap_or_default()
                 ))
-            } else if cp.slice == slice && (first + 1..=last).contains(&cp.next_block) {
+            } else {
                 SliceBuilder::resume(
                     slice,
                     self.first_unit,
@@ -536,13 +543,6 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                     &self.sort_dir.join(&cp.dir),
                     &cp.runs,
                 )
-            } else {
-                Err(anyhow::anyhow!(
-                    "it is of slice {:?} at block {}, not of slice ({level}, {index}), blocks \
-                     {first}..={last}",
-                    cp.slice,
-                    cp.next_block
-                ))
             };
             match usable {
                 Ok(b) => {
@@ -566,8 +566,8 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                     if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
                         tracing::warn!(
                             "dropping the slice checkpoint {} or its runs: {e:#} (this run \
-                             replaces the file with its own checkpoint or removes it when the \
-                             slice's build starts; delete the directory {} if it is still there)",
+                             overwrites the file at its first checkpoint; if it stops before \
+                             one, delete the file and the directory {})",
                             path.display(),
                             self.sort_dir.join(&cp.dir).display()
                         );
