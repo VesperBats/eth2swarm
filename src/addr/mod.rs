@@ -9,6 +9,8 @@ pub mod import;
 pub mod io;
 pub use ethswarm_verify::addr::layout;
 pub mod lookup;
+#[cfg(test)]
+mod node_fixture;
 pub mod slice;
 pub mod stamps;
 pub mod stats;

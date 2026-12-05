@@ -9,20 +9,12 @@ use anyhow::{Result, ensure};
 use super::layout::{
     TxBucketBody, TxBucketRecord, TxRecord, TxSliceRecord, decode_page, fingerprint, pages_file,
 };
-use crate::addr::cover::{SliceId, bucket_of, held, resolve};
-use crate::addr::layout::{HeadRecord, PAGE_SIZE};
+use crate::addr::cover::bucket_of;
+use crate::addr::layout::PAGE_SIZE;
 use crate::file::file_reference;
 
-/// The slices a lookup reads for head `head`, newest first: the resolved cover (pending
-/// merges expanded), without the slices that end before the index's start.
-pub fn slices(head: &HeadRecord) -> Vec<SliceId> {
-    let mut out: Vec<SliceId> = resolve(head.units, &head.pending)
-        .into_iter()
-        .filter(|s| !held(*s, head.first_unit).is_empty())
-        .collect();
-    out.reverse();
-    out
-}
+// addr1 and tx1 read the same slices for a head.
+pub use crate::addr::read::slices;
 
 /// The bucket of `t` in a slice with descriptor `slice`.
 pub fn bucket(slice: &TxSliceRecord, t: &B256) -> u32 {
@@ -176,6 +168,7 @@ pub fn find(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::addr::layout::HeadRecord;
 
     #[test]
     fn slices_are_the_resolved_cover_newest_first_from_the_start() {

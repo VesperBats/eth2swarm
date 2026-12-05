@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::{finish, fixed, input, json_out};
 
-fn head_json(n: u64, h: &HeadRecord) -> Value {
+pub(crate) fn head_json(n: u64, h: &HeadRecord) -> Value {
     json!({
         "n": n,
         "firstUnit": h.first_unit,

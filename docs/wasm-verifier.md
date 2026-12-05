@@ -3,7 +3,7 @@
 Status: **M7a built** (2026-12-04): the light client and the Swarm checks, with a sync
 driver tested in Node. Still open from M7a: the Web Worker and a run against bee-factory
 (they need lc1 from the follower). M7b adds blocks1, tx1 and addr1: its API for the web app
-is [wasm-readers.md](wasm-readers.md); blocks1 and tx1 are built (parts 2 and 3, 2026-12-05). Milestone M7 of [explorer-follower-plan.md](explorer-follower-plan.md);
+is [wasm-readers.md](wasm-readers.md); blocks1, tx1 and addr1's entries are built (parts 2, 3 and 4a, 2026-12-05). Milestone M7 of [explorer-follower-plan.md](explorer-follower-plan.md);
 the app around it is [explorer-app-plan.md](explorer-app-plan.md).
 
 The explorer's page verifies every byte it shows. It fetches chunks and files from a Bee
@@ -15,7 +15,7 @@ so the browser runs the code the tests run.
 
 | Crate | Path | What |
 |---|---|---|
-| `ethswarm-verify` | `crates/verify` | Verification without I/O: BMT and chunk addresses, Swarm file references and chunk-tree checks, SOC addresses and signatures, the record header, the chain table, lc1's records and its light client (Myotis's `myotis-consensus`, BLS through `blst`); blocks1's records, the beacon branch check, body and receipts checks (`alloy-consensus` without `std`, with `k256`) and its reader's decisions (`blocks1::read`); tx1's records, lookup and record checks (`tx1::{layout, lookup, read}`), with addr1's layout and the slice cover tx1 shares (`addr::{layout, cover}`; `HeadRecord`'s serde derive behind the `serde` feature, which the tool turns on); state1's trie core (RLP, accounts, trie nodes and proofs) and its step reader. |
+| `ethswarm-verify` | `crates/verify` | Verification without I/O: BMT and chunk addresses, Swarm file references and chunk-tree checks, SOC addresses and signatures, the record header, the chain table, lc1's records and its light client (Myotis's `myotis-consensus`, BLS through `blst`); blocks1's records, the beacon branch check, body and receipts checks (`alloy-consensus` without `std`, with `k256`) and its reader's decisions (`blocks1::read`); tx1's records, lookup and record checks (`tx1::{layout, lookup, read}`), with addr1's layout, the slice cover tx1 shares and addr1's record checks (`addr::{layout, cover, read}`; `HeadRecord`'s serde derive behind the `serde` feature, which the tool turns on); state1's trie core (RLP, accounts, trie nodes and proofs) and its step reader. |
 | `ethswarm-wasm` | `crates/wasm` | That crate behind plain `extern "C"` exports, built for `wasm32-unknown-unknown`; `js/` wraps it. |
 | `ethswarm` | `.` | The tool. Its `swarm::{bmt, soc, file}`, `lc1::{record, verify, source::ChainSpec}` and `blocks1::{beacon, layout, receipts}`, `tx::{layout, lookup}`, `addr::layout` and the cover in `addr::slice` re-export the core, so their paths are unchanged; its blocks1 reader drives the core's `blocks1::read::Trusted`. |
 
@@ -60,7 +60,10 @@ once it has matured (app plan, decision 3).
 - `crates/wasm/js/swarm.mjs`: the reads every reader shares (`readSoc`, `readFile`,
   `readLeaf`, `newestUpdate`) and `Missing`.
 - `crates/wasm/js/blocks1.mjs`: `Blocks1` ([wasm-readers.md](wasm-readers.md), *blocks1*).
+- `crates/wasm/js/sliced.mjs`: what tx1 and addr1 share (`SlicedIndex`: origin, head
+  search, slice descriptors; `searchSorted`, the binary search over a paged bucket).
 - `crates/wasm/js/tx1.mjs`: `Tx1` ([wasm-readers.md](wasm-readers.md), *tx1*).
+- `crates/wasm/js/addr1.mjs`: `Addr1` and `ROLES` ([wasm-readers.md](wasm-readers.md), *addr1*).
 
 ## Building and testing
 
@@ -85,13 +88,15 @@ current by `the_node_fixture_is_current` in `src/blocks1/read.rs`) and mainnet b
 `the_node_mainnet_fixture_is_current` in `crates/verify/src/blocks1/receipts.rs`). tx1's
 Node test runs `testdata/tx1-reader-vectors.txt` and reads a made-up chain published to
 blocks1 and tx1 (`crates/wasm/tests/tx1-store.bin`, kept current by
-`the_node_fixture_is_current` in `src/tx/node_fixture.rs`). CI's
+`the_node_fixture_is_current` in `src/tx/node_fixture.rs`). addr1's runs
+`testdata/addr1-reader-vectors.txt` and reads a made-up index (`crates/wasm/tests/addr1-store.bin`,
+kept current by `the_node_fixture_is_current` in `src/addr/node_fixture.rs`). CI's
 *Wasm module* job builds the module, refuses one with imports, and runs the Node tests.
 
 ## Size and speed
 
 With the `wasm` profile (opt-level 3, LTO, stripped), measured 2026-12-04: about 420 KB
-raw, 151 KB gzip -9; with blocks1 (2026-12-05) 799 KB raw, 270 KB gzip -9; with tx1 828 KB and 280 KB. `opt-level = "s"` gives 131 KB and would slow BLS down; `wasm-opt`
+raw, 151 KB gzip -9; with blocks1 (2026-12-05) 799 KB raw, 270 KB gzip -9; with tx1 828 KB and 280 KB; with addr1's entries 854 KB and 287 KB. `opt-level = "s"` gives 131 KB and would slow BLS down; `wasm-opt`
 was not run. The spike's 33 KB was BLS and SSZ alone: secp256k1 (k256), keccak,
 `serde_json` and the error messages make up the rest, and are the first places to trim.
 The Node test's three walks, each with two or three aggregate signature checks, take

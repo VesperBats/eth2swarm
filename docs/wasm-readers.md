@@ -1,6 +1,6 @@
 # The browser's dataset readers (M7b): API for the web app
 
-Status: **API fixed for M8; parts 2 (blocks1) and 3 (tx1) built** (2026-12-05), parts 4 and 5 to come. Part of milestone M7 of
+Status: **API fixed for M8; parts 2 (blocks1), 3 (tx1) and 4a (addr1's `entries`) built** (2026-12-05), parts 4b and 5 to come. Part of milestone M7 of
 [explorer-follower-plan.md](explorer-follower-plan.md), step 2 (M7b) of
 [explorer-app-plan.md](explorer-app-plan.md). It builds on M7a's module and light client
 ([wasm-verifier.md](wasm-verifier.md)). This document fixes the JavaScript API the web app
@@ -16,7 +16,8 @@ Each part is a PR into `feature/explorer-week`.
 | 1 | This document | |
 | 2 | blocks1 in `ethswarm-verify`: the record codecs, the beacon branch check, the body and receipts checks, header decoding and sender recovery, and the reader's decisions (which record to read next, the parent walk, the end record) as a state machine the tool's reader drives too; wasm exports and `js/blocks1.mjs`; the lc1 summaries check returns the roots blocks1 needs, a finality record's check its execution block. Node test `js/test/blocks1.test.mjs` on a store the Rust tests write and keep current (`tests/blocks1-store.bin`): the period path, the walk, the end record, `StaleSummaries`, `OutOfWindow`, and forged records (another owner, a changed header, group, period entry or end record); a mainnet block's body and receipts | 1 |
 | 3 | tx1: its layout and lookup math (and addr1's layout and slice cover, which tx1 shares) move into `ethswarm-verify`; exports, `js/tx1.mjs`; `testdata/tx1-reader-vectors.txt` run in Node, and lookups on a made-up chain the Rust tests publish to blocks1 and tx1 (`tests/tx1-store.bin`): the head search, paged buckets read leaf by leaf, candidates verified, dropped, `unverified` and `outside`, forged records | 2 (it verifies a candidate with blocks1) |
-| 4 | addr1: its layout, slice math and role detection move into `ethswarm-verify`; exports, `js/addr1.mjs`; `testdata/addr1-reader-vectors.txt` run in Node | 2 |
+| 4a | addr1's `entries`: its record checks and decoders (`addr::read`) in `ethswarm-verify`; exports, `js/addr1.mjs`, and `js/sliced.mjs` with what tx1 and addr1 share (origin, head search, slice descriptors, the paged-bucket search); `testdata/addr1-reader-vectors.txt` run in Node, and lookups on a made-up index the Rust tests publish (`tests/addr1-store.bin`): the head search, entries paged with `before` through spill files of several pages, a spill page found by a binary search, paged buckets, forged records | 3 |
+| 4b | addr1's `verify`: role detection (`src/addr/detect.rs`) moves into `ethswarm-verify`; `addr1_detect` | 4a, 2 |
 | 5 | state1 (M5, option C): the account base reader, once M5's format is merged; its trie proof check is shared with M5's own reader, in `ethswarm-verify` | M5 |
 
 The moves keep the tool's module paths (re-exports, as M7a did for `swarm::*` and
@@ -192,7 +193,7 @@ there but does not verify throws `VerifyError`.
 | Method | Returns | Notes |
 |---|---|---|
 | `origin()`, `head(n)` | as tx1's | addr1's own `N0` |
-| `entries(address, head, { before, limit })` | `{ entries, firstBlock, roles, more }` | the address's appearances, newest first, as index claims: `entries` `[{ block, slot, roles }]` with `roles` the role bits; `before` `{ block, slot }` (exclusive) pages back; `limit` default 25; `more` says older entries exist; `firstBlock` where the index starts; `roles` the bits the index detects. Spill files are read page by page from the newest |
+| `entries(address, head, { before, limit })` | `{ entries, firstBlock, roles, more }` | the address's appearances, newest first, as index claims: `entries` `[{ block, slot, roles }]` with `roles` the role bits; `before` `{ block, slot }` (exclusive) pages back; `limit` default 25; `more` says the page is full and older entries or slices remain (an older slice may hold none, so a next page can come back empty); `firstBlock` where the index starts; `roles` the bits the index detects in every slice read. Spill files are read page by page from the newest, or from the page a binary search finds for `before` |
 | `verify(address, entry, { header, body, receipts })` (a block above `trusted.number` is shown as a claim until a newer `Trusted` covers it) | `{ roles, verifiedRoles, undecided, txHash, trace }` | detects the address's appearances in the verified block and compares: `roles` the claimed bits (the entry's), `verifiedRoles` the claimed bits the block shows, `undecided` the claimed bits it could not check because `receipts` was not given (`EMITTER`, `TOPIC`, and `WORD` when the header, input and authorizations do not show it: `WORD` is one bit for a word in input, in an authorization and in log data), `trace` that the claim includes `TRACE`, which a block cannot show. `receipts` (`receipts()`'s answer) is optional: the page passes it when the claim has `EMITTER` or `TOPIC`, and calls again with it when `undecided` is not 0. `txHash` for slot ≥ 1 |
 
 Role bits, as `src/addr/detect.rs`: `FROM` 0x01, `TO` 0x02, `EMITTER` 0x04, `TOPIC` 0x08,
@@ -233,10 +234,15 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   hash's bucket of that slice → candidates, or the pages file of a paged one), `tx1_page`
   (a page of that file, read as a checked leaf → candidates, and how its first fingerprint
   compares with the hash's, which the binary search over the pages steps by).
-- addr1: `addr1_identifier`, `addr1_record`, `addr1_slices`, `addr1_records` (a bucket or
-  pages → the address's records), `addr1_spill_page`, `addr1_detect` (header RLP, body
-  file, receipts file or none → the address's appearances and the undecided bits; the
-  files, not decoded lists, so each is checked against the header again).
+- addr1 (part 4a): `addr1_identifier`, `addr1_origin`, `addr1_head` (as tx1's),
+  `addr1_slice` (a descriptor checked as tx1's, with an address's bucket),
+  `addr1_records` (a bucket checked to be that address's bucket of that slice → its
+  records, inline entries or a spill file's reference and count, or the pages file of a
+  paged bucket), `addr1_page` (a page of that file → records, and how its first fingerprint
+  compares with the address's), `addr1_spill_page` (a page of a spill file → its entries).
+  Part 4b: `addr1_detect` (header RLP, body file, receipts file or none → the address's
+  appearances and the undecided bits; the files, not decoded lists, so each is checked
+  against the header again).
 - lc1: `lc_check_summaries` also returns `blockSummaryRoots`; `lc_apply_finality` (and
   `Finality`) also return the execution block of the record's own finalized header,
   `blockNumber` (null in the Gloas shape) and `blockHash`, whether or not the record moved
@@ -245,5 +251,5 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
 Sizes, measured with part 2 (2026-12-05, the `wasm` profile): 799 KB raw, 270 KB gzip -9,
 against M7a's 420 KB and 151 KB: alloy-consensus, the transaction types and the receipt and
 body codecs add about 370 KB raw. Part 3 (tx1) adds 29 KB raw, 10 KB gzip (828 KB and 280
-KB). Trimming (`opt-level = "s"`, `wasm-opt`) is open, as in
+KB); part 4a (addr1's `entries`) 26 KB raw, 7 KB gzip (854 KB and 287 KB). Trimming (`opt-level = "s"`, `wasm-opt`) is open, as in
 [wasm-verifier.md](wasm-verifier.md), *Size and speed*.

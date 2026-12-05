@@ -1,0 +1,253 @@
+// addr1.mjs in Node: the reader conformance vectors (testdata/addr1-reader-vectors.txt,
+// written by src/addr/vectors.rs) decoded by the module, and lookups on an index of made-up
+// appearances the Rust tests publish and keep current (crates/wasm/tests/addr1-store.bin,
+// `the_node_fixture_is_current` in src/addr/node_fixture.rs). Run after building the module,
+// as lc1.test.mjs says.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+import { load, bytes, hex, VerifyError } from '../e2s.mjs';
+import { Addr1, Missing, ROLES } from '../addr1.mjs';
+import { searchSorted } from '../sliced.mjs';
+
+const repo = fileURLToPath(new URL('../../../../', import.meta.url));
+const wasmPath = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm`;
+const e2s = await load(readFileSync(wasmPath));
+
+const call = (inputs, f) => e2s._json(e2s._call(inputs, f));
+
+// ---- the conformance vectors ----
+
+function vectors() {
+  const cases = [];
+  let c = null;
+  for (const line of readFileSync(`${repo}testdata/addr1-reader-vectors.txt`, 'utf8').split('\n')) {
+    if (!line || line.startsWith('#')) continue;
+    const [what, ...f] = line.split(' ');
+    if (what === 'case') cases.push((c = { name: f[0], buckets: [], files: new Map(), addresses: [], absent: [] }));
+    else if (what === 'slice') c.slice = { level: +f[0], index: +f[1], firstUnit: +f[2], payload: bytes(f[3]) };
+    else if (what === 'bucket') c.buckets[+f[0]] = bytes(f[1]);
+    else if (what === 'file') c.files.set('0x' + f[0], bytes(f[1]));
+    else if (what === 'address') {
+      c.addresses.push({ address: bytes(f[0], 20), record: f[1], bucket: f[2], count: +f[3], want: f[4].split(',') });
+    } else if (what === 'absent') c.absent.push(bytes(f[0], 20));
+    else throw new Error(`unknown line ${what}`);
+  }
+  return cases;
+}
+
+const pagesOf = (file) => {
+  const pages = [];
+  for (let i = 0; i < file.length; i += 4096) pages.push(file.slice(i, i + 4096));
+  return pages;
+};
+
+/** What the module reads for address `a` in a vector's slice, with the forms it met. */
+async function lookup(c, a) {
+  const { level, index, firstUnit, payload } = c.slice;
+  const s = call([a, payload], (x, _, p, n) => e2s.x.addr1_slice(level, index, BigInt(firstUnit), x, p, n));
+  const hit = call([payload, a, c.buckets[s.bucket]], (sp, sn, x, _, p, n) => e2s.x.addr1_records(sp, sn, x, p, n));
+  let records = hit.records;
+  const bucket = records ? 'inline' : 'paged';
+  if (!records) {
+    const file = c.files.get(hit.pagesRef);
+    assert.equal(hex(e2s.fileReference(file)), hit.pagesRef);
+    const pages = pagesOf(file);
+    assert.equal(pages.length, hit.pages);
+    records = await searchSorted(hit.pages, async (i) => {
+      const { first, records: found } = call([payload, a, pages[i]], (sp, sn, x, _, p, n) => e2s.x.addr1_page(sp, sn, x, p, n));
+      return { first, found };
+    });
+  }
+  const entries = [];
+  const forms = [];
+  for (const r of records) {
+    if (r.entries) {
+      forms.push('inline');
+      entries.push(...r.entries);
+      continue;
+    }
+    forms.push('spilled');
+    const file = c.files.get(r.spill.ref);
+    assert.equal(hex(e2s.fileReference(file)), r.spill.ref);
+    const pages = pagesOf(file);
+    pages.forEach((p, i) => {
+      const last = i === pages.length - 1 ? 1 : 0;
+      entries.push(...call([payload, p], (sp, sn, q, n) => e2s.x.addr1_spill_page(sp, sn, last, q, n)));
+    });
+    assert.equal(entries.length, r.spill.count);
+  }
+  return { bucket, forms, entries };
+}
+
+test('the addr1 reader vectors', async () => {
+  const cases = vectors();
+  assert.equal(cases.length, 9);
+  let lookups = 0;
+  for (const c of cases) {
+    for (const x of c.addresses) {
+      const { bucket, forms, entries } = await lookup(c, x.address);
+      const name = `${c.name}: ${hex(x.address)}`;
+      assert.equal(bucket, x.bucket, name);
+      assert.deepEqual(forms, [x.record], name);
+      assert.equal(entries.length, x.count, name);
+      assert.deepEqual(
+        entries.map((e) => `${e.block}.${e.slot}.${e.roles}`),
+        x.want,
+        name,
+      );
+      lookups++;
+    }
+    for (const a of c.absent) assert.deepEqual((await lookup(c, a)).entries, [], `${c.name}: absent`);
+  }
+  assert.ok(lookups >= 50, `${lookups} lookups`);
+});
+
+test('a vector slice read for another slice or index start is refused', () => {
+  const c = vectors().find((x) => x.name === 'late-start');
+  const a = new Uint8Array(20);
+  const { level, index, firstUnit, payload } = c.slice;
+  const slice = (l, i, s) => () => call([a, payload], (x, _, p, n) => e2s.x.addr1_slice(l, i, BigInt(s), x, p, n));
+  assert.doesNotThrow(slice(level, index, firstUnit));
+  assert.throws(slice(level, index + 1, firstUnit), VerifyError);
+  assert.throws(slice(level, index, firstUnit - 1), VerifyError);
+});
+
+// ---- the store ----
+
+const fixture = new Uint8Array(readFileSync(`${repo}crates/wasm/tests/addr1-store.bin`));
+const view = new DataView(fixture.buffer, fixture.byteOffset);
+const chunks = new Map();
+let at = 4;
+for (let k = view.getUint32(0, true); k > 0; k--) {
+  const len = view.getUint32(at + 32, true);
+  chunks.set(hex(fixture.slice(at, at + 32)), fixture.slice(at + 36, at + 36 + len));
+  at += 36 + len;
+}
+const meta = JSON.parse(new TextDecoder().decode(fixture.slice(at + 4, at + 4 + view.getUint32(at, true))));
+const LAST = 639;
+
+/** `src` over the store, without the chunks at `drop`, the chunks at `tamper` changed. */
+function source({ drop = [], tamper = [], seen } = {}) {
+  return {
+    async chunk(address) {
+      const a = hex(address);
+      seen?.push(a);
+      if (drop.includes(a)) return null;
+      const c = chunks.get(a);
+      if (!c || !tamper.includes(a)) return c ?? null;
+      const t = c.slice();
+      t[t.length - 1] ^= 1;
+      return t;
+    },
+    async bytes() {
+      assert.fail('addr1 reads files leaf by leaf');
+    },
+  };
+}
+
+const socAddress = (kind, { n = 0, level = 0, index = 0, bucket = 0 } = {}) => {
+  const id = e2s._call([], () => e2s.x.addr1_identifier(1n, kind, BigInt(n), level, index, bucket));
+  return hex(e2s.socAddress(id, meta.owner));
+};
+
+const reader = (opts) => new Addr1(e2s, source(opts), { chainId: 1, owner: meta.owner });
+
+test('the origin and the newest head', async () => {
+  const r = reader();
+  assert.deepEqual(await r.origin(), { firstUnit: 5, firstBlock: 320, n0: 6 });
+  const head = await r.head(LAST);
+  assert.equal(head.n, 4);
+  assert.equal(head.lastBlock, LAST);
+  assert.equal(head.settled, null);
+  assert.deepEqual(head.slices, [
+    [1, 4],
+    [3, 0],
+  ]);
+  assert.equal((await r.head(LAST - 64)).n, 3);
+  const missing = reader({ drop: [socAddress(1, { n: 4 })] });
+  const h = await missing.head(LAST);
+  assert.equal(h.n, 3);
+  assert.match(h.settled, /not there/);
+  await assert.rejects(reader({ drop: [socAddress(0)] }).head(LAST), Missing);
+});
+
+/** Every entry of `address`, paged through `limit` at a time. */
+async function all(r, address, head, limit) {
+  const out = [];
+  let before = null;
+  for (;;) {
+    const page = await r.entries(address, head, { before, limit });
+    assert.equal(page.firstBlock, 320);
+    assert.equal(page.roles, meta.roles);
+    assert.ok(page.entries.length <= limit);
+    out.push(...page.entries);
+    if (!page.more) return out;
+    assert.equal(page.entries.length, limit);
+    before = page.entries.at(-1);
+  }
+}
+
+test('every entry, newest first, page by page', async () => {
+  const r = reader();
+  const head = await r.head(LAST);
+  assert.deepEqual(await all(r, meta.quiet.address, head, 2), meta.quiet.entries);
+  assert.deepEqual(await all(r, meta.busy.address, head, 1000), meta.busy.entries);
+  const first = await r.entries(meta.busy.address, head);
+  assert.deepEqual(first.entries, meta.busy.entries.slice(0, 25));
+  assert.equal(first.more, true);
+  const once = await r.entries(meta.once, head);
+  assert.equal(once.entries.length, 1);
+  assert.equal(once.entries[0].roles, ROLES.TOPIC);
+  assert.deepEqual(await r.entries(meta.absent, head), { entries: [], firstBlock: 320, roles: meta.roles, more: false });
+});
+
+test('a page deep in a spill file is found by a binary search, not a walk', async () => {
+  // The head whose one slice, (3, 0), holds blocks 320 to 511: `busy`'s spill file there has
+  // 3 pages. The newest entry is read from the last page, which is the last chunk read.
+  const head = await reader().head(LAST - 2 * 64);
+  const newest = [];
+  const first = await reader({ seen: newest }).entries(meta.busy.address, head, { limit: 1 });
+  assert.deepEqual(first.entries, meta.busy.entries.filter((e) => e.block <= 511).slice(0, 1));
+  const lastPage = newest.at(-1);
+  // An entry on the first page: the search reads the middle page and the first, never the last.
+  const at = meta.busy.entries.findIndex((e) => e.block === 330);
+  const before = meta.busy.entries[at];
+  const seen = [];
+  const page = await reader({ seen }).entries(meta.busy.address, head, { before, limit: 5 });
+  assert.deepEqual(page.entries, meta.busy.entries.slice(at + 1, at + 6));
+  assert.ok(!seen.includes(lastPage), 'the last spill page was read');
+});
+
+test('a paged bucket is searched for the address', async () => {
+  const r = reader();
+  assert.deepEqual(meta.paged, [
+    [1, 2],
+    [3, 0],
+  ]);
+  const head = await r.head(LAST - 2 * 64);
+  assert.deepEqual(head.slices, [[3, 0]]);
+  const { entries } = await r.entries(meta.quiet.address, head, { limit: 100 });
+  assert.deepEqual(
+    entries,
+    meta.quiet.entries.filter((e) => e.block <= 511),
+  );
+});
+
+test('forged records are refused', async () => {
+  for (const tamper of [
+    socAddress(2, { level: 1, index: 4 }),
+    socAddress(3, { level: 1, index: 4, bucket: 0 }),
+    socAddress(1, { n: 4 }),
+  ]) {
+    const r = reader({ tamper: [tamper] });
+    await assert.rejects(
+      (async () => r.entries(meta.quiet.address, await r.head(LAST)))(),
+      VerifyError,
+      tamper,
+    );
+  }
+});
