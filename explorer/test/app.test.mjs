@@ -1,5 +1,5 @@
 // The explorer's pure modules in Node: routes, config, data-node choice, the read queue
-// and the two transports. Run with `node --test explorer/test/*.test.mjs`; no wasm needed.
+// and the two transports. Run with `node --test explorer/test/*.test.mjs` (trust.test.mjs needs the wasm module).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

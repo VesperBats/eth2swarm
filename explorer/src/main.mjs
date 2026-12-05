@@ -22,6 +22,9 @@ const app = {
   nodeSeq: 0, // the newest node switch: an older one that ends later is not applied
   anchor: null, // an anchor accepted from a link for this session
   dismissed: new Set(), // `node=` / `anchor=` values the user declined this session
+  persistent: false,
+  shown: null, // shownKey of the light client's answer on the home page
+  drawn: null, // the route the view shows (a redraw of it keeps it up while it reads)
   budgetLeft: 0,
   budgetTimer: null,
   ready: false,
@@ -128,6 +131,7 @@ async function useNode() {
   app.budgetLeft = 0;
   clearTimeout(app.budgetTimer);
   renderFooter();
+  return true;
 }
 
 /** Switches to a node the user chose (settings, or a link they accepted), once it answers. */
@@ -202,7 +206,7 @@ function linkPrompts(route) {
       h('div', { class: 'prompt' },
         h('p', {}, `This link names a checkpoint for period ${a.period}: `, h('code', {}, a.root), '. The explorer holds ',
           h('code', {}, `${held.period}:${held.root}`), '. Use it only if a source you trust gave you that root.'),
-        h('button', { onclick: () => { app.anchor = a; render(); } }, 'Use it for this session'),
+        h('button', { onclick: guarded(async () => { await call('setAnchor', { anchor: a }); app.anchor = a; render(); }) }, 'Use it for this session'),
         ' ',
         h('button', { onclick: () => { app.dismissed.add(`anchor=${a.period}:${a.root}`); render(); } }, 'Ignore'),
       ),
@@ -213,13 +217,58 @@ function linkPrompts(route) {
 
 // ---- Pages ----
 
+/** "3 min ago" for a unix time. */
+function age(unix) {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - unix));
+  if (s < 90) return `${s} s ago`;
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 172800) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+}
+
+/** The light client's newest finalized block (through `ask`, so a refusing Freedom node is left once). */
+async function trusted() {
+  try {
+    return await ask('trust');
+  } catch (e) {
+    throw explain(e);
+  }
+}
+
+// What the page says for the light client's refusals.
+function explain(e) {
+  if (e.name === 'NotPublished') return new Error('This release names no lc1 owner yet, so there is no light client to start: the datasets are not published.');
+  if (e.name === 'Stale') return new Error(`${e.message}. Open a link with anchor=<period>:<root> from a source you trust, or a newer release of the explorer.`);
+  if (e.name === 'Missing') return new Error(`A light-client record is not on Swarm (yet): ${e.message}.`);
+  return e;
+}
+
+// What the home page shows: drawn again only when it changes.
+const shownKey = (t) => `${t.epoch}:${t.state.finalizedSlot}:${t.refreshError?.message ?? ''}`;
+
 const pages = {
   async home() {
-    const t = await ask('clock');
+    const t = await trusted();
+    app.shown = shownKey(t);
+    const s = t.state;
+    const at = app.chain.genesisTime + s.finalizedSlot * app.chain.secondsPerSlot;
     return [
       h('h1', {}, 'Newest blocks'),
-      h('p', {}, `Chain ${app.chain.chainId}, slot ${t.slot}, epoch ${t.epoch}, period ${t.period} by this browser's clock.`),
-      h('p', { class: 'todo' }, 'The light client and the block list come in the next parts of M8.'),
+      h('p', {}, 'Newest finalized block: ',
+        // A Gloas light-client header carries the execution block's hash, not its number.
+        s.blockNumber === null
+          ? 'number not in this (Gloas) light-client header'
+          : h('a', { href: href({ page: 'block', number: s.blockNumber }) }, `${s.blockNumber}`),
+        ', ', h('code', {}, s.blockHash), `, slot ${s.finalizedSlot}, ${age(at)}.`),
+      t.refreshError
+        ? h('p', { class: 'warn' }, `Could not refresh: ${explain(Object.assign(new Error(t.refreshError.message), { name: t.refreshError.name })).message} `,
+          `This is the block verified an epoch or more ago; the explorer tries again ${t.refreshError.name === 'Stale' ? 'in the next epoch' : 'within a minute'}.`)
+        : null,
+      t.behind
+        ? h('p', { class: 'warn' }, 'No finality record of the last 8 epochs verified: the publisher is behind, or finality has stalled. This is the newest block the light client could verify.')
+        : null,
+      h('p', { class: 'muted' }, t.from === 'saved' ? 'Light client resumed from the state kept in this browser.' : `Light client synced from the anchor of period ${(app.anchor ?? app.config.anchor).period}.`),
+      h('p', { class: 'todo' }, 'The block list comes with the blocks1 reader.'),
     ];
   },
   block(r) {
@@ -267,13 +316,31 @@ const pages = {
         app.anchor ? ' (from a link, this session only).' : ' (shipped with this release).'),
       sharedOrigin(location)
         ? h('p', {}, 'This page shares its origin with other Swarm sites on its node, so it keeps nothing in the browser.')
-        : null,
+        : app.persistent && navigator.storage?.persist
+          ? h('p', {},
+            'The light client keeps its state in this browser, so a returning visit reads only what is new. ',
+            // Asked on a click only: Firefox answers persist() with a prompt.
+            h('button', { onclick: guarded(async (e) => {
+              const ok = await navigator.storage.persist();
+              e.target.replaceWith(ok ? 'The browser will keep it.' : 'The browser did not agree to keep it; it may evict it when space runs short.');
+            }) }, 'Ask the browser to keep it'))
+          : null,
     ];
   },
   notfound(r) {
     return [h('h1', {}, 'Not found'), h('p', {}, r.error ?? 'No such page.'), h('p', {}, h('a', { href: '#/' }, 'Newest blocks'))];
   },
 };
+
+// The link prompts, or none if building them fails (never a page stuck half drawn).
+function safePrompts(route) {
+  try {
+    return linkPrompts(route);
+  } catch (e) {
+    console.error(e);
+    return [];
+  }
+}
 
 let renderSeq = 0;
 async function render() {
@@ -284,13 +351,30 @@ async function render() {
   try {
     if (app.error) throw app.error;
     if (!app.ready) return; // start() renders once the worker is up
-    prompts = linkPrompts(route);
     if (route.error) content = pages.notfound(route);
-    else content = await pages[route.page](route);
+    else {
+      // A page that reads (the light client first) may take a while: after a moment the
+      // link prompts and a line saying so are shown, unless this redraws the same page.
+      const wait = app.drawn === location.hash ? null : setTimeout(() => {
+        if (seq !== renderSeq) return;
+        clear(view);
+        view.append(...safePrompts(route), h('p', { class: 'muted' }, 'Reading and verifying…'));
+      }, 150);
+      try {
+        content = await pages[route.page](route);
+      } finally {
+        clearTimeout(wait);
+      }
+    }
+    // Built after the wait, so they name the node in use now.
+    prompts = safePrompts(route);
   } catch (e) {
     content = [h('h1', {}, 'Something went wrong'), h('p', { class: 'warn' }, String(e?.message ?? e))];
+    // A link's `node=` is the way off a node that fails: its prompt stays.
+    if (app.ready && !app.error) prompts = safePrompts(route);
   }
   if (seq !== renderSeq) return; // a newer navigation won
+  app.drawn = location.hash;
   clear(view);
   view.append(...prompts, ...content.filter(Boolean));
 }
@@ -325,10 +409,18 @@ async function start() {
     app.worker.addEventListener('messageerror', onWorkerError);
     if (isFreedom(window.swarm)) serveFreedom(app.worker, window.swarm);
     const node = await chooseNode();
-    const r = await call('init', { config: app.config, node });
+    const r = await call('init', { config: app.config, node, shared: sharedOrigin(location) });
     app.chain = r.chain;
     app.node = { ...node, name: r.node.name };
+    app.persistent = r.persistent;
     app.ready = true;
+    // One finality record per epoch (6.4 minutes): the worker reads at most that often. The
+    // page is drawn again only when the block changed, so a prompt or a message stays put.
+    setInterval(async () => {
+      if (parseRoute(location.hash).page !== 'home' || document.visibilityState !== 'visible') return;
+      const t = await trusted().catch(() => null);
+      if (t && shownKey(t) !== app.shown) render();
+    }, 60_000);
   } catch (e) {
     app.error = e;
   }
