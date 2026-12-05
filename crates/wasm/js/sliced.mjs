@@ -108,8 +108,9 @@ export class SlicedIndex {
     const id = `${level}:${index}`;
     let read = this._slices.get(id);
     if (!read) {
-      // A reader following new heads meets new slices without end: keep a bounded number.
-      if (this._slices.size >= SLICES_KEPT) this._slices.clear();
+      // A reader following new heads meets new slices without end: keep a bounded number,
+      // dropping the oldest read (the current head's are the newest).
+      if (this._slices.size >= SLICES_KEPT) this._slices.delete(this._slices.keys().next().value);
       read = this._soc('slice', { level, index }, `slice:${id}`);
       this._slices.set(id, read);
       read.catch(() => {

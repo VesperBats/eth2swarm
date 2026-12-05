@@ -481,13 +481,14 @@ pub async fn verify_published(r: &IndexReader, units: Option<u64>) -> Result<Rep
         last_block_timestamp: head.last_block_timestamp,
         ..Default::default()
     };
-    let mut roles = Vec::new();
+    let mut first_roles = None;
     // The slices of the cover that hold units from the index's start on.
     for s in resolve_after(head.first_unit, units, &head.pending) {
         let rec = r.slice(s, head.first_unit).await?;
         // The browser's check (`ethswarm_verify::addr::read`).
-        roles.push(rec.roles);
-        read::common_roles(&roles).with_context(|| format!("slice ({}, {})", s.0, s.1))?;
+        let first = *first_roles.get_or_insert(rec.roles);
+        read::common_roles(&[first, rec.roles])
+            .with_context(|| format!("slice ({}, {})", s.0, s.1))?;
         // Results arrive out of order; nothing is sized from the descriptor before the buckets
         // are read.
         let mut checks: std::collections::BTreeMap<u32, BucketCheck> = Default::default();

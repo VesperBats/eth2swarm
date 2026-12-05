@@ -272,7 +272,10 @@ pub async fn lookup(
     let roles = if roles.is_empty() {
         None
     } else {
-        Some(ethswarm_verify::addr::read::common_roles(&roles)?)
+        Some(
+            ethswarm_verify::addr::read::common_roles(&roles)
+                .with_context(|| format!("the head's slices {slices:?}"))?,
+        )
     };
     // Newest slice first; within a slice, newest entry first.
     for (_, (mut entries, files, _)) in results.into_iter().rev() {

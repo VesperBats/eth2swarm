@@ -90,6 +90,8 @@ fn forge_busy(built: &mut BuiltSlice, busy: Address, forge: Forge) {
             let mut early = spill_file(&entries[..n0 - 1]);
             early.resize(PAGE_SIZE, 0);
             early.extend(spill_file(&entries[n0 - 1..]));
+            // As many pages as before, so the search reads the pages the test names.
+            assert_eq!(early.len().div_ceil(PAGE_SIZE), 6);
             *spill_ref = file_reference(&early);
             built.files.push((*spill_ref, early));
         }
