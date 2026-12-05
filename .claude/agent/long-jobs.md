@@ -22,13 +22,13 @@ service that runs until it is stopped (a follower, a follow loop) is not a job h
 it follows; its backfill or catch-up before that, when it can run longer than 8 hours, is.
 A job must be resumable: after a crash, a reboot or a stop, it finds its place by itself
 and continues from there, and a stop loses at most 8 hours of wall-clock time (each worker
-at most what it did since the last record that survives the stop). A start point a person or a session reads from a log and
-passes by hand is not a resume. A phase is a stretch of the job with its own resume
-behaviour (a fetch, a build, an upload), whether it records anything or not; a unit is the
-work between one record and the next. What a stop loses is everything the resume does
-again: the work since the last record that survives the stop, which includes earlier work
-a phase throws away (a build that removes the fetch's checkpoint loses the fetch too). The
-8-hour limit applies to that loss, phase by phase.
+at most what it did since the last record that survives the stop). A start point a person
+or a session reads from a log and passes by hand is not a resume. A phase is a stretch of
+the job with its own resume behaviour (a fetch, a build, an upload), whether it records
+anything or not; a unit is the work between one record and the next. What a stop loses is
+everything the resume does again: the work since the last record that survives the stop,
+which includes earlier work a phase throws away (a build that removes the fetch's
+checkpoint loses the fetch too). The 8-hour limit applies to that loss, phase by phase.
 
 - **What is finished is recorded.** Either a state file, replaced atomically (written to
   a temporary file, synced, renamed) after each unit of work, or output that itself shows
