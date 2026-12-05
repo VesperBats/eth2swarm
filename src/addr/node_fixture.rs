@@ -62,6 +62,14 @@ enum Forge {
     Collision,
 }
 
+/// The descriptor's `buckets_root` for its one bucket as changed, as `addr-verify` hashes it
+/// (a tree of the buckets' payload hashes), so that a forged index fails for what it plants.
+fn root_again(built: &mut BuiltSlice) {
+    assert_eq!(built.buckets.len(), 1);
+    let leaf = keccak256(&built.buckets[0]);
+    built.record.buckets_root = Tree::new(&[leaf], depth_for(1)).root();
+}
+
 /// The entries of the record that collides with `busy`'s.
 fn collision() -> Vec<Entry> {
     [(330, 0), (330, 1), (331, 5), (400, 39)]
@@ -91,12 +99,10 @@ fn forge_busy(built: &mut BuiltSlice, busy: Address, forge: Forge) {
             },
         );
         built.buckets[0] = b.encode();
-        // The descriptor states the bucket's hash and counts: kept true (its buckets root and
-        // counts as `addr-verify` computes them).
-        let leaf = keccak256(&built.buckets[0]);
-        built.record.buckets_root = Tree::new(&[leaf], depth_for(1)).root();
+        // The descriptor's counts too stay true: one address record more, its entries.
         built.record.addresses += 1;
         built.record.appearances += collision().len() as u64;
+        root_again(built);
         return;
     }
     let rec = records.iter_mut().find(|r| r.fp == fp).unwrap();
@@ -135,6 +141,7 @@ fn forge_busy(built: &mut BuiltSlice, busy: Address, forge: Forge) {
         Forge::None | Forge::Roles | Forge::Collision => unreachable!(),
     }
     built.buckets[0] = b.encode();
+    root_again(built);
 }
 
 /// The index of `apps` signed by `owner`, as `forge` says, into `chunks`; the slices whose

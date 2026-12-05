@@ -189,7 +189,7 @@ async function all(r, address, head, limit, { roles = meta.roles, records = 1 } 
     // Past `limit` only by entries at the last one's slot.
     const extra = page.entries.slice(limit);
     assert.ok(extra.every((e) => e.block === page.entries[limit - 1].block && e.slot === page.entries[limit - 1].slot));
-    // One more at most per record of the address's fingerprint.
+    // One more at most per further record of the address's fingerprint.
     assert.ok(extra.length < records, `${extra.length} past the limit`);
     out.push(...page.entries);
     if (!page.more) return out;
@@ -419,6 +419,8 @@ test('a fingerprint collision: both records merged, no entry lost at a page boun
   // goes on with the entry below them.
   for (const c of meta.collision) {
     const at = want.findIndex((e) => e.block === c.block && e.slot === c.slot);
+    assert.ok(at > 0 && at + 2 < want.length, `${c.block}.${c.slot}: entries above and below`);
+    assert.deepEqual(slot(want[at + 1]), slot(c), `${c.block}.${c.slot}: busy's entry at that slot`);
     const page = await r.entries(meta.busy.address, head, { before: want[at - 1], limit: 1 });
     assert.deepEqual(page.entries.map(slot), [slot(c), slot(c)], `${c.block}.${c.slot}`);
     assert.equal(page.more, true);
