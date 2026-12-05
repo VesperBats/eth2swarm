@@ -179,6 +179,15 @@ impl<S: ChunkSource> Reader<S> {
             end.last_period,
             end.last_block
         );
+        // Not listed yet: no need to read the period record to say so.
+        let listed = period
+            .checked_sub(self.eras.capella_period)
+            .is_some_and(|i| (i as usize) < block_summary_roots.len());
+        ensure!(
+            listed,
+            "the dataset ended in period {period}, which the light client does not list as \
+             closed yet: try again later"
+        );
         let (period_rec, leaf) = self.period_entry(period, slot).await?;
         check::check_end(
             &self.eras,

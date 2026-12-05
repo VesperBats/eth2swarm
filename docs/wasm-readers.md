@@ -208,8 +208,8 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
 
 - blocks1: `blocks1_identifier` (kind and key → identifier), `blocks1_origin`,
   `blocks1_header` (a header record's verified SOC payload → `Header` fields, its file
-  references, slot and period), `blocks1_group` (a group file → its headers, checked in
-  order), `blocks1_period`, `blocks1_end`, `blocks1_entry_leaf` (slot → the index of the
+  references, slot and period), `blocks1_group` (a group record → its first block, count
+  and file reference; `b1_feed_group` checks the file), `blocks1_period`, `blocks1_end`, `blocks1_entry_leaf` (slot → the index of the
   proofs-file leaf that holds its entry), `blocks1_check_end` (end record, its last header, its period record,
   the leaf, the summaries → the window's last block, or stale), `blocks1_body` (header
   RLP, body file → `Body`, the class adding `file`, a copy), `blocks1_receipts` (header RLP, body file, receipts file →

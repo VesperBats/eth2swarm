@@ -145,7 +145,7 @@ export class Blocks1 {
   async trust(synced, { lc1Owner, summaries, now }) {
     const t0 = await this._fromFinalized(synced.state.blockNumber, synced.state.blockHash);
     if (t0) {
-      if (summaries) t0.summaries(summaries);
+      if (summaries) keepOrDrop(t0, () => t0.summaries(summaries));
       return { trusted: t0, behind: false, ended: false };
     }
     const e2s = this.e2s;
@@ -199,7 +199,7 @@ export class Blocks1 {
       }
     });
     const behind = async (tr) => {
-      if (summaries) tr.summaries(summaries);
+      if (summaries) keepOrDrop(tr, () => tr.summaries(summaries));
       return { trusted: tr, behind: true, ended: false };
     };
     if (found) return behind(await this.#trusted(found.value.number, found.value.hash, false, found.value.payload));
@@ -236,7 +236,7 @@ export class Blocks1 {
     );
     if (r.stale) throw new StaleSummaries(`blocks1 ended in period ${end.lastPeriod}, which the summaries do not list yet`, end.lastPeriod);
     const tr = await this.#trusted(r.blockNumber, r.blockHash, true, header);
-    tr.summaries(summaries);
+    keepOrDrop(tr, () => tr.summaries(summaries));
     return tr;
   }
 
@@ -315,6 +315,16 @@ export class Blocks1 {
       this.e2s.x.blocks1_receipts(a, an, b, bn, c, cn),
     ).map(receiptOut);
     return { receipts, file: own(file) };
+  }
+}
+
+/** Runs `f` on a new `Trusted`, freeing it in the module if `f` throws. */
+function keepOrDrop(trusted, f) {
+  try {
+    f();
+  } catch (e) {
+    trusted.drop();
+    throw e;
   }
 }
 

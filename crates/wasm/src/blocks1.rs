@@ -87,7 +87,9 @@ fn header_rlp(rlp: &[u8]) -> anyhow::Result<Header> {
 
 fn tx_json(i: usize, tx: &TxEnvelope) -> anyhow::Result<Value> {
     let from = tx
-        .recover_signer()
+        // Unchecked: the body is tied to a verified header by its transactions root, and the
+        // chain kept the high-s signatures of before Homestead (EIP-2).
+        .recover_signer_unchecked()
         .map_err(|e| anyhow::anyhow!("transaction {i}: no sender: {e}"))?;
     let auths = tx.authorization_list().map(|list| {
         list.iter()
@@ -181,7 +183,7 @@ fn receipts_json(header: &Header, body: &Body, rs: &[ReceiptEnvelope]) -> anyhow
         };
         let contract = if tx.to().is_none() {
             let from = tx
-                .recover_signer()
+                .recover_signer_unchecked()
                 .map_err(|e| anyhow::anyhow!("transaction {i}: no sender: {e}"))?;
             json!(from.create(tx.nonce()).to_string().to_lowercase())
         } else {
