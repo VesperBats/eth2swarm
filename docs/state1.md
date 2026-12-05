@@ -247,7 +247,10 @@ for the dataset's life.
 ## Publishing
 
 The base is built from a complete flat dump of the account trie at `S`, in key order
-(part 4 of M5). The builder:
+(part 4 of M5). For mainnet the dump is `geth snapshot dump` on zbox's geth, stopped at
+`S` (owner's decision, 2026-12-05; explorer-state-options.md, *The flat-state source*):
+zbox carries a note saying why that geth is down while it runs, and it is restarted
+afterwards. The builder:
 
 1. Streams the accounts, sorted by key, and checks the order.
 2. Builds each bucket's records (splitting where needed), the path records and the crown,

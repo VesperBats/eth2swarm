@@ -283,5 +283,6 @@ Batches are proposed to the owner and never bought (`.claude/agent/postage.md`).
 1. **Which option** for the week's balances: A, B2, C (recommended) or C′; for C, no code
    (recommended) or all code, and a window that ends at a multiple of 2^16 blocks.
 2. **For B2 or C, the flat-state or proof source**, and which node is held at `E` for how
-   long (zbox's geth or the nuc's Erigon).
+   long (zbox's geth or the nuc's Erigon). **Decided 2026-12-05:** zbox's geth and
+   `geth snapshot dump`.
 3. **Storage slots** in the week: left out (recommended) or included.
