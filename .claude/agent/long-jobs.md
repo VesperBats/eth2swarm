@@ -3,7 +3,10 @@
 > The owner's decision of 2026-12-05 (said in the project chat; signed off on PR 82
 > on 2026-12-05, in writing in the project chat after its merge). The worst-place check
 > and the split job's own restart point: the owner's written yes of 2026-12-05 in the
-> project chat, to the questions the last review of PR 82 raised.
+> project chat, to the questions the last review of PR 82 raised. The check in each phase,
+> the estimate from a measured rate, split jobs held to every bullet, and the batch wording:
+> the owner's written yes of 2026-12-05 in the project chat, to the proposals of PR 92's
+> review.
 > `CLAUDE.md` (the always-loaded core) keeps a summary and points here.
 
 **Scope.** A job that ends, and can run longer than 8 hours on the machine it will run on,
@@ -12,8 +15,9 @@ service that runs until it is stopped (a follower, a follow loop) is not a job h
 follows; its backfill or catch-up before that, when it can run longer than 8 hours, is. A job
 must be resumable: after a crash, a reboot or a stop, it finds its place by itself and
 continues from there, and a stop loses at most 8 hours of wall-clock time (each worker at
-most its unit in progress). A start point a person reads from a log and passes by hand is
-not a resume.
+most its unit in progress). A start point a person or a session reads from a log and passes by hand is
+not a resume. A phase is a stretch of the job that records its progress one way (a fetch,
+a build, an upload); a unit is the work one record covers.
 
 - **What is finished is recorded.** Either a state file, replaced atomically (written to
   a temporary file, synced, renamed) after each unit of work, or output that itself shows
@@ -30,20 +34,22 @@ not a resume.
   apart from such records and from copies a redone unit writes again (an export log may
   list one twice). Re-stamping a redone unit's chunks is fine; a measurement keeps its
   finished units and redoes only the interrupted one.
-- **Its resume is checked where a stop costs most.** Its design says, for each phase of
-  the job, what is recorded and the most a stop there loses. Before its first long run, a
-  test or a manual check interrupts it where that loss is largest (or in each phase) and
-  resumes it. That holds until the resume code changes; the work item's PR or issue says
-  which check, where it interrupted, and how it went. For an
+- **Its resume is checked in each phase.** Its design says, for each phase of the job,
+  what is recorded and the most a stop there loses. Before its first long run, a test or a
+  manual check interrupts it once in each phase, resumes it, and shows what the resumed run
+  did again; that must be no more than the design says. The loss in hours is estimated, not
+  timed to the minute: measure how long a sample of units takes on the machine the job runs
+  on and extrapolate. That holds until the resume code changes; the work item's PR or issue
+  says which check, where it interrupted, what was redone, and the estimate. For an
   upload that check runs on bee-factory, or on batches the owner approved under
   `postage.md`.
 - **Uploads follow `postage.md`** on resume like on start: a later conversation asks for
   the batches again before it continues.
 - **A job that does not meet this** is split into steps that are each short enough to run
-  again (under 8 hours), whose next step the job finds from the record by itself (the
-  record checked against the data, and only whole output kept, as above), or put to the
-  owner before each start or resume. A split whose next step a person or a session
-  picks by hand is not such a split. The owner's answer covers that run, in that conversation,
+  again (under 8 hours), or put to the owner before each start or resume. A split job is a
+  resumable job whose units are its steps: it finds its next step from the record by itself,
+  and every bullet above applies to it, its check included, as does the owner's verdict
+  below. A split whose next step a person or a session picks by hand is not such a split. The owner's answer covers that run, in that conversation,
   like a batch answer under `postage.md`.
 
 Whether a job the runbook describes meets this is said in `docs/runbook.md`, at its step,
