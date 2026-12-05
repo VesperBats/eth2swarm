@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { load, hex } from '../wasm/e2s.mjs';
 import { KIND } from '../wasm/lc1.mjs';
-import { Trust, NotPublished, Stale, trustKey } from '../src/trust.mjs';
+import { Trust, NotPublished, Stale, Replaced, trustKey } from '../src/trust.mjs';
 import { memoryStore } from '../src/store.mjs';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
@@ -108,12 +108,76 @@ test('a returning visit resumes from the store without the bootstrap', async () 
 
 test('a session anchor neither uses nor writes the store', async () => {
   const store = memoryStore();
-  await store.put(trustKey(1, owner), { saved: new Uint8Array([1, 2, 3]) });
-  const t = new Trust(e2s, source([]), { chainId: 1, owner, anchor, store, sessionAnchor: true });
+  const first = new Trust(e2s, source([]), { chainId: 1, owner, anchor, store });
+  await first.refresh(now);
+  first.dispose();
+  const kept = await store.get(trustKey(1, owner));
+  const reads = [];
+  const t = new Trust(e2s, source(reads), { chainId: 1, owner, anchor, store, sessionAnchor: true });
   const r = await t.refresh(now);
-  assert.equal(r.from, 'anchor');
-  assert.deepEqual((await store.get(trustKey(1, owner))).saved, new Uint8Array([1, 2, 3]));
-  t.synced.client.drop();
+  assert.equal(r.from, 'anchor', 'a usable stored state is passed over');
+  assert.ok(reads.includes(address(KIND.bootstrap, 1925)));
+  assert.deepEqual(await store.get(trustKey(1, owner)), kept, 'nothing written');
+  t.dispose();
+});
+
+test('concurrent callers share one sync', async () => {
+  const reads = [];
+  const t = new Trust(e2s, source(reads), { chainId: 1, owner, anchor, store: memoryStore() });
+  const [a, b] = await Promise.all([t.refresh(now), t.refresh(now + 1)]);
+  assert.deepEqual(a, b);
+  assert.equal(reads.filter((r) => r === address(KIND.bootstrap, 1925)).length, 1);
+  t.dispose();
+});
+
+// A source whose reads wait until the test lets them go.
+function held(reads) {
+  const inner = source(reads);
+  let open;
+  const gate = new Promise((r) => (open = r));
+  return {
+    open,
+    chunk: async (a) => (await gate, inner.chunk(a)),
+    bytes: async (a, n) => (await gate, inner.bytes(a, n)),
+  };
+}
+
+test('a light client replaced, or moved to another node, during a sync', async () => {
+  const store = memoryStore();
+  const slow = held([]);
+  const t = new Trust(e2s, slow, { chainId: 1, owner, anchor, store });
+  const p = t.refresh(now);
+  t.dispose();
+  slow.open();
+  await assert.rejects(p, Replaced);
+  assert.equal(await store.get(trustKey(1, owner)), undefined, 'the dropped result is not stored');
+
+  // A node change: the waiting caller is answered by a sync on the new node.
+  const old = held([]);
+  const reads = [];
+  const u = new Trust(e2s, old, { chainId: 1, owner, anchor, store });
+  const q = u.refresh(now);
+  u.setSource(source(reads));
+  old.open();
+  assert.equal((await q).from, 'anchor');
+  assert.ok(reads.includes(address(KIND.bootstrap, 1925)), 'read on the new node');
+  u.dispose();
+});
+
+test('a failed refresh after a verified epoch answers from that epoch', async () => {
+  const store = memoryStore();
+  let fail = false;
+  const inner = source([]);
+  const down = () => { throw new Error('the node is down'); };
+  const src = { chunk: async (a) => (fail ? down() : inner.chunk(a)), bytes: async (r, n) => (fail ? down() : inner.bytes(r, n)) };
+  const t = new Trust(e2s, src, { chainId: 1, owner, anchor, store });
+  const a = await t.refresh(now);
+  fail = true;
+  const b = await t.refresh(now + 32 * 12); // the next epoch
+  assert.equal(b.state.finalizedRoot, a.state.finalizedRoot);
+  assert.match(b.refreshError, /the node is down/);
+  assert.equal(b.epoch, a.epoch, 'the epoch it verified');
+  t.dispose();
 });
 
 test('no owner, and an anchor past the bound', async () => {
@@ -149,8 +213,11 @@ test('a failed sync is not tried again in its epoch, unless the node changes', a
   const first = await t.refresh(now).catch((e) => e);
   assert.ok(first instanceof Error);
   const n = reads.length;
-  await assert.rejects(t.refresh(now + 60), (e) => e === first);
-  assert.equal(reads.length, n, 'no read for the same epoch');
+  await assert.rejects(t.refresh(now + 30), (e) => e === first);
+  assert.equal(reads.length, n, 'no read within RETRY_AFTER_S');
+  // A minute later it is tried again.
+  await assert.rejects(t.refresh(now + 61));
+  assert.ok(reads.length > n, 'tried again after RETRY_AFTER_S');
   t.setSource(source(reads));
   assert.equal((await t.refresh(now + 120)).from, 'anchor');
   t.dispose();

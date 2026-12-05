@@ -24,6 +24,7 @@ const app = {
   dismissed: new Set(), // `node=` / `anchor=` values the user declined this session
   persistent: false,
   shown: null, // shownKey of the light client's answer on the home page
+  drawn: null, // the route the view shows (a redraw of it keeps it up while it reads)
   budgetLeft: 0,
   budgetTimer: null,
   ready: false,
@@ -243,7 +244,7 @@ function explain(e) {
 }
 
 // What the home page shows: drawn again only when it changes.
-const shownKey = (t) => `${t.epoch}:${t.state.finalizedSlot}`;
+const shownKey = (t) => `${t.epoch}:${t.state.finalizedSlot}:${t.refreshError ?? ''}`;
 
 const pages = {
   async home() {
@@ -254,10 +255,14 @@ const pages = {
     return [
       h('h1', {}, 'Newest blocks'),
       h('p', {}, 'Newest finalized block: ',
-        s.blockNumber === null || s.blockNumber === undefined
-          ? 'the light client holds no execution block (a header before Capella)'
+        // A Gloas light-client header carries the execution block's hash, not its number.
+        s.blockNumber === null
+          ? 'number not in this (Gloas) light-client header'
           : h('a', { href: href({ page: 'block', number: s.blockNumber }) }, `${s.blockNumber}`),
-        ', ', h('code', {}, s.blockHash ?? ''), `, slot ${s.finalizedSlot}, ${age(at)}.`),
+        ', ', h('code', {}, s.blockHash), `, slot ${s.finalizedSlot}, ${age(at)}.`),
+      t.refreshError
+        ? h('p', { class: 'warn' }, `Could not refresh: ${t.refreshError}. This is the block verified an epoch or more ago; the explorer tries again within a minute.`)
+        : null,
       t.behind
         ? h('p', { class: 'warn' }, 'No finality record of the last 8 epochs verified: the publisher is behind, or finality has stalled. This is the newest block the light client could verify.')
         : null,
@@ -335,13 +340,26 @@ async function render() {
   try {
     if (app.error) throw app.error;
     if (!app.ready) return; // start() renders once the worker is up
-    prompts = linkPrompts(route);
     if (route.error) content = pages.notfound(route);
-    else content = await pages[route.page](route);
+    else {
+      const pending = pages[route.page](route);
+      // A page that reads (the light client first) may take a while: the link prompts and
+      // a line saying so are shown meanwhile, unless this is a redraw of the same page.
+      if (!app.drawn || app.drawn !== location.hash) {
+        clear(view);
+        view.append(...linkPrompts(route), h('p', { class: 'muted' }, 'Reading and verifying…'));
+      }
+      content = await pending;
+    }
+    // Built after the wait, so they name the node in use now.
+    prompts = linkPrompts(route);
   } catch (e) {
     content = [h('h1', {}, 'Something went wrong'), h('p', { class: 'warn' }, String(e?.message ?? e))];
+    // A link's `node=` is the way off a node that fails: its prompt stays.
+    if (app.ready && !app.error) prompts = linkPrompts(route);
   }
   if (seq !== renderSeq) return; // a newer navigation won
+  app.drawn = location.hash;
   clear(view);
   view.append(...prompts, ...content.filter(Boolean));
 }

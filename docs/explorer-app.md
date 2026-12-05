@@ -9,17 +9,20 @@ yet. The design is
 
 ## Parts
 
-Part PRs into `feature/explorer-week`:
+Five part PRs into `feature/explorer-week`:
 
 1. **Shell and reads** (PR 80): `explorer/index.html` with the trust config, hash routes,
    the page layout, the worker and its read queue, the HTTP and Freedom Browser
    transports, and the choice of data node.
-2. **Trust anchor** (this): syncs the light client from the anchor
+2. **Trust anchor** (PR 89): syncs the light client from the anchor
    (`crates/wasm/js/lc1.mjs`), keeps its state in IndexedDB on an origin of its own,
    polls one finality record per epoch and shows the newest finalized block.
-3. **Home, block and transaction pages** on M7b's blocks1 and tx1 readers.
-4. **Address page and settings:** addr1 rows verified in the background, the saved node
-   setting and the paste-a-checkpoint dialog.
+3. **Block list and block page** on M7b's blocks1 reader: the newest blocks of the dataset
+   on the home page, each opening its block (the owner's priority, 2026-12-05), with a
+   setting for a bee-factory node to try it on.
+4. **Transaction page and settings** on tx1: the saved node, Freedom's connection prompt
+   and the paste-a-checkpoint dialog.
+5. **Address page** on addr1, its rows verified in the background.
 
 Uploading the site and the ENS contenthash (M8c) come with M9.
 
@@ -35,7 +38,7 @@ Uploading the site and the ENS contenthash (M8c) come with M9.
 | `explorer/src/queue.mjs` | The read queue: 16 in flight, answers capped while they stream, 64 MiB reserved at most, Freedom's per-minute budget. |
 | `explorer/src/transport.mjs` | Sources over a Bee API (`/chunks`, `/bytes`) and over Freedom's read methods, both shaped as `lc1.mjs` reads. |
 | `explorer/src/freedom.mjs` | Passes the worker's Freedom reads to the main thread, which alone has `window.swarm`. |
-| `explorer/src/trust.mjs` | The light client: `lc1.mjs`'s `sync` from the stored state or the anchor, at most once per clock epoch, its state stored per chain and lc1 owner and used only if it descends from the anchor this release ships (an unreadable store means starting from the anchor). A sync that failed is not tried again in that epoch unless the data node changes. A checkpoint accepted from a link (`anchor=`) starts over from it and is never stored. |
+| `explorer/src/trust.mjs` | The light client: `lc1.mjs`'s `sync` from the stored state or the anchor, at most once per clock epoch, its state stored per chain and lc1 owner and used only if it descends from the anchor this release ships (an unreadable store means starting from the anchor). A sync that failed is tried again after a minute (a `Stale` anchor: the next epoch) or on another data node; meanwhile the block verified in an earlier epoch is shown with the reason it is not newer. A superseded sync stops at its next read. A checkpoint accepted from a link (`anchor=`) starts over from it and is never stored. |
 | `explorer/src/store.mjs` | IndexedDB on an origin of its own, memory under `/bzz/` (*Shared origins*) or where IndexedDB is refused. |
 | `explorer/wasm` | A link to `crates/wasm/js`, so the modules import `../wasm/…` in the repository as on the site. |
 | `explorer/src/config.mjs` | Checks the trust config's shape. |

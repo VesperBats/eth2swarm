@@ -617,8 +617,8 @@ Within M7 and M8 of the follower plan:
    The API M8 builds against, and the parts: [wasm-readers.md](wasm-readers.md).
 3. **M8a:** routes, home, block and transaction pages; IndexedDB; the data-node choice,
    with the `window.swarm` transport and the budget-aware queue for Freedom Browser.
-   *Under way in parts ([explorer-app.md](explorer-app.md)); part 1, the shell, routes,
-   read queue, transports and data-node choice, is built.*
+   *Under way in parts ([explorer-app.md](explorer-app.md)); parts 1 (the shell, routes,
+   read queue, transports and data-node choice) and 2 (the light client) are built.*
 4. **M8b:** address page with background verification; settings with the anchor dialog and
    the local-node opt-in.
 5. **M8c:** the manifest upload and its ENS contenthash, on Swarm mainnet with M9; checked

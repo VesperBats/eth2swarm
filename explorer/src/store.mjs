@@ -27,6 +27,8 @@ function request(r) {
   return new Promise((resolve, reject) => {
     r.onsuccess = () => resolve(r.result);
     r.onerror = () => reject(r.error);
+    // An open held up by a tab running an older version that does not close: memory then.
+    r.onblocked = () => reject(new Error('IndexedDB is held by another tab'));
   });
 }
 
@@ -35,6 +37,10 @@ export async function indexedDbStore(idb = globalThis.indexedDB) {
   const open = idb.open(DB, 1);
   open.onupgradeneeded = () => open.result.createObjectStore(KV);
   const db = await request(open);
+  // A later version of the app opening the database closes it here: this tab then loses
+  // its store (get and put fail, which the light client takes as no head start), and
+  // the newer tab's open is not blocked.
+  db.onversionchange = () => db.close();
   const tx = (mode) => db.transaction(KV, mode).objectStore(KV);
   return {
     persistent: true,

@@ -26,6 +26,10 @@ export class Replaced extends Error {
 
 export { Stale };
 
+// A failed sync is not tried again for this long in the same epoch (a timeout or a miss
+// may pass); a Stale anchor, which cannot change within the epoch, for the whole epoch.
+export const RETRY_AFTER_S = 60;
+
 // The anchor a stored state descends from: a state synced from another one (an earlier
 // release's) is not used, so a release that moves off a checkpoint does move off it.
 const anchorId = (a) => `${a.period}:${a.root}`;
@@ -49,7 +53,7 @@ export class Trust {
     this.epoch = null; // the clock epoch it was synced in
     this.from = null; // where the light client started this page session: 'saved' or 'anchor'
     this.pending = null;
-    this.failed = null; // {epoch, error}: a sync that failed is not tried again in that epoch
+    this.failed = null; // {epoch, error, until}: a failed sync, not tried again in its epoch until `until`
     this.disposed = false;
   }
 
@@ -70,23 +74,29 @@ export class Trust {
    * The light client brought to the newest finality record, at most once per clock epoch
    * (`now`, unix seconds): `{state, from, behind, finality, epoch}` and `synced`, as
    * lc1.mjs's `sync` returns them. Concurrent callers share one sync. A sync that failed
-   * is not tried again in the same epoch (unless the data node changes): its error is
-   * thrown again.
+   * is not tried again in its epoch for `RETRY_AFTER_S` (a `Stale` anchor: the whole
+   * epoch), unless the data node changes. Meanwhile a light client that verified an
+   * earlier epoch answers from that, with `refreshError` saying why it is not newer; one
+   * that never synced throws the failure.
    */
   async refresh(now) {
     if (!this.owner) throw new NotPublished('lc1 is not published for this release yet: the config names no owner');
     const t = clock(this.spec, now);
-    // A sync of an earlier epoch still running is waited for, then one for this epoch.
+    // A sync of an earlier epoch, or for an earlier node, still running is waited for,
+    // then the loop decides afresh: its failure is that sync's, not this caller's.
     while (!(this.synced && this.epoch === t.epoch)) {
       if (this.disposed) throw new Replaced();
-      if (this.failed?.epoch === t.epoch) throw this.failed.error;
+      const f = this.failed;
+      if (f?.epoch === t.epoch && (f.error instanceof Stale || now < f.until)) {
+        if (this.synced) return { ...this.#answer(), refreshError: String(f.error?.message ?? f.error) };
+        throw f.error;
+      }
       if (!this.pending) {
         const src = this.src;
         this.pending = this.#sync(now, t.epoch)
           .catch((error) => {
             // Kept only if the data node is still the one that failed.
-            if (this.src === src) this.failed = { epoch: t.epoch, error };
-            throw error;
+            if (this.src === src && !this.disposed) this.failed = { epoch: t.epoch, error, until: now + RETRY_AFTER_S };
           })
           .finally(() => {
             this.pending = null;
@@ -95,6 +105,19 @@ export class Trust {
       await this.pending;
     }
     return this.#answer();
+  }
+
+  // The source a sync reads through: it stops at its next read once this light client is
+  // replaced or its node changed, so a superseded sync does not spend the new one's reads.
+  #guarded(src) {
+    const live = () => {
+      if (this.disposed || this.src !== src) throw new Replaced();
+    };
+    return {
+      ...src,
+      chunk: async (...a) => (live(), src.chunk(...a)),
+      bytes: async (...a) => (live(), src.bytes(...a)),
+    };
   }
 
   async #sync(now, epoch) {
@@ -111,7 +134,8 @@ export class Trust {
         // An unreadable store costs the head start: the sync starts from the anchor.
       }
     }
-    const r = await sync(this.e2s, this.src, { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now });
+    if (this.disposed) return;
+    const r = await sync(this.e2s, this.#guarded(this.src), { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now });
     if (this.disposed) {
       r.client.drop();
       return;
