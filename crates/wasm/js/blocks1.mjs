@@ -356,10 +356,15 @@ export class Blocks1 {
       out.push(h);
       hash = h.parentHash;
     }
+    // `count` ran out at `stopAt`'s child: its parent hash says whether the walk reaches.
+    const last = out[out.length - 1];
+    if (stopAt && !reaches && last?.number === stopAt.number + 1) reaches = last.parentHash === stopAt.hash;
     return { headers: out, reaches };
   }
 
-  // `hdr:<n>` if it is there and holds the block of `hash`, as a tip; else null.
+  // `hdr:<n>` if it is there and holds the block of `hash`, as a tip; else null. Still
+  // `by: 'tip'`: it is verified by the hash chain from the optimistic head, not by a
+  // finality the reader verified (it is above `stopAt`).
   async #byHash(n, hash) {
     let payload;
     try {

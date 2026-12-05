@@ -44,9 +44,15 @@ use crate::swarm::file::file_reference;
 /// finality and the head (about 64 to 96).
 const REMEMBER: usize = 512;
 
+/// How far below the execution node's finalized block a walk goes when it meets no block
+/// published before (the first run, or after a long stop): readers learn finality later
+/// (lc1's records, and blocks1's `hdr:<n>` a few minutes behind the node), and their walk
+/// down from the head must meet a block they can verify.
+const BELOW_FINAL: u64 = 128;
+
 /// The deepest walk below a head: past it the publisher is far behind, and starts again at
 /// the next update.
-const MAX_WALK: u64 = 256;
+const MAX_WALK: u64 = 384;
 
 pub struct HeadArgs {
     pub state: PathBuf,
@@ -104,18 +110,33 @@ fn save(dir: &Path, s: &State) -> Result<()> {
 struct Client {
     spec: ChainSpec,
     verifier: Verifier,
+    /// The signature period a failed check last restarted the client for.
+    restarted_for: Option<u64>,
 }
 
 impl Client {
     async fn start(beacon: &BeaconApi, spec: &ChainSpec) -> Result<Self> {
         let root = beacon.finalized_root().await?;
         let boot = beacon.bootstrap(&root).await?;
-        let verifier = Verifier::from_bootstrap(spec, &root, &boot)
+        let mut verifier = Verifier::from_bootstrap(spec, &root, &boot)
             .with_context(|| format!("the bootstrap of the finalized block {root}"))?;
+        // The best update of the current period names the next committee, which verifies
+        // the updates signed after the period ends, before finality reaches the new period.
+        let period = verifier.period();
+        match beacon.updates(period, 1).await {
+            Ok(u) if u.len() == 1 => {
+                if let Err(e) = verifier.apply_update(period, &u[0]) {
+                    tracing::warn!("head: the update of period {period} does not apply: {e:#}");
+                }
+            }
+            Ok(_) => tracing::warn!("head: no update of period {period} served yet"),
+            Err(e) => tracing::warn!("head: the update of period {period}: {e:#}"),
+        }
         tracing::info!(period = verifier.period(), %root, "head: light client started");
         Ok(Client {
             spec: spec.clone(),
             verifier,
+            restarted_for: None,
         })
     }
 }
@@ -260,22 +281,20 @@ async fn step<P: Provider>(
         .spec
         .slot_at(now)
         .context("the clock is before genesis")?;
-    // A new period's committee: start again from the node's finalized block.
-    if client.spec.period_of(s)
-        > client.verifier.period() + u64::from(client.verifier.knows_next_committee())
-    {
-        *client = Client::start(beacon, &client.spec).await?;
-    }
+    // A new period, or one whose next committee the client did not learn at its start:
+    // start again from the node's finalized block, at most once a period.
     let o = match client.verifier.check_optimistic(s, now_slot, &ssz) {
         Ok(o) => o,
-        Err(e) => {
-            // Once more from a fresh start, in case the period moved under the client.
+        Err(e) if client.restarted_for != Some(client.spec.period_of(s)) => {
+            let period = client.spec.period_of(s);
             *client = Client::start(beacon, &client.spec).await?;
+            client.restarted_for = Some(period);
             client
                 .verifier
                 .check_optimistic(s, now_slot, &ssz)
                 .with_context(|| format!("{e:#}"))?
         }
+        Err(e) => return Err(e),
     };
     let (Some(number), hash) = o.execution else {
         anyhow::bail!("the optimistic update of slot {s} names no block number (Gloas)");
@@ -287,10 +306,11 @@ async fn step<P: Provider>(
         .header
         .number;
 
-    // Down from the head to a block already published, or the finalized one.
+    // Down from the head to a block already published, or `BELOW_FINAL` below the
+    // finalized one.
     let mut chain = Vec::new();
     let (mut n, mut h) = (number, hash);
-    while n > finalized && !state.has(&h) {
+    while n > finalized.saturating_sub(BELOW_FINAL) && !state.has(&h) {
         ensure!(
             number - n < MAX_WALK,
             "the head {number} is more than {MAX_WALK} blocks above the last block published"
@@ -334,7 +354,9 @@ async fn step<P: Provider>(
     // Saved before it is put: a restart never builds a second record for this slot.
     state.last_slot = Some(s);
     save(&args.state, state)?;
-    sink.put_record(p.identifier, p.payload).await?;
+    sink.put_record(p.identifier, p.payload)
+        .await
+        .with_context(|| format!("the optimistic record of slot {s} is lost"))?;
     tracing::info!(
         slot = s,
         block = number,

@@ -180,7 +180,9 @@ export async function checkSummaries(e2s, src, synced, { chainId, owner }) {
  * `LightClient`), stepping back from the clock's slot at most `OPTIMISTIC_LOOKBACK` slots
  * (docs/explorer-live.md, *Head blocks*). Returns the module's answer
  * (`{signatureSlot, blockNumber, blockHash, participants, …}`), or `null` when none is
- * within reach: no head publisher, or one that is behind. Signed by the sync committee, not
+ * within reach: no head publisher, one that is behind, or the first minutes of a period,
+ * before `update:<P − 1>` names the committee that signs them (the app then shows the
+ * finalized blocks alone; docs/explorer-live.md). Signed by the sync committee, not
  * final: a reorg can still replace it. A record that is not the owner's SOC is thrown, as
  * in `sync()`.
  */

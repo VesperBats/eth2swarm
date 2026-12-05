@@ -136,7 +136,13 @@ participation (for example 498 of 512) and refuses fewer than two thirds.
    follow `parent_hash` down to `F + 1`, whose parent must be `F`'s verified hash. About 80
    to 95 reads, one chunk each, run eight at a time; the home page needs only the newest
    ten, and a block page the blocks from `H` down to its own.
-3. **Promotion:** once a later finality update passes `n`, block `n` is read and verified
+3. **At a period boundary** the head pauses for some minutes: an update signed in period
+   `P` needs `P`'s committee, which the reader learns from `update:<P − 1>`, published one
+   epoch after `P` starts (plus the upload's delay). Until then `head()` finds no record it
+   can verify and the app shows the finalized blocks alone. The publisher has no such gap:
+   it applies the beacon node's current update after its bootstrap, which names the next
+   committee.
+4. **Promotion:** once a later finality update passes `n`, block `n` is read and verified
    as a finalized block (`hdr:<n>`), and its unfinalized mark goes. If the finalized hash
    differs from the one shown, the page says the block was replaced by a reorg.
 
