@@ -377,10 +377,11 @@ test('an aborted Freedom call forgets its id and drops the late answer', async (
 
 test('every test config in explorer/configs parses', async () => {
   const { readFileSync, readdirSync } = await import('node:fs');
-  const dir = new URL('../configs/', import.meta.url).pathname;
+  const { fileURLToPath } = await import('node:url');
+  const dir = fileURLToPath(new URL('../configs/', import.meta.url));
   const files = readdirSync(dir).filter((f) => f.endsWith('.json'));
   assert.ok(files.length >= 3);
-  for (const f of files) assert.doesNotThrow(() => parseConfig(readFileSync(dir + f, 'utf8'), 'http://localhost/'), f);
+  for (const f of files) assert.doesNotThrow(() => parseConfig(readFileSync(dir + f, 'utf8')), f);
 });
 
 test('the bee-factory test config parses, and a build embeds it', async () => {

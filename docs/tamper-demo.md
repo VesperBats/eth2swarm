@@ -5,10 +5,12 @@ explorer refusing forged data. Test data only: nothing here goes to a real Swarm
 the real datasets (the five-day set, the live set) are untouched.
 
 **Not reproducible from `feature/explorer-week` alone yet.** The builds were made from the
-explorer of the local branch `m8-demo` at `aaf5c02` (the M8 web app thread's demo branch),
+explorer of `m8-demo` at `aaf5c02`, a local branch on zbox that is not on GitHub (the M8 web app
+thread's demo branch),
 which carries what this branch does not have yet: the addr1 reader (`crates/wasm/js/addr1.mjs`
 and its wasm exports, PR 101), the address page (M8 part 5) and the "Verification failed"
-heading. Case 3 needs the first two; from this branch alone `collect.mjs` collects blocks1
+heading. Case 3 needs the first two, so it cannot be made again from the repository until PR 101 and
+the address page are on this branch; from this branch alone `collect.mjs` collects blocks1
 (cases 1 and 2) for a plan without `addresses`, and a build shows the address page's stub and
 "Something went wrong". The quoted app texts are that branch's and can still change.
 

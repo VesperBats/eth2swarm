@@ -33,6 +33,7 @@ bee-factory's chain 1337 (GET /wallet): the demo's data never goes to a real net
 """
 import json
 import sys
+import urllib.error
 import urllib.request
 
 from eth_keys import keys
@@ -51,7 +52,11 @@ def bee_factory(bee, batch):
     chain = json.loads(http("GET", f"{bee}/wallet")).get("chainID")
     if chain != 1337:
         sys.exit(f"{bee} reports chain {chain}, not bee-factory's 1337: refusing to upload")
-    if not json.loads(http("GET", f"{bee}/stamps/{batch}")).get("immutableFlag"):
+    try:
+        stamp = json.loads(http("GET", f"{bee}/stamps/{batch}"))
+    except urllib.error.HTTPError as e:
+        sys.exit(f"{bee} does not know batch {batch} ({e.code}): refusing to upload")
+    if not stamp.get("immutableFlag"):
         sys.exit(f"batch {batch} is not immutable: refusing to upload (.claude/agent/postage.md, rule 5)")
 
 
