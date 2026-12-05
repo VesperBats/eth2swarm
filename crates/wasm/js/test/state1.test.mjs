@@ -161,8 +161,12 @@ test('a part of the base answers outside for an address of another nibble, readi
   assert.ok(outside > 0, 'the fixture has an address outside the part');
   assert.throws(() => new State1(e2s, source(), { chainId: 1, owner: meta.mainnetOwner, nibble: 16 }), TypeError);
   // A flat base has no parts.
-  const flat = await setup('flat', {}, 0);
+  const flatSeen = [];
+  const flat = await setup('flat', { seen: flatSeen }, 0);
   await assert.rejects(flat.state.base(), TypeError);
+  flatSeen.length = 0;
+  await assert.rejects(flat.state.base(), TypeError);
+  assert.deepEqual(flatSeen, [], 'refused again without a read');
   await assert.rejects(flat.state.account(meta.absent.flat, flat.header), TypeError);
 });
 
@@ -178,9 +182,11 @@ test('close() drops the base, pending or open, and the next read opens it again'
     const pending = failing.base();
     failing.close();
     await assert.rejects(pending, Missing);
-    // Closed after a read, and closed twice: the next read fetches the origin again.
+    // Closed before it opened: a no-op.
     const seen = [];
     const { state, header } = await setup('flat', { seen });
+    state.close();
+    // Closed after a read, and closed twice: the next read fetches the origin again.
     assert.deepEqual((await state.account(a.address, header)).account, expected(a));
     seen.length = 0;
     assert.deepEqual((await state.account(a.address, header)).account, expected(a));

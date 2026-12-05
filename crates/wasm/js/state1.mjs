@@ -30,7 +30,9 @@ export class State1 {
     this.chainId = chainId;
     this.owner = bytes(owner, 20);
     this.nibble = nibble ?? null;
-    // The open base: a promise of `{h, base}`, kept until a read finds its crown a suspect.
+    // The open base: a promise of `{h, base}`, kept until `close()`, or until the header
+    // shows it wrong (another hash, or a root its records do not rebuild). A failed open is
+    // forgotten too, but for a `TypeError` (a nibble on a flat cut), which another try repeats.
     this.opened = null;
   }
 
@@ -118,8 +120,8 @@ export class State1 {
     if (!this.opened) {
       const p = this.#open();
       this.opened = p;
-      p.catch(() => {
-        if (this.opened === p) this.opened = null;
+      p.catch((e) => {
+        if (this.opened === p && !(e instanceof TypeError)) this.opened = null;
       });
     }
     return this.opened;
