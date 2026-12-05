@@ -193,8 +193,9 @@ off the command line systemd records.
   interval (with `--checkpoint-minutes` between 1 and 480; 0 turns checkpoints off), but a
   stop during the slice's build loses the slice's whole fetch as well (a level-16 slice takes
   1 to 27 hours in all); with `--bee` the slice's uploads are redone and stamped again too.
-  The end-to-end test stops it during a slice's fetch and between slices, never during a
-  build. A slice's build takes minutes to an hour for an export, not measured for a
+  The end-to-end test stops it right after a fetch checkpoint and between a slice's
+  write and its save; the rule's check in each phase, where a stop there loses most (late in
+  a checkpoint interval, during a build), is still to do. A slice's build takes minutes to an hour for an export, not measured for a
   level-16 slice yet. Each start or resume of a backfill that can run longer than 8 hours
   (the full history, and the year of `docs/address-index.md`) is put
   to the owner first. Keeping the fetch through the build is the first condition for that

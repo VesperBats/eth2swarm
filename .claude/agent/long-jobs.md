@@ -50,11 +50,12 @@ fetch too); that is what the 8 hours bound, phase by phase.
   manual check interrupts it once in each phase, where a stop there loses most (just
   before its next record, or late in a phase that records nothing), resumes it, and shows
   what the resumed run did again; that must be no more than the design says. The loss in
-  hours is estimated, not timed to the minute: measure how long a sample of units takes on
-  the machine the job runs on and extrapolate. That holds until the resume code changes;
-  the work item's PR or issue says which check, where it interrupted, what was redone, and
-  the estimate. For an upload that check runs on bee-factory, or on batches the owner
-  approved under `postage.md`.
+  hours is estimated, not timed to the minute: measure the rate on a sample of the work
+  (blocks, chunks, records) where it is slowest, on the machine the job runs on, and
+  extrapolate to the most a stop redoes. That holds until the resume code, the machine or
+  the input changes; the work item's PR or issue says which check, where it interrupted,
+  what was redone, and the estimate with its sample and machine. For an upload that check
+  runs on bee-factory, or on batches the owner approved under `postage.md`.
 - **Uploads follow `postage.md`** on resume like on start: a later conversation asks for
   the batches again before it continues.
 - **A job that does not meet this** is split into steps that are each short enough to run
