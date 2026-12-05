@@ -173,6 +173,9 @@ pub struct Trusted {
     verified: BTreeMap<u64, (B256, B256)>,
     /// The most headers `verified` keeps ([`VERIFIED_MAX`]).
     limit: usize,
+    /// The records walks asked for and have not been fed yet: a block number for
+    /// [`Need::Header`], a group's last block for [`Need::Group`].
+    asked: std::collections::BTreeSet<u64>,
 }
 
 impl Trusted {
@@ -214,13 +217,15 @@ impl Trusted {
             first_block,
             verified,
             limit: VERIFIED_MAX,
+            asked: Default::default(),
         })
     }
 
-    /// Keeps at most `limit` verified headers (at least 2) instead of [`VERIFIED_MAX`],
-    /// evicting down to it now.
+    /// Keeps at most `limit` verified headers instead of [`VERIFIED_MAX`], evicting down to it
+    /// now; at least a group's headers, the trusted block and one more, so a fed group stays
+    /// whole and a walk always moves on.
     pub fn set_limit(&mut self, limit: usize) {
-        self.limit = limit.max(2);
+        self.limit = limit.max(GROUP_BLOCKS as usize + 2);
         let top = self.finalized.0;
         self.evict(top);
     }
@@ -335,8 +340,11 @@ impl Trusted {
         } else if at.is_multiple_of(GROUP_BLOCKS) {
             // A group's record is put before the header record of the next group's first
             // block, so it exists once the walk stands on a later group: no probe.
-            return Ok(Need::Group((at - 1) / GROUP_BLOCKS));
+            let g = (at - 1) / GROUP_BLOCKS;
+            self.asked.insert(at - 1);
+            return Ok(Need::Group(g));
         } else {
+            self.asked.insert(at - 1);
             return Ok(Need::Header(at - 1));
         };
         ensure!(
@@ -348,14 +356,17 @@ impl Trusted {
         Ok(Need::Done)
     }
 
-    /// The child of block `m` that a walk stands on: its parent hash.
-    /// Whether the header above `m`, which the walk that asked for `m` stood on, was evicted
-    /// since (by another walk on this `Trusted`): then what was read is not kept, and the
-    /// next [`Trusted::walk`] decides again.
-    fn stale_step(&self, m: u64) -> bool {
-        m < self.finalized.0 && !self.verified.contains_key(&(m + 1))
+    /// Takes back the step a walk asked for, `m` (a header, or a group's last block): an
+    /// error if no walk asked for it; `true` if the header above it, which that walk stood on,
+    /// was evicted since (by another walk on this `Trusted` with a full cache): then what was
+    /// read is not kept, and the next [`Trusted::walk`] decides again. Concurrent walks under
+    /// a full cache can redo reads that way; one at a time, a walk never does.
+    fn stale_step(&mut self, m: u64) -> Result<bool> {
+        ensure!(self.asked.remove(&m), "no walk asked for block {m}");
+        Ok(!self.verified.contains_key(&(m + 1)))
     }
 
+    /// The child of block `m` that a walk stands on: its parent hash.
     fn parent_of_child(&self, m: u64) -> Result<B256> {
         self.verified
             .get(&(m + 1))
@@ -368,7 +379,7 @@ impl Trusted {
     pub fn feed_group(&mut self, g: u64, record: &GroupRecord, file: &[u8]) -> Result<()> {
         let headers = group_headers(g, record, file)?;
         let (last, last_hash) = headers.last().context("an empty group file")?;
-        if self.stale_step(last.number) {
+        if self.stale_step(last.number)? {
             return Ok(());
         }
         let parent = self.parent_of_child(last.number)?;
@@ -388,7 +399,7 @@ impl Trusted {
     /// parent of the verified block above it, and kept.
     pub fn feed_header(&mut self, m: u64, payload: &[u8]) -> Result<()> {
         let (rec, hash) = header_record(&self.eras, m, payload)?;
-        if self.stale_step(m) {
+        if self.stale_step(m)? {
             return Ok(());
         }
         let parent = self.parent_of_child(m)?;

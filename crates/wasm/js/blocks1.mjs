@@ -4,9 +4,9 @@
 
 import { bytes, hex, VerifyError } from './e2s.mjs';
 import { FINALITY_LOOKBACK, KIND as LC1, clock, readObject } from './lc1.mjs';
-import { Missing, newestUpdate, readFile, readLeaf, readSoc } from './swarm.mjs';
+import { Missing, TooLarge, newestUpdate, readFile, readLeaf, readSoc } from './swarm.mjs';
 
-export { Missing };
+export { Missing, TooLarge };
 
 const KIND = { header: 11, origin: 12, group: 13, period: 14, end: 15 };
 

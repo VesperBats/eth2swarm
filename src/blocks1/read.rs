@@ -415,7 +415,7 @@ mod tests {
         let (store, signer, hashes, _) = chain();
         let r = reader(&store, &signer);
         let top = (FIRST + 199, hashes[199]);
-        for limit in [2, 8, 70] {
+        for limit in [2, 66, 70, 200] {
             let trusted = r.trusted(top, false, &[]).await.unwrap();
             trusted.inner.lock().unwrap().set_limit(limit);
             for n in [FIRST + 150, FIRST + 40, FIRST, FIRST + 190] {
