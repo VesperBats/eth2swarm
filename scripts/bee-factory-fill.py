@@ -40,6 +40,10 @@ whose upload keeps timing out (Bee can stall on one once the reserves are
 full) is counted under failed_files and the stage goes on; some of its
 chunks may have arrived, so filler_total is again a lower bound. A refusal
 (HTTP 4xx, such as a full batch) still ends the run.
+Tracers that stall the same way are skipped and counted under failed_tracers
+and failed_pinned in uploaded.json. A stage record with nodes_stale: true
+holds an earlier poll's node status (or null): the last /status call after
+settling failed.
 Python 3 standard library only.
 """
 import argparse
@@ -162,6 +166,8 @@ def node_status():
     out = {}
     for name, api in NODES.items():
         s = get_json(api + "/status")
+        if not isinstance(s, dict):
+            raise RuntimeError(f"{name}: /status is not a JSON object")
         out[name] = {k: s.get(k) for k in
                      ("reserveSize", "reserveSizeWithinRadius", "storageRadius", "pullsyncRate")}
     return out
@@ -274,7 +280,7 @@ def upload_stage(sd, stage, args, restarted):
 
         refs = upload_all(PINNED, pinned, args.workers)
         tracers += [{"address": r, "pinned": True} for r in refs if r]
-        failed_pinned = refs.count(None)
+        failed_pinned = sum(1 for r in refs if not r)
     else:
         failed_pinned = 0
     start = time.monotonic()
@@ -304,7 +310,7 @@ def upload_stage(sd, stage, args, restarted):
 
     refs = upload_all(TRACERS, tracer, args.workers)
     tracers += [{"address": r, "pinned": False} for r in refs if r]
-    failed_tracers = refs.count(None)
+    failed_tracers = sum(1 for r in refs if not r)
     with (sd / "tracers.jsonl").open("w") as f:
         f.writelines(json.dumps(t) + "\n" for t in tracers)
     uploaded = {"filler_chunks": (files - failed) * per_file, "failed_files": failed,
@@ -330,17 +336,22 @@ def run(args):
         # A run stopped while appending leaves a cut-off last line, or a whole record
         # without its newline: keep what parses, drop a broken last line, and write the
         # file back newline-terminated before anything is appended.
-        lines = [l for l in records.read_text().splitlines() if l.strip()]
+        text = records.read_text()
+        lines = [l for l in text.splitlines() if l.strip()]
         keep = []
         for i, line in enumerate(lines):
             try:
                 probed.add(json.loads(line)["stage"])
                 keep.append(line)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, KeyError, TypeError):
                 if i != len(lines) - 1:
                     raise
                 print("stages.jsonl: dropping a partial last line", flush=True)
-        records.write_text("".join(l + "\n" for l in keep))
+        fixed = "".join(l + "\n" for l in keep)
+        if fixed != text:
+            tmp = records.with_suffix(".jsonl.tmp")
+            tmp.write_text(fixed)
+            tmp.rename(records)
     for stage in range(args.stages):
         if stage in probed:
             continue
