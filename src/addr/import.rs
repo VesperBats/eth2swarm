@@ -506,8 +506,8 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
             _sort_lock: std::sync::Arc::new(lock),
             sort_buffer,
             stream_file,
-            // No slice checkpoints (`backfill` publishes with `persist`): the follower saves
-            // addr1's state itself, after a slice.
+            // No slice checkpoints (`backfill` checkpoints only with `persist`): the follower
+            // backfills one unit, 64 blocks, which a checkpoint could not spare.
             checkpoint_file: PathBuf::new(),
             checkpoint_every: None,
         })
@@ -533,6 +533,10 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         resume: Option<SliceCheckpoint>,
     ) -> Result<Published> {
         check_level(slice, self.first_unit, self.max_level)?;
+        debug_assert!(
+            !checkpointed || !self.checkpoint_file.as_os_str().is_empty(),
+            "a checkpointed slice on a context without a checkpoint file"
+        );
         let life = stamps::life_units(slice, head_units);
         let (level, index) = slice;
         let roles = role::mask(self.traces.detects());
