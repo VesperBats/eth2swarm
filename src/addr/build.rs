@@ -358,8 +358,8 @@ impl SliceBuilder {
     /// Makes what was pushed so far survive this builder: the buffer is written as a run, every
     /// run and the directory are synced, and the directory is kept when the builder is dropped
     /// (until [`finish`](Self::finish) starts, which reads the runs up). Returns the directory
-    /// and the runs' file names, for [`resume`](Self::resume) in a later run.
-    pub fn checkpoint(&mut self) -> Result<(PathBuf, Vec<String>)> {
+    /// and the runs' file names and lengths, for [`resume`](Self::resume) in a later run.
+    pub fn checkpoint(&mut self) -> Result<(PathBuf, Vec<(String, u64)>)> {
         if !self.buf.is_empty() {
             self.spill_run()?;
         }
@@ -387,19 +387,24 @@ impl SliceBuilder {
             .runs
             .iter()
             .map(|p| {
-                p.file_name()
+                let name = p
+                    .file_name()
                     .and_then(|n| n.to_str())
                     .map(str::to_owned)
-                    .context("a run without a file name")
+                    .context("a run without a file name")?;
+                let len = std::fs::metadata(p)
+                    .with_context(|| format!("checkpoint run {}", p.display()))?
+                    .len();
+                Ok((name, len))
             })
             .collect::<Result<_>>()?;
         Ok((tmp.path.clone(), names))
     }
 
     /// A builder for slice `slice` (as [`new`](Self::new)) that continues a
-    /// [`checkpoint`](Self::checkpoint): the runs `names` in `dir` hold what was pushed before
-    /// it, and become this builder's. The directory stays kept until [`finish`](Self::finish)
-    /// starts. Refused if a run is missing or not whole items.
+    /// [`checkpoint`](Self::checkpoint): the runs `runs` (file names and lengths) in `dir` hold
+    /// what was pushed before it, and become this builder's. The directory stays kept until
+    /// [`finish`](Self::finish) starts. Refused if a run is missing or not its recorded length.
     pub fn resume(
         slice: SliceId,
         first_unit: u64,
@@ -407,7 +412,7 @@ impl SliceBuilder {
         tmp_parent: &Path,
         buffer_bytes: usize,
         dir: &Path,
-        names: &[String],
+        runs: &[(String, u64)],
     ) -> Result<Self> {
         let mut b = Self::new(slice, first_unit, roles, tmp_parent, buffer_bytes)?;
         ensure!(
@@ -416,7 +421,7 @@ impl SliceBuilder {
             dir.display(),
             tmp_parent.display()
         );
-        for name in names {
+        for (name, want) in runs {
             ensure!(
                 !name.contains('/') && name.starts_with("run-"),
                 "checkpoint run {name:?} is not a run name"
@@ -426,8 +431,8 @@ impl SliceBuilder {
                 .with_context(|| format!("checkpoint run {}", path.display()))?
                 .len();
             ensure!(
-                len % ITEM as u64 == 0,
-                "checkpoint run {} holds {len} bytes, not whole items",
+                len == *want && len % ITEM as u64 == 0,
+                "checkpoint run {} holds {len} bytes, the checkpoint {want}",
                 path.display()
             );
             b.runs.push(path);
@@ -936,20 +941,31 @@ mod tests {
         }
         let (dir, runs) = b.checkpoint().unwrap();
         drop(b);
-        let resume = |names: &[String]| {
-            SliceBuilder::resume((0, 1), 0, 0xdf, &parent, 1 << 20, &dir, names).map(|_| ())
+        let resume = |runs: &[(String, u64)]| {
+            SliceBuilder::resume((0, 1), 0, 0xdf, &parent, 1 << 20, &dir, runs).map(|_| ())
         };
         assert!(resume(&runs).is_ok());
-        assert!(resume(&["run-9".to_string()]).is_err(), "a missing run");
-        assert!(resume(&["../x".to_string()]).is_err(), "not a run name");
-        let run = dir.join(&runs[0]);
-        let len = std::fs::metadata(&run).unwrap().len();
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&run)
-            .unwrap()
-            .set_len(len - 1)
-            .unwrap();
+        assert!(
+            resume(&[("run-9".to_string(), 0)]).is_err(),
+            "a missing run"
+        );
+        assert!(
+            resume(&[("../x".to_string(), 0)]).is_err(),
+            "not a run name"
+        );
+        let run = dir.join(&runs[0].0);
+        let len = runs[0].1;
+        let cut = |to| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&run)
+                .unwrap()
+                .set_len(to)
+                .unwrap()
+        };
+        cut(len - ITEM as u64);
+        assert!(resume(&runs).is_err(), "a run cut by whole items");
+        cut(len - 1);
         assert!(resume(&runs).is_err(), "a run cut mid-item");
         // Runs from elsewhere than the sort directory are not taken.
         let other = std::env::temp_dir();

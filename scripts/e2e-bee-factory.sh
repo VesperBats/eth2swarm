@@ -390,6 +390,8 @@ cp_lost() {
 OUT=$(ETH2SWARM_ADDR_FAILPOINT=slice-checkpoint cp_lost --init) || true
 echo "$OUT" | grep -q "failpoint slice-checkpoint" \
   || { echo "FAIL: failpoint slice-checkpoint did not stop the second backfill: $OUT"; exit 1; }
+ls "$CP_ROOT"/lost-state/ethswarm-sort/slice-*/run-0 >/dev/null 2>&1 \
+  || { echo "FAIL: the first checkpoint wrote no run-0"; exit 1; }
 rm -f "$CP_ROOT"/lost-state/ethswarm-sort/slice-*/run-0
 OUT=$(cp_lost) || { echo "FAIL: a backfill whose checkpoint lost a run"; echo "$OUT"; exit 1; }
 echo "$OUT" | grep -q "fetching slice (2, 0) from its start, not from the checkpoint" \

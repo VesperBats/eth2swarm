@@ -57,29 +57,28 @@ pub struct SliceCheckpoint {
     /// Hash and timestamp of block `next_block - 1`: the parent the next block must name.
     pub last_hash: B256,
     pub last_timestamp: u64,
-    /// The sort runs: a directory in the sort directory, and the runs' file names in it.
+    /// The sort runs: a directory in the sort directory, and the runs in it (file name and
+    /// length in bytes, each checked on resume).
     pub dir: PathBuf,
-    pub runs: Vec<String>,
+    pub runs: Vec<(String, u64)>,
 }
 
 impl SliceCheckpoint {
     /// The checkpoint in state directory `dir`, if there is one. It only spares fetching
-    /// blocks again: one that cannot be read is dropped with a warning, never fatal.
-    pub fn load(dir: &Path) -> Option<Self> {
+    /// blocks again: one that does not parse is dropped with a warning. A failed read stops
+    /// the run (dropping the checkpoint then would throw its runs away over a passing error).
+    pub fn load(dir: &Path) -> Result<Option<Self>> {
         let path = dir.join(CHECKPOINT_FILE);
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(e) => {
-                tracing::warn!("ignoring the slice checkpoint {}: {e}", path.display());
-                return None;
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        serde_json::from_slice(&bytes)
+        Ok(serde_json::from_slice(&bytes)
             .inspect_err(|e| {
                 tracing::warn!("ignoring the slice checkpoint {}: {e}", path.display())
             })
-            .ok()
+            .ok())
     }
 
     /// Written durably, like the state ([`write_atomic`]).
@@ -92,12 +91,7 @@ impl SliceCheckpoint {
 /// builder's in the sort directory `sort_dir`).
 fn drop_checkpoint(path: &Path, runs: &Path, sort_dir: &Path) -> Result<()> {
     remove_checkpoint(path)?;
-    let ours = runs.parent() == Some(sort_dir)
-        && runs
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("slice-"));
-    if ours && runs.is_dir() && !runs.is_symlink() {
+    if runs.parent() == Some(sort_dir) && is_slice_dir(runs) {
         std::fs::remove_dir_all(runs).with_context(|| format!("removing {}", runs.display()))?;
     }
     Ok(())
@@ -616,8 +610,11 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         )
         .await;
         if broken && let (Some(cp), Some((path, _))) = (&resume, checkpoint) {
-            // The checkpoint's chain is not the node's: the next run starts the slice over.
-            drop_checkpoint(path, &cp.dir, &self.sort_dir)?;
+            // The checkpoint's chain is not the node's: the next run starts the slice over. A
+            // failure to remove it must not hide why.
+            if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
+                tracing::warn!("dropping the slice checkpoint {}: {e:#}", path.display());
+            }
         }
         fetched?;
         if let (Some(expected), Some(got)) = (parent, first_parent) {
@@ -831,6 +828,19 @@ fn sort_dir_path(opts: &ImportOptions) -> PathBuf {
         .join(export::SORT_DIR)
 }
 
+/// Whether `path` is what the builder makes: a directory `slice-<level>-<index>-<pid>-<n>`.
+fn is_slice_dir(path: &Path) -> bool {
+    let named = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("slice-"))
+        .is_some_and(|rest| {
+            let parts: Vec<&str> = rest.split('-').collect();
+            parts.len() == 4 && parts.iter().all(|p| p.parse::<u64>().is_ok())
+        });
+    named && path.is_dir() && !path.is_symlink()
+}
+
 /// Creates, locks and cleans the sort directory `dir` (see [`sort_dir`]), all but `keep`:
 /// the runs of a slice's checkpoint.
 fn prepare_sort_dir(dir: &Path, keep: Option<&Path>) -> Result<std::fs::File> {
@@ -847,16 +857,7 @@ fn prepare_sort_dir(dir: &Path, keep: Option<&Path>) -> Result<std::fs::File> {
     })?;
     for entry in std::fs::read_dir(&dir)? {
         let path = entry?.path();
-        // Only what the builder makes: `slice-<level>-<index>-<pid>-<n>`, a directory.
-        let ours = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.strip_prefix("slice-"))
-            .is_some_and(|rest| {
-                let parts: Vec<&str> = rest.split('-').collect();
-                parts.len() == 4 && parts.iter().all(|p| p.parse::<u64>().is_ok())
-            });
-        if ours && path.is_dir() && !path.is_symlink() && Some(path.as_path()) != keep {
+        if is_slice_dir(&path) && Some(path.as_path()) != keep {
             std::fs::remove_dir_all(&path)
                 .with_context(|| format!("removing {}", path.display()))?;
         }
@@ -1126,7 +1127,7 @@ where
     // with its runs in this run's sort directory; any other one is dropped (its runs, if they
     // are there, are cleaned up with the sort directory).
     let checkpoint = match (&existing, opts.checkpoint_every) {
-        (Some(s), Some(_)) if s.backfilling => SliceCheckpoint::load(dir).filter(|cp| {
+        (Some(s), Some(_)) if s.backfilling => SliceCheckpoint::load(dir)?.filter(|cp| {
             let done = s.backfill_progress.as_ref().map_or(0, |p| p.slices);
             let next = backfill_slices(s.n0, s.first_unit, opts.max_level)
                 .ok()
@@ -1588,7 +1589,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("addr-checkpoint-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(SliceCheckpoint::load(&dir), None);
+        assert_eq!(SliceCheckpoint::load(&dir).unwrap(), None);
         let cp = SliceCheckpoint {
             slice: (16, 8),
             next_block: 33_708_000,
@@ -1596,18 +1597,18 @@ mod tests {
             last_hash: B256::with_last_byte(2),
             last_timestamp: 1_700_000_000,
             dir: dir.join("ethswarm-sort/slice-16-8-77-0"),
-            runs: vec!["run-0".into(), "run-1".into()],
+            runs: vec![("run-0".into(), 4500), ("run-1".into(), 90)],
         };
         let path = dir.join(CHECKPOINT_FILE);
         cp.save(&path).unwrap();
-        assert_eq!(SliceCheckpoint::load(&dir), Some(cp));
+        assert_eq!(SliceCheckpoint::load(&dir).unwrap(), Some(cp));
         remove_checkpoint(&path).unwrap();
         remove_checkpoint(&path).unwrap();
         // A damaged file is no checkpoint, not an error.
         std::fs::write(&path, "{not json").unwrap();
-        assert_eq!(SliceCheckpoint::load(&dir), None);
+        assert_eq!(SliceCheckpoint::load(&dir).unwrap(), None);
         remove_checkpoint(&path).unwrap();
-        assert_eq!(SliceCheckpoint::load(&dir), None);
+        assert_eq!(SliceCheckpoint::load(&dir).unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
