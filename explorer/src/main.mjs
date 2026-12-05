@@ -22,9 +22,8 @@ const app = {
   nodeSeq: 0, // the newest node switch: an older one that ends later is not applied
   anchor: null, // an anchor accepted from a link for this session
   dismissed: new Set(), // `node=` / `anchor=` values the user declined this session
-  freedomOff: false, // Freedom's node refused reads (Identity & Wallet off, node stopped)
-  fallback: null, // the one switch away from Freedom's node, shared by concurrent renders
   persistent: false,
+  shown: null, // shownKey of the light client's answer on the home page
   budgetLeft: 0,
   budgetTimer: null,
   ready: false,
@@ -131,6 +130,7 @@ async function useNode() {
   app.budgetLeft = 0;
   clearTimeout(app.budgetTimer);
   renderFooter();
+  return true;
 }
 
 /** Switches to a node the user chose (settings, or a link they accepted), once it answers. */
@@ -242,9 +242,13 @@ function explain(e) {
   return e;
 }
 
+// What the home page shows: drawn again only when it changes.
+const shownKey = (t) => `${t.epoch}:${t.state.finalizedSlot}`;
+
 const pages = {
   async home() {
     const t = await trusted();
+    app.shown = shownKey(t);
     const s = t.state;
     const at = app.chain.genesisTime + s.finalizedSlot * app.chain.secondsPerSlot;
     return [
@@ -377,9 +381,12 @@ async function start() {
     app.node = { ...node, name: r.node.name };
     app.persistent = r.persistent;
     app.ready = true;
-    // One finality record per epoch (6.4 minutes): the worker reads at most that often.
-    setInterval(() => {
-      if (parseRoute(location.hash).page === 'home' && document.visibilityState === 'visible') render();
+    // One finality record per epoch (6.4 minutes): the worker reads at most that often. The
+    // page is drawn again only when the block changed, so a prompt or a message stays put.
+    setInterval(async () => {
+      if (parseRoute(location.hash).page !== 'home' || document.visibilityState !== 'visible') return;
+      const t = await trusted().catch(() => null);
+      if (t && shownKey(t) !== app.shown) render();
     }, 60_000);
   } catch (e) {
     app.error = e;

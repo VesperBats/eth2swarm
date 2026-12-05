@@ -13,7 +13,7 @@ import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
 import { httpSource, freedomSource } from './transport.mjs';
 import { freedomCaller } from './freedom.mjs';
 import { openStore } from './store.mjs';
-import { Trust } from './trust.mjs';
+import { Trust, Replaced } from './trust.mjs';
 
 // One queue for the worker's life: its limits hold over every node, and Freedom's window
 // is remembered across node changes (setBudget).
@@ -33,6 +33,10 @@ function setNode(node) {
   state.source = node.kind === 'freedom' ? freedomSource(callFreedom, queue) : httpSource(node.url, queue);
   state.trust?.setSource(state.source);
   return { kind: state.source.kind, name: state.source.name };
+}
+
+function ready() {
+  if (!state.trust) throw new Error('the explorer is still starting (or did not start): reload the page');
 }
 
 function newTrust(anchor, sessionAnchor) {
@@ -56,6 +60,7 @@ const ops = {
 
   /** Starts over from a checkpoint the user accepted for this session (never stored). */
   setAnchor({ anchor }) {
+    ready();
     newTrust(anchor ?? state.config.anchor, Boolean(anchor));
     return true;
   },
@@ -64,8 +69,17 @@ const ops = {
    * The newest finalized block the light client verified:
    * `{state: {blockNumber, blockHash, finalizedSlot, period, …}, from, behind, finality, epoch}`.
    */
-  trust() {
-    return state.trust.refresh(Date.now() / 1000);
+  async trust() {
+    ready();
+    // A light client replaced meanwhile (a checkpoint accepted) answers for the new one.
+    for (;;) {
+      const t = state.trust;
+      try {
+        return await t.refresh(Date.now() / 1000);
+      } catch (e) {
+        if (!(e instanceof Replaced) || state.trust === t) throw e;
+      }
+    }
   },
 
   setNode({ node }) {

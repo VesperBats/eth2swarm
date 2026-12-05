@@ -122,3 +122,36 @@ test('no owner, and an anchor past the bound', async () => {
   const late = now + 14 * spec.slotsPerPeriod * spec.secondsPerSlot;
   await assert.rejects(new Trust(e2s, source([]), { chainId: 1, owner, anchor, store }).refresh(late), Stale);
 });
+
+test('a state from another anchor, or an unreadable store, is passed over', async () => {
+  const store = memoryStore();
+  const first = new Trust(e2s, source([]), { chainId: 1, owner, anchor, store });
+  await first.refresh(now);
+  first.dispose();
+  // Same owner, another shipped anchor: the stored state is not used.
+  const other = { period: 1925, root: '0x' + '00'.repeat(32) };
+  const kept = await store.get(trustKey(1, owner));
+  await store.put(trustKey(1, owner), { ...kept, anchor: `${other.period}:${other.root}` });
+  const t = new Trust(e2s, source([]), { chainId: 1, owner, anchor, store });
+  assert.equal((await t.refresh(now)).from, 'anchor');
+  t.dispose();
+
+  const broken = { get: async () => { throw new Error('evicted'); }, put: async () => {} };
+  const u = new Trust(e2s, source([]), { chainId: 1, owner, anchor, store: broken });
+  assert.equal((await u.refresh(now)).from, 'anchor');
+  u.dispose();
+});
+
+test('a failed sync is not tried again in its epoch, unless the node changes', async () => {
+  const store = memoryStore();
+  const reads = [];
+  const t = new Trust(e2s, source(reads, [address(KIND.bootstrap, 1925)]), { chainId: 1, owner, anchor, store });
+  const first = await t.refresh(now).catch((e) => e);
+  assert.ok(first instanceof Error);
+  const n = reads.length;
+  await assert.rejects(t.refresh(now + 60), (e) => e === first);
+  assert.equal(reads.length, n, 'no read for the same epoch');
+  t.setSource(source(reads));
+  assert.equal((await t.refresh(now + 120)).from, 'anchor');
+  t.dispose();
+});

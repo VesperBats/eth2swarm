@@ -16,7 +16,19 @@ export class NotPublished extends Error {
   }
 }
 
+/** The light client was replaced (a checkpoint accepted) while this call waited. */
+export class Replaced extends Error {
+  constructor() {
+    super('the light client was replaced');
+    this.name = 'Replaced';
+  }
+}
+
 export { Stale };
+
+// The anchor a stored state descends from: a state synced from another one (an earlier
+// release's) is not used, so a release that moves off a checkpoint does move off it.
+const anchorId = (a) => `${a.period}:${a.root}`;
 
 /**
  * `store`: `{get(key), put(key, value)}` (store.mjs); a memory store on a shared origin.
@@ -37,6 +49,7 @@ export class Trust {
     this.epoch = null; // the clock epoch it was synced in
     this.from = null; // where the light client started this page session: 'saved' or 'anchor'
     this.pending = null;
+    this.failed = null; // {epoch, error}: a sync that failed is not tried again in that epoch
     this.disposed = false;
   }
 
@@ -47,26 +60,37 @@ export class Trust {
     this.synced = null;
   }
 
-  /** Replaces the I/O (the data node changed); the light client is kept. */
+  /** Replaces the I/O (the data node changed); the light client is kept, a failure forgotten. */
   setSource(src) {
     this.src = src;
+    this.failed = null;
   }
 
   /**
    * The light client brought to the newest finality record, at most once per clock epoch
    * (`now`, unix seconds): `{state, from, behind, finality, epoch}` and `synced`, as
-   * lc1.mjs's `sync` returns them. Concurrent callers share one sync.
+   * lc1.mjs's `sync` returns them. Concurrent callers share one sync. A sync that failed
+   * is not tried again in the same epoch (unless the data node changes): its error is
+   * thrown again.
    */
   async refresh(now) {
     if (!this.owner) throw new NotPublished('lc1 is not published for this release yet: the config names no owner');
     const t = clock(this.spec, now);
     // A sync of an earlier epoch still running is waited for, then one for this epoch.
     while (!(this.synced && this.epoch === t.epoch)) {
-      if (this.disposed) throw new Error('the light client was replaced');
+      if (this.disposed) throw new Replaced();
+      if (this.failed?.epoch === t.epoch) throw this.failed.error;
       if (!this.pending) {
-        this.pending = this.#sync(now, t.epoch).finally(() => {
-          this.pending = null;
-        });
+        const src = this.src;
+        this.pending = this.#sync(now, t.epoch)
+          .catch((error) => {
+            // Kept only if the data node is still the one that failed.
+            if (this.src === src) this.failed = { epoch: t.epoch, error };
+            throw error;
+          })
+          .finally(() => {
+            this.pending = null;
+          });
       }
       await this.pending;
     }
@@ -79,7 +103,14 @@ export class Trust {
     // asked to start from that checkpoint, so nothing stored is used or written.
     const before = this.synced;
     let saved = before ? before.client.save() : null;
-    if (!saved && !this.sessionAnchor) saved = (await this.store.get(key))?.saved ?? null;
+    if (!saved && !this.sessionAnchor) {
+      try {
+        const kept = await this.store.get(key);
+        if (kept?.anchor === anchorId(this.anchor)) saved = kept.saved ?? null;
+      } catch {
+        // An unreadable store costs the head start: the sync starts from the anchor.
+      }
+    }
     const r = await sync(this.e2s, this.src, { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now });
     if (this.disposed) {
       r.client.drop();
@@ -92,7 +123,7 @@ export class Trust {
     this.from = before && r.from === 'saved' ? this.from : r.from;
     if (!this.sessionAnchor) {
       try {
-        await this.store.put(key, { saved: r.client.save(), period: r.state.period, finalizedSlot: r.state.finalizedSlot });
+        await this.store.put(key, { anchor: anchorId(this.anchor), saved: r.client.save(), period: r.state.period, finalizedSlot: r.state.finalizedSlot });
       } catch {
         // A full or evicted store loses the next visit's head start, not this answer.
       }
