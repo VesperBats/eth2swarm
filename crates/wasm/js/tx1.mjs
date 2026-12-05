@@ -3,7 +3,7 @@
 // (`ethswarm_verify::tx1`); this file reads what the lookup needs and chooses the order.
 
 import { VerifyError, bytes, hex } from './e2s.mjs';
-import { OutOfWindow, StaleSummaries } from './blocks1.mjs';
+import { StaleSummaries } from './blocks1.mjs';
 import { FileTooLarge, Missing, newestUpdate, readLeaf, readSoc } from './swarm.mjs';
 
 export { Missing };
@@ -142,7 +142,7 @@ export class Tx1 {
    * candidate whose block's transaction at its position hashes to `hash`; else `{ unverified,
    * outside, unreadable }` when candidates were skipped (above `trusted.number`, below
    * blocks1's first block, or whose block could not be checked: `Missing`, `StaleSummaries`,
-   * `VerifyError`, `FileTooLarge`, `OutOfWindow`, each with its `error`), or `null` (not in
+   * `VerifyError`, `FileTooLarge`, each with its `error`), or `null` (not in
    * this window; not a proof of absence). A transaction hash is in one block only, so any
    * candidate that verifies is the answer, whatever happened to the others; none of their
    * errors is lost when nothing verifies.
@@ -170,8 +170,8 @@ export class Tx1 {
         body = await blocks1.body(header);
       } catch (e) {
         // The readers' own errors about this block; anything else (`src`'s, a trap) ends the
-        // lookup.
-        const kinds = [Missing, StaleSummaries, VerifyError, FileTooLarge, OutOfWindow];
+        // lookup. (`OutOfWindow` cannot come: the window is checked above.)
+        const kinds = [Missing, StaleSummaries, VerifyError, FileTooLarge];
         if (!kinds.some((k) => e instanceof k)) throw e;
         unreadable.push({ ...c, error: e });
         continue;

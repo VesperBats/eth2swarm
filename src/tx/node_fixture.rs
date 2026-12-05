@@ -39,6 +39,8 @@ const LAST: u64 = 24_000_191;
 const FIRST_UNIT: u64 = 375_000;
 /// Made-up entries before blocks1's first block.
 const MADE_UP: u64 = 5_000;
+/// Buckets per slice: one, so the made-up entries make it a paged one.
+const BUCKETS: u32 = 1;
 
 /// Chunks by address, as a node serves them.
 #[derive(Default)]
@@ -198,8 +200,7 @@ fn fixture() -> Vec<u8> {
             .copied()
             .collect();
         let last = hashes[&hi.min(LAST)].0;
-        // One bucket: with the made-up entries, a paged one of several pages.
-        let built = build_with(*s, FIRST_UNIT, &held, last, Some(1), usize::MAX / 2).unwrap();
+        let built = build_with(*s, FIRST_UNIT, &held, last, Some(BUCKETS), usize::MAX / 2).unwrap();
         for (_, f) in &built.files {
             store.file(f);
             pages.insert(
@@ -233,7 +234,7 @@ fn fixture() -> Vec<u8> {
         "outside": { "hash": made_up(7).to_string(), "block": first_block + 7, "position": 0 },
         "absent": made_up(MADE_UP + 1).to_string(),
         "pages": pages,
-        "bucketsPerSlice": 1,
+        "bucketsPerSlice": BUCKETS,
         "slices": every.iter().map(|s| [s.0 as u32, s.1]).collect::<Vec<_>>(),
     });
 
