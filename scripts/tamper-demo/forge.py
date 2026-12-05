@@ -28,9 +28,10 @@ Tampers (a JSON list):
       `extraHeaders`, so that the forged entry's block has a header record to check it with
 
 Mainnet only (chain 1 in the lc1 identifiers, Electra or Fulu objects).
-Refuses a mutable, unusable or full batch (.claude/agent/postage.md, rule 5), and any node that
-does not report bee-factory's chain 1337 (GET /wallet), or does not answer: the demo's data never goes to a real network. Needs eth_keys and eth_utils.
+Refuses a mutable batch (.claude/agent/postage.md, rule 5), an unusable or full one, and any
+node that does not report bee-factory's chain 1337 (GET /wallet), or does not answer: the demo's data never goes to a real network. Needs eth_keys and eth_utils.
 """
+from http.client import HTTPException
 import json
 import sys
 import urllib.error
@@ -54,7 +55,7 @@ def ask(bee, path):
         out = json.loads(http("GET", f"{bee}{path}"))
     except urllib.error.HTTPError as e:
         sys.exit(f"{bee} answers {e.code} to GET {path}: refusing to upload")
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, HTTPException) as e:
         sys.exit(f"{bee} gives no usable answer to GET {path} ({e}): refusing to upload")
     if not isinstance(out, dict):
         sys.exit(f"{bee} answers GET {path} with no JSON object: refusing to upload")
@@ -71,8 +72,11 @@ def bee_factory(bee, batch):
         sys.exit(f"batch {batch} is not immutable: refusing to upload (.claude/agent/postage.md, rule 5)")
     if not stamp.get("usable"):
         sys.exit(f"batch {batch} is not usable (yet): refusing to upload")
-    if stamp.get("utilization", 0) >= 2 ** (stamp["depth"] - stamp["bucketDepth"]):
-        sys.exit(f"batch {batch} is full: refusing to upload")
+    depth, bucket_depth = stamp.get("depth"), stamp.get("bucketDepth")
+    if not isinstance(depth, int) or not isinstance(bucket_depth, int):
+        sys.exit(f"batch {batch} reports no depth and bucket depth: refusing to upload")
+    if stamp.get("utilization", 0) >= 2 ** (depth - bucket_depth):
+        sys.exit(f"batch {batch} is already full: refusing to upload")
 
 
 # --- Swarm ---------------------------------------------------------------------------
