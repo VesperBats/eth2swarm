@@ -42,8 +42,8 @@ a phase throws away (a build that removes the fetch's checkpoint loses the fetch
   whole), and a stop loses only what came after the last record it keeps. A unit longer
   than a few minutes is for a phase where recording partway is costly (an in-memory
   build); the design says why. No stop loses more than 8 hours, counted from the last
-  record that survives it. With parallel work, at most the units in progress are redone,
-  one per worker.
+  record that survives it. With parallel work, each worker loses at most its own work
+  since its last surviving record.
 - **A resume never writes a second version of anything already written, and ends where
   an uninterrupted run ends.** What it writes again is byte-identical; a record whose
   content depends on when it is built (a head, an origin) is saved in the state before it
