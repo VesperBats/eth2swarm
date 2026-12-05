@@ -141,12 +141,16 @@ impl StateLock {
         let path = dir.join("head.lock");
         let f =
             std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-        f.try_lock().map_err(|_| {
-            anyhow::anyhow!(
+        match f.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!(
                 "another ethswarm head holds {} (one per state directory)",
                 path.display()
-            )
-        })?;
+            ),
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(e).with_context(|| format!("locking {}", path.display()));
+            }
+        }
         Ok(Self(f))
     }
 }
@@ -229,6 +233,10 @@ impl<P: Provider> Blocks for Node<'_, P> {
 
     async fn tip(&self, number: u64, hash: B256) -> Result<Option<Tip>> {
         let provider = self.0;
+        // A block the node no longer has (it rewound since the walk): not yet, no error.
+        if self.hash_at(number).await?.is_none_or(|(h, _)| h != hash) {
+            return Ok(None);
+        }
         let b = crate::chain::fetch_verified_block(provider, number).await?;
         if b.hash != hash {
             return Ok(None);
@@ -369,6 +377,8 @@ pub async fn cli<P: Provider + Clone + 'static>(
     let mut client = Client::start(&beacon, &spec).await?;
     tracing::info!(%owner, chain_id, %batch, last_slot = ?state.last_slot, "head: following");
     let (stop_tx, mut stop) = watch::channel(false);
+    // Kept, so that `stop.changed()` stays pending if the watch cannot start.
+    let _sender = stop_tx.clone();
     let watching = ctrl_c_watch(stop_tx);
     let mut tries = Tries::default();
     let mut tick = tokio::time::interval(args.poll);
@@ -401,6 +411,9 @@ pub async fn cli<P: Provider + Clone + 'static>(
             tokio::select! {
                 _ = tokio::time::sleep(args.poll) => {}
                 _ = stop.changed() => {}
+            }
+            if *stop.borrow() {
+                break;
             }
             tick.reset();
         }
@@ -581,6 +594,9 @@ async fn publish_tips(
     let mut down = Vec::new();
     let (mut n, mut h) = (number, hash);
     while n > floor && !state.has(&h) {
+        if *stop.borrow() {
+            return Ok(Reached::NotYet);
+        }
         if number - n >= 2 * MAX_WALK {
             // The tips from here up are on a branch the head left (a deep reorg, or a
             // catch-up on a branch the execution node later left): the walk passed their
@@ -652,11 +668,15 @@ async fn catch_up(
         if *stop.borrow() {
             return Ok(());
         }
-        let Some((h, p_hash)) = blocks.hash_at(n).await? else {
+        let Some((h, _)) = blocks.hash_at(n).await? else {
             break;
         };
+        let Some(t) = blocks.tip(n, h).await? else {
+            break;
+        };
+        // The verified header's parent hash, not the lookup's.
         if let Some(p) = parent
-            && p_hash != p
+            && t.record.header.parent_hash != p
         {
             // A reorg under the last tips: drop those the execution node holds another
             // block for, down to the floor, and the next step goes on from the newest
@@ -684,9 +704,6 @@ async fn catch_up(
                 "block {n} is not the child of the last tip record: going on from block {go_on}"
             );
         }
-        let Some(t) = blocks.tip(n, h).await? else {
-            break;
-        };
         parent = Some(h);
         put_tip(out, dir, state, t).await?;
     }
@@ -793,7 +810,23 @@ mod tests {
         }
     }
 
-    fn dir(name: &str) -> PathBuf {
+    /// A state directory, removed when the test ends.
+    struct Dir(PathBuf);
+
+    impl std::ops::Deref for Dir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn dir(name: &str) -> Dir {
         // In memory where there is one: a step saves after every block, synced.
         let shm = Path::new("/dev/shm");
         let root = if shm.is_dir() {
@@ -804,7 +837,7 @@ mod tests {
         let d = root.join(format!("ethswarm-head-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        d
+        Dir(d)
     }
 
     fn numbers(s: &State) -> Vec<u64> {

@@ -305,7 +305,7 @@ enum Command {
         concurrency: usize,
         /// Stop putting once the batch's fullest bucket is this full (a share, 0 to 1), as
         /// `follow --max-fill`.
-        #[arg(long, default_value_t = 0.9)]
+        #[arg(long, default_value_t = 0.9, value_parser = share)]
         max_fill: f64,
     },
     /// Publish the explorer's datasets block by block (docs/explorer-follower-plan.md):
@@ -1801,4 +1801,14 @@ fn parse_lc1_anchor(s: &str) -> Result<(u64, B256)> {
         .split_once(':')
         .context("expected <period>:<block root>")?;
     Ok((period.parse()?, root.parse()?))
+}
+
+/// A share, 0 to 1 (`--max-fill`).
+fn share(s: &str) -> Result<f64, String> {
+    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
+    if (0.0..=1.0).contains(&v) {
+        Ok(v)
+    } else {
+        Err(format!("{v} is not a share from 0 to 1"))
+    }
 }

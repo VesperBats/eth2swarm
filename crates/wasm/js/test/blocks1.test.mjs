@@ -21,8 +21,9 @@ const wasmPath = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/w
 const e2s = await load(readFileSync(wasmPath));
 
 // The store: `tag ‖ address ‖ length (u32 LE) ‖ wire` per chunk (tag 0 the open chain, 1 the
-// closed chain only, 2 the ended one only, 3 both), then 0xff, the owner, the period's
-// `block_summary_root` and the hashes of blocks FIRST..=FIRST+200.
+// closed chain only, 2 the ended one only, 3 both, 4 the tip records of blocks 200 to 203
+// and a forged one), then 0xff, the owner, the period's `block_summary_root`, the hashes of
+// blocks FIRST..=FIRST+200 and the five tip records' hashes.
 const fixture = new Uint8Array(readFileSync(`${repo}crates/wasm/tests/blocks1-store.bin`));
 const tagged = [[], [], [], [], []];
 let at = 0;
