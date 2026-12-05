@@ -104,6 +104,9 @@ export class State1 {
         // Asking for crown part 0 means all three are there (the mainnet cut).
         if (id === crown[0]) for (const c of crown.slice(1)) get(c);
       });
+      if (base.cut === 'flat' && this.nibble !== null) {
+        throw new TypeError('a flat-cut base has no parts: leave nibble out');
+      }
       return { h, base };
     } catch (e) {
       this.#drop(h);
@@ -122,7 +125,10 @@ export class State1 {
     return this.opened;
   }
 
-  /** Forgets the open base (dropping it in the module once no read uses it). */
+  /**
+   * Forgets the open base and drops it in the module. A read under way is not hurt: `s1_read`
+   * copied the base into its own step.
+   */
   #forget(p) {
     if (this.opened !== p) return;
     this.opened = null;
@@ -145,30 +151,29 @@ export class State1 {
 
   /**
    * The account at `address` at the base's block, proved against `header`, the verified
-   * header of that block (`blocks1.header(base.block, trusted)`; one of another hash is a
-   * `VerifyError`, the base kept): `{block, blockHash,
+   * header of that block (`blocks1.header(base.block, trusted)`): `{block, blockHash,
    * account}`, `account` `{nonce, balance, storageRoot, codeHash}` (`nonce` and `balance`
    * `bigint`) or `null` when the state proves the address absent. An address the base does
    * not hold (a part, `covers`) is `{block, blockHash, outside: true}`, read from nothing but
-   * the base; a `nibble` on a flat-cut base is a `TypeError`. A record that does not verify is a `VerifyError`; one whose read rebuilt
-   * another state root (any record from the bucket up, the crown included) also forgets the
-   * base, so the next call opens it again. A record not there is `Missing`.
+   * the base. A record that does not verify is a `VerifyError`. Whatever shows the base
+   * wrong against the header forgets it, so the next call opens it again: a header whose
+   * hash is not the base's (`VerifyError`), and a read whose records rebuilt another state
+   * root (`VerifyError` with `over`: any record from the bucket up, the crown included, may
+   * be the wrong one). Both assume `header` is blocks1's. A record not there is `Missing`.
+   * `base()` and `account()` refuse a `nibble` on a flat-cut base, which has no parts, with
+   * a `TypeError`.
    */
   async account(address, header) {
     const key = this.key(address);
     const p = this.#opened();
     const { h: open, base } = await p;
     const at = { block: base.block, blockHash: base.blockHash };
-    if (base.cut === 'flat' && this.nibble !== null) {
-      throw new TypeError('a flat-cut base has no parts: leave nibble out');
-    }
     if (!this.covers(address)) return { ...at, outside: true };
     if (header?.number !== base.block || typeof header.stateRoot !== 'string') {
       throw new TypeError(`account() needs the verified header of block ${base.block}`);
     }
-    // The base is kept: a node that serves another origin later is not likely, and a header
-    // that is not blocks1's would cost a reopen on every call.
     if (header.hash !== base.blockHash) {
+      this.#forget(p);
       throw new VerifyError(`the state1 base names block ${base.block} with hash ${base.blockHash}, the verified header has ${header.hash}`);
     }
     const h = u32(this.e2s._call([bytes(header.stateRoot, 32), key], (r, _, k) => this.#x().s1_read(open, r, k)));

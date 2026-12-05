@@ -162,6 +162,7 @@ test('a part of the base answers outside for an address of another nibble, readi
   assert.throws(() => new State1(e2s, source(), { chainId: 1, owner: meta.mainnetOwner, nibble: 16 }), TypeError);
   // A flat base has no parts.
   const flat = await setup('flat', {}, 0);
+  await assert.rejects(flat.state.base(), TypeError);
   await assert.rejects(flat.state.account(meta.absent.flat, flat.header), TypeError);
 });
 
@@ -171,25 +172,32 @@ test('close() drops the base, pending or open, and the next read opens it again'
   process.on('unhandledRejection', onRejection);
   try {
     const a = meta.accounts.find((x) => x.base === 'flat');
-    const { state, header } = await setup('flat');
+    const origin = recordAddress('flat', 0, 0);
     // Closed while the open is pending, the open failing: nothing left unhandled.
-    const failing = new State1(e2s, source({ drop: [recordAddress('flat', 0, 0)] }), { chainId: 1, owner: meta.flatOwner });
+    const failing = new State1(e2s, source({ drop: [origin] }), { chainId: 1, owner: meta.flatOwner });
     const pending = failing.base();
     failing.close();
     await assert.rejects(pending, Missing);
-    // Closed after it opened, and closed twice.
-    assert.deepEqual((await state.account(a.address, header)).account, expected(a));
-    state.close();
-    state.close();
+    // Closed after a read, and closed twice: the next read fetches the origin again.
     const seen = [];
-    const again = await setup('flat', { seen });
-    again.state.close();
-    assert.deepEqual((await again.state.account(a.address, header)).account, expected(a));
-    // Closed while pending, the open succeeding.
+    const { state, header } = await setup('flat', { seen });
+    assert.deepEqual((await state.account(a.address, header)).account, expected(a));
+    seen.length = 0;
+    assert.deepEqual((await state.account(a.address, header)).account, expected(a));
+    assert.ok(!seen.includes(origin), 'the base is kept between reads');
+    state.close();
+    state.close();
+    seen.length = 0;
+    assert.deepEqual((await state.account(a.address, header)).account, expected(a));
+    assert.ok(seen.includes(origin), 'the base is opened again after close()');
+    // Closed while pending, the open succeeding: the next read opens it again too.
+    state.close();
     const p = state.base();
     state.close();
     await p;
+    seen.length = 0;
     assert.deepEqual((await state.account(a.address, header)).account, expected(a));
+    assert.ok(seen.includes(origin));
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(rejected, []);
   } finally {
@@ -198,7 +206,9 @@ test('close() drops the base, pending or open, and the next read opens it again'
 });
 
 test('a header of another block, or another hash, is refused', async () => {
-  const { state, header, blocks, trusted } = await setup('flat');
+  const seen = [];
+  const origin = recordAddress('flat', 0, 0);
+  const { state, header, blocks, trusted } = await setup('flat', { seen });
   const other = await blocks.header(meta.flatAt - 1, trusted);
   await assert.rejects(state.account(meta.absent.flat, other), TypeError);
   await assert.rejects(state.account(meta.absent.flat, { ...header, hash: hashOf(meta.flatAt - 1) }), (e) => {
@@ -206,9 +216,11 @@ test('a header of another block, or another hash, is refused', async () => {
     assert.match(e.message, /verified header has/);
     return true;
   });
-  // The right header still reads, from the base kept.
+  // The base is forgotten: the right header reads from a base opened again.
+  seen.length = 0;
   const a = meta.accounts.find((x) => x.base === 'flat');
   assert.deepEqual((await state.account(a.address, header)).account, expected(a));
+  assert.ok(seen.includes(origin), 'the base is opened again');
 });
 
 test('a missing record is Missing; a tampered bucket fails and the base is opened again', async () => {
