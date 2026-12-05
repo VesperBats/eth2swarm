@@ -7,7 +7,8 @@
 //! - `crown.bin`, `head.bin`, `origin.bin`.
 //!
 //! Each file is a sequence of `identifier (32 bytes) ‖ length (u16) ‖ payload`. Nothing is
-//! staged past `buckets.bin` until the root the records rebuild equals the state root.
+//! staged past `buckets.bin` until the root the records rebuild equals the state root, and
+//! the staged files count only once `build.json` says the build is done.
 //!
 //! The bucket pass is resumable (owner's rule, 2026-12-05): `build.json` records how far it
 //! got after every checkpoint, and a resume truncates `buckets.bin` and `tops.bin` to it.
@@ -78,7 +79,8 @@ pub struct BuildState {
     pub buckets_offset: u64,
     pub records: u64,
     pub splits: u64,
-    /// The root the records rebuild, once checked against the state root.
+    /// Set once the records rebuild the state root and everything below head and origin is
+    /// staged.
     pub root_checked: bool,
     pub done: bool,
 }
@@ -153,22 +155,16 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
             dump.display()
         );
         if s.spec != *spec {
-            // A corrected block hash. The mainnet cut keeps its bucket pass; the flat cut is
-            // redone whole anyway. build.json says not done before the head and origin of the
-            // old hash, and what upper() restages, are removed.
+            // A corrected block hash, which only the head and origin records carry: they are
+            // restaged, everything below them stands. build.json says not done first, so
+            // the old ones never count; finish() overwrites them.
             eprintln!(
                 "state1 build: block hash changed from {} to {}, restaging head and origin",
                 s.spec.block_hash, spec.block_hash
             );
             s.spec = spec.clone();
-            s.root_checked = false;
             s.done = false;
             save(out, &s)?;
-            for f in ["head.bin", "origin.bin", "crown.bin", "paths.bin"] {
-                if out.join(f).exists() {
-                    std::fs::remove_file(out.join(f))?;
-                }
-            }
         }
         s
     } else {
@@ -190,11 +186,13 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
     if state.done {
         return Ok(state);
     }
-    match spec.cut() {
-        Cut::Flat => flat(dump, out, &mut state)?,
-        Cut::Mainnet => {
-            buckets(dump, out, &mut state, Duration::from_secs(60), BUCKETS)?;
-            upper(out, &mut state)?;
+    if !state.root_checked {
+        match spec.cut() {
+            Cut::Flat => flat(dump, out, &mut state)?,
+            Cut::Mainnet => {
+                buckets(dump, out, &mut state, Duration::from_secs(60), BUCKETS)?;
+                upper(out, &mut state)?;
+            }
         }
     }
     finish(out, &mut state)?;
@@ -367,9 +365,6 @@ fn upper(out: &Path, state: &mut BuildState) -> Result<()> {
         "the dump rebuilds state root {root}, not {}",
         spec.state_root
     );
-    state.root_checked = true;
-    save(out, state)?;
-
     let mut r = BufReader::with_capacity(1 << 22, File::open(&tops_path)?);
     let mut w = BufWriter::with_capacity(1 << 22, File::create(out.join("paths.bin"))?);
     let group16 =
@@ -409,7 +404,8 @@ fn upper(out: &Path, state: &mut BuildState) -> Result<()> {
     }
     w.flush()?;
     w.get_ref().sync_all()?;
-    Ok(())
+    state.root_checked = true;
+    save(out, state)
 }
 
 /// The head and origin records, staged once the root is checked.
