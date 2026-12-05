@@ -184,6 +184,7 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
         }
     };
     if state.done {
+        staged_whole(out, &state)?;
         return Ok(state);
     }
     if !state.root_checked {
@@ -197,6 +198,26 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
     }
     finish(out, &mut state)?;
     Ok(state)
+}
+
+/// A done build's staged files are all there, `buckets.bin` as long as recorded. Their
+/// records are checked when the upload fetches them back (part 5).
+fn staged_whole(out: &Path, state: &BuildState) -> Result<()> {
+    let mut files = vec!["buckets.bin", "head.bin", "origin.bin"];
+    if state.spec.mainnet_cut {
+        files.extend(["paths.bin", "crown.bin"]);
+    }
+    for f in files {
+        let len = std::fs::metadata(out.join(f))
+            .with_context(|| format!("{} is missing from a done build", f))?
+            .len();
+        ensure!(len > 0, "{f} is empty in a done build");
+    }
+    ensure!(
+        std::fs::metadata(out.join("buckets.bin"))?.len() == state.buckets_offset,
+        "buckets.bin is not the length build.json records"
+    );
+    Ok(())
 }
 
 fn save(out: &Path, state: &BuildState) -> Result<()> {
@@ -566,6 +587,9 @@ mod tests {
         }
         std::fs::write(out.join("build.json"), saved).unwrap();
         assert!(build(&dump, &out, &fixed).unwrap().done);
+        // A done build missing a staged file is refused.
+        std::fs::remove_file(out.join("origin.bin")).unwrap();
+        assert!(build(&dump, &out, &fixed).is_err());
         // A resume whose staged files are shorter than build.json records is refused.
         let out3 = dir.join("short");
         std::fs::create_dir_all(&out3).unwrap();

@@ -209,14 +209,24 @@ pub fn run(
             );
             s
         }
-        None => DumpState {
-            block,
-            root: None,
-            offset: 0,
-            accounts: 0,
-            last_key: None,
-            done: false,
-        },
+        None => {
+            // A dump file without its state would be truncated to nothing: refuse it.
+            if std::fs::metadata(out).is_ok_and(|m| m.len() > 0) {
+                bail!(
+                    "{} exists without its state file {}: remove it to start a new dump",
+                    out.display(),
+                    DumpState::path(out).display()
+                );
+            }
+            DumpState {
+                block,
+                root: None,
+                offset: 0,
+                accounts: 0,
+                last_key: None,
+                done: false,
+            }
+        }
     };
     if let Some(got) = state.root {
         check_root(expect_root, got)?;
@@ -232,7 +242,12 @@ pub fn run(
     cmd.args(["snapshot", "dump", "--nocode", "--nostorage", "--datadir"])
         .arg(datadir);
     match state.next_key() {
-        Some(k) if k == B256::ZERO => bail!("the last key written was the largest key"),
+        Some(k) if k == B256::ZERO => {
+            // The largest key was written: nothing is left to ask geth for.
+            state.done = true;
+            state.save(out)?;
+            return Ok(state);
+        }
         Some(k) => {
             eprintln!(
                 "resuming the dump of block {block} at {k} after {} accounts",
@@ -257,8 +272,8 @@ pub fn run(
         Every::default(),
     );
     let status = child.wait()?;
-    result?;
     ensure!(status.success(), "geth snapshot dump failed: {status}");
+    result?;
     state.done = true;
     state.save(out)?;
     Ok(state)
