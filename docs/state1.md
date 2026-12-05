@@ -27,8 +27,8 @@ more per split level (*Split buckets*).
 | Bucket | one `BucketRecord` per 23-bit prefix, 2^23 | every account whose key starts with the prefix: the subtrees of two neighbouring depth-6 nodes |
 | Node | `NodeRecord`s below a split bucket only | a trie node, or the accounts below it |
 
-**The structural requirement.** Every non-empty child slot at depths 1 to 5 on any path must
-hold a branch node: then the nodes above the buckets are fixed by position and need no
+**The structural requirement.** The root, and every non-empty child slot at depths 1 to 5
+on any path, must hold a branch node: then the nodes above the buckets are fixed by position and need no
 paths of their own. On mainnet every node down to depth 5 is a full branch node (*measured*
 on 499 paths, state-on-swarm.md, *Numbers*). The builder checks it for the whole trie and
 refuses a state that breaks it.
@@ -64,7 +64,7 @@ given. `<S>` is the base block's number.
 |---|---|---|
 | Origin | `keccak256("eth:<chain>:state1:origin")` | `OriginRecord` (kind 21) |
 | Head of block `h` | `keccak256("eth:<chain>:state1:head:<h>")`, `<h>` the block hash as `0x` and 64 lower-case hex digits | `HeadRecord` (kind 22) |
-| Crown part `j`, `j` in 0..2 | `keccak256("eth:<chain>:state1:<S>:crown:<j>")` | `CrownRecord` (kind 23) |
+| Crown part `j`, `j` from 0 to 2 | `keccak256("eth:<chain>:state1:<S>:crown:<j>")` | `CrownRecord` (kind 23) |
 | Path of 20-bit prefix `p` | `keccak256("eth:<chain>:state1:<S>:path:<p>")` | `PathRecord` (kind 24) |
 | Bucket of 23-bit prefix `b` | `keccak256("eth:<chain>:state1:<S>:bucket:<b>")` | `BucketRecord` (kind 25) |
 | Node at nibble path `P` | `keccak256("eth:<chain>:state1:<S>:node:<P>")`, `<P>` the nibbles as lower-case hex digits, 1 to 64 of them | `NodeRecord` (kind 26) |
@@ -105,7 +105,7 @@ may rely on the rest having been written.
 |---|---|---|
 | `block` | u64 | the block this head describes |
 | `generation_start` | u64 | `S`, the base block, a multiple of `2^generation_bits` |
-| `generation_bits` | u8 | the generation length as a power of two: 16 for the explorer week, 20 at full scale |
+| `generation_bits` | u8 | the generation length as a power of two: 16 for the explorer week, 20 at full scale, 0 for a test base at any block |
 | `bucket_bits` | u8 | 23 for the mainnet cut, 0 for the flat cut |
 | `crown_depth` | u8 | 2 for the mainnet cut, 0 for the flat cut |
 | `path_depth` | u8 | 5 for the mainnet cut (the path record ends at the children of the depth-5 node), 0 for the flat cut |
@@ -205,8 +205,11 @@ reads (blocks1 and `lc1`):
    dataset's life), the path record of `k`'s first 20 bits and the bucket record of its
    first 23 bits (the flat cut: the one bucket record only). Each must decode, carry the
    prefix or part it was asked for, and come from the owner.
-4. **Below a split,** fetch the node records along `k`'s path until a leaf form or a leaf
-   node is reached, verifying each node's hash against its parent's reference.
+4. **Below a split,** follow `k`'s path through the node records. Each must carry the path
+   it was asked for, and its node's hash must equal its parent's reference. Stop at a
+   leaf-form record (every key in it must start with its path), at a leaf node, at an empty
+   slot on `k`'s path, or at an extension node whose nibbles differ from `k`'s next ones:
+   records exist only for the paths their parents name, so the reader asks for no other.
 5. **Rebuild.**
    - From the accounts of the leaf form, rebuild the node at its path (for a bucket, the
      two depth-6 nodes it covers, or the root in the flat cut), as the trie builds it: keys relative to the path, the
@@ -216,14 +219,16 @@ reads (blocks1 and `lc1`):
      and continue up the path record's four groups and through the crown: the depth-2 hash
      goes into its crown slot, the 16 depth-1 nodes are hashed from the crown, and the root
      from them.
+   - An empty account trie rebuilds to the empty reference; at the root that is the
+     empty-trie root `keccak256(0x80)` (`0x56e8…b421`).
    - The result must equal `R`. Otherwise the read fails and nothing is returned.
 6. **Answer.** The account if `k` is among the leaves (or is a leaf node's key), else its
    absence: the rebuilt root commits to every account below the path, so absence is proven
-   like presence.
+   like presence. An empty slot on `k`'s path, or an extension or leaf node whose nibbles
+   leave `k`'s path, proves absence once the levels above it are verified.
 
 The reader substitutes what it computed at every level rather than comparing level by level:
-any record that is wrong anywhere changes the root. A child slot on `k`'s path that is empty
-at depth 6 or above proves absence directly, once the levels above it are verified.
+any record that is wrong anywhere changes the root.
 
 Caching: the crown, path and bucket records of a base never change, so a reader keeps them
 for the dataset's life.
@@ -239,8 +244,9 @@ The base is built from a complete flat dump of the account trie at `S`, in key o
 3. Compares that root with header `S`'s state root **before anything is written**. A
    mismatch stops it.
 4. Writes the records through the sink (`--out` directory or Bee) in this order: buckets and
-   node records, path records, crown, the head record, and the origin last, as a record in
-   the sink's sense (`src/sink.rs`, *Order*: everything before it is stored first). Before
+   node records, path records, crown, the head record, and the origin last. The head and
+   the origin are records in the sink's sense (`src/sink.rs`, *Order*: saved in the state
+   file, then `put_record`, so everything before each is stored first). Before
    the origin, the upload checks that every earlier chunk can be fetched back (part 5). Every record is
    deterministic, so a resumed run rewrites byte-identical chunks, and the run is
    resumable from the last record written (owner's rule, 2026-12-05: a job that runs
