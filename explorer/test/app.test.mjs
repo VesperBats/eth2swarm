@@ -375,6 +375,15 @@ test('an aborted Freedom call forgets its id and drops the late answer', async (
   port.dispatchEvent(Object.assign(new Event('message'), { data: { type: 'freedom', id: sent[0].id, ok: true, result: {} } }));
 });
 
+test('every test config in explorer/configs parses', async () => {
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const dir = fileURLToPath(new URL('../configs/', import.meta.url));
+  const files = readdirSync(dir).filter((f) => f.endsWith('.json'));
+  assert.ok(files.length >= 3);
+  for (const f of files) assert.doesNotThrow(() => parseConfig(readFileSync(dir + f, 'utf8')), f);
+});
+
 test('the bee-factory test config parses, and a build embeds it', async () => {
   const { readFileSync, mkdtempSync, rmSync, existsSync } = await import('node:fs');
   const { execFileSync } = await import('node:child_process');
