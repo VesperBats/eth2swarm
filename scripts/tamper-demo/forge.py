@@ -28,8 +28,8 @@ Tampers (a JSON list):
       `extraHeaders`, so that the forged entry's block has a header record to check it with
 
 Mainnet only (chain 1 in the lc1 identifiers, Electra or Fulu objects).
-Refuses any node that does not report bee-factory's chain 1337 (GET /wallet): the demo's
-data never goes to a real network. Needs eth_keys and eth_utils.
+Refuses a mutable batch (.claude/agent/postage.md, rule 5), and any node that does not report
+bee-factory's chain 1337 (GET /wallet): the demo's data never goes to a real network. Needs eth_keys and eth_utils.
 """
 import json
 import sys
@@ -47,10 +47,12 @@ def http(method, url, body=None, headers=None):
         return r.read()
 
 
-def bee_factory(bee):
+def bee_factory(bee, batch):
     chain = json.loads(http("GET", f"{bee}/wallet")).get("chainID")
     if chain != 1337:
         sys.exit(f"{bee} reports chain {chain}, not bee-factory's 1337: refusing to upload")
+    if not json.loads(http("GET", f"{bee}/stamps/{batch}")).get("immutableFlag"):
+        sys.exit(f"batch {batch} is not immutable: refusing to upload (.claude/agent/postage.md, rule 5)")
 
 
 # --- Swarm ---------------------------------------------------------------------------
@@ -311,7 +313,7 @@ def load_key(path):
 
 
 def do_data(bee, batch, key_file, socs_file, tampers_file):
-    bee_factory(bee)
+    bee_factory(bee, batch)
     key = load_key(key_file)
     kinds = {"blocks1": range(11, 16), "addr1": range(4, 7)}
     socs = []
@@ -357,7 +359,7 @@ def lc1_record(kind_byte, key, fork, obj_ref, length):
 
 
 def do_lc1(bee, batch, key_file, honest, beacon, period, root):
-    bee_factory(bee)
+    bee_factory(bee, batch)
     key = load_key(key_file)
     period = int(period)
     # bootstrap:<period>, honest, from the beacon node.
@@ -402,7 +404,7 @@ def do_site(bee, batch, path):
     import io
     import os
     import tarfile
-    bee_factory(bee)
+    bee_factory(bee, batch)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         if os.path.islink(path):

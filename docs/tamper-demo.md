@@ -4,6 +4,14 @@ Status: built and uploaded to the nuc's bee-factory on 2026-12-05, for showing c
 explorer refusing forged data. Test data only: nothing here goes to a real Swarm network, and
 the real datasets (the five-day set, the live set) are untouched.
 
+**Not reproducible from `feature/explorer-week` alone yet.** The builds were made from the
+explorer of the local branch `m8-demo` at `aaf5c02` (the M8 web app thread's demo branch),
+which carries what this branch does not have yet: the addr1 reader (`crates/wasm/js/addr1.mjs`
+and its wasm exports, PR 101), the address page (M8 part 5) and the "Verification failed"
+heading. Case 3 needs the first two; from this branch alone `collect.mjs` collects blocks1
+(cases 1 and 2) for a plan without `addresses`, and a build shows the address page's stub and
+"Something went wrong". The quoted app texts are that branch's and can still change.
+
 ## What it shows
 
 Four forgeries, each reached by a link on one page (`scripts/tamper-demo/index.html`):
@@ -60,12 +68,22 @@ The index page is `https://netcup.jaeckel.com/bzz/a5dd9d80…0a0d/` (Caddy sends
 queen) or `http://nuc.tail2ab6c8.ts.net:1733/bzz/a5dd9d80…0a0d/` on the tailnet. A bee-factory
 restart loses all of it: run the steps again.
 
+**It also ends by itself.** The light client refuses an anchor more than 13 periods old
+(`crates/wasm/js/lc1.mjs`, `Stale`): the lc1 build (anchor 1928) from period 1942, about
+2026-12-20, and the data build (anchor 1929) from period 1943, about 2026-12-21. From then on
+every link shows the stale-anchor message, and running the steps again does not help: take a
+newer period `p` whose `update:<p>` the honest owner has published (and, for the data build, one
+whose `bootstrap:<p>` it has), and a block root of `p` whose bootstrap the beacon node still
+serves; change the anchor in `plan-data.json` and both configs and the `forge.py lc1`
+arguments. A newer data anchor also needs a `summaries` record the honest lc1 has.
+
 ## Making it again
 
 The keys are in `~/bf-tamper` on zbox (`key-data`, `key-lc1`, made with `os.urandom`), with
-copies of `scripts/tamper-demo/plan-data.json` and `tampers-data.json`. `collect.mjs` needs a tree whose `crates/wasm/js` has `addr1.mjs` and
-the matching wasm module; `forge.py` needs `eth_keys` and `eth_utils`, and refuses any node
-whose `GET /wallet` does not report bee-factory's chain 1337.
+copies of `scripts/tamper-demo/plan-data.json` and `tampers-data.json`. `collect.mjs` needs a tree whose `crates/wasm/js` has `addr1.mjs`
+(`m8-demo`, above) and the matching wasm module; `forge.py` needs `eth_keys` and `eth_utils`,
+and refuses a mutable batch and any node whose `GET /wallet` does not report bee-factory's
+chain 1337.
 
 ```bash
 cd ~/bf-tamper

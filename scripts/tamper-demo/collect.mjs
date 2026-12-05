@@ -6,7 +6,8 @@
 //
 //   node collect.mjs <repo> <bee> <plan.json> <out.json>
 //
-// <repo> holds crates/wasm/js with addr1.mjs; E2S_WASM names the wasm module. The plan:
+// <repo> (absolute or relative to the working directory) holds crates/wasm/js, with addr1.mjs
+// for a plan that names addresses; E2S_WASM names the wasm module. The plan:
 //   {"chain": 1, "owner": "0x…", "anchor": {"period": …, "root": "0x…"},
 //    "blocks": [n, …], "recent": 10, "addresses": ["0x…"], "extraHeaders": [n, …]}
 // `blocks`: header, body and receipts read and verified; `recent`: the home page's newest
@@ -14,15 +15,19 @@
 // `extraHeaders`: header records copied as they are (a block a forged entry points to).
 
 import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const [repo, bee, planFile, outFile] = process.argv.slice(2);
 if (!outFile) throw new Error('usage: node collect.mjs <repo> <bee> <plan.json> <out.json>');
 const plan = JSON.parse(readFileSync(planFile, 'utf8'));
-const js = (m) => import(`${repo}/crates/wasm/js/${m}`);
+const js = (m) => import(pathToFileURL(resolve(repo, 'crates/wasm/js', m)).href);
 const { load, hex } = await js('e2s.mjs');
 const { sync, checkSummaries } = await js('lc1.mjs');
 const { Blocks1 } = await js('blocks1.mjs');
-const { Addr1 } = await js('addr1.mjs');
+// The addr1 reader only for a plan that names addresses: a tree without it (no addr1.mjs)
+// still collects blocks1.
+const Addr1 = plan.addresses?.length ? (await js('addr1.mjs')).Addr1 : null;
 const e2s = await load(readFileSync(process.env.E2S_WASM));
 
 // Like explorer/src/transport.mjs (without its body limit): Bee answers a chunk it does not have with 404, or with 500
@@ -77,16 +82,18 @@ const read = async (n) => {
 for (const n of plan.blocks ?? []) await read(n);
 for (const n of plan.extraHeaders ?? []) await b.header(n, t.trusted);
 
-const a1 = new Addr1(e2s, recording('addr1'), ctx);
-const head = await a1.head(t.trusted.number);
-for (const address of plan.addresses ?? []) {
-  let before = null;
-  for (;;) {
-    const r = await a1.entries(address, head, { before, limit: 25 });
-    for (const e of r.entries) if (e.block >= (await b.origin()).firstBlock) await read(e.block);
-    console.log(`addr1 ${address}: ${r.entries.length} entries${r.more ? ', more' : ''}`);
-    if (!r.more) break;
-    before = r.entries.at(-1);
+if (Addr1) {
+  const a1 = new Addr1(e2s, recording('addr1'), ctx);
+  const head = await a1.head(t.trusted.number);
+  for (const address of plan.addresses ?? []) {
+    let before = null;
+    for (;;) {
+      const r = await a1.entries(address, head, { before, limit: 25 });
+      for (const e of r.entries) if (e.block >= (await b.origin()).firstBlock) await read(e.block);
+      console.log(`addr1 ${address}: ${r.entries.length} entries${r.more ? ', more' : ''}`);
+      if (!r.more) break;
+      before = r.entries.at(-1);
+    }
   }
 }
 writeFileSync(outFile, JSON.stringify([...socs.values()], null, 1));
