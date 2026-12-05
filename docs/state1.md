@@ -100,7 +100,8 @@ zero, so the value is unambiguous.
 
 The fixed week has one base and no slices, so the origin names the one block a reader can
 read state at. Written last, as a record after everything else (*Publishing*), so a reader that finds it
-may rely on the rest having been written.
+may rely on the rest having been written (on a node that holds a part of the base, the rest
+of that part only: *A part of the base*).
 
 ### `HeadRecord` (kind 22)
 
@@ -320,7 +321,31 @@ ethswarm --rpc <rpc> --bee <bee> state-get account <address> --owner <owner> --c
 - **State-get** fetches the records through the step API (`ethswarm_verify::state1::step`),
   as the wasm module does, and verifies header `S` from `--rpc` against the origin's hash.
 
-**Who learns that the base is out.** The origin is written last, days after the week ends
+**A part of the base.** A node that cannot hold the whole base (bee-factory's demo, about
+8 M chunks in all, already holding the explorer's other datasets) takes a sixteenth of it:
+`state1-select` copies, from a done build, the records of the keys (keccak256 of the
+address) whose first nibble is
+`--nibble` (the 2^19 buckets under it, each split one with its node records, and the 2^16
+path records under it), and the crown, head and origin unchanged, into a new staging
+directory. That is about 0.6 M of the 9.4 M records. `state1-upload` takes it like a whole
+base. Every record is the whole base's, so an account in the part is proved against the
+state root exactly as in the whole; an account outside it finds no path record, which a
+reader cannot tell from a record not yet stored. So the app is to name the part's nibble in
+its configuration and show no balance for an address outside it (M8, not built yet);
+`state-get` does not know of parts and waits out the missing record. The select reads the
+staged base once and writes the part under temporary names, `build.json` last; a stopped
+one is run again whole.
+
+```sh
+ethswarm state1-select base --out part --nibble <0-f>
+ethswarm --rpc <rpc> --bee <bee> state1-upload part --batch <the part's own batch>
+```
+
+`state1-upload` locks a staged base exclusively for its whole run, so no part is selected
+from a base while it uploads.
+
+**Who learns that the base is out.** (A part on a demo node is out once its origin is,
+for its sixteenth only: *A part of the base*.) The origin is written last, days after the week ends
 (the upload alone takes about 2.4 days). Until it exists a reader would only miss, so the app learns of state1
 from its release: a build names state1's owner address only once the origin record can be
 fetched, and until then shows no balance and asks for nothing.
