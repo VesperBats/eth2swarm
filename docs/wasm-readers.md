@@ -83,7 +83,7 @@ and pass what `src` throws on unchanged.
 
 | Error | Meaning | The page |
 |---|---|---|
-| `Missing` (`lc1.mjs`'s) | from `trust()`: nothing within reach is published yet. From any other read: a record or file known to exist (a record already read names it) that `src` did not return; a gateway's 404 says little about absence | from `trust()`: "not published yet", `sync()` again later. Otherwise: "not available from this node", retry, or another node |
+| `Missing` (`swarm.mjs`'s, re-exported by `lc1.mjs` and `blocks1.mjs`) | from `trust()`: nothing within reach is published yet. From any other read: a record or file known to exist (a record already read names it) that `src` did not return; a gateway's 404 says little about absence | from `trust()`: "not published yet", `sync()` again later. Otherwise: "not available from this node", retry, or another node |
 | `VerifyError` (`e2s.mjs`'s) | something did not verify: a forged or corrupt record, or a record that contradicts the chain | an error naming the object; never shows the data |
 | `OutOfWindow` (new, `blocks1.mjs`) | a block before the dataset's first block, or after the trusted one | the range, without reading |
 | `StaleSummaries` (new, `blocks1.mjs`), with its `period` | the block's period record is out (or the dataset ended in that period), the light client's finalized period is past it, but the `summaries` given do not list it, or none were given | `checkSummaries` on the same `synced` (its list then reaches the period), hand the roots over with `trusted.summaries(roots)` (or to `trust`), and retry; the reader does not walk across a period whose record is out, `recent()` included |
@@ -130,7 +130,11 @@ the same `Trusted` starts from; `trusted.summaries(roots)` hands it newer
 `blockSummaryRoots` (after a `StaleSummaries`) and keeps its walks. Headers verified against
 another `Trusted` are not used, as `docs/blocks1.md` (step 4) says: a newer `F_k` walks
 again, from its own block. A `Trusted` lives in memory only: after a reload the app makes a
-new one, and its walks start over. The app's `headers` store is a cache of shown values,
+new one, and its walks start over. Its headers are held in the module: `trusted.drop()`
+frees them once the app has moved on to a newer one (each `trust()` makes a new `Trusted`).
+A `Trusted` serves only the `Blocks1` that made it (`TypeError` otherwise). `header()` takes
+a third argument, the header record's payload when the caller has read it already;
+`recent()` uses it, and an app leaves it out. The app's `headers` store is a cache of shown values,
 not a start for a walk.
 
 Anchors: kind 3 (`historical_summaries`, Capella onwards) only. blocks1 publishes no records
@@ -140,7 +144,8 @@ of kinds 1 and 2 yet; when it does, `trust` takes their roots too.
 transactionsRoot, receiptsRoot, withdrawalsRoot, logsBloom, difficulty, mixHash, nonce,
 gasLimit, gasUsed,
 baseFeePerGas, blobGasUsed, excessBlobGas, parentBeaconBlockRoot, requestsHash,
-extraData, by, bodyRef, receiptsRef, rlp }`, with `by` `'period'` or `'walk'` and fields a
+extraData, by, bodyRef, receiptsRef, slot, period, rlp }`, `slot` and `period` the beacon
+slot and sync-committee period of its timestamp, with `by` `'period'` or `'walk'` and fields a
 block does not have `null`.
 
 `Body`: `{ transactions: Tx[], withdrawals: [{ index, validatorIndex, address, amount }],
@@ -148,7 +153,7 @@ ommers: number, file }`, `amount` in gwei as `bigint`.
 
 `Tx`: `{ hash, index, type, from, to, nonce, value, gasLimit, gasPrice, maxFeePerGas,
 maxPriorityFeePerGas, maxFeePerBlobGas, input, accessList, blobVersionedHashes,
-authorizations, raw }`. `to` is `null` for a contract creation; fields of other types
+authorizations, chainId, raw }`, `chainId` (`bigint`) for the types that carry one. `to` is `null` for a contract creation; fields of other types
 `null`. `authorizations`: `[{ chainId, address, nonce, authority }]`, `authority`
 recovered (`null` for an invalid signature, which the chain skips). `raw` is the EIP-2718
 encoding, whose keccak256 is `hash`.
@@ -156,7 +161,8 @@ encoding, whose keccak256 is `hash`.
 `Receipts`: `{ receipts: Receipt[], file }`.
 
 `Receipt`: `{ index, status, cumulativeGasUsed, gasUsed, effectiveGasPrice, blobGasUsed,
-contractAddress, logs: [{ index, address, topics, data }] }`, `index` of a log within the
+contractAddress, root, logs: [{ index, address, topics, data }] }`, `status` `null` and
+`root` the post-state root before Byzantium (else `root` `null`), `index` of a log within the
 block. blocks1's lean receipts (`docs/blocks1.md`) carry no bloom: it is rebuilt.
 
 ## tx1: `Tx1`
@@ -203,8 +209,8 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
 - blocks1: `blocks1_identifier` (kind and key → identifier), `blocks1_origin`,
   `blocks1_header` (a header record's verified SOC payload → `Header` fields, its file
   references, slot and period), `blocks1_group` (a group file → its headers, checked in
-  order), `blocks1_period`, `blocks1_end`, `blocks1_entry_leaf` (slot → the proofs-file
-  leaf and offset), `blocks1_check_end` (end record, its last header, its period record,
+  order), `blocks1_period`, `blocks1_end`, `blocks1_entry_leaf` (slot → the index of the
+  proofs-file leaf that holds its entry), `blocks1_check_end` (end record, its last header, its period record,
   the leaf, the summaries → the window's last block, or stale), `blocks1_body` (header
   RLP, body file → `Body`, the class adding `file`, a copy), `blocks1_receipts` (header RLP, body file, receipts file →
   `Receipt[]`, both files checked against the header; the class adds `file`, a copy). The reader's state behind a `Trusted`, as a handle: `b1_trust`,
@@ -224,7 +230,7 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   `blockNumber` (null in the Gloas shape) and `blockHash`, whether or not the record moved
   the store.
 
-Sizes, measured with part 2 (2026-12-05, the `wasm` profile): 796 KB raw, 268 KB gzip -9,
+Sizes, measured with part 2 (2026-12-05, the `wasm` profile): 796 KB raw, 269 KB gzip -9,
 against M7a's 420 KB and 151 KB: alloy-consensus, the transaction types and the receipt and
 body codecs add about 370 KB raw. Trimming (`opt-level = "s"`, `wasm-opt`) is open, as in
 [wasm-verifier.md](wasm-verifier.md), *Size and speed*.
