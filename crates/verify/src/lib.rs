@@ -16,6 +16,7 @@ pub use alloy_eips;
 pub use alloy_primitives;
 pub use alloy_rlp;
 
+pub mod addr;
 pub mod blocks1;
 pub mod bmt;
 pub mod chain;
@@ -24,3 +25,4 @@ pub mod format;
 pub mod lc1;
 pub mod soc;
 pub mod state1;
+pub mod tx1;

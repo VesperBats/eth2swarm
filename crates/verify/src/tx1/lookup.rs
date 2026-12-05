@@ -3,20 +3,18 @@
 //! caller fetches the chunks; a candidate is only an answer once it is verified against the
 //! block (blocks1), which this module does not do.
 
-use alloy::primitives::B256;
+use alloy_primitives::B256;
 use anyhow::{Result, ensure};
 
 use super::layout::{
     TxBucketBody, TxBucketRecord, TxRecord, TxSliceRecord, decode_page, fingerprint, pages_file,
 };
+use crate::addr::cover::{SliceId, bucket_of, held, resolve};
 use crate::addr::layout::{HeadRecord, PAGE_SIZE};
-use crate::addr::slice::{SliceId, bucket_of, held, resolve};
-use crate::swarm::file::file_reference;
+use crate::file::file_reference;
 
 /// The slices a lookup reads for head `head`, newest first: the resolved cover (pending
 /// merges expanded), without the slices that end before the index's start.
-// For the reader against Bee: M7's wasm verifier (docs/explorer-follower-plan.md).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn slices(head: &HeadRecord) -> Vec<SliceId> {
     let mut out: Vec<SliceId> = resolve(head.units, &head.pending)
         .into_iter()
@@ -90,8 +88,6 @@ fn matching(records: &[TxRecord], t: &B256) -> Vec<(u64, u32)> {
 /// paged bucket compares. The records for one fingerprint start on the last page whose first
 /// fingerprint is below it (or on page 0), and may run on into the following pages while
 /// their first fingerprint equals it.
-// For the reader against Bee: M7's wasm verifier (docs/explorer-follower-plan.md).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn page_first_fp(page: &[u8]) -> Result<[u8; 8]> {
     ensure!(page.len() >= 2 + 8, "bucket page truncated");
     ensure!(page[..2] != [0, 0], "empty bucket page");
@@ -99,8 +95,6 @@ pub fn page_first_fp(page: &[u8]) -> Result<[u8; 8]> {
 }
 
 /// The candidates one page of a paged bucket of slice `slice` gives for `t`.
-// For the reader against Bee: M7's wasm verifier (docs/explorer-follower-plan.md).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn page_candidates(slice: &TxSliceRecord, page: &[u8], t: &B256) -> Result<Vec<(u64, u32)>> {
     let records = decode_page(page, slice.first_block, slice.last_block())?;
     Ok(matching(&records, t))
@@ -203,7 +197,7 @@ mod tests {
 
     #[test]
     fn a_page_names_its_first_fingerprint() {
-        use crate::tx::layout::pages_file;
+        use crate::tx1::layout::pages_file;
         let records: Vec<TxRecord> = (0..3u32)
             .map(|i| TxRecord {
                 fp: [i as u8 + 7; 8],

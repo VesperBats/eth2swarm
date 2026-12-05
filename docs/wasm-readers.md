@@ -1,6 +1,6 @@
 # The browser's dataset readers (M7b): API for the web app
 
-Status: **API fixed for M8; part 2 (blocks1) built** (2026-12-05), parts 3 to 5 to come. Part of milestone M7 of
+Status: **API fixed for M8; parts 2 (blocks1) and 3 (tx1) built** (2026-12-05), parts 4 and 5 to come. Part of milestone M7 of
 [explorer-follower-plan.md](explorer-follower-plan.md), step 2 (M7b) of
 [explorer-app-plan.md](explorer-app-plan.md). It builds on M7a's module and light client
 ([wasm-verifier.md](wasm-verifier.md)). This document fixes the JavaScript API the web app
@@ -15,7 +15,7 @@ Each part is a PR into `feature/explorer-week`.
 |---|---|---|
 | 1 | This document | |
 | 2 | blocks1 in `ethswarm-verify`: the record codecs, the beacon branch check, the body and receipts checks, header decoding and sender recovery, and the reader's decisions (which record to read next, the parent walk, the end record) as a state machine the tool's reader drives too; wasm exports and `js/blocks1.mjs`; the lc1 summaries check returns the roots blocks1 needs, a finality record's check its execution block. Node test `js/test/blocks1.test.mjs` on a store the Rust tests write and keep current (`tests/blocks1-store.bin`): the period path, the walk, the end record, `StaleSummaries`, `OutOfWindow`, and forged records (another owner, a changed header, group, period entry or end record); a mainnet block's body and receipts | 1 |
-| 3 | tx1: its layout and lookup math move into `ethswarm-verify`; exports, `js/tx1.mjs`; `testdata/tx1-reader-vectors.txt` run in Node | 2 (it verifies a candidate with blocks1) |
+| 3 | tx1: its layout and lookup math (and addr1's layout and slice cover, which tx1 shares) move into `ethswarm-verify`; exports, `js/tx1.mjs`; `testdata/tx1-reader-vectors.txt` run in Node, and lookups on a made-up chain the Rust tests publish to blocks1 and tx1 (`tests/tx1-store.bin`): the head search, paged buckets read leaf by leaf, candidates verified, dropped, `unverified` and `outside`, forged records | 2 (it verifies a candidate with blocks1) |
 | 4 | addr1: its layout, slice math and role detection move into `ethswarm-verify`; exports, `js/addr1.mjs`; `testdata/addr1-reader-vectors.txt` run in Node | 2 |
 | 5 | state1 (M5, option C): the account base reader, once M5's format is merged; its trie proof check is shared with M5's own reader, in `ethswarm-verify` | M5 |
 
@@ -176,9 +176,14 @@ block. blocks1's lean receipts (`docs/blocks1.md`) carry no bloom: it is rebuilt
 | `candidates(hash, head)` | `[{ block, position }]`, newest first | the cover's slices (descriptors cached in the object), one bucket each, a paged bucket's pages by binary search; index claims, not verified |
 | `find(hash, head, blocks1, trusted)` | `{ header, body, tx, position }`, or `{ unverified, outside }` (both arrays of candidates, at least one not empty), or `null` (no candidate left) | each candidate verified with blocks1, newest first: the first whose transaction hashes to `hash` and whose block lies in its slice. A candidate above `trusted.number` (tx1 is aimed from `F`, and `trusted` may be an older `F_k`) is skipped and listed in `unverified` if nothing else verifies: a newer `Trusted` can verify it. One below blocks1's `firstBlock` (a window whose `--from` lies inside a unit, `docs/tx-index.md`) is skipped and listed in `outside`: this blocks1 never verifies it. `null` is "not in this window", not a proof of absence |
 
-`Head`: `{ n, firstUnit, units, firstBlock, lastBlock, lastBlockHash, pending, settled }`;
-`lastBlock` is the newest block the index covers, `settled` the reason the search stopped
-below its aim (`null` when the aim was there).
+`Head`: `{ n, firstUnit, units, firstBlock, lastBlock, lastBlockHash, lastBlockTimestamp,
+pending, slices, settled }`; `lastBlock` is the newest block the index covers, `pending` the
+deferred merges and `slices` the slices a lookup reads, newest first (both `[level, index]`
+pairs, `slices` worked out by the module from the verified head), `settled` the reason the
+search stopped below its aim (`null` when the aim was there). `candidates()` takes the head
+as given, as `body()` takes a header: the page passes a head this session's `Tx1` returned.
+A miss of a head update while searching is `src` returning nothing for it; a head that is
+there but does not verify throws `VerifyError`.
 
 ## addr1: `Addr1`
 
@@ -221,8 +226,13 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   `b1_feed_group`, `b1_feed_header`, `b1_drop`.
 - files: `file_descend` (one chunk of a file's tree → the child for an offset), so a leaf
   of the proofs file is read without the whole file.
-- tx1: `tx1_identifier`, `tx1_record` (origin, head, slice, bucket), `tx1_slices` (head →
-  the slices to read), `tx1_candidates` (a bucket or a page → candidates).
+- tx1: `tx1_identifier` (origin, head update, slice descriptor, bucket), `tx1_origin`,
+  `tx1_head` (a head checked against the origin: `N0 + n` units, the same start; with the
+  slices a lookup reads), `tx1_slice` (a descriptor checked to be the slice's from the
+  index's start, with a hash's bucket), `tx1_candidates` (a bucket checked to be that
+  hash's bucket of that slice → candidates, or the pages file of a paged one), `tx1_page`
+  (a page of that file, read as a checked leaf → candidates, and how its first fingerprint
+  compares with the hash's, which the binary search over the pages steps by).
 - addr1: `addr1_identifier`, `addr1_record`, `addr1_slices`, `addr1_records` (a bucket or
   pages → the address's records), `addr1_spill_page`, `addr1_detect` (header RLP, body
   file, receipts file or none → the address's appearances and the undecided bits; the
@@ -234,5 +244,6 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
 
 Sizes, measured with part 2 (2026-12-05, the `wasm` profile): 799 KB raw, 270 KB gzip -9,
 against M7a's 420 KB and 151 KB: alloy-consensus, the transaction types and the receipt and
-body codecs add about 370 KB raw. Trimming (`opt-level = "s"`, `wasm-opt`) is open, as in
+body codecs add about 370 KB raw. Part 3 (tx1) adds 29 KB raw, 10 KB gzip (828 KB and 280
+KB). Trimming (`opt-level = "s"`, `wasm-opt`) is open, as in
 [wasm-verifier.md](wasm-verifier.md), *Size and speed*.

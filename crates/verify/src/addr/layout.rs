@@ -8,10 +8,10 @@
 //! have been paged, empty spill or paged counts, non-zero padding. Whether a spill or pages
 //! file's content is canonical shows only when it is read.
 
-use alloy::primitives::{B256, keccak256};
+use alloy_primitives::{B256, keccak256};
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::layout::{Reader, Writer};
+use crate::format::{Reader, Writer};
 
 /// Blocks per unit (`U`).
 pub const UNIT_BLOCKS: u64 = 64;
@@ -198,7 +198,6 @@ impl AddressRecord {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn encoded_len(&self, base: u64) -> usize {
         8 + match &self.entries {
             Entries::Inline(e) => varint_len((e.len() as u64) << 1) + entries_len(e, base),
@@ -536,7 +535,6 @@ pub struct SliceRecord {
 
 impl SliceRecord {
     // Format constant, checked by the tests.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub const LEN: usize = 111;
 
     pub fn last_block(&self) -> u64 {
@@ -631,7 +629,6 @@ pub struct BucketRecord {
 impl BucketRecord {
     /// Header size of an inline bucket (`MAGIC ‖ VERSION ‖ kind ‖ level ‖ index ‖ bucket ‖
     /// paged ‖ count`).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub const INLINE_HEADER: usize = 19;
 
     /// An inline bucket from its address records, each already encoded
@@ -762,7 +759,8 @@ impl BucketRecord {
 }
 
 /// A head feed update, or the origin (kind 6, 70 + 5·p bytes).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HeadRecord {
     /// `S`, the first unit the index covers (0: from genesis). The same in every head.
     /// Required in a saved state too: a state file from before this field belongs to an index
@@ -910,7 +908,7 @@ impl HeadRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloy::primitives::hex;
+    use alloy_primitives::hex;
 
     #[test]
     fn varints() {

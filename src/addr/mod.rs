@@ -7,7 +7,7 @@ pub mod export;
 pub mod fetch;
 pub mod import;
 pub mod io;
-pub mod layout;
+pub use ethswarm_verify::addr::layout;
 pub mod lookup;
 pub mod slice;
 pub mod stamps;
