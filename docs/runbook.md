@@ -183,11 +183,15 @@ off the command line systemd records.
   after the fetch, still starts the slice over (minutes to an hour for an export; with
   `--bee` the build includes the uploads, so a backfill runs with `--out`). A state from an importer before this has no slice progress, so
   its backfill still starts over once.
-- **Long jobs (`.claude/agent/long-jobs.md`):** with `--out`, the full backfill meets the
-  rule: it resumes by itself, a stop loses at most a checkpoint interval of the fetch or a
-  slice's build (up to about an hour), and the end-to-end test stops it inside a slice and
-  resumes it to the same log. With `--bee` a slice's build includes its uploads and can run
-  longer than 8 hours: such a run is put to the owner first. The month is under 8 hours.
+- **Long jobs (`.claude/agent/long-jobs.md`):** the full backfill meets the rule with
+  `--out` and `--checkpoint-minutes` between 1 and 480 (60 by default), from a state that
+  has slice progress. It resumes by itself, a stop loses at most a checkpoint interval of
+  the fetch or one slice's build (minutes to an hour for an export, as above; not measured
+  for a level-16 slice yet, so a build past 8 hours puts it back to the owner), and the
+  end-to-end test stops it inside a slice and resumes it to the same log. Otherwise (with
+  `--bee`, whose build includes the uploads; without checkpoints; from a state without slice
+  progress, which starts over) each start or resume is put to the owner first. The month is
+  under 8 hours.
 - **An export's `committed` advances after every backfill slice,** not only at the end. An
   `addr-upload` started during the backfill therefore uploads, and stamps, the finished
   slices days before head 0 exists. That is safe (a client reads nothing without a head),
@@ -240,7 +244,8 @@ ethswarm --bee <bee> addr-upload ~/addr1-<name>/export --batch <permanent batch>
 - **Long jobs (`.claude/agent/long-jobs.md`):** an upload resumes by itself from
   `uploaded.json`; the batches are asked for again before it (`postage.md`). The end-to-end test
   resumes only an upload that had finished: an upload stopped part way and resumed is still
-  to be checked before its first run longer than 8 hours.
+  to be checked. Until then an upload that can run longer than 8 hours does not meet the
+  rule, and each start or resume of one is put to the owner first.
 - **`--batch` is required** on every node but bee-factory, even to resume.
 - **Capacity check:** before sending anything, the upload counts its chunks per bucket of
   each batch and refuses a batch that cannot take them. `stamps plan` sizes one that can.

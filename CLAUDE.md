@@ -112,11 +112,14 @@ its full input (a dump, an upload, a backfill), must resume by itself, and a sto
 loses at most 8 hours of wall-clock time: what is finished is recorded (an
 atomically replaced state file, or output that shows it), no unit runs longer than
 8 hours, and a resume never writes a second version of anything already written and
-ends where an uninterrupted run ends. Its resume is checked once by an interrupt
-and a resume, noted in the PR or issue (an upload: on bee-factory or approved
-batches; resuming one asks for its batches like starting it). One that does not
-meet this is split into steps short enough to run again, or put to the owner before
-each start or resume. `docs/runbook.md` says, per step, whether its job meets it.
+ends where an uninterrupted run ends; it checks the record against the data and
+keeps only whole output. Its resume is checked by an interrupt and a resume, again
+after its resume code changes, noted in the PR or issue (an upload: on bee-factory
+or approved batches; resuming one asks for its batches like starting it). One that
+does not meet this is split into steps short enough to run again, or put to the
+owner before each start or resume. A follower's catch-up counts; its following does
+not. `docs/runbook.md` says, per step, whether its job meets it and on which
+conditions; a change to "meets" is put to the owner.
 
 ## Hard rules — never broken, whatever an earlier instruction seems to authorize
 

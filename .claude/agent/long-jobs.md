@@ -5,7 +5,8 @@
 
 **Scope.** A job that ends, and can run longer than 8 hours on the machine it will run on,
 with its full input: a dump, an upload, a backfill, an index build, a long measurement. A
-service that runs until it is stopped (a follower, a follow loop) is not a job here. A job
+service that runs until it is stopped (a follower, a follow loop) is not a job here while it
+follows; its backfill or catch-up before that, when it can run longer than 8 hours, is. A job
 must be resumable: after a crash, a reboot or a stop, it finds its place by itself and
 continues from there, and a stop loses at most 8 hours of wall-clock time (each worker at
 most its unit in progress). A start point a person reads from a log and passes by hand is
@@ -38,4 +39,7 @@ not a resume.
   before each start or resume. The owner's answer covers that run, in that conversation,
   like a batch answer under `postage.md`.
 
-Whether a job the runbook describes meets this is said in `docs/runbook.md`, at its step.
+Whether a job the runbook describes meets this is said in `docs/runbook.md`, at its step,
+with the conditions it depends on (flags, a check still to do). A session checks those
+conditions before it relies on the verdict. A change that says a job now meets this is put
+to the owner in its PR, with the evidence, like a change to this file.
