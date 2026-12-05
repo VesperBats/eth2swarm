@@ -204,8 +204,9 @@ export class Addr1 extends SlicedIndex {
     const reads = ids.map((id) => this.#slice(id, head.firstUnit, a));
     // A failed read the loop does not reach is not this page's: keep it from going unhandled.
     reads.forEach((r) => r.catch(() => {}));
-    // Read with the slices; awaited after the newest slice's own read, so that its error
-    // comes first.
+    // Read with the slices (a page whose newest read fails has asked for the other
+    // descriptors too: the cost of not waiting); awaited after the newest slice's own read,
+    // so that its error comes first.
     const rolesRead = this.#roles(head, a);
     rolesRead.catch(() => {});
     const entries = [];

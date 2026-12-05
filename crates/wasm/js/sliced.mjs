@@ -8,6 +8,8 @@ import { Missing, newestUpdate, readSoc } from './swarm.mjs';
 
 const KIND = { origin: 0, head: 1, slice: 2, bucket: 3 };
 const UNIT_BLOCKS = 64;
+/** Slice descriptors kept (a head reads a few dozen at most). */
+const SLICES_KEPT = 512;
 
 export class SlicedIndex {
   /** `name` is the dataset, `'tx1'` or `'addr1'`: its exports are `<name>_identifier`, …. */
@@ -106,6 +108,8 @@ export class SlicedIndex {
     const id = `${level}:${index}`;
     let read = this._slices.get(id);
     if (!read) {
+      // A reader following new heads meets new slices without end: keep a bounded number.
+      if (this._slices.size >= SLICES_KEPT) this._slices.clear();
       read = this._soc('slice', { level, index }, `slice:${id}`);
       this._slices.set(id, read);
       read.catch(() => {

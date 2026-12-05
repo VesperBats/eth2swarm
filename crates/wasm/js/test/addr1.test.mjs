@@ -315,6 +315,7 @@ test('a forged spill file or record is refused', async () => {
   // cannot see it.)
   await assert.rejects(all(f.swapped), (e) => e instanceof VerifyError && /not ascending/.test(e.message));
   const deep = meta.busy.entries.find((e) => e.block === 330);
+  assert.ok(deep, 'an entry at block 330');
   await assert.rejects(all(f.swapped, { before: deep }), (e) => e instanceof VerifyError && /not ascending/.test(e.message));
   // One entry more than the file holds: found once every page is read.
   await assert.rejects(all(f.countUp), (e) => e instanceof VerifyError && /holds 3840 entries, the record states 3841/.test(e.message));
@@ -328,7 +329,6 @@ test('a forged spill file or record is refused', async () => {
   const differ = (e) => e instanceof VerifyError && /different roles: 0x9f and 0xdf/.test(e.message);
   await assert.rejects(all(f.roles), differ);
   await assert.rejects(all(f.roles, { limit: 1 }), differ);
-  assert.ok(deep, 'an entry at block 330');
   await assert.rejects(all(f.roles, { before: deep, limit: 1 }), differ);
   // One reader, one head, page after page: refused each time.
   const mixed = reader({}, f.roles);
