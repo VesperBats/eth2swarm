@@ -31,7 +31,9 @@ buys a batch. Filling evicts chunks that are already on the cluster.
 
 Everything goes to DIR, one directory per stage: stage-NN/uploaded.json (its
 filler chunks and upload rate, written once its uploads are all done) and
-stage-NN/tracers.jsonl (address, pinned), and stages.jsonl (one record per
+stage-NN/tracers.jsonl (address, pinned), stage-NN/upload_secs_before (the
+upload time of the stage's attempts so far, so stage_upload_secs sums the time
+the script spent uploading it, not the time between attempts), and stages.jsonl (one record per
 probed stage). A run that stops resumes where it stopped: a stage whose
 uploads finished is settled and probed again; a stage whose uploads did not
 is uploaded again, and the filler of the interrupted attempt is not counted
@@ -299,10 +301,13 @@ def upload_stage(sd, stage, args, restarted):
         before = 0.0
     attempt_start = time.monotonic()
 
-    def save_spent():
-        tmp = sd / "upload_secs_before.tmp"
-        tmp.write_text(f"{before + time.monotonic() - attempt_start:.1f}\n")
-        tmp.rename(spent)
+    def save_spent(_=None):
+        try:
+            tmp = sd / "upload_secs_before.tmp"
+            tmp.write_text(f"{before + time.monotonic() - attempt_start:.1f}\n")
+            tmp.rename(spent)
+        except OSError as e:  # bookkeeping only: never end a stage over it
+            print(f"  could not save the upload time ({e})", flush=True)
     per_file = file_chunks(FILE_BYTES)
     files = -(-args.stage_chunks // per_file)
     print(f"stage {stage}: {files} files of {FILE_BYTES >> 20} MiB "
@@ -316,7 +321,7 @@ def upload_stage(sd, stage, args, restarted):
                 print(f"  a pinned tracer failed, skipped: {e}", flush=True)
                 return None
 
-        refs = upload_all(PINNED, pinned, args.workers)
+        refs = upload_all(PINNED, pinned, args.workers, save_spent)
         tracers += [{"address": r, "pinned": True} for r in refs if r]
         failed_pinned = sum(1 for r in refs if not r)
     else:
@@ -347,7 +352,7 @@ def upload_stage(sd, stage, args, restarted):
             print(f"  a tracer failed, skipped: {e}", flush=True)
             return None
 
-    refs = upload_all(TRACERS, tracer, args.workers)
+    refs = upload_all(TRACERS, tracer, args.workers, save_spent)
     tracers += [{"address": r, "pinned": False} for r in refs if r]
     failed_tracers = sum(1 for r in refs if not r)
     with (sd / "tracers.jsonl").open("w") as f:
