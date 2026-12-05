@@ -376,6 +376,12 @@ impl SliceBuilder {
         File::open(&tmp.path)
             .and_then(|d| d.sync_all())
             .with_context(|| format!("syncing {}", tmp.path.display()))?;
+        if !tmp.keep {
+            // The directory's own entry, once: the checkpoint file names it.
+            File::open(&self.tmp_parent)
+                .and_then(|d| d.sync_all())
+                .with_context(|| format!("syncing {}", self.tmp_parent.display()))?;
+        }
         tmp.keep = true;
         let names = self
             .runs

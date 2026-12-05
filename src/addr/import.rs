@@ -63,22 +63,44 @@ pub struct SliceCheckpoint {
 }
 
 impl SliceCheckpoint {
-    pub fn load(dir: &Path) -> Result<Option<Self>> {
+    /// The checkpoint in state directory `dir`, if there is one. It only spares fetching
+    /// blocks again: one that cannot be read is dropped with a warning, never fatal.
+    pub fn load(dir: &Path) -> Option<Self> {
         let path = dir.join(CHECKPOINT_FILE);
-        match std::fs::read(&path) {
-            Ok(bytes) => Ok(Some(
-                serde_json::from_slice(&bytes)
-                    .with_context(|| format!("reading {}", path.display()))?,
-            )),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-        }
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) => {
+                tracing::warn!("ignoring the slice checkpoint {}: {e}", path.display());
+                return None;
+            }
+        };
+        serde_json::from_slice(&bytes)
+            .inspect_err(|e| {
+                tracing::warn!("ignoring the slice checkpoint {}: {e}", path.display())
+            })
+            .ok()
     }
 
     /// Written durably, like the state ([`write_atomic`]).
     fn save(&self, path: &Path) -> Result<()> {
         write_atomic(path, &serde_json::to_vec_pretty(self)?)
     }
+}
+
+/// Removes the checkpoint file `path` and its runs' directory `runs` (only if it is one of the
+/// builder's in the sort directory `sort_dir`).
+fn drop_checkpoint(path: &Path, runs: &Path, sort_dir: &Path) -> Result<()> {
+    remove_checkpoint(path)?;
+    let ours = runs.parent() == Some(sort_dir)
+        && runs
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("slice-"));
+    if ours && runs.is_dir() && !runs.is_symlink() {
+        std::fs::remove_dir_all(runs).with_context(|| format!("removing {}", runs.display()))?;
+    }
+    Ok(())
 }
 
 /// Removes the checkpoint file `path`, if there is one.
@@ -471,23 +493,11 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
             last_block(level, index),
         );
         let checkpoint = self.checkpoint.as_ref().filter(|_| checkpointed);
-        let resume = resume.filter(|_| checkpoint.is_some());
-        let mut builder = match &resume {
-            Some(cp) => {
-                ensure!(
-                    cp.slice == slice && (first + 1..=last + 1).contains(&cp.next_block),
-                    "checkpoint of slice {:?} at block {} does not continue slice \
-                     ({level}, {index}), blocks {first}..={last}",
-                    cp.slice,
-                    cp.next_block
-                );
-                info!(
-                    level,
-                    index,
-                    next_block = cp.next_block,
-                    runs = cp.runs.len(),
-                    "continuing the slice from its checkpoint"
-                );
+        // A checkpoint that cannot be continued (its runs gone or damaged, another slice) is
+        // dropped, and the slice is fetched from its start: it only ever spares work.
+        let mut resumed = None;
+        if let (Some(cp), Some((path, _))) = (resume, checkpoint) {
+            let usable = if cp.slice == slice && (first + 1..=last + 1).contains(&cp.next_block) {
                 SliceBuilder::resume(
                     slice,
                     self.first_unit,
@@ -496,17 +506,50 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                     self.sort_buffer,
                     &cp.dir,
                     &cp.runs,
-                )?
+                )
+            } else {
+                Err(anyhow::anyhow!(
+                    "it is of slice {:?} at block {}, not of slice ({level}, {index}), blocks \
+                     {first}..={last}",
+                    cp.slice,
+                    cp.next_block
+                ))
+            };
+            match usable {
+                Ok(b) => {
+                    info!(
+                        level,
+                        index,
+                        next_block = cp.next_block,
+                        runs = cp.runs.len(),
+                        "continuing the slice from its checkpoint"
+                    );
+                    resumed = Some((cp, b));
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "fetching slice ({level}, {index}) from its start, not from the \
+                         checkpoint {}: {e:#}",
+                        path.display()
+                    );
+                    drop_checkpoint(path, &cp.dir, &self.sort_dir)?;
+                }
             }
-            None => SliceBuilder::new(
-                slice,
-                self.first_unit,
-                roles,
-                &self.sort_dir,
-                self.sort_buffer,
-            )?,
         }
-        .with_stream_file(self.stream_file);
+        let (resume, builder) = match resumed {
+            Some((cp, b)) => (Some(cp), b),
+            None => (
+                None,
+                SliceBuilder::new(
+                    slice,
+                    self.first_unit,
+                    roles,
+                    &self.sort_dir,
+                    self.sort_buffer,
+                )?,
+            ),
+        };
+        let mut builder = builder.with_stream_file(self.stream_file);
         // However publishing ends, a build still running stops at its next look.
         let _cancel = CancelOnDrop(builder.cancel_flag());
         let (mut first_parent, mut last_hash, mut last_timestamp) = match &resume {
@@ -518,15 +561,17 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         let mut continues = resume.as_ref().map(|cp| cp.last_hash);
         let from = resume.as_ref().map_or(first, |cp| cp.next_block);
         let mut since = std::time::Instant::now();
-        fetch_appearances(
+        let mut broken = false;
+        let fetched = fetch_appearances(
             &self.provider,
             from..=last,
             &self.traces,
             self.concurrency,
             |b| {
                 if let Some(prev) = continues.take() {
+                    broken = b.parent_hash != prev;
                     ensure!(
-                        b.parent_hash == prev,
+                        !broken,
                         "block {}: parent {} is not {prev}, where the checkpoint of slice \
                          ({level}, {index}) ends (reorg or another chain?)",
                         b.number,
@@ -569,7 +614,12 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                 Ok(())
             },
         )
-        .await?;
+        .await;
+        if broken && let (Some(cp), Some((path, _))) = (&resume, checkpoint) {
+            // The checkpoint's chain is not the node's: the next run starts the slice over.
+            drop_checkpoint(path, &cp.dir, &self.sort_dir)?;
+        }
+        fetched?;
         if let (Some(expected), Some(got)) = (parent, first_parent) {
             ensure!(
                 got == expected,
@@ -1076,7 +1126,7 @@ where
     // with its runs in this run's sort directory; any other one is dropped (its runs, if they
     // are there, are cleaned up with the sort directory).
     let checkpoint = match (&existing, opts.checkpoint_every) {
-        (Some(s), Some(_)) if s.backfilling => SliceCheckpoint::load(dir)?.filter(|cp| {
+        (Some(s), Some(_)) if s.backfilling => SliceCheckpoint::load(dir).filter(|cp| {
             let done = s.backfill_progress.as_ref().map_or(0, |p| p.slices);
             let next = backfill_slices(s.n0, s.first_unit, opts.max_level)
                 .ok()
@@ -1538,7 +1588,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("addr-checkpoint-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(SliceCheckpoint::load(&dir).unwrap(), None);
+        assert_eq!(SliceCheckpoint::load(&dir), None);
         let cp = SliceCheckpoint {
             slice: (16, 8),
             next_block: 33_708_000,
@@ -1550,10 +1600,14 @@ mod tests {
         };
         let path = dir.join(CHECKPOINT_FILE);
         cp.save(&path).unwrap();
-        assert_eq!(SliceCheckpoint::load(&dir).unwrap(), Some(cp));
+        assert_eq!(SliceCheckpoint::load(&dir), Some(cp));
         remove_checkpoint(&path).unwrap();
         remove_checkpoint(&path).unwrap();
-        assert_eq!(SliceCheckpoint::load(&dir).unwrap(), None);
+        // A damaged file is no checkpoint, not an error.
+        std::fs::write(&path, "{not json").unwrap();
+        assert_eq!(SliceCheckpoint::load(&dir), None);
+        remove_checkpoint(&path).unwrap();
+        assert_eq!(SliceCheckpoint::load(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

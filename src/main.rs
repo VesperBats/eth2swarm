@@ -235,8 +235,8 @@ enum Command {
         sort_memory_mb: u64,
         /// Minutes between checkpoints of a backfill slice while its blocks are fetched: a run
         /// after a failure continues the slice from the last one instead of from its start
-        /// (a top-level slice takes hours). 0: no checkpoints.
-        #[arg(long, default_value_t = 60)]
+        /// (a top-level slice takes hours). 0: no checkpoints; at most a week.
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(0..=10_080))]
         checkpoint_minutes: u64,
         /// Blocks fetched, and chunks uploaded, in parallel.
         #[arg(long, default_value_t = 16)]

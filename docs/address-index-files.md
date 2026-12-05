@@ -25,8 +25,8 @@ code (`src/addr/`, `src/swarm/`) is right and this file is a bug.
 | Swarm | heads, origin, slice descriptors, buckets: one single-owner chunk (SOC) each | §3.2, §4 | yes: readers depend on it (`addr1` namespace) |
 | Swarm | spill files and bucket pages files: content-addressed files | §3.3, §4.6, §4.7 | yes |
 | export directory (`addr-import --out`) | `addr1.log` and its bookkeeping files | §5 | yes, between `addr-import`, `addr-upload` and `ethswarm stamps` (which reads the log, `addr1-export.json` and `uploaded.json`), which may be different builds on different machines (versioned: layouts 1–3) |
-| state directory (`addr-import --state`) | `addr-import.json`, a lock | §6.1 | between runs of `addr-import`; `ethswarm stamps --state` reads its batches |
-| sort directory (`--sort-dir`, default: the state directory) | a lock, and sort runs and a spool while one slice is built | §6.2 | no: the runs and spool are deleted when the slice is done |
+| state directory (`addr-import --state`) | `addr-import.json`, a lock, and `addr-import-slice.json` while a backfill slice is fetched | §6.1 | between runs of `addr-import`; `ethswarm stamps --state` reads its batches |
+| sort directory (`--sort-dir`, default: the state directory) | a lock, and sort runs and a spool while one slice is built | §6.2 | no: the runs and spool are deleted when the slice is done (a backfill slice's checkpointed runs are kept for the next run until its build starts) |
 | trace directory (`addr-import --trace-index`) | A1TR files from `tools/erigon-trace-export` | §7 | yes, between the Go tool and the importer (versioned) |
 
 Nothing on disk is uploaded as a file of its own: `addr-upload` reads the records out of
@@ -431,6 +431,16 @@ leave one behind; it is safe to delete.
 |---|---|
 | `addr-import.json` | the importer's progress (below), written atomically (temporary file, sync, rename, directory sync) |
 | `addr-import.lock` | empty; an exclusive OS lock for one run at a time |
+| `addr-import-slice.json` | while a backfill slice's blocks are fetched: how far that fetch got (below), written atomically every `--checkpoint-minutes` (default 60, 0: never); removed when the slice's build starts |
+
+`addr-import-slice.json` fields: `slice` (`[level, index]`), `next_block` (the first block not
+yet in the runs), `first_parent` (the parent of the slice's first block), `last_hash` and
+`last_timestamp` (block `next_block - 1`, which the next block must continue), `dir` (the
+slice's directory in the sort directory, §6.2) and `runs` (the run files in it, all synced
+before the file is written). A run that continues the backfill with exactly this slice reads
+the runs and fetches from `next_block`; a checkpoint of another slice, one whose runs are
+missing or cut, or one that cannot be read is dropped, and that slice is fetched from its
+start. Deleting the file (with or without its directory) is always safe: it only spares work.
 
 `addr-import.json` fields:
 
@@ -452,11 +462,13 @@ leave one behind; it is safe to delete.
 ### 6.2 Sort directory (temporary)
 
 The sort directory is `<sort-dir>/ethswarm-sort/`. While one slice is built (`src/addr/build.rs`), the builder works in
-`<sort-dir>/ethswarm-sort/slice-<L>-<i>-<pid>-<n>/` and removes it when the slice is done:
+`<sort-dir>/ethswarm-sort/slice-<L>-<i>-<pid>-<n>/` and removes it when the slice is done. A
+backfill slice's directory is kept when the run stops after a checkpoint (`addr-import-slice.json`,
+§6.1) and taken over by the next run, until that slice's build starts:
 
 | File | Content |
 |---|---|
-| `sort.lock` (in `ethswarm-sort/` itself) | empty; an exclusive OS lock taken at the start of every run and kept: one importer per sort directory. At start a run also removes the `slice-…` directories an earlier run left |
+| `sort.lock` (in `ethswarm-sort/` itself) | empty; an exclusive OS lock taken at the start of every run and kept: one importer per sort directory. At start a run also removes the `slice-…` directories an earlier run left, except the one its slice checkpoint names |
 | `run-<k>` | one sorted run: 45-byte items, back to back |
 | `merge-<round>-<j>` | the same, merged from up to 128 runs when there are more |
 | `records` | the spool: per address, `key (32) ‖ len (4, big-endian) ‖ address record` (§4.5), in hash order |
