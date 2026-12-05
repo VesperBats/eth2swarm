@@ -214,7 +214,15 @@ export class Blocks1 {
   /** An ended dataset's last block, through its period record and the summaries. */
   async _ended(summaries, q) {
     const e2s = this.e2s;
-    const endPayload = await this.#soc(KIND.end, 0, 'end');
+    let endPayload;
+    try {
+      endPayload = await this.#soc(KIND.end, 0, 'end');
+    } catch (e) {
+      // `noEnd`: no end record either, the last thing `trust()` reads; a caller tells this
+      // "not there yet" from the other misses of a dataset that is there.
+      if (e instanceof Missing) e.noEnd = true;
+      throw e;
+    }
     const end = this.#json([endPayload], (p, n) => e2s.x.blocks1_end(p, n));
     // The summaries of the light client's finalized period `q` list the periods before it.
     if (q <= end.lastPeriod) {
@@ -332,7 +340,7 @@ export class Blocks1 {
       p = await at(lo);
     }
     if (!p) return null;
-    const top = await at(hi);
+    const top = hi === lo ? p : await at(hi);
     if (top) return { number: hi, timestamp: view(hi, top).timestamp };
     hi--;
     while (lo < hi) {

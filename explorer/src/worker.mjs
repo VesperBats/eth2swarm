@@ -1,9 +1,10 @@
 // The explorer's worker (docs/explorer-app-plan.md, *Code layout in the browser*): it
 // holds the wasm module and the read queue, does every read, and hands the page verified
-// values only.
+// values only, but for the upload progress of a page that waits (chain.mjs, `#progress`).
 //
 // Messages from the page: `{type: 'call', id, op, args}`, answered with
-// `{type: 'reply', id, ok, value}` or `{…, ok: false, error: {name, message}}`. Events the
+// `{type: 'reply', id, ok, value}` or `{…, ok: false, error: {name, message, progress}}`
+// (`progress` on a `Missing` of blocks1 that waits, else absent). Events the
 // page did not ask for: `{type: 'event', name, …}`. Freedom reads go out as
 // `{type: 'freedom', …}` (freedom.mjs).
 

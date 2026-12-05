@@ -1,7 +1,7 @@
 // The page's main thread (docs/explorer-app-plan.md, *Code layout in the browser*):
 // routing, rendering, the settings panel, the data-node choice and, in Freedom Browser,
 // the `window.swarm` transport the worker's reads go through. It shows only what the
-// worker verified.
+// worker verified, but for the upload progress of a page that waits, marked unverified.
 
 import { parseConfig } from './config.mjs';
 import { parseRoute, href, classifySearch } from './routes.mjs';
@@ -165,7 +165,7 @@ function renderFooter() {
     footer.append('Connecting…');
     return;
   }
-  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser.`);
+  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess.`);
   if (app.budgetLeft > 0) {
     footer.append(h('div', { class: 'warn' }, `Freedom's read budget for this minute is spent: reads continue in ${Math.ceil(app.budgetLeft / 1000)} s.`));
   }
@@ -290,7 +290,7 @@ const pages = {
       // While blocks1 does not reach the light client yet: how far it has got, checked
       // again on the next minute's tick (a shown key no block matches).
       if (e.progress) app.shown = null;
-      return [...out, h('p', { class: 'warn' }, e.message), ...progressText(e.progress).map((s) => h('p', {}, s))];
+      return [...out, h('p', { class: 'warn' }, e.message), ...progressText(e.progress).map((s) => h('p', { class: 'guess' }, s))];
     }
     if (r.behind && !r.ended) out.push(h('p', { class: 'warn' }, 'blocks1 is behind the light client: these are the newest blocks it has published.'));
     if (r.ended) out.push(h('p', { class: 'warn' }, "This explorer's window has ended: the last block is its final one."));

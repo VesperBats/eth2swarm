@@ -33,7 +33,7 @@ Uploading the site and the ENS contenthash (M8c) come with M9.
 |---|---|
 | `explorer/index.html`, `style.css` | The page and the trust config (`<script id="e2s-config">`). |
 | `explorer/src/main.mjs` | Main thread: routing, rendering, settings, the data-node choice, Freedom's `window.swarm` bridge. |
-| `explorer/src/worker.mjs` | The worker: the wasm module, the read queue, every read. The page gets verified values only. |
+| `explorer/src/worker.mjs` | The worker: the wasm module, the read queue, every read. The page gets verified values only, but for the upload progress of a page that waits, which it marks as a guess. |
 | `explorer/src/routes.mjs` | Parses and builds hash routes, classifies the search box. |
 | `explorer/src/node.mjs` | Which data node to try, in the plan's order; URL and mixed-content checks. |
 | `explorer/src/queue.mjs` | The read queue: 16 in flight, answers capped while they stream, 64 MiB reserved at most, Freedom's per-minute budget. |

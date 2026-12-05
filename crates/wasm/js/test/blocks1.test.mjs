@@ -223,7 +223,7 @@ test('a closed period: its record, once the summaries list it', async () => {
 test('an ended dataset: its end record, through its period record', async () => {
   const b = reader(stores.ended);
   // The light client has not finalized past the end's period: not usable yet.
-  await assert.rejects(b._ended(summaries, PERIOD), Missing);
+  await assert.rejects(b._ended(summaries, PERIOD), (e) => e instanceof Missing && e.end?.lastPeriod === PERIOD && !e.noEnd);
   // Past it, but no summaries, or summaries that do not reach it.
   await assert.rejects(b._ended(undefined, PERIOD + 1), (e) => e instanceof StaleSummaries && e.period === PERIOD);
   await assert.rejects(b._ended(summaries.slice(0, -1), PERIOD + 1), StaleSummaries);
@@ -238,7 +238,7 @@ test('an ended dataset: its end record, through its period record', async () => 
   await assert.rejects(reader(stores.ended)._ended([...summaries.slice(0, -1), hashes[0]], PERIOD + 1), VerifyError);
   await assert.rejects(reader(stores.ended, { tamper: [address(KIND.end, 0)] })._ended(summaries, PERIOD + 1), VerifyError);
   // No end record: not published.
-  await assert.rejects(reader(stores.open)._ended(summaries, PERIOD + 1), Missing);
+  await assert.rejects(reader(stores.open)._ended(summaries, PERIOD + 1), (e) => e instanceof Missing && e.noEnd === true);
 });
 
 // Mainnet block 26,547,105: types 0, 2, 3 and 4, 139 transactions, 16 withdrawals.

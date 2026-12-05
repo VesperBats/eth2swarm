@@ -2,7 +2,9 @@
 // reads Swarm*), over M7b's readers (docs/wasm-readers.md): the light client's finalized
 // block, blocks1's trusted head below it, headers, bodies and receipts, and tx1 for a
 // hash without a hint. Every value handed to the page comes out of a reader, which has
-// verified it; this file decides what to read and shapes the answers for the page.
+// verified it, but one: the upload progress of a page that waits (`#progress`), signed by
+// the owner but not checked against the chain, and marked so on the page. This file decides
+// what to read and shapes the answers for the page.
 
 import { eip55 } from './format.mjs';
 
@@ -129,8 +131,12 @@ export class Chain {
       // the failure again with a fresh progress check, not another search of the head.
       const f = this.failed;
       if (f && f.reader === this.blocks1 && f.epoch === lc.epoch && this.now() < f.until && !this.pendingHead) {
-        const progress = f.error.end ? f.error.progress : await this.#progress(f.reader, lc.state.blockNumber).catch(() => f.error.progress);
-        if (f.reader !== this.blocks1) continue; // a node change meanwhile: the new one is read
+        const progress = f.error.end
+          ? f.error.progress
+          : await this.#progress(f.reader, lc.state.blockNumber).catch(() => (this.progress?.reader === f.reader ? this.progress.out : f.error.progress));
+        // A node change, a disposed chain or a head found by another read meanwhile: the top
+        // of the loop decides again (a node change and dispose clear `failed`, a head does too).
+        if (this.disposed || this.failed !== f) continue;
         if (!f.error.end && progress && progress.published === progress.target) {
           this.failed = null; // caught up since: the head is searched again
           continue;
@@ -157,11 +163,14 @@ export class Chain {
             // blocks1 holds nothing the light client reaches yet: how far it has got.
             if (e?.name === 'Missing') e.progress = await this.#progress(reader, lc.state.blockNumber, e.end).catch(() => null);
             // Not searched again for a while: a read answers with a fresh progress check
-            // only (the page asks every minute). For the rest of the epoch when the progress
-            // shows blocks1 really lags (or its end record waits for the light client), or
-            // until progress shows it caught up; else, a miss that may pass, for a minute.
+            // only (the page asks every minute). For the rest of the epoch, or until progress
+            // shows it caught up, when blocks1 has not got there yet: its end record waits for
+            // the light client (`end`), or there is no end record (`noEnd`, the last thing the
+            // search reads) and the progress shows blocks1 below the light client. Any other
+            // miss (a period record, a proofs chunk, the origin, the summaries) is a read that
+            // failed for a dataset that is there: kept for a minute.
             if (e?.name === 'Missing') {
-              const lags = e.end || (e.progress && e.progress.published !== e.progress.target);
+              const lags = e.end || (e.noEnd && e.progress && e.progress.published !== e.progress.target);
               this.failed = { reader, epoch: lc.epoch, until: lags ? Infinity : this.now() + 60, error: e };
             }
             throw e;
@@ -171,6 +180,7 @@ export class Chain {
           if (left()) return this.#retire(head);
           const old = this.head;
           this.head = head;
+          this.failed = null;
           if (old && old.trusted !== head.trusted) this.#retire(old);
         })().finally(() => {
           if (this.pendingHead === pending) this.pendingHead = null;
@@ -202,6 +212,19 @@ export class Chain {
     const prev = this.progress?.reader === reader ? this.progress : null;
     // Reads close together (the minute's tick and a page opened) share one check.
     if (prev && prev.target === F && now - prev.at < 20) return prev.out;
+    // So do reads that arrive while a check runs.
+    const run = this.progressRun;
+    if (run && run.reader === reader && run.target === F) return run.promise;
+    const promise = this.#check(reader, F, prev, now);
+    this.progressRun = { reader, target: F, promise };
+    try {
+      return await promise;
+    } finally {
+      if (this.progressRun?.promise === promise) this.progressRun = null;
+    }
+  }
+
+  async #check(reader, F, prev, now) {
     const p = await reader.published(F, prev?.number ?? undefined);
     const { firstBlock } = await reader.origin().catch(() => ({ firstBlock: null }));
     const number = p?.number ?? null;

@@ -75,22 +75,24 @@ function body(n) {
 }
 const receipts = (n) => [0, 1].map((i) => ({ index: i, status: i === 0, gasUsed: 21000, effectiveGasPrice: 8n, contractAddress: i ? addr(9) : null, logs: [] }));
 
-function readers({ stale = 0, log = [], gate = null, ended = false, missing = null, published = null, end = null } = {}) {
+function readers({ stale = 0, log = [], gate = null, ended = false, missing = null, published = null, end = null, plain = 0, pubGate = null } = {}) {
   let staleLeft = stale;
+  let plainLeft = plain;
   let made = 0;
   class Blocks1 {
     constructor(e2s, src, opts) { this.opts = opts; this.src = src; }
     async trust(synced, { summaries }) {
       log.push(['trust', summaries]);
       if (end) throw Object.assign(named('Missing', 'blocks1 ended in period 3'), { end });
-      if (published) throw named('Missing', 'blocks1 end is not there');
+      if (plainLeft > 0) { plainLeft--; throw named('Missing', 'the node did not return period:3'); }
+      if (published && this.src.n !== 2) throw Object.assign(named('Missing', 'blocks1 end is not there'), { noEnd: true });
       if (gate && this.src.n === 1) await gate.wait;
       const id = ++made;
       const trusted = { id, reader: this, number: 100, hash: hash(100), summaries: (r) => log.push(['handed', r]), drop: () => log.push(['drop', id]) };
       return { trusted, behind: false, ended };
     }
     async origin() { return { firstBlock: 50, firstBlockHash: hash(50) }; }
-    async published(to, from) { log.push(['published', to, from]); const n = published(); return n === null ? null : { number: Math.min(n, to), timestamp: 1000 + n }; }
+    async published(to, from) { log.push(['published', to, from]); if (pubGate?.on) await pubGate.wait; const n = published(); return n === null ? null : { number: Math.min(n, to), timestamp: 1000 + n }; }
     async recent(count, trusted) {
       return Array.from({ length: count }, (_, i) => header(trusted.number - i));
     }
@@ -375,11 +377,73 @@ test('progress: close checks share one; a miss at the light client\'s block is s
   n = 100; // caught up with the light client's block
   await c.recent(3).catch((e) => e);
   assert.equal(log.filter((x) => x[0] === 'trust').length, 2, 'searched again once the check shows it there');
-  // Still a miss at the target: not searched again for a minute, then again.
+  // Still a miss with blocks1 at the target: searched again on every read.
   now += 30;
   const at = await c.recent(3).catch((e) => e);
   assert.equal(at.progress.published, 100);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 3);
   now += 31;
   await c.recent(3).catch((e) => e);
-  assert.ok(log.filter((x) => x[0] === 'trust').length >= 3, 'within a minute');
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 4);
+});
+
+test('a miss of a dataset that is there is kept a minute, not the epoch', async () => {
+  const log = [];
+  let now = 10_000;
+  // blocks1 below the light client's block, but the miss is a record's (no `noEnd`).
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log, plain: 1, published: () => 60 }), now: () => now });
+  const e = await c.recent(3).catch((x) => x);
+  assert.equal(e.name, 'Missing');
+  now += 30;
+  await c.recent(3).catch((x) => x);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 1, 'within the minute: the progress only');
+  now += 31;
+  const again = await c.recent(3).catch((x) => x);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 2, 'searched again after the minute');
+  assert.ok(again.progress && again.progress.published === 60, 'this time the end record is missing: a lag, with its progress');
+});
+
+test('a miss whose progress check fails is kept a minute', async () => {
+  const log = [];
+  let now = 10_000;
+  const published = () => { throw named('Missing', 'the origin did not come back'); };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log, published }), now: () => now });
+  await c.recent(3).catch((x) => x);
+  now += 61;
+  await c.recent(3).catch((x) => x);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 2);
+});
+
+test('a node change during a held failure\'s progress check reads the new node', async () => {
+  const log = [];
+  let now = 10_000;
+  let open;
+  const pubGate = { on: false, wait: new Promise((r) => (open = r)) };
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: trust(), readers: readers({ log, published: () => 60, pubGate }), now: () => now });
+  await c.recent(3).catch((x) => x);
+  now += 30;
+  pubGate.on = true;
+  const p = c.recent(3);
+  await new Promise((r) => setTimeout(r, 5));
+  c.setSource({ n: 2 });
+  open();
+  const r = await p;
+  assert.equal(r.headers[0].number, 100, 'read through the new node, which holds the block');
+});
+
+test('reads during a progress check share it', async () => {
+  const log = [];
+  let now = 10_000;
+  let open;
+  const pubGate = { on: false, wait: new Promise((r) => (open = r)) };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log, published: () => 60, pubGate }), now: () => now });
+  await c.recent(3).catch((x) => x);
+  now += 30;
+  pubGate.on = true;
+  const a = c.recent(3).catch((x) => x);
+  const b = c.recent(3).catch((x) => x);
+  await new Promise((r) => setTimeout(r, 5));
+  open();
+  await Promise.all([a, b]);
+  assert.equal(log.filter((x) => x[0] === 'published').length, 2, 'the first check and one shared');
 });
