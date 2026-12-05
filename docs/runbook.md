@@ -191,16 +191,16 @@ off the command line systemd records.
 - **Long jobs (`.claude/agent/long-jobs.md`):** the full backfill does not meet the rule
   yet. It resumes by itself, and during a slice's fetch a stop loses at most a checkpoint
   interval (with `--checkpoint-minutes` between 1 and 480; 0 turns checkpoints off), but a
-  stop during the slice's build loses the slice's whole fetch as well (a level-16 slice takes
-  1 to 27 hours in all); with `--bee` the slice's uploads are redone and stamped again too.
-  The end-to-end test stops it right after a fetch checkpoint and between a slice's
-  write and its save; the rule's check in each phase, where a stop there loses most (late in
-  a checkpoint interval, during a build), is still to do. A slice's build takes minutes to an hour for an export, not measured for a
-  level-16 slice yet. Each start or resume of a backfill that can run longer than 8 hours
-  (the full history, and the year of `docs/address-index.md`) is put
-  to the owner first. Keeping the fetch through the build is the first condition for that
-  to change; the change to "meets" is the owner's, with the evidence. The month is under 8
-  hours.
+  stop during the slice's build loses the slice's whole fetch as well (a level-16 slice
+  takes 1 to 27 hours in all); with `--bee` the slice's uploads are redone and stamped again
+  too. The end-to-end test stops it right after a fetch checkpoint, between a slice's write
+  and its save, and between slices; the rule's check in each phase, where a stop there loses
+  most (late in a checkpoint interval, during a build), is still to do. A slice's build
+  takes minutes to an hour for an export, not measured for a level-16 slice yet. Each start
+  or resume of a backfill that can run longer than 8 hours (the full history, and the year
+  of `docs/address-index.md`) is put to the owner first. Keeping the fetch through the build
+  is the first condition for that to change; the change to "meets" is the owner's, with the
+  evidence. The month is under 8 hours.
 - **An export's `committed` advances after every backfill slice,** not only at the end. An
   `addr-upload` started during the backfill therefore uploads, and stamps, the finished
   slices days before head 0 exists. That is safe (a client reads nothing without a head),

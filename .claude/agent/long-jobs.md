@@ -9,7 +9,9 @@
 > 2026-12-05 in the project chat, to the proposals of PR 92's review. The wording as it
 > stands, with the internal review's fixes (what a phase is, the worst place within each
 > phase, what a stop loses) and the journal as the default: the owner's written yes of
-> 2026-12-05 in the project chat, asked on PR 97.
+> 2026-12-05 in the project chat, asked on PR 97. The answers to PR 97's reviews (the
+> journal as a record, the slowest sample, a new estimate on a new machine or input):
+> OWNER'S YES PENDING, asked on PR 97.
 > `CLAUDE.md` (the always-loaded core) keeps a summary and points here.
 
 **Scope.** A job that ends, and can run longer than 8 hours on the machine it will run on,
@@ -36,8 +38,9 @@ fetch too); that is what the 8 hours bound, phase by phase.
   counts as output that shows what is finished, its last entry checked for being whole),
   and a stop loses only what was not yet recorded, plus earlier work a phase throws away.
   A unit longer than a few minutes is for a step where recording partway is costly (an
-  in-memory build), and no unit runs longer than 8 hours. With parallel work, at most the
-  units in progress are redone, one per worker.
+  in-memory build), and no unit runs longer than 8 hours: the unit in progress and the
+  earlier work a phase throws away stay under 8 hours together, so no stop costs more.
+  With parallel work, at most the units in progress are redone, one per worker.
 - **A resume never writes a second version of anything already written, and ends where
   an uninterrupted run ends.** What it writes again is byte-identical; a record whose
   content depends on when it is built (a head, an origin) is saved in the state before it
