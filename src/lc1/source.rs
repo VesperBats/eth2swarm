@@ -165,6 +165,21 @@ impl BeaconApi {
             .await
     }
 
+    pub async fn optimistic_update(&self) -> Result<Vec<u8>> {
+        self.ssz("/eth/v1/beacon/light_client/optimistic_update", OBJECT_MAX)
+            .await
+    }
+
+    /// The root of the node's finalized beacon block.
+    pub async fn finalized_root(&self) -> Result<B256> {
+        let d = self.data("/eth/v1/beacon/headers/finalized").await?;
+        d.get("root")
+            .and_then(|r| r.as_str())
+            .context("no root in the finalized header")?
+            .parse()
+            .context("the finalized header's root")
+    }
+
     pub async fn bootstrap(&self, block_root: &B256) -> Result<Vec<u8>> {
         self.ssz(
             &format!("/eth/v1/beacon/light_client/bootstrap/{block_root}"),

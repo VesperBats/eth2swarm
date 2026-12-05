@@ -48,6 +48,7 @@ was given.
 | Group `g` (blocks `64g` to `64g + 63`) | `keccak256("eth:<chain>:blocks1:group:<g>")` | `GroupRecord` (kind 13) |
 | Period `p` (slots `8192p` to `8192p + 8191`) | `keccak256("eth:<chain>:blocks1:period:<p>")` | `PeriodRecord` (kind 14) |
 | End | `keccak256("eth:<chain>:blocks1:end")` | `EndRecord` (kind 15) |
+| Tip of the block with hash `h` | `keccak256("eth:<chain>:blocks1:tip:<h>")`, `<h>` as `0x` and 64 lower-case hex digits | `TipRecord` (kind 27): a block not final yet, verified by its hash (docs/explorer-live.md, *Head blocks*) |
 | Body | Swarm file (`/bytes`), referenced from the header record | RLP body, as in the block store |
 | Lean receipts | Swarm file, referenced from the header record | *Lean receipts*, below |
 | Group headers | Swarm file, referenced from the group record | the 64 header RLPs, concatenated |

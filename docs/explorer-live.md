@@ -1,6 +1,9 @@
 # Explorer live updates: finalized blocks that keep coming, and the head (design)
 
-Status: **design, for the owner's decisions** (2026-12-05). Nothing below is built yet.
+Status (2026-12-05): **part 1 runs on bee-factory**, the owner's goal being current data a
+colleague can verify in the browser on Monday morning. **Part 2 is built** (`ethswarm head`,
+the verifier's and the wasm module's readers) and publishes on bee-factory; the app's view is
+the web app's part.
 
 The explorer's first data is a fixed five-day window on bee-factory (blocks
 26,526,205 to 26,562,204, ended with an end record), and only `lc1` keeps publishing.
@@ -94,7 +97,7 @@ participation (for example 498 of 512) and refuses fewer than two thirds.
 | Object | Identifier | Payload | When |
 |---|---|---|---|
 | `lc1` optimistic update | `eth:<chain>:lc1:optimistic:<s>` (kind 18, reserved in `lc1.md`) | the `LightClientOptimisticUpdate` with `signature_slot = s` | each slot the source serves a newer one |
-| blocks1 tip header | `eth:<chain>:blocks1:tip:<block hash>` (a new kind, the next free one after state1's 21 to 26) | the header RLP and the references of its body and lean receipts, as `HeaderRecord` without an anchor proof | before the optimistic record that names the block or a descendant |
+| blocks1 tip header | `eth:<chain>:blocks1:tip:<block hash>`, the hash as `0x` and 64 lower-case hex digits (`TipRecord`, kind 27, after state1's 21 to 26) | the header RLP and the references of its body and lean receipts, as `HeaderRecord` without an anchor proof | before the optimistic record that names the block or a descendant |
 
 - **Named by hash:** a reorg leaves the replaced block's tip record in place, and nothing
   reaches it, since every read starts from the verified head and walks parent hashes.
@@ -106,18 +109,30 @@ participation (for example 498 of 512) and refuses fewer than two thirds.
   block is finalized, the follower's normal `hdr:<n>` record references the same files; it
   keeps their references from the tip step and uploads them once. Head following adds
   about two chunks a block (the tip record and the optimistic record), about 14,400 a day.
-- **Publisher:** a loop next to the `lc1` publisher that asks the beacon node for
-  `/eth/v1/beacon/light_client/optimistic_update` every few seconds (the nuc's source
-  serves it today), fetches each new execution block by hash from Erigon, and publishes in
-  the order above. It writes the optimistic record ahead in its state file, as `lc1`'s
-  other records are.
+- **Publisher:** `ethswarm head` (`src/head.rs`) asks the beacon node for
+  `/eth/v1/beacon/light_client/optimistic_update` every two seconds, checks each new update
+  with its own light client (started from the node's finalized block, and again at a new
+  period), fetches the blocks from the one it names down to the finalized one, each by
+  number and kept only if its hash is the one walked to, and publishes in the order above.
+  The slot is saved in its state file (`head.json`) before the optimistic record is put, so
+  a restart never writes a second record for a slot. Measured on bee-factory on 2026-12-05:
+  every record is published in the slot it was signed in, so the head the app sees is one
+  to two slots (12 to 24 seconds) behind the chain.
+- **One owner for both:** the optimistic and tip records go under the live dataset's key
+  (the app's config names it as the head's owner), not `lc1`'s: they are new identifiers,
+  and the reader checks an optimistic update with the light client it already synced from
+  `lc1`'s records, whoever published it.
+- **Postage:** the tip records, bodies and receipts are stamped on the live blocks1 batch,
+  whose later `hdr:<n>` upload stores the same bodies and receipts again.
 
 ### What the app reads and verifies
 
 1. **Head:** from the clock, slot `s`. Read `optimistic:<s>`, stepping back at most 8 slots
    (a missed slot or a slow publisher). Verify its signature with the current sync
-   committee: `H` and its hash are now verified, with that participation.
-2. **Blocks above `F`:** read `tip:<hash of H>`, check that the header hashes to it, then
+   committee: `H` and its hash are now verified, with that participation
+   (`lc1.mjs`, `head()`; the module's `lc_check_optimistic`, Rust's
+   `Verifier::check_optimistic`, which leaves the light client unchanged).
+2. **Blocks above `F`** (`blocks1.mjs`, `tip()` and `tips()`): read `tip:<hash of H>`, check that the header hashes to it, then
    follow `parent_hash` down to `F + 1`, whose parent must be `F`'s verified hash. About 80
    to 95 reads, one chunk each, run eight at a time; the home page needs only the newest
    ten, and a block page the blocks from `H` down to its own.

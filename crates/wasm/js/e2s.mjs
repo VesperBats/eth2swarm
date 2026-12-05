@@ -206,6 +206,17 @@ export class LightClient {
     );
   }
 
+  /**
+   * Checks `optimistic:<slot>`'s object at the clock slot `nowSlot`, leaving the client as
+   * it was: `{signatureSlot, attestedSlot, attestedRoot, blockNumber, blockHash,
+   * participants}`. Signed, not final (docs/explorer-live.md, *Head blocks*).
+   */
+  checkOptimistic(slot, nowSlot, ssz) {
+    return this.e2s._json(
+      this.e2s._lc([bytes(ssz)], (p, n) => this.e2s.x.lc_check_optimistic(this.h, BigInt(slot), BigInt(nowSlot), p, n)),
+    );
+  }
+
   /** Checks `summaries:<period>`'s object and applies the finality update inside. */
   checkSummaries(period, object) {
     return this.e2s._json(

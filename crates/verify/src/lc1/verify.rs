@@ -12,7 +12,7 @@ use myotis_consensus::fork::{ForkSchedule, LcFork};
 use myotis_consensus::store::{FinalityOutcome, LightClientProcessor, LightClientStore};
 use myotis_consensus::types::{
     BeaconBlockHeader, HeaderExecution, LightClientBootstrap, LightClientFinalityUpdate,
-    LightClientUpdate, SszError,
+    LightClientHeader, LightClientUpdate, SszError, SyncAggregate,
 };
 
 use super::record::SummariesProof;
@@ -83,6 +83,81 @@ pub struct Finality {
     pub finalized_execution: (Option<u64>, B256),
     /// The update moved the store's finalized or optimistic header forward.
     pub advanced: bool,
+}
+
+/// What a verified optimistic update names: the head as the sync committee signed it
+/// (docs/explorer-live.md, *Head blocks*). Not finality: a reorg can still replace it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Optimistic {
+    pub attested: BeaconBlockHeader,
+    pub attested_root: B256,
+    pub signature_slot: u64,
+    /// The execution block of the attested header: number (`None` in the Gloas shape) and
+    /// hash, bound to the beacon header by its branch.
+    pub execution: (Option<u64>, B256),
+    /// Members of the sync committee that signed, of 512 (at least two thirds).
+    pub participants: usize,
+}
+
+/// A `LightClientOptimisticUpdate`: the attested header, the sync aggregate and the
+/// signature slot. Myotis decodes the other light-client objects; this one is small.
+struct OptimisticUpdate {
+    attested_header: LightClientHeader,
+    sync_aggregate: SyncAggregate,
+    signature_slot: u64,
+}
+
+impl OptimisticUpdate {
+    /// Pre-Gloas: an offset to the header (variable), the aggregate, the slot, the header.
+    const FIXED: usize = 4 + SyncAggregate::ENCODED_SIZE + 8;
+    /// Gloas: the fixed-size header, the aggregate, the slot.
+    const GLOAS_SIZE: usize = LightClientHeader::GLOAS_SIZE + SyncAggregate::ENCODED_SIZE + 8;
+
+    fn decode_for(fork: LcFork, b: &[u8]) -> Result<Self, SszError> {
+        let slot = |at: usize| -> Result<u64, SszError> {
+            Ok(u64::from_le_bytes(b[at..at + 8].try_into().map_err(
+                |_| SszError("optimistic update: truncated".into()),
+            )?))
+        };
+        match fork {
+            LcFork::PreGloas => {
+                if b.len() < Self::FIXED {
+                    return Err(SszError(format!(
+                        "optimistic update of {} bytes, at least {} expected",
+                        b.len(),
+                        Self::FIXED
+                    )));
+                }
+                let offset = u32::from_le_bytes(b[0..4].try_into().unwrap()) as usize;
+                if offset != Self::FIXED {
+                    return Err(SszError(format!(
+                        "optimistic update: header offset {offset}, {} expected",
+                        Self::FIXED
+                    )));
+                }
+                Ok(Self {
+                    sync_aggregate: SyncAggregate::decode(&b[4..4 + SyncAggregate::ENCODED_SIZE])?,
+                    signature_slot: slot(4 + SyncAggregate::ENCODED_SIZE)?,
+                    attested_header: LightClientHeader::decode(&b[Self::FIXED..])?,
+                })
+            }
+            LcFork::Gloas => {
+                if b.len() != Self::GLOAS_SIZE {
+                    return Err(SszError(format!(
+                        "Gloas optimistic update of {} bytes, {} expected",
+                        b.len(),
+                        Self::GLOAS_SIZE
+                    )));
+                }
+                const H: usize = LightClientHeader::GLOAS_SIZE;
+                Ok(Self {
+                    attested_header: LightClientHeader::decode_gloas(&b[..H])?,
+                    sync_aggregate: SyncAggregate::decode(&b[H..H + SyncAggregate::ENCODED_SIZE])?,
+                    signature_slot: slot(H + SyncAggregate::ENCODED_SIZE)?,
+                })
+            }
+        }
+    }
 }
 
 /// The execution block a light-client header names: number (`None` in the Gloas shape) and
@@ -334,6 +409,88 @@ impl Verifier {
         Ok(f)
     }
 
+    /// The signature slot an optimistic update names, unverified: for a publisher to know
+    /// which record it is before [`Verifier::check_optimistic`] checks it.
+    pub fn optimistic_signature_slot(&self, ssz: &[u8]) -> Result<u64> {
+        Ok(decode_shaped(
+            &self.schedule,
+            ssz,
+            OptimisticUpdate::decode_for,
+            |u| u.attested_header.beacon.slot,
+            "an optimistic update",
+        )?
+        .signature_slot)
+    }
+
+    /// Checks the optimistic record of signature slot `s`, read at the clock slot `now`:
+    /// an optimistic update signed at `s` (not after `now`) by at least two thirds of the
+    /// committee the store holds for that slot's period, over an attested header from
+    /// before `s` whose execution branch verifies. The store is not changed: the head is
+    /// shown, never trusted for anything after it.
+    pub fn check_optimistic(&self, s: u64, now: u64, ssz: &[u8]) -> Result<Optimistic> {
+        let u = decode_shaped(
+            &self.schedule,
+            ssz,
+            OptimisticUpdate::decode_for,
+            |u| u.attested_header.beacon.slot,
+            "an optimistic update",
+        )?;
+        ensure!(
+            u.signature_slot == s,
+            "the optimistic record of slot {s} holds an update signed at slot {}",
+            u.signature_slot
+        );
+        ensure!(
+            s <= now,
+            "an optimistic update signed at slot {s}, after the clock's {now}"
+        );
+        let attested = u.attested_header.beacon.clone();
+        ensure!(
+            attested.slot < s,
+            "an optimistic update signed at slot {s} attests slot {}",
+            attested.slot
+        );
+        let store = &self.processor.store;
+        let period = self.spec.period_of(s);
+        let committee = if period == store.current_period() {
+            store.current_sync_committee()
+        } else if period == store.current_period() + 1 {
+            store.next_sync_committee()
+        } else {
+            None
+        }
+        .with_context(|| {
+            format!(
+                "an optimistic update signed in period {period}; the light client is at {}",
+                store.current_period()
+            )
+        })?;
+        ensure!(
+            self.processor.verify_header(&u.attested_header),
+            "the attested header of slot {} does not verify (execution branch)",
+            attested.slot
+        );
+        let version = self.schedule.version_for_signature_slot(s);
+        ensure!(
+            myotis_consensus::verify::verify_sync_aggregate(
+                &u.sync_aggregate,
+                committee,
+                &attested,
+                &version,
+                &self.spec.genesis_validators_root.0,
+            ),
+            "the optimistic update signed at slot {s} does not verify (fewer than two thirds \
+             signed, or a wrong signature)"
+        );
+        Ok(Optimistic {
+            attested_root: B256::from(attested.hash_tree_root()),
+            attested,
+            signature_slot: s,
+            execution: execution_of(&u.attested_header.execution),
+            participants: u.sync_aggregate.count_participants(),
+        })
+    }
+
     /// Checks a bootstrap of the block `root` without changing the store.
     pub fn check_bootstrap(&self, root: &B256, ssz: &[u8]) -> Result<u64> {
         let b = decode_bootstrap(&self.schedule, ssz)?;
@@ -409,6 +566,32 @@ mod tests {
             &testdata("bootstrap-mainnet-0x3a714899.ssz"),
         )
         .unwrap()
+    }
+
+    /// Mainnet, 2026-12-05: a bootstrap of the finalized block 0x8fca0358… (period 1929)
+    /// and an optimistic update signed at slot 15,805,532 for block 26,565,361.
+    #[test]
+    fn checks_an_optimistic_update() {
+        let root: B256 = "0x8fca0358556a29306b47583d45af54a87f230875c810282a7586a8ba676ccd3d"
+            .parse()
+            .unwrap();
+        let v = Verifier::from_bootstrap(
+            &mainnet(),
+            &root,
+            &testdata("bootstrap-mainnet-0x8fca0358.ssz"),
+        )
+        .unwrap();
+        let ssz = testdata("optimistic-mainnet-15805532.ssz");
+        let o = v.check_optimistic(15_805_532, 15_805_540, &ssz).unwrap();
+        assert_eq!(o.attested.slot, 15_805_531);
+        assert_eq!(o.execution.0, Some(26_565_361));
+        assert!(o.participants * 3 >= 512 * 2);
+        // Another slot's record, a clock before the signature, and a changed byte.
+        assert!(v.check_optimistic(15_805_533, 15_805_540, &ssz).is_err());
+        assert!(v.check_optimistic(15_805_532, 15_805_531, &ssz).is_err());
+        let mut bad = ssz.clone();
+        bad[100] ^= 1;
+        assert!(v.check_optimistic(15_805_532, 15_805_540, &bad).is_err());
     }
 
     /// Mainnet, measured 2026-12-03: from the finalized block of period 1,925's update,
