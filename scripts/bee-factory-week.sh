@@ -12,8 +12,10 @@
 #   scripts/bee-factory-week.sh check    # read the window back from READ_BEE (the queen)
 #   scripts/bee-factory-week.sh status   # what is exported, uploaded, and the batches
 #
-# Every step resumes where it stopped: `follow` from its state file, `addr-upload` from the
-# export's uploaded.json. bee-factory loses everything on a restart; `upload` notices that
+# Every step picks up where it stopped: `follow` from its state file, `addr-upload` from the
+# export's uploaded.json. Whether that meets .claude/agent/long-jobs.md is not checked, so a
+# run that can take longer than 8 hours is put to the owner first (docs/bee-factory-week.md,
+# *Loading it again*). bee-factory loses everything on a restart; `upload` notices that
 # (the recorded batch is gone), buys a new batch per dataset on the new cluster and uploads
 # every export again from the start. The export itself is kept and never rebuilt.
 #
@@ -37,7 +39,7 @@
 #              of beacon period 1928, so blocks1 ends the window with --end)
 #   ANCHOR     lc1's anchor: the root of period 1924's first slot (15761408), the window's
 #              first period
-#   NOSYNC     1 (default) runs the export (and `lc1`) under eatmydata, so its fsyncs return at once:
+#   NOSYNC     1 (default) runs the export under eatmydata, so its fsyncs return at once:
 #              under zbox's IO load each fsync takes 0.1-1 s, and the follower makes many per
 #              block (0.08 blocks/s, 5 days of export). A stopped or crashed run still resumes
 #              (the page cache keeps every write); only a crash of the whole machine can leave
@@ -163,7 +165,9 @@ do_export() {
   [ -f "$DIR/key" ] || { (umask 077; echo "0x$(openssl rand -hex 32)" >"$DIR/key"); log "new test key in $DIR/key"; }
   proxy_up
   local first=()
-  [ -e "$DIR/state" ] || first=(--from "$FROM" --lc1-anchor "$ANCHOR")
+  # The state file, not the directory: `follow` creates the directory (and its lock) before
+  # anything can fail, and writes follow.json only once every dataset has opened.
+  [ -e "$DIR/state/follow.json" ] || first=(--from "$FROM" --lc1-anchor "$ANCHOR")
   log "export ${DATASETS[*]} $FROM..=$TO into $DIR/export"
   local wrap=()
   [ "${NOSYNC:-1}" = 1 ] && wrap=(eatmydata)
@@ -171,6 +175,7 @@ do_export() {
     --state "$DIR/state" --out "$DIR/export" \
     --datasets "$(IFS=,; echo "${DATASETS[*]}")" "${first[@]}" --to "$TO" --end \
     --beacon "http://127.0.0.1:$PROXY_PORT" 2>&1 | tee -a "$DIR/export.log"
+  sync
   log "export finished"
 }
 
@@ -186,7 +191,9 @@ batch_state() {
   case "$code" in
     404|400) return 1 ;;
     200) printf '%s' "${out%$'\n'*}" | python3 -c 'import json,sys
-d=json.load(sys.stdin); sys.exit(0 if d.get("usable") and d.get("immutableFlag") else 1)' 2>/dev/null
+try: d=json.load(sys.stdin); ok=d.get("usable") and d.get("immutableFlag")
+except Exception: sys.exit(2)
+sys.exit(0 if ok else 1)' 2>/dev/null
          local r=$?; [ $r -le 1 ] && return $r; return 2 ;;
     *) return 2 ;;
   esac
@@ -225,6 +232,12 @@ do_upload() {
       echo "$id" >"$rec"; fresh=(--from-start)
       log "bought immutable batch $id (depth $depth, amount $AMOUNT) for $d on $BEE"
     fi
+    # addr-upload's own record decides: until its first save, uploaded.json still names the
+    # batch before this one, and a run that stopped there must start over with this one.
+    local recorded
+    recorded=$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("batch") or "").removeprefix("0x"))' \
+      "$ex/uploaded.json" 2>/dev/null || true)
+    [ -n "$recorded" ] && [ "$recorded" != "${id#0x}" ] && fresh=(--from-start)
     log "upload $d with batch $id"
     # blocks1's capacity check fails: a period proofs file holds a zero entry for every slot
     # before the window's first block, so one all-zero chunk is listed about 1,200 times per
@@ -241,9 +254,9 @@ do_upload() {
 do_lc1() {
   proxy_up
   log "lc1 alone, live, into $DIR/export/lc1"
-  local wrap=()
-  [ "${NOSYNC:-1}" = 1 ] && wrap=(eatmydata)
-  ETH2SWARM_KEY=$(key) "${wrap[@]}" "$ETHSWARM" --rpc "$RPC" follow --state "$DIR/state" \
+  # Not under eatmydata (NOSYNC is for the export): lc1 steps once a slot and runs for
+  # days, and each step rewrites follow.json, the state all four datasets share.
+  ETH2SWARM_KEY=$(key) "$ETHSWARM" --rpc "$RPC" follow --state "$DIR/state" \
     --out "$DIR/export" --datasets lc1 --beacon "http://127.0.0.1:$PROXY_PORT" 2>&1 |
     tee -a "$DIR/lc1-live.log"
 }

@@ -291,3 +291,115 @@ impl TxReader {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use alloy::primitives::keccak256;
+    use alloy::signers::local::PrivateKeySigner;
+
+    use super::*;
+    use crate::lc1::read::tests::serve;
+    use crate::swarm::file::{chunk_wire, file_tree};
+    use crate::tx::build::build_with;
+
+    const CHAIN: u64 = 1;
+
+    fn put_soc(
+        chunks: &mut HashMap<String, Vec<u8>>,
+        key: &PrivateKeySigner,
+        id: B256,
+        p: Vec<u8>,
+    ) {
+        let soc = soc::sign(key, id, p).unwrap();
+        let address = soc_address(&id, &key.address());
+        chunks.insert(alloy::hex::encode(address), soc.wire());
+    }
+
+    fn head(units: u64) -> HeadRecord {
+        HeadRecord {
+            first_unit: 0,
+            units,
+            last_block_hash: B256::repeat_byte(units as u8),
+            last_block_timestamp: units,
+            pending: vec![],
+        }
+    }
+
+    /// The paged arm of a lookup (one bucket, so its records need a pages file) and the newest
+    /// head, with an update missing past it.
+    #[tokio::test]
+    async fn reads_a_paged_bucket_and_the_newest_head() {
+        let key = PrivateKeySigner::random();
+        let mut chunks = HashMap::new();
+        // Origin: unit 0; update 1: units 0 and 1 (slice (1, 0)); update 2 is not there.
+        put_soc(&mut chunks, &key, origin_id(CHAIN), head(1).encode());
+        put_soc(&mut chunks, &key, head_id(CHAIN, 1), head(2).encode());
+        let txs: Vec<(B256, u64, u32)> = (0..2 * UNIT_BLOCKS)
+            .flat_map(|b| {
+                (0..8u32).map(move |p| (keccak256((b * 100 + p as u64).to_be_bytes()), b, p))
+            })
+            .collect();
+        let built = build_with(
+            (1, 0),
+            0,
+            &txs,
+            B256::repeat_byte(2),
+            Some(1),
+            usize::MAX / 2,
+        )
+        .unwrap();
+        assert_eq!(built.paged, 1, "the one bucket is paged");
+        put_soc(
+            &mut chunks,
+            &key,
+            slice_id(CHAIN, 1, 0),
+            built.record.encode(),
+        );
+        for (k, payload) in built.buckets.iter().enumerate() {
+            put_soc(
+                &mut chunks,
+                &key,
+                bucket_id(CHAIN, 1, 0, k as u32),
+                payload.clone(),
+            );
+        }
+        for (_, file) in &built.files {
+            file_tree(file, &mut |address, span, payload| {
+                chunks.insert(alloy::hex::encode(address), chunk_wire(span, payload));
+                Ok(())
+            })
+            .unwrap();
+        }
+        let r = TxReader {
+            bee: serve(Arc::new(chunks)).await,
+            owner: key.address(),
+            chain_id: CHAIN,
+        };
+
+        let h = r.newest_head(2 * UNIT_BLOCKS - 1).await.unwrap();
+        assert_eq!(h.units, 2);
+        let miss = r.newest_head(3 * UNIT_BLOCKS - 1).await.unwrap_err();
+        assert!(
+            format!("{miss:#}").contains("is missing, newest is 1"),
+            "{miss:#}"
+        );
+
+        let cover = slices(&h);
+        assert_eq!(cover, vec![(1, 0)]);
+        let descriptors: HashMap<_, _> = [((1, 0), r.slice(1, 0).await.unwrap())].into();
+        for (t, block, position) in txs.iter().step_by(37) {
+            let hits = r.lookup(&cover, &descriptors, t).await.unwrap();
+            assert!(hits.contains(&(*block, *position)), "{t} not found");
+        }
+        let absent = keccak256(b"not in the slice");
+        assert!(
+            r.lookup(&cover, &descriptors, &absent)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

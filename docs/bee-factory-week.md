@@ -39,9 +39,30 @@ scripts/bee-factory-week.sh export   # on zbox: follow --out from zbox geth + Ni
 scripts/bee-factory-week.sh upload   # bee-factory only: batches, then addr-upload per dataset
 ```
 
-Both steps resume. The export is kept in `~/bf-week/export` and never rebuilt; after a
-bee-factory restart `upload` finds its batches gone, buys new ones and uploads everything
-again from the start. lc1 has to keep publishing for a reader that uses the real clock
+Both steps pick up where they stopped. The export is kept in `~/bf-week/export` and never
+rebuilt; after a bee-factory restart `upload` finds its batches gone, buys new ones and
+uploads everything again from the start. A run that stopped before `addr-upload`'s first
+save with a new batch starts over with it (`uploaded.json` decides, not the purchase), and
+an export whose first start failed before `follow.json` was written starts again with
+`--from`.
+
+**Long jobs.** Whether these steps meet `.claude/agent/long-jobs.md` is not checked, and
+is the owner's to sign off:
+
+- *Export*: about four hours on zbox under `eatmydata` (`NOSYNC=1`), so under 8 hours
+  there; with `NOSYNC=0` on the same disk it is days, and the rule applies. The run was
+  stopped and resumed several times (to switch to `eatmydata`, and after script edits) and
+  each resume went on from `follow.json`, but not at the place the rule asks for (just
+  before a save), and what it did again was not measured.
+- *Upload*: about 130 chunks a second through worker 1 of the nuc's bee-factory at 4, 8
+  or 16 parallel uploads (sample: the whole run). blocks1 alone, 2.96 M chunks, is about
+  6.3 hours; all four in one `upload`, 3.8 M chunks, about 8.1 hours, at the rule's line
+  (the run took about seven, beside the export). `docs/runbook.md` (*4. Upload*) leaves
+  `addr-upload`'s resume just before a save unchecked, so `upload` with all four datasets,
+  or with blocks1 after a bee-factory restart and a slower node, is put to the owner before
+  each start or resume; `upload <dataset>` one at a time stays under 8 hours on this node.
+- This load was started on the owner's request for the five days, not as a sign-off that
+  these runs meet the rule. lc1 has to keep publishing for a reader that uses the real clock
 (*Findings*, 2): `follow --datasets lc1 --out` runs on in the same state directory, and
 `upload lc1` sends what it adds.
 
