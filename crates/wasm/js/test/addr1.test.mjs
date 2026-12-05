@@ -179,17 +179,19 @@ test('the origin and the newest head', async () => {
 });
 
 /** Every entry of `address`, paged through `limit` at a time. */
-async function all(r, address, head, limit) {
+async function all(r, address, head, limit, roles = meta.roles) {
   const out = [];
   let before = null;
   for (;;) {
     const page = await r.entries(address, head, { before, limit });
     assert.equal(page.firstBlock, 320);
-    assert.equal(page.roles, meta.roles);
-    assert.ok(page.entries.length <= limit);
+    assert.equal(page.roles, roles);
+    // Past `limit` only by entries at the last one's slot.
+    const extra = page.entries.slice(limit);
+    assert.ok(extra.every((e) => e.block === page.entries[limit - 1].block && e.slot === page.entries[limit - 1].slot));
     out.push(...page.entries);
     if (!page.more) return out;
-    assert.equal(page.entries.length, limit);
+    assert.ok(page.entries.length >= limit);
     before = page.entries.at(-1);
   }
 }
@@ -399,4 +401,21 @@ test('two spill pages read apart: in order, and filled greedily when adjacent', 
   assert.equal(call([payload, short], (sp, sn, q, n) => e2s.x.addr1_spill_page(sp, sn, 0, q, n)).length, entries.length - 1);
   assert.throws(pair(short, p1, 1), /a page ends early/);
   assert.doesNotThrow(pair(short, p1, 0));
+});
+
+test('a fingerprint collision: both records merged, no entry lost at a page boundary', async () => {
+  const r = reader({}, meta.forged.collision);
+  const head = await r.head(LAST);
+  const key = (e) => `${e.block}.${e.slot}.${e.roles}`;
+  const want = [...meta.busy.entries, ...meta.collision].sort((a, b) => b.block - a.block || b.slot - a.slot);
+  const extra = await all(r, meta.busy.address, head, 1000);
+  assert.deepEqual(extra.map(key).sort(), want.map(key).sort());
+  // Every page boundary that can fall between two entries of one slot: a page of 1 ends there.
+  const at = want.findIndex((e) => e.block === 400 && e.slot === 39);
+  const before = want[at - 1];
+  const page = await r.entries(meta.busy.address, head, { before, limit: 1 });
+  assert.equal(page.entries.length, 2, 'both entries at block 400, slot 39');
+  assert.deepEqual(page.entries.map((e) => [e.block, e.slot]), [[400, 39], [400, 39]]);
+  const next = await r.entries(meta.busy.address, head, { before: page.entries.at(-1), limit: 1 });
+  assert.deepEqual([next.entries[0].block, next.entries[0].slot], [400, 38]);
 });

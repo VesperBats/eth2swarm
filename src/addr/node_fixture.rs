@@ -13,7 +13,8 @@
 //! inline), are as the reader must refuse them: `busy`'s spill file in (3, 0) with its first
 //! two pages swapped, its first page cut one entry early (the rest moved on), its record
 //! stating one entry more, or fewer entries than the file has pages; and (1, 4) detecting
-//! other roles than (3, 0).
+//! other roles than (3, 0). A sixth, under its own owner too, is well formed: a second record
+//! shares `busy`'s fingerprint in (3, 0) (a collision), with entries at slots `busy` has.
 //!
 //! Format: `count (u32 LE)`, then per chunk `address ‖ length (u32 LE) ‖ wire`, then `length
 //! (u32 LE) ‖` JSON with the owners, the addresses and their entries, newest first.
@@ -26,8 +27,9 @@ use serde_json::json;
 
 use super::detect::{Appearance, role};
 use super::layout::{
-    BucketBody, BucketRecord, Entries, Entry, HeadRecord, PAGE_SIZE, UNIT_BLOCKS, bucket_id,
-    decode_spill_page, head_id, held_first_block, last_block, origin_id, slice_id, spill_file,
+    AddressRecord, BucketBody, BucketRecord, Entries, Entry, HeadRecord, PAGE_SIZE, UNIT_BLOCKS,
+    bucket_id, decode_spill_page, head_id, held_first_block, last_block, origin_id, slice_id,
+    spill_file,
 };
 use super::slice::{BuiltSlice, SliceId, build_forced, fingerprint};
 use crate::swarm::file::{chunk_wire, file_tree};
@@ -54,6 +56,20 @@ enum Forge {
     CountUp,
     CountLow,
     Roles,
+    /// Not a forgery: a second record with `busy`'s fingerprint (a collision), with entries
+    /// at slots `busy` has too.
+    Collision,
+}
+
+/// The entries of the record that collides with `busy`'s.
+fn collision() -> Vec<Entry> {
+    [(330, 0), (330, 1), (331, 5), (400, 39)]
+        .map(|(block, slot)| Entry {
+            block,
+            slot,
+            roles: role::WORD,
+        })
+        .to_vec()
 }
 
 /// `busy`'s record in the one bucket of slice `built`, changed as `forge` says.
@@ -64,6 +80,18 @@ fn forge_busy(built: &mut BuiltSlice, busy: Address, forge: Forge) {
         panic!("a forged index's buckets are inline")
     };
     let fp = fingerprint(&keccak256(busy));
+    if forge == Forge::Collision {
+        let at = records.iter().position(|r| r.fp == fp).unwrap();
+        records.insert(
+            at + 1,
+            AddressRecord {
+                fp,
+                entries: Entries::Inline(collision()),
+            },
+        );
+        built.buckets[0] = b.encode();
+        return;
+    }
     let rec = records.iter_mut().find(|r| r.fp == fp).unwrap();
     let Entries::Spilled { count, spill_ref } = &mut rec.entries else {
         panic!("busy is spilled")
@@ -97,7 +125,7 @@ fn forge_busy(built: &mut BuiltSlice, busy: Address, forge: Forge) {
         }
         Forge::CountUp => *count += 1,
         Forge::CountLow => *count = 2,
-        Forge::None | Forge::Roles => unreachable!(),
+        Forge::None | Forge::Roles | Forge::Collision => unreachable!(),
     }
     built.buckets[0] = b.encode();
 }
@@ -223,6 +251,7 @@ fn fixture() -> Vec<u8> {
         ("countUp", Forge::CountUp),
         ("countLow", Forge::CountLow),
         ("roles", Forge::Roles),
+        ("collision", Forge::Collision),
     ]
     .into_iter()
     .enumerate()
@@ -245,6 +274,10 @@ fn fixture() -> Vec<u8> {
         "busy": { "address": busy.to_string().to_lowercase(), "entries": newest_first(busy) },
         "quiet": { "address": quiet.to_string().to_lowercase(), "entries": newest_first(quiet) },
         "late": { "address": late.to_string().to_lowercase(), "entries": newest_first(late) },
+        "collision": collision()
+            .iter()
+            .map(|e| json!({ "block": e.block, "slot": e.slot, "roles": e.roles }))
+            .collect::<Vec<_>>(),
         "forged": forged,
         "once": Address::from_word(keccak256(7u64.to_be_bytes())).to_string().to_lowercase(),
         "absent": Address::repeat_byte(0x55).to_string().to_lowercase(),
