@@ -617,7 +617,8 @@ mod tests {
         for at in [exe + 404, exe + 472] {
             let mut forged = proof.finality_update.clone();
             forged[at] ^= 1;
-            assert!(v.apply_finality(&forged).is_err(), "byte {}", at - exe);
+            let err = v.apply_finality(&forged).unwrap_err().to_string();
+            assert!(err.contains("does not verify"), "byte {}: {err}", at - exe);
         }
     }
 }

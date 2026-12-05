@@ -57,6 +57,8 @@ export async function readFile(e2s, src, reference, { length, max }, name) {
     if (span > BigInt(max)) {
       throw new FileTooLarge(`${name} (${hex(reference)}) is ${span} bytes, above the ${max} an object of its kind can be`);
     }
+    // A file of one chunk is all in its root chunk, checked already.
+    if (span <= 4096n) return e2s.checkedFileChunk(wire, reference).payload;
     size = Number(span);
   }
   const data = await src.bytes(reference, size);

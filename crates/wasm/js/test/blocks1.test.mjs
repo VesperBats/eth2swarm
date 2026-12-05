@@ -73,7 +73,7 @@ function join(chunks, address) {
 }
 
 /** `src` over a store; `tamper` flips the last byte of the chunks at those addresses. */
-function source(chunks, { tamper = [], files = new Map(), seen } = {}) {
+function source(chunks, { tamper = [], tamperBytes = [], files = new Map(), seen } = {}) {
   return {
     async chunk(address) {
       const a = hex(address);
@@ -88,8 +88,10 @@ function source(chunks, { tamper = [], files = new Map(), seen } = {}) {
     async bytes(reference, length) {
       const f = files.get(hex(reference)) ?? join(chunks, reference);
       if (!f) return null;
+      // The readers ask for a file's exact size, proven by its root chunk.
+      assert.equal(length, f.length, `the length asked for ${hex(reference)}`);
       const out = f.slice(0, length);
-      if (tamper.includes(hex(reference))) out[out.length - 1] ^= 1;
+      if ([...tamper, ...tamperBytes].includes(hex(reference))) out[out.length - 1] ^= 1;
       return out;
     },
   };
@@ -288,7 +290,7 @@ test('a mainnet body and its receipts', async () => {
   // A body or receipts file that is not the one the header names.
   const swapped = new Blocks1(
     e2s,
-    source(roots, { files, tamper: [header.bodyRef, header.receiptsRef] }),
+    source(roots, { files, tamperBytes: [header.bodyRef, header.receiptsRef] }),
     { chainId: 1, owner },
   );
   await assert.rejects(swapped.body(header), VerifyError);
@@ -313,12 +315,12 @@ test('a file is read at the size its root chunk proves, and refused above the ca
       return answer.slice(0, length);
     },
   });
+  // One chunk: the root chunk is the file, nothing more is read.
   assert.deepEqual(await readFile(e2s, src(data), ref, { max: 1 << 20 }, 'f'), data);
-  assert.deepEqual(asked, [200], 'exactly the proven size is asked for');
+  assert.deepEqual(asked, []);
   await assert.rejects(readFile(e2s, src(data), ref, { max: 100 }, 'f'), FileTooLarge);
-  assert.equal(asked.length, 1, 'nothing read past the root chunk');
-  // An answer that is not the file; a root chunk that is not the reference's; none.
-  await assert.rejects(readFile(e2s, src(new Uint8Array(300)), ref, { max: 1 << 20 }, 'f'), VerifyError);
+  assert.deepEqual(asked, [], 'nothing read past the root chunk');
+  // A root chunk that is not the reference's; none.
   const forged = wire.slice();
   forged[20] ^= 1;
   await assert.rejects(readFile(e2s, src(data, forged), ref, { max: 1 << 20 }, 'f'), VerifyError);

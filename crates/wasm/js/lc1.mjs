@@ -2,8 +2,9 @@
 // (*What a reader does with it*, steps 1 to 4). The module verifies; this file decides
 // what to read next. `src` is the I/O, supplied by the caller:
 //
-//   src.chunk(address)            -> Uint8Array | null   GET /chunks/<address>; null when not found
-//   src.bytes(reference, length)  -> Uint8Array | null   GET /bytes/<reference>, at most `length` bytes
+//   src.chunk(address, kind?)     -> Uint8Array | null   GET /chunks/<address>; null when not found
+//   src.bytes(reference, length)  -> Uint8Array | null   GET /bytes/<reference>, a file of `length`
+//                                                        bytes (swarm.mjs, docs/wasm-readers.md)
 //
 // Nothing `src` returns is trusted: every chunk is checked against the owner and the
 // address it was asked for, every file against its reference.
