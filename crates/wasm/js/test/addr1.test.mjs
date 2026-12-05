@@ -74,11 +74,12 @@ async function lookup(c, a) {
     const file = c.files.get(r.spill.ref);
     assert.equal(hex(e2s.fileReference(file)), r.spill.ref);
     const pages = pagesOf(file);
-    pages.forEach((p, i) => {
+    const spilled = pages.flatMap((p, i) => {
       const last = i === pages.length - 1 ? 1 : 0;
-      entries.push(...call([payload, p], (sp, sn, q, n) => e2s.x.addr1_spill_page(sp, sn, last, q, n)));
+      return call([payload, p], (sp, sn, q, n) => e2s.x.addr1_spill_page(sp, sn, last, q, n));
     });
-    assert.equal(entries.length, r.spill.count);
+    assert.equal(spilled.length, r.spill.count);
+    entries.push(...spilled);
   }
   return { bucket, forms, entries };
 }
@@ -203,6 +204,19 @@ test('every entry, newest first, page by page', async () => {
   assert.equal(once.entries.length, 1);
   assert.equal(once.entries[0].roles, ROLES.TOPIC);
   assert.deepEqual(await r.entries(meta.absent, head), { entries: [], firstBlock: 320, roles: meta.roles, more: false });
+  // Past the oldest entry: nothing, `roles` from the slice read; before the index: no slice
+  // is read, and none claims roles.
+  const oldest = meta.busy.entries.at(-1);
+  assert.equal(oldest.block, 320);
+  const past = await r.entries(meta.busy.address, head, { before: oldest });
+  assert.deepEqual(past, { entries: [], firstBlock: 320, roles: meta.roles, more: false });
+  assert.deepEqual(await r.entries(meta.busy.address, head, { before: { block: 319, slot: 0 } }), {
+    entries: [],
+    firstBlock: 320,
+    roles: null,
+    more: false,
+  });
+  await assert.rejects(r.entries(meta.busy.address, head, { limit: 0 }), TypeError);
 });
 
 test('a page deep in a spill file is found by a binary search, not a walk', async () => {

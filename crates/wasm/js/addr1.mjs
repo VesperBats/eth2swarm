@@ -3,7 +3,7 @@
 // (`ethswarm_verify::addr::read`); this file reads what a page of entries needs and chooses
 // the order. Verifying an entry against its block is `verify()`, part 4b.
 
-import { bytes, hex } from './e2s.mjs';
+import { VerifyError, bytes, hex } from './e2s.mjs';
 import { SlicedIndex, searchSorted } from './sliced.mjs';
 import { Missing, readLeaf } from './swarm.mjs';
 
@@ -43,7 +43,9 @@ export class Addr1 extends SlicedIndex {
       got = this.#read(id, firstUnit, a);
       if (this._records.size >= RECORDS_KEPT) this._records.clear();
       this._records.set(key, got);
-      got.catch(() => this._records.delete(key));
+      got.catch(() => {
+        if (this._records.get(key) === got) this._records.delete(key);
+      });
     }
     return got;
   }
@@ -75,15 +77,37 @@ export class Addr1 extends SlicedIndex {
   /**
    * A spilled record's entries older than `before` (or all), newest first, page by page from
    * the newest page that holds one: the last page, or the one a binary search over the pages'
-   * first entries finds.
+   * first entries finds. The module checks each page alone; the checks across pages that
+   * reading them all would make (`SpillPageCheck`) are made on the pages read: at least one
+   * entry per page, the entries ascending from one page read to the next, and, once every
+   * page is read, the record's count.
    */
   async *#spilled(s, spill, before) {
     const what = `addr1 spill file of slice ${s.level}:${s.index}`;
     const { root, pages } = await this._pagesFile(spill.ref, null, what);
-    // Pages the search read, not read again by the walk.
+    if (pages > spill.count) {
+      throw new VerifyError(`${what} (${spill.ref}) has ${pages} pages for ${spill.count} entries`);
+    }
+    // Every page read, by index: the search's are not read again by the walk.
     const read = new Map();
     const page = async (i) => {
-      if (!read.has(i)) read.set(i, await this.#spillPage(s, root, pages, i));
+      if (!read.has(i)) {
+        const entries = await this.#spillPage(s, root, pages, i);
+        const below = [...read.keys()].filter((k) => k < i);
+        const above = [...read.keys()].filter((k) => k > i);
+        const lo = below.length ? read.get(Math.max(...below)) : null;
+        const hi = above.length ? read.get(Math.min(...above)) : null;
+        if ((lo && !older(lo.at(-1), entries[0])) || (hi && !older(entries.at(-1), hi[0]))) {
+          throw new VerifyError(`${what} (${spill.ref}): its entries do not ascend across pages`);
+        }
+        read.set(i, entries);
+        if (read.size === pages) {
+          const count = [...read.values()].reduce((n, e) => n + e.length, 0);
+          if (count !== spill.count) {
+            throw new VerifyError(`${what} (${spill.ref}) holds ${count} entries, its record says ${spill.count}`);
+          }
+        }
+      }
       return read.get(i);
     };
     let start = pages - 1;
@@ -100,7 +124,6 @@ export class Addr1 extends SlicedIndex {
     }
     for (let i = start; i >= 0; i--) {
       const entries = await page(i);
-      read.delete(i);
       for (let k = entries.length - 1; k >= 0; k--) {
         if (!before || older(entries[k], before)) yield entries[k];
       }
@@ -132,13 +155,15 @@ export class Addr1 extends SlicedIndex {
   async entries(address, head, { before = null, limit = 25 } = {}) {
     const a = bytes(address, 20);
     if (!Array.isArray(head?.slices)) throw new TypeError('a head that Addr1.head() did not return');
+    if (!Number.isInteger(limit) || limit < 1) throw new TypeError(`limit ${limit}: at least 1`);
     // The slices that can hold an entry older than `before`.
     const ids = head.slices.filter((id) => !before || sliceFirstBlock(id, head.firstUnit) <= before.block);
     const reads = ids.map((id) => this.#slice(id, head.firstUnit, a));
     // A failed read the loop does not reach is not this page's: keep it from going unhandled.
     reads.forEach((r) => r.catch(() => {}));
     const entries = [];
-    let roles = 0xff;
+    // No slice read (`before` at the index's first block): no claim, `null`.
+    let roles = ids.length ? 0xff : null;
     for (let i = 0; i < ids.length; i++) {
       const got = await reads[i];
       roles &= got.s.roles;
