@@ -46,8 +46,10 @@ holds an earlier poll's node status (or null): the last /status call after
 settling failed. Each record also names the batch and its TTL when the stage
 started, and the nodes' overlays; a DIR is tied to its first batch, and a
 stage does not start while the batch's TTL is below twice the longest
-recorded stage (all its uploads, settling and probing) or two hours, or, for a
-stage that only settles and probes, twice an hour plus the longest probe (top
+recorded stage (all its uploads, settling and probing; records from before
+stage_upload_secs count the filler alone) or two hours, whichever is longer,
+or, for a stage that only settles and probes, twice an hour plus 1.5 times the
+longest probe (at least half an hour) (top
 it up, or an expiry during the stage would read as eviction).
 Python 3 standard library only.
 """
@@ -409,7 +411,9 @@ def run(args):
         # Twice the longest stage so far, and at least two hours; a stage whose uploads
         # are done only settles (an hour at most) and probes.
         if (sd / "uploaded.json").exists():
-            need = 2 * (3600 + longest_probe)
+            # Each probe covers every stage so far and grows: half as long again as the
+            # longest one, and at least half an hour.
+            need = 2 * (3600 + max(1.5 * longest_probe, 1800))
         else:
             need = max(2 * longest, 2 * 3600)
         if ttl < need:
