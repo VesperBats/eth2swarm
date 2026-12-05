@@ -178,6 +178,21 @@ fine, say so in the report, do not retry. A subagent cannot rename the session
 it runs in; the main session does it. Outside the desktop app (a plain `claude`
 terminal, CI) there is no session title and this rule is inapplicable.
 
+## A job that runs longer than 8 hours must resume
+
+Owner's decision, 2026-12-05. A job that can run longer than 8 hours (a dump, a
+build, an upload, a backfill, a measurement) must be resumable: after a crash, a
+reboot or a stop, it continues from where it stopped, and does not start over.
+
+- It keeps its progress in a state file and writes that file after each unit of
+  work it has finished, so at most one unit is redone.
+- A resumed run produces the same output as one uninterrupted run: what it
+  rewrites is byte-identical, and nothing is written twice in a way that differs.
+- Its design says how it resumes, and its tests or a manual check interrupt it
+  once and resume it before the long run starts.
+- A job that cannot be resumed is split into resumable steps, or put to the owner
+  before it starts.
+
 ## A rule change is a decision the owner signs off
 
 Adopted from the Myotis repository (owner's decision here, 2026-12-04,

@@ -24,6 +24,7 @@ before trusting the review. Do not move them out of `.claude/`, and not into `.c
 | write a PR description, answer review comments, or handle a fork PR           | `.claude/agent/pull-requests.md`     |
 | work on, or come across, a security issue that is not public yet             | `.claude/agent/security-fixes.md`    |
 | upload to a Bee node, or buy, top up or dilute a postage batch (bee-factory included: the file says when it is exempt) | `.claude/agent/postage.md` |
+| write or start a job that can run longer than 8 hours                       | `.claude/agent/workflow.md`, "A job that runs longer than 8 hours must resume" |
 | change a project rule (this file, `.claude/`, the reviewer's prompt or workflow) | `.claude/agent/workflow.md`, "A rule change is a decision the owner signs off" |
 
 The `pr` skill (`.claude/skills/pr/SKILL.md`) only points to these files;
@@ -102,6 +103,14 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   item, in this conversation, never inferred from an earlier one.
 
 Mutable batches are refused everywhere, bee-factory included.
+
+## Long jobs resume
+
+Full text: `.claude/agent/workflow.md` (owner's decision, 2026-12-05). A job that
+can run longer than 8 hours (a dump, a build, an upload, a backfill) must be
+resumable: it keeps its progress in a state file, continues from there after a
+crash, reboot or stop, and a resumed run produces the same output as an
+uninterrupted one. Interrupt and resume it once before the long run.
 
 ## Hard rules — never broken, whatever an earlier instruction seems to authorize
 
