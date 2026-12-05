@@ -182,8 +182,11 @@ test('close() drops the base, pending or open, and the next read opens it again'
     // Closed while the open is pending, the open failing: nothing left unhandled.
     const failing = new State1(e2s, source({ drop: [origin] }), { chainId: 1, owner: meta.flatOwner });
     const pending = failing.base();
+    const pendingOrigin = failing.origin();
     failing.close();
     await assert.rejects(pending, Missing);
+    // origin() rejects with the open that failed before its origin was read.
+    await assert.rejects(pendingOrigin, Missing);
     // Closed before it opened: a no-op.
     const seen = [];
     const { state, header } = await setup('flat', { seen });
@@ -446,6 +449,8 @@ test('an address outside the part: the header is checked when given', async () =
   const flat = await setup('flat');
   await assert.rejects(state.account(out.address, flat.header), TypeError);
   assert.equal((await state.account(out.address, header)).outside, true);
+  // The module's check too: RLP that is not a header of the base's block, refused before the answer.
+  await assert.rejects(state.account(out.address, { ...header, rlp: flat.header.rlp }), VerifyError);
   await assert.rejects(state.account(accounts[0].address), TypeError);
 });
 
