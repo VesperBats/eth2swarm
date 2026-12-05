@@ -3,8 +3,13 @@
 //! and the trie that rebuilds a bucket's subtree and its path up to the state root.
 
 pub mod account;
+pub mod build;
+pub mod read;
+pub mod records;
 pub mod rlp;
 pub mod trie;
 
 #[cfg(test)]
 mod proofs;
+#[cfg(test)]
+mod synthetic;
