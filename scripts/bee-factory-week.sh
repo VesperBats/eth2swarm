@@ -6,6 +6,10 @@
 #   scripts/bee-factory-week.sh export   # build the window into $DIR/export (no Bee needed)
 #   scripts/bee-factory-week.sh upload [dataset...]  # buy bee-factory batches if needed,
 #                                        # upload (all datasets, or the ones named), resumable
+#   scripts/bee-factory-week.sh lc1      # after the export: lc1 alone, live, into the export
+#                                        # (readers need fresh finality records); run
+#                                        # `upload lc1` every few minutes beside it
+#   scripts/bee-factory-week.sh check    # read the window back from READ_BEE (the queen)
 #   scripts/bee-factory-week.sh status   # what is exported, uploaded, and the batches
 #
 # Every step resumes where it stopped: `follow` from its state file, `addr-upload` from the
@@ -64,6 +68,10 @@ TO=${TO:-26562204}
 ANCHOR=${ANCHOR:-0x167caa4d06ad3e0387c6f4b3dbe3f995a789b00bce8f81707bd37757a2434463}
 BEE=${BEE:-http://nuc.tail2ab6c8.ts.net:1735}
 CONCURRENCY=${CONCURRENCY:-4}
+READ_BEE=${READ_BEE:-http://nuc.tail2ab6c8.ts.net:1733}
+# The anchor a reader starts from: the first period whose summaries and bootstrap the
+# publisher wrote (not ANCHOR, whose period gets no bootstrap record).
+READ_ANCHOR=${READ_ANCHOR:-1929:0x980f1397ee8c616919d96ccc0735a83db33cb10f3a02f02c801531e21ed4f339}
 AMOUNT=${AMOUNT:-20000000000}
 DEPTH_blocks1=${DEPTH_blocks1:-24}
 DEPTH_tx1=${DEPTH_tx1:-21}
@@ -199,6 +207,25 @@ do_upload() {
   done
 }
 
+do_lc1() {
+  proxy_up
+  log "lc1 alone, live, into $DIR/export/lc1"
+  ETH2SWARM_KEY=$(key) eatmydata "$ETHSWARM" --rpc "$RPC" follow --state "$DIR/state" \
+    --out "$DIR/export" --datasets lc1 --beacon "http://127.0.0.1:$PROXY_PORT" 2>&1 |
+    tee -a "$DIR/lc1-live.log"
+}
+
+do_check() {
+  local owner
+  owner=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["owner"])' "$DIR/state/follow.json")
+  log "check: lc1, blocks1 and tx1 from $READ_BEE"
+  "$ETHSWARM" --bee "$READ_BEE" explorer-check --owner "$owner" --anchor "$READ_ANCHOR" \
+    --beacon "$BEACON" 2>&1 | tee -a "$DIR/check.log"
+  log "check: addr1"
+  "$ETHSWARM" --rpc "$RPC" --bee "$READ_BEE" addr-lookup 0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97 \
+    --owner "$owner" --limit 3 --against-chain 2>&1 | tee -a "$DIR/check.log"
+}
+
 do_status() {
   for d in "${DATASETS[@]}"; do
     printf '%s: export %s, batch %s\n' "$d" "$(du -sh "$DIR/export/$d" 2>/dev/null | cut -f1)" "$(cat "$DIR/batch-$d" 2>/dev/null || echo none)"
@@ -210,6 +237,8 @@ mkdir -p "$DIR"
 case "${1:-}" in
   export) do_export ;;
   upload) shift; do_upload "$@" ;;
+  lc1) do_lc1 ;;
+  check) do_check ;;
   status) do_status ;;
-  *) sed -n '2,12p' "$0"; exit 2 ;;
+  *) sed -n '2,18p' "$0"; exit 2 ;;
 esac

@@ -47,6 +47,8 @@ pub struct Summary {
     pub receipts: u64,
     pub tx_lookups: u64,
     pub tx_slices: usize,
+    /// Checked blocks tx1 does not cover: it ends on the last full unit of the window.
+    pub tx_uncovered: u64,
 }
 
 pub async fn run(bee: &Bee, a: Args, log: &mut dyn FnMut(String)) -> Result<Summary> {
@@ -106,6 +108,8 @@ pub async fn run(bee: &Bee, a: Args, log: &mut dyn FnMut(String)) -> Result<Summ
     let head = tx.newest_head(last).await.context("tx1 head")?;
     let cover = slices(&head);
     s.tx_slices = cover.len();
+    // tx1 covers whole units: from the head's first block to the end of its last unit.
+    let covered = head.first_block()..head.units * UNIT_BLOCKS;
     log(format!(
         "tx1: head of {} units from block {}, {} slices to read",
         head.units,
@@ -146,6 +150,10 @@ pub async fn run(bee: &Bee, a: Args, log: &mut dyn FnMut(String)) -> Result<Summ
         s.receipts += receipts.len() as u64;
 
         // 3. tx1: the first, the last and evenly spread ones between.
+        if !covered.contains(&n) {
+            s.tx_uncovered += 1;
+            continue;
+        }
         let k = a.txs_per_block.min(hashes.len());
         for j in 0..k {
             let pos = if k == 1 {

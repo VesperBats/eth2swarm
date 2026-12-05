@@ -1161,7 +1161,7 @@ async fn main() -> Result<()> {
             println!(
                 "Explorer window of {owner} verified: blocks1 {}..={} ({} blocks checked, {} by \
                  period record, {} by walk; {} transactions, {} receipts), tx1 {} lookups over \
-                 {} slices",
+                 {} slices ({} checked blocks after its last unit)",
                 s.first_block,
                 s.last_block,
                 s.blocks,
@@ -1170,7 +1170,8 @@ async fn main() -> Result<()> {
                 s.transactions,
                 s.receipts,
                 s.tx_lookups,
-                s.tx_slices
+                s.tx_slices,
+                s.tx_uncovered
             );
         }
         Command::AddrVerify {
