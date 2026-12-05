@@ -3,7 +3,7 @@
 Milestone M0 of the plan *One-week explorer dataset with a block follower*: before
 `ethswarm follow` is built, measure how many chunks the bee-factory cluster really holds,
 and confirm that the nuc's Erigon serves everything the follower asks for. Measured on the
-nuc on 2026-12-02.
+nuc: the Erigon check on 2026-12-02, the bee-factory fill from 2026-12-02 to 2026-12-04.
 
 ## Erigon serves what the follower needs
 
@@ -47,8 +47,12 @@ any such omission. It has to be in place from the first state1 slice.
 | Below the finalized head | 4.6 | 3.0 h | `debug_traceBlockByNumber`, median 1.75 s |
 | From the window start up | 2.2 | 6.4 h | `debug_getModifiedAccountsByNumber`, median 4.9 s |
 
-At the head one block's requests take 3 to 7 s in sequence against a 12 s slot, so a
-follower keeps up with room to spare. A backfill of a week is an afternoon. Both share the
+At the head the script's summary line gave 3 to 7 s per block against a 12 s slot. That
+line sums the mean latencies taken with 16 blocks in flight and leaves out `trace_block`, so
+it is no sequential time: it errs on the slow side for the requests it covers, and says
+nothing about `trace_block`, which addr1's `TRACE` needs. The follower keeping up at the
+head is likely but not shown here; `check_block` times one block's requests one after the
+other, and a re-run reads that figure off. A backfill of a week is an afternoon. Both share the
 nuc's 8 cores with bee-factory: during the fill below the same check fell to 1.3 blocks per
 second.
 
@@ -58,9 +62,14 @@ second.
 worker1 with 1 M chunks of random 4 MiB files per stage, plus 500 tracer chunks per stage and
 500 pinned tracers before the first. After each stage it waited for pull sync to settle and
 asked every node, with `HEAD /chunks`, which tracers it holds, and the queen whether it can
-retrieve each one. One immutable depth-24 batch (`e3af053a…f285`, label m0-fill), stages 0–6
+retrieve each one. One immutable depth-24 batch (`e3af053a…f285`, unlabelled: the label went in a header,
+which Bee ignores), stages 0–6
 from 2026-12-02 21:33 to 2026-12-04 01:47 CET; stage 7 was cut off by a reboot. The raw
-records are `stages.jsonl` and `run.log` in the run directory (`~/m0-fill` on the nuc).
+records are [`explorer-m0/stages.jsonl`](explorer-m0/stages.jsonl) (one line per stage) and
+`run.log` in the run directory (`~/m0-fill` on the nuc). The batch was bought with amount
+2,000,000,000 (TTL 83,309 s at the start) and topped up once between the restart in stage 2
+and the one in stage 4: the TTL went from 66,779 s to 134,257 s, so it never ran low during
+stages 0–6.
 
 | Stage | Uploaded, total | Node reserves | Radius | Upload rate | Tracers the queen retrieves |
 |---|---|---|---|---|---|
@@ -82,40 +91,74 @@ radius 1 and keep only their half of the address space: each node's tracers drop
 to between 250 and 460 per stage group. The cluster as a whole lost nothing: after stage 6,
 with every reserve at its 4,194,304 limit, the queen still retrieved every tracer of every
 stage (4,000 of 4,000). Counted by the nodes' chunks within radius, the cluster then held
-about 8.2 M distinct chunks, close to two reserves (8.39 M). Past that, radius 2 needs a
-node in each of four neighbourhoods; whether five nodes cover them depends on their overlay
-addresses, so the next stage could start to lose chunks. Nothing was seen evicted yet: the
-run stopped before the cluster passed two reserves.
+8.0 to 8.2 M distinct chunks, close to two reserves (8.39 M): the records hold no overlays,
+so which nodes shared a half is not in them; with today's overlays (below) it is 8.2 M.
+Nothing was seen evicted: the run stopped before the cluster passed two reserves.
 
-**Pinned chunks stay retrievable through the queen.** The 500 pinned tracers stayed on
-worker1, the upload node (500 of 500 at every stage), while the other nodes dropped up to
-half of them at radius 1. The queen retrieved all 500 every time.
+**Radius 2 would lose half the address space.** The overlays of a bee-factory start on
+2026-12-04 (`GET /addresses`; the nodes' keys come with the images, so they are most likely
+the same at every start, but the run's own overlays were not recorded):
+
+| Node | Overlay | First bits |
+|---|---|---|
+| queen | `039d4f0a…` | 00 |
+| worker1 | `1b5c6f08…` | 00 |
+| worker2 | `85e31466…` | 10 |
+| worker3 | `184ffc0c…` | 00 |
+| worker4 | `002b2036…` | 00 |
+
+At radius 1, worker2 alone holds the `1` half and the other four the `0` half. At radius 2
+the neighbourhoods `01` and `11` have no node, so unless Bee holds the radius back for an
+empty neighbourhood (not tested), a third reserve's worth of data does not fit: the cluster's
+capacity is about two reserves, and past it chunks start to go.
+
+**Pinning keeps the chunks on the upload node; retrieval of a chunk that only the pin
+holds was not tested.** The 500 pinned tracers stayed on worker1, the upload node (500 of
+500 at every stage), while the other nodes dropped up to half of them at radius 1. The
+queen retrieved all 500 every time, but so it did every unpinned tracer: nothing had left
+the reserves, so every pinned chunk was still in the reserves of its half, and the case the
+plan leaves open (no reserve holds the chunk any more) did not occur.
 
 **Throughput drops sharply once the reserves are full.** Below one reserve the cluster took
 260–520 chunks per second. Above it, it took 36–81 chunks per second, and single 4 MiB
 uploads took over five minutes often enough that the script now counts and skips them
-(commit d25fc70); stage 7 ran at 19–49 chunks per second before the reboot. The week needs
+(commit d25fc70); stage 7 ran at 19–49 chunks per second before the reboot (an upper bound:
+`run.log`'s progress line counts a failed file as uploaded). The week needs
 about 45 chunks per second sustained, which a cluster past one reserve does not reliably
 give. Stage 4 overlaps the nuc's swap-thrash freeze of 2026-12-03, and the Gnosis
 import ran throughout, so part of the drop is the nuc's load; stage 6 (81 chunks/s, no
 failures) is the cleanest figure above one reserve. These are random-data uploads through
-`/bytes`, not the follower's Erigon-to-Bee path, which M1 measures.
+`/bytes`, not the follower's Erigon-to-Bee path.
 
 **What the runs cannot do: survive a restart.** Each stage resumes after a crash of the
 script, but not after a reboot: bee-factory's containers have no restart policy and Anvil
 loses its chain on stop, so every start is an empty cluster with no batch. Passing two
 reserves from scratch is about 9 M chunks, which at the rates above is more than a day.
-The owner decided on 2026-12-05 to skip that run: M0 ends here, and eviction past two
-reserves is a known limit, not a measured one.
+The owner decided on 2026-12-05 to skip that run: M0 ends here.
+
+**Not measured by M0:**
+
+- eviction past two reserves (above);
+- whether a chunk that only a pin holds can still be retrieved through the queen;
+- the follower's Erigon → Bee rate in chunks per second, which the plan names for M0: no
+  milestone measures it yet, and which one should is the owner's call;
+- the tx1 figures that `docs/tx-index.md` expects from M0 ("M0's and M9's measurements
+  replace these figures"): they are left to M9.
 
 ## Reproduce
 
 ```sh
+# a heavy client (docs/runbook.md, step 0): only while Erigon's heavy-client slot is free
 scripts/erigon-follower-check.py http://127.0.0.1:8645 50400 200 16          # at the head
 scripts/erigon-follower-check.py http://127.0.0.1:8645 50400 200 16 window   # at the window start
 
 # bee-factory only (the script refuses any node that does not report chain 1337):
 bee-factory stop && bee-factory start --tag v2.8.3
-curl -s -X POST -H 'immutable: true' -H 'label: m0-fill' localhost:1735/stamps/2000000000/24
+curl -s localhost:1735/wallet                     # must say "chainID": 1337 before any purchase
+# about 4.2e-5 s of TTL per unit of amount on bee-factory (2e9 gave 83,309 s): 8e9 is
+# about 93 h, enough for 10 stages at the rates above; the script stops a stage when the
+# TTL runs below twice the last stage's duration
+curl -s -X POST -H 'immutable: true' 'localhost:1735/stamps/8000000000/24?label=m0-fill'
+# a new --dir for every bee-factory start: the script refuses a DIR filled with another batch
 scripts/bee-factory-fill.py run --dir <dir> --batch <id> --stages 10 --stage-chunks 1000000
 ```
