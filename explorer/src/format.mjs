@@ -67,7 +67,10 @@ export function duration(s) {
 export function progressText(p, now = Date.now() / 1000) {
   if (!p) return [];
   const out = [];
-  if (p.published === null) {
+  if (p.end) {
+    const wait = p.readyAt > now ? `in ${duration(p.readyAt - now)}` : 'within minutes';
+    out.push(`blocks1's window ended at block ${count(p.end.lastBlock)}, in period ${count(p.end.lastPeriod)}. The light client can verify it once it has finalized a block of the next period: ${wait}.`);
+  } else if (p.published === null) {
     out.push(p.firstBlock === null
       ? 'Nothing of blocks1 is on this node yet: its origin record is not there, so its upload has not started.'
       : `Nothing of blocks1 is on this node yet: not even its first block, ${count(p.firstBlock)}.`);
@@ -77,7 +80,8 @@ export function progressText(p, now = Date.now() / 1000) {
       : '';
     out.push(`blocks1 has published up to block ${count(p.published)}${p.timestamp === null ? '' : `, a block from ${age(p.timestamp, now)}`}; the light client is at ${count(p.target)}, ${count(p.target - p.published)} blocks further${done}.`);
     if (p.etaSeconds !== null) {
-      out.push(`At the ${count(Math.round(p.perMinute))} blocks a minute seen since this page started watching, it gets there in ${duration(p.etaSeconds)}.`);
+      const rate = p.perMinute < 1 ? 'less than one block a minute' : `${count(Math.round(p.perMinute))} blocks a minute`;
+      out.push(`At the ${rate} seen since this page started watching, it gets there in ${duration(p.etaSeconds)}.`);
     } else if (p.stalledSince !== null) {
       out.push(`No new block since ${age(p.stalledSince, now)}. If its window has ended there, the page waits for the end record, which the publisher writes after the last period's record.`);
     } else {

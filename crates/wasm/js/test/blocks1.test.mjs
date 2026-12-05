@@ -154,6 +154,7 @@ test('how far the publisher has got: the newest header record, by bisection', as
   assert.equal((await b.published(top, FIRST + 100)).number, FIRST + 120, 'from an earlier answer');
   assert.equal((await b.published(top, FIRST + 150)).number, FIRST + 120, 'a from past the cut falls back to the first block');
   assert.equal((await b.published(FIRST + 50)).number, FIRST + 50, 'never past `to`');
+  assert.equal((await b.published(FIRST + 50, FIRST + 100)).number, FIRST + 50, 'a from above `to`');
   assert.equal(await b.published(FIRST - 1), null);
   assert.equal(await reader(new Map()).published(top), null, 'no origin');
 });

@@ -218,8 +218,10 @@ export class Blocks1 {
     const end = this.#json([endPayload], (p, n) => e2s.x.blocks1_end(p, n));
     // The summaries of the light client's finalized period `q` list the periods before it.
     if (q <= end.lastPeriod) {
-      throw new Missing(
-        `blocks1 ended in period ${end.lastPeriod}, which the light client has not finalized past yet: sync again later`,
+      // `end`: what the record names, for a page that says when it can verify it.
+      throw Object.assign(
+        new Missing(`blocks1 ended in period ${end.lastPeriod}, which the light client has not finalized past yet: sync again later`),
+        { end: { lastBlock: end.lastBlock, lastPeriod: end.lastPeriod } },
       );
     }
     if (!summaries) throw new StaleSummaries(`blocks1 ended in period ${end.lastPeriod}: the summaries are needed`, end.lastPeriod);
@@ -321,8 +323,8 @@ export class Blocks1 {
       }
     };
     const view = (n, p) => this.#json([p], (a, len) => this.e2s.x.blocks1_header(BigInt(this.chainId), BigInt(n), a, len));
-    let lo = Math.max(from ?? first, first);
     let hi = to;
+    let lo = Math.max(Math.min(from ?? first, hi), first);
     if (hi < lo) return null;
     let p = await at(lo);
     if (!p && lo > first) {

@@ -75,13 +75,14 @@ function body(n) {
 }
 const receipts = (n) => [0, 1].map((i) => ({ index: i, status: i === 0, gasUsed: 21000, effectiveGasPrice: 8n, contractAddress: i ? addr(9) : null, logs: [] }));
 
-function readers({ stale = 0, log = [], gate = null, ended = false, missing = null, published = null } = {}) {
+function readers({ stale = 0, log = [], gate = null, ended = false, missing = null, published = null, end = null } = {}) {
   let staleLeft = stale;
   let made = 0;
   class Blocks1 {
     constructor(e2s, src, opts) { this.opts = opts; this.src = src; }
     async trust(synced, { summaries }) {
       log.push(['trust', summaries]);
+      if (end) throw Object.assign(named('Missing', 'blocks1 ended in period 3'), { end });
       if (published) throw named('Missing', 'blocks1 end is not there');
       if (gate && this.src.n === 1) await gate.wait;
       const id = ++made;
@@ -120,7 +121,7 @@ function readers({ stale = 0, log = [], gate = null, ended = false, missing = nu
   };
 }
 
-const e2s = { keccak256: keccak256 };
+const e2s = { keccak256: keccak256, chain: () => ({ genesisTime: 0, secondsPerSlot: 12, slotsPerEpoch: 32, slotsPerPeriod: 8192 }) };
 const config = { chain: 1, owners: { blocks1: addr(0xb1), tx1: addr(0x71), lc1: addr(0x1c) } };
 function trust(F = 100) {
   let epoch = 7;
@@ -313,6 +314,22 @@ test('while blocks1 does not reach the light client: how far it has got, and whe
   const fourth = await c.recent(3).catch((e) => e);
   assert.equal(fourth.progress.stalledSince, null);
   assert.equal(fourth.progress.perMinute, 7.5, 'the rate over the whole watch: 30 blocks in 4 min');
+  const reads = log.filter((x) => x[0] === 'trust').length;
+  assert.equal(reads, 1, 'the head is searched once per epoch; later reads only check the progress');
+  t.next();
+  await c.recent(3).catch((e) => e);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 2, 'and again in the next epoch');
+});
+
+test('a watch that starts before anything is published still gets a rate', async () => {
+  let n = null;
+  let now = 10_000;
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ published: () => n }), now: () => now });
+  assert.equal((await c.recent(3).catch((e) => e)).progress.published, null);
+  now += 60; n = 60;
+  await c.recent(3).catch((e) => e);
+  now += 60; n = 72;
+  assert.equal((await c.recent(3).catch((e) => e)).progress.perMinute, 12);
 });
 
 test('the progress text', () => {
@@ -328,4 +345,13 @@ test('the progress text', () => {
   assert.deepEqual(progressText(null), []);
   assert.equal(duration(30), 'about a minute');
   assert.equal(duration(7200), 'about 2 h');
+  assert.match(progressText({ ...base, perMinute: 0.3, etaSeconds: 86400 * 5 }, now)[1], /less than one block a minute .* about 5 days/);
+  const end = progressText({ end: { lastBlock: 26_562_204, lastPeriod: 1928 }, readyAt: now + 1800 }, now);
+  assert.match(end[0], /^blocks1's window ended at block 26,562,204, in period 1,928\. .* in about 30 min\.$/);
+});
+
+test('an ended window whose end record is there: when the light client can verify it', async () => {
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ end: { lastBlock: 90, lastPeriod: 3 } }), now: () => 0 });
+  const e = await c.recent(3).catch((x) => x);
+  assert.deepEqual(e.progress, { end: { lastBlock: 90, lastPeriod: 3 }, readyAt: 4 * 8192 * 12 + 2 * 32 * 12 });
 });

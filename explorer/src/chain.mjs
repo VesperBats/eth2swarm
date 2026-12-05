@@ -122,6 +122,11 @@ export class Chain {
         this.head.uses++;
         return { lc, head: this.head };
       }
+      const f = this.failed;
+      if (f && f.reader === this.blocks1 && f.epoch === lc.epoch && !this.pendingHead) {
+        if (f.error.progress && !f.error.end) f.error.progress = await this.#progress(f.reader, lc.state.blockNumber).catch(() => f.error.progress);
+        throw f.error;
+      }
       if (!this.pendingHead) {
         const reader = this.blocks1;
         const left = () => this.disposed || reader !== this.blocks1;
@@ -140,7 +145,10 @@ export class Chain {
             // The failure of a node since left is not this read's: the loop tries the new one.
             if (left()) return;
             // blocks1 holds nothing the light client reaches yet: how far it has got.
-            if (e?.name === 'Missing') e.progress = await this.#progress(reader, lc.state.blockNumber).catch(() => null);
+            if (e?.name === 'Missing') e.progress = await this.#progress(reader, lc.state.blockNumber, e.end).catch(() => null);
+            // Not searched again in this epoch: until the next, a read answers this failure
+            // with a fresh progress check only (the page asks every minute).
+            if (e?.name === 'Missing') this.failed = { reader, epoch: lc.epoch, error: e };
             throw e;
           }
           const head = { epoch: lc.epoch, trusted: r.trusted, reader, behind: r.behind, ended: r.ended, uses: 0, retired: false };
@@ -165,14 +173,23 @@ export class Chain {
    * `{published, timestamp, target, firstBlock, perMinute, etaSeconds, stalledSince}`;
    * `published` null when nothing is there yet. Not a verified value: the page says so.
    */
-  async #progress(reader, F) {
-    if (F === null) return null;
+  async #progress(reader, F, end) {
     const now = this.now();
+    if (end) {
+      // The end record is there: the light client verifies it once it has finalized a
+      // block of the next period, about two epochs into it.
+      const spec = this.e2s.chain(this.config.chain);
+      const periodS = spec.slotsPerPeriod * spec.secondsPerSlot;
+      const readyAt = spec.genesisTime + (end.lastPeriod + 1) * periodS + 2 * spec.slotsPerEpoch * spec.secondsPerSlot;
+      return { end, readyAt };
+    }
+    if (F === null) return null;
     const prev = this.progress?.reader === reader ? this.progress : null;
     const p = await reader.published(F, prev?.number ?? undefined);
     const { firstBlock } = await reader.origin().catch(() => ({ firstBlock: null }));
     const number = p?.number ?? null;
-    const since = prev?.since && number !== null && number >= prev.since.number ? prev.since : { number, at: now };
+    // The rate is measured from the first answer with a number, kept while it only grows.
+    const since = prev?.since?.number != null && number !== null && number >= prev.since.number ? prev.since : { number, at: now };
     const changed = !prev || number !== prev.number;
     const stalledSince = changed ? null : prev.stalledSince ?? prev.at;
     this.progress = { reader, number, at: now, since, stalledSince };
