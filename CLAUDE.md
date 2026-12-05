@@ -107,8 +107,9 @@ Mutable batches are refused everywhere, bee-factory included.
 ## Long jobs resume
 
 Full text: `.claude/agent/long-jobs.md` (owner's decision, 2026-12-05; signed off on
-PR 82, 2026-12-05; follow-ups signed off 2026-12-05). A job that ends and can run longer than 8 hours where it runs,
-on its full input (a dump, an upload, a backfill), must resume by itself, and a stop
+PR 82, 2026-12-05; the follow-ups to PR 82's and PR 92's reviews signed off in the
+project chat, 2026-12-05). A job that ends and can run longer than 8 hours where it
+runs, on its full input (a dump, an upload, a backfill), must resume by itself, and a stop
 loses at most 8 hours of wall-clock time: what is finished is recorded (an
 atomically replaced state file, or output that shows it), no unit runs longer than 8
 hours, and a resume never writes a second version of anything already written and
