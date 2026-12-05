@@ -2062,6 +2062,7 @@ name = "ethswarm-verify"
 version = "0.1.0"
 dependencies = [
  "alloy-primitives",
+ "alloy-trie",
  "anyhow",
  "myotis-consensus",
  "serde_json",
