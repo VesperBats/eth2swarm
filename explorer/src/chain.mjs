@@ -135,7 +135,10 @@ export class Chain {
         // Upload progress only for a dataset that has not got there yet (`noEnd`); an end
         // record's wait is fixed, and any other miss is a read that failed, not a lag.
         const F = lc.state.blockNumber;
-        const last = () => (this.progress?.reader === f.reader && this.progress.target === F ? this.progress.out : f.error.progress);
+        const last = () => {
+          if (this.progress?.reader === f.reader && this.progress.target === F) return this.progress.out;
+          return f.error.progress?.target === F ? f.error.progress : null;
+        };
         const progress = f.error.noEnd ? await this.#progress(f.reader, F).catch(last) : f.error.progress;
         // A node change, a disposed chain or a head found by another read meanwhile: the top
         // of the loop decides again (a node change and dispose clear `failed`, a head does too).
@@ -169,11 +172,12 @@ export class Chain {
             // only (the page asks every minute). For the rest of the epoch, or until progress
             // shows it caught up, when blocks1 has not got there yet: its end record waits for
             // the light client (`end`), or there is no end record (`noEnd`, the last thing the
-            // search reads) and the progress shows blocks1 below the light client. Any other
+            // search reads) and the progress shows blocks1 below the light client, or could not
+            // be checked (the next reads check it again). Any other
             // miss (a period record, a proofs chunk, the origin, the summaries) is a read that
             // failed for a dataset that is there: kept for a minute.
             if (e?.name === 'Missing') {
-              const lags = e.end || (e.noEnd && e.progress && e.progress.published !== e.progress.target);
+              const lags = e.end || (e.noEnd && (!e.progress || e.progress.published !== e.progress.target));
               this.failed = { reader, epoch: lc.epoch, until: lags ? Infinity : this.now() + 60, error: e };
             }
             throw e;

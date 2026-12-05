@@ -404,12 +404,17 @@ test('a miss of a dataset that is there is kept a minute, not the epoch', async 
   assert.ok(again.progress && again.progress.published === 60, 'this time the end record is missing: a lag, with its progress');
 });
 
-test('a miss whose progress check fails is kept a minute', async () => {
+test('a lag whose progress check fails is held, and searched again once a check shows it there', async () => {
   const log = [];
   let now = 10_000;
-  const published = () => { throw named('Missing', 'the origin did not come back'); };
+  let n = null;
+  const published = () => { if (n === null) throw named('Missing', 'the origin did not come back'); return n; };
   const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log, published }), now: () => now });
-  await c.recent(3).catch((x) => x);
+  assert.equal((await c.recent(3).catch((x) => x)).progress, null);
+  now += 61;
+  assert.equal((await c.recent(3).catch((x) => x)).progress, null, 'a failed check: no progress for another target');
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 1, 'held past the minute');
+  n = 100;
   now += 61;
   await c.recent(3).catch((x) => x);
   assert.equal(log.filter((x) => x[0] === 'trust').length, 2);
