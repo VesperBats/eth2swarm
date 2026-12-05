@@ -31,7 +31,8 @@ cp "$repo/explorer/index.html" "$repo/explorer/style.css" "$out/"
 if [ -n "${E2S_CONFIG:-}" ]; then
   python3 - "$E2S_CONFIG" "$out/index.html" <<'PY'
 import json, re, sys
-config = json.dumps(json.load(open(sys.argv[1])), indent=2)
+# `<` as its JSON escape, so no string in the config can end the script element.
+config = json.dumps(json.load(open(sys.argv[1])), indent=2).replace("<", "\\u003c")
 page = open(sys.argv[2]).read()
 pat = re.compile(r'(<script type="application/json" id="e2s-config">)(.*?)(</script>)', re.S)
 assert len(pat.findall(page)) == 1, "index.html holds no single e2s-config"

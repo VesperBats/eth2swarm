@@ -96,7 +96,10 @@ to proxy `/chunks`). The app chooses its data node in this order:
    that serves `/bzz` usually serves `/chunks` and `/bytes` too): one `GET /health` (or a
    known chunk) decides. A `bzz://` page in Freedom serves neither, so this step does not
    apply there.
-4. The public gateway, `https://api.gateway.ethswarm.org` (bee-js's `SWARM_GATEWAY_URL`).
+4. The build's data node, if its trust config names one (`node`, *Trust configuration in
+   the HTML*): a test build's, such as `explorer/configs/bee-factory.json`. A release
+   names none.
+5. The public gateway, `https://api.gateway.ethswarm.org` (bee-js's `SWARM_GATEWAY_URL`).
 
 Every page shows which node served it.
 
@@ -487,6 +490,9 @@ One block in `index.html`, the same trust as the code that reads it:
 }
 </script>
 ```
+
+An optional `node` (an `http(s)` URL) names a data node tried before the public gateway
+(*Which Bee API the app reads from*, step 4); test builds set it, a release leaves it out.
 
 Chain parameters (genesis time, slot length, fork epochs, Capella's period) come from the
 wasm module's chain table, not from the config. A release with a fresh anchor is a new

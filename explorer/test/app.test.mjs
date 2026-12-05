@@ -365,3 +365,25 @@ test('an aborted Freedom call forgets its id and drops the late answer', async (
   // The answer arriving later finds no caller and is ignored.
   port.dispatchEvent(Object.assign(new Event('message'), { data: { type: 'freedom', id: sent[0].id, ok: true, result: {} } }));
 });
+
+test('the bee-factory test config parses, and a build embeds it', async () => {
+  const { readFileSync, mkdtempSync, rmSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const { tmpdir } = await import('node:os');
+  const repo = new URL('../../', import.meta.url).pathname;
+  const file = `${repo}explorer/configs/bee-factory.json`;
+  const c = parseConfig(readFileSync(file, 'utf8'));
+  assert.equal(c.chain, 1);
+  assert.equal(c.node, 'http://localhost:1733');
+  const wasm = process.env.E2S_WASM;
+  if (!wasm) return; // the build needs the module; CI's Wasm module job sets it
+  const out = mkdtempSync(`${tmpdir()}/e2s-site-`);
+  try {
+    execFileSync('bash', [`${repo}explorer/build.sh`, `${out}/site`], { env: { ...process.env, E2S_CONFIG: file } });
+    const page = readFileSync(`${out}/site/index.html`, 'utf8');
+    const m = page.match(/<script type="application\/json" id="e2s-config">([\s\S]*?)<\/script>/);
+    assert.deepEqual(parseConfig(m[1]), c);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});

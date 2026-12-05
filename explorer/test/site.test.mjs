@@ -12,6 +12,9 @@ const repo = fileURLToPath(new URL('../../', import.meta.url));
 const src = `${repo}explorer/src/`;
 const modules = readdirSync(src).filter((f) => f.endsWith('.mjs'));
 
+// Imports a build may lack: the worker loads them only when present.
+const OPTIONAL = new Set(['wasm/tx1.mjs']);
+
 // Where a site path comes from in the repository (build.sh).
 function origin(sitePath) {
   if (sitePath.startsWith('src/')) return `${repo}explorer/${sitePath}`;
@@ -33,6 +36,8 @@ test('every relative import resolves in the built layout', () => {
       const site = new URL(spec, `https://site/src/${m}`).pathname.slice(1);
       const file = origin(site);
       if (file === null) continue;
+      // Optional until M7b ships it (worker.mjs, loadReaders): checked once it exists.
+      if (OPTIONAL.has(site) && !existsSync(file)) continue;
       assert.ok(existsSync(file), `${m} imports ${spec}: the build has no ${site}`);
       seen++;
     }

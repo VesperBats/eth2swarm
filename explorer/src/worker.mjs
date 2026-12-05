@@ -15,17 +15,24 @@ import { freedomCaller } from './freedom.mjs';
 import { openStore } from './store.mjs';
 import { Trust, Replaced } from './trust.mjs';
 import { Chain } from './chain.mjs';
+import { Blocks1 } from '../wasm/blocks1.mjs';
 
 // One queue for the worker's life: its limits hold over every node, and Freedom's window
 // is remembered across node changes (setBudget).
 const queue = new ReadQueue({ onWait: (ms) => event('budget', { msLeft: ms }) });
 const state = { e2s: null, spec: null, config: null, source: null, store: null, trust: null, readers: null, chain: null };
 
-// M7b's readers (docs/wasm-readers.md), loaded when the build has them.
+// M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs is
+// optional until M7b ships it, and a load failure other than its absence is reported.
 async function loadReaders() {
-  const tryImport = (p) => import(p).catch(() => null);
-  const [b, t] = await Promise.all([tryImport('../wasm/blocks1.mjs'), tryImport('../wasm/tx1.mjs')]);
-  return b ? { Blocks1: b.Blocks1, Tx1: t?.Tx1 ?? null, checkSummaries } : null;
+  let Tx1 = null;
+  try {
+    Tx1 = (await import('../wasm/tx1.mjs')).Tx1;
+  } catch (e) {
+    const absent = /404|not found|failed to fetch|cannot find/i.test(String(e?.message ?? e));
+    if (!absent) console.warn('tx1.mjs did not load:', e);
+  }
+  return { Blocks1, Tx1, checkSummaries };
 }
 
 // A read whose chain was replaced meanwhile (a checkpoint accepted) runs on the new one.

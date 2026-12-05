@@ -18,7 +18,7 @@ Five part PRs into `feature/explorer-week`:
 2. **Trust anchor** (PR 89): syncs the light client from the anchor
    (`crates/wasm/js/lc1.mjs`), keeps its state in IndexedDB on an origin of its own,
    polls one finality record per epoch and shows the newest finalized block.
-3. **Block list and block page** (this) on M7b's blocks1 reader: the newest blocks of the dataset
+3. **Block list and block page** (PR 95) on M7b's blocks1 reader: the newest blocks of the dataset
    on the home page, each opening its block (the owner's priority, 2026-12-05), with a
    setting for a bee-factory node to try it on.
 4. **Transaction page and settings** on tx1: the saved node, Freedom's connection prompt
@@ -107,6 +107,9 @@ there. CI's *Wasm module* job runs the tests and the build script.
 local bee-factory (blocks 26,526,205 to 26,562,204, loaded by `scripts/bee-factory-week.sh` from the bee-factory load work, not on this branch yet): one test
 key owns every dataset, the anchor is period 1929's (the publisher writes no bootstrap for the window's first periods; blocks1 is reached through its end record), and `node` names the bee-factory queen,
 which the app reads from before the gateway. Change `node` to where the queen answers.
+The anchor ages out: from period 1943 (about 2026-12-21) the light client refuses period
+1929's as `Stale`. To refresh it, put the period and root of a newer `bootstrap:<period>`
+the load published into `anchor`.
 
 ```bash
 E2S_CONFIG=explorer/configs/bee-factory.json explorer/build.sh target/explorer-bf

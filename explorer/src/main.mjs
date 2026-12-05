@@ -287,7 +287,7 @@ const pages = {
       if (e.name === 'NoDataset') return [...out, h('p', { class: 'todo' }, e.message)];
       return [...out, h('p', { class: 'warn' }, e.message)];
     }
-    if (r.behind) out.push(h('p', { class: 'warn' }, 'blocks1 is behind the light client: these are the newest blocks it has published.'));
+    if (r.behind && !r.ended) out.push(h('p', { class: 'warn' }, 'blocks1 is behind the light client: these are the newest blocks it has published.'));
     if (r.ended) out.push(h('p', { class: 'warn' }, "This explorer's window has ended: the last block is its final one."));
     out.push(table(['Block', 'Hash', 'Age', 'Gas used', 'Base fee', 'Fee recipient'],
       r.headers.map((x) => h('tr', {},
@@ -301,14 +301,15 @@ const pages = {
     const b = await askx('block', { number: r.number });
     const x = b.header;
     const nav = h('p', {},
-      x.number > 0 ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, '← previous') : null, ' ',
-      x.number < b.newest ? h('a', { href: href({ page: 'block', number: x.number + 1 }) }, 'next →') : 'the newest verified block');
+      x.number > b.firstBlock ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, '← previous') : "the window's first block", ' ',
+      // `newest` is null when no head is held (a node change): next is offered.
+      b.newest === null || x.number < b.newest ? h('a', { href: href({ page: 'block', number: x.number + 1 }) }, 'next →') : 'the newest verified block');
     return [
       h('h1', {}, `Block ${count(x.number)}`),
       nav,
       fields([
         ['Hash', h('code', {}, x.hash)],
-        ['Parent', h('a', { href: href({ page: 'block', number: x.number - 1 }) }, h('code', {}, x.parentHash))],
+        ['Parent', x.number > b.firstBlock ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, h('code', {}, x.parentHash)) : h('code', {}, x.parentHash)],
         ['Time', `${new Date(x.timestamp * 1000).toISOString()} (${age(x.timestamp)})`],
         ['Fee recipient', addrLink(x.beneficiary)],
         ['Gas used', `${count(x.gasUsed)} of ${count(x.gasLimit)}`],
@@ -342,9 +343,14 @@ const pages = {
       out.push(h('p', {}, `Not in this explorer's window (${window}). The index cannot prove a transaction is absent, and it lags the newest blocks by up to about 13 minutes.`));
       return out;
     }
-    if (a.unverified) {
-      out.push(h('p', {}, 'The index names it in a block newer than the light client has verified yet: ',
-        a.unverified.map((c, i) => [i ? ', ' : '', `block ${count(c.block)}, position ${c.position}`]), '. Try again in a few minutes.'));
+    const places = (cs) => cs.map((c) => `block ${count(c.block)}, position ${c.position}`).join('; ');
+    if (a.unverified || a.outside) {
+      if (a.unverified.length) {
+        out.push(h('p', {}, `The index names it in a block newer than the light client has verified yet: ${places(a.unverified)}. Try again in a few minutes.`));
+      }
+      if (a.outside.length) {
+        out.push(h('p', {}, `The index names it in a block below this explorer's window (${window}), which it cannot verify: ${places(a.outside)}.`));
+      }
       return out;
     }
     const t = a.tx;

@@ -75,7 +75,7 @@ function body(n) {
 }
 const receipts = (n) => [0, 1].map((i) => ({ index: i, status: i === 0, gasUsed: 21000, effectiveGasPrice: 8n, contractAddress: i ? addr(9) : null, logs: [] }));
 
-function readers({ stale = 0, log = [], gate = null } = {}) {
+function readers({ stale = 0, log = [], gate = null, ended = false, missing = null } = {}) {
   let staleLeft = stale;
   let made = 0;
   class Blocks1 {
@@ -85,8 +85,9 @@ function readers({ stale = 0, log = [], gate = null } = {}) {
       if (gate && this.src.n === 1) await gate.wait;
       const id = ++made;
       const trusted = { id, reader: this, number: 100, hash: hash(100), summaries: (r) => log.push(['handed', r]), drop: () => log.push(['drop', id]) };
-      return { trusted, behind: false, ended: false };
+      return { trusted, behind: false, ended };
     }
+    async origin() { return { firstBlock: 50, firstBlockHash: hash(50) }; }
     async recent(count, trusted) {
       return Array.from({ length: count }, (_, i) => header(trusted.number - i));
     }
@@ -95,6 +96,7 @@ function readers({ stale = 0, log = [], gate = null } = {}) {
       log.push(['header', n]);
       if (n > trusted.number || n < 50) throw named('OutOfWindow', `block ${n}`);
       if (staleLeft > 0) { staleLeft--; throw named('StaleSummaries', 'stale'); }
+      if (n === missing) throw named('Missing', `the node did not return block ${n}'s record`);
       return header(n);
     }
     async body(h) { return body(h.number); }
@@ -104,7 +106,8 @@ function readers({ stale = 0, log = [], gate = null } = {}) {
     async head(F) { log.push(['tx1 head', F]); return { firstBlock: 50, lastBlock: 90 }; }
     async find(hsh, head, blocks1, trusted) {
       for (let n = 50; n <= 90; n++) for (let i = 0; i < 2; i++) if (txHash(n, i) === hsh) return { header: header(n), body: body(n), tx: body(n).transactions[i], position: i };
-      if (hsh === hash(0xdead)) return { unverified: [{ block: 101, position: 0 }] };
+      if (hsh === hash(0xdead)) return { unverified: [{ block: 101, position: 0 }], outside: [] };
+      if (hsh === hash(0xfa11)) return { unverified: [], outside: [{ block: 40, position: 1 }] };
       return null;
     }
   }
@@ -117,11 +120,11 @@ function readers({ stale = 0, log = [], gate = null } = {}) {
 
 const e2s = { keccak256: keccak256 };
 const config = { chain: 1, owners: { blocks1: addr(0xb1), tx1: addr(0x71), lc1: addr(0x1c) } };
-function trust() {
+function trust(F = 100) {
   let epoch = 7;
   return {
-    synced: { state: { blockNumber: 100 } },
-    async refresh() { return { epoch, state: { blockNumber: 100 }, behind: false }; },
+    synced: { state: { blockNumber: F } },
+    async refresh() { return { epoch, state: { blockNumber: F }, behind: false }; },
     next() { epoch++; },
   };
 }
@@ -177,7 +180,10 @@ test('transactions: hint, wrong hint, tx1, unverified, missing', async () => {
   assert.equal(d.hintWrong, true, 'a hint outside the window is a wrong hint');
   assert.equal(d.tx.hash, txHash(70, 0));
 
-  assert.deepEqual((await c.tx(hash(0xdead), null)).unverified, [{ block: 101, position: 0 }]);
+  const u = await c.tx(hash(0xdead), null);
+  assert.deepEqual([u.unverified, u.outside], [[{ block: 101, position: 0 }], []]);
+  const o = await c.tx(hash(0xfa11), null);
+  assert.deepEqual([o.unverified, o.outside], [[], [{ block: 40, position: 1 }]], 'a candidate below the window is passed on');
   const m = await c.tx(hash(0xbeef), null);
   assert.equal(m.missing, true);
   assert.deepEqual(m.window, { firstBlock: 50, lastBlock: 90 });
@@ -230,4 +236,41 @@ test('a node since left failing its head search is not the read\'s failure', asy
   c.setSource({ n: 2 });
   fail(new Error('node 1 is down'));
   assert.equal((await p).header.number, 70);
+});
+
+test('a hinted block the node did not return is a failure to retry, not a wrong hint', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log, missing: 70 }) });
+  await assert.rejects(c.tx(txHash(70, 1), { block: 70, index: 1 }), (e) => e.name === 'Missing');
+  assert.equal(log.some((x) => x[0] === 'tx1 head'), false, 'not looked up by hash');
+  const noTx1 = { chain: 1, owners: { ...config.owners, tx1: null } };
+  const c2 = new Chain({ e2s, src: {}, config: noTx1, trust: trust(), readers: readers({ missing: 70 }) });
+  await assert.rejects(c2.tx(txHash(70, 1), { block: 70, index: 1 }), (e) => e.name === 'Missing');
+});
+
+test('without tx1 a wrong hint says why', async () => {
+  const noTx1 = { chain: 1, owners: { ...config.owners, tx1: null } };
+  const c = new Chain({ e2s, src: {}, config: noTx1, trust: trust(), readers: readers() });
+  await assert.rejects(c.tx(txHash(70, 1), { block: 200, index: 1 }), (e) => e.name === 'OutOfWindow');
+  await assert.rejects(c.tx(txHash(70, 1), { block: 71, index: 1 }), (e) => e instanceof NoDataset && /do not hold this transaction/.test(e.message));
+  await assert.rejects(c.tx(txHash(70, 1), { block: 70, index: 5 }), (e) => e instanceof NoDataset && /do not hold/.test(e.message), 'no such position');
+});
+
+test('an ended window: tx1 is aimed at its last block, and its head is kept across epochs', async () => {
+  const log = [];
+  const t = trust(120); // the light client is past the window's last block, 100
+  const c = new Chain({ e2s, src: {}, config, trust: t, readers: readers({ log, ended: true }) });
+  await c.tx(hash(0xbeef), null);
+  assert.deepEqual(log.find((x) => x[0] === 'tx1 head'), ['tx1 head', 100]);
+  t.next();
+  await c.recent(1);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 1, 'not searched again');
+});
+
+test('a block page bounds its links by the window', async () => {
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: trust(), readers: readers() });
+  const b = await c.block(50);
+  assert.deepEqual([b.firstBlock, b.newest], [50, 100]);
+  c.setSource({ n: 2 });
+  assert.equal((await c.block(50)).newest, null, 'a cached block after a node change does not call itself the newest');
 });

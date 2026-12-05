@@ -114,7 +114,8 @@ export class Chain {
     for (;;) {
       if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
       const lc = await this.trust.refresh(this.now());
-      if (this.head?.epoch === lc.epoch) {
+      // An ended window's head cannot change: kept for the reader's life.
+      if (this.head && (this.head.ended || this.head.epoch === lc.epoch)) {
         this.head.uses++;
         return { lc, head: this.head };
       }
@@ -189,13 +190,7 @@ export class Chain {
       return hit;
     }
     const b = await this.#use(async ({ head }) => {
-      let header;
-      try {
-        header = await this.#withSummaries(head, () => head.reader.header(n, head.trusted));
-      } catch (e) {
-        e.atHeader = true; // the block itself is not there (tx(): a wrong hint), not its files
-        throw e;
-      }
+      const header = await this.#withSummaries(head, () => head.reader.header(n, head.trusted));
       const body = await head.reader.body(header);
       // `receipts()` answers `{receipts, file}` (docs/wasm-readers.md, `Receipts`).
       const { receipts } = await head.reader.receipts(header, body);
@@ -229,13 +224,19 @@ export class Chain {
     };
   }
 
-  /** The block page: its header, its transactions with their receipts' outcome, its withdrawals. */
+  /**
+   * The block page: its header, its transactions with their receipts' outcome, its
+   * withdrawals, and the window's bounds for its links: `firstBlock`, and `newest`, the
+   * newest verified block now (`null` when no head is held, e.g. after a node change).
+   */
   async block(n) {
     const { header, body, receipts } = await this.#block(n);
+    const reader = this.blocks1;
+    const { firstBlock } = await reader.origin();
     return {
       header: this.#headerOut(header),
-      // The newest verified block now (a cached block may be older than the head).
-      newest: this.head?.trusted.number ?? header.number,
+      firstBlock,
+      newest: this.head?.reader === reader ? this.head.trusted.number : null,
       transactions: body.transactions.map((tx, i) => {
         const r = receipts[i];
         return {
@@ -256,13 +257,17 @@ export class Chain {
   }
 
   /**
-   * The transaction page: `{tx, header, hintWrong}`, `{unverified}` (candidates above the
-   * trusted block) or `{missing, window}` ("not in this explorer's window", not a proof).
+   * The transaction page: `{tx, header, hintWrong}`, `{unverified, outside, window}`
+   * (candidates above the trusted block, and below the window's first block) or
+   * `{missing, window}` ("not in this explorer's window", not a proof).
    * With a hint (`{block, index}`) the block is read and the transaction at the position
-   * must hash to `hash`; a wrong hint is noted and the hash is looked up through tx1.
+   * must hash to `hash`. A hint shown wrong (another transaction there, no such position,
+   * or a block outside the window) is noted and the hash is looked up through tx1; any
+   * other failure (`Missing`: the node did not return a record) is thrown, to retry.
    */
   async tx(hash, hint) {
     let hintWrong = false;
+    let hintError = null;
     if (hint) {
       try {
         const { header, body, receipts } = await this.#block(hint.block);
@@ -270,25 +275,31 @@ export class Chain {
         if (tx && tx.hash === hash) return { tx: this.#txOut(tx, receipts[hint.index]), header: this.#headerOut(header), hintWrong };
         hintWrong = true;
       } catch (e) {
-        // A hint the window does not hold, or whose block is not on Swarm: looked up by hash.
-        if (!(e?.name === 'OutOfWindow' || (e?.name === 'Missing' && e.atHeader))) throw e;
+        if (e?.name !== 'OutOfWindow') throw e;
         hintWrong = true;
+        hintError = e;
       }
     }
-    if (!this.tx1) throw new NoDataset('tx1 is not published for this release yet, so a transaction is found only from a link that names its block');
+    if (!this.tx1) {
+      if (hintError) throw hintError;
+      if (hintWrong) throw new NoDataset('The link named a block and position that do not hold this transaction, and tx1 is not published for this release yet, so it cannot be looked up by its hash');
+      throw new NoDataset('tx1 is not published for this release yet, so a transaction is found only from a link that names its block');
+    }
     const tx1 = this.tx1;
     return this.#use(async ({ lc, head: b }) => {
+      // docs/wasm-readers.md, `head(n)`: the trusted block for an ended window, and after
+      // Gloas (no block number in the light client's state); else the finalized block F.
       const F = lc.state.blockNumber;
-      if (F === null) throw new Error('the light client names no execution block number (a Gloas header): tx1 cannot be searched yet');
+      const n = b.ended || F === null ? b.trusted.number : F;
       let head = this.tx1Head?.tx1 === tx1 && this.tx1Head.epoch === b.epoch ? this.tx1Head.head : null;
       if (!head) {
-        head = await tx1.head(F);
+        head = await tx1.head(n);
         if (tx1 === this.tx1) this.tx1Head = { tx1, epoch: b.epoch, head };
       }
       const r = await this.#withSummaries(b, () => tx1.find(hash, head, b.reader, b.trusted));
       const window = { firstBlock: head.firstBlock, lastBlock: head.lastBlock };
       if (r === null) return { missing: true, window, hintWrong };
-      if (r.unverified) return { unverified: r.unverified, window, hintWrong };
+      if (r.unverified || r.outside) return { unverified: r.unverified ?? [], outside: r.outside ?? [], window, hintWrong };
       const { receipts } = await b.reader.receipts(r.header, r.body);
       return { tx: this.#txOut(r.tx, receipts[r.position]), header: this.#headerOut(r.header), hintWrong };
     });
