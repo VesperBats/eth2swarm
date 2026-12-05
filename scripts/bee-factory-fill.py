@@ -346,7 +346,8 @@ def run(args):
             except (json.JSONDecodeError, KeyError, TypeError):
                 if i != len(lines) - 1:
                     raise
-                print("stages.jsonl: dropping a partial last line", flush=True)
+                print(f"stages.jsonl: dropping a last line that is no stage record: {line[:200]!r}",
+                      flush=True)
         fixed = "".join(l + "\n" for l in keep)
         if fixed != text:
             tmp = records.with_suffix(".jsonl.tmp")
