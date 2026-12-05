@@ -8,7 +8,8 @@
 > split jobs held to every bullet, and the batch wording: the owner's written yes of
 > 2026-12-05 in the project chat, to the proposals of PR 92's review. The wording as it
 > stands, with the internal review's fixes (what a phase is, the worst place within each
-> phase, what a stop loses): OWNER'S YES PENDING, asked on PR 97.
+> phase, what a stop loses) and the journal as the default: the owner's written yes of
+> 2026-12-05 in the project chat, asked on PR 97.
 > `CLAUDE.md` (the always-loaded core) keeps a summary and points here.
 
 **Scope.** A job that ends, and can run longer than 8 hours on the machine it will run on,
@@ -30,8 +31,11 @@ fetch too); that is what the 8 hours bound, phase by phase.
   reads. On resume the job checks that record against the data it describes (the output
   it truncates to, or the input it continues from), and that the output it keeps is whole
   (no record cut off, no range with only some of its files).
-- **A unit is bounded.** No unit runs longer than 8 hours, so no stop costs more. With
-  parallel work, at most the units in progress are redone, one per worker.
+- **A unit is bounded.** The default is a journal: the job records its progress regularly,
+  every few minutes where that is cheap, and a stop loses only what was not yet recorded.
+  A longer unit is for a step where recording partway is costly (an in-memory build), and
+  no unit runs longer than 8 hours, so no stop costs more. With parallel work, at most the
+  units in progress are redone, one per worker.
 - **A resume never writes a second version of anything already written, and ends where
   an uninterrupted run ends.** What it writes again is byte-identical; a record whose
   content depends on when it is built (a head, an origin) is saved in the state before it
