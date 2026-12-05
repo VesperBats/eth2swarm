@@ -16,21 +16,46 @@ use anyhow::{Result, bail, ensure};
 /// record at a time, and takes no callback.
 pub type Fetch<'a> = dyn FnMut(B256) -> Result<Vec<u8>> + 'a;
 
-/// The records of a read rebuild another root than the state root: one of them is wrong, and
-/// nothing says which.
+/// The records from the bucket up (and the base's crown) do not rebuild the state root:
+/// one of them is wrong, and nothing says which. `rebuilt` is `None` when they do not
+/// rebuild a trie at all (a branch of one child).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RootMismatch {
-    pub rebuilt: B256,
+    pub rebuilt: Option<B256>,
     pub state_root: B256,
 }
 
 impl std::fmt::Display for RootMismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "state1: the records rebuild root {}, not the state root {}",
-            self.rebuilt, self.state_root
-        )
+        match self.rebuilt {
+            Some(r) => write!(
+                f,
+                "state1: the records rebuild root {r}, not the state root {}",
+                self.state_root
+            ),
+            None => write!(
+                f,
+                "state1: the records rebuild no trie, so not the state root {}",
+                self.state_root
+            ),
+        }
+    }
+}
+
+/// Checks a rebuilt root (or the failure to rebuild one) against the state root.
+fn check_root(rebuilt: Result<B256>, state_root: B256) -> Result<()> {
+    match rebuilt {
+        Ok(r) if r == state_root => Ok(()),
+        Ok(r) => Err(RootMismatch {
+            rebuilt: Some(r),
+            state_root,
+        }
+        .into()),
+        Err(_) => Err(RootMismatch {
+            rebuilt: None,
+            state_root,
+        }
+        .into()),
     }
 }
 
@@ -99,22 +124,23 @@ impl Base {
         key: &B256,
         fetch: &mut Fetch,
     ) -> Result<Option<Account>> {
+        // The root is checked before any walk below a split: every node record is then
+        // compared with a reference that hangs from the proved root, so a record refused there
+        // is the wrong one, and a wrong upper record is reported at the bucket.
         let k = nibbles(key);
-        let (root, found) = match self.cut {
-            Cut::Flat => self.flat(key, &k, fetch)?,
-            Cut::Mainnet => self.mainnet(key, &k, fetch)?,
-        };
-        if root != state_root {
-            return Err(RootMismatch {
-                rebuilt: root,
-                state_root,
-            }
-            .into());
+        match self.cut {
+            Cut::Flat => self.flat(state_root, key, &k, fetch),
+            Cut::Mainnet => self.mainnet(state_root, key, &k, fetch),
         }
-        Ok(found)
     }
 
-    fn flat(&self, key: &B256, k: &[u8; 64], fetch: &mut Fetch) -> Result<(B256, Option<Account>)> {
+    fn flat(
+        &self,
+        state_root: B256,
+        key: &B256,
+        k: &[u8; 64],
+        fetch: &mut Fetch,
+    ) -> Result<Option<Account>> {
         let bucket = Bucket::decode(
             &fetch(id::bucket(self.chain, self.origin.block, 0))?,
             Cut::Flat,
@@ -125,28 +151,31 @@ impl Base {
             bucket.prefix
         );
         match bucket.body {
-            Body::Leaves(accounts) => Ok((root_of(rebuilt(&accounts, 0)?), lookup(&accounts, key))),
+            Body::Leaves(accounts) => {
+                check_root(Ok(root_of(rebuilt(&accounts, 0)?)), state_root)?;
+                Ok(lookup(&accounts, key))
+            }
             Body::Nodes(nodes) => {
                 let [node] = &nodes[..] else {
                     bail!("state1: flat bucket of {} nodes", nodes.len())
                 };
                 if node.is_empty() {
-                    return Ok((EMPTY_ROOT, None));
+                    check_root(Ok(EMPTY_ROOT), state_root)?;
+                    return Ok(None);
                 }
-                Ok((
-                    root_of(stored_of(Some(node))?),
-                    self.walk(k, &[], node, fetch, false)?,
-                ))
+                check_root(Ok(root_of(stored_of(Some(node))?)), state_root)?;
+                self.walk(k, &[], node, fetch, false)
             }
         }
     }
 
     fn mainnet(
         &self,
+        state_root: B256,
         key: &B256,
         k: &[u8; 64],
         fetch: &mut Fetch,
-    ) -> Result<(B256, Option<Account>)> {
+    ) -> Result<Option<Account>> {
         let (chain, s) = (self.chain, self.origin.block);
         let p = u32::from_be_bytes(key[..4].try_into()?) >> 12;
         let b = u32::from_be_bytes(key[..4].try_into()?) >> 9;
@@ -167,12 +196,11 @@ impl Base {
         let t = (b & 7) as usize;
         let mine = k[5] as usize - 2 * t;
         let mut tops = [B256::ZERO; 2];
-        let found = match bucket.body {
+        match &bucket.body {
             Body::Leaves(accounts) => {
-                for (top, (_, half)) in tops.iter_mut().zip(halves(Cut::Mainnet, b, &accounts)) {
+                for (top, (_, half)) in tops.iter_mut().zip(halves(Cut::Mainnet, b, accounts)) {
                     *top = rebuilt(half, 6)?;
                 }
-                lookup(&accounts, key)
             }
             Body::Nodes(nodes) => {
                 ensure!(
@@ -180,9 +208,15 @@ impl Base {
                     "state1: split bucket of {} nodes",
                     nodes.len()
                 );
-                for (top, node) in tops.iter_mut().zip(&nodes) {
+                for (top, node) in tops.iter_mut().zip(nodes) {
                     *top = stored_of((!node.is_empty()).then_some(&node[..]))?;
                 }
+            }
+        }
+        check_root(self.upward(k, t, &path, tops), state_root)?;
+        Ok(match bucket.body {
+            Body::Leaves(accounts) => lookup(&accounts, key),
+            Body::Nodes(nodes) => {
                 let node = &nodes[mine];
                 if node.is_empty() {
                     None
@@ -190,9 +224,12 @@ impl Base {
                     self.walk(k, &k[..6], node, fetch, false)?
                 }
             }
-        };
+        })
+    }
 
-        // Up the path record's four groups, substituting at every level.
+    /// The root rebuilt from a bucket's two top references up through the path record's four
+    /// groups and the crown, substituting at every level.
+    fn upward(&self, k: &[u8; 64], t: usize, path: &PathRec, tops: [B256; 2]) -> Result<B256> {
         let mut groups = path.groups;
         groups[3][2 * t] = tops[0];
         groups[3][2 * t + 1] = tops[1];
@@ -212,11 +249,10 @@ impl Base {
         let depth1: Vec<B256> = (0..16)
             .map(|n| group_ref(refs[16 * n..16 * n + 16].try_into()?))
             .collect::<Result<_>>()?;
-        let root = match group_ref(depth1.as_slice().try_into()?)? {
+        Ok(match group_ref(depth1.as_slice().try_into()?)? {
             h if h == B256::ZERO => EMPTY_ROOT,
             h => h,
-        };
-        Ok((root, found))
+        })
     }
 
     /// Step 4: walks `k`'s path below a split from the node at `path`, whose RLP is
