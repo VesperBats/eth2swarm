@@ -12,7 +12,8 @@ test build of the explorer that trusts that key shows the app refusing them.
       its sync committee's signature broken. A build anchored at (<period>, <block-root>)
       refuses it on its first sync.
   forge.py site <bee> <batch> <dir>
-      uploads <dir> as a website (POST /bzz, index.html) and prints its reference
+      uploads <dir>, which holds no links, as a website (POST /bzz, index.html; hidden
+      files left out) and prints its reference
 
 Tampers (a JSON list):
   {"kind": "body-value", "block": n, "tx": i, "factor": f}   the value of transaction i of
@@ -241,7 +242,7 @@ def tamper_addr1_entry(socs, t):
         if p[:5] == b"E2S\x01\x04":
             r = slice_record(p)
             slices[(r["level"], r["index"])] = r
-    done, skipped = None, []
+    done, skipped = None, set()
     for s in socs:
         p = s["payload"]
         if p[:5] != b"E2S\x01\x05":
@@ -249,7 +250,7 @@ def tamper_addr1_entry(socs, t):
         level, index, k = p[5], int.from_bytes(p[6:10], "big"), int.from_bytes(p[10:14], "big")
         sl = slices.get((level, index))
         if sl is None:
-            skipped.append(f"{level}:{index}")
+            skipped.add(f"{level}:{index}")
             continue
         if not sl["first"] <= t["block"] <= sl["last"]:
             continue
@@ -297,7 +298,7 @@ def tamper_addr1_entry(socs, t):
     if done:
         return done
     sys.exit(f"no bucket among the SOCs holds {t['address']} in a slice with block {t['block']}"
-             + (f" (buckets of slices {', '.join(skipped)} skipped: their slice records were not collected)" if skipped else ""))
+             + (f"; buckets of slices {', '.join(sorted(skipped))}, whose records were not collected, were skipped and may hold it" if skipped else ""))
 
 
 # --- the steps ------------------------------------------------------------------------
@@ -406,12 +407,11 @@ def do_site(bee, batch, path):
             sys.exit(f"{path} has no index.html")
         for root, dirs, files in os.walk(path):
             dirs[:] = [d for d in dirs if not d.startswith(".")]
+            files = [f for f in files if not f.startswith(".")]
             for d in dirs + files:
                 if os.path.islink(os.path.join(root, d)):
                     sys.exit(f"{os.path.join(root, d)} is a link: a site is uploaded without links")
             for f in files:
-                if f.startswith("."):
-                    continue
                 full = os.path.join(root, f)
                 tar.add(full, arcname=os.path.relpath(full, path))
     out = http("POST", f"{bee}/bzz", buf.getvalue(),
