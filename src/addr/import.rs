@@ -514,8 +514,9 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         let path = &self.checkpoint_file;
         // Written only for a backfill slice, and only with an interval set.
         let every = self.checkpoint_every.filter(|_| checkpointed);
-        // A checkpoint that cannot be continued (another slice, a first parent not the published one, its runs gone or damaged) is
-        // dropped, and the slice is fetched from its start: it only ever spares work.
+        // A checkpoint that cannot be continued (another slice, a first parent not the
+        // published one, its runs gone or damaged) is dropped, and the slice is fetched from
+        // its start: it only ever spares work.
         let mut resumed = None;
         if let Some(cp) = resume.filter(|_| checkpointed) {
             let usable = if cp.slice != slice || !(first + 1..=last).contains(&cp.next_block) {
@@ -563,16 +564,16 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                         path.display(),
                         self.sort_dir.display()
                     );
-                    if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
-                        tracing::warn!(
-                            "dropping the slice checkpoint {} or its runs: {e:#} (this run \
-                             overwrites the file at a checkpoint or removes it when the slice's \
-                             build starts; if it stops first, delete the file and the directory \
-                             {})",
+                    // Stopping now, not after a fetch of hours: the build removes the file
+                    // too, and would fail alike.
+                    drop_checkpoint(path, &cp.dir, &self.sort_dir).with_context(|| {
+                        format!(
+                            "dropping the unusable slice checkpoint {}: delete it and the \
+                             directory {} if they are still there, then run again",
                             path.display(),
                             self.sort_dir.join(&cp.dir).display()
-                        );
-                    }
+                        )
+                    })?;
                 }
             }
         }
