@@ -43,8 +43,10 @@ import { Addr1 } from './addr1.mjs';
 const e2s = await load(new URL('ethswarm_wasm.wasm', import.meta.url));
 const lc = await sync(e2s, src, { chainId: 1, owner: owners.lc1, anchor, saved, now });
 const blocks = new Blocks1(e2s, src, { chainId: 1, owner: owners.blocks1 });
-const sums = await checkSummaries(e2s, src, lc, { chainId: 1, owner: owners.lc1 });
-const { trusted } = await blocks.trust(lc, { lc1Owner: owners.lc1, summaries: sums.blockSummaryRoots, now });
+const { trusted } = await blocks.trust(lc, { lc1Owner: owners.lc1, now });
+// Only once a header throws StaleSummaries (a closed period, or an ended dataset):
+//   const sums = await checkSummaries(e2s, src, lc, { chainId: 1, owner: owners.lc1 });
+//   trusted.summaries(sums.blockSummaryRoots);
 const top = await blocks.header(trusted.number, trusted);
 ```
 
@@ -81,9 +83,9 @@ A read that times out or fails is `src`'s to retry or to throw; the readers do n
 
 ### Values
 
-Everything a reader returns is verified. Every number that can pass 2^53 is `bigint`:
-wei, gas prices, `difficulty`, nonces, chain ids (an EIP-7702 authorization's is a
-uint256); block numbers, positions, timestamps and gas are `number`.
+Everything a reader returns is verified. A value from the chain that can pass 2^53 is `bigint`:
+wei, gas prices, `difficulty`, nonces, an EIP-7702 authorization's `chainId` (a uint256);
+the `chainId` the classes and `sync` take stays a `number`; block numbers, positions, timestamps and gas are `number`.
 Hashes, addresses and byte strings are `0x` lowercase hex strings; addresses as the chain
 gives them, so the page applies EIP-55 itself. Every object keeps the raw verified bytes it
 was decoded from (`rlp`, `raw`) for the page's cache.
@@ -95,7 +97,7 @@ was decoded from (`rlp`, `raw`) for the page's cache.
 | Method | Returns | Notes |
 |---|---|---|
 | `origin()` | `{ firstBlock }` | read once, cached in the object |
-| `trust(synced, { lc1Owner, summaries, now })` | `{ trusted, behind, ended }` | what every check below ends at (`docs/blocks1.md`, *No head record*). `synced` is `sync()`'s answer. The newest finalized block the light client verified, `F`, if blocks1 holds it; else the newest `F_k` blocks1 holds (`behind` true), searched back over older lc1 finality records from `E`, the clock's epoch at `now`, with `newest_update`'s steps (`E − 2`, `E − 3`, `E − 5`, …, then bisecting). The records are verified by a light client restored from `synced.walked` (as `checkSummaries` does; `synced.client` is not touched), so "within reach" is what that client's committees can verify, back to the start of the period `sync()` walked to; a record it cannot verify, or one that is not there, is a miss. A record whose header names no execution block (a Gloas slot without a payload) is neither: the search takes the next lower epoch in its place, so the bisection's order holds. If no finality record within reach names a block blocks1 holds, the end record's last block, verified through its period record (`ended` true, app plan G1), `StaleSummaries` while `summaries` do not list that period; if there is no end record either, `Missing`. `summaries`: the `blockSummaryRoots` from `checkSummaries` (part 2 adds them to its answer) |
+| `trust(synced, { lc1Owner, summaries, now })` | `{ trusted, behind, ended }` | what every check below ends at (`docs/blocks1.md`, *No head record*). `synced` is `sync()`'s answer. The newest finalized block the light client verified, `F`, if blocks1 holds it; else the newest `F_k` blocks1 holds (`behind` true), searched back over older lc1 finality records from `E`, the clock's epoch at `now`, with `newest_update`'s steps (`E − 2`, `E − 3`, `E − 5`, …, then bisecting). Each record is verified by a light client restored afresh from `synced.walked` for that record (as `checkSummaries` does; `synced.client` and the other probes are not touched, since applying a newer record rotates a store), so "within reach" is what the walked committees can verify, back to the start of the period `sync()` walked to. A miss is a record that is not there or that the light client refuses; a record that is not the owner's SOC, or a file that is not the one it names, throws `VerifyError`, as in `sync()`. A record whose header names no execution block (a Gloas slot without a payload) is neither: the search tries the epochs below it one by one, strictly above the lower bound the bisection already knows to be a miss, and counts it as a miss once that range is used up. If no finality record within reach names a block blocks1 holds, the end record's last block, verified through its period record (`ended` true, app plan G1): `Missing` while that period is still open by the clock (up to about 27 hours after the stop), `StaleSummaries` once it is closed but `summaries` do not list it; if there is no end record either, `Missing`. `summaries`: the `blockSummaryRoots` from `checkSummaries` (part 2 adds them to its answer) |
 | `header(n, trusted)` | a `Header` | by its period record if its period is closed for the light client **and** its record is known to exist (a later period's header was read, or the end record covers it); else by walking parent hashes down from the nearest header already verified against this `Trusted` (group files for whole groups). A period whose record is known to exist but that `summaries` do not list throws `StaleSummaries`. Below the origin's `firstBlock` or above `trusted.number`: `OutOfWindow`, without reading |
 | `recent(count, trusted)` | `Header[]`, newest first | the home page: the trusted block and up to `count − 1` below it, never below `firstBlock` (fewer headers near the window's start), read in parallel, checked by parent hash |
 | `body(header)` | a `Body` | the body file, checked against `transactionsRoot`, `ommersHash` and `withdrawalsRoot`; senders recovered |
@@ -140,7 +142,7 @@ block. blocks1's lean receipts (`docs/blocks1.md`) carry no bloom: it is rebuilt
 | Method | Returns | Notes |
 |---|---|---|
 | `origin()` | `{ firstUnit, firstBlock, n0 }` | read once |
-| `head(F)` | a `Head` | `F` the light client's finalized block (`synced.state.blockNumber`; `trusted.number` when that is `null`), not `trusted.number`: tx1 lags blocks1, not the other way round. The newest head update at or below the aim `⌊(F + 1) / 64⌋ − N0`, searched back as `newest_update` (`src/addr/lookup.rs`) does: the aim, then 1, 2, 4, … below, then bisecting. Reuses the object's last head as the lower bound |
+| `head(F)` | a `Head` | `F` the light client's finalized block (`synced.state.blockNumber`), not `trusted.number`: tx1 lags blocks1, not the other way round. After Gloas the light client's state names no block number (`lc_state`), and the head is aimed from `trusted.number` instead, so a tx1 ahead of a lagging blocks1 is not used: a known limit until the Gloas light-client header is specified. The newest head update at or below the aim `⌊(F + 1) / 64⌋ − N0`, searched back as `newest_update` (`src/addr/lookup.rs`) does: the aim, then 1, 2, 4, … below, then bisecting. Reuses the object's last head as the lower bound |
 | `candidates(hash, head)` | `[{ block, position }]`, newest first | the cover's slices (descriptors cached in the object), one bucket each, a paged bucket's pages by binary search; index claims, not verified |
 | `find(hash, head, blocks1, trusted)` | `{ header, body, tx, position }`, or `{ unverified }`, or `null` | each candidate verified with blocks1, newest first: the first whose transaction hashes to `hash` and whose block lies in its slice. A candidate above `trusted.number` (tx1 is aimed from `F`, `trusted` may be an older `F_k`) is skipped and listed in `unverified` if nothing else verifies. `null` is "not in this window", not a proof of absence |
 
