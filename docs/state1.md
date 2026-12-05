@@ -106,7 +106,7 @@ may rely on the rest having been written.
 |---|---|---|
 | `block` | u64 | the block this head describes |
 | `generation_start` | u64 | `S`, the base block, a multiple of `2^generation_bits` |
-| `generation_bits` | u8 | the generation length as a power of two: 16 or 20 for a base on state1's grid, 0 for a one-off base at any block (the explorer week's, proposed, and a test's) |
+| `generation_bits` | u8 | the generation length as a power of two: 16 or 20 for a base on state1's grid, 0 for a one-off base at any block (the explorer week's, owner's decision 2026-12-05, and a test's) |
 | `bucket_bits` | u8 | 23 for the mainnet cut, 0 for the flat cut |
 | `crown_depth` | u8 | 2 for the mainnet cut, 0 for the flat cut |
 | `path_depth` | u8 | 5 for the mainnet cut (the path record ends at the children of the depth-5 node), 0 for the flat cut |
@@ -264,8 +264,8 @@ The base is built from a complete flat dump of the account trie at `S`, in key o
    resumable from the last record written (owner's rule, 2026-12-05: a job that runs
    longer than 8 hours must resume).
 
-`S` is blocks1's last block, and the week's head carries `generation_bits = 0` (proposed;
-the owner's decision 6 of the [explorer plan](explorer-follower-plan.md), pending). blocks1
+`S` is blocks1's last block, and the week's head carries `generation_bits = 0` (owner's
+decision 6 of the [explorer plan](explorer-follower-plan.md), 2026-12-05). blocks1
 ends a window only on the last block of a beacon period (blocks1.md, *Ending a window*),
 which is a multiple of `2^16` about once in 65,536 periods, so a base on state1's grid
 cannot sit at the window's end.

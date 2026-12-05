@@ -51,7 +51,10 @@ accounts already touch 43 % of the 2^23 buckets.
   of the generation length (2^16 blocks in the plan's short generation), and the plan's
   window does not end on one. Either the window ends at a multiple of 2^16 blocks, so the
   base sits on state1's grid with nothing in the format changed (proposed), or the head
-  record names a generation start off the grid, which is a format change.
+  record names a generation start off the grid, which is a format change. Settled
+  2026-12-05 the second way, which [state1.md](state1.md) specifies from the start as
+  `generation_bits = 0`, so no format changes: blocks1 ends the window on a beacon
+  period's last block, which is almost never a multiple of 2^16.
 
 B1 and B2 break the rule harder: they are a second format that disappears at full scale, which is why the plan already dropped an `eth_getProof`
 snapshot once.
@@ -197,8 +200,8 @@ A state1 generation whose base is at `E`, the window's last block, with an empty
 - **A head record** for `E`'s block hash, naming the generation, its cut depths and an
   empty cover.
 
-About **9.4 M chunks**, written once, a batch of depth 25. `E` is a multiple of 2^16 (see
-*What C gives up*).
+About **9.4 M chunks**, written once, a batch of depth 25. `E` is blocks1's last block,
+with `generation_bits = 0` (owner, 2026-12-05; see *What C gives up*).
 
 **Code.** A code record is found by its hash alone, and state1 requires that every address a
 reader computes exists. Publishing only the code of contracts the week touched (about 0.2 M
