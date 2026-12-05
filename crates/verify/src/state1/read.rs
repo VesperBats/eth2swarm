@@ -17,7 +17,9 @@ use anyhow::{Result, bail, ensure};
 /// record, and run the read again. Opening a mainnet-cut base misses five times (origin,
 /// head, three crown parts), or twice for a caller that fetches the head and the crown
 /// together once the origin names the block; a read then misses once per record on its
-/// path, and `id::path` and `id::bucket` let a caller fetch the first two of those at once.
+/// path. In the mainnet cut that path starts with the path record and the bucket, which
+/// `id::path` and `id::bucket` let a caller fetch at once; in the flat cut it starts with
+/// bucket 0, then node records.
 pub type Fetch<'a> = dyn FnMut(B256) -> Result<Vec<u8>> + 'a;
 
 /// A base a reader has opened: the block it holds state at and how it is cut.

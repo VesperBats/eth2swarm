@@ -301,7 +301,7 @@ fn a_wrong_record_on_the_path_fails_the_read() {
             opened.account(base.root, k, &mut f).unwrap();
         }
         assert!(fetched.len() >= 7, "origin, head, crown, path, bucket");
-        let (bytes, own) = tamper_positions(k);
+        let (bytes, own) = tamper_positions(k, &base.records);
         for id in base.records.keys() {
             let len = base.records[id].len();
             let mut at = vec![0, 5, len - 1];
@@ -346,11 +346,16 @@ type Bytes = HashMap<B256, Vec<usize>>;
 /// each of the four groups and the crown, the key's own slot (which the reader replaces with
 /// what it rebuilt, so a change there must not change the answer) and the one next to it
 /// (which it hashes, so a change there must fail the read).
-fn tamper_positions(k: &B256) -> (Bytes, Vec<(B256, usize)>) {
+fn tamper_positions(k: &B256, records: &HashMap<B256, Vec<u8>>) -> (Bytes, Vec<(B256, usize)>) {
     let n = super::trie::nibbles(k);
     let (mut bytes, mut own) = (Bytes::new(), Vec::new());
     // A path record: 5 header bytes, the 4-byte prefix, then 4 × 16 references.
     let path = id::path(CHAIN, S, bucket_of(k) >> 3);
+    assert_eq!(
+        records[&path].len(),
+        9 + 32 * 64,
+        "the path record's layout"
+    );
     let t = (bucket_of(k) & 7) as usize;
     let slot = |l: usize, i: usize| 9 + 32 * (16 * l + i) + 31;
     for l in 0..3 {
@@ -372,6 +377,12 @@ fn tamper_positions(k: &B256) -> (Bytes, Vec<(B256, usize)>) {
         .find(|p| crown_nibbles(*p).contains(&(n[0] as usize)))
         .unwrap();
     let crown = id::crown(CHAIN, S, part);
+    let width = crown_nibbles(part).len();
+    assert_eq!(
+        records[&crown].len(),
+        6 + 32 * 16 * width,
+        "the crown's layout"
+    );
     let first = crown_nibbles(part).start;
     let at = |m: usize| 6 + 32 * (16 * (n[0] as usize - first) + m) + 31;
     own.push((crown, at(n[1] as usize)));
@@ -380,6 +391,30 @@ fn tamper_positions(k: &B256) -> (Bytes, Vec<(B256, usize)>) {
         .or_default()
         .extend([at(n[1] as usize), at(n[1] as usize ^ 1)]);
     (bytes, own)
+}
+
+#[test]
+fn halves_split_a_bucket_at_its_sixth_nibble() {
+    use super::build::halves;
+    // Bucket 0x091a57 (0x1234ae >> 1): keys 0x1234ae… (sixth nibble 0xe) and 0x1234af… (0xf).
+    let b = 0x09_1a57u32;
+    let key = |sixth: u8, rest: u8| {
+        let mut k = B256::repeat_byte(rest);
+        k.0[..3].copy_from_slice(&[0x12, 0x34, 0xa0 | sixth]);
+        k
+    };
+    assert_eq!(bucket_of(&key(0xe, 0)), b);
+    let all = with_accounts(&[key(0xe, 1), key(0xe, 2), key(0xf, 3)], 0);
+    let h = halves(Cut::Mainnet, b, &all);
+    assert_eq!(h[0].0, vec![1, 2, 3, 4, 0xa, 0xe]);
+    assert_eq!(h[1].0, vec![1, 2, 3, 4, 0xa, 0xf]);
+    assert_eq!((h[0].1.len(), h[1].1.len()), (2, 1));
+    // Either half empty.
+    let h = halves(Cut::Mainnet, b, &all[2..]);
+    assert_eq!((h[0].1.len(), h[1].1.len()), (0, 1));
+    let h = halves(Cut::Mainnet, b, &all[..2]);
+    assert_eq!((h[0].1.len(), h[1].1.len()), (2, 0));
+    assert_eq!(halves(Cut::Flat, 0, &all)[0].1.len(), 3);
 }
 
 #[test]
@@ -392,7 +427,11 @@ fn an_honest_leaf_record_below_an_extension_reads() {
     let mut b = a;
     b.0[2] ^= 0x01; // bit 23: the other depth-6 node of the same bucket
     let mut accounts = with_accounts(&keys_under(&a, 24, 150, 7), 0);
-    let few = with_accounts(&keys_under(&b, 40, 3, 8), 500);
+    let mut keys = keys_under(&b, 40, 3, 8);
+    for (i, k) in keys.iter_mut().enumerate() {
+        k.0[5] = (k.0[5] & 0x0f) | ((i as u8) << 4); // nibble 10 differs: a branch at depth 10
+    }
+    let few = with_accounts(&keys, 500);
     accounts.extend(few.clone());
     let base = mainnet(&accounts, &[], &[]);
     assert!(base.splits >= 1);
@@ -403,7 +442,7 @@ fn an_honest_leaf_record_below_an_extension_reads() {
         assert_eq!(base.read(k).unwrap().as_ref(), Some(acct));
         assert_eq!(base.read(&neighbour(k)).unwrap(), None);
     }
-    // A key of the same half that leaves the extension at nibble 7.
+    // A key of the same half that leaves the extension at nibble 6, its first.
     let mut off = b;
     off.0[3] ^= 0x10;
     assert_eq!(base.read(&off).unwrap(), None);
