@@ -16,6 +16,26 @@ use anyhow::{Result, bail, ensure};
 /// record at a time, and takes no callback.
 pub type Fetch<'a> = dyn FnMut(B256) -> Result<Vec<u8>> + 'a;
 
+/// The records of a read rebuild another root than the state root: one of them is wrong, and
+/// nothing says which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RootMismatch {
+    pub rebuilt: B256,
+    pub state_root: B256,
+}
+
+impl std::fmt::Display for RootMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "state1: the records rebuild root {}, not the state root {}",
+            self.rebuilt, self.state_root
+        )
+    }
+}
+
+impl std::error::Error for RootMismatch {}
+
 /// A base a reader has opened: the block it holds state at and how it is cut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Base {
@@ -84,10 +104,13 @@ impl Base {
             Cut::Flat => self.flat(key, &k, fetch)?,
             Cut::Mainnet => self.mainnet(key, &k, fetch)?,
         };
-        ensure!(
-            root == state_root,
-            "state1: the records rebuild root {root}, not the state root {state_root}"
-        );
+        if root != state_root {
+            return Err(RootMismatch {
+                rebuilt: root,
+                state_root,
+            }
+            .into());
+        }
         Ok(found)
     }
 

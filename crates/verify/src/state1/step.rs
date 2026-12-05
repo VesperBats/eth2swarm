@@ -6,8 +6,10 @@
 //!
 //! Two steps, as in docs/state1.md, *Reading an account*:
 //! - [`OpenBase`]: the origin, the head of the origin's block and the crown, giving a
-//!   [`Base`]. The caller then verifies header `base.origin.block` and checks its hash is
-//!   `base.origin.block_hash`; that header's state root is what the read proves against.
+//!   [`Base`]. The caller verifies header `origin.block` and checks its hash is
+//!   `origin.block_hash` (docs/state1.md, step 1): as soon as the origin is fed, since it
+//!   names both (`next` then asks for the head), or once the base is open. That header's
+//!   state root is what the read proves against.
 //! - [`StateRead`]: one account, or its absence, at that state root.
 //!
 //! A step keeps only the records it asked for, and runs the reader of [`super::read`] over
@@ -18,12 +20,21 @@
 //! arrival (a node record against the reference its parent holds, a record's own format) is
 //! refused by the `feed` that brings it. The records on the path from the bucket up are
 //! checked together, by the root they rebuild, when the last one arrives: nothing is
-//! answered before that. A record refused on arrival is not kept, so the caller may fetch it
-//! again elsewhere and feed that; a root that does not match cannot say which record was
-//! wrong, so that read is over and starts again from other sources.
+//! answered before that.
+//!
+//! A refusal is one of two kinds, which [`read_over`] tells apart:
+//! - A record refused on arrival is not kept: the caller may fetch it again elsewhere and
+//!   feed that copy.
+//! - A rebuilt root that does not match the state root cannot say which record was wrong.
+//!   The read is over: the step drops every record it holds, and `next` starts again from
+//!   the first, which the caller fetches from other sources.
+//!
+//! Each step runs the read from its first record, so a read of n records runs it about 2n
+//! times; reads are short (the mainnet cut's open is five records, a read seven to about
+//! fifteen), so this is kept simple.
 
 use super::account::Account;
-use super::read::Base;
+use super::read::{Base, RootMismatch};
 use super::records::MAX_RECORD;
 use alloy_primitives::{B256, keccak256};
 use anyhow::{Result, bail, ensure};
@@ -94,11 +105,22 @@ impl Fed {
         }
         self.records.insert(id, payload);
         if let Err(e) = next(self) {
-            self.records.remove(&id);
+            if read_over(&e) {
+                self.records.clear();
+            } else {
+                self.records.remove(&id);
+            }
             return Err(e);
         }
         Ok(())
     }
+}
+
+/// Whether an error of `feed` ends the read: the records rebuild another root. The step has
+/// dropped its records, and `next` asks for the first again. Any other refusal concerns the
+/// record just fed, which was not kept.
+pub fn read_over(e: &anyhow::Error) -> bool {
+    e.is::<RootMismatch>()
 }
 
 /// Opening a base, step by step ([`Base::open`]).

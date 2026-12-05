@@ -579,20 +579,30 @@ fn the_step_api_reads_what_the_callback_reads() {
         };
         match read.feed(id, bad[&id].clone()) {
             Ok(()) => fed.push(id),
-            Err(_) => break id,
+            Err(e) => {
+                assert!(super::step::read_over(&e), "{e}");
+                break id;
+            }
         }
     };
     assert_eq!(fed.len() + 1 + 5, asked, "refused on the last record");
     assert_eq!(*fetched.last().unwrap(), refused);
-    // The root cannot say which record was wrong: the honest last record is refused too,
-    // and the read starts over.
-    assert!(read.feed(refused, base.records[&refused].clone()).is_err());
+    // The root cannot say which record was wrong: the read is over, its records dropped,
+    // and it starts again from the first.
+    let mut again = StateRead::new(base_of(&base), base.root, k);
+    assert_eq!(read.next().unwrap(), again.next().unwrap());
+    while let Need::Record(id) = read.next().unwrap() {
+        read.feed(id, base.records[&id].clone()).unwrap();
+        again.feed(id, base.records[&id].clone()).unwrap();
+    }
+    assert_eq!(read.next().unwrap(), Need::Done(base.read(&k).unwrap()));
     // A record refused on arrival is not kept: the honest one fed next is taken.
     let mut read = StateRead::new(base_of(&base), base.root, k);
     let Need::Record(first) = read.next().unwrap() else {
         panic!("the path record first")
     };
-    assert!(read.feed(first, vec![0; 10]).is_err());
+    let err = read.feed(first, vec![0; 10]).unwrap_err();
+    assert!(!super::step::read_over(&err), "{err}");
     read.feed(first, base.records[&first].clone()).unwrap();
     while let Need::Record(id) = read.next().unwrap() {
         read.feed(id, base.records[&id].clone()).unwrap();
