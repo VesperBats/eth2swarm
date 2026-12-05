@@ -213,3 +213,49 @@ pub unsafe extern "C" fn addr1_spill_page(
         json_out(entries_json(&e))
     })())
 }
+
+/// Two pages of one spill file of a record of a slice (its descriptor's payload), each a leaf
+/// checked against the file already, `lower` before `upper` in the file (`upper_last` 1 for
+/// the file's last page, `adjacent` 1 for the page after `lower`): the checks across pages a
+/// reader of a few pages makes ([`read::spill_pages`]). `null`, or the error.
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn addr1_spill_pages(
+    slice_ptr: *const u8,
+    slice_len: usize,
+    lower_ptr: *const u8,
+    lower_len: usize,
+    upper_ptr: *const u8,
+    upper_len: usize,
+    upper_last: u8,
+    adjacent: u8,
+) -> i32 {
+    finish((|| {
+        // SAFETY: the caller's inputs.
+        let s = read::slice_record(unsafe { input(slice_ptr, slice_len) })?;
+        read::spill_pages(
+            &s,
+            unsafe { input(lower_ptr, lower_len) },
+            unsafe { input(upper_ptr, upper_len) },
+            upper_last != 0,
+            adjacent != 0,
+        )?;
+        json_out(Value::Null)
+    })())
+}
+
+/// A spill file's entry count, `count` from its record, against its `pages` and the `seen`
+/// entries of the pages read so far (`all_read` 1: every page): [`read::spill_count`]. `null`,
+/// or the error.
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn addr1_spill_count(count: u64, pages: u64, seen: u64, all_read: u8) -> i32 {
+    finish((|| {
+        read::spill_count(count, pages, seen, all_read != 0)?;
+        json_out(Value::Null)
+    })())
+}

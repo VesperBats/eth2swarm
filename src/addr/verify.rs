@@ -8,8 +8,8 @@ use anyhow::{Context, Result, ensure};
 use super::layout::{
     AddressRecord, BucketBody, BucketRecord, Entries, Entry, HeadRecord, MAX_FILE, PAGE_SIZE,
     SliceRecord, SpillPageCheck, bucket_id, bucket_pages_file, decode_bucket_page,
-    decode_spill_page, head_id, held_first_block, last_block, origin_id, pages, slice_id,
-    spill_file, spill_page,
+    decode_spill_page, head_id, last_block, origin_id, pages, slice_id, spill_file, spill_page,
+    spill_page_content, spill_pages_follow,
 };
 use super::slice::{SliceId, resolve_after};
 use crate::accumulator::{Tree, depth_for};
@@ -18,6 +18,7 @@ use crate::swarm::file::{
     CachedChunks, ChunkSource, file_reference, file_span, read_leaf, read_leaves,
 };
 use crate::swarm::soc::{self, soc_address};
+use ethswarm_verify::addr::read;
 
 /// The largest spill file read whole (one `GET /bytes`); a larger one is read page by page
 /// through its chunk tree. `ETH2SWARM_ADDR_WHOLE_FILE_BYTES` lowers it, a test hook.
@@ -86,11 +87,9 @@ pub async fn newest_spill_pages<S: ChunkSource>(
         let page = read_leaf(&src, *spill_ref, i).await?;
         let es = spill_page(&page, first, last, i + 1 == pages)?;
         if let Some(newer) = out.last() {
-            let e = es.last().unwrap();
-            ensure!(
-                (e.block, e.slot) < (newer.block, newer.slot),
-                "spill file {spill_ref}: entries not ascending across pages"
-            );
+            // The browser's check across pages, on adjacent pages.
+            spill_pages_follow(spill_page_content(&es), *es.last().unwrap(), *newer, true)
+                .with_context(|| format!("spill file {spill_ref}"))?;
         }
         out.extend(es.into_iter().rev());
     }
@@ -135,29 +134,15 @@ impl IndexReader {
     /// The descriptor of slice `s` in an index from unit `first_unit` (the head's): it must
     /// start where that index makes it start.
     pub async fn slice(&self, s: SliceId, first_unit: u64) -> Result<SliceRecord> {
-        let rec = SliceRecord::decode(
+        // The browser's check (`ethswarm_verify::addr::read`).
+        read::slice(
+            s,
+            first_unit,
             &self
                 .soc(slice_id(self.chain_id, s.0, s.1))
                 .await
                 .with_context(|| format!("reading slice ({}, {})", s.0, s.1))?,
-        )?;
-        ensure!(
-            (rec.level, rec.index) == s,
-            "slice ({}, {}) holds the record of ({}, {})",
-            s.0,
-            s.1,
-            rec.level,
-            rec.index
-        );
-        let first = held_first_block(s.0, s.1, first_unit);
-        ensure!(
-            rec.first_block == first,
-            "slice ({}, {}) starts at block {}, the index makes it start at {first}",
-            s.0,
-            s.1,
-            rec.first_block
-        );
-        Ok(rec)
+        )
     }
 
     /// Bucket `k` of the slice `rec` describes: its payload (for `buckets_root`) and its record.
@@ -167,16 +152,7 @@ impl IndexReader {
             .soc(bucket_id(self.chain_id, s.0, s.1, k))
             .await
             .with_context(|| format!("reading bucket {k} of slice ({}, {})", s.0, s.1))?;
-        let b = BucketRecord::decode(&payload, rec.first_block)?;
-        ensure!(
-            (b.level, b.index, b.bucket) == (s.0, s.1, k),
-            "bucket {k} of slice ({}, {}) holds bucket {} of ({}, {})",
-            s.0,
-            s.1,
-            b.bucket,
-            b.level,
-            b.index
-        );
+        let b = read::bucket_record(rec, &payload, k)?;
         Ok((payload, b))
     }
 

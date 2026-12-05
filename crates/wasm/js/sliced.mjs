@@ -125,7 +125,8 @@ export class SlicedIndex {
     if (!wire) throw new Missing(`the root chunk of ${what} (${ref}) is not there`);
     const span = this.e2s.checkedFileChunk(wire, root).span;
     const count = Number((span + 4095n) / 4096n);
-    if (span === 0n || (pages !== null && count !== pages)) {
+    if (span === 0n) throw new VerifyError(`${what} (${ref}) is empty`);
+    if (pages !== null && count !== pages) {
       throw new VerifyError(`${what} (${ref}) is ${span} bytes, its record says ${pages} pages`);
     }
     return { root, pages: count };

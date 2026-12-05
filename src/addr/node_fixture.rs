@@ -5,11 +5,16 @@
 //! The index starts at unit 5 (block 320); heads 0 to 4 announce 6 to 10 units (up to block
 //! 639). The newest head reads slices (1, 4) and (3, 0). Address `busy` appears in every
 //! block, 20 times, so its records are spilled to files of several pages; `quiet` a few
-//! times; 400 more addresses once each, in one bucket per slice, which makes the buckets of
-//! (3, 0) and (1, 2) paged.
+//! times; `late` twice, in (1, 4) only; 400 more addresses once each, in one bucket per slice,
+//! which makes the buckets of (3, 0) and (1, 2) paged.
+//!
+//! Four forged indexes, each under an owner of its own and without the 400 (so every bucket is
+//! inline), are as the reader must refuse them: `busy`'s spill file in (3, 0) with its first
+//! two pages swapped, its record stating one entry more, or fewer entries than the file has
+//! pages; and (1, 4) detecting other roles than (3, 0).
 //!
 //! Format: `count (u32 LE)`, then per chunk `address ‖ length (u32 LE) ‖ wire`, then `length
-//! (u32 LE) ‖` JSON with the owner, the addresses and their entries, newest first.
+//! (u32 LE) ‖` JSON with the owners, the addresses and their entries, newest first.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,12 +24,14 @@ use serde_json::json;
 
 use super::detect::{Appearance, role};
 use super::layout::{
-    HeadRecord, UNIT_BLOCKS, bucket_id, head_id, held_first_block, last_block, origin_id, slice_id,
+    BucketBody, BucketRecord, Entries, HeadRecord, PAGE_SIZE, UNIT_BLOCKS, bucket_id, head_id,
+    held_first_block, last_block, origin_id, slice_id,
 };
-use super::slice::build_forced;
+use super::slice::{BuiltSlice, SliceId, build_forced, fingerprint};
 use crate::swarm::file::{chunk_wire, file_tree};
 use crate::swarm::soc::{sign, soc_address};
 use ethswarm_verify::addr::read::slices;
+use ethswarm_verify::file::file_reference;
 
 const FIRST_UNIT: u64 = 5;
 const N0: u64 = 6;
@@ -36,10 +43,114 @@ fn block_hash(n: u64) -> B256 {
     keccak256(format!("block-{n}"))
 }
 
+/// What a forged index changes.
+#[derive(Clone, Copy, PartialEq)]
+enum Forge {
+    None,
+    Swapped,
+    CountUp,
+    CountLow,
+    Roles,
+}
+
+/// `busy`'s record in the one bucket of slice `built`, changed as `forge` says.
+fn forge_busy(built: &mut BuiltSlice, busy: Address, forge: Forge) {
+    let base = built.record.first_block;
+    let mut b = BucketRecord::decode(&built.buckets[0], base).unwrap();
+    let BucketBody::Inline(records) = &mut b.body else {
+        panic!("a forged index's buckets are inline")
+    };
+    let fp = fingerprint(&keccak256(busy));
+    let rec = records.iter_mut().find(|r| r.fp == fp).unwrap();
+    let Entries::Spilled { count, spill_ref } = &mut rec.entries else {
+        panic!("busy is spilled")
+    };
+    match forge {
+        Forge::Swapped => {
+            let file = &built.files.iter().find(|f| f.0 == *spill_ref).unwrap().1;
+            let pages: Vec<&[u8]> = file.chunks(PAGE_SIZE).collect();
+            assert_eq!(pages.len(), 3);
+            let swapped = [pages[1], pages[0], pages[2]].concat();
+            *spill_ref = file_reference(&swapped);
+            built.files.push((*spill_ref, swapped));
+        }
+        Forge::CountUp => *count += 1,
+        Forge::CountLow => *count = 2,
+        Forge::None | Forge::Roles => unreachable!(),
+    }
+    built.buckets[0] = b.encode();
+}
+
+/// The index of `apps` signed by `owner`, as `forge` says, into `chunks`; the slices whose
+/// buckets are paged.
+fn publish(
+    owner: &PrivateKeySigner,
+    apps: &[Appearance],
+    forge: Forge,
+    busy: Address,
+    chunks: &mut BTreeMap<B256, Vec<u8>>,
+) -> Vec<[u32; 2]> {
+    let soc = |id: B256, payload: Vec<u8>, chunks: &mut BTreeMap<B256, Vec<u8>>| {
+        let s = sign(owner, id, payload).unwrap();
+        chunks.insert(soc_address(&id, &owner.address()), s.wire());
+    };
+    let heads: Vec<HeadRecord> = (0..HEADS)
+        .map(|n| {
+            let units = N0 + n;
+            HeadRecord {
+                first_unit: FIRST_UNIT,
+                units,
+                last_block_hash: block_hash(units * UNIT_BLOCKS - 1),
+                last_block_timestamp: 1_000 + units,
+                pending: vec![],
+            }
+        })
+        .collect();
+    let every: BTreeSet<SliceId> = heads.iter().flat_map(slices).collect();
+    let mut paged = Vec::new();
+    for s in &every {
+        let (lo, hi) = (held_first_block(s.0, s.1, FIRST_UNIT), last_block(s.0, s.1));
+        let held: Vec<_> = apps
+            .iter()
+            .filter(|a| (lo..=hi).contains(&a.block))
+            .copied()
+            .collect();
+        let roles = if forge == Forge::Roles && *s == (1, 4) {
+            ROLES & !role::BLOCK
+        } else {
+            ROLES
+        };
+        let mut built = build_forced(*s, FIRST_UNIT, &held, block_hash(hi), roles, 1).unwrap();
+        if !matches!(forge, Forge::None | Forge::Roles) && *s == (3, 0) {
+            forge_busy(&mut built, busy, forge);
+        }
+        for (_, f) in &built.files {
+            file_tree(f, &mut |a, span, p| {
+                chunks.insert(a, chunk_wire(span, p));
+                Ok(())
+            })
+            .unwrap();
+        }
+        if built.paged > 0 {
+            paged.push([s.0 as u32, s.1]);
+        }
+        for (k, payload) in built.buckets.into_iter().enumerate() {
+            soc(bucket_id(1, s.0, s.1, k as u32), payload, chunks);
+        }
+        soc(slice_id(1, s.0, s.1), built.record.encode(), chunks);
+    }
+    soc(origin_id(1), heads[0].encode(), chunks);
+    for (n, h) in heads.iter().enumerate() {
+        soc(head_id(1, n as u64), h.encode(), chunks);
+    }
+    paged
+}
+
 fn fixture() -> Vec<u8> {
     let owner = PrivateKeySigner::from_bytes(&B256::repeat_byte(8)).unwrap();
     let busy = Address::repeat_byte(0xb1);
     let quiet = Address::repeat_byte(0x9e);
+    let late = Address::repeat_byte(0x1a);
     let first = FIRST_UNIT * UNIT_BLOCKS;
     let last = (N0 + HEADS - 1) * UNIT_BLOCKS - 1;
 
@@ -63,6 +174,15 @@ fn fixture() -> Vec<u8> {
             roles: role::WORD,
         });
     }
+    for block in [600, last] {
+        apps.push(Appearance {
+            block,
+            slot: 5,
+            address: late,
+            roles: role::TO,
+        });
+    }
+    let forged_apps = apps.clone();
     // Once each, in the slice (3, 0) (blocks 320 to 511) and the slice (1, 2) (320 to 383).
     for i in 0..400u64 {
         apps.push(Appearance {
@@ -74,50 +194,20 @@ fn fixture() -> Vec<u8> {
     }
 
     let mut chunks: BTreeMap<B256, Vec<u8>> = BTreeMap::new();
-    let soc = |id: B256, payload: Vec<u8>, chunks: &mut BTreeMap<B256, Vec<u8>>| {
-        let s = sign(&owner, id, payload).unwrap();
-        chunks.insert(soc_address(&id, &owner.address()), s.wire());
-    };
-    let heads: Vec<HeadRecord> = (0..HEADS)
-        .map(|n| {
-            let units = N0 + n;
-            HeadRecord {
-                first_unit: FIRST_UNIT,
-                units,
-                last_block_hash: block_hash(units * UNIT_BLOCKS - 1),
-                last_block_timestamp: 1_000 + units,
-                pending: vec![],
-            }
-        })
-        .collect();
-    let every: BTreeSet<_> = heads.iter().flat_map(slices).collect();
-    let mut paged = Vec::new();
-    for s in &every {
-        let (lo, hi) = (held_first_block(s.0, s.1, FIRST_UNIT), last_block(s.0, s.1));
-        let held: Vec<_> = apps
-            .iter()
-            .filter(|a| (lo..=hi).contains(&a.block))
-            .copied()
-            .collect();
-        let built = build_forced(*s, FIRST_UNIT, &held, block_hash(hi), ROLES, 1).unwrap();
-        for (_, f) in &built.files {
-            file_tree(f, &mut |a, span, p| {
-                chunks.insert(a, chunk_wire(span, p));
-                Ok(())
-            })
-            .unwrap();
-        }
-        if built.paged > 0 {
-            paged.push([s.0 as u32, s.1]);
-        }
-        for (k, payload) in built.buckets.into_iter().enumerate() {
-            soc(bucket_id(1, s.0, s.1, k as u32), payload, &mut chunks);
-        }
-        soc(slice_id(1, s.0, s.1), built.record.encode(), &mut chunks);
-    }
-    soc(origin_id(1), heads[0].encode(), &mut chunks);
-    for (n, h) in heads.iter().enumerate() {
-        soc(head_id(1, n as u64), h.encode(), &mut chunks);
+    let paged = publish(&owner, &apps, Forge::None, busy, &mut chunks);
+    let mut forged = serde_json::Map::new();
+    for (k, (name, forge)) in [
+        ("swapped", Forge::Swapped),
+        ("countUp", Forge::CountUp),
+        ("countLow", Forge::CountLow),
+        ("roles", Forge::Roles),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let o = PrivateKeySigner::from_bytes(&B256::repeat_byte(10 + k as u8)).unwrap();
+        publish(&o, &forged_apps, forge, busy, &mut chunks);
+        forged.insert(name.into(), o.address().to_string().to_lowercase().into());
     }
 
     let newest_first = |a: Address| {
@@ -132,6 +222,8 @@ fn fixture() -> Vec<u8> {
         "roles": ROLES,
         "busy": { "address": busy.to_string().to_lowercase(), "entries": newest_first(busy) },
         "quiet": { "address": quiet.to_string().to_lowercase(), "entries": newest_first(quiet) },
+        "late": { "address": late.to_string().to_lowercase(), "entries": newest_first(late) },
+        "forged": forged,
         "once": Address::from_word(keccak256(7u64.to_be_bytes())).to_string().to_lowercase(),
         "absent": Address::repeat_byte(0x55).to_string().to_lowercase(),
         "paged": paged,

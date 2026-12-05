@@ -401,32 +401,13 @@ impl SpillPageCheck {
             page.len()
         );
         let entries = spill_page(page, self.first, self.last, last_page)?;
-        let content = 6 + entries_len(&entries, entries[0].block);
+        let content = spill_page_content(&entries);
         if let Some((prev_content, e)) = self.prev {
-            let next = entries[0];
-            ensure!(
-                (e.block, e.slot) < (next.block, next.slot),
-                "spill entries not ascending across pages {} and {}",
-                self.page - 1,
-                self.page
-            );
-            ensure!(
-                prev_content + entries_len(std::slice::from_ref(&next), e.block) > PAGE_SIZE,
-                "spill file not canonically encoded: page {} ends early",
-                self.page - 1
-            );
+            spill_pages_follow(prev_content, e, entries[0], true)
+                .with_context(|| format!("spill pages {} and {}", self.page - 1, self.page))?;
         }
         let seen = self.seen + entries.len() as u64;
-        ensure!(
-            seen <= self.count,
-            "spill file holds more than the {} entries the record states",
-            self.count
-        );
-        ensure!(
-            !last_page || seen == self.count,
-            "spill file holds {seen} entries, the record states {}",
-            self.count
-        );
+        spill_count(self.count, self.pages, seen, last_page)?;
         self.prev = Some((content, *entries.last().expect("a page has entries")));
         self.seen = seen;
         self.page += 1;
@@ -437,6 +418,54 @@ impl SpillPageCheck {
     pub fn done(&self) -> bool {
         self.page == self.pages
     }
+}
+
+/// The entry count of a spill file's record against the file's `pages` (each holds one
+/// entry at least) and the `seen` entries of the pages read so far: never more than the
+/// count, and the count once `all_read`.
+pub fn spill_count(count: u64, pages: u64, seen: u64, all_read: bool) -> Result<()> {
+    ensure!(
+        pages <= count,
+        "spill file of {pages} pages for the {count} entries the record states"
+    );
+    ensure!(
+        seen <= count,
+        "spill file holds more than the {count} entries the record states"
+    );
+    ensure!(
+        !all_read || seen == count,
+        "spill file holds {seen} entries, the record states {count}"
+    );
+    Ok(())
+}
+
+/// The bytes a spill page with `entries` (ascending, not empty) fills before its padding.
+pub fn spill_page_content(entries: &[Entry]) -> usize {
+    6 + entries_len(entries, entries[0].block)
+}
+
+/// Two pages of one spill file, a lower one (its content length, [`spill_page_content`], and
+/// its last entry) and a higher one (its first entry): the entries ascend from the one to the
+/// other, and when the pages are `adjacent`, the lower page ends where the writer's greedy
+/// fill ends it (the higher page's first entry did not fit on it). [`SpillPageCheck`] makes
+/// this check for every pair; a reader that reads a few pages makes it for those it reads.
+pub fn spill_pages_follow(
+    lower_content: usize,
+    lower_last: Entry,
+    upper_first: Entry,
+    adjacent: bool,
+) -> Result<()> {
+    ensure!(
+        (lower_last.block, lower_last.slot) < (upper_first.block, upper_first.slot),
+        "spill entries not ascending across pages"
+    );
+    ensure!(
+        !adjacent
+            || lower_content + entries_len(std::slice::from_ref(&upper_first), lower_last.block)
+                > PAGE_SIZE,
+        "spill file not canonically encoded: a page ends early"
+    );
+    Ok(())
 }
 
 /// One spill page of a slice whose blocks are `first..=last`, read on its own (a client
@@ -1438,7 +1467,12 @@ mod tests {
         let refit: Vec<&[u8]> = std::iter::once(&short[..])
             .chain(rest.chunks(PAGE_SIZE))
             .collect();
-        refused(&refit, 3000, PAGE_SIZE + rest.len(), "page 0 ends early");
+        refused(
+            &refit,
+            3000,
+            PAGE_SIZE + rest.len(),
+            "pages 0 and 1: spill file not canonically encoded: a page ends early",
+        );
         // A padded last page, and a last page the span disagrees with.
         let mut padded = pages[2].to_vec();
         padded.resize(PAGE_SIZE, 0);

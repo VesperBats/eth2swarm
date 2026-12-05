@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { load, bytes, hex, VerifyError } from '../e2s.mjs';
-import { Addr1, Missing, ROLES } from '../addr1.mjs';
+import { Addr1, Missing, ROLES, merge } from '../addr1.mjs';
 import { searchSorted } from '../sliced.mjs';
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -155,7 +155,7 @@ const socAddress = (kind, { n = 0, level = 0, index = 0, bucket = 0 } = {}) => {
   return hex(e2s.socAddress(id, meta.owner));
 };
 
-const reader = (opts) => new Addr1(e2s, source(opts), { chainId: 1, owner: meta.owner });
+const reader = (opts, owner = meta.owner) => new Addr1(e2s, source(opts), { chainId: 1, owner });
 
 test('the origin and the newest head', async () => {
   const r = reader();
@@ -217,6 +217,9 @@ test('every entry, newest first, page by page', async () => {
     more: false,
   });
   await assert.rejects(r.entries(meta.busy.address, head, { limit: 0 }), TypeError);
+  for (const before of [{ block: 400 }, { block: '400', slot: 1 }, { slot: 1 }]) {
+    await assert.rejects(r.entries(meta.busy.address, head, { before }), TypeError);
+  }
 });
 
 test('a page deep in a spill file is found by a binary search, not a walk', async () => {
@@ -264,4 +267,79 @@ test('forged records are refused', async () => {
       tamper,
     );
   }
+});
+
+test('a full page at the end of the entries: more, then an empty page', async () => {
+  const r = reader();
+  const head = await r.head(LAST);
+  assert.deepEqual(head.slices, [
+    [1, 4],
+    [3, 0],
+  ]);
+  // Both of `late`'s entries are in (1, 4): the page is full there, (3, 0) is left to read.
+  const page = await r.entries(meta.late.address, head, { limit: 2 });
+  assert.deepEqual(page.entries, meta.late.entries);
+  assert.equal(page.more, true);
+  const next = await r.entries(meta.late.address, head, { before: page.entries.at(-1), limit: 2 });
+  assert.deepEqual(next, { entries: [], firstBlock: 320, roles: meta.roles, more: false });
+});
+
+test('an older slice is read from its spill file\'s last page, without a search', async () => {
+  const head = await reader().head(LAST);
+  const head30 = await reader().head(LAST - 2 * 64);
+  // The pages of (3, 0)'s spill file other than its last: what a search deep in it reads
+  // that reading its newest entry does not.
+  const newest = [];
+  await reader({ seen: newest }).entries(meta.busy.address, head30, { limit: 1 });
+  const deep = [];
+  const at330 = meta.busy.entries.find((e) => e.block === 330);
+  await reader({ seen: deep }).entries(meta.busy.address, head30, { before: at330, limit: 1 });
+  const others = new Set(deep.filter((a) => !newest.includes(a)));
+  assert.equal(others.size, 2, 'pages 0 and 1');
+  // A page that starts at the oldest entry of (1, 4) and goes on into (3, 0): `before` lies
+  // past (3, 0), whose entries are read from its last page.
+  const at = meta.busy.entries.findIndex((e) => e.block === 511);
+  const seen = [];
+  const page = await reader({ seen }).entries(meta.busy.address, head, { before: meta.busy.entries[at - 1], limit: 3 });
+  assert.deepEqual(page.entries, meta.busy.entries.slice(at, at + 3));
+  assert.deepEqual(
+    seen.filter((a) => others.has(a)),
+    [],
+  );
+});
+
+test('a forged spill file or record is refused', async () => {
+  const f = meta.forged;
+  const all = async (owner, opts = {}) => {
+    const r = reader({}, owner);
+    return r.entries(meta.busy.address, await r.head(LAST), { limit: 10_000, ...opts });
+  };
+  // Its pages swapped: the walk meets them out of order, from the last page and from where a
+  // search starts it. (Only the pages read are checked: a search that never reaches page 0
+  // cannot see it.)
+  await assert.rejects(all(f.swapped), (e) => e instanceof VerifyError && /not ascending/.test(e.message));
+  const deep = meta.busy.entries.find((e) => e.block === 330);
+  await assert.rejects(all(f.swapped, { before: deep }), (e) => e instanceof VerifyError && /not ascending/.test(e.message));
+  // One entry more than the file holds: found once every page is read.
+  await assert.rejects(all(f.countUp), (e) => e instanceof VerifyError && /holds 3840 entries, the record states 3841/.test(e.message));
+  const r = reader({}, f.countUp);
+  const first = await r.entries(meta.busy.address, await r.head(LAST - 2 * 64), { limit: 5 });
+  assert.equal(first.entries.length, 5, 'a few pages read: not refused yet');
+  // Fewer entries than the file has pages, and more read than it states.
+  await assert.rejects(all(f.countLow, { limit: 1, before: deep }), (e) => e instanceof VerifyError && /3 pages for the 2 entries/.test(e.message));
+  // Slices that detect different roles.
+  await assert.rejects(all(f.roles), (e) => e instanceof VerifyError && /different roles/.test(e.message));
+  // The well-formed index under the same reader code passes all of it.
+  assert.equal((await all(meta.owner)).entries.length, meta.busy.entries.length);
+});
+
+test('streams merged newest first, as on a fingerprint collision', async () => {
+  const stream = async function* (list) {
+    yield* list.map(([block, slot]) => ({ block, slot }));
+  };
+  const out = [];
+  for await (const e of merge([stream([[9, 1], [5, 2], [5, 0]]), stream([[9, 0], [7, 3], [5, 1]]), stream([])])) {
+    out.push([e.block, e.slot]);
+  }
+  assert.deepEqual(out, [[9, 1], [9, 0], [7, 3], [5, 2], [5, 1], [5, 0]]);
 });

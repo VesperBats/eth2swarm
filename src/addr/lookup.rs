@@ -9,7 +9,7 @@ use super::fetch::{Traces, fetch_appearances};
 use super::layout::{
     AddressRecord, Entries, Entry, HeadRecord, MAX_UNITS, SliceRecord, UNIT_BLOCKS,
 };
-use super::slice::{SliceId, bucket_of, fingerprint, resolve_after};
+use super::slice::{SliceId, bucket_of, resolve_after};
 use super::verify::IndexReader;
 
 /// The newest existing update in `0..=aim`, by `exists(n)` (`Ok(Err(reason))` for a miss):
@@ -203,11 +203,10 @@ pub async fn address_records(
     rec: &SliceRecord,
     h: &B256,
 ) -> Result<(Vec<AddressRecord>, u64)> {
-    let fp = fingerprint(h);
     let (_, records, files) = r
         .bucket_records(rec, bucket_of(h, rec.bucket_count))
         .await?;
-    Ok((records.into_iter().filter(|x| x.fp == fp).collect(), files))
+    Ok((ethswarm_verify::addr::read::records_of(records, h), files))
 }
 
 /// The entries of the address with hash `h` in slice `s` of an index from unit `first_unit`,

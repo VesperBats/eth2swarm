@@ -67,51 +67,54 @@ export class Addr1 extends SlicedIndex {
     return { s, records };
   }
 
-  /** Page `i` of a spill file of slice `s`, `pages` long: its entries, ascending. */
+  /** Page `i` of a spill file of slice `s`, `pages` long: `{ bytes, entries }`, ascending. */
   async #spillPage(s, root, pages, i) {
-    const page = await readLeaf(this.e2s, this.src, root, i, `addr1 spill file of slice ${s.level}:${s.index}`);
+    const bytes = await readLeaf(this.e2s, this.src, root, i, `addr1 spill file of slice ${s.level}:${s.index}`);
     const last = i === pages - 1 ? 1 : 0;
-    return this._json([s.payload, page], (sp, sn, p, n) => this.e2s.x.addr1_spill_page(sp, sn, last, p, n));
+    const entries = this._json([s.payload, bytes], (sp, sn, p, n) => this.e2s.x.addr1_spill_page(sp, sn, last, p, n));
+    return { bytes, entries };
   }
 
   /**
    * A spilled record's entries older than `before` (or all), newest first, page by page from
-   * the newest page that holds one: the last page, or the one a binary search over the pages'
-   * first entries finds. The module checks each page alone. Of the checks across pages that
-   * reading them all makes (`SpillPageCheck`), these are made on the pages read: no more
-   * pages than entries, the entries ascending from one page read to the next, never more
-   * entries than the record's count, and that count once every page is read. Not made: that
-   * each full page was filled greedily (a canonical encoding, which changes no entry).
+   * the newest page that holds one: the last page, or, when `before` falls inside the slice,
+   * the one a binary search over the pages' first entries finds. The module checks each page
+   * alone, and what reading them all would check across pages (`SpillPageCheck`) on the pages
+   * read (`addr1_spill_pages`, `addr1_spill_count`): each page read against the nearest read
+   * below and above it (the order, and for adjacent pages the writer's greedy fill), and the
+   * record's count against the pages and the entries read.
    */
   async *#spilled(s, spill, before) {
     const what = `addr1 spill file of slice ${s.level}:${s.index}`;
     const { root, pages } = await this._pagesFile(spill.ref, null, what);
-    if (pages > spill.count) {
-      throw new VerifyError(`${what} (${spill.ref}) has ${pages} pages for ${spill.count} entries`);
-    }
-    // Every page read, by index: the search's are not read again by the walk.
+    // Every page read, by index (one lookup's: the search's are not read again by the walk),
+    // and the entries they hold.
     const read = new Map();
+    let seen = 0;
+    const count = () =>
+      this._json([], () =>
+        this.e2s.x.addr1_spill_count(BigInt(spill.count), BigInt(pages), BigInt(seen), read.size === pages ? 1 : 0),
+      );
+    count();
+    const follows = (lo, hi) =>
+      this._json([s.payload, read.get(lo).bytes, read.get(hi).bytes], (sp, sn, lp, ln, up, un) =>
+        this.e2s.x.addr1_spill_pages(sp, sn, lp, ln, up, un, hi === pages - 1 ? 1 : 0, hi === lo + 1 ? 1 : 0),
+      );
     const page = async (i) => {
       if (!read.has(i)) {
-        const entries = await this.#spillPage(s, root, pages, i);
-        const below = [...read.keys()].filter((k) => k < i);
-        const above = [...read.keys()].filter((k) => k > i);
-        const lo = below.length ? read.get(Math.max(...below)) : null;
-        const hi = above.length ? read.get(Math.min(...above)) : null;
-        if ((lo && !older(lo.at(-1), entries[0])) || (hi && !older(entries.at(-1), hi[0]))) {
-          throw new VerifyError(`${what} (${spill.ref}): its entries do not ascend across pages`);
-        }
-        read.set(i, entries);
-        const count = [...read.values()].reduce((n, e) => n + e.length, 0);
-        if (count > spill.count || (read.size === pages && count !== spill.count)) {
-          const held = read.size === pages ? 'holds' : 'holds at least';
-          throw new VerifyError(`${what} (${spill.ref}) ${held} ${count} entries, its record says ${spill.count}`);
-        }
+        read.set(i, await this.#spillPage(s, root, pages, i));
+        const keys = [...read.keys()];
+        const below = keys.filter((k) => k < i);
+        const above = keys.filter((k) => k > i);
+        if (below.length) follows(Math.max(...below), i);
+        if (above.length) follows(i, Math.min(...above));
+        seen += read.get(i).entries.length;
+        count();
       }
-      return read.get(i);
+      return read.get(i).entries;
     };
     let start = pages - 1;
-    if (before) {
+    if (before && before.block <= s.lastBlock) {
       // The last page whose first entry is older than `before`; none: nothing older.
       let lo = 0;
       let hi = pages;
@@ -156,6 +159,9 @@ export class Addr1 extends SlicedIndex {
     const a = bytes(address, 20);
     if (!Array.isArray(head?.slices)) throw new TypeError('a head that Addr1.head() did not return');
     if (!Number.isInteger(limit) || limit < 1) throw new TypeError(`limit ${limit}: at least 1`);
+    if (before !== null && !(isCount(before?.block) && isCount(before?.slot))) {
+      throw new TypeError('before: { block, slot }, an entry entries() returned');
+    }
     // The slices that can hold an entry older than `before`.
     const ids = head.slices.filter((id) => !before || sliceFirstBlock(id, head.firstUnit) <= before.block);
     const reads = ids.map((id) => this.#slice(id, head.firstUnit, a));
@@ -163,10 +169,14 @@ export class Addr1 extends SlicedIndex {
     reads.forEach((r) => r.catch(() => {}));
     const entries = [];
     // No slice read (`before` below the index's first block): no claim, `null`.
-    let roles = ids.length ? 0xff : null;
+    let roles = null;
     for (let i = 0; i < ids.length; i++) {
       const got = await reads[i];
-      roles &= got.s.roles;
+      // The tool refuses an index whose slices detect different roles (`addr::lookup`).
+      if (roles !== null && got.s.roles !== roles) {
+        throw new VerifyError(`addr1 slices detect different roles: ${roles} and ${got.s.roles}`);
+      }
+      roles = got.s.roles;
       const stream = this.#inSlice(got, before);
       for await (const e of stream) {
         if (entries.length === limit) {
@@ -191,8 +201,10 @@ function sliceFirstBlock([level, index], firstUnit) {
   return Math.max(index * 2 ** level * UNIT_BLOCKS, firstUnit * UNIT_BLOCKS);
 }
 
-/** Async streams of entries, each newest first, merged newest first. */
-async function* merge(streams) {
+const isCount = (v) => Number.isInteger(v) && v >= 0;
+
+/** Async streams of entries, each newest first, merged newest first (exported for its test). */
+export async function* merge(streams) {
   if (streams.length === 1) {
     yield* streams[0];
     return;
