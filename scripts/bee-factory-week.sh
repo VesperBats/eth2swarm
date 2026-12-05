@@ -47,8 +47,11 @@
 #              again. 0 keeps every fsync.
 #   BEE        bee-factory node to upload through (default worker 1 on the nuc)
 #   CONCURRENCY  parallel uploads (default 4: the nuc runs other jobs)
+#   READ_BEE, READ_ANCHOR  what `check` reads from (default the queen, :1733) and the lc1
+#              anchor it starts at (period 1929: see the note there)
 #   DEPTH_<dataset>, AMOUNT  bee-factory batch depth per dataset (defaults below: the rule
-#              max(21, ceil(log2 chunks) + 2) on the five days' counts) and amount (2e10, about
+#              max(21, ceil(log2 chunks) + 2) on the five days' counts, but lc1 18 on
+#              purpose: a few thousand chunks, 4 a bucket) and amount (2e10, about
 #              9.6 days at bee-factory's price; worker 1 starts with 100 BZZ, these four take
 #              about 47)
 #
@@ -88,7 +91,12 @@ log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$DIR/run.log" >&2; 
 proxy_up() {
   local conf="$PROXY_PORT $BEACON $LODESTAR $BLOCKS_BEACON" pid=""
   [ -f "$DIR/proxy.pid" ] && pid=$(cat "$DIR/proxy.pid")
-  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+  # The recorded pid only if it is still this proxy (after a reboot it may be anything).
+  [ -n "$pid" ] && case "$(ps -o args= -p "$pid" 2>/dev/null)" in
+    "python3 -I - $PROXY_PORT "*) ;;
+    *) pid="" ;;
+  esac
+  if [ -n "$pid" ]; then
     [ "$(cat "$DIR/proxy.conf" 2>/dev/null)" = "$conf" ] && return
     log "the beacon proxy runs with other settings: restarting it"; kill "$pid"; sleep 1
   fi
@@ -201,7 +209,10 @@ sys.exit(0 if ok else 1)' 2>/dev/null
 }
 
 buy_batch() { # dataset depth -> batch id, immutable, on bee-factory only
-  local answer id
+  local answer id chain
+  # Asked again right before the purchase: an upload runs for hours before blocks1's.
+  chain=$(chain_of "$BEE")
+  [ "$chain" = 1337 ] || { log "$BEE reports chain $chain, not bee-factory's 1337: refusing to buy"; exit 1; }
   answer=$(curl -s -m 600 -X POST -H 'immutable: true' "$BEE/stamps/$AMOUNT/$2?label=bf-week-$1") ||
     { log "buying a batch for $1 failed: no answer from $BEE"; exit 1; }
   id=$(printf '%s' "$answer" | python3 -c 'import json,sys; print(json.load(sys.stdin)["batchID"])' 2>/dev/null) ||

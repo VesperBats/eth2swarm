@@ -83,7 +83,8 @@ Everything is read through the queen (`:1733`), so every chunk crosses the clust
 | M7's JS readers (branch of M7 part 3, `blocks1.mjs`, `tx1.mjs`) | lc1 `sync`, `checkSummaries`, `Blocks1.trust` (ended), every 400th block, 2 transactions each through `Tx1.find` | verified: 90 blocks, 180 of 180 transactions found |
 | `addr-verify`, `addr-lookup --against-chain` (Rust) | the newest head and a builder address's appearances | matches the chain |
 
-`scripts/bee-factory-week.sh check` runs the Rust ones again.
+`scripts/bee-factory-week.sh check` runs `explorer-check` and `addr-lookup --against-chain`
+again.
 
 ## Findings
 
