@@ -1,0 +1,489 @@
+// state1.mjs in Node: accounts read from two bases the Rust tests publish over a made-up
+// chain and keep current (crates/wasm/tests/state1-store.bin, `the_node_fixture_is_current`
+// in src/state1/node_fixture.rs), each proved against its block's header from blocks1. Run
+// after building the module, as lc1.test.mjs says.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+import { load, hex, VerifyError } from '../e2s.mjs';
+import { Blocks1 } from '../blocks1.mjs';
+import { Missing, NoParts, State1 } from '../state1.mjs';
+
+const repo = fileURLToPath(new URL('../../../../', import.meta.url));
+const wasmPath = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm`;
+const e2s = await load(readFileSync(wasmPath));
+
+const fixture = new Uint8Array(readFileSync(`${repo}crates/wasm/tests/state1-store.bin`));
+const view = new DataView(fixture.buffer, fixture.byteOffset);
+const chunks = new Map();
+let at = 4;
+for (let k = view.getUint32(0, true); k > 0; k--) {
+  const len = view.getUint32(at + 32, true);
+  chunks.set(hex(fixture.slice(at, at + 32)), fixture.slice(at + 36, at + 36 + len));
+  at += 36 + len;
+}
+const meta = JSON.parse(new TextDecoder().decode(fixture.slice(at + 4, at + 4 + view.getUint32(at, true))));
+const hashOf = (n) => meta.hashes[n - meta.first];
+
+/** A file's bytes, joined from its chunk tree (`GET /bytes`). */
+function join(address) {
+  const wire = chunks.get(hex(address));
+  if (!wire) return null;
+  const span = Number(new DataView(wire.buffer, wire.byteOffset, 8).getBigUint64(0, true));
+  const payload = wire.slice(8);
+  if (span <= 4096) return payload;
+  const out = new Uint8Array(span);
+  let o = 0;
+  for (let i = 0; i < payload.length; i += 32) {
+    const part = join(payload.slice(i, i + 32));
+    if (!part) return null;
+    out.set(part, o);
+    o += part.length;
+  }
+  return out;
+}
+
+/** `src` over the store, without the chunks at `drop`, the chunks at `tamper` changed. */
+function source({ drop = [], tamper = [], seen } = {}) {
+  return {
+    async chunk(address) {
+      const a = hex(address);
+      seen?.push(a);
+      if (drop.includes(a)) return null;
+      const c = chunks.get(a);
+      if (!c || !tamper.includes(a)) return c ?? null;
+      const t = c.slice();
+      t[t.length - 1] ^= 1;
+      return t;
+    },
+    async bytes(reference, length) {
+      const f = join(reference);
+      if (!f) return null;
+      assert.equal(length, f.length);
+      return f;
+    },
+  };
+}
+
+const ownerOf = (cut) => (cut === 'mainnet' ? meta.mainnetOwner : meta.flatOwner);
+const blockOf = (cut) => (cut === 'mainnet' ? meta.mainnetAt : meta.flatAt);
+
+/** The SOC address of the record `kind` (`state1_identifier`) of a base (under `owner`). */
+function recordAddress(cut, kind, n, owner = ownerOf(cut)) {
+  const id = e2s._call([], () => e2s.x.state1_identifier(1n, kind, BigInt(blockOf(cut)), n));
+  return hex(e2s.socAddress(id, owner));
+}
+
+function prefixOf(state, address) {
+  const k = state.key(address);
+  return ((k[0] << 24) | (k[1] << 16) | (k[2] << 8) | k[3]) >>> 0;
+}
+
+async function setup(cut, opts = {}, nibble) {
+  const src = source(opts);
+  const blocks = new Blocks1(e2s, src, { chainId: 1, owner: meta.blocks1Owner });
+  const trusted = await blocks._fromFinalized(meta.last, hashOf(meta.last));
+  const state = new State1(e2s, src, { chainId: 1, owner: opts.owner ?? ownerOf(cut), nibble });
+  const header = await blocks.header(blockOf(cut), trusted);
+  return { state, header, blocks, trusted };
+}
+
+const expected = (a) => ({
+  nonce: BigInt(a.nonce),
+  balance: BigInt(a.balance),
+  storageRoot: a.storageRoot,
+  codeHash: a.codeHash,
+});
+
+for (const cut of ['mainnet', 'flat']) {
+  test(`${cut} cut: every account and an absent one, proved against the header`, async () => {
+    const { state, header } = await setup(cut);
+    const base = await state.base();
+    assert.deepEqual(base, { block: blockOf(cut), blockHash: hashOf(blockOf(cut)), cut });
+    for (const a of meta.accounts.filter((x) => x.base === cut)) {
+      const got = await state.account(a.address, header);
+      assert.deepEqual(got, { block: base.block, blockHash: base.blockHash, account: expected(a) }, a.address);
+    }
+    // Balances past 2^64 come back whole, in each cut (in the mainnet cut, through split
+    // buckets' node records too).
+    assert.ok(meta.accounts.filter((a) => a.base === cut).every((a) => BigInt(a.balance) > 2n ** 64n));
+    const absent = await state.account(meta.absent[cut], header);
+    assert.equal(absent.account, null);
+    state.close();
+  });
+}
+
+test('the mainnet cut fetches the crown and the bucket ahead, and walks a split bucket', async () => {
+  const seen = [];
+  const { state, header } = await setup('mainnet', { seen });
+  await state.base();
+  const crown = [0, 1, 2].map((j) => recordAddress('mainnet', 1, j));
+  for (const c of crown) assert.ok(seen.includes(c), 'every crown part');
+  const small = meta.accounts.find((a) => a.base === 'mainnet').address;
+  seen.length = 0;
+  await state.account(small, header);
+  // The path record, then its bucket fetched ahead: two records, no split below.
+  const p = prefixOf(state, small);
+  assert.deepEqual(new Set(seen), new Set([recordAddress('mainnet', 2, p >>> 12), recordAddress('mainnet', 3, p >>> 9)]));
+  // A split bucket reads node records below it; the base is not read again.
+  for (const address of [meta.split, meta.deep]) {
+    seen.length = 0;
+    const got = await state.account(address, header);
+    assert.notEqual(got.account, null);
+    assert.ok(seen.length > 2, `${address}: ${seen.length} records`);
+    for (const c of crown) assert.ok(!seen.includes(c));
+  }
+});
+
+test('a part of the base answers outside for an address of another nibble, reading nothing', async () => {
+  const seen = [];
+  const accounts = meta.accounts.filter((a) => a.base === 'mainnet');
+  const probe = new State1(e2s, source(), { chainId: 1, owner: meta.mainnetOwner });
+  const nibble = probe.key(accounts[0].address)[0] >> 4;
+  const { state, header } = await setup('mainnet', { seen }, nibble);
+  await state.base();
+  let outside = 0;
+  for (const a of accounts) {
+    const inPart = probe.key(a.address)[0] >> 4 === nibble;
+    assert.equal(state.covers(a.address), inPart);
+    seen.length = 0;
+    const got = await state.account(a.address, header);
+    if (inPart) {
+      assert.deepEqual(got.account, expected(a));
+    } else {
+      outside++;
+      assert.deepEqual(got, { block: meta.mainnetAt, blockHash: hashOf(meta.mainnetAt), outside: true });
+      assert.equal(seen.length, 0);
+    }
+  }
+  assert.ok(outside > 0, 'the fixture has an address outside the part');
+  assert.throws(() => new State1(e2s, source(), { chainId: 1, owner: meta.mainnetOwner, nibble: 16 }), TypeError);
+  // A flat base has no parts.
+  const flatSeen = [];
+  const flat = await setup('flat', { seen: flatSeen }, 0);
+  await assert.rejects(flat.state.base(), NoParts);
+  flatSeen.length = 0;
+  await assert.rejects(flat.state.base(), NoParts);
+  assert.deepEqual(flatSeen, [], 'refused again without a read');
+  await assert.rejects(flat.state.account(meta.absent.flat, flat.header), NoParts);
+  assert.deepEqual(flatSeen, [], 'account() too');
+});
+
+test('close() drops the base, pending or open, and the next read opens it again', async () => {
+  const rejected = [];
+  const onRejection = (e) => rejected.push(e);
+  process.on('unhandledRejection', onRejection);
+  try {
+    const a = meta.accounts.find((x) => x.base === 'flat');
+    const origin = recordAddress('flat', 0, 0);
+    // Closed while the open is pending, the open failing: nothing left unhandled.
+    const failing = new State1(e2s, source({ drop: [origin] }), { chainId: 1, owner: meta.flatOwner });
+    const pending = failing.base();
+    const pendingOrigin = failing.origin();
+    failing.close();
+    await assert.rejects(pending, Missing);
+    // origin() rejects with the open that failed before its origin was read.
+    await assert.rejects(pendingOrigin, Missing);
+    // A new call is the next open's.
+    const next = failing.origin();
+    assert.notEqual(next, pendingOrigin);
+    await assert.rejects(next, Missing);
+    // Closed before it opened: a no-op.
+    const seen = [];
+    const { state, header } = await setup('flat', { seen });
+    state.close();
+    assert.ok(!seen.includes(origin), 'close() reads nothing');
+    // Closed after a read, and closed twice: the next read fetches the origin again.
+    assert.deepEqual((await state.account(a.address, header)).account, expected(a));
+    seen.length = 0;
+    assert.deepEqual((await state.account(a.address, header)).account, expected(a));
+    assert.ok(!seen.includes(origin), 'the base is kept between reads');
+    state.close();
+    state.close();
+    seen.length = 0;
+    assert.deepEqual((await state.account(a.address, header)).account, expected(a));
+    assert.ok(seen.includes(origin), 'the base is opened again after close()');
+    // Closed while pending, the open succeeding: the next read opens it again too.
+    state.close();
+    const p = state.base();
+    state.close();
+    await p;
+    seen.length = 0;
+    assert.deepEqual((await state.account(a.address, header)).account, expected(a));
+    assert.ok(seen.includes(origin));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(rejected, []);
+  } finally {
+    process.off('unhandledRejection', onRejection);
+  }
+});
+
+test('a header of another block is a TypeError; a base at another hash is forgotten', async () => {
+  const { state, header, blocks, trusted } = await setup('flat');
+  const other = await blocks.header(meta.flatAt - 1, trusted);
+  await assert.rejects(state.account(meta.absent.flat, other), TypeError);
+  await assert.rejects(state.account(meta.absent.flat, { ...header, rlp: undefined }), TypeError);
+  // RLP that is not a header of the block: refused, the base kept.
+  const seenOwn = [];
+  const plain = await setup('flat', { seen: seenOwn });
+  await plain.state.base();
+  await assert.rejects(plain.state.account(meta.absent.flat, { ...plain.header, rlp: '0xc0' }), VerifyError);
+  await assert.rejects(plain.state.account(meta.absent.flat, { ...plain.header, rlp: other.rlp }), VerifyError);
+  seenOwn.length = 0;
+  assert.equal((await plain.state.account(meta.absent.flat, plain.header)).account, null);
+  assert.ok(!seenOwn.includes(recordAddress('flat', 0, 0)), 'the base is kept');
+  // A base whose origin names another hash for the block: the module compares the header's.
+  const seen = [];
+  const forged = await setup('flat', { seen, owner: meta.forged.hash });
+  const origin = recordAddress('flat', 0, 0, meta.forged.hash);
+  await assert.rejects(forged.state.account(meta.absent.flat, forged.header), (e) => {
+    assert.ok(e instanceof VerifyError, e);
+    assert.match(e.message, /verified header has/);
+    return true;
+  });
+  seen.length = 0;
+  await assert.rejects(forged.state.account(meta.absent.flat, forged.header), VerifyError);
+  assert.ok(seen.includes(origin), 'the base is opened again');
+});
+
+test('a missing record is Missing; a forged SOC is a VerifyError', async () => {
+  const small = meta.accounts.filter((a) => a.base === 'mainnet')[1];
+  const probe = new State1(e2s, source(), { chainId: 1, owner: meta.mainnetOwner });
+  const p = prefixOf(probe, small.address);
+  const path = recordAddress('mainnet', 2, p >>> 12);
+  const bucket = recordAddress('mainnet', 3, p >>> 9);
+  {
+    const { state, header } = await setup('mainnet', { drop: [path] });
+    await assert.rejects(state.account(small.address, header), Missing);
+  }
+  {
+    // A SOC that does not verify: its signature, before anything is fed.
+    const { state, header } = await setup('mainnet', { tamper: [bucket] });
+    await assert.rejects(state.account(small.address, header), VerifyError);
+  }
+});
+
+test('a signed crown that rebuilds another root ends the read and forgets the base', async () => {
+  const small = meta.accounts.filter((a) => a.base === 'mainnet')[1];
+  const seen = [];
+  const owner = meta.forged.crown;
+  const { state, header } = await setup('mainnet', { seen, owner });
+  // The base opens: the crown is refused only once a read rebuilds the root through it.
+  await state.base();
+  for (let i = 0; i < 2; i++) {
+    seen.length = 0;
+    await assert.rejects(state.account(small.address, header), (e) => {
+      assert.ok(e instanceof VerifyError, e);
+      assert.equal(e.over, true);
+      return true;
+    });
+    if (i === 1) assert.ok(seen.includes(recordAddress('mainnet', 1, 0, owner)), 'the crown is read again');
+  }
+});
+
+test('a signed node record refused below a split: the read fails, the base is kept', async () => {
+  const seen = [];
+  const owner = meta.forged.node;
+  const { state, header } = await setup('mainnet', { seen, owner });
+  await state.base();
+  await assert.rejects(state.account(meta.split, header), (e) => {
+    assert.ok(e instanceof VerifyError, e);
+    assert.equal(e.over, false);
+    return true;
+  });
+  seen.length = 0;
+  const small = meta.accounts.find((a) => a.base === 'mainnet');
+  assert.deepEqual((await state.account(small.address, header)).account, expected(small));
+  assert.ok(!seen.includes(recordAddress('mainnet', 0, 0, owner)), 'the base is kept');
+});
+
+test('a head of another block ends the open, and the next call opens again', async () => {
+  const seen = [];
+  const owner = meta.forged.head;
+  const { state } = await setup('flat', { seen, owner });
+  for (let i = 0; i < 2; i++) {
+    seen.length = 0;
+    await assert.rejects(state.base(), (e) => {
+      assert.ok(e instanceof VerifyError, e);
+      assert.equal(e.over, true);
+      return true;
+    });
+    assert.ok(seen.includes(recordAddress('flat', 0, 0, owner)), 'the origin is read');
+  }
+});
+
+test('an open that failed is tried again, a network TypeError included', async () => {
+  const origin = recordAddress('flat', 0, 0);
+  const inner = source();
+  let fail = true;
+  const src = {
+    ...inner,
+    async chunk(address, kind) {
+      if (fail && hex(address) === origin) {
+        fail = false;
+        throw new TypeError('Failed to fetch');
+      }
+      return inner.chunk(address, kind);
+    },
+  };
+  const state = new State1(e2s, src, { chainId: 1, owner: meta.flatOwner });
+  await assert.rejects(state.base(), { name: 'TypeError', message: 'Failed to fetch' });
+  assert.deepEqual(await state.base(), { block: meta.flatAt, blockHash: hashOf(meta.flatAt), cut: 'flat' });
+});
+
+/**
+ * `src` whose chunks answer only when `release()` is called: `waiting` holds the addresses
+ * asked for and not answered yet, so a test sees which requests were out at once.
+ */
+function held() {
+  const inner = source();
+  const waiting = new Map();
+  return {
+    waiting,
+    src: {
+      ...inner,
+      chunk(address, kind) {
+        const a = hex(address);
+        return new Promise((resolve) => waiting.set(a, () => resolve(inner.chunk(address, kind))));
+      },
+    },
+    release() {
+      const now = [...waiting.values()];
+      waiting.clear();
+      for (const r of now) r();
+    },
+  };
+}
+
+/** Runs `promise` against `h`, releasing what waits at each turn; the sets of requests out at once. */
+async function waves(h, promise) {
+  let done = false;
+  const settled = promise.finally(() => {
+    done = true;
+  });
+  const out = [];
+  while (!done) {
+    await new Promise((r) => setTimeout(r, 1));
+    if (h.waiting.size) out.push(new Set(h.waiting.keys()));
+    h.release();
+  }
+  return { result: await settled, waves: out };
+}
+
+test('the crown parts go out together, and the bucket with its path record', async () => {
+  const h = held();
+  const state = new State1(e2s, h.src, { chainId: 1, owner: meta.mainnetOwner });
+  const crown = [0, 1, 2].map((j) => recordAddress('mainnet', 1, j));
+  const open = await waves(h, state.base());
+  assert.ok(open.waves.some((w) => crown.every((c) => w.has(c))), 'the three crown parts in one wave');
+  // The header from the plain store, the read through the held one.
+  const { header } = await setup('mainnet');
+  // The first mainnet account is alone in its bucket (src/state1/node_fixture.rs).
+  const small = meta.accounts.find((a) => a.base === 'mainnet');
+  const p = prefixOf(state, small.address);
+  for (const other of [meta.split, meta.deep, ...meta.accounts.filter((a) => a.base === 'mainnet' && a !== small).map((a) => a.address)]) {
+    assert.notEqual(prefixOf(state, other) >>> 9, p >>> 9, 'alone in its bucket');
+  }
+  const read = await waves(h, state.account(small.address, header));
+  assert.deepEqual(read.result.account, expected(small));
+  assert.deepEqual(read.waves, [new Set([recordAddress('mainnet', 2, p >>> 12), recordAddress('mainnet', 3, p >>> 9)])]);
+});
+
+test('a base forgotten while reads are under way hurts none of them', async () => {
+  const accounts = meta.accounts.filter((x) => x.base === 'flat');
+  assert.ok(accounts.length >= 3, 'three flat accounts');
+  const { state, header } = await setup('flat');
+  await state.base();
+  // close() right after the call: the read already holds its copy of the base.
+  const r = state.account(accounts[0].address, header);
+  state.close();
+  assert.deepEqual((await r).account, expected(accounts[0]));
+  // Two reads waiting on the base when it is forgotten: both have their copy.
+  const both = Promise.all([state.account(accounts[1].address, header), state.account(accounts[2].address, header)]);
+  state.close();
+  const [one, two] = await both;
+  assert.deepEqual(one.account, expected(accounts[1]));
+  assert.deepEqual(two.account, expected(accounts[2]));
+});
+
+test('origin() answers before the rest of the base is read', async () => {
+  const h = held();
+  const state = new State1(e2s, h.src, { chainId: 1, owner: meta.mainnetOwner });
+  let based = false;
+  const b = state.base().then(() => {
+    based = true;
+  });
+  const o = state.origin();
+  let origin = null;
+  let failed = null;
+  o.then(
+    (v) => {
+      origin = v;
+    },
+    (e) => {
+      failed = e;
+    },
+  );
+  // Release one wave at a time until the origin is in: the crown is not read yet then.
+  for (let i = 0; origin === null && failed === null && i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 1));
+    h.release();
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  assert.equal(failed, null);
+  assert.equal(based, false);
+  assert.deepEqual(origin, { block: meta.mainnetAt, blockHash: hashOf(meta.mainnetAt) });
+  await waves(h, b);
+  assert.equal(based, true);
+});
+
+test('an address outside the part: the header is checked when given', async () => {
+  const accounts = meta.accounts.filter((a) => a.base === 'mainnet');
+  const probe = new State1(e2s, source(), { chainId: 1, owner: meta.mainnetOwner });
+  const nibble = probe.key(accounts[0].address)[0] >> 4;
+  const out = accounts.find((a) => probe.key(a.address)[0] >> 4 !== nibble);
+  assert.ok(out, 'the fixture has an address outside the part');
+  const seen = [];
+  const { state, header } = await setup('mainnet', { seen }, nibble);
+  assert.equal((await state.account(out.address)).outside, true);
+  assert.equal((await state.account(out.address, null)).outside, true);
+  await assert.rejects(state.account(out.address, { ...header, rlp: undefined }), TypeError);
+  const flat = await setup('flat');
+  await assert.rejects(state.account(out.address, flat.header), TypeError);
+  assert.equal((await state.account(out.address, header)).outside, true);
+  assert.ok(seen.includes(recordAddress('mainnet', 0, 0)), 'the origin has been read');
+  // The module's check too: RLP that is not a header of the base's block, refused before the answer.
+  seen.length = 0;
+  await assert.rejects(state.account(out.address, { ...header, rlp: flat.header.rlp }), (e) => {
+    assert.ok(e instanceof VerifyError, e);
+    assert.match(e.message, /a header of block/);
+    return true;
+  });
+  assert.equal((await state.account(out.address, header)).outside, true);
+  assert.ok(!seen.includes(recordAddress('mainnet', 0, 0)), 'the base is kept');
+  await assert.rejects(state.account(accounts[0].address), TypeError);
+});
+
+test('after a trap, close() leaves nothing unhandled', async () => {
+  const rejected = [];
+  const onRejection = (e) => rejected.push(e);
+  process.on('unhandledRejection', onRejection);
+  try {
+    // A module of its own, marked trapped once the base is open.
+    const own = await load(readFileSync(wasmPath));
+    const src = source();
+    const state = new State1(own, src, { chainId: 1, owner: meta.flatOwner });
+    const { header } = await setup('flat');
+    await state.base();
+    own.trapped = 'a test';
+    state.close();
+    await assert.rejects(state.account(meta.absent.flat, header), /trapped earlier/);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(rejected, []);
+  } finally {
+    process.off('unhandledRejection', onRejection);
+  }
+});

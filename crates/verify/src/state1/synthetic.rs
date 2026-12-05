@@ -4,21 +4,17 @@
 //! so it cannot tell such a base from a full one.
 
 use super::account::{Account, EMPTY_CODE, EMPTY_ROOT};
-use super::build::{Accounts, bucket, group_ref, ref_bytes};
 use super::read::Base;
-use super::records::{Crown, Cut, Head, Origin, PathRec, crown_nibbles, id};
+use super::records::{Cut, Head, crown_nibbles, id};
+use super::testkit::{self, Synthetic, keys_under, six_nibbles};
 use alloy_primitives::{B256, U256, keccak256};
 use anyhow::{Result, anyhow};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 const CHAIN: u64 = 1;
 const S: u64 = 21_000_000;
 
-struct TestBase {
-    records: HashMap<B256, Vec<u8>>,
-    root: B256,
-    splits: usize,
-}
+type TestBase = Synthetic;
 
 impl TestBase {
     fn fetch(&self) -> impl FnMut(B256) -> Result<Vec<u8>> + '_ {
@@ -48,133 +44,19 @@ impl TestBase {
         )?;
         Ok((a, asked))
     }
-
-    fn put(&mut self, id: B256, rec: Vec<u8>) {
-        self.records.insert(id, rec);
-    }
-
-    fn heads(&mut self, cut: Cut) {
-        let hash = B256::repeat_byte(0x5a);
-        self.put(
-            id::origin(CHAIN),
-            Origin {
-                block: S,
-                block_hash: hash,
-            }
-            .encode()
-            .unwrap(),
-        );
-        let head = Head {
-            block: S,
-            generation_start: S,
-            generation_bits: 0,
-            cut,
-            cover: 0,
-        };
-        self.put(id::head(CHAIN, &hash), head.encode().unwrap());
-    }
 }
 
-/// A reference off the tested paths: random, so that every group has at least two
-/// children as the structural requirement asks.
-fn filler(tag: &str, prefix: &[u8], slot: usize) -> B256 {
-    keccak256(format!("{tag}{prefix:?}{slot}"))
+/// The block hash of the tests' bases.
+fn hash() -> B256 {
+    B256::repeat_byte(0x5a)
 }
 
-/// A mainnet-cut base holding `accounts` (any keys), a random filler everywhere else, and
-/// an empty bucket record at each prefix of `empty_buckets`. The depth-5 groups at the
-/// 5-nibble prefixes of `zero_groups` hold nothing but the built buckets' references, so
-/// that a group of empty buckets is all zero.
 fn mainnet(
     accounts: &[(B256, Account)],
     empty_buckets: &[u32],
     zero_groups: &[Vec<u8>],
 ) -> TestBase {
-    let mut base = TestBase {
-        records: HashMap::new(),
-        root: B256::ZERO,
-        splits: 0,
-    };
-    base.heads(Cut::Mainnet);
-    let mut by_bucket: BTreeMap<u32, Accounts> =
-        empty_buckets.iter().map(|b| (*b, vec![])).collect();
-    for (k, a) in accounts {
-        by_bucket
-            .entry(u32::from_be_bytes(k[..4].try_into().unwrap()) >> 9)
-            .or_default()
-            .push((*k, a.clone()));
-    }
-    // The children of each node at depths 2 to 5 that lies on a built bucket's path.
-    let mut groups: BTreeMap<Vec<u8>, [B256; 16]> = BTreeMap::new();
-    let group = |groups: &mut BTreeMap<Vec<u8>, [B256; 16]>, p: &[u8]| -> [B256; 16] {
-        *groups.entry(p.to_vec()).or_insert_with(|| {
-            if zero_groups.iter().any(|z| z[..] == *p) {
-                [B256::ZERO; 16]
-            } else {
-                std::array::from_fn(|i| filler("g", p, i))
-            }
-        })
-    };
-    for (b, mut accts) in by_bucket {
-        accts.sort_by_key(|(k, _)| *k);
-        let built = bucket(CHAIN, S, Cut::Mainnet, b, &accts).unwrap();
-        base.splits += built.split as usize;
-        for (id, rec) in built.records {
-            base.put(id, rec);
-        }
-        let p6 = six_nibbles(b);
-        let mut g = group(&mut groups, &p6[..5]);
-        g[p6[5] as usize] = ref_bytes(&built.tops[0]).unwrap();
-        g[p6[5] as usize + 1] = ref_bytes(&built.tops[1]).unwrap();
-        groups.insert(p6[..5].to_vec(), g);
-    }
-    // Upwards: each group's reference into its parent's group, deepest first.
-    for len in (3..=5).rev() {
-        let at: Vec<Vec<u8>> = groups.keys().filter(|p| p.len() == len).cloned().collect();
-        for p in at {
-            let r = group_ref(&groups[&p]).unwrap();
-            let mut parent = group(&mut groups, &p[..len - 1]);
-            parent[p[len - 1] as usize] = r;
-            groups.insert(p[..len - 1].to_vec(), parent);
-        }
-    }
-    let mut crown: Vec<B256> = (0..256).map(|i| filler("c", &[], i)).collect();
-    for p in groups.keys().filter(|p| p.len() == 2) {
-        crown[16 * p[0] as usize + p[1] as usize] = group_ref(&groups[p]).unwrap();
-    }
-    for part in 0..3u8 {
-        let r = crown_nibbles(part);
-        let refs = crown[16 * r.start..16 * r.end].to_vec();
-        base.put(
-            id::crown(CHAIN, S, part),
-            Crown { part, refs }.encode().unwrap(),
-        );
-    }
-    for p in groups.keys().filter(|p| p.len() == 5) {
-        let rec = PathRec {
-            prefix: p.iter().fold(0u32, |acc, n| (acc << 4) | *n as u32),
-            groups: [
-                groups[&p[..2]],
-                groups[&p[..3]],
-                groups[&p[..4]],
-                groups[&p[..5]],
-            ],
-        };
-        base.put(id::path(CHAIN, S, rec.prefix), rec.encode().unwrap());
-    }
-    let depth1: Vec<B256> = (0..16)
-        .map(|n| group_ref(crown[16 * n..16 * n + 16].try_into().unwrap()).unwrap())
-        .collect();
-    base.root = group_ref(depth1.as_slice().try_into().unwrap()).unwrap();
-    base
-}
-
-/// The first six nibbles of the keys in bucket `b`, the sixth even.
-fn six_nibbles(b: u32) -> Vec<u8> {
-    (0..6)
-        .rev()
-        .map(|i| (((b << 1) >> (4 * i)) & 0xf) as u8)
-        .collect()
+    testkit::mainnet(CHAIN, S, hash(), accounts, empty_buckets, zero_groups)
 }
 
 fn bucket_of(k: &B256) -> u32 {
@@ -182,24 +64,7 @@ fn bucket_of(k: &B256) -> u32 {
 }
 
 fn flat(accounts: &[(B256, Account)]) -> TestBase {
-    let mut base = TestBase {
-        records: HashMap::new(),
-        root: B256::ZERO,
-        splits: 0,
-    };
-    base.heads(Cut::Flat);
-    let mut accts = accounts.to_vec();
-    accts.sort_by_key(|(k, _)| *k);
-    let built = bucket(CHAIN, S, Cut::Flat, 0, &accts).unwrap();
-    base.splits = built.split as usize;
-    for (id, rec) in built.records {
-        base.put(id, rec);
-    }
-    base.root = match ref_bytes(&built.tops[0]).unwrap() {
-        h if h == B256::ZERO => EMPTY_ROOT,
-        h => h,
-    };
-    base
+    testkit::flat(CHAIN, S, hash(), accounts)
 }
 
 fn account(i: u64) -> Account {
@@ -218,20 +83,6 @@ fn account(i: u64) -> Account {
             EMPTY_CODE
         },
     }
-}
-
-/// `n` keys that share their first `bits` bits with `prefix` (a key), the rest random.
-fn keys_under(prefix: &B256, bits: usize, n: u64, seed: u64) -> Vec<B256> {
-    (0..n)
-        .map(|i| {
-            let mut k = keccak256([seed.to_be_bytes(), i.to_be_bytes()].concat());
-            for bit in 0..bits {
-                let (byte, mask) = (bit / 8, 0x80u8 >> (bit % 8));
-                k.0[byte] = (k.0[byte] & !mask) | (prefix.0[byte] & mask);
-            }
-            k
-        })
-        .collect()
 }
 
 fn with_accounts(keys: &[B256], from: u64) -> Vec<(B256, Account)> {
@@ -323,6 +174,8 @@ fn a_wrong_record_on_the_path_fails_the_read() {
             }
             for i in at {
                 let mut bad = TestBase {
+                    chain: CHAIN,
+                    s: S,
                     records: base.records.clone(),
                     root: base.root,
                     splits: 0,
@@ -345,6 +198,8 @@ fn a_wrong_record_on_the_path_fails_the_read() {
     let id = id::bucket(CHAIN, S, bucket_of(&a));
     records.insert(id, other.records[&id].clone());
     let mixed = TestBase {
+        chain: CHAIN,
+        s: S,
         records,
         root: base.root,
         splits: 0,
@@ -715,6 +570,8 @@ fn a_tampered_record_fails_a_read_through_steps() {
                 continue;
             }
             let mut bad = TestBase {
+                chain: CHAIN,
+                s: S,
                 records: base.records.clone(),
                 root: base.root,
                 splits: 0,
@@ -782,11 +639,13 @@ fn a_record_below_an_extension_must_be_a_branch() {
         Body::Nodes(vec![leaf.clone()]),
     ] {
         let mut base = TestBase {
+            chain: CHAIN,
+            s: S,
             records: HashMap::new(),
             root: keccak256(&ext),
             splits: 1,
         };
-        base.heads(Cut::Flat);
+        base.heads(hash(), Cut::Flat);
         let bucket = Bucket {
             prefix: 0,
             body: Body::Nodes(vec![ext.clone()]),

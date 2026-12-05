@@ -5,5 +5,7 @@
 pub mod base;
 pub mod dump;
 pub mod get;
+#[cfg(test)]
+mod node_fixture;
 pub mod select;
 pub mod upload;

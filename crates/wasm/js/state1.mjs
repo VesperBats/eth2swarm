@@ -1,0 +1,264 @@
+// state1 in the browser (docs/wasm-readers.md, *state1*): an account at the base's block, or
+// its absence, proved against the state root of that block's verified header. The module
+// runs the reader of `ethswarm_verify::state1::step` and asks for one record at a time; this
+// file fetches each (a SOC of the dataset's owner, checked by the module) and fetches ahead
+// where the step API allows it (the crown's other two parts, the bucket beside the path).
+
+import { VerifyError, bytes, hex } from './e2s.mjs';
+import { Missing, readSoc } from './swarm.mjs';
+
+export { Missing };
+
+const decoder = new TextDecoder();
+const u32 = (out) => new DataView(out.buffer).getUint32(0, true);
+
+/**
+ * A `nibble` on a flat-cut base, which has no parts: a `TypeError` of the page's
+ * configuration, and the one failed open that is kept (another try repeats it).
+ */
+export class NoParts extends TypeError {
+  constructor(message) {
+    super(message);
+    this.name = 'NoParts';
+  }
+}
+
+/** Kinds of `state1_identifier`. */
+const KIND = { crown: 1, path: 2, bucket: 3 };
+
+export class State1 {
+  /**
+   * `nibble` (0 to 15, optional): the base is a part of one, holding only the keys
+   * (keccak256 of the address) whose first nibble is `nibble` (docs/state1.md, *A part of the
+   * base*). An address outside it is not read: a record that is not there would look the
+   * same as one not stored yet.
+   */
+  constructor(e2s, src, { chainId, owner, nibble }) {
+    if (nibble !== undefined && nibble !== null && !(Number.isInteger(nibble) && nibble >= 0 && nibble < 16)) {
+      throw new TypeError(`nibble must be 0 to 15, not ${nibble}`);
+    }
+    this.e2s = e2s;
+    this.src = src;
+    this.chainId = chainId;
+    this.owner = bytes(owner, 20);
+    this.nibble = nibble ?? null;
+    // The open base: a promise of `{h, base}`, kept until `close()`, or until the header
+    // shows it wrong (another hash, or a root its records do not rebuild). A failed open is
+    // forgotten too, but for `NoParts` (a nibble on a flat cut), which another try repeats.
+    this.opened = null;
+  }
+
+  #x() {
+    return this.e2s.x;
+  }
+
+  #json(inputs, f) {
+    return this.e2s._json(this.e2s._call(inputs, f));
+  }
+
+  #id(kind, s, n) {
+    return hex(this.e2s._call([], () => this.#x().state1_identifier(BigInt(this.chainId), kind, BigInt(s), n)));
+  }
+
+  /** The key of `address`: keccak256 of its 20 bytes. */
+  key(address) {
+    return this.e2s.keccak256(bytes(address, 20));
+  }
+
+  /** Whether the base holds `address`'s key: always, unless it is a part (`nibble`). */
+  covers(address) {
+    return this.#holds(this.key(address));
+  }
+
+  #holds(key) {
+    return this.nibble === null || key[0] >> 4 === this.nibble;
+  }
+
+  /**
+   * Runs step `h` until it is done, fetching what it asks for. `ahead(id, get)` may start
+   * fetches of records the step will ask for next. A refusal throws `VerifyError`, with
+   * `over` true when it ended the step.
+   */
+  async #drive(h, ahead) {
+    const fetched = new Map();
+    const get = (id) => {
+      let p = fetched.get(id);
+      if (!p) {
+        p = readSoc(this.e2s, this.src, bytes(id, 32), this.owner, `state1 record ${id}`);
+        // Fetched ahead and never asked for: no unhandled rejection.
+        p.catch(() => {});
+        fetched.set(id, p);
+      }
+      return p;
+    };
+    for (;;) {
+      const step = this.#json([], () => this.#x().s1_next(h));
+      if (step.need === 'done') return step.done;
+      ahead?.(step.id, get);
+      const payload = await get(step.id);
+      try {
+        this.e2s._call([bytes(step.id, 32), payload], (i, _, p, n) => this.#x().s1_feed(h, i, p, n));
+      } catch (e) {
+        if (e instanceof VerifyError) e.over = this.e2s._call([], () => this.#x().s1_over(h))[0] === 1;
+        throw e;
+      }
+    }
+  }
+
+  /** Drops step `h`; after a trap nothing is left to drop, and the error in flight stays. */
+  #drop(h) {
+    if (!this.e2s.trapped) this.e2s._call([], () => this.#x().s1_drop(h));
+  }
+
+  /** Opens the base; `onOrigin({block, blockHash})` as soon as the origin is fed. */
+  async #open(onOrigin) {
+    const h = u32(this.e2s._call([], () => this.#x().s1_open(BigInt(this.chainId))));
+    try {
+      let crown = null;
+      const base = await this.#drive(h, (id, get) => {
+        if (crown === null) {
+          const o = this.#json([], () => this.#x().s1_origin(h));
+          if (o === null) return;
+          onOrigin(o);
+          crown = [0, 1, 2].map((j) => this.#id(KIND.crown, o.block, j));
+        }
+        // Asking for crown part 0 means all three are there (the mainnet cut).
+        if (id === crown[0]) for (const c of crown.slice(1)) get(c);
+      });
+      if (base.cut === 'flat' && this.nibble !== null) {
+        throw new NoParts('a flat-cut base has no parts: leave nibble out');
+      }
+      return { h, base };
+    } catch (e) {
+      this.#drop(h);
+      throw e;
+    }
+  }
+
+  #opened() {
+    if (!this.opened) {
+      let origin;
+      const o = new Promise((resolve, reject) => {
+        origin = { resolve, reject };
+      });
+      o.catch(() => {});
+      const p = this.#open(origin.resolve);
+      // A later resolve does nothing: the origin came first, or the open failed before it.
+      p.then(({ base }) => origin.resolve({ block: base.block, blockHash: base.blockHash }), origin.reject);
+      p.origin = o;
+      this.opened = p;
+      p.catch((e) => {
+        if (this.opened === p && !(e instanceof NoParts)) this.opened = null;
+      });
+    }
+    return this.opened;
+  }
+
+  /**
+   * The base's block and hash, `{block, blockHash}`, as soon as its origin record is read:
+   * the page can ask blocks1 for that header while the rest of the base is read. Not proved
+   * (as `base()`), and of the open under way: when `base()` or `account()` then fails, call
+   * `origin()` again, for the next open's.
+   */
+  origin() {
+    return this.#opened().origin;
+  }
+
+  /**
+   * Forgets the open base and drops it in the module. A read under way is not hurt: `s1_read`
+   * copied the base into its own step, and `account()` calls it in the same turn as it gets
+   * the base, so before this drop runs (a test holds it).
+   */
+  #forget(p) {
+    if (this.opened !== p) return;
+    this.opened = null;
+    // A failed open dropped its handle already. A drop that fails here is a bug nobody could
+    // catch: it is logged.
+    p.then(
+      ({ h }) => this.#drop(h),
+      () => {},
+    ).catch((e) => console.error('state1: dropping a base failed', e));
+  }
+
+  /**
+   * The base: `{block, blockHash, cut}` (`cut` `'mainnet'` or `'flat'`), from its origin and
+   * head records and, in the mainnet cut, its crown. Not proved until `account` checks it
+   * against the verified header of `block`, which the page gets with
+   * `blocks1.header(block, trusted)`.
+   */
+  async base() {
+    return (await this.#opened()).base;
+  }
+
+  /**
+   * The account at `address` at the base's block, proved against `header`, the verified
+   * header of that block (`blocks1.header(base.block, trusted)`, taken whole: the module
+   * checks its RLP's hash against the base's and takes the state root from the same bytes):
+   * `{block, blockHash, account}`, `account` `{nonce, balance, storageRoot, codeHash}`
+   * (`nonce` and `balance` `bigint`) or `null` when the state proves the address absent.
+   *
+   * An address the base does not hold (a part, `covers`) is `{block, blockHash, outside:
+   * true}`, read from nothing but the base: `header` is checked as for any address when it
+   * is given, and may be left out (`null` or `undefined`; the base is then not proved).
+   *
+   * A record that does not verify is a `VerifyError`, and the base is kept, as for a header
+   * whose RLP is not a header of the base's block. Whatever shows the base wrong forgets it,
+   * so the next call opens it again: a header whose hash is not the base's (`VerifyError`),
+   * a read whose records rebuilt another state root, and an open that a refused record
+   * ended (both a `VerifyError` with `over`: any record from the bucket up, the crown
+   * included, may be the wrong one). A record not there is `Missing`.
+   * `base()` and `account()` refuse a `nibble` on a flat-cut base, which has no parts, with
+   * `NoParts`.
+   */
+  async account(address, header) {
+    const key = this.key(address);
+    const p = this.#opened();
+    const { h: open, base } = await p;
+    const at = { block: base.block, blockHash: base.blockHash };
+    if (header == null && !this.#holds(key)) return { ...at, outside: true };
+    if (header?.number !== base.block || typeof header.rlp !== 'string') {
+      throw new TypeError(`account() needs the verified header of block ${base.block}`);
+    }
+    // The module checks the header's hash against the base's and takes the state root from
+    // the same bytes; another hash shows the base wrong, and the next call opens it again.
+    const out = this.e2s._call([bytes(header.rlp), key], (r, rn, k) => this.#x().s1_read(open, r, rn, k));
+    if (out[0] === 1) {
+      this.#forget(p);
+      throw new VerifyError(decoder.decode(out.slice(1)));
+    }
+    const h = u32(out.slice(1));
+    if (!this.#holds(key)) {
+      this.#drop(h);
+      return { ...at, outside: true };
+    }
+    try {
+      const prefix = ((key[0] << 24) | (key[1] << 16) | (key[2] << 8) | key[3]) >>> 0;
+      const path = base.cut === 'mainnet' ? this.#id(KIND.path, base.block, prefix >>> 12) : null;
+      const a = await this.#drive(h, (id, get) => {
+        // A mainnet-cut read that asks for its path record reads its bucket next.
+        if (id === path) get(this.#id(KIND.bucket, base.block, prefix >>> 9));
+      });
+      return {
+        ...at,
+        account: a && {
+          nonce: BigInt(a.nonce),
+          balance: BigInt(a.balance),
+          storageRoot: a.storageRoot,
+          codeHash: a.codeHash,
+        },
+      };
+    } catch (e) {
+      if (e.over) this.#forget(p);
+      throw e;
+    } finally {
+      this.#drop(h);
+    }
+  }
+
+  /** Drops the open base from the module. */
+  close() {
+    if (this.opened) this.#forget(this.opened);
+  }
+}
+
+export { VerifyError, hex };

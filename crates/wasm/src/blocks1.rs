@@ -78,7 +78,7 @@ pub(crate) fn header_json(h: &Header, hash: &B256) -> Value {
     })
 }
 
-fn header_rlp(rlp: &[u8]) -> anyhow::Result<Header> {
+pub(crate) fn header_rlp(rlp: &[u8]) -> anyhow::Result<Header> {
     let mut buf = rlp;
     let h = Header::decode(&mut buf)?;
     anyhow::ensure!(buf.is_empty(), "bytes after the header");

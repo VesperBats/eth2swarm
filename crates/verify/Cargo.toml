@@ -27,6 +27,8 @@ sha2 = "0.10.9"
 
 [features]
 serde = ["dep:serde", "alloy-primitives/serde"]
+# Synthetic state1 bases for dependents' tests (`state1::testkit`).
+testkit = []
 
 [dev-dependencies]
 # The reference trie for state1's tests (crates/verify/src/state1/trie.rs).
