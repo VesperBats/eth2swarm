@@ -394,8 +394,9 @@ test('a miss of a dataset that is there is kept a minute, not the epoch', async 
   const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log, plain: 1, published: () => 60 }), now: () => now });
   const e = await c.recent(3).catch((x) => x);
   assert.equal(e.name, 'Missing');
+  assert.equal(e.progress, undefined, 'a failed read, not shown as an upload that lags');
   now += 30;
-  await c.recent(3).catch((x) => x);
+  assert.ok(!(await c.recent(3).catch((x) => x)).progress);
   assert.equal(log.filter((x) => x[0] === 'trust').length, 1, 'within the minute: the progress only');
   now += 31;
   const again = await c.recent(3).catch((x) => x);

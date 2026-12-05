@@ -4,7 +4,7 @@
 //
 // Messages from the page: `{type: 'call', id, op, args}`, answered with
 // `{type: 'reply', id, ok, value}` or `{…, ok: false, error: {name, message, progress}}`
-// (`progress` on a `Missing` of blocks1 that waits, else absent). Events the
+// (`progress` on a `Missing` of blocks1 that waits, else null). Events the
 // page did not ask for: `{type: 'event', name, …}`. Freedom reads go out as
 // `{type: 'freedom', …}` (freedom.mjs).
 
