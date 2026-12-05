@@ -51,9 +51,10 @@ and failed_pinned in uploaded.json. A stage record with nodes_stale: true
 holds an earlier poll's node status (or null): the last /status call after
 settling failed. Each record also names the batch, its TTL when the stage was
 checked to start (or to settle, for a resumed one), its TTL after the probe
-(batch_ttl_after_probe and batch_usable_after_probe; batch_gone on a 404): a
-positive TTL on a usable batch shows a record untouched by an expiry, and the nodes' overlays; a DIR is tied to its first batch, and a
-stage does not start while the batch's TTL is below twice the longest
+(batch_ttl_after_probe and batch_usable_after_probe; batch_gone on a 404), and
+the nodes' overlays. A positive TTL on a usable batch after the probe shows a
+record untouched by an expiry. A DIR is tied to its first batch, and a stage
+does not start while the batch's TTL is below twice the longest
 recorded stage (all its uploads, settling and probing; records from before
 stage_upload_secs count the filler alone) or two hours, whichever is longer,
 or, for a stage that only settles and probes, twice an hour plus 1.5 times the
@@ -290,9 +291,9 @@ def probe(d, stage):
         if again:
             print(f"  {len(again)} tracers read failed; asking again in 90 s", flush=True)
             time.sleep(90)
-            for t, r in zip(again, pool.map(retrieve, again)):
-                if r is not None:  # an error on the second ask keeps the first answer
-                    got[t["address"]] = r
+            # A read failure counts only when the second ask confirms it; an error on
+            # the second ask makes the tracer a probe error.
+            got.update(zip((t["address"] for t in again), pool.map(retrieve, again)))
 
     groups = {}
     for t, h in zip(tracers, held):
@@ -486,7 +487,7 @@ def run(args):
         try:
             info = get_json(f"{NODES[UPLOAD]}/stamps/{batch}")
             after = {"batch_ttl_after_probe": info["batchTTL"],
-                     "batch_usable_after_probe": info.get("usable")}
+                     "batch_usable_after_probe": bool(info.get("usable"))}
         except RuntimeError as e:
             after = {"batch_gone": " HTTP 404" in str(e), "batch_check_error": str(e)[:200]}
         except (*TRANSPORT, ValueError, KeyError) as e:
