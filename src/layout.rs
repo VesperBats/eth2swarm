@@ -15,9 +15,8 @@
 //! `MAGIC ‖ VERSION ‖ kind`.
 
 use alloy::primitives::{B256, keccak256};
-use anyhow::{Result, bail, ensure};
+use anyhow::Result;
 
-use ethswarm_verify::format::{MAGIC, VERSION};
 const KIND_HEADER: u8 = 1;
 const KIND_EPOCH: u8 = 2;
 const KIND_ANCHOR: u8 = 3;
@@ -72,107 +71,26 @@ pub struct AnchorRecord {
     pub anchor: B256,
 }
 
-/// Record encoder: `MAGIC ‖ VERSION ‖ kind`, then big-endian fields. Shared with the
-/// address index records (`addr::layout`).
-pub(crate) struct Writer(pub(crate) Vec<u8>);
+// The record encoder and decoder are shared with every dataset and the browser
+// (`ethswarm_verify::format`).
+pub(crate) use ethswarm_verify::format::{Reader, Writer};
 
-impl Writer {
-    pub(crate) fn new(kind: u8) -> Self {
-        let mut buf = MAGIC.to_vec();
-        buf.extend([VERSION, kind]);
-        Self(buf)
-    }
-    fn geometry(&mut self, g: Geometry) {
-        self.0.extend(g.epoch_size.to_be_bytes());
-        self.0.extend(g.num_epochs.to_be_bytes());
-    }
-    pub(crate) fn hash(&mut self, h: &B256) {
-        self.0.extend_from_slice(h.as_slice());
-    }
-    pub(crate) fn u8(&mut self, v: u8) {
-        self.0.push(v);
-    }
-    pub(crate) fn u32(&mut self, v: u32) {
-        self.0.extend(v.to_be_bytes());
-    }
-    pub(crate) fn u64(&mut self, v: u64) {
-        self.0.extend(v.to_be_bytes());
-    }
-    fn hashes(&mut self, hs: &[B256]) {
-        self.0
-            .push(u8::try_from(hs.len()).expect("proof longer than 255"));
-        hs.iter().for_each(|h| self.hash(h));
-    }
-    pub(crate) fn bytes(&mut self, b: &[u8]) {
-        self.0.extend(
-            u16::try_from(b.len())
-                .expect("field over 64 KiB")
-                .to_be_bytes(),
-        );
-        self.0.extend_from_slice(b);
-    }
+fn put_geometry(w: &mut Writer, g: Geometry) {
+    w.u32(g.epoch_size);
+    w.u32(g.num_epochs);
 }
 
-/// Record decoder matching [`Writer`].
-pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
-
-impl<'a> Reader<'a> {
-    pub(crate) fn new(buf: &'a [u8], kind: u8) -> Result<Self> {
-        ensure!(
-            buf.len() >= 5 && &buf[..3] == MAGIC,
-            "not an eth2swarm record"
-        );
-        ensure!(buf[3] == VERSION, "unsupported record version {}", buf[3]);
-        ensure!(buf[4] == kind, "record kind {} (expected {kind})", buf[4]);
-        Ok(Self(&buf[5..]))
-    }
-    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        ensure!(self.0.len() >= n, "record truncated");
-        let (head, tail) = self.0.split_at(n);
-        self.0 = tail;
-        Ok(head)
-    }
-    pub(crate) fn u8(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
-    }
-    pub(crate) fn u16(&mut self) -> Result<u16> {
-        Ok(u16::from_be_bytes(self.take(2)?.try_into()?))
-    }
-    pub(crate) fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_be_bytes(self.take(4)?.try_into()?))
-    }
-    pub(crate) fn u64(&mut self) -> Result<u64> {
-        Ok(u64::from_be_bytes(self.take(8)?.try_into()?))
-    }
-    fn geometry(&mut self) -> Result<Geometry> {
-        Ok(Geometry {
-            epoch_size: self.u32()?,
-            num_epochs: self.u32()?,
-        })
-    }
-    pub(crate) fn hash(&mut self) -> Result<B256> {
-        Ok(B256::from_slice(self.take(32)?))
-    }
-    fn hashes(&mut self) -> Result<Vec<B256>> {
-        let n = self.take(1)?[0];
-        (0..n).map(|_| self.hash()).collect()
-    }
-    pub(crate) fn bytes(&mut self) -> Result<Vec<u8>> {
-        let n = self.u16()? as usize;
-        Ok(self.take(n)?.to_vec())
-    }
-    pub(crate) fn finish(self) -> Result<()> {
-        if !self.0.is_empty() {
-            bail!("{} trailing bytes in record", self.0.len());
-        }
-        Ok(())
-    }
+fn get_geometry(r: &mut Reader) -> Result<Geometry> {
+    Ok(Geometry {
+        epoch_size: r.u32()?,
+        num_epochs: r.u32()?,
+    })
 }
 
 impl HeaderRecord {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::new(KIND_HEADER);
-        w.geometry(self.geometry);
+        put_geometry(&mut w, self.geometry);
         w.bytes(&self.header_rlp);
         w.hash(&self.body_ref);
         w.hashes(&self.epoch_proof);
@@ -183,7 +101,7 @@ impl HeaderRecord {
     pub fn decode(buf: &[u8]) -> Result<Self> {
         let mut r = Reader::new(buf, KIND_HEADER)?;
         let rec = Self {
-            geometry: r.geometry()?,
+            geometry: get_geometry(&mut r)?,
             header_rlp: r.bytes()?,
             body_ref: r.hash()?,
             epoch_proof: r.hashes()?,
@@ -197,7 +115,7 @@ impl HeaderRecord {
 impl EpochRecord {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::new(KIND_EPOCH);
-        w.geometry(self.geometry);
+        put_geometry(&mut w, self.geometry);
         w.hash(&self.epoch_root);
         w.hash(&self.headers_ref);
         w.hashes(&self.master_proof);
@@ -207,7 +125,7 @@ impl EpochRecord {
     pub fn decode(buf: &[u8]) -> Result<Self> {
         let mut r = Reader::new(buf, KIND_EPOCH)?;
         let rec = Self {
-            geometry: r.geometry()?,
+            geometry: get_geometry(&mut r)?,
             epoch_root: r.hash()?,
             headers_ref: r.hash()?,
             master_proof: r.hashes()?,
@@ -220,7 +138,7 @@ impl EpochRecord {
 impl AnchorRecord {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::new(KIND_ANCHOR);
-        w.geometry(self.geometry);
+        put_geometry(&mut w, self.geometry);
         w.hash(&self.anchor);
         w.0
     }
@@ -228,7 +146,7 @@ impl AnchorRecord {
     pub fn decode(buf: &[u8]) -> Result<Self> {
         let mut r = Reader::new(buf, KIND_ANCHOR)?;
         let rec = Self {
-            geometry: r.geometry()?,
+            geometry: get_geometry(&mut r)?,
             anchor: r.hash()?,
         };
         r.finish()?;

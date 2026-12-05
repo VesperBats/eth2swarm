@@ -8,20 +8,14 @@
 // Nothing `src` returns is trusted: every chunk is checked against the owner and the
 // address it was asked for, every file against its reference.
 
-import { hex } from './e2s.mjs';
+import { Missing, readFile, readSoc } from './swarm.mjs';
+
+export { Missing };
 
 export const KIND = { update: 16, finality: 17, optimistic: 18, summaries: 19, bootstrap: 20 };
 
 /** How many epochs the freshness step steps back over before calling the publisher behind. */
 export const FINALITY_LOOKBACK = 8;
-
-/** A record that is not there (yet). */
-export class Missing extends Error {
-  constructor(message) {
-    super(message);
-    this.name = 'Missing';
-  }
-}
 
 /** An anchor or a stored state older than the chain's weak-subjectivity bound. */
 export class Stale extends Error {
@@ -31,23 +25,13 @@ export class Stale extends Error {
   }
 }
 
-const equal = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-
 /** The verified object of the lc1 record `kind` with `key`; throws `Missing` if it is not there. */
 export async function readObject(e2s, src, { chainId, owner }, kind, key) {
   const id = e2s.lc1Identifier(chainId, kind, key);
-  const address = e2s.socAddress(id, owner);
-  const raw = await src.chunk(address);
   const name = `lc1 ${Object.keys(KIND).find((k) => KIND[k] === kind)}:${key}`;
-  if (!raw) throw new Missing(`${name} is not there`);
-  const record = e2s.lc1Record(e2s.verifySoc(raw, address, owner), kind, key);
+  const record = e2s.lc1Record(await readSoc(e2s, src, id, owner, name), kind, key);
   if (record.object) return record.object;
-  const data = await src.bytes(record.reference, record.length);
-  if (!data) throw new Missing(`the file of ${name} (${hex(record.reference)}) is not there`);
-  if (data.length !== record.length || !equal(e2s.fileReference(data), record.reference)) {
-    throw new Error(`the file of ${name} is not the one its record names`);
-  }
-  return data;
+  return readFile(e2s, src, record.reference, { length: record.length }, `the file of ${name}`);
 }
 
 /** The clock of `spec` (from `E2S.chain`) at unix time `now` (seconds). */

@@ -11,6 +11,11 @@ publish = false
 # No `std`: it would bring getrandom, which has no source of randomness in a wasm module
 # that imports nothing (and verifying needs none).
 alloy-primitives = { version = "1.7.3", default-features = false, features = ["k256"] }
+# The execution block types (header, body, receipts, transactions with sender recovery),
+# without `std` for the same reason; checked to build for wasm32 with no imports.
+alloy-consensus = { version = "2.7.0", default-features = false, features = ["k256"] }
+alloy-eips = { version = "2.7.0", default-features = false, features = ["k256"] }
+alloy-rlp = { version = "0.3.17", default-features = false }
 anyhow = "1.0.104"
 # Myotis's light-client verifier (BLS through blst), for lc1 (docs/lc1.md, owner's
 # decision 2026-12-03). Pinned to a commit of Myotis's main; bump it in a reviewed PR.
@@ -21,3 +26,5 @@ sha2 = "0.10.9"
 [dev-dependencies]
 # The reference trie for state1's tests (crates/verify/src/state1/trie.rs).
 alloy-trie = "0.9.9"
+# Test fixtures in the JSON-RPC shape (`testdata/blocks1`).
+alloy = { version = "2.5.0", features = ["rpc-types"] }

@@ -76,8 +76,22 @@ pub struct Finality {
     pub signature_slot: u64,
     pub finalized: BeaconBlockHeader,
     pub finalized_root: B256,
+    /// The execution block of the finalized header: its number (`None` in the Gloas shape)
+    /// and hash. Verified with the update even when it does not move the store (`advanced`
+    /// false), so a reader can take the block of an older record from here, not from the
+    /// store.
+    pub finalized_execution: (Option<u64>, B256),
     /// The update moved the store's finalized or optimistic header forward.
     pub advanced: bool,
+}
+
+/// The execution block a light-client header names: number (`None` in the Gloas shape) and
+/// hash.
+fn execution_of(e: &HeaderExecution) -> (Option<u64>, B256) {
+    match e {
+        HeaderExecution::Payload(p) => (Some(p.block_number), B256::from(p.block_hash)),
+        HeaderExecution::BlockHash(h) => (None, B256::from(*h)),
+    }
 }
 
 /// A light-client store and the chain it follows.
@@ -181,10 +195,9 @@ impl Verifier {
     /// shape, which carries the block hash alone) and its hash. The light client checked
     /// the branch that binds it to the beacon header.
     pub fn finalized_execution(&self) -> Option<(Option<u64>, B256)> {
-        Some(match &self.processor.store.finalized_header()?.execution {
-            HeaderExecution::Payload(p) => (Some(p.block_number), B256::from(p.block_hash)),
-            HeaderExecution::BlockHash(h) => (None, B256::from(*h)),
-        })
+        Some(execution_of(
+            &self.processor.store.finalized_header()?.execution,
+        ))
     }
 
     /// Applies the best update of `period`: the store moves to that period (its committee
@@ -286,6 +299,7 @@ impl Verifier {
             signature_slot: u.signature_slot,
             finalized_root: B256::from(finalized.hash_tree_root()),
             finalized,
+            finalized_execution: execution_of(&u.finalized_header.execution),
             advanced,
         })
     }

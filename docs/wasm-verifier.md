@@ -3,7 +3,7 @@
 Status: **M7a built** (2026-12-04): the light client and the Swarm checks, with a sync
 driver tested in Node. Still open from M7a: the Web Worker and a run against bee-factory
 (they need lc1 from the follower). M7b adds blocks1, tx1 and addr1: its API for the web app
-is [wasm-readers.md](wasm-readers.md). Milestone M7 of [explorer-follower-plan.md](explorer-follower-plan.md);
+is [wasm-readers.md](wasm-readers.md); blocks1 is built (part 2, 2026-12-05). Milestone M7 of [explorer-follower-plan.md](explorer-follower-plan.md);
 the app around it is [explorer-app-plan.md](explorer-app-plan.md).
 
 The explorer's page verifies every byte it shows. It fetches chunks and files from a Bee
@@ -15,9 +15,9 @@ so the browser runs the code the tests run.
 
 | Crate | Path | What |
 |---|---|---|
-| `ethswarm-verify` | `crates/verify` | Verification without I/O: BMT and chunk addresses, Swarm file references and chunk-tree checks, SOC addresses and signatures, the record header, the chain table, lc1's records and its light client (Myotis's `myotis-consensus`, BLS through `blst`), state1's trie core (RLP, accounts, trie nodes and proofs). |
+| `ethswarm-verify` | `crates/verify` | Verification without I/O: BMT and chunk addresses, Swarm file references and chunk-tree checks, SOC addresses and signatures, the record header, the chain table, lc1's records and its light client (Myotis's `myotis-consensus`, BLS through `blst`); blocks1's records, the beacon branch check, body and receipts checks (`alloy-consensus` without `std`, with `k256`) and its reader's decisions (`blocks1::read`); state1's trie core (RLP, accounts, trie nodes and proofs) and its step reader. |
 | `ethswarm-wasm` | `crates/wasm` | That crate behind plain `extern "C"` exports, built for `wasm32-unknown-unknown`; `js/` wraps it. |
-| `ethswarm` | `.` | The tool. Its `swarm::{bmt, soc, file}` and `lc1::{record, verify, source::ChainSpec}` re-export the core, so their paths are unchanged. |
+| `ethswarm` | `.` | The tool. Its `swarm::{bmt, soc, file}`, `lc1::{record, verify, source::ChainSpec}` and `blocks1::{beacon, layout, receipts}` re-export the core, so their paths are unchanged; its blocks1 reader drives the core's `blocks1::read::Trusted`. |
 
 The owner decided on 2026-12-04 that this code lives here for now, and may move to Myotis
 once it has matured (app plan, decision 3).
@@ -34,7 +34,9 @@ once it has matured (app plan, decision 3).
   weak-subjectivity bound of 13 periods on mainnet and 3 on Gnosis Chain), `e2s_keccak256`,
   `soc_address`, `verify_soc`, `file_reference_of`, `checked_file_chunk`,
   `lc1_identifier`, `lc1_record`, `lc_bootstrap`, `lc_restore`, `lc_save`, `lc_drop`,
-  `lc_state`, `lc_apply_update`, `lc_apply_finality`, `lc_check_summaries`.
+  `lc_state`, `lc_apply_update`, `lc_apply_finality` (with the record's own execution
+  block), `lc_check_summaries` (with `blockSummaryRoots`), `file_descend`; blocks1's, listed
+  in [wasm-readers.md](wasm-readers.md), *What the module adds*.
 - **Chain parameters** come from the table compiled into the module
   (`ChainSpec::known`: mainnet and Gnosis Chain), checked in the tests against the specs
   two beacon nodes served (`testdata/lc1/spec-*.json`). A fork scheduled later is a new
@@ -55,6 +57,9 @@ once it has matured (app plan, decision 3).
   of its kind can be is refused before the file is fetched (`object_max`). I/O is the caller's `src.chunk`
   (`GET /chunks/<address>`) and `src.bytes` (`GET /bytes/<reference>`), whose answers are
   checked against the owner, the address and the reference they were asked for.
+- `crates/wasm/js/swarm.mjs`: the reads every reader shares (`readSoc`, `readFile`,
+  `readLeaf`, `newestUpdate`) and `Missing`.
+- `crates/wasm/js/blocks1.mjs`: `Blocks1` ([wasm-readers.md](wasm-readers.md), *blocks1*).
 
 ## Building and testing
 
@@ -72,13 +77,17 @@ Ubuntu's clang has it; Apple's Xcode clang does not (use Homebrew LLVM with
 The Node test walks mainnet's lc1 objects (`testdata/lc1`, periods 1,925 to 1,927)
 published as SOCs by a test key (`crates/wasm/tests/lc1-socs.bin`). The Rust test
 `the_node_fixture_is_current` checks that file against what the code signs;
-`E2S_REGENERATE=1 cargo test -p ethswarm-wasm` rewrites it. CI's *Wasm module* job builds
-the module, refuses one with imports, and runs the Node test.
+`E2S_REGENERATE=1 cargo test -p ethswarm-wasm` rewrites it. blocks1's Node test reads a
+made-up chain the tool's reader tests publish (`crates/wasm/tests/blocks1-store.bin`, kept
+current by `the_node_fixture_is_current` in `src/blocks1/read.rs`) and mainnet block
+26,547,105's body and receipts (`crates/wasm/tests/blocks1-mainnet.bin`, by
+`the_node_mainnet_fixture_is_current` in `crates/verify/src/blocks1/receipts.rs`). CI's
+*Wasm module* job builds the module, refuses one with imports, and runs the Node tests.
 
 ## Size and speed
 
 With the `wasm` profile (opt-level 3, LTO, stripped), measured 2026-12-04: about 420 KB
-raw, 151 KB gzip -9. `opt-level = "s"` gives 131 KB and would slow BLS down; `wasm-opt`
+raw, 151 KB gzip -9; with blocks1 (2026-12-05) 794 KB raw, 268 KB gzip -9. `opt-level = "s"` gives 131 KB and would slow BLS down; `wasm-opt`
 was not run. The spike's 33 KB was BLS and SSZ alone: secp256k1 (k256), keccak,
 `serde_json` and the error messages make up the rest, and are the first places to trim.
 The Node test's three walks, each with two or three aggregate signature checks, take

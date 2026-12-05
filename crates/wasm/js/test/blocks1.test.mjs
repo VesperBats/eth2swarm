@@ -1,0 +1,284 @@
+// blocks1.mjs in Node, on a made-up chain the Rust tests publish and keep current
+// (crates/wasm/tests/blocks1-store.bin, `the_node_fixture_is_current` in src/blocks1/read.rs),
+// and on mainnet block 26,547,105's body and receipts (crates/wasm/tests/blocks1-mainnet.bin,
+// `the_node_mainnet_fixture_is_current` in crates/verify/src/blocks1/receipts.rs). Run after
+// building the module, as lc1.test.mjs says.
+//
+// The `F_k` search of `trust()` needs lc1 finality records over a walked light client and is
+// not covered here; the steps it ends in (`_fromFinalized`, `_ended`) are.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+import { load, hex, VerifyError } from '../e2s.mjs';
+import { Blocks1, Missing, OutOfWindow, StaleSummaries } from '../blocks1.mjs';
+
+const repo = fileURLToPath(new URL('../../../../', import.meta.url));
+const wasmPath = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm`;
+const e2s = await load(readFileSync(wasmPath));
+
+// The store: `tag ‖ address ‖ length (u32 LE) ‖ wire` per chunk (tag 0 the open chain, 1 the
+// closed chain only, 2 the ended one only, 3 both), then 0xff, the owner, the period's
+// `block_summary_root` and the hashes of blocks FIRST..=FIRST+200.
+const fixture = new Uint8Array(readFileSync(`${repo}crates/wasm/tests/blocks1-store.bin`));
+const tagged = [[], [], [], []];
+let at = 0;
+while (fixture[at] !== 0xff) {
+  const tag = fixture[at];
+  const address = hex(fixture.slice(at + 1, at + 33));
+  const len = new DataView(fixture.buffer, fixture.byteOffset + at + 33, 4).getUint32(0, true);
+  tagged[tag].push([address, fixture.slice(at + 37, at + 37 + len)]);
+  at += 37 + len;
+}
+const owner = fixture.slice(at + 1, at + 21);
+const root = hex(fixture.slice(at + 21, at + 53));
+const hashes = [];
+for (let i = at + 53; i < fixture.length; i += 32) hashes.push(hex(fixture.slice(i, i + 32)));
+assert.equal(hashes.length, 201);
+
+const FIRST = 24_000_030;
+const PERIOD = 1_700;
+// `historical_summaries` from Capella (period 758) on: only period 1,700's root matters here.
+const summaries = [...Array(PERIOD - 758).fill('0x' + '00'.repeat(32)), root];
+
+const stores = {
+  open: new Map(tagged[0]),
+  closed: new Map([...tagged[0], ...tagged[1], ...tagged[3]]),
+  ended: new Map([...tagged[0], ...tagged[2], ...tagged[3]]),
+};
+
+/** A file's bytes, joined from its chunk tree in `chunks` (`GET /bytes`). */
+function join(chunks, address) {
+  const wire = chunks.get(hex(address));
+  if (!wire) return null;
+  const span = Number(new DataView(wire.buffer, wire.byteOffset, 8).getBigUint64(0, true));
+  const payload = wire.slice(8);
+  if (span <= 4096) return payload;
+  const parts = [];
+  for (let i = 0; i < payload.length; i += 32) {
+    const part = join(chunks, payload.slice(i, i + 32));
+    if (!part) return null;
+    parts.push(part);
+  }
+  const out = new Uint8Array(span);
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+
+/** `src` over a store; `tamper` flips the last byte of the chunks at those addresses. */
+function source(chunks, { tamper = [], files = new Map(), seen } = {}) {
+  return {
+    async chunk(address) {
+      const a = hex(address);
+      seen?.add(a);
+      const c = chunks.get(a);
+      if (!c) return null;
+      if (!tamper.includes(a)) return c;
+      const t = c.slice();
+      t[t.length - 1] ^= 1;
+      return t;
+    },
+    async bytes(reference, length) {
+      const f = files.get(hex(reference)) ?? join(chunks, reference);
+      if (!f) return null;
+      const out = f.slice(0, length);
+      if (tamper.includes(hex(reference))) out[out.length - 1] ^= 1;
+      return out;
+    },
+  };
+}
+
+const KIND = { header: 11, group: 13, period: 14, end: 15 };
+const address = (kind, key) => {
+  const id = e2s._call([], () => e2s.x.blocks1_identifier(1n, kind, BigInt(key)));
+  return hex(e2s.socAddress(id, owner));
+};
+
+const reader = (chunks, opts) => new Blocks1(e2s, source(chunks, opts), { chainId: 1, owner });
+const top = FIRST + 199;
+
+test('the origin', async () => {
+  assert.deepEqual((await reader(stores.open).origin()).firstBlock, FIRST);
+});
+
+test('headers walked down from the trusted block, through group files', async () => {
+  const b = reader(stores.open);
+  const trusted = await b._fromFinalized(top, hashes[199]);
+  assert.equal(trusted.number, top);
+  const h = await b.header(top, trusted);
+  assert.equal(h.hash, hashes[199]);
+  assert.equal(h.by, 'walk');
+  for (const n of [FIRST + 198, FIRST + 128, FIRST + 40, FIRST]) {
+    const x = await b.header(n, trusted);
+    assert.equal(x.hash, hashes[n - FIRST], `block ${n}`);
+    assert.equal(x.number, n);
+    assert.equal(x.by, 'walk');
+  }
+  const recent = await b.recent(10, trusted);
+  assert.deepEqual(
+    recent.map((x) => x.hash),
+    hashes.slice(190, 200).reverse(),
+  );
+  // Near the window's start: fewer.
+  const t2 = await b._fromFinalized(FIRST + 3, hashes[3]);
+  assert.equal((await b.recent(10, t2)).length, 4);
+  for (const n of [FIRST - 1, top + 1]) {
+    await assert.rejects(b.header(n, trusted), OutOfWindow, `block ${n}`);
+  }
+  trusted.drop();
+});
+
+test('a block blocks1 does not hold is not trusted', async () => {
+  assert.equal(await reader(stores.open)._fromFinalized(top + 1, hashes[200]), null);
+});
+
+test('forged records are refused', async () => {
+  // The trusted hash is not the header record's.
+  await assert.rejects(reader(stores.open)._fromFinalized(top, hashes[198]), VerifyError);
+  // A changed header record, below the trusted block or the trusted one itself.
+  const b = reader(stores.open, { tamper: [address(KIND.header, top - 1)] });
+  const trusted = await b._fromFinalized(top, hashes[199]);
+  await assert.rejects(b.header(top - 1, trusted), VerifyError);
+  await assert.rejects(
+    reader(stores.open, { tamper: [address(KIND.header, top)] })._fromFinalized(top, hashes[199]),
+    VerifyError,
+  );
+  // A changed group record, and a group file that is not the one its record names.
+  const g = Math.floor((FIRST + 40) / 64);
+  const bg = reader(stores.open, { tamper: [address(KIND.group, g)] });
+  await assert.rejects(bg.header(FIRST + 40, await bg._fromFinalized(top, hashes[199])), VerifyError);
+});
+
+test('a closed period: its record, once the summaries list it', async () => {
+  const b = reader(stores.closed);
+  const trusted = await b._fromFinalized(FIRST + 200, hashes[200]);
+  // Period 1,700's record is out: the reader does not walk into it.
+  await assert.rejects(b.header(FIRST + 40, trusted), (e) => e instanceof StaleSummaries && e.period === PERIOD);
+  await assert.rejects(b.recent(3, trusted), StaleSummaries);
+  trusted.summaries(summaries);
+  const h = await b.header(FIRST + 40, trusted);
+  assert.equal(h.hash, hashes[40]);
+  assert.equal(h.by, 'period');
+  assert.deepEqual(
+    (await b.recent(3, trusted)).map((x) => [x.hash, x.by]),
+    [
+      [hashes[200], 'walk'],
+      [hashes[199], 'period'],
+      [hashes[198], 'period'],
+    ],
+  );
+  // Summaries that name another root for the period.
+  const wrong = reader(stores.closed);
+  const t2 = await wrong._fromFinalized(FIRST + 200, hashes[200]);
+  t2.summaries([...summaries.slice(0, -1), hashes[0]]);
+  await assert.rejects(wrong.header(FIRST + 40, t2), VerifyError);
+  // A changed chunk of the proofs file's tree.
+  const seen = new Set();
+  const probe = reader(stores.closed, { seen });
+  const t3 = await probe._fromFinalized(FIRST + 200, hashes[200]);
+  t3.summaries(summaries);
+  seen.clear();
+  await probe.header(FIRST + 41, t3);
+  const proofs = [...seen].filter((a) => a !== address(KIND.header, FIRST + 41) && a !== address(KIND.period, PERIOD));
+  assert.ok(proofs.length >= 2, 'the proofs file is read chunk by chunk');
+  for (const a of proofs) {
+    const tampered = reader(stores.closed, { tamper: [a] });
+    const t4 = await tampered._fromFinalized(FIRST + 200, hashes[200]);
+    t4.summaries(summaries);
+    await assert.rejects(tampered.header(FIRST + 41, t4), VerifyError, a);
+  }
+});
+
+test('an ended dataset: its end record, through its period record', async () => {
+  const b = reader(stores.ended);
+  // The light client has not finalized past the end's period: not usable yet.
+  await assert.rejects(b._ended(summaries, PERIOD), Missing);
+  // Past it, but no summaries, or summaries that do not reach it.
+  await assert.rejects(b._ended(undefined, PERIOD + 1), (e) => e instanceof StaleSummaries && e.period === PERIOD);
+  await assert.rejects(b._ended(summaries.slice(0, -1), PERIOD + 1), StaleSummaries);
+  const trusted = await b._ended(summaries, PERIOD + 1);
+  assert.deepEqual([trusted.number, trusted.hash], [top, hashes[199]]);
+  // Its period's record is known to exist: headers by their period entries.
+  const h = await b.header(FIRST + 7, trusted);
+  assert.deepEqual([h.hash, h.by], [hashes[7], 'period']);
+  assert.equal((await b.recent(5, trusted)).length, 5);
+  await assert.rejects(b.header(top + 1, trusted), OutOfWindow);
+  // Another root for the period, or a changed end record.
+  await assert.rejects(reader(stores.ended)._ended([...summaries.slice(0, -1), hashes[0]], PERIOD + 1), VerifyError);
+  await assert.rejects(reader(stores.ended, { tamper: [address(KIND.end, 0)] })._ended(summaries, PERIOD + 1), VerifyError);
+  // No end record: not published.
+  await assert.rejects(reader(stores.open)._ended(summaries, PERIOD + 1), Missing);
+});
+
+// Mainnet block 26,547,105: types 0, 2, 3 and 4, 139 transactions, 16 withdrawals.
+const main = new Uint8Array(readFileSync(`${repo}crates/wasm/tests/blocks1-mainnet.bin`));
+const rlpLen = new DataView(main.buffer, main.byteOffset, 4).getUint32(0, true);
+const mainRlp = main.slice(4, 4 + rlpLen);
+const mainReceipts = main.slice(4 + rlpLen);
+const mainBody = new Uint8Array(readFileSync(`${repo}testdata/blocks1/body-26547105.rlp`));
+const mainBlock = JSON.parse(readFileSync(`${repo}testdata/blocks1/block-26547105.json`, 'utf8'));
+
+test('a mainnet body and its receipts', async () => {
+  const files = new Map([
+    [hex(e2s.fileReference(mainBody)), mainBody],
+    [hex(e2s.fileReference(mainReceipts)), mainReceipts],
+  ]);
+  const header = {
+    number: 26_547_105,
+    rlp: hex(mainRlp),
+    bodyRef: hex(e2s.fileReference(mainBody)),
+    receiptsRef: hex(e2s.fileReference(mainReceipts)),
+  };
+  const b = new Blocks1(e2s, source(new Map(), { files }), { chainId: 1, owner });
+  const body = await b.body(header);
+  assert.equal(body.transactions.length, 139);
+  assert.equal(body.withdrawals.length, 16);
+  assert.equal(typeof body.withdrawals[0].amount, 'bigint');
+  assert.deepEqual([...new Set(body.transactions.map((t) => t.type))].sort(), [0, 2, 3, 4]);
+  for (const t of body.transactions) {
+    assert.match(t.from, /^0x[0-9a-f]{40}$/);
+    assert.equal(typeof t.value, 'bigint');
+    assert.equal(typeof t.nonce, 'bigint');
+  }
+  const auth = body.transactions.find((t) => t.type === 4);
+  assert.ok(auth.authorizations.length > 0);
+  // The body file is a copy of its own, and survives structured cloning.
+  assert.equal(body.file.buffer.byteLength, body.file.byteLength);
+  const cloned = structuredClone(body);
+  const { receipts, file } = await b.receipts(header, cloned);
+  assert.equal(file.buffer.byteLength, file.byteLength);
+  assert.equal(receipts.length, 139);
+  assert.equal(
+    receipts.reduce((s, r) => s + r.gasUsed, 0),
+    Number(mainBlock.gasUsed),
+  );
+  assert.deepEqual(
+    receipts.map((r) => r.index),
+    receipts.map((_, i) => i),
+  );
+  // Log indexes run over the block.
+  const logs = receipts.flatMap((r) => r.logs.map((l) => l.index));
+  assert.deepEqual(
+    logs,
+    logs.map((_, i) => i),
+  );
+  // A body file from the cache is checked again: one byte changed is refused.
+  const bad = structuredClone(body);
+  bad.file[bad.file.length - 1] ^= 1;
+  await assert.rejects(b.receipts(header, bad), VerifyError);
+  // A body or receipts file that is not the one the header names.
+  const swapped = new Blocks1(
+    e2s,
+    source(new Map(), { files, tamper: [header.bodyRef, header.receiptsRef] }),
+    { chainId: 1, owner },
+  );
+  await assert.rejects(swapped.body(header), VerifyError);
+  await assert.rejects(swapped.receipts(header, body), VerifyError);
+});
+

@@ -1,6 +1,6 @@
 # The browser's dataset readers (M7b): API for the web app
 
-Status: **API fixed for M8, nothing built yet** (2026-12-05). Part of milestone M7 of
+Status: **API fixed for M8; part 2 (blocks1) built** (2026-12-05), parts 3 to 5 to come. Part of milestone M7 of
 [explorer-follower-plan.md](explorer-follower-plan.md), step 2 (M7b) of
 [explorer-app-plan.md](explorer-app-plan.md). It builds on M7a's module and light client
 ([wasm-verifier.md](wasm-verifier.md)). This document fixes the JavaScript API the web app
@@ -73,8 +73,8 @@ its reference, before anything in it is used. So `src` may serve from any cache,
 included, without weakening a check: the cache the app plan lists for files and index
 records can sit inside `src`. A rejected answer throws `VerifyError` (the node, or the
 cache, served something else), never `Missing`. `lc1.mjs`'s `readObject` throws a plain
-`Error` for a file that is not the one its record names today; part 2 makes that a
-`VerifyError` too.
+`Error` for a file that is not the one its record names before part 2; since part 2 it
+throws `VerifyError` too (`swarm.mjs`, shared by every reader).
 
 A read that times out or fails is `src`'s to retry or to throw; the readers do not retry,
 and pass what `src` throws on unchanged.
@@ -223,5 +223,7 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   `blockNumber` (null in the Gloas shape) and `blockHash`, whether or not the record moved
   the store.
 
-Sizes, measured once part 2 builds: M7a's module is 420 KB raw; alloy-consensus and the
-codecs are expected to add 150 to 300 KB.
+Sizes, measured with part 2 (2026-12-05, the `wasm` profile): 794 KB raw, 268 KB gzip -9,
+against M7a's 420 KB and 151 KB: alloy-consensus, the transaction types and the receipt and
+body codecs add about 370 KB raw. Trimming (`opt-level = "s"`, `wasm-opt`) is open, as in
+[wasm-verifier.md](wasm-verifier.md), *Size and speed*.

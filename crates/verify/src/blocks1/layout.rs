@@ -7,12 +7,12 @@
 //! is a write-once SOC, so each encoder runs the checks its decoder runs (`validate`) and
 //! refuses to write what no reader would accept.
 
-use alloy::consensus::Header;
-use alloy::primitives::{B256, keccak256};
-use alloy::rlp::{Decodable, Encodable};
+use alloy_consensus::Header;
+use alloy_primitives::{B256, keccak256};
+use alloy_rlp::{Decodable, Encodable};
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::layout::{Reader, Writer};
+use crate::format::{Reader, Writer};
 
 const KIND_HEADER: u8 = 11;
 const KIND_ORIGIN: u8 = 12;
