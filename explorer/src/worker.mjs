@@ -8,17 +8,31 @@
 // `{type: 'freedom', …}` (freedom.mjs).
 
 import { load } from '../wasm/e2s.mjs';
-import { clock } from '../wasm/lc1.mjs';
+import { clock, checkSummaries } from '../wasm/lc1.mjs';
 import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
 import { httpSource, freedomSource } from './transport.mjs';
 import { freedomCaller } from './freedom.mjs';
 import { openStore } from './store.mjs';
 import { Trust, Replaced } from './trust.mjs';
+import { Chain } from './chain.mjs';
 
 // One queue for the worker's life: its limits hold over every node, and Freedom's window
 // is remembered across node changes (setBudget).
 const queue = new ReadQueue({ onWait: (ms) => event('budget', { msLeft: ms }) });
-const state = { e2s: null, spec: null, config: null, source: null, store: null, trust: null };
+const state = { e2s: null, spec: null, config: null, source: null, store: null, trust: null, readers: null, chain: null };
+
+// M7b's readers (docs/wasm-readers.md), loaded when the build has them.
+async function loadReaders() {
+  const tryImport = (p) => import(p).catch(() => null);
+  const [b, t] = await Promise.all([tryImport('../wasm/blocks1.mjs'), tryImport('../wasm/tx1.mjs')]);
+  return b ? { Blocks1: b.Blocks1, Tx1: t?.Tx1 ?? null, checkSummaries } : null;
+}
+
+function chain() {
+  if (!state.chain) throw Object.assign(new Error('this build has no blocks1 reader'), { name: 'NoDataset' });
+  return state.chain;
+}
+
 const callFreedom = freedomCaller(self);
 
 function event(name, fields) {
@@ -32,6 +46,7 @@ function setNode(node) {
   queue.setBudget(node.kind === 'freedom' ? FREEDOM_BUDGET.unconnected : null);
   state.source = node.kind === 'freedom' ? freedomSource(callFreedom, queue) : httpSource(node.url, queue);
   state.trust?.setSource(state.source);
+  state.chain?.setSource(state.source);
   return { kind: state.source.kind, name: state.source.name };
 }
 
@@ -41,8 +56,11 @@ function ready() {
 
 function newTrust(anchor, sessionAnchor) {
   state.trust?.dispose();
-  const { chain, owners } = state.config;
-  state.trust = new Trust(state.e2s, state.source, { chainId: chain, owner: owners.lc1, anchor, store: state.store, sessionAnchor });
+  const { chain: chainId, owners } = state.config;
+  state.trust = new Trust(state.e2s, state.source, { chainId, owner: owners.lc1, anchor, store: state.store, sessionAnchor });
+  state.chain = state.readers
+    ? new Chain({ e2s: state.e2s, src: state.source, config: state.config, trust: state.trust, readers: state.readers })
+    : null;
 }
 
 const ops = {
@@ -53,6 +71,7 @@ const ops = {
     state.spec = state.e2s.chain(config.chain);
     state.config = config;
     state.store = await openStore({ shared });
+    state.readers = await loadReaders();
     const info = setNode(node);
     newTrust(config.anchor, false);
     return { chain: state.spec, node: info, persistent: state.store.persistent };
@@ -63,6 +82,21 @@ const ops = {
     ready();
     newTrust(anchor ?? state.config.anchor, Boolean(anchor));
     return true;
+  },
+
+  /** The home page's newest headers: `{headers, behind, ended, lcBehind}`. */
+  recent({ count }) {
+    return chain().recent(count);
+  },
+
+  /** The block page: `{header, transactions, withdrawals, ommers}`. */
+  block({ number }) {
+    return chain().block(number);
+  },
+
+  /** The transaction page (chain.mjs, `Chain.tx`). */
+  tx({ hash, hint }) {
+    return chain().tx(hash, hint);
   },
 
   /**

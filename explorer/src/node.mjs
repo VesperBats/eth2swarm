@@ -69,7 +69,7 @@ export function mixedContent(pageProtocol, nodeUrl) {
  * may be a server that serves `/bzz` but not `/chunks`). An explicit choice is used as
  * given, and in Freedom it may name a remote node or the gateway, not a local one.
  */
-export function nodeCandidates({ chosen = null, freedom = false, location }) {
+export function nodeCandidates({ chosen = null, freedom = false, location, configNode = null }) {
   const out = [];
   if (chosen) {
     const local = isLoopback(chosen);
@@ -78,6 +78,7 @@ export function nodeCandidates({ chosen = null, freedom = false, location }) {
   if (freedom) out.push({ kind: 'freedom', why: "Freedom Browser's own node" });
   const own = pageNode(location);
   if (own) out.push({ kind: 'http', url: own, why: 'the node this page was loaded from', probe: true });
+  if (configNode) out.push({ kind: 'http', url: configNode, why: "this build's data node", probe: false });
   out.push({ kind: 'http', url: GATEWAY, why: 'the public gateway', probe: false });
   return out;
 }

@@ -95,6 +95,16 @@ test('which node the app reads from', () => {
   assert.equal(sharedOrigin(bzz), true);
 
   const own = nodeCandidates({ location: bzz });
+
+test('a test build names its data node, before the gateway', () => {
+  const c = parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: '0x' + '11'.repeat(32) }, owners: {}, node: 'http://localhost:1733/' }));
+  assert.equal(c.node, 'http://localhost:1733');
+  const eth = { protocol: 'https:', pathname: '/', origin: 'https://eth2swarm.eth.limo' };
+  assert.deepEqual(nodeCandidates({ location: eth, configNode: c.node }).map((x) => x.url), ['http://localhost:1733', GATEWAY]);
+  assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: '0x' + '11'.repeat(32) }, node: 'ftp://x' })), /node/);
+  // The shipped config names none.
+  assert.equal(parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: '0x' + '11'.repeat(32) } })).node, null);
+});
   assert.deepEqual(own.map((c) => [c.url, c.probe]), [['http://localhost:1633', true], [GATEWAY, false]]);
 
   const chosen = nodeCandidates({ chosen: 'https://bee.example', freedom: true, location: freedomPage });

@@ -8,6 +8,7 @@ import { parseRoute, href, classifySearch } from './routes.mjs';
 import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, LOCAL_NODE } from './node.mjs';
 import { isFreedom, serveFreedom } from './freedom.mjs';
 import { h, clear } from './dom.mjs';
+import { age, count, eth, gwei, short } from './format.mjs';
 
 const app = {
   config: null,
@@ -112,7 +113,7 @@ function onWorkerMessage(event) {
 // gateway are used as they are, Freedom until it refuses (`ask`).
 async function chooseNode() {
   const freedom = isFreedom(window.swarm) && !app.freedomOff;
-  for (const c of nodeCandidates({ chosen: app.chosen, freedom, location })) {
+  for (const c of nodeCandidates({ chosen: app.chosen, freedom, location, configNode: app.config.node })) {
     if (c.kind === 'freedom') return c;
     if (!c.probe || (await answers(c.url))) return c;
   }
@@ -217,71 +218,165 @@ function linkPrompts(route) {
 
 // ---- Pages ----
 
-/** "3 min ago" for a unix time. */
-function age(unix) {
-  const s = Math.max(0, Math.round(Date.now() / 1000 - unix));
-  if (s < 90) return `${s} s ago`;
-  if (s < 5400) return `${Math.round(s / 60)} min ago`;
-  if (s < 172800) return `${Math.round(s / 3600)} h ago`;
-  return `${Math.round(s / 86400)} days ago`;
-}
-
-/** The light client's newest finalized block (through `ask`, so a refusing Freedom node is left once). */
-async function trusted() {
+/** Asks the worker (`ask`: a refusing Freedom node is left once); refusals explained for the page. */
+async function askx(op, args) {
   try {
-    return await ask('trust');
+    return await ask(op, args);
   } catch (e) {
     throw explain(e);
   }
 }
 
-// What the page says for the light client's refusals.
+/** The light client's newest finalized block. */
+const trusted = () => askx('trust');
+
+// What the page says for the readers' refusals (docs/wasm-readers.md, *Errors*).
 function explain(e) {
-  if (e.name === 'NotPublished') return new Error('This release names no lc1 owner yet, so there is no light client to start: the datasets are not published.');
-  if (e.name === 'Stale') return new Error(`${e.message}. Open a link with anchor=<period>:<root> from a source you trust, or a newer release of the explorer.`);
-  if (e.name === 'Missing') return new Error(`A light-client record is not on Swarm (yet): ${e.message}.`);
+  const out = (msg) => Object.assign(new Error(msg), { name: e.name });
+  if (e.name === 'NotPublished') return out('This release names no lc1 owner yet, so there is no light client to start: the datasets are not published.');
+  if (e.name === 'Stale') return out(`${e.message}. Open a link with anchor=<period>:<root> from a source you trust, or a newer release of the explorer.`);
+  if (e.name === 'Missing') return out(`Not published on Swarm (yet): ${e.message}. Try again later.`);
+  if (e.name === 'OutOfWindow') return out(`Outside this explorer's window: ${e.message}.`);
+  if (e.name === 'VerifyError') return out(`The data node served something that does not verify, so nothing is shown: ${e.message}.`);
   return e;
+}
+
+const addrLink = (a) => (a ? h('a', { href: href({ page: 'address', address: a.toLowerCase(), roles: 'tx', before: null }) }, h('code', {}, a)) : '—');
+const blockLink = (n) => h('a', { href: href({ page: 'block', number: n }) }, count(n));
+
+function lightClientLine(t) {
+  const s = t.state;
+  const at = app.chain.genesisTime + s.finalizedSlot * app.chain.secondsPerSlot;
+  return [
+    h('p', { class: 'muted' }, 'Finalized by the light client: ',
+      // A Gloas light-client header carries the execution block's hash, not its number.
+      s.blockNumber === null ? h('code', {}, short(s.blockHash)) : blockLink(s.blockNumber),
+      `, ${age(at)}. `,
+      t.from === 'saved' ? 'Resumed from the state kept in this browser.' : `Synced from the anchor of period ${(app.anchor ?? app.config.anchor).period}.`),
+    t.refreshError
+      ? h('p', { class: 'warn' }, `Could not refresh: ${explain(Object.assign(new Error(t.refreshError.message), { name: t.refreshError.name })).message} `,
+        `This is the block verified an epoch or more ago; the explorer tries again ${t.refreshError.name === 'Stale' ? 'in the next epoch' : 'within a minute'}.`)
+      : null,
+    t.behind
+      ? h('p', { class: 'warn' }, 'No finality record of the last 8 epochs verified: the publisher is behind, or finality has stalled. This is the newest block the light client could verify.')
+      : null,
+  ];
 }
 
 // What the home page shows: drawn again only when it changes.
 const shownKey = (t) => `${t.epoch}:${t.state.finalizedSlot}:${t.refreshError?.message ?? ''}`;
 
+function table(head, rows) {
+  return h('table', {}, h('thead', {}, h('tr', {}, head.map((x) => h('th', {}, x)))), h('tbody', {}, rows));
+}
+
+function fields(pairs) {
+  return h('dl', {}, pairs.filter(Boolean).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+}
+
 const pages = {
   async home() {
     const t = await trusted();
     app.shown = shownKey(t);
-    const s = t.state;
-    const at = app.chain.genesisTime + s.finalizedSlot * app.chain.secondsPerSlot;
+    const out = [h('h1', {}, 'Newest blocks'), ...lightClientLine(t)];
+    let r;
+    try {
+      r = await askx('recent', { count: 10 });
+    } catch (e) {
+      // The light client's block stays on the page when the block list cannot be read.
+      if (e.name === 'NoDataset') return [...out, h('p', { class: 'todo' }, e.message)];
+      return [...out, h('p', { class: 'warn' }, e.message)];
+    }
+    if (r.behind) out.push(h('p', { class: 'warn' }, 'blocks1 is behind the light client: these are the newest blocks it has published.'));
+    if (r.ended) out.push(h('p', { class: 'warn' }, "This explorer's window has ended: the last block is its final one."));
+    out.push(table(['Block', 'Hash', 'Age', 'Gas used', 'Base fee', 'Fee recipient'],
+      r.headers.map((x) => h('tr', {},
+        h('td', {}, blockLink(x.number)), h('td', {}, h('code', {}, short(x.hash))), h('td', {}, age(x.timestamp)),
+        h('td', {}, count(x.gasUsed)), h('td', {}, x.baseFeePerGas === null ? '—' : gwei(x.baseFeePerGas)), h('td', {}, addrLink(x.beneficiary)))),
+    ));
+    return out;
+  },
+
+  async block(r) {
+    const b = await askx('block', { number: r.number });
+    const x = b.header;
+    const nav = h('p', {},
+      x.number > 0 ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, '← previous') : null, ' ',
+      h('a', { href: href({ page: 'block', number: x.number + 1 }) }, 'next →'));
     return [
-      h('h1', {}, 'Newest blocks'),
-      h('p', {}, 'Newest finalized block: ',
-        // A Gloas light-client header carries the execution block's hash, not its number.
-        s.blockNumber === null
-          ? 'number not in this (Gloas) light-client header'
-          : h('a', { href: href({ page: 'block', number: s.blockNumber }) }, `${s.blockNumber}`),
-        ', ', h('code', {}, s.blockHash), `, slot ${s.finalizedSlot}, ${age(at)}.`),
-      t.refreshError
-        ? h('p', { class: 'warn' }, `Could not refresh: ${explain(Object.assign(new Error(t.refreshError.message), { name: t.refreshError.name })).message} `,
-          `This is the block verified an epoch or more ago; the explorer tries again ${t.refreshError.name === 'Stale' ? 'in the next epoch' : 'within a minute'}.`)
-        : null,
-      t.behind
-        ? h('p', { class: 'warn' }, 'No finality record of the last 8 epochs verified: the publisher is behind, or finality has stalled. This is the newest block the light client could verify.')
-        : null,
-      h('p', { class: 'muted' }, t.from === 'saved' ? 'Light client resumed from the state kept in this browser.' : `Light client synced from the anchor of period ${(app.anchor ?? app.config.anchor).period}.`),
-      h('p', { class: 'todo' }, 'The block list comes with the blocks1 reader.'),
+      h('h1', {}, `Block ${count(x.number)}`),
+      nav,
+      fields([
+        ['Hash', h('code', {}, x.hash)],
+        ['Parent', h('a', { href: href({ page: 'block', number: x.number - 1 }) }, h('code', {}, x.parentHash))],
+        ['Time', `${new Date(x.timestamp * 1000).toISOString()} (${age(x.timestamp)})`],
+        ['Fee recipient', addrLink(x.beneficiary)],
+        ['Gas used', `${count(x.gasUsed)} of ${count(x.gasLimit)}`],
+        x.baseFeePerGas !== null && ['Base fee', gwei(x.baseFeePerGas)],
+        x.blobGasUsed !== null && ['Blob gas used', count(x.blobGasUsed)],
+        ['Transactions', count(b.transactions.length)],
+        ['Withdrawals', count(b.withdrawals.length)],
+        ['State root', h('code', {}, x.stateRoot)],
+        ['Verified', x.by === 'period' ? "through its period's record and the light client's historical summaries" : 'by its parent hashes down from the finalized block'],
+      ]),
+      h('h2', {}, 'Transactions'),
+      b.transactions.length
+        ? table(['#', 'Hash', 'From', 'To', 'Value', 'Status'],
+          b.transactions.map((t) => h('tr', {},
+            h('td', {}, String(t.index)),
+            h('td', {}, h('a', { href: href({ page: 'tx', hash: t.hash, hint: { block: x.number, index: t.index } }) }, h('code', {}, short(t.hash)))),
+            h('td', {}, addrLink(t.from)),
+            h('td', {}, t.to ? addrLink(t.to) : ['created ', addrLink(t.contractAddress)]),
+            h('td', {}, eth(t.value)),
+            h('td', { class: t.status ? null : 'warn' }, t.status ? 'success' : 'failed'))))
+        : h('p', {}, 'None.'),
     ];
   },
-  block(r) {
-    return [h('h1', {}, `Block ${r.number}`), h('p', { class: 'todo' }, 'The block page comes with the blocks1 reader.')];
+
+  async tx(r) {
+    const a = await askx('tx', { hash: r.hash, hint: r.hint });
+    const out = [h('h1', {}, 'Transaction'), h('p', {}, h('code', {}, r.hash))];
+    if (a.hintWrong) out.push(h('p', { class: 'warn' }, 'The link named a block and position that do not hold this transaction; it was looked up by its hash instead.'));
+    const window = a.window ? `blocks ${count(a.window.firstBlock)} to ${count(a.window.lastBlock)}` : '';
+    if (a.missing) {
+      out.push(h('p', {}, `Not in this explorer's window (${window}). The index cannot prove a transaction is absent, and it lags the newest blocks by up to about 13 minutes.`));
+      return out;
+    }
+    if (a.unverified) {
+      out.push(h('p', {}, 'The index names it in a block newer than the light client has verified yet: ',
+        a.unverified.map((c, i) => [i ? ', ' : '', `block ${count(c.block)}, position ${c.position}`]), '. Try again in a few minutes.'));
+      return out;
+    }
+    const t = a.tx;
+    const x = a.header;
+    out.push(fields([
+      ['Status', t.status ? 'success' : h('span', { class: 'warn' }, 'failed')],
+      ['Block', [blockLink(x.number), `, position ${t.index}, ${age(x.timestamp)}`]],
+      ['From', addrLink(t.from)],
+      t.to ? ['To', addrLink(t.to)] : ['Created contract', addrLink(t.contractAddress)],
+      ['Value', eth(t.value)],
+      ['Nonce', String(t.nonce)],
+      ['Type', String(t.type)],
+      ['Gas used', `${count(t.gasUsed)} of ${count(t.gasLimit)}`],
+      ['Gas price', gwei(t.effectiveGasPrice)],
+      ['Fee', eth(BigInt(t.gasUsed) * BigInt(t.effectiveGasPrice))],
+      t.input && t.input !== '0x' && ['Input', h('code', { class: 'data' }, t.input)],
+    ]));
+    if (t.authorizations?.length) {
+      out.push(h('h2', {}, 'Authorizations (EIP-7702)'),
+        table(['Authority', 'Delegates to', 'Nonce'], t.authorizations.map((u) => h('tr', {},
+          h('td', {}, u.authority ? addrLink(u.authority) : 'invalid signature (skipped by the chain)'), h('td', {}, addrLink(u.address)), h('td', {}, String(u.nonce))))));
+    }
+    out.push(h('h2', {}, `Logs (${t.logs.length})`));
+    for (const l of t.logs) {
+      out.push(h('div', { class: 'log' },
+        h('p', {}, `#${l.index} `, addrLink(l.address)),
+        h('ol', { start: 0 }, l.topics.map((tp) => h('li', {}, h('code', {}, tp)))),
+        l.data && l.data !== '0x' ? h('p', {}, h('code', { class: 'data' }, l.data)) : null));
+    }
+    return out;
   },
-  tx(r) {
-    return [
-      h('h1', {}, 'Transaction'),
-      h('p', {}, h('code', {}, r.hash)),
-      r.hint ? h('p', {}, 'In ', h('a', { href: href({ page: 'block', number: r.hint.block }) }, `block ${r.hint.block}`), `, position ${r.hint.index} (to be checked).`) : null,
-      h('p', { class: 'todo' }, 'The transaction page comes with the blocks1 and tx1 readers.'),
-    ];
-  },
+
   address(r) {
     return [h('h1', {}, 'Address'), h('p', {}, h('code', {}, r.address)), h('p', { class: 'todo' }, 'The address page comes with the addr1 reader.')];
   },

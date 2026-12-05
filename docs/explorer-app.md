@@ -1,8 +1,9 @@
 # The explorer web app (M8)
 
-Status: **M8a parts 1 and 2 built** (2026-12-05): the shell, hash routes, the worker with
-its read queue, the data-node choice, and the light client, which the home page shows the
-newest finalized block of. The block, transaction and address pages show no chain data
+Status: **M8a parts 1 to 3 built** (2026-12-05): the shell, hash routes, the worker with
+its read queue, the data-node choice, the light client, the newest blocks on the home page
+and the block page, on blocks1. The transaction page reads a transaction from a link that
+names its block (tx1 is not wired to a release yet); the address page shows no chain data
 yet. The design is
 [explorer-app-plan.md](explorer-app-plan.md); the wasm module it runs is
 [wasm-verifier.md](wasm-verifier.md).
@@ -17,7 +18,7 @@ Five part PRs into `feature/explorer-week`:
 2. **Trust anchor** (PR 89): syncs the light client from the anchor
    (`crates/wasm/js/lc1.mjs`), keeps its state in IndexedDB on an origin of its own,
    polls one finality record per epoch and shows the newest finalized block.
-3. **Block list and block page** on M7b's blocks1 reader: the newest blocks of the dataset
+3. **Block list and block page** (this) on M7b's blocks1 reader: the newest blocks of the dataset
    on the home page, each opening its block (the owner's priority, 2026-12-05), with a
    setting for a bee-factory node to try it on.
 4. **Transaction page and settings** on tx1: the saved node, Freedom's connection prompt
@@ -42,6 +43,9 @@ Uploading the site and the ENS contenthash (M8c) come with M9.
 | `explorer/src/store.mjs` | IndexedDB on an origin of its own, memory under `/bzz/` (*Shared origins*) or where IndexedDB is refused. |
 | `explorer/wasm` | A link to `crates/wasm/js`, so the modules import `../wasm/…` in the repository as on the site. |
 | `explorer/src/config.mjs` | Checks the trust config's shape. |
+| `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept). |
+| `explorer/src/format.mjs` | EIP-55 addresses, ETH and gwei amounts, counts, ages. |
+| `explorer/configs/` | Trust configs of test builds (`E2S_CONFIG`). |
 | `explorer/src/dom.mjs` | A DOM builder that only ever adds text as text. |
 | `explorer/build.sh` | Assembles the site, with `crates/wasm/js` and the module, into one directory. |
 
@@ -84,6 +88,21 @@ accepted from a link is used only once it answers `GET /health`, asked from the 
 thread, where Chrome shows its Local Network Access prompt.
 
 ## Building and running
+
+### A test build on bee-factory
+
+`explorer/configs/bee-factory.json` is the trust config of the five days loaded into the
+local bee-factory (blocks 26,526,205 to 26,562,204, `scripts/bee-factory-week.sh`): one test
+key owns every dataset, the anchor is period 1929's (the publisher writes no bootstrap for the window's first periods; blocks1 is reached through its end record), and `node` names the bee-factory queen,
+which the app reads from before the gateway. Change `node` to where the queen answers.
+
+```bash
+E2S_CONFIG=explorer/configs/bee-factory.json explorer/build.sh target/explorer-bf
+python3 -m http.server -d target/explorer-bf 8080
+```
+
+The home page lists the newest blocks of the window (it has ended, so the newest is its
+last block); a block number opens the block with its transactions.
 
 ```bash
 cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
