@@ -2,7 +2,7 @@
 //! every account proof walks to the block's state root, the leaf is the full encoding of the
 //! account geth reports, and a storage proof walks to that account's storage root.
 
-use super::account::Account;
+use super::account::{Account, EMPTY_ROOT};
 use super::{rlp, trie};
 use alloy_primitives::{Address, B256, U256, keccak256};
 use serde_json::Value;
@@ -65,7 +65,13 @@ fn geth_proofs_walk_to_the_state_root() {
         }
         for s in p["storageProof"].as_array().unwrap() {
             let slot = keccak256(B256::left_padding_from(&hex(&s["key"])));
-            let value = trie::walk_proof(account.storage_root, &slot, &nodes(&s["proof"])).unwrap();
+            // An absent account has no storage: geth reports its root as zero.
+            let storage_root = if account.storage_root == B256::ZERO {
+                EMPTY_ROOT
+            } else {
+                account.storage_root
+            };
+            let value = trie::walk_proof(storage_root, &slot, &nodes(&s["proof"])).unwrap();
             let expect = U256::from_be_slice(&hex(&s["value"]));
             let got = value
                 .map(|v| U256::from_be_slice(rlp::as_uint(&v, 32).unwrap()))

@@ -137,41 +137,46 @@ pub fn subtree_rlp(entries: &[(B256, Vec<u8>)], depth: usize) -> Result<Option<V
     for w in entries.windows(2) {
         ensure!(w[0].0 < w[1].0, "trie: keys not strictly ascending");
     }
-    if let (Some(first), Some(last)) = (entries.first(), entries.last()) {
+    ensure!(
+        entries.iter().all(|e| !e.1.is_empty()),
+        "trie: a leaf with an empty value"
+    );
+    // Each key's nibbles, once.
+    let leaves: Vec<([u8; 64], &[u8])> =
+        entries.iter().map(|(k, v)| (nibbles(k), &v[..])).collect();
+    if let (Some(first), Some(last)) = (leaves.first(), leaves.last()) {
         ensure!(
-            nibbles(&first.0)[..depth] == nibbles(&last.0)[..depth],
+            first.0[..depth] == last.0[..depth],
             "trie: keys below one node differ in their first {depth} nibbles"
         );
     }
-    Ok(build(entries, depth))
+    Ok(build(&leaves, depth))
 }
 
-fn build(entries: &[(B256, Vec<u8>)], depth: usize) -> Option<Vec<u8>> {
-    let (first, last) = (entries.first()?, entries.last()?);
-    let a = nibbles(&first.0);
-    if entries.len() == 1 {
-        return Some(leaf_rlp(&a[depth..], &first.1));
+fn build(leaves: &[([u8; 64], &[u8])], depth: usize) -> Option<Vec<u8>> {
+    let (first, last) = (leaves.first()?, leaves.last()?);
+    if leaves.len() == 1 {
+        return Some(leaf_rlp(&first.0[depth..], first.1));
     }
-    let b = nibbles(&last.0);
     // Sorted keys: what the first and the last share, all of them share.
-    let common = (depth..64).take_while(|&i| a[i] == b[i]).count();
+    let common = (depth..64).take_while(|&i| first.0[i] == last.0[i]).count();
     if common > 0 {
-        let child = build(entries, depth + common).expect("non-empty");
+        let child = build(leaves, depth + common).expect("non-empty");
         return Some(extension_rlp(
-            &a[depth..depth + common],
+            &first.0[depth..depth + common],
             &NodeRef::of(&child),
         ));
     }
     let mut children: [NodeRef; 16] = Default::default();
     let mut start = 0;
-    while start < entries.len() {
-        let nib = nibbles(&entries[start].0)[depth];
+    while start < leaves.len() {
+        let nib = leaves[start].0[depth];
         let end = start
-            + entries[start..]
+            + leaves[start..]
                 .iter()
-                .take_while(|e| nibbles(&e.0)[depth] == nib)
+                .take_while(|e| e.0[depth] == nib)
                 .count();
-        let child = build(&entries[start..end], depth + 1).expect("non-empty");
+        let child = build(&leaves[start..end], depth + 1).expect("non-empty");
         children[nib as usize] = NodeRef::of(&child);
         start = end;
     }
@@ -193,7 +198,9 @@ impl Node {
     /// or to an embedded node that is not a branch, a leaf with an empty value, an embedded
     /// child that is not a node, and every non-canonical RLP form. Two checks need the
     /// node's place and are the walk's: path lengths against the depth, and a hashed
-    /// extension child that must be a branch.
+    /// extension child that must be a branch. Embedded children are accepted, as storage
+    /// tries have them; the account trie has none (docs/state1.md), and refusing them there
+    /// is the account reader's check.
     pub fn decode(node_rlp: &[u8]) -> Result<Self> {
         let items = rlp::list_items(node_rlp)?;
         match items.len() {
@@ -263,6 +270,12 @@ pub fn walk_proof(root: B256, key: &B256, proof: &[Vec<u8>]) -> Result<Option<Ve
                 ensure!(
                     keccak256(n) == *h,
                     "trie: proof node is not the one its parent names"
+                );
+                // Below the root a node shorter than 32 bytes is embedded, never hashed.
+                ensure!(
+                    depth == 0 || n.len() >= 32,
+                    "trie: a node of {} bytes referenced by hash",
+                    n.len()
                 );
                 n.clone()
             }
@@ -532,6 +545,20 @@ mod tests {
         let mut longer = p.clone();
         longer.push(p[1].clone());
         assert!(walk_proof(root, &other, &longer).is_err(), "past a leaf");
+        // A leaf of 3 bytes named by hash instead of embedded is refused.
+        let small = leaf_rlp(&[], &[1]);
+        assert_eq!(small.len(), 3);
+        let mut two: [NodeRef; 16] = Default::default();
+        two[0] = NodeRef::Hash(keccak256(&small));
+        two[1] = NodeRef::Hash(keccak256(&small));
+        let branch = branch_rlp(&two);
+        let ext = extension_rlp(&[0; 63], &NodeRef::of(&branch));
+        let err = walk_proof(keccak256(&ext), &B256::ZERO, &[ext, branch, small]).unwrap_err();
+        assert!(err.to_string().contains("referenced by hash"), "{err}");
+        assert!(
+            subtree_rlp(&[(B256::ZERO, vec![])], 0).is_err(),
+            "a leaf with an empty value"
+        );
         // An extension whose hashed child is a leaf is refused.
         let leaf = leaf_rlp(&[5; 62], &[9u8; 40]);
         let ext = extension_rlp(&[1, 2], &NodeRef::of(&leaf));
