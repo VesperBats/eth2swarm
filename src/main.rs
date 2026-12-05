@@ -1161,7 +1161,7 @@ async fn main() -> Result<()> {
             println!(
                 "Explorer window of {owner} verified: blocks1 {}..={} ({} blocks checked, {} by \
                  period record, {} by walk; {} transactions, {} receipts), tx1 {} lookups over \
-                 {} slices ({} checked blocks after its last unit)",
+                 {} slices ({} checked blocks outside its units)",
                 s.first_block,
                 s.last_block,
                 s.blocks,

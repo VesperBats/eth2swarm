@@ -21,10 +21,10 @@ use crate::addr::layout::{HeadRecord, PAGE_SIZE, UNIT_BLOCKS};
 use crate::addr::lookup::newest_update;
 use crate::blocks1::read::{By, Reader};
 use crate::swarm::bee::Bee;
-use crate::swarm::file::{file_reference, read_leaves};
+use crate::swarm::file::read_leaves;
 use crate::swarm::soc::{self, soc_address};
 use crate::tx::layout::{TxSliceRecord, bucket_id, head_id, origin_id, slice_id};
-use crate::tx::lookup::{BucketHit, bucket, bucket_candidates, page_candidates, slices};
+use crate::tx::lookup::{BucketHit, bucket, bucket_candidates, paged_candidates, slices};
 
 pub struct Args {
     pub owner: Address,
@@ -47,7 +47,8 @@ pub struct Summary {
     pub receipts: u64,
     pub tx_lookups: u64,
     pub tx_slices: usize,
-    /// Checked blocks tx1 does not cover: it ends on the last full unit of the window.
+    /// Checked blocks outside tx1's units: it covers whole units of 64 blocks, so it may
+    /// start before blocks1's first block and end before its last.
     pub tx_uncovered: u64,
 }
 
@@ -116,6 +117,18 @@ pub async fn run(bee: &Bee, a: Args, log: &mut dyn FnMut(String)) -> Result<Summ
         head.first_block(),
         cover.len()
     ));
+    // The head's last block is blocks1's: the index was built from the same chain.
+    let last_tx = head.last_block();
+    let v = r
+        .verify(last_tx, &trusted)
+        .await
+        .with_context(|| format!("blocks1: block {last_tx}, tx1's last"))?;
+    ensure!(
+        v.hash == head.last_block_hash,
+        "tx1's head names block {last_tx} {}, blocks1 holds {}",
+        head.last_block_hash,
+        v.hash
+    );
     let mut descriptors = std::collections::HashMap::new();
     for &(l, i) in &cover {
         descriptors.insert((l, i), tx.slice(l, i).await?);
@@ -254,7 +267,9 @@ impl TxReader {
             match bucket_candidates(rec, &payload, t)? {
                 BucketHit::Candidates(c) => out.extend(c),
                 BucketHit::Paged {
-                    pages, pages_ref, ..
+                    count,
+                    pages,
+                    pages_ref,
                 } => {
                     let mut file = Vec::new();
                     read_leaves(
@@ -269,13 +284,7 @@ impl TxReader {
                     )
                     .await
                     .with_context(|| format!("tx1 pages file {pages_ref}"))?;
-                    ensure!(
-                        file_reference(&file) == pages_ref,
-                        "pages file is not {pages_ref}"
-                    );
-                    for page in file.chunks(PAGE_SIZE) {
-                        out.extend(page_candidates(rec, page, t)?);
-                    }
+                    out.extend(paged_candidates(rec, count, pages, &pages_ref, &file, t)?);
                 }
             }
         }

@@ -37,7 +37,7 @@
 #              of beacon period 1928, so blocks1 ends the window with --end)
 #   ANCHOR     lc1's anchor: the root of period 1924's first slot (15761408), the window's
 #              first period
-#   NOSYNC     1 (default) runs the export under eatmydata, so its fsyncs return at once:
+#   NOSYNC     1 (default) runs the export (and `lc1`) under eatmydata, so its fsyncs return at once:
 #              under zbox's IO load each fsync takes 0.1-1 s, and the follower makes many per
 #              block (0.08 blocks/s, 5 days of export). A stopped or crashed run still resumes
 #              (the page cache keeps every write); only a crash of the whole machine can leave
@@ -84,7 +84,15 @@ UPLOAD_ORDER=(lc1 tx1 addr1 blocks1)
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$DIR/run.log" >&2; }
 
 proxy_up() {
-  if curl -s -m 3 -o /dev/null "http://127.0.0.1:$PROXY_PORT/eth/v1/node/version"; then return; fi
+  local conf="$PROXY_PORT $BEACON $LODESTAR $BLOCKS_BEACON" pid=""
+  [ -f "$DIR/proxy.pid" ] && pid=$(cat "$DIR/proxy.pid")
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    [ "$(cat "$DIR/proxy.conf" 2>/dev/null)" = "$conf" ] && return
+    log "the beacon proxy runs with other settings: restarting it"; kill "$pid"; sleep 1
+  fi
+  if curl -s -m 3 -o /dev/null "http://127.0.0.1:$PROXY_PORT/eth/v1/node/version"; then
+    log "something else answers on port $PROXY_PORT: set PROXY_PORT"; exit 1
+  fi
   python3 -I - "$PROXY_PORT" "$BEACON" "$LODESTAR" "$BLOCKS_BEACON" >>"$DIR/proxy.log" 2>&1 <<'PY' &
 # Test-only beacon proxy: Lodestar's historical_summaries route and the beacon blocks from
 # public nodes (retrying 429 and 5xx), everything else from the local beacon node.
@@ -119,6 +127,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 break
             # Some of a public node's backends answer a block in JSON whatever Accept says.
             ssz = base != blocks or code != 200 or (rh.get("content-type") or "").startswith("application/octet-stream")
+            if code == 404 and base == blocks:  # a missed slot, or a backend that pruned it:
+                code, body, rh = self.get(local, hdrs)  # the local node decides
+                break
             if code != 429 and code < 500 and ssz:
                 break
         else:
@@ -138,6 +149,7 @@ class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
 S(("127.0.0.1", port), H).serve_forever()
 PY
   echo $! >"$DIR/proxy.pid"
+  echo "$conf" >"$DIR/proxy.conf"
   for _ in $(seq 20); do
     curl -s -m 3 -o /dev/null "http://127.0.0.1:$PROXY_PORT/eth/v1/node/version" && return
     sleep 0.5
@@ -165,17 +177,30 @@ do_export() {
 # The chain the node buys batches on: 1337 only on bee-factory.
 chain_of() { curl -s -m 10 "$1/wallet" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("chainID"))' 2>/dev/null || echo none; }
 
-batch_alive() { # usable and immutable on $BEE
-  curl -s -m 10 "$BEE/stamps/$1" | python3 -c 'import json,sys
+# 0: usable and immutable on $BEE; 1: the node answered, and it is not (404, unusable,
+# mutable); 2: no answer, or not one this can read.
+batch_state() {
+  local out code
+  out=$(curl -s -m 30 -w '\n%{http_code}' "$BEE/stamps/$1") || return 2
+  code=${out##*$'\n'}
+  case "$code" in
+    404|400) return 1 ;;
+    200) printf '%s' "${out%$'\n'*}" | python3 -c 'import json,sys
 d=json.load(sys.stdin); sys.exit(0 if d.get("usable") and d.get("immutableFlag") else 1)' 2>/dev/null
+         local r=$?; [ $r -le 1 ] && return $r; return 2 ;;
+    *) return 2 ;;
+  esac
 }
 
 buy_batch() { # dataset depth -> batch id, immutable, on bee-factory only
-  local id
-  id=$(curl -s -m 600 -X POST -H 'immutable: true' "$BEE/stamps/$AMOUNT/$2?label=bf-week-$1" |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["batchID"])')
-  for _ in $(seq 120); do batch_alive "$id" && break; sleep 5; done
-  batch_alive "$id" || { log "batch $id for $1 never became usable"; exit 1; }
+  local answer id
+  answer=$(curl -s -m 600 -X POST -H 'immutable: true' "$BEE/stamps/$AMOUNT/$2?label=bf-week-$1") ||
+    { log "buying a batch for $1 failed: no answer from $BEE"; exit 1; }
+  id=$(printf '%s' "$answer" | python3 -c 'import json,sys; print(json.load(sys.stdin)["batchID"])' 2>/dev/null) ||
+    { log "buying a batch for $1 failed: $answer"; exit 1; }
+  [ -n "$id" ] || { log "buying a batch for $1 failed: $answer"; exit 1; }
+  for _ in $(seq 120); do batch_state "$id" && break; sleep 5; done
+  batch_state "$id" || { log "batch $id for $1 never became usable"; exit 1; }
   echo "$id"
 }
 
@@ -188,10 +213,16 @@ do_upload() {
     local ex="$DIR/export/$d" rec="$DIR/batch-$d" id="" fresh=()
     [ -d "$ex" ] || { log "no export for $d yet"; continue; }
     [ -f "$rec" ] && id=$(cat "$rec")
-    if [ -z "$id" ] || ! batch_alive "$id"; then
+    local state=1
+    if [ -n "$id" ]; then
+      batch_state "$id" && state=0 || state=$?
+      [ $state = 2 ] && { log "$BEE does not answer for batch $id of $d: try again later"; exit 1; }
+    fi
+    if [ $state != 0 ]; then
       local depth_var="DEPTH_$d"; local depth=${!depth_var}
       [ -n "$id" ] && log "batch $id of $d is gone (bee-factory restarted?): new batch, upload from the start"
-      id=$(buy_batch "$d" "$depth"); echo "$id" >"$rec"; fresh=(--from-start)
+      id=$(buy_batch "$d" "$depth") || exit 1
+      echo "$id" >"$rec"; fresh=(--from-start)
       log "bought immutable batch $id (depth $depth, amount $AMOUNT) for $d on $BEE"
     fi
     log "upload $d with batch $id"
@@ -210,7 +241,9 @@ do_upload() {
 do_lc1() {
   proxy_up
   log "lc1 alone, live, into $DIR/export/lc1"
-  ETH2SWARM_KEY=$(key) eatmydata "$ETHSWARM" --rpc "$RPC" follow --state "$DIR/state" \
+  local wrap=()
+  [ "${NOSYNC:-1}" = 1 ] && wrap=(eatmydata)
+  ETH2SWARM_KEY=$(key) "${wrap[@]}" "$ETHSWARM" --rpc "$RPC" follow --state "$DIR/state" \
     --out "$DIR/export" --datasets lc1 --beacon "http://127.0.0.1:$PROXY_PORT" 2>&1 |
     tee -a "$DIR/lc1-live.log"
 }

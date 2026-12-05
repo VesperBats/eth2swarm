@@ -100,6 +100,59 @@ pub fn page_candidates(slice: &TxSliceRecord, page: &[u8], t: &B256) -> Result<V
     Ok(matching(&records, t))
 }
 
+/// The candidates for `t` in a paged bucket's whole pages file `file`, checked as [`find`]
+/// checks it: its reference, its page count, the bucket order across pages, the record count
+/// `count`, its canonical encoding, and that its records would not have fit inline.
+pub fn paged_candidates(
+    slice: &TxSliceRecord,
+    count: u32,
+    pages: u32,
+    pages_ref: &B256,
+    file: &[u8],
+    t: &B256,
+) -> Result<Vec<(u64, u32)>> {
+    ensure!(
+        file_reference(file) == *pages_ref,
+        "pages file is not {pages_ref}"
+    );
+    let chunks: Vec<&[u8]> = file.chunks(PAGE_SIZE).collect();
+    ensure!(
+        chunks.len() == pages as usize,
+        "pages file of {} pages, bucket says {pages}",
+        chunks.len()
+    );
+    let mut records = Vec::new();
+    for page in chunks {
+        let recs = decode_page(page, slice.first_block, slice.last_block())?;
+        ensure!(
+            records.last().is_none_or(|prev| prev < &recs[0]),
+            "pages not in bucket order across a page boundary"
+        );
+        records.extend(recs);
+    }
+    ensure!(
+        records.len() == count as usize,
+        "pages hold {} records, bucket says {count}",
+        records.len()
+    );
+    // Greedy pages, the last one unpadded: one file per bucket, as `pages_file`
+    // writes it (the page search relies on it).
+    ensure!(
+        pages_file(&records, slice.first_block) == file,
+        "pages file {pages_ref} is not the canonical encoding of its records"
+    );
+    let inline = TxBucketRecord::INLINE_HEADER
+        + records
+            .iter()
+            .map(|r| TxRecord::encoded_len(r.block, r.position, slice.first_block))
+            .sum::<usize>();
+    ensure!(
+        inline > PAGE_SIZE,
+        "a paged bucket of {inline} bytes, which fits inline"
+    );
+    Ok(matching(&records, t))
+}
+
 /// Every candidate for `t` in a slice held in memory: its bucket payloads (index = bucket
 /// number) and the pages files they name, by reference. For tools and tests; a client reads
 /// one bucket and, for a paged one, a few pages. A pages file is checked whole: its
@@ -129,46 +182,7 @@ pub fn find(
                 .iter()
                 .find(|(r, _)| *r == pages_ref)
                 .ok_or_else(|| anyhow::anyhow!("pages file {pages_ref} missing"))?;
-            ensure!(
-                file_reference(file) == pages_ref,
-                "pages file is not {pages_ref}"
-            );
-            let chunks: Vec<&[u8]> = file.chunks(PAGE_SIZE).collect();
-            ensure!(
-                chunks.len() == pages as usize,
-                "pages file of {} pages, bucket says {pages}",
-                chunks.len()
-            );
-            let mut records = Vec::new();
-            for page in chunks {
-                let recs = decode_page(page, slice.first_block, slice.last_block())?;
-                ensure!(
-                    records.last().is_none_or(|prev| prev < &recs[0]),
-                    "pages not in bucket order across a page boundary"
-                );
-                records.extend(recs);
-            }
-            ensure!(
-                records.len() == count as usize,
-                "pages hold {} records, bucket says {count}",
-                records.len()
-            );
-            // Greedy pages, the last one unpadded: one file per bucket, as `pages_file`
-            // writes it (the page search relies on it).
-            ensure!(
-                pages_file(&records, slice.first_block) == *file,
-                "pages file {pages_ref} is not the canonical encoding of its records"
-            );
-            let inline = TxBucketRecord::INLINE_HEADER
-                + records
-                    .iter()
-                    .map(|r| TxRecord::encoded_len(r.block, r.position, slice.first_block))
-                    .sum::<usize>();
-            ensure!(
-                inline > PAGE_SIZE,
-                "a paged bucket of {inline} bytes, which fits inline"
-            );
-            Ok(matching(&records, t))
+            paged_candidates(slice, count, pages, &pages_ref, file, t)
         }
     }
 }
