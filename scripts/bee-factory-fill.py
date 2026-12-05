@@ -45,8 +45,9 @@ and failed_pinned in uploaded.json. A stage record with nodes_stale: true
 holds an earlier poll's node status (or null): the last /status call after
 settling failed. Each record also names the batch and its TTL when the stage
 started, and the nodes' overlays; a DIR is tied to its first batch, and a
-stage does not start while the batch's TTL is below twice the last stage's
-duration (top it up, or the expiry would read as eviction).
+stage does not start while the batch's TTL is below twice the last recorded
+stage's duration, or two hours for a stage that only settles and probes (top
+it up, or an expiry during the stage would read as eviction).
 Python 3 standard library only.
 """
 import argparse
@@ -223,8 +224,10 @@ def load_tracers(d):
 
 
 def chunk_answer(method, url, headers=None, tries=3):
-    """True for 200, False for 404; any other status or a transport error is retried
-    and then None, which the probe counts under probe_errors, never as missing."""
+    """True for 200, False for a chunk that is not there: 404, or the 500 "read chunk
+    failed" Bee 2.8.3 gives a GET no node can serve (checked on bee-factory, 2026-12-05).
+    Any other status or a transport error is retried and then None, which the probe
+    counts under probe_errors, never as missing."""
     for attempt in range(tries):
         try:
             status, body = request(method, url, headers=headers, timeout=60, tries=1)
@@ -232,9 +235,10 @@ def chunk_answer(method, url, headers=None, tries=3):
             status, body = None, b""
         if status == 200:
             return method == "HEAD" or len(body) > 8
-        if status == 404:
+        if status == 404 or (status == 500 and b"read chunk failed" in body):
             return False
-        time.sleep(2 ** attempt)
+        if attempt < tries - 1:
+            time.sleep(2 ** attempt)
     return None
 
 
@@ -343,11 +347,18 @@ def run(args):
           f"TTL {info['batchTTL']} s")
     # DIR belongs to one batch: after a bee-factory restart the cluster is empty, and
     # going on in the same DIR with a new batch would record every earlier tracer as lost.
+    batch = args.batch.lower().removeprefix("0x")
     bound = d / "batch"
-    if bound.exists() and bound.read_text().strip() != args.batch:
-        raise SystemExit(f"{d} was filled with batch {bound.read_text().strip()}, "
-                         f"not {args.batch}: use a new --dir for a new cluster")
-    bound.write_text(args.batch + "\n")
+    if bound.exists():
+        if bound.read_text().strip() != batch:
+            raise SystemExit(f"{d} was filled with batch {bound.read_text().strip()}, "
+                             f"not {batch}: use a new --dir for a new cluster")
+    elif (d / "stages.jsonl").exists() or any(d.glob("stage-*")):
+        raise SystemExit(f"{d} holds stages from before the script recorded its batch: if they "
+                         f"were filled with {batch}, write that into {bound}; otherwise use a "
+                         f"new --dir")
+    else:
+        bound.write_text(batch + "\n")
     records = d / "stages.jsonl"
     probed = set()
     if records.exists():
@@ -371,17 +382,23 @@ def run(args):
             tmp = records.with_suffix(".jsonl.tmp")
             tmp.write_text(fixed)
             tmp.rename(records)
+    # The last recorded stage's duration, so a resumed run checks its first stage too.
     last_stage_secs = 0
+    if records.exists() and records.read_text().strip():
+        last = json.loads(records.read_text().splitlines()[-1])
+        last_stage_secs = last.get("upload_secs", 0) + last.get("settle_secs", 0)
     for stage in range(args.stages):
         if stage in probed:
             continue
         # An expiring batch leaves every reserve, which a probe would read as eviction.
-        ttl = check_cluster(args.batch)["batchTTL"]
-        if ttl < 2 * last_stage_secs:
-            raise SystemExit(f"batch TTL {ttl} s is below twice the last stage's "
-                             f"{last_stage_secs:.0f} s: top the batch up before stage {stage}")
-        stage_start = time.monotonic()
         sd = d / f"stage-{stage:02}"
+        ttl = check_cluster(args.batch)["batchTTL"]
+        # A stage whose uploads are done only settles and probes: about an hour at most.
+        need = 2 * 3600 if (sd / "uploaded.json").exists() else 2 * last_stage_secs
+        if ttl < need:
+            raise SystemExit(f"batch TTL {ttl} s is below the {need:.0f} s stage {stage} may "
+                             f"take twice over: top the batch up first")
+        stage_start = time.monotonic()
         restarted = sd.exists() and not (sd / "uploaded.json").exists()
         if (sd / "uploaded.json").exists():
             print(f"stage {stage}: uploads done earlier, settling and probing again", flush=True)
