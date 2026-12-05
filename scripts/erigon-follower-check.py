@@ -26,6 +26,10 @@ prestate result per transaction), and which accounts the block changed that
 no transaction's prestate diff names. Not checked here: header hashes and
 roots, which the Rust fetch path (src/addr/fetch.rs) verifies on every block.
 
+A heavy client in the sense of docs/runbook.md, step 0: WORKERS blocks in
+flight, each re-executed for the prestate tracer and for trace_block. Run it
+only when the node's heavy-client slot is free.
+
 Then it fetches SAMPLES consecutive blocks with WORKERS requests in flight and
 reports blocks per second for the follower's requests together, the rate a
 backfill would run at. AT picks where: "head" (default, the blocks below the
@@ -172,8 +176,9 @@ def main():
               f"mean {statistics.mean(r[1] for r in rows)/1024:6.0f} KiB")
     without_traces = sum(statistics.mean(r[0] for r in rows)
                          for m, rows in per_method.items() if m != "trace_block")
-    print(f"  one block's requests in sequence, without trace_block: {without_traces:.2f} s "
-          f"(a slot is 12 s)")
+    print(f"  sum of the mean latencies with {WORKERS} in flight, without trace_block: "
+          f"{without_traces:.2f} s (a slot is 12 s; check_block above times one block's "
+          f"requests one after the other)")
     print("\nall checks passed" if ok else "\nPROBLEMS above")
     return 0 if ok else 1
 
