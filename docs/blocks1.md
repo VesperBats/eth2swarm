@@ -48,13 +48,15 @@ was given.
 | Group `g` (blocks `64g` to `64g + 63`) | `keccak256("eth:<chain>:blocks1:group:<g>")` | `GroupRecord` (kind 13) |
 | Period `p` (slots `8192p` to `8192p + 8191`) | `keccak256("eth:<chain>:blocks1:period:<p>")` | `PeriodRecord` (kind 14) |
 | End | `keccak256("eth:<chain>:blocks1:end")` | `EndRecord` (kind 15) |
+| Tip of the block with hash `h` | `keccak256("eth:<chain>:blocks1:tip:<h>")`, `<h>` as `0x` and 64 lower-case hex digits | `TipRecord` (kind 27): a block not final yet, verified by its hash (docs/explorer-live.md, *Head blocks*) |
 | Body | Swarm file (`/bytes`), referenced from the header record | RLP body, as in the block store |
 | Lean receipts | Swarm file, referenced from the header record | *Lean receipts*, below |
 | Group headers | Swarm file, referenced from the group record | the 64 header RLPs, concatenated |
 | Period proofs | Swarm file, referenced from the period record | 8,192 entries of 1,024 bytes |
 
-Record kinds 11 to 15 belong to blocks1 (the byte after `"E2S" ‖ 0x01` is shared by every
-dataset: block store 1–3, addr1 4–6 and 7–8 for its tip index, tx1 9–10, `lc1` 16–20).
+Record kinds 11 to 15 and 27 belong to blocks1 (the byte after `"E2S" ‖ 0x01` is shared by
+every dataset: block store 1–3, addr1 4–6 and 7–8 for its tip index, tx1 9–10, `lc1` 16–20,
+state1 21–26).
 
 Like addr1's, the identifiers are not namespaced by an anchor or a start block: one owner key
 publishes one blocks1 dataset per chain. A new dataset takes a new key.
@@ -187,6 +189,27 @@ exists, and needs no finality record of the last block: the light client's
 the end record against `lc1`'s `finality:<e>` for the last block. That record is signed by
 the sync committee of its own period, which a light client that has moved on, or a first
 visit two weeks later, can no longer verify.)
+
+### `TipRecord` (kind 27)
+
+A block not final yet, published by `ethswarm head` (docs/explorer-live.md, *Head blocks*)
+under `tip:<hash>`, named by its hash so that a reorg overwrites nothing.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `header_rlp` | bytes | canonical RLP of the header; its keccak256 is the hash in the identifier |
+| `body_ref` | 32 bytes | Swarm reference of the body file |
+| `receipts_ref` | 32 bytes | Swarm reference of the lean receipts file |
+
+No anchor and no proof: a tip record is verified by its hash alone. **The reader** reads
+`tip:<h>` only for a hash it already trusts (the block named by a verified optimistic update,
+or the `parent_hash` of a tip it verified), refuses a record whose header RLP is not
+canonical or does not hash to `h`, and checks body and receipts against the header's roots as
+for a final block (*Reading a header*). **What it does not prove:** that the block is on the
+chain. A tip record exists for every block the publisher saw, replaced ones included; only
+the walk from a verified optimistic head down by parent hashes to the newest finalized block
+`F`, whose hash must be reached, shows that the blocks walked are the chain's (`lc1.md`, reader
+step 5). A walk that ends elsewhere shows nothing.
 
 ## Lean receipts
 

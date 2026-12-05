@@ -369,6 +369,76 @@ export class Blocks1 {
     return out;
   }
 
+  /**
+   * The tip record of the block with hash `hash` (docs/explorer-live.md, *Head blocks*):
+   * its header, refused unless it hashes to `hash`. Verified only as far as `hash` is: take
+   * it from a verified optimistic update (`lc1.head()`) or a verified child's `parentHash`.
+   * `body()` and `receipts()` read its body and receipts as for any header.
+   */
+  async tip(hash) {
+    const e2s = this.e2s;
+    const h = bytes(hash, 32);
+    const id = e2s._call([h], (hp) => e2s.x.blocks1_tip_identifier(BigInt(this.chainId), hp));
+    const payload = await readSoc(e2s, this.src, id, this.owner, `blocks1 tip:${hex(h)}`);
+    return { ...headerOut(this.#json([h, payload], (hp, _, p, n) => e2s.x.blocks1_tip(hp, p, n))), by: 'tip' };
+  }
+
+  /**
+   * Up to `count` blocks from the head `{blockNumber, blockHash}` (from `lc1.head()`) down,
+   * newest first, each by its parent hash, stopping above `stopAt` (the newest finalized
+   * block shown, whose hash the walk must reach: else a reorg or a gap, and the walk stops
+   * where it is). Returns `{headers, reaches}`: `reaches` is true when the walk met
+   * `stopAt`'s hash.
+   */
+  async tips(top, count, stopAt) {
+    const out = [];
+    let hash = top.blockHash;
+    let reaches = false;
+    while (out.length < count) {
+      if (stopAt && out.length && out[out.length - 1].number === stopAt.number + 1) {
+        reaches = out[out.length - 1].parentHash === stopAt.hash;
+        break;
+      }
+      let h;
+      try {
+        h = await this.tip(hash);
+      } catch (e) {
+        if (!(e instanceof Missing)) throw e;
+        // A block final by the publisher's node before the head publisher reached it has
+        // no tip record, but may have its finalized one: taken if it is the block of this
+        // hash. (The number follows from the child walked from.)
+        const n = out.length ? out[out.length - 1].number - 1 : top.blockNumber;
+        h = n === null || n === undefined ? null : await this.#byHash(n, hash);
+        if (!h) break;
+      }
+      if (stopAt && h.number <= stopAt.number) {
+        reaches = h.hash === stopAt.hash;
+        break;
+      }
+      out.push(h);
+      hash = h.parentHash;
+    }
+    // `count` ran out at `stopAt`'s child: its parent hash says whether the walk reaches.
+    const last = out[out.length - 1];
+    if (stopAt && !reaches && last?.number === stopAt.number + 1) reaches = last.parentHash === stopAt.hash;
+    return { headers: out, reaches };
+  }
+
+  // `hdr:<n>` if it is there and holds the block of `hash`, as a tip; else null. Still
+  // `by: 'tip'`: it is verified by the hash chain from the optimistic head, not by a
+  // finality the reader verified (it is above `stopAt`).
+  async #byHash(n, hash) {
+    let payload;
+    try {
+      payload = await this.#headerPayload(n);
+    } catch (e) {
+      if (e instanceof Missing) return null;
+      throw e;
+    }
+    const view = this.#json([payload], (p, len) => this.e2s.x.blocks1_header(BigInt(this.chainId), BigInt(n), p, len));
+    return view.hash === hash ? { ...headerOut(view), by: 'tip' } : null;
+  }
+
   /** The body of a verified header, checked against it; senders recovered. */
   async body(header) {
     const file = await readFile(this.e2s, this.src, bytes(header.bodyRef, 32), { max: MAX_FILE }, `the body of block ${header.number}`);

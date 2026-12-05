@@ -18,8 +18,8 @@ use ethswarm_verify::alloy_rlp::Decodable;
 use ethswarm_verify::blocks1::beacon::{BeaconEras, SLOTS_PER_PERIOD};
 use ethswarm_verify::blocks1::body::{Body, check_body, decode_body};
 use ethswarm_verify::blocks1::layout::{
-    EndRecord, GroupRecord, OriginRecord, PeriodRecord, end_id, group_id, header_id, origin_id,
-    period_id,
+    EndRecord, GroupRecord, OriginRecord, PeriodRecord, TipRecord, end_id, group_id, header_id,
+    origin_id, period_id, tip_id,
 };
 use ethswarm_verify::blocks1::read::{self as check, Need, Route};
 use ethswarm_verify::blocks1::receipts;
@@ -232,6 +232,40 @@ pub extern "C" fn blocks1_identifier(chain_id: u64, kind: u8, key: u64) -> i32 {
         15 => Ok(end_id(chain_id).to_vec()),
         k => Err(anyhow::anyhow!("blocks1 has no record kind {k}")),
     })
+}
+
+/// The SOC identifier of the tip record of the block with the 32-byte hash at `hash_ptr`
+/// (docs/explorer-live.md, *Head blocks*). 32 bytes.
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blocks1_tip_identifier(chain_id: u64, hash_ptr: *const u8) -> i32 {
+    // SAFETY: the caller's input.
+    finish((|| {
+        Ok(tip_id(chain_id, &B256::from(unsafe { fixed::<32>(hash_ptr) }?)).to_vec())
+    })())
+}
+
+/// The tip record of the block whose hash is at `hash_ptr` (a verified SOC payload), as the
+/// header JSON of [`blocks1_header`] without `slot` and `period`: refused unless its header
+/// hashes to that hash. The hash is what verifies it, so it must come from a verified
+/// optimistic update or a verified child's `parentHash`.
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blocks1_tip(hash_ptr: *const u8, ptr: *const u8, len: usize) -> i32 {
+    finish((|| {
+        // SAFETY: the caller's input.
+        let hash = B256::from(unsafe { fixed::<32>(hash_ptr) }?);
+        // SAFETY: the caller's input.
+        let rec = TipRecord::decode(unsafe { input(ptr, len) }, &hash)?;
+        let mut j = header_json(&rec.header, &hash);
+        j["bodyRef"] = hex(rec.body_ref.as_slice()).into();
+        j["receiptsRef"] = hex(rec.receipts_ref.as_slice()).into();
+        json_out(j)
+    })())
 }
 
 /// The origin record (a verified SOC payload) as JSON: `firstBlock`, `firstBlockHash`.

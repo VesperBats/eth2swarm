@@ -18,6 +18,9 @@ export const KIND = { update: 16, finality: 17, optimistic: 18, summaries: 19, b
 /** How many epochs the freshness step steps back over before calling the publisher behind. */
 export const FINALITY_LOOKBACK = 8;
 
+/** How many slots `head()` steps back over: missed slots and a publisher a little behind. */
+export const OPTIMISTIC_LOOKBACK = 8;
+
 /** An anchor or a stored state older than the chain's weak-subjectivity bound. */
 export class Stale extends Error {
   constructor(message) {
@@ -170,4 +173,35 @@ export async function checkSummaries(e2s, src, synced, { chainId, owner }) {
   } finally {
     walked.drop();
   }
+}
+
+/**
+ * The head: the newest optimistic record that verifies with `client` (a synced
+ * `LightClient`), stepping back from the clock's slot at most `OPTIMISTIC_LOOKBACK` slots
+ * (docs/explorer-live.md, *Head blocks*). Returns the module's answer
+ * (`{signatureSlot, blockNumber, blockHash, participants, …}`), or `null` when none is
+ * within reach: no head publisher, one that is behind, or the first minutes of a period,
+ * before `update:<P − 1>` names the committee that signs them (the app then shows the
+ * finalized blocks alone; docs/explorer-live.md). Signed by the sync committee, not
+ * final: a reorg can still replace it. A record that is not the owner's SOC is thrown, as
+ * in `sync()`.
+ */
+export async function head(e2s, src, client, { chainId, owner, now }) {
+  const t = clock(e2s.chain(chainId), now);
+  for (let k = 0; k < OPTIMISTIC_LOOKBACK && t.slot - k >= 0; k++) {
+    const s = t.slot - k;
+    let o;
+    try {
+      o = await readObject(e2s, src, { chainId, owner }, KIND.optimistic, s);
+    } catch (err) {
+      if (err instanceof Missing) continue;
+      throw err;
+    }
+    try {
+      return client.checkOptimistic(s, t.slot, o);
+    } catch (err) {
+      if (err.name !== 'VerifyError') throw err;
+    }
+  }
+  return null;
 }
