@@ -33,8 +33,37 @@ export class Addr1 extends SlicedIndex {
   constructor(e2s, src, { chainId, owner }) {
     super(e2s, src, { chainId, owner }, 'addr1');
     this._records = new Map();
-    // The roles of the first slice read: every other must detect the same.
-    this._roles = null;
+    // The roles of each head's slices, by the head's slice list: checked once per head.
+    this._roles = new Map();
+  }
+
+  /**
+   * The roles every slice of `head` detects, from their descriptors (cached, read once per
+   * head): the tool refuses an index whose slices differ (`addr::lookup`), and so does this, on
+   * every page, whichever slices the page reads. A page so needs every descriptor of the
+   * head, as the tool's lookup does.
+   */
+  #roles(head, a) {
+    const key = `${head.firstUnit}:${JSON.stringify(head.slices)}`;
+    let got = this._roles.get(key);
+    if (!got) {
+      got = (async () => {
+        const descriptors = await Promise.all(head.slices.map((id) => this._slice(id, head.firstUnit, a)));
+        const roles = descriptors[0].roles;
+        for (const d of descriptors) {
+          if (d.roles !== roles) {
+            throw new VerifyError(`addr1 slices detect different roles: ${hexByte(roles)} and ${hexByte(d.roles)}`);
+          }
+        }
+        return roles;
+      })();
+      if (this._roles.size >= RECORDS_KEPT) this._roles.clear();
+      this._roles.set(key, got);
+      got.catch(() => {
+        if (this._roles.get(key) === got) this._roles.delete(key);
+      });
+    }
+    return got;
   }
 
   /** The verified descriptor of slice `id` and the address's records in it (cached). */
@@ -155,13 +184,15 @@ export class Addr1 extends SlicedIndex {
    * block, slot }`, exclusive, an entry this method returned, else a `TypeError`) pages back
    * from an entry already shown; `limit` entries at most (25, at least 1). `more`: the page is
    * full and older slices or entries remain (an older slice may hold none). `firstBlock`:
-   * where the index starts. `roles`: the bits the index detects, the same in every slice this
-   * object reads (one that differs is a `VerifyError`). Slices are read newest first; their
+   * where the index starts. `roles`: the bits the index detects, the same in every slice of
+   * the head (slices that differ are a `VerifyError`). Slices are read newest first; their
    * descriptors and buckets all at once.
    */
   async entries(address, head, { before = null, limit = 25 } = {}) {
     const a = bytes(address, 20);
-    if (!Array.isArray(head?.slices)) throw new TypeError('a head that Addr1.head() did not return');
+    if (!Array.isArray(head?.slices) || !head.slices.length || !isCount(head.firstBlock) || !isCount(head.firstUnit)) {
+      throw new TypeError('a head that Addr1.head() did not return');
+    }
     if (!Number.isInteger(limit) || limit < 1) throw new TypeError(`limit ${limit}: at least 1`);
     if (before !== null && !(isCount(before?.block) && isCount(before?.slot) && before.block >= head.firstBlock)) {
       throw new TypeError('before: { block, slot }, an entry entries() returned');
@@ -171,29 +202,23 @@ export class Addr1 extends SlicedIndex {
     const reads = ids.map((id) => this.#slice(id, head.firstUnit, a));
     // A failed read the loop does not reach is not this page's: keep it from going unhandled.
     reads.forEach((r) => r.catch(() => {}));
+    const roles = await this.#roles(head, a);
     const entries = [];
     for (let i = 0; i < ids.length; i++) {
       const got = await reads[i];
-      // The tool refuses an index whose slices detect different roles (`addr::lookup`); this
-      // compares every slice it reads, on this page and before, with the first it read (a
-      // page waits for no slice it does not read).
-      this._roles ??= got.s.roles;
-      if (got.s.roles !== this._roles) {
-        throw new VerifyError(`addr1 slices detect different roles: ${hexByte(this._roles)} and ${hexByte(got.s.roles)}`);
-      }
       const stream = this.#inSlice(got, before);
       for await (const e of stream) {
         if (entries.length === limit) {
           await stream.return();
-          return { entries, firstBlock: head.firstBlock, roles: this._roles, more: true };
+          return { entries, firstBlock: head.firstBlock, roles, more: true };
         }
         entries.push(e);
       }
       if (entries.length === limit && i + 1 < ids.length) {
-        return { entries, firstBlock: head.firstBlock, roles: this._roles, more: true };
+        return { entries, firstBlock: head.firstBlock, roles, more: true };
       }
     }
-    return { entries, firstBlock: head.firstBlock, roles: this._roles, more: false };
+    return { entries, firstBlock: head.firstBlock, roles, more: false };
   }
 }
 
