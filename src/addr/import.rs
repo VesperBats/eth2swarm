@@ -514,7 +514,7 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         let path = &self.checkpoint_file;
         // Written only for a backfill slice, and only with an interval set.
         let every = self.checkpoint_every.filter(|_| checkpointed);
-        // A checkpoint that cannot be continued (its runs gone or damaged, another slice) is
+        // A checkpoint that cannot be continued (another slice, a first parent not the published one, its runs gone or damaged) is
         // dropped, and the slice is fetched from its start: it only ever spares work.
         let mut resumed = None;
         if let Some(cp) = resume.filter(|_| checkpointed) {
@@ -566,8 +566,9 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                     if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
                         tracing::warn!(
                             "dropping the slice checkpoint {} or its runs: {e:#} (this run \
-                             overwrites the file at its first checkpoint; if it stops before \
-                             one, delete the file and the directory {})",
+                             overwrites the file at a checkpoint or removes it when the slice's \
+                             build starts; if it stops first, delete the file and the directory \
+                             {})",
                             path.display(),
                             self.sort_dir.join(&cp.dir).display()
                         );
