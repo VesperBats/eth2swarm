@@ -8,7 +8,7 @@
 > split jobs held to every bullet, and the batch wording: the owner's written yes of
 > 2026-12-05 in the project chat, to the proposals of PR 92's review. The wording as it
 > stands, with the internal review's fixes (what a phase is, the worst place within each
-> phase, a phase that records nothing): OWNER'S YES PENDING, asked on the PR that adds it.
+> phase, what a stop loses): OWNER'S YES PENDING, asked on PR 97.
 > `CLAUDE.md` (the always-loaded core) keeps a summary and points here.
 
 **Scope.** A job that ends, and can run longer than 8 hours on the machine it will run on,
@@ -20,7 +20,9 @@ continues from there, and a stop loses at most 8 hours of wall-clock time (each 
 most its unit in progress). A start point a person or a session reads from a log and
 passes by hand is not a resume. A phase is a stretch of the job with its own resume
 behaviour (a fetch, a build, an upload), whether it records anything or not; a unit is the
-work one record covers, and a phase that records nothing is one unit.
+work one record covers. What a stop loses is everything the resume does again, including
+earlier work a phase throws away (a build that removes the fetch's checkpoint loses the
+fetch too); that is what the 8 hours bound, phase by phase.
 
 - **What is finished is recorded.** Either a state file, replaced atomically (written to
   a temporary file, synced, renamed) after each unit of work, or output that itself shows
