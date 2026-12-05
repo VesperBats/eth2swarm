@@ -50,8 +50,7 @@ const REMEMBER: usize = 512;
 /// down from the head must meet a block they can verify.
 const BELOW_FINAL: u64 = 128;
 
-/// The deepest walk below a head: past it the publisher is far behind, and starts again at
-/// the next update.
+/// The most blocks one step walks below a head.
 const MAX_WALK: u64 = 384;
 
 pub struct HeadArgs {
@@ -73,6 +72,11 @@ pub struct State {
     pub last_slot: Option<u64>,
     /// Tip records published: `(number, hash)`, newest last.
     pub tips: VecDeque<(u64, B256)>,
+    /// An optimistic record saved but not yet put: `(identifier, payload)`. Put again,
+    /// unchanged, before anything else: the source may serve another update for the same
+    /// slot (more signatures), which would make a second version of a write-once SOC.
+    #[serde(default)]
+    pub pending: Option<(B256, alloy::primitives::Bytes)>,
 }
 
 impl State {
@@ -110,8 +114,8 @@ fn save(dir: &Path, s: &State) -> Result<()> {
 struct Client {
     spec: ChainSpec,
     verifier: Verifier,
-    /// The signature period a failed check last restarted the client for.
-    restarted_for: Option<u64>,
+    /// When it was started.
+    started: std::time::SystemTime,
 }
 
 impl Client {
@@ -136,7 +140,7 @@ impl Client {
         Ok(Client {
             spec: spec.clone(),
             verifier,
-            restarted_for: None,
+            started: std::time::SystemTime::now(),
         })
     }
 }
@@ -269,6 +273,13 @@ async fn step<P: Provider>(
     args: &HeadArgs,
     state: &mut State,
 ) -> Result<()> {
+    if let Some((id, payload)) = state.pending.clone() {
+        sink.put_record(id, payload.to_vec())
+            .await
+            .context("putting the saved optimistic record again")?;
+        state.pending = None;
+        save(&args.state, state)?;
+    }
     let ssz = beacon.optimistic_update().await?;
     let s = client.verifier.optimistic_signature_slot(&ssz)?;
     if state.last_slot.is_some_and(|l| s <= l) {
@@ -281,21 +292,26 @@ async fn step<P: Provider>(
         .spec
         .slot_at(now)
         .context("the clock is before genesis")?;
-    // A new period, or one whose next committee the client did not learn at its start:
-    // start again from the node's finalized block, at most once a period.
-    let o = match client.verifier.check_optimistic(s, now_slot, &ssz) {
-        Ok(o) => o,
-        Err(e) if client.restarted_for != Some(client.spec.period_of(s)) => {
-            let period = client.spec.period_of(s);
-            *client = Client::start(beacon, &client.spec).await?;
-            client.restarted_for = Some(period);
-            client
-                .verifier
-                .check_optimistic(s, now_slot, &ssz)
-                .with_context(|| format!("{e:#}"))?
+    // A signature slot in a period whose committee the client does not know: start again
+    // from the node's finalized block (and the update of its period, which names the
+    // next committee). At most once a minute, so a node that cannot serve it yet (finality
+    // stalled more than a period, an update not served) is asked again, not hammered.
+    let knows = client.verifier.period() + u64::from(client.verifier.knows_next_committee());
+    if client.spec.period_of(s) > knows {
+        if client
+            .started
+            .elapsed()
+            .is_ok_and(|e| e < Duration::from_secs(60))
+        {
+            anyhow::bail!(
+                "slot {s} is signed in period {}, the light client knows up to {knows}: \
+                 starting it again within a minute",
+                client.spec.period_of(s)
+            );
         }
-        Err(e) => return Err(e),
-    };
+        *client = Client::start(beacon, &client.spec).await?;
+    }
+    let o = client.verifier.check_optimistic(s, now_slot, &ssz)?;
     let (Some(number), hash) = o.execution else {
         anyhow::bail!("the optimistic update of slot {s} names no block number (Gloas)");
     };
@@ -310,11 +326,12 @@ async fn step<P: Provider>(
     // finalized one.
     let mut chain = Vec::new();
     let (mut n, mut h) = (number, hash);
-    while n > finalized.saturating_sub(BELOW_FINAL) && !state.has(&h) {
-        ensure!(
-            number - n < MAX_WALK,
-            "the head {number} is more than {MAX_WALK} blocks above the last block published"
-        );
+    // Never more than `MAX_WALK` blocks: a head far above finality (finality stalled, or a
+    // long stop) gets its newest blocks, and readers walk as far as tip records go.
+    let bottom = finalized
+        .saturating_sub(BELOW_FINAL)
+        .max(number.saturating_sub(MAX_WALK));
+    while n > bottom && !state.has(&h) {
         let Some(t) = tip(provider, n, h).await? else {
             tracing::debug!(n, %h, "head: the execution node does not have it yet");
             return Ok(());
@@ -353,10 +370,11 @@ async fn step<P: Provider>(
     );
     // Saved before it is put: a restart never builds a second record for this slot.
     state.last_slot = Some(s);
+    state.pending = Some((p.identifier, p.payload.clone().into()));
     save(&args.state, state)?;
-    sink.put_record(p.identifier, p.payload)
-        .await
-        .with_context(|| format!("the optimistic record of slot {s} is lost"))?;
+    sink.put_record(p.identifier, p.payload).await?;
+    state.pending = None;
+    save(&args.state, state)?;
     tracing::info!(
         slot = s,
         block = number,
