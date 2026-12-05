@@ -11,15 +11,9 @@ use anyhow::{Result, bail, ensure};
 
 /// Fetches the payload of the record with this identifier, from the dataset's owner.
 ///
-/// A read is pure and deterministic, so a caller that cannot answer synchronously (the
-/// tool's async client, the wasm module whose JavaScript does the I/O) drives it by retry:
-/// serve `fetch` from what it holds, fail on a miss while noting the identifier, fetch that
-/// record, and run the read again. Opening a mainnet-cut base misses five times (origin,
-/// head, three crown parts), or twice for a caller that fetches the head and the crown
-/// together once the origin names the block; a read then misses once per record on its
-/// path. In the mainnet cut that path starts with the path record and the bucket, which
-/// `id::path` and `id::bucket` let a caller fetch at once; in the flat cut it starts with
-/// bucket 0, then node records.
+/// A caller that cannot answer synchronously (the tool's async client, the wasm module whose
+/// JavaScript does the I/O) uses the same read through [`super::step`]: it asks for one
+/// record at a time, and takes no callback.
 pub type Fetch<'a> = dyn FnMut(B256) -> Result<Vec<u8>> + 'a;
 
 /// A base a reader has opened: the block it holds state at and how it is cut.

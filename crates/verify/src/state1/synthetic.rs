@@ -36,6 +36,32 @@ impl TestBase {
         base.account(self.root, key, &mut f)
     }
 
+    /// The same read through the step API, counting the records it asks for.
+    fn read_steps(&self, key: &B256) -> Result<(Option<Account>, usize)> {
+        use super::step::{Need, OpenBase, StateRead};
+        let mut asked = 0;
+        let mut open = OpenBase::new(CHAIN);
+        let base = loop {
+            match open.next()? {
+                Need::Record(id) => {
+                    asked += 1;
+                    open.feed(id, self.records.get(&id).cloned().unwrap_or_default())?;
+                }
+                Need::Done(base) => break base,
+            }
+        };
+        let mut read = StateRead::new(base, self.root, *key);
+        loop {
+            match read.next()? {
+                Need::Record(id) => {
+                    asked += 1;
+                    read.feed(id, self.records.get(&id).cloned().unwrap_or_default())?;
+                }
+                Need::Done(a) => return Ok((a, asked)),
+            }
+        }
+    }
+
     fn put(&mut self, id: B256, rec: Vec<u8>) {
         self.records.insert(id, rec);
     }
@@ -450,6 +476,71 @@ fn an_honest_leaf_record_below_an_extension_reads() {
         base.read(&accounts[0].0).unwrap().as_ref(),
         Some(&accounts[0].1)
     );
+}
+
+#[test]
+fn the_step_api_reads_what_the_callback_reads() {
+    use super::step::{Need, OpenBase, StateRead};
+    let a = keccak256(b"steps");
+    let b = keccak256(b"steps split");
+    let mut accounts = with_accounts(&keys_under(&a, 23, 5, 9), 0);
+    accounts.extend(with_accounts(&keys_under(&b, 23, 200, 10), 100));
+    let base = mainnet(&accounts, &[], &[]);
+    for k in [accounts[0].0, accounts[150].0, neighbour(&accounts[150].0)] {
+        let (got, asked) = base.read_steps(&k).unwrap();
+        assert_eq!(got, base.read(&k).unwrap());
+        assert!(asked >= 7, "origin, head, three crown parts, path, bucket");
+    }
+    let flat_base = flat(&accounts);
+    for (k, a) in accounts.iter().step_by(37) {
+        assert_eq!(flat_base.read_steps(k).unwrap().0.as_ref(), Some(a));
+    }
+    // A record other than the one asked for is refused, and so is any feed once done.
+    let mut open = OpenBase::new(CHAIN);
+    let Need::Record(first) = open.next().unwrap() else {
+        panic!("the origin first")
+    };
+    assert!(open.feed(id::crown(CHAIN, S, 0), vec![]).is_err());
+    open.feed(first, base.records[&first].clone()).unwrap();
+    // A tampered record fails the read, at the latest when the last record arrives.
+    let k = accounts[150].0;
+    let (_, asked) = base.read_steps(&k).unwrap();
+    let mut fetched = Vec::new();
+    {
+        let mut f = |id: B256| {
+            fetched.push(id);
+            base.records
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| anyhow!("no record"))
+        };
+        let b = Base::open(CHAIN, &mut f).unwrap();
+        b.account(base.root, &k, &mut f).unwrap();
+    }
+    assert_eq!(fetched.len(), asked);
+    for id in &fetched {
+        let mut bad = TestBase {
+            records: base.records.clone(),
+            root: base.root,
+            splits: 0,
+        };
+        bad.records.get_mut(id).unwrap()[0] ^= 1;
+        assert!(bad.read_steps(&k).is_err(), "record {id}");
+    }
+    // A finished read takes nothing more.
+    let opened = loop {
+        match open.next().unwrap() {
+            Need::Record(id) => open.feed(id, base.records[&id].clone()).unwrap(),
+            Need::Done(b) => break b,
+        }
+    };
+    assert!(open.feed(first, base.records[&first].clone()).is_err());
+    let mut read = StateRead::new(opened, base.root, k);
+    while let Need::Record(id) = read.next().unwrap() {
+        read.feed(id, base.records[&id].clone()).unwrap();
+    }
+    assert_eq!(read.next().unwrap(), Need::Done(base.read(&k).unwrap()));
+    assert!(read.feed(first, vec![]).is_err());
 }
 
 #[test]
