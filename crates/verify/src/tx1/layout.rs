@@ -7,13 +7,13 @@
 //! ascending in bucket order, a block outside the slice, an inline bucket that should have been
 //! paged, empty paged counts, non-zero padding.
 
-use alloy::primitives::{B256, keccak256};
+use alloy_primitives::{B256, keccak256};
 use anyhow::{Result, bail, ensure};
 
 use crate::addr::layout::{
     L_MAX, PAGE_SIZE, UNIT_BLOCKS, first_block, get_varint, last_block, put_varint, varint_len,
 };
-use crate::layout::{Reader, Writer};
+use crate::format::{Reader, Writer};
 
 const KIND_SLICE: u8 = 9;
 const KIND_BUCKET: u8 = 10;
@@ -122,7 +122,6 @@ pub struct TxSliceRecord {
 
 impl TxSliceRecord {
     // Format constant, checked by the tests.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub const LEN: usize = 106;
 
     pub fn last_block(&self) -> u64 {

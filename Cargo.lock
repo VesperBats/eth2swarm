@@ -2070,6 +2070,7 @@ dependencies = [
  "alloy-trie",
  "anyhow",
  "myotis-consensus",
+ "serde",
  "serde_json",
  "sha2",
 ]

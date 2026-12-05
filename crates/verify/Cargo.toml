@@ -20,8 +20,13 @@ anyhow = "1.0.104"
 # Myotis's light-client verifier (BLS through blst), for lc1 (docs/lc1.md, owner's
 # decision 2026-12-03). Pinned to a commit of Myotis's main; bump it in a reviewed PR.
 myotis-consensus = { git = "https://github.com/VesperBats/myotis", rev = "8a28636c4a8abe4e0aa2d33744b7c94b4977d4c4" }
+# For the addr1 head record in the tool's saved state; the wasm module leaves it off.
+serde = { version = "1.0.229", default-features = false, features = ["derive"], optional = true }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
+
+[features]
+serde = ["dep:serde", "alloy-primitives/serde"]
 
 [dev-dependencies]
 # The reference trie for state1's tests (crates/verify/src/state1/trie.rs).
