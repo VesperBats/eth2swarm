@@ -267,13 +267,15 @@ pub async fn lookup(
         first_block: min_block,
         ..Default::default()
     };
+    // The browser's check (`ethswarm_verify::addr::read`).
+    let roles: Vec<u8> = results.iter().rev().map(|(_, r)| r.2).collect();
+    let roles = if roles.is_empty() {
+        None
+    } else {
+        Some(ethswarm_verify::addr::read::common_roles(&roles)?)
+    };
     // Newest slice first; within a slice, newest entry first.
-    let mut roles = None;
-    for (_, (mut entries, files, slice_roles)) in results.into_iter().rev() {
-        ensure!(
-            *roles.get_or_insert(slice_roles) == slice_roles,
-            "the slices detect different roles"
-        );
+    for (_, (mut entries, files, _)) in results.into_iter().rev() {
         entries.retain(|e| e.block >= min_block);
         entries.sort_by_key(|e| std::cmp::Reverse((e.block, e.slot)));
         found.entries.extend(entries);

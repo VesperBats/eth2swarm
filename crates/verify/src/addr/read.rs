@@ -8,7 +8,7 @@
 use std::cmp::Ordering;
 
 use alloy_primitives::{Address, B256, keccak256};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
 use super::cover::{SliceId, bucket_of, fingerprint, held, resolve};
 use super::layout::{
@@ -189,6 +189,17 @@ pub fn spill_pages(
     )
 }
 
+/// The roles the slices of one head detect, each from its descriptor, newest first: the same
+/// for every slice, or the index is refused (a lookup could not say which roles its
+/// entries were detected under).
+pub fn common_roles(roles: &[u8]) -> Result<u8> {
+    let first = *roles.first().context("a head with no slices")?;
+    if let Some(other) = roles.iter().find(|r| **r != first) {
+        bail!("the slices detect different roles: {first:#04x} and {other:#04x}");
+    }
+    Ok(first)
+}
+
 /// A spill file's entry count, as a reader of a few of its `pages` pages checks it: the record's
 /// `count` against the pages, and the `seen` entries of the pages read so far (`all_read`:
 /// every page) against it.
@@ -358,6 +369,14 @@ mod tests {
             err(spill_pages(&rec, &short, &rest[..PAGE_SIZE], false, true)).contains("ends early")
         );
         spill_pages(&rec, &short, &rest[..PAGE_SIZE], false, false).unwrap();
+    }
+
+    #[test]
+    fn the_slices_of_a_head_detect_the_same_roles() {
+        assert_eq!(common_roles(&[0xdf, 0xdf]).unwrap(), 0xdf);
+        let err = format!("{:#}", common_roles(&[0x9f, 0xdf]).unwrap_err());
+        assert!(err.contains("different roles: 0x9f and 0xdf"), "{err}");
+        assert!(common_roles(&[]).is_err());
     }
 
     #[test]

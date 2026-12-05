@@ -4,14 +4,16 @@
 //!
 //! The index starts at unit 5 (block 320); heads 0 to 4 announce 6 to 10 units (up to block
 //! 639). The newest head reads slices (1, 4) and (3, 0). Address `busy` appears in every
-//! block, 20 times, so its records are spilled to files of several pages; `quiet` a few
+//! block, 40 times, so its records are spilled to files of several pages (6 in (3, 0), so
+//! that a search reads pages with a gap between them); `quiet` a few
 //! times; `late` twice, in (1, 4) only; 400 more addresses once each, in one bucket per slice,
 //! which makes the buckets of (3, 0) and (1, 2) paged.
 //!
-//! Four forged indexes, each under an owner of its own and without the 400 (so every bucket is
+//! Five forged indexes, each under an owner of its own and without the 400 (so every bucket is
 //! inline), are as the reader must refuse them: `busy`'s spill file in (3, 0) with its first
-//! two pages swapped, its record stating one entry more, or fewer entries than the file has
-//! pages; and (1, 4) detecting other roles than (3, 0).
+//! two pages swapped, its first page cut one entry early (the rest moved on), its record
+//! stating one entry more, or fewer entries than the file has pages; and (1, 4) detecting
+//! other roles than (3, 0).
 //!
 //! Format: `count (u32 LE)`, then per chunk `address ‖ length (u32 LE) ‖ wire`, then `length
 //! (u32 LE) ‖` JSON with the owners, the addresses and their entries, newest first.
@@ -24,8 +26,8 @@ use serde_json::json;
 
 use super::detect::{Appearance, role};
 use super::layout::{
-    BucketBody, BucketRecord, Entries, HeadRecord, PAGE_SIZE, UNIT_BLOCKS, bucket_id, head_id,
-    held_first_block, last_block, origin_id, slice_id,
+    BucketBody, BucketRecord, Entries, Entry, HeadRecord, PAGE_SIZE, UNIT_BLOCKS, bucket_id,
+    decode_spill_page, head_id, held_first_block, last_block, origin_id, slice_id, spill_file,
 };
 use super::slice::{BuiltSlice, SliceId, build_forced, fingerprint};
 use crate::swarm::file::{chunk_wire, file_tree};
@@ -48,6 +50,7 @@ fn block_hash(n: u64) -> B256 {
 enum Forge {
     None,
     Swapped,
+    Early,
     CountUp,
     CountLow,
     Roles,
@@ -68,11 +71,27 @@ fn forge_busy(built: &mut BuiltSlice, busy: Address, forge: Forge) {
     match forge {
         Forge::Swapped => {
             let file = &built.files.iter().find(|f| f.0 == *spill_ref).unwrap().1;
-            let pages: Vec<&[u8]> = file.chunks(PAGE_SIZE).collect();
-            assert_eq!(pages.len(), 3);
-            let swapped = [pages[1], pages[0], pages[2]].concat();
+            let mut pages: Vec<&[u8]> = file.chunks(PAGE_SIZE).collect();
+            assert_eq!(pages.len(), 6);
+            pages.swap(0, 1);
+            let swapped = pages.concat();
             *spill_ref = file_reference(&swapped);
             built.files.push((*spill_ref, swapped));
+        }
+        Forge::Early => {
+            let file = &built.files.iter().find(|f| f.0 == *spill_ref).unwrap().1;
+            let (first, last) = (base, built.record.last_block());
+            let per_page: Vec<Vec<Entry>> = file
+                .chunks(PAGE_SIZE)
+                .map(|p| decode_spill_page(p, first, last).unwrap())
+                .collect();
+            let n0 = per_page[0].len();
+            let entries = per_page.concat();
+            let mut early = spill_file(&entries[..n0 - 1]);
+            early.resize(PAGE_SIZE, 0);
+            early.extend(spill_file(&entries[n0 - 1..]));
+            *spill_ref = file_reference(&early);
+            built.files.push((*spill_ref, early));
         }
         Forge::CountUp => *count += 1,
         Forge::CountLow => *count = 2,
@@ -156,7 +175,7 @@ fn fixture() -> Vec<u8> {
 
     let mut apps = Vec::new();
     for block in first..=last {
-        for slot in 0..20u32 {
+        for slot in 0..40u32 {
             let roles = [role::FROM, role::TO, role::EMITTER | role::TOPIC][slot as usize % 3];
             apps.push(Appearance {
                 block,
@@ -198,6 +217,7 @@ fn fixture() -> Vec<u8> {
     let mut forged = serde_json::Map::new();
     for (k, (name, forge)) in [
         ("swapped", Forge::Swapped),
+        ("early", Forge::Early),
         ("countUp", Forge::CountUp),
         ("countLow", Forge::CountLow),
         ("roles", Forge::Roles),

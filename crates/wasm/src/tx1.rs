@@ -7,7 +7,7 @@
 //! would round either from 2^53 on, which no honest publisher reaches).
 
 use ethswarm_verify::addr::cover::SliceId;
-use ethswarm_verify::addr::layout::HeadRecord;
+use ethswarm_verify::addr::layout::{HeadRecord, held_first_block};
 use ethswarm_verify::alloy_primitives::B256;
 use ethswarm_verify::tx1::layout::{TxSliceRecord, bucket_id, head_id, origin_id, slice_id};
 use ethswarm_verify::tx1::lookup::{BucketHit, bucket, bucket_candidates, slices};
@@ -27,6 +27,12 @@ pub(crate) fn head_json(n: u64, h: &HeadRecord) -> Value {
         "lastBlockTimestamp": h.last_block_timestamp,
         "pending": slices_json(&h.pending),
         "slices": slices_json(&slices(h)),
+        // Where each of those slices starts in this index (`held_first_block`), so that a
+        // reader leaving out slices by block does not compute it again.
+        "sliceFirstBlocks": slices(h)
+            .iter()
+            .map(|(l, i)| held_first_block(*l, *i, h.first_unit))
+            .collect::<Vec<_>>(),
     })
 }
 

@@ -168,6 +168,8 @@ test('the origin and the newest head', async () => {
     [1, 4],
     [3, 0],
   ]);
+  // (1, 4) on the grid; (3, 0) cut by the index's start at block 320.
+  assert.deepEqual(head.sliceFirstBlocks, [512, 320]);
   assert.equal((await r.head(LAST - 64)).n, 3);
   const missing = reader({ drop: [socAddress(1, { n: 4 })] });
   const h = await missing.head(LAST);
@@ -291,7 +293,8 @@ test('an older slice is read from its spill file\'s last page, without a search'
   const at330 = meta.busy.entries.find((e) => e.block === 330);
   await reader({ seen: deep }).entries(meta.busy.address, head30, { before: at330, limit: 1 });
   const others = new Set(deep.filter((a) => !newest.includes(a)));
-  assert.equal(others.size, 2, 'pages 0 and 1');
+  // Of its 6 pages, the search reads 3, 1 and 0: 1 and 3 with a gap between them.
+  assert.equal(others.size, 3, 'pages 3, 1 and 0');
   // A page that starts at the oldest entry of (1, 4) and goes on into (3, 0): `before` lies
   // past (3, 0), whose entries are read from its last page.
   const at = meta.busy.entries.findIndex((e) => e.block === 511);
@@ -308,7 +311,7 @@ test('a forged spill file or record is refused', async () => {
   const f = meta.forged;
   const all = async (owner, opts = {}) => {
     const r = reader({}, owner);
-    return r.entries(meta.busy.address, await r.head(LAST), { limit: 10_000, ...opts });
+    return r.entries(meta.busy.address, await r.head(LAST), { limit: 100_000, ...opts });
   };
   // Its pages swapped: the walk meets them out of order, from the last page and from where a
   // search starts it. (Only the pages read are checked: a search that never reaches page 0
@@ -317,13 +320,18 @@ test('a forged spill file or record is refused', async () => {
   const deep = meta.busy.entries.find((e) => e.block === 330);
   assert.ok(deep, 'an entry at block 330');
   await assert.rejects(all(f.swapped, { before: deep }), (e) => e instanceof VerifyError && /not ascending/.test(e.message));
+  // Its first page cut one entry early: the walk, and the search (pages 3, 1, then 0 next to
+  // 1), find it.
+  const early = (e) => e instanceof VerifyError && /a page ends early/.test(e.message);
+  await assert.rejects(all(f.early), early);
+  await assert.rejects(all(f.early, { before: deep, limit: 1 }), early);
   // One entry more than the file holds: found once every page is read.
-  await assert.rejects(all(f.countUp), (e) => e instanceof VerifyError && /holds 3840 entries, the record states 3841/.test(e.message));
+  await assert.rejects(all(f.countUp), (e) => e instanceof VerifyError && /holds 7680 entries, the record states 7681/.test(e.message));
   const r = reader({}, f.countUp);
   const first = await r.entries(meta.busy.address, await r.head(LAST - 2 * 64), { limit: 5 });
   assert.equal(first.entries.length, 5, 'a few pages read: not refused yet');
   // Fewer entries than the file has pages, and more read than it states.
-  await assert.rejects(all(f.countLow, { limit: 1, before: deep }), (e) => e instanceof VerifyError && /3 pages for the 2 entries/.test(e.message));
+  await assert.rejects(all(f.countLow, { limit: 1, before: deep }), (e) => e instanceof VerifyError && /6 pages for the 2 entries/.test(e.message));
   // Slices that detect different roles: refused on every page, one that reads (1, 4) alone
   // or (3, 0) alone too.
   const differ = (e) => e instanceof VerifyError && /different roles: 0x9f and 0xdf/.test(e.message);
@@ -369,4 +377,26 @@ test('a slice descriptor is asked for once, by a page and its roles check togeth
   assert.ok(deep);
   await reader({ seen }).entries(meta.busy.address, head, { before: deep, limit: 1 });
   once();
+});
+
+test('two spill pages read apart: in order, and filled greedily when adjacent', () => {
+  const c = vectors().find((x) => x.name === 'spill-pages');
+  const { payload } = c.slice;
+  const [p0, p1] = pagesOf([...c.files.values()][0]);
+  const pair = (lo, hi, adjacent, upperLast = 1) => () =>
+    call([payload, lo, hi], (sp, sn, lp, ln, up, un) => e2s.x.addr1_spill_pages(sp, sn, lp, ln, up, un, upperLast, adjacent));
+  assert.doesNotThrow(pair(p0, p1, 1));
+  assert.throws(pair(p0, p0, 0, 0), /not ascending/);
+  // Page 0 without its last entry: adjacent to page 1 it ends early, with a gap it may.
+  const short = p0.slice();
+  const end = short.findLastIndex((b) => b !== 0) + 1;
+  const entries = call([payload, p0], (sp, sn, q, n) => e2s.x.addr1_spill_page(sp, sn, 0, q, n));
+  const [prev, lastEntry] = entries.slice(-2);
+  const varint = (v) => (v < 128 ? 1 : v < 16384 ? 2 : 3);
+  const len = varint(lastEntry.block - prev.block) + varint(lastEntry.slot) + 1;
+  short.fill(0, end - len, end);
+  new DataView(short.buffer).setUint16(0, entries.length - 1);
+  assert.equal(call([payload, short], (sp, sn, q, n) => e2s.x.addr1_spill_page(sp, sn, 0, q, n)).length, entries.length - 1);
+  assert.throws(pair(short, p1, 1), /a page ends early/);
+  assert.doesNotThrow(pair(short, p1, 0));
 });

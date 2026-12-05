@@ -3,7 +3,7 @@
 // (`ethswarm_verify::addr::read`); this file reads what a page of entries needs and chooses
 // the order. Verifying an entry against its block is `verify()`, part 4b.
 
-import { VerifyError, bytes, hex } from './e2s.mjs';
+import { bytes, hex } from './e2s.mjs';
 import { SlicedIndex, searchSorted } from './sliced.mjs';
 import { Missing, readLeaf } from './swarm.mjs';
 
@@ -21,7 +21,6 @@ export const ROLES = Object.freeze({
   AUTH: 0x80,
 });
 
-const UNIT_BLOCKS = 64;
 /** Address records kept, per slice and address, for the next page of the same lookup. */
 const RECORDS_KEPT = 256;
 /** Heads whose slices' roles are kept (one or two are live at a time). */
@@ -51,13 +50,8 @@ export class Addr1 extends SlicedIndex {
     if (!got) {
       got = (async () => {
         const descriptors = await Promise.all(head.slices.map((id) => this._slice(id, head.firstUnit, a)));
-        const roles = descriptors[0].roles;
-        for (const d of descriptors) {
-          if (d.roles !== roles) {
-            throw new VerifyError(`addr1 slices detect different roles: ${hexByte(roles)} and ${hexByte(d.roles)}`);
-          }
-        }
-        return roles;
+        const roles = Uint8Array.from(descriptors, (d) => d.roles);
+        return this._json([roles], (p, n) => this.e2s.x.addr1_roles(p, n));
       })();
       if (this._roles.size >= HEADS_KEPT) this._roles.clear();
       this._roles.set(key, got);
@@ -184,7 +178,9 @@ export class Addr1 extends SlicedIndex {
    * The address's appearances as of `head`, newest first, as index claims (docs/wasm-readers.md,
    * *addr1*): `{ entries: [{ block, slot, roles }], firstBlock, roles, more }`. `before` (`{
    * block, slot }`, exclusive, an entry this method returned, else a `TypeError`) pages back
-   * from an entry already shown; `limit` entries at most (25, at least 1). `more`: the page is
+   * from an entry already shown; `limit` entries (25, at least 1), more only when entries
+   * share the last one's block and slot (a fingerprint collision), so that `before` skips
+   * none. `more`: the page is
    * full and older slices or entries remain (an older slice may hold none). `firstBlock`:
    * where the index starts. `roles`: the bits the index detects, the same in every slice of
    * the head (slices that differ are a `VerifyError`). Slices are read newest first; their
@@ -192,7 +188,13 @@ export class Addr1 extends SlicedIndex {
    */
   async entries(address, head, { before = null, limit = 25 } = {}) {
     const a = bytes(address, 20);
-    if (!Array.isArray(head?.slices) || !head.slices.length || !isCount(head.firstBlock) || !isCount(head.firstUnit)) {
+    if (
+      !Array.isArray(head?.slices) ||
+      !head.slices.length ||
+      !isCount(head.firstBlock) ||
+      !isCount(head.firstUnit) ||
+      head.sliceFirstBlocks?.length !== head.slices.length
+    ) {
       throw new TypeError('a head that Addr1.head() did not return');
     }
     if (!Number.isInteger(limit) || limit < 1) throw new TypeError(`limit ${limit}: at least 1`);
@@ -200,7 +202,7 @@ export class Addr1 extends SlicedIndex {
       throw new TypeError('before: { block, slot }, an entry entries() returned');
     }
     // The slices that can hold an entry older than `before`.
-    const ids = head.slices.filter((id) => !before || sliceFirstBlock(id, head.firstUnit) <= before.block);
+    const ids = head.slices.filter((_, i) => !before || head.sliceFirstBlocks[i] <= before.block);
     const reads = ids.map((id) => this.#slice(id, head.firstUnit, a));
     // A failed read the loop does not reach is not this page's: keep it from going unhandled.
     reads.forEach((r) => r.catch(() => {}));
@@ -216,13 +218,16 @@ export class Addr1 extends SlicedIndex {
       if (i === 0) roles = await rolesRead;
       const stream = this.#inSlice(got, before);
       for await (const e of stream) {
-        if (entries.length === limit) {
+        // A page ends between two entries of different (block, slot): `before` is exclusive on
+        // them, so one that shares the last one's (two records of one fingerprint, the
+        // sender and the recipient of a transaction) comes along, past `limit`.
+        if (entries.length >= limit && !sameSlot(e, entries.at(-1))) {
           await stream.return();
           return { entries, firstBlock: head.firstBlock, roles, more: true };
         }
         entries.push(e);
       }
-      if (entries.length === limit && i + 1 < ids.length) {
+      if (entries.length >= limit && i + 1 < ids.length) {
         return { entries, firstBlock: head.firstBlock, roles, more: true };
       }
     }
@@ -230,16 +235,8 @@ export class Addr1 extends SlicedIndex {
   }
 }
 
-/**
- * The first block slice `[level, index]` holds in an index from unit `firstUnit` (no 32-bit
- * shifts: `index · 2^level` can pass 2^31).
- */
-function sliceFirstBlock([level, index], firstUnit) {
-  return Math.max(index * 2 ** level * UNIT_BLOCKS, firstUnit * UNIT_BLOCKS);
-}
-
 const isCount = (v) => Number.isInteger(v) && v >= 0;
-const hexByte = (v) => `0x${v.toString(16).padStart(2, '0')}`;
+const sameSlot = (a, b) => a.block === b.block && a.slot === b.slot;
 
 /** Async streams of entries, each newest first, merged newest first (exported for its test). */
 export async function* merge(streams) {

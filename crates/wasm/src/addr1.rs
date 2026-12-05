@@ -259,3 +259,16 @@ pub unsafe extern "C" fn addr1_spill_count(count: u64, pages: u64, seen: u64, al
         json_out(Value::Null)
     })())
 }
+
+/// The roles the slices of one head detect, one byte per slice (each its verified
+/// descriptor's `roles`): the common value, or the error ([`read::common_roles`]).
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn addr1_roles(ptr: *const u8, len: usize) -> i32 {
+    finish((|| {
+        // SAFETY: the caller's input.
+        json_out(json!(read::common_roles(unsafe { input(ptr, len) })?))
+    })())
+}
