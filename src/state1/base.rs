@@ -17,7 +17,7 @@
 use super::dump::{DumpReader, open_complete};
 use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::state1::account::{Account, EMPTY_ROOT};
 use ethswarm_verify::state1::build::{bucket, group_ref, ref_bytes};
 use ethswarm_verify::state1::records::{Crown, Cut, Head, Origin, PathRec, crown_nibbles, id};
@@ -137,8 +137,15 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
     let lock_path = out.join("build.lock");
     let lock =
         File::create(&lock_path).with_context(|| format!("creating {}", lock_path.display()))?;
-    lock.try_lock()
-        .map_err(|_| anyhow::anyhow!("another state1-build holds {}", lock_path.display()))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            bail!("another state1-build holds {}", lock_path.display())
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            return Err(e).with_context(|| format!("locking {}", lock_path.display()));
+        }
+    }
     let state_path = out.join("build.json");
     let mut state = if state_path.exists() {
         let mut s: BuildState =
@@ -643,10 +650,10 @@ mod tests {
 
     /// The mainnet cut over a small trie that meets the structural requirement: the first
     /// six nibbles of every key from {0, 1}, so every node down to depth 5 has two
-    /// children. Builds all 2^23 buckets three times (a whole build, a resumed one, and one
-    /// whose dump rebuilds another root); each build stages about 3.1 GB (`buckets.bin`
-    /// 386 MB, `tops.bin` 512 MiB, `paths.bin` 2.2 GB) under the temp directory, which the
-    /// test removes as it goes. Run with `cargo test --release -- --ignored mainnet_cut`.
+    /// children. Builds all 2^23 buckets three times: a whole build and a resumed one, about
+    /// 3.1 GB each (`buckets.bin` 386 MB, `tops.bin` 512 MiB, `paths.bin` 2.2 GB) and both
+    /// on disk at once, about 6.2 GB at the peak under the temp directory; then one whose
+    /// dump rebuilds another root, which stops at about 0.9 GB. The test removes them. Run with `cargo test --release -- --ignored mainnet_cut`.
     #[test]
     #[ignore]
     fn mainnet_cut_builds_resumes_and_reads_back() {

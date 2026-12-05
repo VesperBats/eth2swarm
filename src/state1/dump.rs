@@ -11,7 +11,8 @@
 //! The command, as `run` spawns it (and as it made the fixture, on a stopped `geth --dev`
 //! chain): `geth snapshot dump --nocode --nostorage --datadir <dir> [--start <key>] <block>`.
 //! geth 1.17's `snapshot dump` has no `--incompletes`: it walks the flat snapshot by key hash
-//! and never needs an address preimage (checked in geth 1.17.7's help on zbox).
+//! and never needs an address preimage (the flags checked in the help of geth 1.17.7, zbox's
+//! mainnet node; the fixture made with geth 1.17.11).
 //!
 //! The state file is saved before geth starts, so a dump file without one is never this
 //! tool's: it is refused rather than truncated.
@@ -208,6 +209,16 @@ pub fn run(
     expect_root: Option<B256>,
 ) -> Result<DumpState> {
     let mut state = match DumpState::load(out)? {
+        // A state that never got past its first checkpoint holds nothing: a run with another
+        // block (a typo corrected) starts over.
+        Some(s) if s.offset == 0 && s.accounts == 0 && s.block != block => DumpState {
+            block,
+            root: None,
+            offset: 0,
+            accounts: 0,
+            last_key: None,
+            done: false,
+        },
         Some(s) => {
             ensure!(
                 s.block == block,

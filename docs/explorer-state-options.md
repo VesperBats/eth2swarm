@@ -235,8 +235,9 @@ sorted by key hash. Three ways, each the owner's call because it occupies a node
 - `geth snapshot dump --nocode --nostorage <E>` on zbox's geth, stopped at `E`. It reads the
   flat snapshot, which is in key-hash order, so no external sort, and prints every account
   by key hash without needing its address preimage. (An earlier version of this line named
-  `--incompletes`, which geth 1.17's `snapshot dump` does not have; corrected in M5 part 4,
-  whose `state1-dump` runs this command and made its fixture with it.) Hours, during which
+  `--incompletes`, which geth 1.17's `snapshot dump` does not have: checked in the help of
+  geth 1.17.7, zbox's node. Corrected in M5 part 4, whose `state1-dump` runs this command and
+  made its fixture with it on a geth 1.17.11 dev chain.) Hours, during which
   Myotis loses that serving node.
 - #52 part 4's Erigon helper (`tools/erigon-state-export`) on the nuc. Erigon keeps
   accounts by plain address, so the helper hashes and sorts about 440 M entries (about
