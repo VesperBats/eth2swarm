@@ -26,12 +26,11 @@ the same chunks to a directory instead (`--out`), which `addr-import` and `addr-
 already do for addr1. Both modes exist from the first milestone.
 
 - **A week does not fit a stock bee-factory.** blocks1 and tx1 alone are about 3.7 M
-  chunks a week, against a cluster capacity of about 4.2 M. With state1 at real scale (a
-  partial base plus per-block slices) a local cluster holds hours to about a day of
-  mainnet, not a week.
+  chunks a week, against a cluster capacity of about 4.2 M. state1's base of the account
+  trie (option C, 2026-12-05) adds about 9.4 M, more than a local cluster holds.
 - **The one-week dataset fits Swarm mainnet at modest cost.** Postage pays for every
-  slot of a batch until it expires, so the batches for a week come to about 115–140 M
-  slots (*Postage*, below): about $85–200 a month, or $20–55 for an eight-day run, at
+  slot of a batch until it expires, so the batches for a week come to about 65–75 M
+  slots (*Postage*, below): about $45–110 a month, or $12–30 for an eight-day run, at
   the prices of 2026-12-02. bee-factory stays the place for development and CI, on Anvil
   and on short mainnet ranges.
 - **The first explorer does not roll.** It covers one week under one key, and its origin
@@ -43,8 +42,9 @@ readers and of Myotis's light-client core. Its trust anchor is a checkpoint in t
 for a first visit, carried forward by light-client updates that the follower publishes on
 Swarm (`lc1`), and after that the browser's own last verified state.
 
-Effort: about 170–270 hours over M0–M9, on top of parts 0–7 of the state plan (#52),
-which the balances depend on.
+Effort: about 200–315 hours over M0–M9. Since the owner chose option C for the balances
+(2026-12-05), they no longer wait for parts 0–7 of the state plan (#52): M5 does the
+account-trie share of that work itself.
 
 ## Sizing and where it fits
 
@@ -57,16 +57,17 @@ window.
 | blocks1 (header SOC, body, lean receipts) | about 72 chunks, never rewritten | 0.52 M | 3.6 M | derived below from *Verification data* in [address-index.md](address-index.md) |
 | tx1, finalized slices | about 2 at level 0, about 8 writes per block | 0.11 M written, about 0.02 M kept | 0.8 M written, about 0.1 M kept | estimate: addr1-style slices with one entry per transaction (280 per block) |
 | addr1, finalized slices | about 6 per level, about 8 writes per block | 0.34 M written, 0.04 M kept | 2.4 M written, 0.25 M kept | [address-index.md](address-index.md), *Measurements* (10.4 M written a month) |
-| state1 slices | 85 at the leaves, 2.6 M a day with merges | 2.6 M written | 18 M written, a few M kept | [state-on-swarm.md](state-on-swarm.md), *Upload* (estimate, not measured) |
-| state1 partial base | once per window | about 1–2 M | about 4.6–7.2 M | [explorer-state-options.md](explorer-state-options.md): 3.6–6.1 M buckets for the 4.7–11 M addresses of a measured week, and 1.0 M path chunks |
+| state1 base (option C) | once, at the window's last block | | about 9.4 M | [state1.md](state1.md): 2^23 buckets and 2^20 path records. The plan's earlier options, a filtered base (4.6–7.2 M) plus slices (about 18 M), are sized in [explorer-state-options.md](explorer-state-options.md) |
 | HTML, bee-js, wasm reader | once | < 0.001 M | < 0.001 M | |
 
 **blocks1 per block,** from the tip row of *Verification data*: the body (164 KB) is 41 data
 chunks and a root, the receipts (192 KB less the 41 % that is logs bloom, recomputed by
 the reader) are 28 and a root, and the header SOC is one: about 72.
 
-The state rows are the weakest. Part 0 of the state plan measures them; the window length
-is not fixed before it has.
+The state row is nearly fixed since option C (2026-12-05): state1's base is 2^23 bucket
+and 2^20 path records whatever the trie holds, plus an estimated 50,000 node records below
+split buckets ([state1.md](state1.md), *What a base costs*), and
+it needs none of the state plan's parts first.
 
 **bee-factory capacity, checked in Bee v2.8.3's source:**
 
@@ -85,7 +86,7 @@ is not fixed before it has.
 
 **What follows:** in a fixed week nothing written expires, so the written figures count.
 blocks1, tx1 and addr1 write about 0.97 M chunks a day and fill one reserve in about four
-days; with state1 at mainnet scale a local cluster holds hours to a day. A one-week dataset with
+days, before state1's 9.4 M. A one-week dataset with
 balances belongs on Swarm mainnet through the nuc's standalone Bee (`bee-mainnet`), at roughly $0.72–1.44 per
 million batch slots a month. Batches are proposed to the owner and never bought
 (`.claude/agent/postage.md`).
@@ -100,7 +101,7 @@ prototype. Every format is the full one; the window is a parameter.
 | blocks1 | SOC block store: header SOC plus body file, keccak accumulator over a fixed range, no receipts | Receipts, identifiers under `eth:<chain>:blocks1:`, and headers anchored to the beacon chain instead of a fixed accumulator. The current accumulator cannot be extended without changing the anchor, so it cannot serve a follower. |
 | tx1 | nothing | tx hash → (block, index), in addr1-style slices that reuse `src/addr/slice.rs` and its cover math |
 | addr1 | on `main` since 2026-11-21: `addr-import --follow`, `--out`, `addr-upload`, state file and export log | Nothing new in the format, as long as the window does not roll. Its per-unit publication becomes a dataset of the shared follower. |
-| state1 | design sketch and plan (#52, parts 0–12) | Parts 0–7 of that plan, a short generation, and a filtered base, which changes the reader (below) |
+| state1 | design sketch and plan (#52, parts 0–12) | Since 2026-12-05 (option C): the base of the account trie at the window's last block, specified in [state1.md](state1.md); the filtered base below was not chosen |
 
 **State1 for a week.** The design makes the bucket depths and the generation length
 parameters that the head record names, so a short generation is only a parameter. A base
@@ -108,7 +109,8 @@ limited to part of the state is not:
 
 - **Short generation.** The design aligns `S` to 2^20 blocks (146 days), which would put
   up to 20 large slices between `S` and the window. A generation of 2^16 blocks (about
-  9 days) keeps the week inside one generation.
+  9 days) keeps the week inside one generation. Superseded for the week by option C and
+  decision 6 (2026-12-05): no slices, and the base is a one-off at blocks1's last block.
 - **Full base or filtered base.** A full mainnet base is 45–55 M chunks (estimate),
   more than the rest of the week together. A filtered base uploads only the buckets below
   some prefixes, and that changes three things the design takes for granted:
@@ -127,7 +129,9 @@ limited to part of the state is not:
       account whose state changed.
 
 The filtered base is therefore more than a parameter: a presence map, a lazy base upload,
-and a reader that consults both. It is owner decision 3, and M5 grows to match.
+and a reader that consults both. It was owner decision 3; the owner chose option C of
+[explorer-state-options.md](explorer-state-options.md) instead (2026-12-05): the whole
+account trie at the window's last block, with no presence map and no slices.
 
 An `eth_getProof` snapshot of the touched accounts at the window's last block was
 considered and dropped: it would be a second format that disappears at full scale.
@@ -143,17 +147,18 @@ slices (about 9.4 M chunks, 50–80 h of #52 work done early), which it recommen
 finalized blocks. For each new block it:
 
 1. Fetches the header, body and receipts from Erigon (`eth_getBlockByNumber`,
-   `eth_getBlockReceipts`), the traces for addr1's `TRACE` role (`trace_block`), and the
-   state changes from Erigon's change sets through the state plan's export helper; and
+   `eth_getBlockReceipts`), the traces for addr1's `TRACE` role (`trace_block`); and
    from a beacon node the beacon block and, when a period closes, its block roots
    (*Verifying headers*). Everything is checked against the header before use.
 2. Builds every dataset's chunks for that block in memory. addr1 and tx1 publish per
    64-block unit, as addr1 does today, so they publish on every 64th block: a transaction
    is found by hash up to about 13 minutes after blocks1 has its block.
-3. Publishes in a fixed order: blocks1, then tx1, then addr1, then state1 slice buckets,
-   and last each dataset's head or anchor record, which is saved in the state file before
-   it is uploaded (*Resume*). Inside a dataset, buckets come before descriptors, as addr1
-   does today.
+3. Publishes in a fixed order: blocks1, then tx1, then addr1, and last each of their head
+   or anchor records, which is saved in the state file before it is uploaded (*Resume*).
+   Inside a dataset, buckets come before descriptors, as addr1 does today. state1 is not
+   published by this loop: under option C its base, head and origin are built from a
+   state dump once the window's last block is final, and uploaded after the week by M5's
+   upload, so `--datasets` names state1 only from M10 on.
 4. Records the block as done in its state file, then starts on the next block. Merges run
    in the background, as addr1's pending merges do.
 
@@ -221,6 +226,12 @@ deterministic objects and the merges it lists, and re-uploads any prepared recor
   hash in the same way.
 
 ### Which state root balances are proven against
+
+**Option C (2026-12-05) narrows this section for the week:** there are no slices, so the
+explorer shows no balance while the week runs, and afterwards the balance at the base
+block, the window's last block, only ([explorer-state-options.md](explorer-state-options.md),
+*What C gives up*; [state1.md](state1.md)). The rest of this section describes state1 with
+slices, for later.
 
 Balances are proven at whatever block the reader pins: the state root comes from that
 block's verified header, and the state1 head record for that block names the base and the
@@ -352,13 +363,17 @@ datasets stop at the end of their window, or keep going only as long as their ba
 The rules of `.claude/agent/postage.md` apply unchanged:
 
 - **One batch per index.** Every dataset has its own batches: blocks1, tx1, addr1
-  (permanent and lower, as `addr-import` splits them), the state1 base, the state1 slices,
-  and `lc1`. Heads, anchors and origin records go to each dataset's longest-lived batch.
-- **The owner buys every batch.** For a fixed week that is one set, bought before the run.
+  (permanent and lower, as `addr-import` splits them), the state1 base, and `lc1` (no
+  state1 slices under option C). Heads, anchors and origin records go to each dataset's longest-lived batch.
+- **The owner buys every batch.** For a fixed week that is one set, bought before the run,
+  except the state1 base's: the base is built after the week and uploaded for about 2.4
+  days at 45 chunks a second, so its batch is proposed when the base is ready to upload,
+  and its lifetime starts there.
   The follower is given each batch with `--batch` and `--lower-batch` and never falls back
   to a node's first usable batch.
 - **Lifetimes:** the week plus the time the explorer stays open after it (*A fixed week
-  first*; the owner sets it with M9's proposal) for all of them, so the dataset stays
+  first*; the owner sets it with M9's proposal) for all of them (the state1 base's from
+  its upload until the explorer closes), so the dataset stays
   readable after the run. The cost below prices an eight-day run, so a longer open time
   costs more. addr1's lower slices follow `addr-import`'s existing
   rule (a lower batch whose TTL covers the slice's remaining life plus `--grace-days`,
@@ -375,17 +390,17 @@ plan` sizes it:
 
 | Batch | Stamped in a week | Depth | Slots |
 |---|---|---|---|
-| state1 slices | about 18 M | 26 | 67 M |
 | blocks1 | about 3.6 M | 24 | 16.8 M |
 | tx1 | about 0.8 M | 22 | 4.2 M |
 | addr1 | about 2.4 M | 23–24 | 8.4–16.8 M |
-| state1 base, filtered | about 4.6–7.2 M | 24–25 | 16.8–33.6 M |
+| state1 base | about 9.4 M | 25 | 33.6 M |
 | `lc1` | about 0.01 M | 21 | 2.1 M |
 
-About 115–140 M slots in all, with the full-base option far above that. At $0.72–1.44 per
-million slots a month, that is roughly $85–200 a month, or about $20–55 for an eight-day
-run. The state1 slice row is an unmeasured estimate (state plan, part 0); the base row is
-sized from a measured week in [explorer-state-options.md](explorer-state-options.md).
+About 65–75 M slots in all. At $0.72–1.44 per million slots a month, that is roughly
+$45–110 a month, or about $12–30 for an eight-day run (the base's batch priced over the
+same eight days, from its upload on). The state1 row is option C
+(2026-12-05); the plan's earlier filtered base and slices came to 115–140 M slots
+([explorer-state-options.md](explorer-state-options.md)).
 
 ### Immutable batches only
 
@@ -406,7 +421,8 @@ immutable batch returns `ErrBucketFull` instead.
 
 ## Milestones
 
-Hours exclude the state plan's own parts.
+Hours exclude the state plan's own parts, except M5, which does their account-trie share
+(option C, 2026-12-05).
 
 - [ ] **M0. Capacity and throughput check on bee-factory** (8–12 h; depends on nothing).
   bee-factory filled past one reserve: what is evicted, the storage radius afterwards, and
@@ -427,15 +443,25 @@ Hours exclude the state plan's own parts.
   sharing `src/addr/slice.rs`; reader conformance vectors.
 - [ ] **M4. addr1 in the follower** (5–10 h; after M1). A new index from the window's
   start, `TRACE` from `trace_block`, stopping at the window's end.
-- [ ] **M5. state1 for the window** (20–35 h; after M1 and state plan parts 0–7). A short
-  generation and, if the owner chooses a filtered base, the presence map, the lazy base
-  upload of touched prefixes, and the reader that consults the map first.
+- [ ] **M5. state1 for the window** (50–80 h; after M1). Option C of
+  [explorer-state-options.md](explorer-state-options.md) (owner's choice, 2026-12-05):
+  state1's base of the whole account trie at the window's last block, no slices, no storage,
+  no code, specified in [state1.md](state1.md). Five parts: the spec, the trie core, the
+  record formats and an offline reader, a resumable dump and base builder, and a resumable
+  upload with the head record and `state-get account`. The trie core and the reader live
+  in `crates/verify`, so M7's wasm module takes them as they are; the wasm reader and the
+  balance on the address page stay M7's and M8's. The 4–8 h that
+  explorer-state-options.md counts inside M5 for the upload, the wasm reader and the
+  address page stay in M5's range, so M7's and M8's ranges may overlap them by a few
+  hours; the total is not reduced for it. It needs none of
+  #52's parts first; it does those parts' account-trie share early.
 - [ ] **M6. Light-client records (`lc1`)** (10–15 h; after M1). The follower publishes
   period updates, finality updates and `historical_summaries` with their proof, from a
   beacon node's light-client API; backfill of all periods since Altair; a reader check
   that walks from a checkpoint to the newest finalized header. lc1 keeps running after the
   window's last block (*A fixed week first*).
-- [ ] **M7. Wasm verifier** (20–35 h; after M2–M6). First prove `blst` (or a pure Rust BLS
+- [ ] **M7. Wasm verifier** (20–35 h; after M2–M4 and M6, and M5's trie core and offline
+  reader, its parts 2 and 3). First prove `blst` (or a pure Rust BLS
   fallback) on `wasm32-unknown-unknown`; then one wasm module with `myotis-consensus`, the
   blocks1, tx1, addr1 and state1 readers, and the `historical_summaries` check, exposing
   only "verify this" calls to JavaScript. Myotis-side changes go through Myotis's own
@@ -459,7 +485,7 @@ Hours exclude the state plan's own parts.
   length in the origin records of addr1, tx1 and blocks1, readers that derive the start
   from it, a merge-level cap; format notes in the docs first.
 
-**Total M0–M9: about 170–270 hours.** M2–M4 and M6 can run in parallel after M1. The app
+**Total M0–M9: about 200–315 hours** (M5 at 50–80 h since 2026-12-05). M2–M4 and M6 can run in parallel after M1. The app
 can show blocks and transactions once M2, M3, M6 and M7's first readers work, and add
 balances last, so a block and transaction explorer can be shown early.
 
@@ -468,38 +494,41 @@ M0 ──▶ M1 ──┬──▶ M2 blocks1 ──┐
             ├──▶ M3 tx1 ──────┤
             ├──▶ M4 addr1 ────┤
             ├──▶ M6 lc1 ──────┼──▶ M7 wasm verifier ──▶ M8 web app ──▶ M9 week on Swarm ──▶ M10 head
-#52 0–7 ────┴──▶ M5 state1 ───┘
+            └──▶ M5 state1 ───┘  (M7 needs M5's parts 2 and 3; M5's upload runs in M9)
 ```
 
 ## Owner decisions this plan needs
 
 1. **How the plan lands** (`.claude/agent/multi-pr-plans.md`): M1–M9 are several PRs, so
    they go through a feature branch, for example `feature/explorer`, and the owner says
-   whether the parts may be merged into it without them. The dependency on #52 needs one
-   of: the state plan's parts 0–7 cut into a releasable plan of their own that lands
-   first; the explorer's state1 milestone (M5) moved into the state plan's branch; or the
-   explorer shipping blocks and transactions first and adding balances after #52 has
-   landed on `main`. The last needs no rule change and is the one proposed.
+   whether the parts may be merged into it without them. The dependency on #52 this
+   decision was about is gone since option C (2026-12-05): M5 lands on the feature branch
+   like the other milestones.
 
 2. **Where the week runs:** Swarm mainnet through the nuc's standalone Bee (recommended), or a
    local node that pins everything and does not test network retrieval.
 3. **State for the week:** a full base (45–55 M chunks, the reader unchanged) or a filtered
-   base (presence map and lazy upload, M5's upper end), decided after the state plan's
-   part 0 has measured the sizes. Balances may also come after the first explorer.
+   base (presence map and lazy upload), first to be decided after the state plan's part 0
+   had measured the sizes.
    [explorer-state-options.md](explorer-state-options.md) adds two options with measured
    sizes: proofs of the touched accounts at the window's end, and state1's account base at
-   the window's end without slices (recommended there).
+   the window's end without slices (recommended there). **Decided 2026-12-05:** that last
+   one (option C), without contract code; M5 above.
 4. **Beacon source** for `lc1` and the period proofs: `roost` or the nuc's consensus
    client.
 5. **Erigon for the week:** the follower holds the nuc's one heavy-client slot
    (`runbook.md`, step 0) for the whole week, alongside the month index follower and the
    year build on the same node. Which of them pauses, or whether zbox serves the follower's
    blocks and receipts (it has no traces, so addr1 would lose `TRACE`).
-6. **Generation length for the explorer run:** 2^16 blocks (about 9 days) as proposed, or
-   shorter.
+6. **Where the week's state1 base sits** (was: the generation length, 2^16 blocks or
+   shorter, which only slices needed). blocks1 ends the window on the last block of a
+   beacon period (*A fixed week first*), which is a multiple of 2^16 about once in 65,536
+   periods. **Decided 2026-12-05:** the base at blocks1's last block with
+   `generation_bits = 0` ([state1.md](state1.md), *Publishing*), off state1's grid, so the
+   week need not wait for a 2^16 boundary.
 7. **Head following:** whether finalized (about 15 minutes behind) is good enough for the
    first explorer, with M10 later.
 8. **Release cadence of the app:** a new build with a fresh anchor at least every 13
    sync-committee periods (about two weeks), or first visits accept a pasted checkpoint
    once the shipped one is too old.
-9. **Batches** for every upload outside bee-factory (`.claude/agent/postage.md`): one set per dataset, sized as in *Postage*, bought before the run.
+9. **Batches** for every upload outside bee-factory (`.claude/agent/postage.md`): one set per dataset, sized as in *Postage*, bought before the run (the state1 base's when the base is ready).
