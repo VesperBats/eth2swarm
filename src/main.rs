@@ -105,6 +105,21 @@ struct Source {
 }
 
 #[derive(Subcommand)]
+enum StateGetCommand {
+    /// An account's nonce, balance, storage root and code hash, or its absence.
+    Account {
+        /// The account's address.
+        address: Address,
+        /// Address of the SOC owner (the publisher's key).
+        #[arg(long, env = "ETH2SWARM_OWNER")]
+        owner: Address,
+        /// Chain ID used in the SOC identifiers.
+        #[arg(long, env = "ETH2SWARM_CHAIN_ID", default_value_t = 1)]
+        chain_id: u64,
+    },
+}
+
+#[derive(Subcommand)]
 enum StampsCommand {
     /// The postage batch an export needs: every chunk its upload stamps, counted per bucket
     /// (a chunk address's first 16 bits), the smallest depth that holds the fullest bucket
@@ -153,6 +168,21 @@ enum Command {
         #[arg(long)]
         state_root: Option<B256>,
     },
+    /// Dump the accounts of BLOCK of a dev chain (bee-factory's Anvil, chain 1337 or 31337)
+    /// from --rpc, for a test base: eth_getProof of every address in --addresses, the dump
+    /// rooted in the block's verified header. The build checks that they were all of the
+    /// trie. Mainnet takes `state1-dump`.
+    State1DumpDev {
+        /// A file of addresses, one per line (`anvil_dumpState`'s accounts).
+        #[arg(long)]
+        addresses: std::path::PathBuf,
+        /// The block to dump.
+        #[arg(long)]
+        block: u64,
+        /// The dump file (new); its state goes to <out>.state.json.
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
     /// Build state1's base from a complete dump into a staging directory, and check that its
     /// records rebuild the state root before staging the path records, crown, head and
     /// origin. Resumes a build that stopped. Nothing is uploaded.
@@ -180,6 +210,31 @@ enum Command {
         /// bee-factory's Anvil; the default is the mainnet cut.
         #[arg(long)]
         flat: bool,
+    },
+    /// Upload a staged state1 base (`state1-build`) to --bee, the origin last
+    /// (docs/state1.md, *Publishing*). Checks first that the base block's header from --rpc has the
+    /// base's hash and state root, and that the batch takes the whole base; before the
+    /// origin, that every record can be fetched back. Resumes an upload that stopped.
+    State1Upload {
+        /// The staging directory.
+        dir: std::path::PathBuf,
+        /// Private key of the SOC owner.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
+        key: PrivateKeySigner,
+        /// Postage batch ID (immutable): one batch for the whole base. Required unless the
+        /// Bee node is bee-factory (its GET /wallet reports chain 1337), where it defaults to
+        /// the batch of the earlier run, else the node's first usable immutable batch.
+        #[arg(long)]
+        batch: Option<B256>,
+        /// Records uploaded, and fetched back, in parallel.
+        #[arg(long, default_value_t = 16)]
+        concurrency: usize,
+    },
+    /// Read an account from a published state1 base, proved against the state root of the
+    /// base block's header (from --rpc, verified against the hash the origin names).
+    StateGet {
+        #[command(subcommand)]
+        what: StateGetCommand,
     },
     /// The hash of every 1024th block from genesis up to a finalized block (Myotis's
     /// checkpoint table, its docs/ideas/deep-block-verification.md): every header is hashed
@@ -677,6 +732,60 @@ async fn main() -> Result<()> {
                 s.accounts,
                 s.root.map_or("unknown".to_string(), |r| r.to_string())
             );
+        }
+        Command::State1DumpDev {
+            addresses,
+            block,
+            out,
+        } => {
+            let text = std::fs::read_to_string(&addresses)
+                .with_context(|| format!("reading {}", addresses.display()))?;
+            let list = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(|l| l.parse().with_context(|| format!("address {l}")))
+                .collect::<Result<Vec<Address>>>()?;
+            let s = state1::dump::from_rpc(&provider, &list, block, &out).await?;
+            println!(
+                "dumped {} accounts of block {block} (state root {})",
+                s.accounts,
+                s.root.map_or("unknown".to_string(), |r| r.to_string())
+            );
+        }
+        Command::State1Upload {
+            dir,
+            key,
+            batch,
+            concurrency,
+        } => {
+            let s = state1::upload::upload(&provider, &bee, &dir, key, batch, concurrency).await?;
+            println!(
+                "state1 base of block {} uploaded under owner {} with batch {}: {} records, {} \
+                 fetched back",
+                s.spec.block, s.owner, s.batch, s.stored, s.checked
+            );
+        }
+        Command::StateGet {
+            what:
+                StateGetCommand::Account {
+                    address,
+                    owner,
+                    chain_id,
+                },
+        } => {
+            let r = state1::get::account(&provider, &bee, owner, chain_id, address).await?;
+            println!(
+                "state1 base of block {} ({}), state root {}",
+                r.origin.block, r.origin.block_hash, r.state_root
+            );
+            match r.account {
+                Some(a) => println!(
+                    "account {address}: nonce {}, balance {} wei, storage root {}, code hash {}",
+                    a.nonce, a.balance, a.storage_root, a.code_hash
+                ),
+                None => println!("account {address}: absent (proved)"),
+            }
         }
         Command::State1Build {
             dump,

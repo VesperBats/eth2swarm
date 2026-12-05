@@ -6,6 +6,9 @@
 //! - `paths.bin`: the 2^20 path records;
 //! - `crown.bin`, `head.bin`, `origin.bin`.
 //!
+//! The flat cut stages `buckets.bin` (its one bucket and its node records), `head.bin` and
+//! `origin.bin`. `super::upload` sends them.
+//!
 //! Each file is a sequence of `identifier (32 bytes) ‖ length (u16) ‖ payload`. Nothing is
 //! staged past `buckets.bin` until the root the records rebuild equals the state root, and
 //! the staged files count only once `build.json` says the build is done.
@@ -93,15 +96,28 @@ fn put(w: &mut impl Write, id: &B256, payload: &[u8]) -> Result<u64> {
 }
 
 /// Reads a staged file back: `(identifier, payload)` in order.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the upload, M5 part 5, reads the staged files")
-)]
-pub fn staged(path: &Path) -> Result<impl Iterator<Item = Result<(B256, Vec<u8>)>>> {
-    let mut r = BufReader::with_capacity(
-        1 << 20,
-        File::open(path).with_context(|| format!("opening {}", path.display()))?,
+#[cfg(test)]
+pub fn staged(path: &Path) -> Result<impl Iterator<Item = Result<(B256, Vec<u8>)>> + use<>> {
+    Ok(staged_at(path, 0)?.map(|r| r.map(|(id, p, _)| (id, p))))
+}
+
+/// Reads a staged file from byte `offset`, a record's start: `(identifier, payload, the
+/// offset after it)` in order. A record cut off at the end is an error.
+pub fn staged_at(
+    path: &Path,
+    offset: u64,
+) -> Result<impl Iterator<Item = Result<(B256, Vec<u8>, u64)>> + use<>> {
+    let mut f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let len = f.metadata()?.len();
+    ensure!(
+        offset <= len,
+        "{} has {len} bytes, fewer than the offset {offset}",
+        path.display()
     );
+    f.seek(SeekFrom::Start(offset))?;
+    let mut r = BufReader::with_capacity(1 << 20, f);
+    let mut at = offset;
+    let name = path.display().to_string();
     Ok(std::iter::from_fn(move || {
         let mut head = [0u8; 34];
         match r.read_exact(&mut head[..1]) {
@@ -109,13 +125,14 @@ pub fn staged(path: &Path) -> Result<impl Iterator<Item = Result<(B256, Vec<u8>)
             Err(e) => return Some(Err(e.into())),
             Ok(()) => {}
         }
-        let mut rest = || -> Result<(B256, Vec<u8>)> {
+        let mut rest = || -> Result<(B256, Vec<u8>, u64)> {
             r.read_exact(&mut head[1..])?;
             let mut payload = vec![0u8; u16::from_be_bytes([head[32], head[33]]) as usize];
             r.read_exact(&mut payload)?;
-            Ok((B256::from_slice(&head[..32]), payload))
+            at += 34 + payload.len() as u64;
+            Ok((B256::from_slice(&head[..32]), payload, at))
         };
-        Some(rest())
+        Some(rest().with_context(|| format!("{name}: a record cut off at byte {at}")))
     }))
 }
 
@@ -140,7 +157,10 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
     match lock.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
-            bail!("another state1-build holds {}", lock_path.display())
+            bail!(
+                "another state1-build or a state1-upload holds {}",
+                lock_path.display()
+            )
         }
         Err(std::fs::TryLockError::Error(e)) => {
             return Err(e).with_context(|| format!("locking {}", lock_path.display()));
@@ -168,6 +188,16 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
             dump.display()
         );
         if s.spec != *spec {
+            // An upload that began sent the old head, or will: its records stay as staged.
+            ensure!(
+                !out.join("upload.json").exists(),
+                "the upload of {} began with block hash {}: its head and origin are not \
+                 restaged. Build the base for {} in a new directory, and upload that under \
+                 another key",
+                out.display(),
+                s.spec.block_hash,
+                spec.block_hash
+            );
             // A corrected block hash, which only the head and origin records carry: they are
             // restaged, everything below them stands. build.json says not done first, so
             // the old ones never count; finish() overwrites them.
@@ -231,6 +261,22 @@ fn staged_whole(out: &Path, state: &BuildState) -> Result<()> {
         "buckets.bin is not the length build.json records"
     );
     Ok(())
+}
+
+/// The build staged in `out`, refused unless it is done and its files are whole.
+pub fn load_done(out: &Path) -> Result<BuildState> {
+    let p = out.join("build.json");
+    let state: BuildState = serde_json::from_slice(
+        &std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?,
+    )
+    .with_context(|| format!("reading {}", p.display()))?;
+    ensure!(
+        state.done,
+        "the build in {} is not done: run state1-build to finish it",
+        out.display()
+    );
+    staged_whole(out, &state)?;
+    Ok(state)
 }
 
 fn save(out: &Path, state: &BuildState) -> Result<()> {
@@ -511,6 +557,41 @@ mod tests {
     }
 
     #[test]
+    fn a_staged_file_reads_on_from_an_offset_and_refuses_a_cut_record() {
+        let dir = tmp("staged-at");
+        let path = dir.join("f.bin");
+        let mut w = Vec::new();
+        let ids: Vec<B256> = (1..=3u8).map(B256::repeat_byte).collect();
+        let mut ends = Vec::new();
+        let mut at = 0;
+        for (i, id) in ids.iter().enumerate() {
+            at += put(&mut w, id, &vec![i as u8; i * 7]).unwrap();
+            ends.push(at);
+        }
+        std::fs::write(&path, &w).unwrap();
+        let all: Vec<_> = staged_at(&path, 0).unwrap().map(Result::unwrap).collect();
+        assert_eq!(
+            all.iter().map(|r| (r.0, r.2)).collect::<Vec<_>>(),
+            ids.iter()
+                .copied()
+                .zip(ends.iter().copied())
+                .collect::<Vec<_>>()
+        );
+        // From the end of the first record: the other two, with the same offsets.
+        let rest: Vec<_> = staged_at(&path, ends[0])
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rest, all[1..]);
+        assert_eq!(staged_at(&path, ends[2]).unwrap().count(), 0);
+        assert!(staged_at(&path, ends[2] + 1).is_err());
+        // A record cut off is an error, not the end.
+        std::fs::write(&path, &w[..w.len() - 1]).unwrap();
+        let last = staged_at(&path, ends[1]).unwrap().next().unwrap();
+        assert!(last.unwrap_err().to_string().contains("cut off"));
+    }
+
+    #[test]
     fn a_geth_dev_dump_builds_its_state_root_and_reads_back() {
         let dir = tmp("dev");
         let dump = dir.join("dump.bin");
@@ -582,6 +663,12 @@ mod tests {
         let rebuilt = build(&dump, &out, &fixed).unwrap();
         assert!(rebuilt.done && rebuilt.spec == fixed);
         assert!(records(&out).contains_key(&id::head(1337, &fixed.block_hash)));
+        // Not once its upload began: the head it sent stays the staged one.
+        std::fs::write(out.join("upload.json"), b"{}").unwrap();
+        let err = build(&dump, &out, &spec).unwrap_err();
+        assert!(format!("{err}").contains("upload of"), "{err}");
+        assert!(records(&out).contains_key(&id::head(1337, &fixed.block_hash)));
+        std::fs::remove_file(out.join("upload.json")).unwrap();
         // Another chain or another block is refused.
         for other in [
             BaseSpec {

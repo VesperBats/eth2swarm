@@ -764,17 +764,17 @@ async fn check_capacity(
 
 /// The fullest bucket that would overflow, if any.
 #[derive(Debug, PartialEq, Eq)]
-struct Overflow {
-    bucket: usize,
-    have: u32,
-    new: u32,
-    total: u64,
+pub(crate) struct Overflow {
+    pub bucket: usize,
+    pub have: u32,
+    pub new: u32,
+    pub total: u64,
 }
 
 /// Whether `new` chunks per bucket fit a batch filled as `have` says: the bucket that would
 /// overflow it by most, if any. With `reuse`, the batch's chunks are counted among `new`
 /// (sent again into their slots), so a bucket ends with the larger of the two.
-fn overflow(new: &[u32], have: &Buckets, reuse: bool) -> Option<Overflow> {
+pub(crate) fn overflow(new: &[u32], have: &Buckets, reuse: bool) -> Option<Overflow> {
     new.iter()
         .enumerate()
         .filter(|(_, n)| **n > 0)
