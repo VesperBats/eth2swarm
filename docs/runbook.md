@@ -183,9 +183,11 @@ off the command line systemd records.
   after the fetch, still starts the slice over (minutes to an hour for an export; with
   `--bee` the build includes the uploads, so a backfill runs with `--out`). A state from an importer before this has no slice progress, so
   its backfill still starts over once.
-- **Long jobs (`.claude/agent/long-jobs.md`):** the full backfill resumes by itself, but a
-  slice is a unit, and one can take longer than 8 hours, so it does not meet the rule. Each
-  full start or resume is put to the owner first. The month is under 8 hours.
+- **Long jobs (`.claude/agent/long-jobs.md`):** with `--out`, the full backfill meets the
+  rule: it resumes by itself, a stop loses at most a checkpoint interval of the fetch or a
+  slice's build (up to about an hour), and the end-to-end test stops it inside a slice and
+  resumes it to the same log. With `--bee` a slice's build includes its uploads and can run
+  longer than 8 hours: such a run is put to the owner first. The month is under 8 hours.
 - **An export's `committed` advances after every backfill slice,** not only at the end. An
   `addr-upload` started during the backfill therefore uploads, and stamps, the finished
   slices days before head 0 exists. That is safe (a client reads nothing without a head),
