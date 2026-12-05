@@ -534,9 +534,11 @@ transaction pages of the same block share the cached body and receipts.
   gets back verified values only.
 - **The wasm module** exposes verify calls and pure computations: `lc_bootstrap`,
   `lc_apply_update`, `lc_apply_finality`, `soc_address`, `verify_soc`, `file_reference`,
-  `verify_header` (period entry or parent link), `check_body`, `check_receipts`,
-  `tx_hash`, `recover_sender`, `tx1_cover` / `addr1_cover` (the cover and `resolve` math),
-  `tx1_bucket` / `addr1_bucket` (decode a bucket and select by fingerprint). It does no I/O.
+  and the dataset readers' exports (blocks1 header, group, period and end records, the
+  parent walk and the period entry behind a `Trusted` handle, body and receipts checks with
+  sender recovery; tx1 and addr1 records, covers and buckets; addr1's role detection),
+  named in [wasm-readers.md](wasm-readers.md), *What the module adds*, with the JavaScript
+  classes the app uses. It does no I/O.
   bee-js's own SOC check is not relied on. If bee-js's chunk and data downloads return
   whole buffers rather than a stream (checked in M7a), the worker uses `fetch` and a stream
   reader directly: three `GET` endpoints whose answers the wasm module verifies itself need
@@ -609,6 +611,7 @@ Within M7 and M8 of the follower plan:
 2. **M7b:** blocks1 header verification (parent walk, period entry), body and receipts
    checks; tx1 and addr1 lookups with their conformance vectors
    (`testdata/tx1-reader-vectors.txt`, `testdata/addr1-reader-vectors.txt`) run in wasm.
+   The API M8 builds against, and the parts: [wasm-readers.md](wasm-readers.md).
 3. **M8a:** routes, home, block and transaction pages; IndexedDB; the data-node choice,
    with the `window.swarm` transport and the budget-aware queue for Freedom Browser.
 4. **M8b:** address page with background verification; settings with the anchor dialog and

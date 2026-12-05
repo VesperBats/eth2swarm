@@ -2,7 +2,8 @@
 
 Status: **M7a built** (2026-12-04): the light client and the Swarm checks, with a sync
 driver tested in Node. Still open from M7a: the Web Worker and a run against bee-factory
-(they need lc1 from the follower). M7b adds blocks1, tx1 and addr1. Milestone M7 of [explorer-follower-plan.md](explorer-follower-plan.md);
+(they need lc1 from the follower). M7b adds blocks1, tx1 and addr1: its API for the web app
+is [wasm-readers.md](wasm-readers.md). Milestone M7 of [explorer-follower-plan.md](explorer-follower-plan.md);
 the app around it is [explorer-app-plan.md](explorer-app-plan.md).
 
 The explorer's page verifies every byte it shows. It fetches chunks and files from a Bee
