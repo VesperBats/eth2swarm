@@ -114,9 +114,9 @@ loses at most 8 hours of wall-clock time: what is finished is recorded (an
 atomically replaced state file, or output that shows it), no unit runs longer than 8
 hours, and a resume never writes a second version of anything already written and
 ends where an uninterrupted run ends; it checks the record against the data and
-keeps only whole output. Its resume is checked by an interrupt in each phase and a
-resume that redoes no more than the design says (hours estimated from a measured
-rate), again after its resume code changes, noted in the PR or issue (an upload: on
+keeps only whole output. Its resume is checked by an interrupt in each phase, where
+a stop there loses most, and a resume that redoes no more than the design says
+(hours estimated from a measured rate), again after its resume code changes, noted in the PR or issue (an upload: on
 bee-factory or approved batches; a resume in a later conversation asks for its
 batches again). One that does not meet this is split into steps short enough to run
 again, held to all of the above with its steps as units, or put to the owner before
