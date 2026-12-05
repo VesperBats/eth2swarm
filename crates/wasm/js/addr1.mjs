@@ -24,6 +24,8 @@ export const ROLES = Object.freeze({
 const UNIT_BLOCKS = 64;
 /** Address records kept, per slice and address, for the next page of the same lookup. */
 const RECORDS_KEPT = 256;
+/** Heads whose slices' roles are kept (one or two are live at a time). */
+const HEADS_KEPT = 8;
 
 /** `a` is older than `b` (`{ block, slot }`). */
 const older = (a, b) => a.block < b.block || (a.block === b.block && a.slot < b.slot);
@@ -57,7 +59,7 @@ export class Addr1 extends SlicedIndex {
         }
         return roles;
       })();
-      if (this._roles.size >= RECORDS_KEPT) this._roles.clear();
+      if (this._roles.size >= HEADS_KEPT) this._roles.clear();
       this._roles.set(key, got);
       got.catch(() => {
         if (this._roles.get(key) === got) this._roles.delete(key);
@@ -202,10 +204,12 @@ export class Addr1 extends SlicedIndex {
     const reads = ids.map((id) => this.#slice(id, head.firstUnit, a));
     // A failed read the loop does not reach is not this page's: keep it from going unhandled.
     reads.forEach((r) => r.catch(() => {}));
-    const roles = await this.#roles(head, a);
     const entries = [];
+    let roles;
     for (let i = 0; i < ids.length; i++) {
       const got = await reads[i];
+      // After the newest slice's own read, so that its error comes first.
+      if (i === 0) roles = await this.#roles(head, a);
       const stream = this.#inSlice(got, before);
       for await (const e of stream) {
         if (entries.length === limit) {

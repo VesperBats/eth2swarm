@@ -19,7 +19,8 @@ export class SlicedIndex {
     this.name = name;
     this._origin = null;
     this._head = null;
-    // Slice descriptors by `level:index`: immutable, and the same for every head of the index.
+    // Slice descriptors' payloads by `level:index`, as promises (reads made together share
+    // one): immutable, and the same for every head of the index.
     this._slices = new Map();
   }
 
@@ -102,10 +103,16 @@ export class SlicedIndex {
    */
   async _slice([level, index], firstUnit, key) {
     const id = `${level}:${index}`;
-    let payload = this._slices.get(id);
-    if (!payload) payload = await this._soc('slice', { level, index }, `slice:${id}`);
+    let read = this._slices.get(id);
+    if (!read) {
+      read = this._soc('slice', { level, index }, `slice:${id}`);
+      this._slices.set(id, read);
+      read.catch(() => {
+        if (this._slices.get(id) === read) this._slices.delete(id);
+      });
+    }
+    const payload = await read;
     const s = this._json([key, payload], (k, _, p, n) => this._x('slice')(level, index, BigInt(firstUnit), k, p, n));
-    this._slices.set(id, payload);
     return { ...s, payload };
   }
 
