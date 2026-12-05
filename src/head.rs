@@ -61,10 +61,10 @@ const MAX_WALK: u64 = 384;
 /// How often the light client may be started again after an update it cannot check.
 const RESTART_EVERY: Duration = Duration::from_secs(60);
 
-/// For how many slots a saved optimistic record is put again before it is given up: the
-/// readers' step back (`lc1.mjs`, `OPTIMISTIC_LOOKBACK`), so newer slots are published
-/// again before readers run out of records to find.
-const PENDING_SLOTS: u64 = 8;
+/// For how many slots a saved optimistic record is put again before it is given up: half
+/// the readers' step back (`lc1.mjs`, `OPTIMISTIC_LOOKBACK`, 8 slots), so a newer slot is
+/// published again before readers run out of records to find.
+const PENDING_SLOTS: u64 = 4;
 
 /// Failures followed across steps.
 #[derive(Default)]
@@ -375,7 +375,16 @@ async fn step<P: Provider>(
     let base = state.tips.back().copied().filter(|(n, _)| *n >= floor);
     let from = base.map_or(floor, |(n, _)| n);
     if number > from + MAX_WALK {
-        return catch_up(provider, sink, args, state, from, base.map(|(_, h)| h)).await;
+        return catch_up(
+            provider,
+            sink,
+            args,
+            state,
+            floor,
+            from,
+            base.map(|(_, h)| h),
+        )
+        .await;
     }
     let mut chain = Vec::new();
     let (mut n, mut h) = (number, hash);
@@ -468,6 +477,7 @@ async fn catch_up<P: Provider>(
     sink: &Sink,
     args: &HeadArgs,
     state: &mut State,
+    floor: u64,
     from: u64,
     mut parent: Option<B256>,
 ) -> Result<()> {
@@ -478,23 +488,36 @@ async fn catch_up<P: Provider>(
         if let Some(p) = parent
             && t.record.header.parent_hash != p
         {
-            // A reorg under the last tips: drop those the execution node's chain no longer
-            // holds, and the next step goes on from the newest one it does.
-            while let Some(&(m, h)) = state.tips.back() {
-                let on_chain = provider
+            // A reorg under the last tips: drop those the execution node holds another
+            // block for, down to the floor, and the next step goes on from the newest
+            // left. A number the node does not answer for stops it, dropping nothing more.
+            let mut checked = Ok(());
+            while let Some(&(m, h)) = state.tips.back()
+                && m >= floor
+            {
+                match provider
                     .get_block_by_number(BlockNumberOrTag::Number(m))
-                    .await?
-                    .is_some_and(|b| b.header.hash == h);
-                if on_chain {
-                    break;
-                }
-                state.tips.pop_back();
+                    .await
+                {
+                    Ok(Some(b)) if b.header.hash != h => state.tips.pop_back(),
+                    Ok(_) => break,
+                    Err(e) => {
+                        checked = Err(e);
+                        break;
+                    }
+                };
             }
             save(&args.state, state)?;
-            anyhow::bail!(
-                "block {n} is not the child of the last tip record: going on from block {:?}",
-                state.tips.back().map(|(m, _)| *m)
-            );
+            checked?;
+            match state.tips.back() {
+                Some((m, _)) if *m >= floor => anyhow::bail!(
+                    "block {n} is not the child of the last tip record: going on from block {m}"
+                ),
+                _ => anyhow::bail!(
+                    "block {n} is not the child of the last tip record: going on from block \
+                     {floor}"
+                ),
+            }
         }
         parent = Some(t.hash);
         put_tip(sink, state, t).await?;
