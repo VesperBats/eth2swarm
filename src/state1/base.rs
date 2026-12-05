@@ -711,7 +711,7 @@ mod tests {
             spec: spec.clone(),
             dump_accounts: accounts.len() as u64,
             dump_len: len,
-            dump_last_key: None,
+            dump_last_key: accounts.last().map(|(k, _)| *k),
             next_bucket: 0,
             accounts: 0,
             dump_offset: 0,
