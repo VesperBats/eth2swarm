@@ -34,7 +34,7 @@ export class Chain {
     this.summaries = null;
     this.tx1Head = null; // {epoch, head}
     this.progress = null; // the last `#progress` check: {reader, number, at, since, stalledSince, target, out}
-    this.failed = null; // {reader, epoch, error}: blocks1 did not reach the light client in that epoch
+    this.failed = null; // {reader, epoch, until, error}: blocks1's head was not there, not searched again until then
     this.setSource(src);
   }
 
@@ -128,9 +128,13 @@ export class Chain {
       // blocks1 does not reach the light client in this epoch (#held, below): a read gets
       // the failure again with a fresh progress check, not another search of the head.
       const f = this.failed;
-      if (f && f.reader === this.blocks1 && f.epoch === lc.epoch && !this.pendingHead) {
+      if (f && f.reader === this.blocks1 && f.epoch === lc.epoch && this.now() < f.until && !this.pendingHead) {
         const progress = f.error.end ? f.error.progress : await this.#progress(f.reader, lc.state.blockNumber).catch(() => f.error.progress);
         if (f.reader !== this.blocks1) continue; // a node change meanwhile: the new one is read
+        if (!f.error.end && progress && progress.published === progress.target) {
+          this.failed = null; // caught up since: the head is searched again
+          continue;
+        }
         throw Object.assign(new Error(f.error.message), { name: f.error.name, end: f.error.end, progress });
       }
       if (!this.pendingHead) {
@@ -152,12 +156,14 @@ export class Chain {
             if (left()) return;
             // blocks1 holds nothing the light client reaches yet: how far it has got.
             if (e?.name === 'Missing') e.progress = await this.#progress(reader, lc.state.blockNumber, e.end).catch(() => null);
-            // Not searched again in this epoch when the progress shows blocks1 really lags
-            // (or its end record waits for the light client): until the next, a read answers
-            // with a fresh progress check only (the page asks every minute). A miss with
-            // blocks1 at the light client's block may pass, and is tried again at once.
-            const lags = e?.end || (e?.progress && e.progress.published !== e.progress.target);
-            if (lags) this.failed = { reader, epoch: lc.epoch, error: e };
+            // Not searched again for a while: a read answers with a fresh progress check
+            // only (the page asks every minute). For the rest of the epoch when the progress
+            // shows blocks1 really lags (or its end record waits for the light client), or
+            // until progress shows it caught up; else, a miss that may pass, for a minute.
+            if (e?.name === 'Missing') {
+              const lags = e.end || (e.progress && e.progress.published !== e.progress.target);
+              this.failed = { reader, epoch: lc.epoch, until: lags ? Infinity : this.now() + 60, error: e };
+            }
             throw e;
           }
           const head = { epoch: lc.epoch, trusted: r.trusted, reader, behind: r.behind, ended: r.ended, uses: 0, retired: false };

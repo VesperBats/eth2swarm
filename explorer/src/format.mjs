@@ -70,6 +70,8 @@ export function progressText(p, now = Date.now() / 1000) {
   if (p.end) {
     const wait = p.readyAt > now ? `in ${duration(p.readyAt - now)}` : "now due, as soon as lc1's records reach that period";
     out.push(`blocks1's window ended at block ${count(p.end.lastBlock)}, in period ${count(p.end.lastPeriod)}. The light client can verify it once it has finalized a block of the next period: ${wait}.`);
+  } else if (p.published !== null && p.published >= p.target) {
+    out.push(`blocks1 has reached the light client's block, ${count(p.target)}; a record it needs was not there, and the page reads it again in a minute.`);
   } else if (p.published === null) {
     out.push(p.firstBlock === null
       ? 'Nothing of blocks1 is on this node yet: its origin record is not there, so its upload has not started.'

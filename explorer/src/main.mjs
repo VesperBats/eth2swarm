@@ -525,7 +525,8 @@ async function start() {
     // One finality record per epoch (6.4 minutes): the worker reads at most that often. The
     // page is drawn again only when the block changed, so a prompt or a message stays put;
     // while blocks1 does not reach the light client, every minute, for its progress (a check
-    // of about 16 header records; the head itself is searched once per epoch, chain.mjs).
+    // of about 16 header records; while it lags, the head itself is searched once per epoch,
+    // chain.mjs, `#held`).
     setInterval(async () => {
       if (parseRoute(location.hash).page !== 'home' || document.visibilityState !== 'visible') return;
       const t = await trusted().catch(() => null);

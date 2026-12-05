@@ -348,10 +348,38 @@ test('the progress text', () => {
   assert.match(progressText({ ...base, perMinute: 0.3, etaSeconds: 86400 * 5 }, now)[1], /less than one block a minute .* about 5 days/);
   const end = progressText({ end: { lastBlock: 26_562_204, lastPeriod: 1928 }, readyAt: now + 1800 }, now);
   assert.match(end[0], /^blocks1's window ended at block 26,562,204, in period 1,928\. .* in about 30 min\.$/);
+  assert.match(progressText({ end: { lastBlock: 1, lastPeriod: 1 }, readyAt: now - 60 }, now)[0], /now due, as soon as lc1/);
+  assert.match(progressText({ ...base, perMinute: 1.2, etaSeconds: 600 }, now)[1], /^At the one block a minute/);
+  assert.match(progressText({ ...base, published: base.target }, now)[0], /has reached the light client's block/);
 });
 
 test('an ended window whose end record is there: when the light client can verify it', async () => {
   const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ end: { lastBlock: 90, lastPeriod: 3 } }), now: () => 0 });
   const e = await c.recent(3).catch((x) => x);
   assert.deepEqual(e.progress, { end: { lastBlock: 90, lastPeriod: 3 }, readyAt: 4 * 8192 * 12 + 2 * 32 * 12 });
+});
+
+test('progress: close checks share one; a miss at the light client\'s block is searched again', async () => {
+  const log = [];
+  let n = 60;
+  let now = 10_000;
+  const t = trust();
+  const c = new Chain({ e2s, src: {}, config, trust: t, readers: readers({ log, published: () => n }), now: () => now });
+  await c.recent(3).catch((e) => e);
+  now += 5;
+  n = 61;
+  const near = await c.recent(3).catch((e) => e);
+  assert.equal(near.progress.published, 60, 'a check 5 s later shares the first');
+  assert.equal(log.filter((x) => x[0] === 'published').length, 1);
+  now += 60;
+  n = 100; // caught up with the light client's block
+  await c.recent(3).catch((e) => e);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 2, 'searched again once the check shows it there');
+  // Still a miss at the target: not searched again for a minute, then again.
+  now += 30;
+  const at = await c.recent(3).catch((e) => e);
+  assert.equal(at.progress.published, 100);
+  now += 31;
+  await c.recent(3).catch((e) => e);
+  assert.ok(log.filter((x) => x[0] === 'trust').length >= 3, 'within a minute');
 });
