@@ -1,0 +1,288 @@
+// The block and transaction pages' reads (explorer/src/chain.mjs) over fake readers with
+// M7b's API (docs/wasm-readers.md), and the page formats. No wasm needed.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { Chain, NoDataset, BLOCK_CACHE } from '../src/chain.mjs';
+import { eip55, units, eth, gwei, short, count, age } from '../src/format.mjs';
+
+// keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
+// minimal keccak-f[1600] for the test.
+function keccak256(data) {
+  const RC = [1n, 0x8082n, 0x800000000000808an, 0x8000000080008000n, 0x808bn, 0x80000001n, 0x8000000080008081n, 0x8000000000008009n, 0x8an, 0x88n, 0x80008009n, 0x8000000an, 0x8000808bn, 0x800000000000008bn, 0x8000000000008089n, 0x8000000000008003n, 0x8000000000008002n, 0x8000000000000080n, 0x800an, 0x800000008000000an, 0x8000000080008081n, 0x8000000000008080n, 0x80000001n, 0x8000000080008008n];
+  const R = [0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14];
+  const M = (1n << 64n) - 1n;
+  const rot = (x, n) => (n === 0 ? x : ((x << BigInt(n)) | (x >> BigInt(64 - n))) & M);
+  const s = new Array(25).fill(0n);
+  const rate = 136;
+  const p = new Uint8Array(Math.ceil((data.length + 1) / rate) * rate);
+  p.set(data);
+  p[data.length] ^= 1;
+  p[p.length - 1] ^= 0x80;
+  for (let o = 0; o < p.length; o += rate) {
+    for (let i = 0; i < rate / 8; i++) {
+      let w = 0n;
+      for (let b = 7; b >= 0; b--) w = (w << 8n) | BigInt(p[o + i * 8 + b]);
+      s[i] ^= w;
+    }
+    for (let r = 0; r < 24; r++) {
+      const C = [0, 1, 2, 3, 4].map((x) => s[x] ^ s[x + 5] ^ s[x + 10] ^ s[x + 15] ^ s[x + 20]);
+      for (let x = 0; x < 5; x++) { const d = C[(x + 4) % 5] ^ rot(C[(x + 1) % 5], 1); for (let y = 0; y < 25; y += 5) s[x + y] ^= d; }
+      const B = new Array(25);
+      for (let x = 0; x < 5; x++) for (let y = 0; y < 5; y++) B[y + 5 * ((2 * x + 3 * y) % 5)] = rot(s[x + 5 * y], R[x + 5 * y]);
+      for (let x = 0; x < 5; x++) for (let y = 0; y < 5; y++) s[x + 5 * y] = B[x + 5 * y] ^ (~B[(x + 1) % 5 + 5 * y] & B[(x + 2) % 5 + 5 * y] & M);
+      s[0] ^= RC[r];
+    }
+  }
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 4; i++) for (let b = 0; b < 8; b++) out[i * 8 + b] = Number((s[i] >> BigInt(8 * b)) & 0xffn);
+  return out;
+}
+
+test('formats', () => {
+  assert.equal(Buffer.from(keccak256(new Uint8Array())).toString('hex'), 'c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470');
+  // EIP-55's own examples.
+  for (const a of ['0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed', '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359', '0xdbF03B407c01E7cD3CBea99509d93f8DDDC8C6FB']) {
+    assert.equal(eip55(keccak256, a.toLowerCase()), a);
+  }
+  assert.throws(() => eip55(keccak256, '0x12'), TypeError);
+  assert.equal(units(1500000000000000000n, 18), '1.5');
+  assert.equal(units(1234567n * 10n ** 18n, 18), '1,234,567');
+  assert.equal(units(0n, 18), '0');
+  assert.equal(eth(1n), '0.000000000000000001 ETH');
+  assert.equal(gwei(30_100_000_000n), '30.1 gwei');
+  assert.equal(count(24_123_456), '24,123,456');
+  assert.equal(short('0x' + 'ab'.repeat(32)), '0xababab…ababab');
+  assert.equal(age(100, 160), '60 s ago');
+  assert.equal(age(0, 7200), '2 h ago');
+});
+
+const hash = (n) => '0x' + n.toString(16).padStart(64, '0');
+const addr = (n) => '0x' + n.toString(16).padStart(40, '0');
+const named = (name, message) => Object.assign(new Error(message), { name });
+
+function header(n) {
+  return { number: n, hash: hash(n), parentHash: hash(n - 1), timestamp: 1000 + n, beneficiary: addr(0xfee), gasUsed: 1, gasLimit: 2, baseFeePerGas: 7n, blobGasUsed: null, stateRoot: hash(0), transactionsRoot: hash(0), receiptsRoot: hash(0), withdrawalsRoot: null, extraData: '0x', by: 'walk', rlp: new Uint8Array(500) };
+}
+const txHash = (n, i) => hash(0x100000 + n * 100 + i);
+function body(n) {
+  return {
+    transactions: [0, 1].map((i) => ({ hash: txHash(n, i), index: i, type: 2, from: addr(1), to: i ? null : addr(2), nonce: 5n, value: 10n ** 18n, gasLimit: 21000, gasPrice: null, maxFeePerGas: 9n, maxPriorityFeePerGas: 1n, input: '0x', authorizations: null, raw: new Uint8Array(100) })),
+    withdrawals: [{ index: 1, validatorIndex: 2, address: addr(3), amount: 5n }],
+    ommers: 0,
+  };
+}
+const receipts = (n) => [0, 1].map((i) => ({ index: i, status: i === 0, gasUsed: 21000, effectiveGasPrice: 8n, contractAddress: i ? addr(9) : null, logs: [] }));
+
+function readers({ stale = 0, log = [], gate = null, ended = false, missing = null } = {}) {
+  let staleLeft = stale;
+  let made = 0;
+  class Blocks1 {
+    constructor(e2s, src, opts) { this.opts = opts; this.src = src; }
+    async trust(synced, { summaries }) {
+      log.push(['trust', summaries]);
+      if (gate && this.src.n === 1) await gate.wait;
+      const id = ++made;
+      const trusted = { id, reader: this, number: 100, hash: hash(100), summaries: (r) => log.push(['handed', r]), drop: () => log.push(['drop', id]) };
+      return { trusted, behind: false, ended };
+    }
+    async origin() { return { firstBlock: 50, firstBlockHash: hash(50) }; }
+    async recent(count, trusted) {
+      return Array.from({ length: count }, (_, i) => header(trusted.number - i));
+    }
+    async header(n, trusted) {
+      if (trusted.reader !== this) throw new TypeError('a Trusted made by another Blocks1');
+      log.push(['header', n]);
+      if (n > trusted.number || n < 50) throw named('OutOfWindow', `block ${n}`);
+      if (staleLeft > 0) { staleLeft--; throw named('StaleSummaries', 'stale'); }
+      if (n === missing) throw named('Missing', `the node did not return block ${n}'s record`);
+      return header(n);
+    }
+    async body(h) { return body(h.number); }
+    async receipts(h) { return { receipts: receipts(h.number), file: new Uint8Array(1) }; }
+  }
+  class Tx1 {
+    async head(F) { log.push(['tx1 head', F]); return { firstBlock: 50, lastBlock: 90 }; }
+    async find(hsh, head, blocks1, trusted) {
+      for (let n = 50; n <= 90; n++) for (let i = 0; i < 2; i++) if (txHash(n, i) === hsh) return { header: header(n), body: body(n), tx: body(n).transactions[i], position: i };
+      if (hsh === hash(0xdead)) return { unverified: [{ block: 101, position: 0 }], outside: [] };
+      if (hsh === hash(0xfa11)) return { unverified: [], outside: [{ block: 40, position: 1 }] };
+      return null;
+    }
+  }
+  return {
+    Blocks1,
+    Tx1,
+    checkSummaries: async () => ({ blockSummaryRoots: ['roots'] }),
+  };
+}
+
+const e2s = { keccak256: keccak256 };
+const config = { chain: 1, owners: { blocks1: addr(0xb1), tx1: addr(0x71), lc1: addr(0x1c) } };
+function trust(F = 100) {
+  let epoch = 7;
+  return {
+    synced: { state: { blockNumber: F } },
+    async refresh() { return { epoch, state: { blockNumber: F }, behind: false }; },
+    next() { epoch++; },
+  };
+}
+
+test('home, block and cache', async () => {
+  const log = [];
+  const t = trust();
+  const c = new Chain({ e2s, src: {}, config, trust: t, readers: readers({ log }) });
+  const r = await c.recent(3);
+  assert.deepEqual(r.headers.map((x) => x.number), [100, 99, 98]);
+  assert.equal(r.headers[0].beneficiary, eip55(keccak256, addr(0xfee)));
+  assert.equal(r.headers[0].rlp, undefined, 'raw bytes stay in the worker');
+
+  const b = await c.block(80);
+  assert.equal(b.transactions.length, 2);
+  assert.equal(b.transactions[1].to, null);
+  assert.equal(b.transactions[1].contractAddress, eip55(keccak256, addr(9)));
+  assert.equal(b.transactions[0].status, true);
+  await c.block(80);
+  assert.equal(log.filter((x) => x[0] === 'header' && x[1] === 80).length, 1, 'cached');
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 1, 'trusted once per epoch');
+  t.next();
+  await c.recent(1);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 2, 'again in a new epoch');
+
+  for (let n = 51; n < 51 + BLOCK_CACHE + 1; n++) await c.block(n);
+  assert.ok(c.blocks.size <= BLOCK_CACHE);
+  await assert.rejects(c.block(101), (e) => e.name === 'OutOfWindow');
+});
+
+test('stale summaries are checked again and handed over once', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ stale: 1, log }) });
+  const b = await c.block(60);
+  assert.equal(b.header.number, 60);
+  assert.deepEqual(log.find((x) => x[0] === 'handed'), ['handed', ['roots']]);
+});
+
+test('transactions: hint, wrong hint, tx1, unverified, missing', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log }) });
+  const a = await c.tx(txHash(70, 1), { block: 70, index: 1 });
+  assert.equal(a.hintWrong, false);
+  assert.equal(a.tx.index, 1);
+  assert.equal(a.tx.contractAddress, eip55(keccak256, addr(9)));
+  assert.equal(log.some((x) => x[0] === 'tx1 head'), false, 'no tx1 read with a right hint');
+
+  const b = await c.tx(txHash(70, 1), { block: 71, index: 1 });
+  assert.equal(b.hintWrong, true);
+  assert.equal(b.header.number, 70);
+
+  const d = await c.tx(txHash(70, 0), { block: 20, index: 0 });
+  assert.equal(d.hintWrong, true, 'a hint below the window is a wrong hint');
+  assert.equal(d.tx.hash, txHash(70, 0));
+  const d2 = await c.tx(txHash(70, 0), { block: 200, index: 0 });
+  assert.equal(d2.tx.hash, txHash(70, 0));
+  assert.equal(d2.hintWrong, true, 'found in another block than the hint named');
+  await assert.rejects(c.tx(hash(0xbeef), { block: 200, index: 0 }), (e) => e.name === 'NotYet', 'above the trusted block and not in tx1: retry');
+  const e = await c.tx(hash(0xbeef), { block: 20, index: 0 });
+  assert.deepEqual([e.missing, e.hintWrong], [true, true]);
+  assert.equal(d.tx.hash, txHash(70, 0));
+
+  const u = await c.tx(hash(0xdead), null);
+  assert.deepEqual([u.unverified, u.outside], [[{ block: 101, position: 0 }], []]);
+  const o = await c.tx(hash(0xfa11), null);
+  assert.deepEqual([o.unverified, o.outside], [[], [{ block: 40, position: 1 }]], 'a candidate below the window is passed on');
+  const m = await c.tx(hash(0xbeef), null);
+  assert.equal(m.missing, true);
+  assert.deepEqual(m.window, { firstBlock: 50, lastBlock: 90 });
+  assert.equal(log.filter((x) => x[0] === 'tx1 head').length, 1, 'one tx1 head per epoch');
+});
+
+test('a dataset without an owner', async () => {
+  const c = new Chain({ e2s, src: {}, config: { chain: 1, owners: { blocks1: null, tx1: null, lc1: addr(1) } }, trust: trust(), readers: readers() });
+  await assert.rejects(c.recent(), NoDataset);
+  const c2 = new Chain({ e2s, src: {}, config: { chain: 1, owners: { ...config.owners, tx1: null } }, trust: trust(), readers: readers() });
+  await assert.rejects(c2.tx(hash(1), null), NoDataset);
+});
+
+test('a replaced head is dropped once no read uses it; a node change or a new light client drops it', async () => {
+  const log = [];
+  const t = trust();
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: t, readers: readers({ log }) });
+  await c.block(60);
+  t.next();
+  await c.block(61); // a new epoch: a new head, the first one dropped (no read holds it)
+  assert.deepEqual(log.filter((x) => x[0] === 'drop'), [['drop', 1]]);
+  c.setSource({ n: 2 });
+  assert.deepEqual(log.filter((x) => x[0] === 'drop').at(-1), ['drop', 2]);
+  await c.block(62);
+  c.dispose();
+  assert.deepEqual(log.filter((x) => x[0] === 'drop').at(-1), ['drop', 3]);
+});
+
+test('a head found by the reader of a node since left is not used', async () => {
+  const log = [];
+  let open;
+  const gate = { wait: new Promise((r) => (open = r)) };
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: trust(), readers: readers({ log, gate }) });
+  const p = c.block(70);
+  await new Promise((r) => setTimeout(r, 5));
+  c.setSource({ n: 2 }); // the first trust() is still waiting
+  open();
+  const b = await p;
+  assert.equal(b.header.number, 70, 'read through the new node, not refused as another reader\'s');
+  assert.deepEqual(log.filter((x) => x[0] === 'drop'), [['drop', 1]], 'the old reader\'s head dropped');
+  assert.equal(b.newest, 100);
+});
+
+test('a node since left failing its head search is not the read\'s failure', async () => {
+  let fail;
+  const gate = { wait: new Promise((_, r) => (fail = r)) };
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: trust(), readers: readers({ gate }) });
+  const p = c.block(70);
+  await new Promise((r) => setTimeout(r, 5));
+  c.setSource({ n: 2 });
+  fail(new Error('node 1 is down'));
+  assert.equal((await p).header.number, 70);
+});
+
+test('a hinted block the node did not return is a failure to retry, not a wrong hint', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log, missing: 70 }) });
+  await assert.rejects(c.tx(txHash(70, 1), { block: 70, index: 1 }), (e) => e.name === 'Missing');
+  assert.equal(log.some((x) => x[0] === 'tx1 head'), false, 'not looked up by hash');
+  const noTx1 = { chain: 1, owners: { ...config.owners, tx1: null } };
+  const c2 = new Chain({ e2s, src: {}, config: noTx1, trust: trust(), readers: readers({ missing: 70 }) });
+  await assert.rejects(c2.tx(txHash(70, 1), { block: 70, index: 1 }), (e) => e.name === 'Missing');
+});
+
+test('without tx1 a wrong hint says why', async () => {
+  const noTx1 = { chain: 1, owners: { ...config.owners, tx1: null } };
+  const c = new Chain({ e2s, src: {}, config: noTx1, trust: trust(), readers: readers() });
+  await assert.rejects(c.tx(txHash(70, 1), { block: 200, index: 1 }), (e) => e.name === 'NotYet', 'above the trusted block: not verified yet');
+  await assert.rejects(c.tx(txHash(70, 1), { block: 20, index: 1 }), (e) => e instanceof NoDataset && /do not hold/.test(e.message), 'below the window');
+  await assert.rejects(c.tx(txHash(70, 1), { block: 71, index: 1 }), (e) => e instanceof NoDataset && /do not hold this transaction/.test(e.message));
+  await assert.rejects(c.tx(txHash(70, 1), { block: 70, index: 5 }), (e) => e instanceof NoDataset && /do not hold/.test(e.message), 'no such position');
+});
+
+test('an ended window: tx1 is aimed at its last block, and its head is kept across epochs', async () => {
+  const log = [];
+  const t = trust(120); // the light client is past the window's last block, 100
+  const c = new Chain({ e2s, src: {}, config, trust: t, readers: readers({ log, ended: true }) });
+  await c.tx(hash(0xbeef), null);
+  const noTx1 = { chain: 1, owners: { ...config.owners, tx1: null } };
+  const c2 = new Chain({ e2s, src: {}, config: noTx1, trust: trust(120), readers: readers({ ended: true }) });
+  await c2.recent(1);
+  await assert.rejects(c2.tx(txHash(70, 1), { block: 150, index: 0 }), (e) => e instanceof NoDataset && /do not hold/.test(e.message), 'past an ended window: a wrong hint, not NotYet');
+  assert.deepEqual(log.find((x) => x[0] === 'tx1 head'), ['tx1 head', 100]);
+  t.next();
+  await c.recent(1);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 1, 'not searched again');
+});
+
+test('a block page bounds its links by the window', async () => {
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: trust(), readers: readers() });
+  const b = await c.block(50);
+  assert.deepEqual([b.firstBlock, b.newest], [50, 100]);
+  c.setSource({ n: 2 });
+  assert.equal((await c.block(50)).newest, null, 'a cached block after a node change does not call itself the newest');
+});

@@ -6,6 +6,8 @@
 #   index.html  style.css  src/*.mjs  wasm/*.mjs (crates/wasm/js)  wasm/ethswarm_wasm.wasm
 #
 # Usage: explorer/build.sh [out-dir]   (default target/explorer)
+# E2S_CONFIG=<file.json> puts that trust config into index.html in place of the shipped
+# one: a test build, such as explorer/configs/bee-factory.json (docs/explorer-app.md).
 # Needs the wasm module built first:
 #   cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
 set -euo pipefail
@@ -26,6 +28,17 @@ rm -rf -- "$out"
 mkdir -p -- "$out/src" "$out/wasm"
 touch -- "$out/$marker"
 cp "$repo/explorer/index.html" "$repo/explorer/style.css" "$out/"
+if [ -n "${E2S_CONFIG:-}" ]; then
+  python3 - "$E2S_CONFIG" "$out/index.html" <<'PY'
+import json, re, sys
+# `<` as its JSON escape, so no string in the config can end the script element.
+config = json.dumps(json.load(open(sys.argv[1])), indent=2).replace("<", "\\u003c")
+page = open(sys.argv[2]).read()
+pat = re.compile(r'(<script type="application/json" id="e2s-config">)(.*?)(</script>)', re.S)
+assert len(pat.findall(page)) == 1, "index.html holds no single e2s-config"
+open(sys.argv[2], "w").write(pat.sub(lambda m: m.group(1) + "\n" + config + "\n" + m.group(3), page))
+PY
+fi
 cp "$repo"/explorer/src/*.mjs "$out/src/"
 cp "$repo"/crates/wasm/js/*.mjs "$out/wasm/"
 cp "$wasm" "$out/wasm/ethswarm_wasm.wasm"

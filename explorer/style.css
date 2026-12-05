@@ -26,3 +26,12 @@ footer { border-top: 1px solid var(--line); padding: 0.75rem 0 1.5rem; color: va
 .muted { color: var(--muted); }
 .todo { color: var(--muted); font-style: italic; }
 .prompt { border: 1px solid var(--warn); border-radius: 6px; padding: 0.5rem 0.9rem; margin: 0.75rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.93em; }
+th, td { text-align: left; padding: 0.3rem 0.6rem 0.3rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1.2rem; }
+dt { color: var(--muted); }
+dd { margin: 0; min-width: 0; }
+code.data { display: block; max-height: 10rem; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+.log { border-left: 3px solid var(--line); padding-left: 0.8rem; margin: 0.6rem 0; }
+.log ol { margin: 0.2rem 0; padding-left: 1.6rem; }

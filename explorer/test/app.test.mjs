@@ -118,6 +118,16 @@ test('which node the app reads from', () => {
   assert.equal(mixedContent('http:', 'http://192.168.1.5:1633'), null);
 });
 
+test('a test build names its data node, before the gateway', () => {
+  const c = parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: '0x' + '11'.repeat(32) }, owners: {}, node: 'http://localhost:1733/' }));
+  assert.equal(c.node, 'http://localhost:1733');
+  const eth = { protocol: 'https:', pathname: '/', origin: 'https://eth2swarm.eth.limo' };
+  assert.deepEqual(nodeCandidates({ location: eth, configNode: c.node }).map((x) => x.url), ['http://localhost:1733', GATEWAY]);
+  assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: '0x' + '11'.repeat(32) }, node: 'ftp://x' })), /node/);
+  // The shipped config names none.
+  assert.equal(parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: '0x' + '11'.repeat(32) } })).node, null);
+});
+
 function streamResponse(chunks, { status = 200, length } = {}) {
   const body = new ReadableStream({
     start(c) {
@@ -354,4 +364,28 @@ test('an aborted Freedom call forgets its id and drops the late answer', async (
   await assert.rejects(p, /gave up/);
   // The answer arriving later finds no caller and is ignored.
   port.dispatchEvent(Object.assign(new Event('message'), { data: { type: 'freedom', id: sent[0].id, ok: true, result: {} } }));
+});
+
+test('the bee-factory test config parses, and a build embeds it', async () => {
+  const { readFileSync, mkdtempSync, rmSync, existsSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const { tmpdir } = await import('node:os');
+  const repo = new URL('../../', import.meta.url).pathname;
+  const file = `${repo}explorer/configs/bee-factory.json`;
+  const c = parseConfig(readFileSync(file, 'utf8'));
+  assert.equal(c.chain, 1);
+  assert.equal(c.node, 'http://localhost:1733');
+  // The build needs the module: E2S_WASM, or where cargo puts it (CI's Wasm module job).
+  const wasm = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm`;
+  if (process.env.E2S_WASM) assert.ok(existsSync(wasm), `E2S_WASM names no file: ${wasm}`);
+  else if (!existsSync(wasm)) return;
+  const out = mkdtempSync(`${tmpdir()}/e2s-site-`);
+  try {
+    execFileSync('bash', [`${repo}explorer/build.sh`, `${out}/site`], { env: { ...process.env, E2S_CONFIG: file, E2S_WASM: wasm } });
+    const page = readFileSync(`${out}/site/index.html`, 'utf8');
+    const m = page.match(/<script type="application\/json" id="e2s-config">([\s\S]*?)<\/script>/);
+    assert.deepEqual(parseConfig(m[1]), c);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
 });

@@ -8,17 +8,53 @@
 // `{type: 'freedom', …}` (freedom.mjs).
 
 import { load } from '../wasm/e2s.mjs';
-import { clock } from '../wasm/lc1.mjs';
+import { clock, checkSummaries } from '../wasm/lc1.mjs';
 import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
 import { httpSource, freedomSource } from './transport.mjs';
 import { freedomCaller } from './freedom.mjs';
 import { openStore } from './store.mjs';
 import { Trust, Replaced } from './trust.mjs';
+import { Chain } from './chain.mjs';
+import { Blocks1 } from '../wasm/blocks1.mjs';
 
 // One queue for the worker's life: its limits hold over every node, and Freedom's window
 // is remembered across node changes (setBudget).
 const queue = new ReadQueue({ onWait: (ms) => event('budget', { msLeft: ms }) });
-const state = { e2s: null, spec: null, config: null, source: null, store: null, trust: null };
+const state = { e2s: null, spec: null, config: null, source: null, store: null, trust: null, readers: null, chain: null };
+
+// M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs is
+// optional until M7b ships it, and a load failure other than its absence is reported.
+async function loadReaders() {
+  // Browsers word a failed import differently: the file's presence is asked first.
+  let Tx1 = null;
+  const there = await fetch(new URL('../wasm/tx1.mjs', import.meta.url), { method: 'HEAD' }).then((r) => r.ok, () => false);
+  if (there) {
+    try {
+      Tx1 = (await import('../wasm/tx1.mjs')).Tx1;
+    } catch (e) {
+      console.warn('tx1.mjs did not load:', e);
+    }
+  }
+  return { Blocks1, Tx1, checkSummaries };
+}
+
+// A read whose chain was replaced meanwhile (a checkpoint accepted) runs on the new one.
+async function onChain(fn) {
+  for (;;) {
+    const c = chain();
+    try {
+      return await fn(c);
+    } catch (e) {
+      if (e?.name !== 'Replaced' || state.chain === c) throw e;
+    }
+  }
+}
+
+function chain() {
+  if (!state.chain) throw Object.assign(new Error('this build has no blocks1 reader'), { name: 'NoDataset' });
+  return state.chain;
+}
+
 const callFreedom = freedomCaller(self);
 
 function event(name, fields) {
@@ -32,6 +68,7 @@ function setNode(node) {
   queue.setBudget(node.kind === 'freedom' ? FREEDOM_BUDGET.unconnected : null);
   state.source = node.kind === 'freedom' ? freedomSource(callFreedom, queue) : httpSource(node.url, queue);
   state.trust?.setSource(state.source);
+  state.chain?.setSource(state.source);
   return { kind: state.source.kind, name: state.source.name };
 }
 
@@ -41,8 +78,12 @@ function ready() {
 
 function newTrust(anchor, sessionAnchor) {
   state.trust?.dispose();
-  const { chain, owners } = state.config;
-  state.trust = new Trust(state.e2s, state.source, { chainId: chain, owner: owners.lc1, anchor, store: state.store, sessionAnchor });
+  state.chain?.dispose();
+  const { chain: chainId, owners } = state.config;
+  state.trust = new Trust(state.e2s, state.source, { chainId, owner: owners.lc1, anchor, store: state.store, sessionAnchor });
+  state.chain = state.readers
+    ? new Chain({ e2s: state.e2s, src: state.source, config: state.config, trust: state.trust, readers: state.readers })
+    : null;
 }
 
 const ops = {
@@ -53,6 +94,7 @@ const ops = {
     state.spec = state.e2s.chain(config.chain);
     state.config = config;
     state.store = await openStore({ shared });
+    state.readers = await loadReaders();
     const info = setNode(node);
     newTrust(config.anchor, false);
     return { chain: state.spec, node: info, persistent: state.store.persistent };
@@ -63,6 +105,21 @@ const ops = {
     ready();
     newTrust(anchor ?? state.config.anchor, Boolean(anchor));
     return true;
+  },
+
+  /** The home page's newest headers: `{headers, behind, ended, lcBehind}`. */
+  recent({ count }) {
+    return onChain((c) => c.recent(count));
+  },
+
+  /** The block page: `{header, newest, transactions, withdrawals, ommers}`. */
+  block({ number }) {
+    return onChain((c) => c.block(number));
+  },
+
+  /** The transaction page (chain.mjs, `Chain.tx`). */
+  tx({ hash, hint }) {
+    return onChain((c) => c.tx(hash, hint));
   },
 
   /**
