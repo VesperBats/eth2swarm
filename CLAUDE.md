@@ -24,7 +24,7 @@ before trusting the review. Do not move them out of `.claude/`, and not into `.c
 | write a PR description, answer review comments, or handle a fork PR           | `.claude/agent/pull-requests.md`     |
 | work on, or come across, a security issue that is not public yet             | `.claude/agent/security-fixes.md`    |
 | upload to a Bee node, or buy, top up or dilute a postage batch (bee-factory included: the file says when it is exempt) | `.claude/agent/postage.md` |
-| write or start a job that can run longer than 8 hours                       | `.claude/agent/long-jobs.md`         |
+| write, start or resume a job that can run longer than 8 hours               | `.claude/agent/long-jobs.md`         |
 | change a project rule (this file, `.claude/`, the reviewer's prompt or workflow) | `.claude/agent/workflow.md`, "A rule change is a decision the owner signs off" |
 
 The `pr` skill (`.claude/skills/pr/SKILL.md`) only points to these files;
@@ -109,9 +109,10 @@ Mutable batches are refused everywhere, bee-factory included.
 Full text: `.claude/agent/long-jobs.md` (owner's decision, 2026-12-05; sign-off on
 PR 82 pending). A job that can run longer than 8 hours where it runs, on its full
 input (a dump, an upload, a backfill), must be resumable, and a stop loses at most
-8 hours of work: what is finished is recorded (an atomically replaced state file,
-or output that shows it), no unit runs longer than 8 hours, and a resume never
-writes a second version of anything already written. Interrupt and resume it once
+8 hours of wall-clock time: what is finished is recorded (an atomically replaced
+state file, or output that shows it), no unit runs longer than 8 hours, and a resume
+never writes a second version of anything already written and ends where an
+uninterrupted run ends. Interrupt and resume it once
 before the long run, and say so in the PR or issue (an upload: on bee-factory or
 approved batches; resuming one asks for its batches like starting it). One that
 does not meet this is split into steps short enough to run again, or put to the
