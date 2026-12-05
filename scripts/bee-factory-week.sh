@@ -170,12 +170,13 @@ do_export() {
   [ -e "$DIR/state/follow.json" ] || first=(--from "$FROM" --lc1-anchor "$ANCHOR")
   log "export ${DATASETS[*]} $FROM..=$TO into $DIR/export"
   local wrap=()
-  [ "${NOSYNC:-1}" = 1 ] && wrap=(eatmydata)
+  # Under eatmydata the writes sit in the page cache: put them on disk however the run
+  # ends (Ctrl-C, a failure), before a resume or `lc1` builds on them.
+  [ "${NOSYNC:-1}" = 1 ] && { wrap=(eatmydata); trap sync EXIT; }
   ETH2SWARM_KEY=$(key) "${wrap[@]}" "$ETHSWARM" --rpc "$RPC" follow \
     --state "$DIR/state" --out "$DIR/export" \
     --datasets "$(IFS=,; echo "${DATASETS[*]}")" "${first[@]}" --to "$TO" --end \
     --beacon "http://127.0.0.1:$PROXY_PORT" 2>&1 | tee -a "$DIR/export.log"
-  sync
   log "export finished"
 }
 
@@ -234,10 +235,23 @@ do_upload() {
     fi
     # addr-upload's own record decides: until its first save, uploaded.json still names the
     # batch before this one, and a run that stopped there must start over with this one.
-    local recorded
-    recorded=$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("batch") or "").removeprefix("0x"))' \
-      "$ex/uploaded.json" 2>/dev/null || true)
-    [ -n "$recorded" ] && [ "$recorded" != "${id#0x}" ] && fresh=(--from-start)
+    # Only when that batch is gone: a live one means batch-$d was changed by hand.
+    if [ ${#fresh[@]} = 0 ] && [ -e "$ex/uploaded.json" ]; then
+      local recorded
+      recorded=$(python3 -c 'import json,sys
+b=json.load(open(sys.argv[1])).get("batch") or ""
+print(b[2:] if b.startswith("0x") else b)' "$ex/uploaded.json") ||
+        { log "cannot read $ex/uploaded.json"; exit 1; }
+      if [ -n "$recorded" ] && [ "$recorded" != "${id#0x}" ]; then
+        local rs=0; batch_state "$recorded" || rs=$?
+        case $rs in
+          1) log "$d was uploaded with batch $recorded, which is gone: from the start with $id"
+             fresh=(--from-start) ;;
+          0) log "$d was uploaded with live batch $recorded, $rec names $id: fix $rec"; exit 1 ;;
+          *) log "$BEE does not answer for batch $recorded of $d: try again later"; exit 1 ;;
+        esac
+      fi
+    fi
     log "upload $d with batch $id"
     # blocks1's capacity check fails: a period proofs file holds a zero entry for every slot
     # before the window's first block, so one all-zero chunk is listed about 1,200 times per
@@ -286,5 +300,5 @@ case "${1:-}" in
   lc1) do_lc1 ;;
   check) do_check ;;
   status) do_status ;;
-  *) sed -n '2,18p' "$0"; exit 2 ;;
+  *) sed -n '2,/^# It is the existing/p' "$0" | sed '$d'; exit 2 ;;
 esac
