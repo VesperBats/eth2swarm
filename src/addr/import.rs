@@ -108,8 +108,8 @@ impl SliceCheckpoint {
 /// Removes the checkpoint file `path` and its runs' directory `name` in the sort directory
 /// `sort_dir` (only if it is one of the builder's).
 fn drop_checkpoint(path: &Path, name: &str, sort_dir: &Path) -> Result<()> {
-    // The file first: without it the runs are never resumed, and a directory left behind
-    // goes with the next run's sort-directory cleanup.
+    // The file first: without it the runs are never resumed, and the next run's
+    // sort-directory cleanup tries a directory left behind again (failing, it stops that run).
     remove_checkpoint(path)?;
     let runs = sort_dir.join(name);
     // The name check first: a `name` with `/` or `..` whose last part looks like a slice
@@ -557,8 +557,9 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                     );
                     if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
                         tracing::warn!(
-                            "dropping the slice checkpoint {} or its runs {}: {e:#} (delete \
-                             whichever is still there)",
+                            "dropping the slice checkpoint {} or its runs: {e:#} (this run \
+                             writes its own checkpoints to the file; delete the directory {} \
+                             if it is still there)",
                             path.display(),
                             self.sort_dir.join(&cp.dir).display()
                         );
@@ -681,7 +682,8 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
             )),
             Err(d) => e.context(format!(
                 "the slice checkpoint {} or its runs {} could not be removed ({d:#}): delete \
-                 whichever is still there, and the next run fetches the slice from its start",
+                 both if they are still there (the next run starts the slice over only once the \
+                 file is gone)",
                 path.display(),
                 self.sort_dir.join(dir).display()
             )),
