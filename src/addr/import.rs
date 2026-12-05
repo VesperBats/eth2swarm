@@ -111,6 +111,12 @@ fn drop_checkpoint(path: &Path, name: &str, sort_dir: &Path) -> Result<()> {
     // The file first: without it the runs are never resumed, and the next run's
     // sort-directory cleanup tries a directory left behind again (failing, it stops that run).
     remove_checkpoint(path)?;
+    remove_runs(name, sort_dir)
+}
+
+/// Removes a checkpoint's runs' directory `name` in the sort directory `sort_dir` (only if it
+/// is one of the builder's).
+fn remove_runs(name: &str, sort_dir: &Path) -> Result<()> {
     let runs = sort_dir.join(name);
     // The name check first: a `name` with `/` or `..` whose last part looks like a slice
     // directory must not reach outside the sort directory.
@@ -557,13 +563,22 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                     resumed = Some((cp, b));
                 }
                 Err(e) => {
-                    // The file first, stopping now if it cannot go: the build removes it too,
-                    // and would fail alike, after a fetch of hours.
+                    // The file first, then its runs, stopping now if either cannot go: the build
+                    // would fail to remove the file alike after a fetch of hours, and runs left
+                    // behind would stop the next run's cleanup (and take the disk the fetch
+                    // needs).
                     remove_checkpoint(path).with_context(|| {
                         format!(
                             "dropping the unusable slice checkpoint ({e:#}): delete {}, then \
                              run again",
                             path.display()
+                        )
+                    })?;
+                    remove_runs(&cp.dir, &self.sort_dir).with_context(|| {
+                        format!(
+                            "removing the runs of the dropped slice checkpoint: delete {}, then \
+                             run again",
+                            self.sort_dir.join(&cp.dir).display()
                         )
                     })?;
                     tracing::warn!(
@@ -573,11 +588,6 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                         path.display(),
                         self.sort_dir.display()
                     );
-                    // Without the file its runs are never resumed: a failure here only leaves
-                    // them for the next run's cleanup.
-                    if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
-                        tracing::warn!("removing the runs of the dropped slice checkpoint: {e:#}");
-                    }
                 }
             }
         }
