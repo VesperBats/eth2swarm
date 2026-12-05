@@ -67,7 +67,7 @@ const PENDING_FOR: Duration = Duration::from_secs(60);
 /// Failures followed across steps.
 #[derive(Default)]
 struct Tries {
-    /// When putting the saved optimistic record first failed.
+    /// When putting the saved optimistic record first failed (in this process).
     pending: Option<Instant>,
 }
 
@@ -318,8 +318,9 @@ async fn step<P: Provider>(
                 )));
             }
             Err(e) => {
-                // Readers step back over a missing slot (`lc1.mjs`, `head()`); the next
-                // slot's record replaces it.
+                // Readers step back over a missing slot (`lc1.mjs`, `head()`, 8 slots), and
+                // find no head while a record is put again for longer; the next slot's
+                // record replaces it.
                 tracing::error!("head: the optimistic record of slot {slot} is lost: {e:#}");
                 tries.pending = None;
             }
@@ -378,14 +379,15 @@ async fn step<P: Provider>(
     let (mut n, mut h) = (number, hash);
     while n > floor && !state.has(&h) {
         if number - n >= 2 * MAX_WALK {
-            // The tips are on a branch the head left (a deep reorg, or a catch-up on a
-            // branch the execution node later left): the next step starts again from the
-            // floor.
-            state.tips.clear();
+            // The tips from here up are on a branch the head left (a deep reorg, or a
+            // catch-up on a branch the execution node later left): the walk passed their
+            // numbers with other hashes. Those below stay, and the next step goes on from
+            // them (`catch_up` drops any more it finds off the chain).
+            state.tips.retain(|(m, _)| *m < n);
             save(&args.state, state)?;
             anyhow::bail!(
                 "the head {number} does not meet the blocks published below it within \
-                 {} blocks: starting again from block {floor}",
+                 {} blocks: dropping the tip records from block {n} up",
                 2 * MAX_WALK
             );
         }
@@ -402,6 +404,8 @@ async fn step<P: Provider>(
     // record that leads to them.
     for t in chain.into_iter().rev() {
         put_tip(sink, state, t).await?;
+        // Saved after each block, so a restart does not put again what is published.
+        save(&args.state, state)?;
     }
     let p = Publication::new(&client.spec, Kind::Optimistic, s, o.attested.slot, &ssz)?;
     ensure!(
@@ -412,7 +416,10 @@ async fn step<P: Provider>(
     state.last_slot = Some(s);
     state.pending = Some((p.identifier, p.payload.clone().into()));
     save(&args.state, state)?;
-    sink.put_record(p.identifier, p.payload).await?;
+    if let Err(e) = sink.put_record(p.identifier, p.payload).await {
+        tries.pending = Some(Instant::now());
+        return Err(e);
+    }
     state.pending = None;
     save(&args.state, state)?;
     tracing::info!(
@@ -475,10 +482,9 @@ async fn catch_up<P: Provider>(
             anyhow::bail!("block {n} is not the child of the last tip record: dropping it");
         }
         parent = Some(t.hash);
-        let put = put_tip(sink, state, t).await;
+        put_tip(sink, state, t).await?;
         // Saved after each block, so a restart does not put again what is published.
         save(&args.state, state)?;
-        put?;
     }
     tracing::info!(
         to = state.tips.back().map(|(n, _)| *n),
