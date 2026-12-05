@@ -114,20 +114,21 @@ that ends and can run longer than 8 hours where it runs, on its full input (a du
 an upload, a backfill), must resume by itself, and a stop loses at most 8 hours of
 wall-clock time: what is finished is recorded (an atomically replaced state file, or
 output that shows it), progress is journaled regularly by default (every few minutes
-where cheap; a longer unit where recording partway is costly), no unit runs longer
-than 8 hours (a stop's loss includes earlier work a phase throws away), and a resume
-never writes a second version of anything already written and ends where an
-uninterrupted run ends; it checks the record against the data and keeps only whole
-output. Its resume is checked by an interrupt in each phase, where a stop there
-loses most, and a resume that redoes no more than the design says (hours estimated
-from the rate measured where the work is slowest), the check again after its resume
-code changes and the estimate after the machine or a slower input does, noted in the
-PR or issue (an upload: on bee-factory or approved batches; a resume in a later
-conversation asks for its batches again). One that does not meet this is split into
-steps short enough to run again, finding its next step by itself and held to all of
-the above with its steps as units (its check interrupts each phase of each kind of
-step), or put to the owner before each start or resume. A follower's catch-up
-counts; its following does not.
+where cheap; a longer unit, with the design's reason, where recording partway is
+costly), no stop loses more than 8 hours, counted from the last record that survives
+it (so including earlier work a phase throws away), and a resume never writes a
+second version of anything already written and ends where an uninterrupted run ends;
+it checks the record against the data and keeps only whole output. Its resume is
+checked by an interrupt in each phase, where a stop there loses most, and a resume
+that redoes no more than the design says (hours estimated from the rate measured
+where the work is slowest), both again after its resume code or the machine changes
+and the estimate after a slower input, noted in the PR or issue with what was redone
+and how the resume ended (an upload: on bee-factory or approved batches; a resume in
+a later conversation asks for its batches again). One that does not meet this is
+split into steps short enough to run again, finding its next step by itself and held
+to all of the above with its steps as units (its check interrupts each phase of each
+kind of step), or put to the owner before each start or resume. A follower's
+catch-up counts; its following does not.
 `docs/runbook.md` says, per step, whether its job meets it and on which conditions;
 a change to "meets" is put to the owner.
 
