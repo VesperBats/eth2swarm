@@ -89,21 +89,6 @@ thread, where Chrome shows its Local Network Access prompt.
 
 ## Building and running
 
-### A test build on bee-factory
-
-`explorer/configs/bee-factory.json` is the trust config of the five days loaded into the
-local bee-factory (blocks 26,526,205 to 26,562,204, `scripts/bee-factory-week.sh`): one test
-key owns every dataset, the anchor is period 1929's (the publisher writes no bootstrap for the window's first periods; blocks1 is reached through its end record), and `node` names the bee-factory queen,
-which the app reads from before the gateway. Change `node` to where the queen answers.
-
-```bash
-E2S_CONFIG=explorer/configs/bee-factory.json explorer/build.sh target/explorer-bf
-python3 -m http.server -d target/explorer-bf 8080
-```
-
-The home page lists the newest blocks of the window (it has ended, so the newest is its
-last block); a block number opens the block with its transactions.
-
 ```bash
 cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
 explorer/build.sh                       # into target/explorer
@@ -115,3 +100,18 @@ Open `http://localhost:8080/`. Until lc1 is published the config names no lc1 ow
 the home page says so; `explorer/test/trust.test.mjs`'s fixture (mainnet's lc1 objects
 signed by a test key) is what the light client is tested on. `file:` does not work: browsers refuse module workers
 there. CI's *Wasm module* job runs the tests and the build script.
+
+### A test build on bee-factory
+
+`explorer/configs/bee-factory.json` is the trust config of the five days loaded into the
+local bee-factory (blocks 26,526,205 to 26,562,204, by the bee-factory test load): one test
+key owns every dataset, the anchor is period 1929's (the publisher writes no bootstrap for the window's first periods; blocks1 is reached through its end record), and `node` names the bee-factory queen,
+which the app reads from before the gateway. Change `node` to where the queen answers.
+
+```bash
+E2S_CONFIG=explorer/configs/bee-factory.json explorer/build.sh target/explorer-bf
+python3 -m http.server -d target/explorer-bf 8080
+```
+
+The home page lists the newest blocks of the window (it has ended, so the newest is its
+last block); a block number opens the block with its transactions.

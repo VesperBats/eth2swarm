@@ -75,19 +75,23 @@ function body(n) {
 }
 const receipts = (n) => [0, 1].map((i) => ({ index: i, status: i === 0, gasUsed: 21000, effectiveGasPrice: 8n, contractAddress: i ? addr(9) : null, logs: [] }));
 
-function readers({ stale = 0, log = [] } = {}) {
+function readers({ stale = 0, log = [], gate = null } = {}) {
   let staleLeft = stale;
+  let made = 0;
   class Blocks1 {
-    constructor(e2s, src, opts) { this.opts = opts; }
+    constructor(e2s, src, opts) { this.opts = opts; this.src = src; }
     async trust(synced, { summaries }) {
       log.push(['trust', summaries]);
-      const trusted = { number: 100, hash: hash(100), summaries: (r) => log.push(['handed', r]), drop: () => log.push(['drop']) };
+      if (gate) await gate.wait;
+      const id = ++made;
+      const trusted = { id, reader: this, number: 100, hash: hash(100), summaries: (r) => log.push(['handed', r]), drop: () => log.push(['drop', id]) };
       return { trusted, behind: false, ended: false };
     }
     async recent(count, trusted) {
       return Array.from({ length: count }, (_, i) => header(trusted.number - i));
     }
     async header(n, trusted) {
+      if (trusted.reader !== this) throw new TypeError('a Trusted made by another Blocks1');
       log.push(['header', n]);
       if (n > trusted.number || n < 50) throw named('OutOfWindow', `block ${n}`);
       if (staleLeft > 0) { staleLeft--; throw named('StaleSummaries', 'stale'); }
@@ -185,4 +189,34 @@ test('a dataset without an owner', async () => {
   await assert.rejects(c.recent(), NoDataset);
   const c2 = new Chain({ e2s, src: {}, config: { chain: 1, owners: { ...config.owners, tx1: null } }, trust: trust(), readers: readers() });
   await assert.rejects(c2.tx(hash(1), null), NoDataset);
+});
+
+test('a replaced head is dropped once no read uses it; a node change or a new light client drops it', async () => {
+  const log = [];
+  const t = trust();
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: t, readers: readers({ log }) });
+  await c.block(60);
+  t.next();
+  await c.block(61); // a new epoch: a new head, the first one dropped (no read holds it)
+  assert.deepEqual(log.filter((x) => x[0] === 'drop'), [['drop', 1]]);
+  c.setSource({ n: 2 });
+  assert.deepEqual(log.filter((x) => x[0] === 'drop').at(-1), ['drop', 2]);
+  await c.block(62);
+  c.dispose();
+  assert.deepEqual(log.filter((x) => x[0] === 'drop').at(-1), ['drop', 3]);
+});
+
+test('a head found by the reader of a node since left is not used', async () => {
+  const log = [];
+  let open;
+  const gate = { wait: new Promise((r) => (open = r)) };
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: trust(), readers: readers({ log, gate }) });
+  const p = c.block(70);
+  await new Promise((r) => setTimeout(r, 5));
+  c.setSource({ n: 2 }); // the first trust() is still waiting
+  open();
+  const b = await p;
+  assert.equal(b.header.number, 70, 'read through the new node, not refused as another reader\'s');
+  assert.deepEqual(log.filter((x) => x[0] === 'drop'), [['drop', 1]], 'the old reader\'s head dropped');
+  assert.equal(b.newest, 100);
 });

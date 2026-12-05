@@ -56,6 +56,7 @@ function ready() {
 
 function newTrust(anchor, sessionAnchor) {
   state.trust?.dispose();
+  state.chain?.dispose();
   const { chain: chainId, owners } = state.config;
   state.trust = new Trust(state.e2s, state.source, { chainId, owner: owners.lc1, anchor, store: state.store, sessionAnchor });
   state.chain = state.readers

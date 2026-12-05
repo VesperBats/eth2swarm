@@ -9,13 +9,6 @@ import { eip55 } from './format.mjs';
 /** How many verified blocks (header, body, receipts) the worker keeps for the pages. */
 export const BLOCK_CACHE = 16;
 
-// The module holds each Trusted until it is dropped. One that is replaced may still be in
-// use by a read that started before (a page being drawn), so it goes a minute later.
-const RETIRE_MS = 60_000;
-function retire(trusted) {
-  if (trusted) setTimeout(() => trusted.drop(), RETIRE_MS).unref?.();
-}
-
 /** A dataset has no owner in this release's config. */
 export class NoDataset extends Error {
   constructor(message) {
@@ -49,9 +42,39 @@ export class Chain {
     const { chain, owners } = this.config;
     this.blocks1 = owners.blocks1 ? new this.readers.Blocks1(this.e2s, src, { chainId: chain, owner: owners.blocks1 }) : null;
     this.tx1 = owners.tx1 && this.readers.Tx1 ? new this.readers.Tx1(this.e2s, src, { chainId: chain, owner: owners.tx1 }) : null;
-    retire(this.head?.trusted);
+    this.#retire(this.head);
     this.head = null;
+    // A head still being found belongs to the old reader: it is retired when it ends.
+    this.pendingHead = null;
     this.tx1Head = null;
+  }
+
+  /** Frees what this chain holds in the module (a new light client replaces it). */
+  dispose() {
+    this.disposed = true;
+    this.#retire(this.head);
+    this.head = null;
+    this.pendingHead = null;
+  }
+
+  // A head's `Trusted` lives in the module until dropped: once it is replaced and no read
+  // uses it any more (`uses`, counted by `#use`).
+  #retire(head) {
+    if (!head) return;
+    head.retired = true;
+    if (head.uses === 0) head.trusted.drop();
+  }
+
+  // Runs `fn(head)` with the head held, so it is not dropped under the read.
+  async #use(fn) {
+    const t = await this.trusted();
+    t.head.uses++;
+    try {
+      return await fn(t);
+    } finally {
+      t.head.uses--;
+      if (t.head.retired && t.head.uses === 0) t.head.trusted.drop();
+    }
   }
 
   #addr(a) {
@@ -68,43 +91,54 @@ export class Chain {
     return this.summaries;
   }
 
-  // Runs `fn`; on StaleSummaries checks the summaries again, hands them over and runs it once more.
-  async #withSummaries(fn) {
+  // Runs `fn`; on StaleSummaries checks the summaries again, hands them to `head` (the one
+  // `fn` reads with) and runs it once more.
+  async #withSummaries(head, fn) {
     try {
       return await fn();
     } catch (e) {
       if (e?.name !== 'StaleSummaries') throw e;
-      const roots = await this.#refreshSummaries();
-      this.head?.trusted.summaries(roots);
+      head.trusted.summaries(await this.#refreshSummaries());
       return fn();
     }
   }
 
-  /** The light client's answer and blocks1's trusted block below it, once per clock epoch. */
+  /**
+   * The light client's answer and blocks1's trusted block below it, once per clock epoch:
+   * `{lc, head: {trusted, reader, behind, ended, …}}`. Read with `head.reader`, the
+   * `Blocks1` that made `head.trusted`.
+   */
   async trusted() {
     if (!this.blocks1) throw new NoDataset('blocks1 is not published for this release yet: the config names no owner');
-    const lc = await this.trust.refresh(this.now());
-    if (this.head?.epoch === lc.epoch) return { lc, ...this.head };
-    if (!this.pendingHead) {
-      this.pendingHead = (async () => {
-        const opts = () => ({ lc1Owner: this.config.owners.lc1, summaries: this.summaries, now: this.now() });
-        let r;
-        try {
-          r = await this.blocks1.trust(this.trust.synced, opts());
-        } catch (e) {
-          if (e?.name !== 'StaleSummaries') throw e;
-          await this.#refreshSummaries();
-          r = await this.blocks1.trust(this.trust.synced, opts());
-        }
-        const old = this.head?.trusted;
-        this.head = { epoch: lc.epoch, trusted: r.trusted, behind: r.behind, ended: r.ended };
-        if (old !== r.trusted) retire(old);
-      })().finally(() => {
-        this.pendingHead = null;
-      });
+    for (;;) {
+      if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
+      const lc = await this.trust.refresh(this.now());
+      if (this.head?.epoch === lc.epoch) return { lc, head: this.head };
+      if (!this.pendingHead) {
+        const reader = this.blocks1;
+        const pending = (async () => {
+          const opts = () => ({ lc1Owner: this.config.owners.lc1, summaries: this.summaries, now: this.now() });
+          let r;
+          try {
+            r = await reader.trust(this.trust.synced, opts());
+          } catch (e) {
+            if (e?.name !== 'StaleSummaries') throw e;
+            await this.#refreshSummaries();
+            r = await reader.trust(this.trust.synced, opts());
+          }
+          const head = { epoch: lc.epoch, trusted: r.trusted, reader, behind: r.behind, ended: r.ended, uses: 0, retired: false };
+          // Found for a reader since replaced (a node change) or a chain disposed: not kept.
+          if (this.disposed || reader !== this.blocks1) return this.#retire(head);
+          const old = this.head;
+          this.head = head;
+          if (old && old.trusted !== head.trusted) this.#retire(old);
+        })().finally(() => {
+          if (this.pendingHead === pending) this.pendingHead = null;
+        });
+        this.pendingHead = pending;
+      }
+      await this.pendingHead;
     }
-    await this.pendingHead;
-    return { lc, ...this.head };
   }
 
   #headerOut(h) {
@@ -129,9 +163,10 @@ export class Chain {
 
   /** The home page: up to `count` newest headers, newest first. */
   async recent(count = 10) {
-    const t = await this.trusted();
-    const headers = await this.#withSummaries(() => this.blocks1.recent(count, t.trusted));
-    return { headers: headers.map((h) => this.#headerOut(h)), behind: t.behind, ended: t.ended, lcBehind: t.lc.behind };
+    return this.#use(async ({ lc, head }) => {
+      const headers = await this.#withSummaries(head, () => head.reader.recent(count, head.trusted));
+      return { headers: headers.map((h) => this.#headerOut(h)), behind: head.behind, ended: head.ended, lcBehind: lc.behind };
+    });
   }
 
   // A block's verified header, body and receipts, from the cache or the readers.
@@ -142,12 +177,13 @@ export class Chain {
       this.blocks.set(n, hit);
       return hit;
     }
-    const t = await this.trusted();
-    const header = await this.#withSummaries(() => this.blocks1.header(n, t.trusted));
-    const body = await this.blocks1.body(header);
-    // `receipts()` answers `{receipts, file}` (docs/wasm-readers.md, `Receipts`).
-    const { receipts } = await this.blocks1.receipts(header, body);
-    const b = { header, body, receipts };
+    const b = await this.#use(async ({ head }) => {
+      const header = await this.#withSummaries(head, () => head.reader.header(n, head.trusted));
+      const body = await head.reader.body(header);
+      // `receipts()` answers `{receipts, file}` (docs/wasm-readers.md, `Receipts`).
+      const { receipts } = await head.reader.receipts(header, body);
+      return { header, body, receipts, newest: head.trusted.number };
+    });
     this.blocks.set(n, b);
     while (this.blocks.size > BLOCK_CACHE) this.blocks.delete(this.blocks.keys().next().value);
     return b;
@@ -178,9 +214,10 @@ export class Chain {
 
   /** The block page: its header, its transactions with their receipts' outcome, its withdrawals. */
   async block(n) {
-    const { header, body, receipts } = await this.#block(n);
+    const { header, body, receipts, newest } = await this.#block(n);
     return {
       header: this.#headerOut(header),
+      newest, // the trusted block it was read under: no next block above it
       transactions: body.transactions.map((tx, i) => {
         const r = receipts[i];
         return {
@@ -215,22 +252,23 @@ export class Chain {
         if (tx && tx.hash === hash) return { tx: this.#txOut(tx, receipts[hint.index]), header: this.#headerOut(header), hintWrong };
         hintWrong = true;
       } catch (e) {
-        if (e?.name !== 'OutOfWindow') throw e;
+        // A hint the window does not hold, or whose block is not on Swarm: looked up by hash.
+        if (e?.name !== 'OutOfWindow' && e?.name !== 'Missing') throw e;
         hintWrong = true;
       }
     }
     if (!this.tx1) throw new NoDataset('tx1 is not published for this release yet, so a transaction is found only from a link that names its block');
-    const t = await this.trusted();
-    if (this.tx1Head?.epoch !== t.epoch) {
-      const F = t.lc.state.blockNumber;
-      this.tx1Head = { epoch: t.epoch, head: await this.tx1.head(F) };
-    }
-    const head = this.tx1Head.head;
-    const r = await this.#withSummaries(() => this.tx1.find(hash, head, this.blocks1, t.trusted));
-    const window = { firstBlock: head.firstBlock, lastBlock: head.lastBlock };
-    if (r === null) return { missing: true, window, hintWrong };
-    if (r.unverified) return { unverified: r.unverified, window, hintWrong };
-    const { receipts } = await this.blocks1.receipts(r.header, r.body);
-    return { tx: this.#txOut(r.tx, receipts[r.position]), header: this.#headerOut(r.header), hintWrong };
+    return this.#use(async ({ lc, head: b }) => {
+      const F = lc.state.blockNumber;
+      if (F === null) throw new Error('the light client names no execution block number (a Gloas header): tx1 cannot be searched yet');
+      if (this.tx1Head?.epoch !== b.epoch) this.tx1Head = { epoch: b.epoch, head: await this.tx1.head(F) };
+      const head = this.tx1Head.head;
+      const r = await this.#withSummaries(b, () => this.tx1.find(hash, head, b.reader, b.trusted));
+      const window = { firstBlock: head.firstBlock, lastBlock: head.lastBlock };
+      if (r === null) return { missing: true, window, hintWrong };
+      if (r.unverified) return { unverified: r.unverified, window, hintWrong };
+      const { receipts } = await b.reader.receipts(r.header, r.body);
+      return { tx: this.#txOut(r.tx, receipts[r.position]), header: this.#headerOut(r.header), hintWrong };
+    });
   }
 }

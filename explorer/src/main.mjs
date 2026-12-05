@@ -302,7 +302,7 @@ const pages = {
     const x = b.header;
     const nav = h('p', {},
       x.number > 0 ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, '← previous') : null, ' ',
-      h('a', { href: href({ page: 'block', number: x.number + 1 }) }, 'next →'));
+      x.number < b.newest ? h('a', { href: href({ page: 'block', number: x.number + 1 }) }, 'next →') : 'the newest verified block');
     return [
       h('h1', {}, `Block ${count(x.number)}`),
       nav,
