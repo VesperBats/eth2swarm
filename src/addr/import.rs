@@ -533,7 +533,7 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         resume: Option<SliceCheckpoint>,
     ) -> Result<Published> {
         check_level(slice, self.first_unit, self.max_level)?;
-        debug_assert!(
+        ensure!(
             !checkpointed || !self.checkpoint_file.as_os_str().is_empty(),
             "a checkpointed slice on a context without a checkpoint file"
         );
