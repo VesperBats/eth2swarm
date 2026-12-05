@@ -540,7 +540,10 @@ transaction pages of the same block share the cached body and receipts.
   bee-js's own SOC check is not relied on. If bee-js's chunk and data downloads return
   whole buffers rather than a stream (checked in M7a), the worker uses `fetch` and a stream
   reader directly: three `GET` endpoints whose answers the wasm module verifies itself need
-  little from a client library.
+  little from a client library. *Checked in M8a (2026-12-05): bee-js 13.2.0's chunk download
+  (`dist/cjs/api/chunk.js`, `download`) asks for `responseType: 'arraybuffer'` and returns
+  the whole buffer, so nothing can cap an answer while it arrives. The worker uses `fetch`
+  (`explorer/src/transport.mjs`), and the app ships no bee-js.*
 
 The record codecs and cover math live in this repository's binary crate today, with
 alloy, tokio and reqwest. M7 needs them in a crate that builds for `wasm32-unknown-unknown`
@@ -604,8 +607,8 @@ Within M7 and M8 of the follower plan:
    the follower. *Built in PR 66 ([wasm-verifier.md](wasm-verifier.md)): the crates, the
    exports and `js/lc1.mjs`, which syncs from an anchor, tested in Node on mainnet's lc1
    objects. Still open: the Web Worker around it and its run against bee-factory, which
-   need lc1 published by the follower (M6 part 3 on M1); and whether bee-js's downloads
-   stream, which M8a settles when it wires the worker's reads.*
+   need lc1 published by the follower (M6 part 3 on M1). Whether bee-js's downloads
+   stream was settled in M8a: they do not (*Code layout in the browser*).*
 2. **M7b:** blocks1 header verification (parent walk, period entry), body and receipts
    checks; tx1 and addr1 lookups with their conformance vectors
    (`testdata/tx1-reader-vectors.txt`, `testdata/addr1-reader-vectors.txt`) run in wasm.

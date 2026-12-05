@@ -16,13 +16,15 @@ wasm=${E2S_WASM:-$repo/target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm}
 
 [ -f "$wasm" ] || { echo "no wasm module at $wasm: build it first (see the header)" >&2; exit 1; }
 
-# Only an earlier build, or nothing, is replaced.
-if [ -e "$out" ] && [ ! -f "$out/index.html" ] && [ -n "$(ls -A "$out" 2>/dev/null)" ]; then
+# Only an earlier build, which this script marks, or an empty directory is replaced.
+marker=.e2s-explorer-build
+if [ -e "$out" ] && [ ! -f "$out/$marker" ] && [ -n "$(ls -A -- "$out" 2>/dev/null)" ]; then
   echo "$out is not empty and holds no earlier build: refusing to replace it" >&2
   exit 1
 fi
-rm -rf "$out"
-mkdir -p "$out/src" "$out/wasm"
+rm -rf -- "$out"
+mkdir -p -- "$out/src" "$out/wasm"
+touch -- "$out/$marker"
 cp "$repo/explorer/index.html" "$repo/explorer/style.css" "$out/"
 cp "$repo"/explorer/src/*.mjs "$out/src/"
 cp "$repo/crates/wasm/js/e2s.mjs" "$repo/crates/wasm/js/lc1.mjs" "$out/wasm/"

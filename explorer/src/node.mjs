@@ -23,11 +23,15 @@ export function pageNode(location) {
   return location.origin;
 }
 
-const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+// What browsers treat as this machine (potentially trustworthy, so readable from an https
+// page): localhost and its subdomains, 127.0.0.0/8 and ::1.
+function loopbackHost(host) {
+  return host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host);
+}
 
 /** Whether `url` names a node on this machine. */
 export function isLoopback(url) {
-  return LOOPBACK.has(new URL(url).hostname);
+  return loopbackHost(new URL(url).hostname);
 }
 
 /**
@@ -53,7 +57,7 @@ export function parseNodeUrl(text) {
  */
 export function mixedContent(pageProtocol, nodeUrl) {
   const u = new URL(nodeUrl);
-  if (pageProtocol !== 'https:' || u.protocol !== 'http:' || LOOPBACK.has(u.hostname)) return null;
+  if (pageProtocol !== 'https:' || u.protocol !== 'http:' || loopbackHost(u.hostname)) return null;
   return `${u.origin} is plain http: an https page cannot read from it (mixed content); open the explorer from that node itself`;
 }
 
@@ -68,8 +72,8 @@ export function mixedContent(pageProtocol, nodeUrl) {
 export function nodeCandidates({ chosen = null, freedom = false, location }) {
   const out = [];
   if (chosen) {
-    const local = LOOPBACK.has(new URL(chosen).hostname);
-    if (!(freedom && local)) out.push({ kind: 'http', url: chosen, why: 'chosen in the settings', probe: false });
+    const local = isLoopback(chosen);
+    if (!(freedom && local)) out.push({ kind: 'http', url: chosen, why: 'chosen for this session', probe: false });
   }
   if (freedom) out.push({ kind: 'freedom', why: "Freedom Browser's own node" });
   const own = pageNode(location);

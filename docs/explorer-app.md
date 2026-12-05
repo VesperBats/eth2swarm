@@ -38,9 +38,42 @@ Uploading the site and the ENS contenthash (M8c) come with M9.
 | `explorer/build.sh` | Assembles the site, with `crates/wasm/js` and the module, into one directory. |
 
 No bundler and no npm packages: the site is the modules as written, loaded with relative
-URLs, so every entry point of the plan (*Entry points*) loads them. Freedom's reads are
-rebuilt into what `/chunks` and `/bytes` return (a SOC's `identifier ‖ signature ‖ span ‖
-payload`), so the wasm module checks them exactly as it checks a Bee node's.
+URLs, so every entry point of the plan (*Entry points*) loads them. That is a dozen files or so where
+the plan expected one bundle: the page loads them in a few rounds before its first read,
+and the manifest must serve `.mjs` as JavaScript. *Proposed in this part; a bundle (one
+file, one round) is the alternative, and the owner decides.* bee-js is not used: its
+downloads return whole buffers, so the worker reads with `fetch` and caps answers as they
+arrive (app plan, *Code layout in the browser*).
+
+A Bee node answers `GET /chunks` for a chunk it does not have with `500` and `read chunk
+failed` (Bee 2.8.3), the gateway with `404`; the HTTP source takes both as "not there", as
+`Bee::get_chunk_if_any` does.
+
+### What the Freedom source relies on
+
+From Freedom Browser's `docs/swarm-provider-api.md`, read on 2026-12-05 on its default
+branch. **Not yet run in Freedom Browser**: only a fake provider tests it.
+
+- `window.swarm.request({method, params})`; `window.swarm.isFreedomBrowser === true`.
+- `swarm_readSingleOwnerChunk {address}` (the SOC address, 64 hex digits) →
+  `{data, encoding: 'base64', span, reference, owner, identifier, signature}`, the
+  signature checked by Freedom (and again here).
+- `swarm_readChunk {reference}` → `{data, encoding: 'base64', span}`; `span` a number, or a
+  BigInt above 2^53.
+- `swarm_readData {reference}` → `{data, encoding: 'base64'}`, the whole file.
+- Errors carry `code` and `data.reason`: `chunk_not_found`, `chunk_type_mismatch` (asked
+  for a SOC, got a content-addressed chunk, or the other way), `rate_limited`,
+  `data_too_large`; `4900` when the node is not available or Identity & Wallet is off.
+- The budget: 120 requests and 512 KiB per fixed 60 s window from the origin's first read,
+  600 and 5 MiB once connected (`swarm_requestAccess`).
+
+A rate-limited read waits in the queue for the next window, up to three times; a read ends
+after 300 s (the shim's own limit for `swarm_readData`). A chunk read tries the SOC method
+first; a reader that wants a content-addressed chunk can say so (`chunk(address, 'cac')`)
+and spend one request instead of two. When Freedom's node refuses reads (`4900`), the app
+moves to the next node once and says so in the footer. A node chosen in the settings or
+accepted from a link is used only once it answers `GET /health`, asked from the main
+thread, where Chrome shows its Local Network Access prompt.
 
 ## Building and running
 

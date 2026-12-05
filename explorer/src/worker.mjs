@@ -13,7 +13,10 @@ import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
 import { httpSource, freedomSource } from './transport.mjs';
 import { freedomCaller } from './freedom.mjs';
 
-const state = { e2s: null, spec: null, config: null, queue: null, source: null };
+// One queue for the worker's life: its limits hold over every node, and Freedom's window
+// is remembered across node changes (setBudget).
+const queue = new ReadQueue({ onWait: (ms) => event('budget', { msLeft: ms }) });
+const state = { e2s: null, spec: null, config: null, source: null };
 const callFreedom = freedomCaller(self);
 
 function event(name, fields) {
@@ -23,9 +26,9 @@ function event(name, fields) {
 function setNode(node) {
   // Freedom's larger budget needs the origin connected (`swarm_requestAccess`), which the
   // settings part asks for; until then the unconnected one.
-  const budget = node.kind === 'freedom' ? FREEDOM_BUDGET.unconnected : null;
-  state.queue = new ReadQueue({ budget, onWait: (ms) => event('budget', { msLeft: ms }) });
-  state.source = node.kind === 'freedom' ? freedomSource(callFreedom, state.queue) : httpSource(node.url, state.queue);
+  // Reads already waiting in the queue keep the source they were made for.
+  queue.setBudget(node.kind === 'freedom' ? FREEDOM_BUDGET.unconnected : null);
+  state.source = node.kind === 'freedom' ? freedomSource(callFreedom, queue) : httpSource(node.url, queue);
   return { kind: state.source.kind, name: state.source.name };
 }
 

@@ -17,6 +17,9 @@ const app = {
   chain: null,
   node: null, // {kind, url?, why, name}
   chosen: null, // a node chosen for this session (settings, or an accepted `node=`)
+  freedomOff: false, // Freedom's node refused reads (Identity & Wallet off, node stopped)
+  fallback: null, // the one switch away from Freedom's node, shared by concurrent pages
+  nodeSeq: 0, // the newest node switch: an older one that ends later is not applied
   anchor: null, // an anchor accepted from a link for this session
   dismissed: new Set(), // `node=` / `anchor=` values the user declined this session
   budgetLeft: 0,
@@ -30,10 +33,56 @@ const footer = document.getElementById('node');
 
 function call(op, args) {
   return new Promise((resolve, reject) => {
+    if (app.error) return reject(app.error);
     const id = app.nextCall++;
     app.calls.set(id, { resolve, reject });
     app.worker.postMessage({ type: 'call', id, op, args });
   });
+}
+
+// Before `init` answered, an error means the worker did not load (a module missing or
+// served with the wrong type, no module workers): every call fails, and the page says
+// why. Later it is an uncaught exception in the worker, which stays usable: logged only.
+function onWorkerError(event) {
+  event.preventDefault?.();
+  if (app.ready) {
+    console.error("The explorer's worker:", event.message || event);
+    return;
+  }
+  app.error = new Error(`The explorer's worker failed: ${event.message || 'a module did not load'}. Reload the page; if it stays, this release may be incomplete on the node that serves it.`);
+  for (const c of app.calls.values()) c.reject(app.error);
+  app.calls.clear();
+  render();
+}
+
+/** Whether a Bee API answers at `url` (one `GET /health` from the main thread, where Chrome shows its Local Network Access prompt). */
+async function answers(url) {
+  try {
+    return (await fetch(`${url}/health`, { signal: AbortSignal.timeout(5000) })).ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Asks the worker. If Freedom's node refuses reads (`4900`: Identity & Wallet off, or
+ * its node stopped), the app moves to the next data node once and says so in the footer.
+ */
+async function ask(op, args) {
+  try {
+    return await call(op, args);
+  } catch (e) {
+    if (e.name !== 'Unavailable' || app.node?.kind !== 'freedom') throw e;
+    app.fallback ??= (async () => {
+      app.freedomOff = true;
+      if (await useNode()) {
+        app.node.why += "; Freedom's node is not available (Settings → Advanced → Enable Identity & Wallet reads through it)";
+        renderFooter();
+      }
+    })();
+    await app.fallback;
+    return call(op, args);
+  }
 }
 
 function onWorkerMessage(event) {
@@ -55,28 +104,40 @@ function onWorkerMessage(event) {
   }
 }
 
-// The node to read from: the first candidate that answers (only the page's own node is
-// probed; an explicit choice, Freedom and the gateway are used as they are).
+// The node to read from: the first candidate that answers. The page's own node is probed
+// here; an explicit choice was probed when it was made (`chooseExplicit`); Freedom and the
+// gateway are used as they are, Freedom until it refuses (`ask`).
 async function chooseNode() {
-  const freedom = isFreedom(window.swarm);
+  const freedom = isFreedom(window.swarm) && !app.freedomOff;
   for (const c of nodeCandidates({ chosen: app.chosen, freedom, location })) {
     if (c.kind === 'freedom') return c;
-    if (!c.probe) return c;
-    try {
-      const r = await fetch(`${c.url}/health`, { signal: AbortSignal.timeout(5000) });
-      if (r.ok) return c;
-    } catch {
-      // not a Bee API: try the next one
-    }
+    if (!c.probe || (await answers(c.url))) return c;
   }
   throw new Error('no data node');
 }
 
+/** Switches to the node `chooseNode` picks; false if a later switch won meanwhile. */
 async function useNode() {
+  const seq = ++app.nodeSeq;
   const c = await chooseNode();
+  if (seq !== app.nodeSeq) return false;
   const { name } = await call('setNode', { node: c });
+  if (seq !== app.nodeSeq) return false;
   app.node = { ...c, name };
+  // A spent Freedom window is no longer this page's concern on another node.
+  app.budgetLeft = 0;
+  clearTimeout(app.budgetTimer);
   renderFooter();
+}
+
+/** Switches to a node the user chose (settings, or a link they accepted), once it answers. */
+async function chooseExplicit(url) {
+  if (!(await answers(url))) {
+    throw new Error(`${url} does not answer as a Bee API (GET /health). A node of your own needs --cors-allowed-origins=${location.origin}.`);
+  }
+  app.chosen = url;
+  await useNode();
+  render();
 }
 
 // An action from a button or form: a failure is shown in `where` (or the view), never lost.
@@ -109,10 +170,13 @@ function renderFooter() {
 function linkPrompts(route) {
   const out = [];
   const parsed = route.node ? parseNodeUrl(route.node) : null;
-  if (parsed && !app.dismissed.has(`node=${route.node}`) && parsed.url !== app.chosen && parsed.url !== app.node?.url) {
-    if (parsed.error) {
-      out.push(h('div', { class: 'prompt' }, `The link names a data node that is not usable: ${parsed.error}`));
-    } else if (isFreedom(window.swarm) && isLoopback(parsed.url)) {
+  if (parsed?.error && !app.dismissed.has(`node=${route.node}`)) {
+    out.push(
+      h('div', { class: 'prompt' }, `The link names a data node that is not usable: ${parsed.error} `,
+        h('button', { onclick: () => { app.dismissed.add(`node=${route.node}`); render(); } }, 'Ignore')),
+    );
+  } else if (parsed && !app.dismissed.has(`node=${route.node}`) && parsed.url !== app.chosen && parsed.url !== app.node?.url) {
+    if (isFreedom(window.swarm) && isLoopback(parsed.url)) {
       out.push(h('div', { class: 'prompt' }, `The link names a node on this machine (${parsed.url}); Freedom Browser's pages cannot reach it, so the explorer keeps reading through Freedom's own node.`));
     } else {
       const blocked = mixedContent(location.protocol, parsed.url);
@@ -121,20 +185,23 @@ function linkPrompts(route) {
           h('p', {}, 'This link asks the explorer to read from ', h('code', {}, parsed.url), ' instead of ',
             h('code', {}, app.node?.name ?? '…'), '. That node would see every lookup of this session and could withhold records.'),
           blocked ? h('p', { class: 'warn' }, blocked) : null,
-          h('button', { disabled: blocked ? true : null, onclick: guarded(async () => { app.chosen = parsed.url; await useNode(); render(); }) }, 'Use it for this session'),
+          h('button', { disabled: blocked ? true : null, onclick: guarded(() => chooseExplicit(parsed.url)) }, 'Use it for this session'),
           ' ',
           h('button', { onclick: () => { app.dismissed.add(`node=${route.node}`); render(); } }, 'Ignore'),
         ),
       );
     }
   }
+  // The anchor in use: one accepted this session, else the shipped one.
+  const held = app.anchor ?? app.config.anchor;
+  const same = (a) => a.period === held.period && a.root === held.root;
   if (route.anchorError) out.push(h('div', { class: 'prompt' }, route.anchorError));
-  else if (route.anchor && !app.dismissed.has(`anchor=${route.anchor.period}:${route.anchor.root}`) && app.anchor?.root !== route.anchor.root) {
+  else if (route.anchor && !app.dismissed.has(`anchor=${route.anchor.period}:${route.anchor.root}`) && !same(route.anchor)) {
     const a = route.anchor;
     out.push(
       h('div', { class: 'prompt' },
         h('p', {}, `This link names a checkpoint for period ${a.period}: `, h('code', {}, a.root), '. The explorer holds ',
-          h('code', {}, `${app.config.anchor.period}:${app.config.anchor.root}`), '. Use it only if a source you trust gave you that root.'),
+          h('code', {}, `${held.period}:${held.root}`), '. Use it only if a source you trust gave you that root.'),
         h('button', { onclick: () => { app.anchor = a; render(); } }, 'Use it for this session'),
         ' ',
         h('button', { onclick: () => { app.dismissed.add(`anchor=${a.period}:${a.root}`); render(); } }, 'Ignore'),
@@ -148,7 +215,7 @@ function linkPrompts(route) {
 
 const pages = {
   async home() {
-    const t = await call('clock');
+    const t = await ask('clock');
     return [
       h('h1', {}, 'Newest blocks'),
       h('p', {}, `Chain ${app.chain.chainId}, slot ${t.slot}, epoch ${t.epoch}, period ${t.period} by this browser's clock.`),
@@ -170,6 +237,7 @@ const pages = {
     return [h('h1', {}, 'Address'), h('p', {}, h('code', {}, r.address)), h('p', { class: 'todo' }, 'The address page comes with the addr1 reader.')];
   },
   settings() {
+    const freedom = isFreedom(window.swarm);
     const input = h('input', { type: 'url', placeholder: 'https://…', value: app.chosen ?? '', size: 40 });
     const msg = h('p', { class: 'warn' });
     const choose = guarded(async (text) => {
@@ -177,11 +245,9 @@ const pages = {
       if (p.error) return void (msg.textContent = p.error);
       const blocked = mixedContent(location.protocol, p.url);
       if (blocked) return void (msg.textContent = blocked);
-      app.chosen = p.url;
-      await useNode();
-      render();
+      if (freedom && isLoopback(p.url)) return void (msg.textContent = "Freedom Browser's pages cannot reach a node on this machine; the explorer reads through Freedom's own node.");
+      await chooseExplicit(p.url);
     }, msg);
-    const freedom = isFreedom(window.swarm);
     return [
       h('h1', {}, 'Settings'),
       h('h2', {}, 'Data node'),
@@ -252,10 +318,12 @@ async function start() {
   }
   document.getElementById('search').addEventListener('submit', onSearch);
   window.addEventListener('hashchange', render);
-  app.worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
-  app.worker.addEventListener('message', onWorkerMessage);
-  if (isFreedom(window.swarm)) serveFreedom(app.worker, window.swarm);
   try {
+    app.worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
+    app.worker.addEventListener('message', onWorkerMessage);
+    app.worker.addEventListener('error', onWorkerError);
+    app.worker.addEventListener('messageerror', onWorkerError);
+    if (isFreedom(window.swarm)) serveFreedom(app.worker, window.swarm);
     const node = await chooseNode();
     const r = await call('init', { config: app.config, node });
     app.chain = r.chain;

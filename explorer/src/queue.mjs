@@ -63,8 +63,10 @@ export async function readCapped(response, cap) {
  * Runs reads in priority order (lower first, then in order of arrival) within the limits:
  * `maxInFlight` requests, `maxBytes` reserved by their caps, and an optional `budget`
  * `{requests, bytes, windowMs}`: a fixed window starting at its first read, as Freedom
- * counts it. A read that would cross the budget waits for the next window; one whose cap
- * alone is over it is refused with `TooLarge`. `onWait(ms)` is told when reads wait for a
+ * counts it. Only reads run with `budgeted` (Freedom's) count against it, so a node switch
+ * never puts a Bee read under Freedom's budget. A budgeted read that would cross it waits
+ * for the next window; one whose cap alone is over it is refused with `TooLarge`, when it
+ * joins or, if the budget changed meanwhile, when it reaches the head of the queue. `onWait(ms)` is told when reads wait for a
  * window, with the milliseconds left in it.
  */
 export class ReadQueue {
@@ -88,7 +90,10 @@ export class ReadQueue {
     this.timer = null;
   }
 
-  /** Replaces the budget (on Freedom's connection, or when the node changes); the window carries on. */
+  /**
+   * Replaces the budget: on a node change (null for a Bee API) and on Freedom's
+   * connection. The window carries on, since Freedom counts per origin, not per choice.
+   */
   setBudget(budget) {
     this.budget = budget;
     this.#pump();
@@ -96,15 +101,17 @@ export class ReadQueue {
 
   /**
    * Runs `fn()` once a slot is free, with `cap` bytes reserved for its answer; resolves to
-   * what it returns. `priority`: lower runs first (the page in front is 0).
+   * what it returns. `priority`: lower runs first (the page in front is 0). `budgeted`:
+   * the read counts against the budget.
    */
-  run(cap, fn, { priority = 0 } = {}) {
+  run(cap, fn, { priority = 0, budgeted = false } = {}) {
     if (!(cap > 0)) return Promise.reject(new TypeError(`a read needs a cap: ${cap}`));
-    if (this.budget && cap > this.budget.bytes) {
-      return Promise.reject(new TooLarge(`a read of up to ${cap} bytes is over the node's budget of ${this.budget.bytes}`));
+    if (cap > this.maxBytes) {
+      return Promise.reject(new TooLarge(`a read of up to ${cap} bytes is over the ${this.maxBytes} bytes in flight at most`));
     }
+    if (budgeted && this.budget && cap > this.budget.bytes) return Promise.reject(this.#overBudget(cap));
     return new Promise((resolve, reject) => {
-      this.waiting.push({ cap: Math.min(cap, this.maxBytes), fn, priority, seq: this.seq++, resolve, reject });
+      this.waiting.push({ cap, fn, priority, budgeted, seq: this.seq++, resolve, reject });
       this.waiting.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
       this.#pump();
     });
@@ -131,7 +138,14 @@ export class ReadQueue {
     while (this.waiting.length && this.inFlight < this.maxInFlight) {
       const next = this.waiting[0];
       if (this.inFlight > 0 && this.bytesInFlight + next.cap > this.maxBytes) return;
-      if (this.budget && !this.#charge(next.cap)) return;
+      if (next.budgeted && this.budget) {
+        if (next.cap > this.budget.bytes) {
+          this.waiting.shift();
+          next.reject(this.#overBudget(next.cap));
+          continue;
+        }
+        if (!this.#charge(next.cap)) return;
+      }
       this.waiting.shift();
       this.inFlight++;
       this.bytesInFlight += next.cap;
@@ -144,6 +158,10 @@ export class ReadQueue {
           this.#pump();
         });
     }
+  }
+
+  #overBudget(cap) {
+    return new TooLarge(`a read of up to ${cap} bytes is over the node's budget of ${this.budget.bytes}`);
   }
 
   // Counts a read against the budget window, or arranges a retry when the window ends.

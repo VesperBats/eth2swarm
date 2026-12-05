@@ -53,13 +53,26 @@ export function hex32(v) {
 /** How long one HTTP read may take: the gateway took up to 17 s for an existing chunk (measured). */
 export const READ_TIMEOUT_MS = 60_000;
 
+/** How long a Freedom read may take: its page shim allows `swarm_readData` 300 s. */
+export const FREEDOM_TIMEOUT_MS = 300_000;
+
+/** How many times a Freedom read refused for a spent budget goes back in the queue. */
+export const RATE_LIMIT_RETRIES = 3;
+
+// Bee answers `GET /chunks` for a chunk it does not have, or cannot reach, with 500 and
+// `{"code":500,"message":"read chunk failed"}` (measured on Bee 2.8.3, bee-factory,
+// 2026-12-04; `Bee::get_chunk_if_any` in src/swarm/bee.rs takes it as a miss too). The
+// gateway answers 404. Up to this many bytes of a 500's body are read to tell them apart.
+const ERROR_BODY_CAP = 1024;
+const READ_CHUNK_FAILED = 'read chunk failed';
+
 /**
  * A source reading a Bee API at `base` (`https://api.gateway.ethswarm.org`,
  * `http://localhost:1633`, …) through `queue`.
  */
 export function httpSource(base, queue, { fetch = globalThis.fetch, timeoutMs = READ_TIMEOUT_MS, priority = () => 0 } = {}) {
   const root = base.replace(/\/+$/, '');
-  async function get(path, cap) {
+  async function get(path, cap, { chunk = false } = {}) {
     return queue.run(
       cap,
       async () => {
@@ -67,6 +80,16 @@ export function httpSource(base, queue, { fetch = globalThis.fetch, timeoutMs = 
         if (response.status === 404) {
           await response.body?.cancel().catch(() => {});
           return null;
+        }
+        if (chunk && response.status === 500) {
+          let text = '';
+          try {
+            text = new TextDecoder().decode(await readCapped(response, ERROR_BODY_CAP));
+          } catch {
+            // a longer body is not Bee's miss
+          }
+          if (text.includes(READ_CHUNK_FAILED)) return null;
+          throw new NodeError(`${root}${path}: HTTP 500`, { status: 500 });
         }
         if (!response.ok) {
           await response.body?.cancel().catch(() => {});
@@ -80,18 +103,9 @@ export function httpSource(base, queue, { fetch = globalThis.fetch, timeoutMs = 
   return {
     kind: 'http',
     name: root,
-    chunk: (address) => get(`/chunks/${hex32(address)}`, CAP.soc),
-    bytes: (reference, length) => get(`/bytes/${hex32(reference)}`, length),
+    chunk: async (address) => get(`/chunks/${hex32(address)}`, CAP.soc, { chunk: true }),
+    bytes: async (reference, length) => get(`/bytes/${hex32(reference)}`, length),
   };
-}
-
-/** Bytes of standard base64. */
-export function fromBase64(s) {
-  if (typeof s !== 'string') throw new TypeError('expected base64');
-  const bin = atob(s);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
 }
 
 function hexBytes(s, len, what) {
@@ -139,20 +153,34 @@ function concat(...parts) {
  * bytes already decoded. The answers are rebuilt into what `/chunks` and `/bytes` return,
  * so the wasm module checks them the same way.
  */
-export function freedomSource(call, queue, { priority = () => 0 } = {}) {
-  async function read(cap, method, params) {
+export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FREEDOM_TIMEOUT_MS } = {}) {
+  // One provider call, ended after `timeoutMs` so a request that never settles does not
+  // hold a slot of the queue for good. `call` drops its wait on the signal; the provider
+  // has no way to cancel, so Freedom may still finish (and count) the read.
+  function timed(method, params) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(new NodeError(`Freedom Browser: ${method} took longer than ${timeoutMs / 1000} s`)), timeoutMs);
+    return new Promise((resolve, reject) => {
+      ac.signal.addEventListener('abort', () => reject(ac.signal.reason), { once: true });
+      call(method, params, { signal: ac.signal }).then(resolve, reject);
+    }).finally(() => clearTimeout(timer));
+  }
+  async function read(cap, method, params, tries = 0) {
     try {
-      return await queue.run(cap, () => call(method, params), { priority: priority() });
+      return await queue.run(cap, () => timed(method, params), { priority: priority(), budgeted: true });
     } catch (e) {
       const reason = e?.data?.reason;
       if (reason === 'chunk_not_found') return null;
       if (reason === 'rate_limited') {
+        // Freedom's window is spent, whatever our count said: the read waits in the queue
+        // for the next one, behind the reads already waiting.
         queue.spent();
-        throw new RateLimited('Freedom Browser: the read budget of this minute is spent');
+        if (tries < RATE_LIMIT_RETRIES) return read(cap, method, params, tries + 1);
+        throw new RateLimited('Freedom Browser: the read budget is spent');
       }
       if (reason === 'data_too_large') throw new TooLarge(`Freedom Browser: ${e.message}`);
       if (e?.code === 4900) throw new Unavailable(`Freedom Browser's node is not available: ${e.message}`, reason);
-      if (e instanceof TooLarge) throw e;
+      if (e instanceof TooLarge || e instanceof NodeError) throw e;
       throw new NodeError(`Freedom Browser: ${e?.message ?? e}`, { reason });
     }
   }
@@ -160,9 +188,14 @@ export function freedomSource(call, queue, { priority = () => 0 } = {}) {
     kind: 'freedom',
     name: 'Freedom Browser',
     // A SOC, or a content-addressed chunk (a file tree's) when Freedom says it is not a
-    // SOC: `/chunks` serves both, and Freedom has a method for each.
-    async chunk(address) {
+    // SOC: `/chunks` serves both, and Freedom has a method for each. A reader that knows
+    // it wants a content-addressed chunk passes `'cac'` and spends one request, not two.
+    async chunk(address, kind) {
       const a = hex32(address);
+      if (kind === 'cac') {
+        const c = await read(CAP.chunk, 'swarm_readChunk', { reference: a });
+        return c === null ? null : concat(spanBytes(c.span), payload(c.data));
+      }
       let r;
       try {
         r = await read(CAP.soc, 'swarm_readSingleOwnerChunk', { address: a });

@@ -126,9 +126,11 @@ export function href(route) {
 export function classifySearch(text) {
   const s = String(text ?? '').trim();
   if (s === '') return { error: 'type a block number, a transaction hash or an address' };
-  const n = decimal(s);
-  if (n !== null) return { page: 'block', number: n };
-  if (/^[0-9]+$/.test(s)) return { error: `block number too large: ${s}` };
+  // Leading zeros are fine in the box ("0123" is block 123); the route itself is strict.
+  if (/^[0-9]+$/.test(s)) {
+    const n = decimal(s.replace(/^0+(?=.)/, ''));
+    return n === null ? { error: `block number too large: ${s}` } : { page: 'block', number: n };
+  }
   const h = hash32(s);
   if (h) return { page: 'tx', hash: h, hint: null };
   const a = address20(s);

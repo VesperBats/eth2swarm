@@ -44,7 +44,10 @@ export function serveFreedom(worker, swarm) {
   return () => worker.removeEventListener('message', onMessage);
 }
 
-/** Worker: `(method, params) => Promise<result>` over `port` (the worker's global scope). */
+/**
+ * Worker: `(method, params, {signal}) => Promise<result>` over `port` (the worker's global
+ * scope). An aborted call stops waiting and forgets its id; a late answer is dropped.
+ */
 export function freedomCaller(port) {
   const pending = new Map();
   let next = 1;
@@ -54,12 +57,22 @@ export function freedomCaller(port) {
     const { resolve, reject } = pending.get(m.id);
     pending.delete(m.id);
     if (m.ok) resolve(m.result);
-    else reject(Object.assign(new Error(m.error.message), { code: m.error.code, data: m.error.data }));
+    else reject(Object.assign(new Error(m.error?.message ?? 'Freedom Browser: no answer'), { code: m.error?.code, data: m.error?.data }));
   });
-  return (method, params) =>
+  return (method, params, { signal } = {}) =>
     new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
       const id = next++;
-      pending.set(id, { resolve, reject });
+      const forget = () => {
+        pending.delete(id);
+        reject(signal.reason);
+      };
+      signal?.addEventListener('abort', forget, { once: true });
+      const done = () => signal?.removeEventListener('abort', forget);
+      pending.set(id, {
+        resolve: (v) => (done(), resolve(v)),
+        reject: (e) => (done(), reject(e)),
+      });
       port.postMessage({ type: 'freedom', id, method, params });
     });
 }

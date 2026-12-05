@@ -66,6 +66,8 @@ test('the search box', () => {
   assert.equal(classifySearch(A).address, A.toLowerCase());
   assert.match(classifySearch('vitalik.eth').error, /ENS/);
   assert.match(classifySearch('99999999999999999999').error, /too large/);
+  assert.deepEqual(classifySearch('0123'), { page: 'block', number: 123 });
+  assert.deepEqual(classifySearch('000'), { page: 'block', number: 0 });
   assert.ok(classifySearch('0xzz').error);
   assert.ok(classifySearch('').error);
 });
@@ -109,6 +111,9 @@ test('which node the app reads from', () => {
   assert.ok(parseNodeUrl('nope').error);
 
   assert.equal(mixedContent('https:', 'http://localhost:1633'), null);
+  assert.equal(mixedContent('https:', 'http://127.0.0.2:1633'), null);
+  assert.equal(mixedContent('https:', 'http://bee.localhost:1633'), null);
+  assert.match(mixedContent('https:', 'http://127.0.0.1.example:1633'), /mixed content/);
   assert.match(mixedContent('https:', 'http://192.168.1.5:1633'), /mixed content/);
   assert.equal(mixedContent('http:', 'http://192.168.1.5:1633'), null);
 });
@@ -172,6 +177,7 @@ test('the queue keeps to its limits and its priorities', async () => {
   let peak = 0;
   const slow = () => new Promise((r) => { running++; peak = Math.max(peak, running); setTimeout(() => { running--; r(); }, 5); });
   await Promise.all([qb.run(60, slow), qb.run(60, slow), qb.run(60, slow)]);
+  await assert.rejects(qb.run(101, slow), TooLarge, 'a cap over the bytes in flight is refused');
   assert.equal(peak, 1);
 
   await assert.rejects(q.run(0, job('x')), TypeError);
@@ -183,14 +189,16 @@ test('the queue keeps to a budget window', async () => {
   const waits = [];
   const q = new ReadQueue({ budget: { requests: 2, bytes: 1000, windowMs: 50 }, now: () => now, onWait: (ms) => waits.push(ms) });
   const ran = [];
-  const p = [1, 2, 3].map((i) => q.run(10, async () => ran.push(i)));
+  const p = [1, 2, 3].map((i) => q.run(10, async () => ran.push(i), { budgeted: true }));
   await tick();
   assert.deepEqual(ran, [1, 2]);
   assert.deepEqual(waits, [50]);
   now += 50; // the window ends; the queue's timer runs the third read
   await Promise.all(p);
   assert.deepEqual(ran, [1, 2, 3]);
-  await assert.rejects(q.run(2000, async () => {}), TooLarge);
+  await assert.rejects(q.run(2000, async () => {}, { budgeted: true }), TooLarge);
+  // A read that is not budgeted (a Bee node's) never counts against it.
+  assert.equal(await q.run(2000, async () => 'bee'), 'bee');
 
   // The node says the budget is spent after our window has ended: a new window starts
   // now, full, and reads wait for its end.
@@ -198,7 +206,7 @@ test('the queue keeps to a budget window', async () => {
   q.spent();
   assert.equal(q.windowLeft(), 50);
   const late = [];
-  const pl = q.run(10, async () => late.push(now));
+  const pl = q.run(10, async () => late.push(now), { budgeted: true });
   await tick();
   assert.deepEqual(late, []);
   now += 50;
@@ -212,6 +220,9 @@ test('http source', async () => {
     [`/chunks/${'11'.repeat(32)}`]: () => streamResponse([new Uint8Array(200)]),
     [`/chunks/${'22'.repeat(32)}`]: () => streamResponse([], { status: 404 }),
     [`/chunks/${'33'.repeat(32)}`]: () => streamResponse([], { status: 500 }),
+    // Bee's answer for a chunk it does not have (measured on Bee 2.8.3).
+    [`/chunks/${'66'.repeat(32)}`]: () => streamResponse([new TextEncoder().encode('{"code":500,"message":"read chunk failed"}')], { status: 500 }),
+    [`/bytes/${'66'.repeat(32)}`]: () => streamResponse([new TextEncoder().encode('{"code":500,"message":"read chunk failed"}')], { status: 500 }),
     [`/bytes/${'44'.repeat(32)}`]: () => streamResponse([new Uint8Array(10)]),
     [`/chunks/${'55'.repeat(32)}`]: () => streamResponse([new Uint8Array(CAP.soc + 1)]),
   };
@@ -224,10 +235,13 @@ test('http source', async () => {
   assert.equal((await src.chunk('0x' + '11'.repeat(32))).length, 200);
   assert.equal(await src.chunk(new Uint8Array(32).fill(0x22)), null);
   await assert.rejects(src.chunk('0x' + '33'.repeat(32)), NodeError);
+  assert.equal(await src.chunk('0x' + '66'.repeat(32)), null, "Bee's 500 for a missing chunk is a miss");
+  await assert.rejects(src.bytes('0x' + '66'.repeat(32), 100), NodeError, 'only for /chunks');
+  await assert.rejects(src.chunk('0x12'), TypeError, 'a bad reference rejects, as Freedom does');
   assert.equal((await src.bytes('0x' + '44'.repeat(32), 10)).length, 10);
   await assert.rejects(src.bytes('0x' + '44'.repeat(32), 9), TooLarge);
   await assert.rejects(src.chunk('0x' + '55'.repeat(32)), TooLarge);
-  assert.throws(() => src.chunk('0x12'), TypeError);
+
 });
 
 test('Freedom source through the bridge', async () => {
@@ -259,7 +273,7 @@ test('Freedom source through the bridge', async () => {
     },
   };
   serveFreedom(pageSide, swarm);
-  const queue = new ReadQueue({ budget: { requests: 100, bytes: 1 << 20, windowMs: 60_000 } });
+  const queue = new ReadQueue({ budget: { requests: 100, bytes: 1 << 20, windowMs: 30 } });
   const src = freedomSource(freedomCaller(workerSide), queue);
 
   const soc = await src.chunk('0x' + '12'.repeat(32));
@@ -276,8 +290,18 @@ test('Freedom source through the bridge', async () => {
   assert.deepEqual([...(await src.bytes('0x' + '14'.repeat(32), 3))], [1, 2, 3]);
   await assert.rejects(src.bytes('0x' + '14'.repeat(32), 2), TooLarge);
   assert.equal(await src.chunk('0x' + '00'.repeat(32)), null);
+  // A rate limit spends the window: the read waits for the next one and is tried again,
+  // three times, before it fails.
+  const n = calls.length;
+  const t0 = Date.now();
   await assert.rejects(src.chunk('0x' + '99'.repeat(32)), RateLimited);
-  assert.ok(queue.windowLeft() > 0, 'a rate limit spends the window');
+  assert.equal(calls.length - n, 4);
+  assert.ok(Date.now() - t0 >= 3 * 25, 'each retry waited for a new window');
+
+  // A content-addressed chunk asked for as such costs one request.
+  const m = calls.length;
+  assert.deepEqual([...(await src.chunk('0x' + '15'.repeat(32), 'cac'))], [3, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3]);
+  assert.deepEqual(calls.slice(m).map((c) => c[0]), ['swarm_readChunk']);
 });
 
 test('Freedom unavailable and refused methods', async () => {
@@ -297,4 +321,37 @@ test('Freedom unavailable and refused methods', async () => {
   const src = freedomSource(call, new ReadQueue());
   await assert.rejects(src.chunk('0x' + '88'.repeat(32)), Unavailable);
   await assert.rejects(call('swarm_publishData', {}), (e) => e.code === 4200);
+});
+
+test('a Freedom read that never settles ends', async () => {
+  const never = () => new Promise(() => {});
+  const src = freedomSource(never, new ReadQueue(), { timeoutMs: 20 });
+  await assert.rejects(src.chunk('0x' + '12'.repeat(32)), (e) => e instanceof NodeError && /^Freedom Browser: [^:]+ took longer than/.test(e.message));
+});
+
+test('a budgeted read over a budget set while it waited is refused at the head', async () => {
+  const q = new ReadQueue({ maxInFlight: 1 });
+  let release;
+  const first = q.run(10, () => new Promise((r) => (release = r)));
+  const big = q.run(1000, async () => 'ran', { budgeted: true });
+  const small = q.run(10, async () => 'small', { budgeted: true });
+  q.setBudget({ requests: 10, bytes: 100, windowMs: 1000 });
+  await tick();
+  release();
+  await first;
+  await assert.rejects(big, TooLarge);
+  assert.equal(await small, 'small');
+});
+
+test('an aborted Freedom call forgets its id and drops the late answer', async () => {
+  const port = new EventTarget();
+  const sent = [];
+  port.postMessage = (m) => sent.push(m);
+  const call = freedomCaller(port);
+  const ac = new AbortController();
+  const p = call('swarm_readChunk', { reference: '00' }, { signal: ac.signal });
+  ac.abort(new Error('gave up'));
+  await assert.rejects(p, /gave up/);
+  // The answer arriving later finds no caller and is ignored.
+  port.dispatchEvent(Object.assign(new Event('message'), { data: { type: 'freedom', id: sent[0].id, ok: true, result: {} } }));
 });
