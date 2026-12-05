@@ -351,12 +351,14 @@ fn upper(out: &Path, state: &mut BuildState) -> Result<()> {
         }
         *slot = group_ref(&group)?;
     }
-    let up = |below: &[B256]| -> Result<Vec<B256>> { below.chunks(16).map(group_ref).collect() };
+    let up = |below: &[B256]| -> Result<Vec<B256>> {
+        below.chunks(16).map(|g| group_ref(g.try_into()?)).collect()
+    };
     let r4 = up(&r5)?;
     let r3 = up(&r4)?;
     let r2 = up(&r3)?;
     let r1 = up(&r2)?;
-    let root = match group_ref(&r1)? {
+    let root = match group_ref(r1.as_slice().try_into()?)? {
         h if h == B256::ZERO => EMPTY_ROOT,
         h => h,
     };
