@@ -181,23 +181,31 @@ pub enum Node {
 }
 
 impl Node {
-    /// Decodes a node of the state trie, refusing a branch with a value (no key of the state
-    /// trie ends in a branch), an extension with an empty path or one whose child is not a
-    /// reference, and every non-canonical RLP form.
+    /// Decodes a node of the state trie, refusing every node a canonical trie of 32-byte
+    /// keys does not have: a branch with a value (no key ends in a branch) or with fewer than
+    /// two children, an extension with an empty path, to nothing or to an inline node that is
+    /// not a branch (a leaf or an extension below it would have been merged into it), a leaf
+    /// with an empty value, and every non-canonical RLP form. Path lengths are checked
+    /// against the depth by the walk, which knows it.
     pub fn decode(node_rlp: &[u8]) -> Result<Self> {
         let items = rlp::list_items(node_rlp)?;
         match items.len() {
             2 => {
                 let (path, leaf) = decode_hex_prefix(rlp::as_bytes(items[0])?)?;
                 if leaf {
-                    Ok(Self::Leaf {
-                        path,
-                        value: rlp::as_bytes(items[1])?.to_vec(),
-                    })
+                    let value = rlp::as_bytes(items[1])?.to_vec();
+                    ensure!(!value.is_empty(), "trie: leaf with an empty value");
+                    Ok(Self::Leaf { path, value })
                 } else {
                     ensure!(!path.is_empty(), "trie: extension with an empty path");
                     let child = NodeRef::decode(items[1])?;
                     ensure!(child != NodeRef::Empty, "trie: extension to nothing");
+                    if let NodeRef::Inline(n) = &child {
+                        ensure!(
+                            matches!(Self::decode(n)?, Self::Branch { .. }),
+                            "trie: extension to a node that is not a branch"
+                        );
+                    }
                     Ok(Self::Extension { path, child })
                 }
             }
@@ -210,6 +218,8 @@ impl Node {
                 for (c, item) in children.iter_mut().zip(&items[..16]) {
                     *c = NodeRef::decode(item)?;
                 }
+                let n = children.iter().filter(|c| **c != NodeRef::Empty).count();
+                ensure!(n >= 2, "trie: branch with {n} children");
                 Ok(Self::Branch {
                     children: Box::new(children),
                 })
@@ -221,8 +231,13 @@ impl Node {
 
 /// Follows `key` from the node whose hash is `root` through `proof`, the RLP of the nodes on
 /// its path in order (as `eth_getProof` returns them). Returns the leaf's value, or `None`
-/// when the proof shows the key is absent. Every node must be the one its parent names.
+/// when the proof shows the key is absent. Every node must be the one its parent names. The
+/// empty trie is proven by an empty proof.
 pub fn walk_proof(root: B256, key: &B256, proof: &[Vec<u8>]) -> Result<Option<Vec<u8>>> {
+    if root == super::account::EMPTY_ROOT {
+        ensure!(proof.is_empty(), "trie: proof nodes for the empty trie");
+        return Ok(None);
+    }
     let key = nibbles(key);
     let mut want = NodeRef::Hash(root);
     let mut depth = 0;
@@ -244,11 +259,21 @@ pub fn walk_proof(root: B256, key: &B256, proof: &[Vec<u8>]) -> Result<Option<Ve
         };
         match Node::decode(&node_rlp)? {
             Node::Leaf { path, value } => {
+                ensure!(
+                    path.len() == 64 - depth,
+                    "trie: leaf path of {} nibbles at depth {depth}",
+                    path.len()
+                );
                 ensure!(nodes.next().is_none(), "trie: proof goes on past a leaf");
                 return Ok((key[depth..] == path[..]).then_some(value));
             }
             Node::Extension { path, child } => {
-                if key.get(depth..depth + path.len()) != Some(&path[..]) {
+                // A branch must follow, so the path ends before the key does.
+                ensure!(
+                    depth + path.len() < 64,
+                    "trie: extension past the key at depth {depth}"
+                );
+                if key[depth..depth + path.len()] != path[..] {
                     ensure!(
                         nodes.next().is_none(),
                         "trie: proof goes on past a diverging extension"
@@ -379,9 +404,42 @@ mod tests {
         let ks = keys(10, 8);
         let mut entries: Vec<(B256, Vec<u8>)> = ks.iter().map(|k| (*k, vec![1])).collect();
         entries.swap(0, 1);
-        assert!(subtree_rlp(&entries, 0).is_err());
-        entries.swap(0, 1);
-        assert!(subtree_rlp(&entries, 1).is_err() || nibbles(&ks[0])[0] == nibbles(&ks[9])[0]);
+        assert!(subtree_rlp(&entries, 0).is_err(), "unsorted");
+        let mut a = B256::repeat_byte(0x11);
+        let mut b = B256::repeat_byte(0x11);
+        a.0[0] = 0x10;
+        b.0[0] = 0x21;
+        let foreign = [(a, vec![1]), (b, vec![1])];
+        assert!(subtree_rlp(&foreign, 0).is_ok());
+        assert!(subtree_rlp(&foreign, 1).is_err(), "first nibbles differ");
+        assert!(
+            subtree_rlp(&[(a, vec![1]), (a, vec![2])], 0).is_err(),
+            "duplicate key"
+        );
+    }
+
+    #[test]
+    fn walk_proof_checks_paths_against_the_depth() {
+        let key = B256::repeat_byte(0xab);
+        assert_eq!(
+            walk_proof(super::super::account::EMPTY_ROOT, &key, &[]).unwrap(),
+            None
+        );
+        assert!(walk_proof(super::super::account::EMPTY_ROOT, &key, &[vec![0x80]]).is_err());
+        // A single leaf at the root proves its key, and refuses a path one nibble short.
+        let full = leaf_rlp(&nibbles(&key), b"v");
+        assert_eq!(
+            walk_proof(keccak256(&full), &key, &[full]).unwrap(),
+            Some(b"v".to_vec())
+        );
+        let short = leaf_rlp(&nibbles(&key)[1..], b"v");
+        assert!(walk_proof(keccak256(&short), &key, &[short]).is_err());
+        // An extension that runs to the end of the key leaves no room for its branch.
+        let mut two: [NodeRef; 16] = Default::default();
+        two[0] = NodeRef::Hash(B256::ZERO);
+        two[1] = NodeRef::Hash(B256::ZERO);
+        let ext = extension_rlp(&[0; 64], &NodeRef::of(&branch_rlp(&two)));
+        assert!(walk_proof(keccak256(&ext), &B256::ZERO, &[ext]).is_err());
     }
 
     #[test]
@@ -413,5 +471,20 @@ mod tests {
             }
         );
         assert!(Node::decode(&extension_rlp(&[], &NodeRef::Hash(B256::ZERO))).is_err());
+        let to_leaf = extension_rlp(&[1], &NodeRef::Inline(leaf_rlp(&[2], b"v")));
+        assert!(
+            Node::decode(&to_leaf).is_err(),
+            "extension to an inline leaf"
+        );
+        let mut one: [NodeRef; 16] = Default::default();
+        one[0] = NodeRef::Hash(B256::ZERO);
+        assert!(
+            Node::decode(&branch_rlp(&one)).is_err(),
+            "branch with one child"
+        );
+        assert!(
+            Node::decode(&leaf_rlp(&[1], b"")).is_err(),
+            "leaf with an empty value"
+        );
     }
 }

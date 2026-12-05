@@ -1,4 +1,4 @@
-//! Real proofs from geth (mainnet block 26,560,355, testdata/state1/geth-proofs.json):
+//! Real proofs from geth (mainnet block 26,560,378, testdata/state1/geth-proofs.json):
 //! every account proof walks to the block's state root, the leaf is the full encoding of the
 //! account geth reports, and a storage proof walks to that account's storage root.
 
@@ -74,7 +74,7 @@ fn geth_proofs_walk_to_the_state_root() {
             slots += 1;
         }
     }
-    assert_eq!((present, absent, slots), (3, 1, 1));
+    assert_eq!((present, absent, slots), (3, 1, 3));
 }
 
 #[test]
