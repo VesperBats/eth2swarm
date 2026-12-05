@@ -142,7 +142,7 @@ impl Fed {
                 let ended = Ended(format!("{e:#}"));
                 self.records.clear();
                 self.ended = Some(ended.clone());
-                return Err(e.context(ended));
+                return Err(ended.into());
             }
             self.records.remove(&id);
             return Err(e);
@@ -180,7 +180,9 @@ impl OpenBase {
 
     /// Hands over the payload of the record `next` asked for. Fails if it is not that
     /// record, or if the read refuses it; a refusal of any record after the origin ends the
-    /// step ([`read_over`]), since the origin is not proved yet.
+    /// step ([`read_over`]), since the origin is not proved yet. That ends it also for a
+    /// head or crown part refused for its own format alone, which costs a caller the two to
+    /// five records of an open again; telling the two apart is not worth a second contract.
     pub fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()> {
         let chain = self.chain;
         let origin = id::origin(chain);
@@ -219,7 +221,9 @@ impl StateRead {
         Self::new(base, state_root, keccak256(address))
     }
 
-    /// The base this read runs on, for the next read of the same base.
+    /// The base this read runs on, for the next read of the same base. Not after this read
+    /// ended ([`read_over`]): its crown is then a suspect, and the next read needs a newly
+    /// opened base.
     pub fn base(&self) -> &Base {
         &self.base
     }

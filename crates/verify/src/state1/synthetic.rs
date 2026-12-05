@@ -606,6 +606,8 @@ fn a_record_refused_on_arrival_is_not_kept() {
         drive(&mut read, &base.records, &mut Vec::new()).unwrap(),
         base.read(&k).unwrap()
     );
+    // A finished read takes nothing more.
+    assert!(read.feed(path, base.records[&path].clone()).is_err());
 }
 
 #[test]
@@ -644,11 +646,24 @@ fn a_root_mismatch_ends_the_read_at_the_bucket() {
         .iter()
         .find(|i| !own.contains(&(path, **i)))
         .unwrap();
-    let child = base.records[&bucket]
-        .windows(33)
-        .position(|w| w[0] == 0xa0)
-        .unwrap()
-        + 32;
+    // The child reference on k's path in the split bucket's top node for k's half.
+    let child = {
+        use super::records::{Body, Bucket};
+        use super::trie::{Node, NodeRef, nibbles};
+        let rec = &base.records[&bucket];
+        let Body::Nodes(nodes) = Bucket::decode(rec, Cut::Mainnet).unwrap().body else {
+            panic!("a split bucket")
+        };
+        let n = nibbles(&k);
+        let half = (n[5] & 1) as usize;
+        let Node::Branch { children, .. } = Node::decode(&nodes[half]).unwrap() else {
+            panic!("a branch at depth 6")
+        };
+        let NodeRef::Hash(h) = children[n[6] as usize] else {
+            panic!("a hashed child on k's path")
+        };
+        rec.windows(32).position(|w| w == h.as_slice()).unwrap() + 31
+    };
     for (id, i) in [(path, slot), (bucket, child)] {
         let mut records = base.records.clone();
         records.get_mut(&id).unwrap()[i] ^= 1;

@@ -18,7 +18,8 @@ pub type Fetch<'a> = dyn FnMut(B256) -> Result<Vec<u8>> + 'a;
 
 /// The records from the bucket up (and the base's crown) do not rebuild the state root:
 /// one of them is wrong, and nothing says which. `rebuilt` is `None` when they do not
-/// rebuild a trie at all (a branch of one child).
+/// rebuild a trie at all (a branch of one child, or a crown of the wrong size): the cause is
+/// the error this one is the context of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RootMismatch {
     pub rebuilt: Option<B256>,
@@ -51,11 +52,10 @@ fn check_root(rebuilt: Result<B256>, state_root: B256) -> Result<()> {
             state_root,
         }
         .into()),
-        Err(_) => Err(RootMismatch {
+        Err(e) => Err(e.context(RootMismatch {
             rebuilt: None,
             state_root,
-        }
-        .into()),
+        })),
     }
 }
 

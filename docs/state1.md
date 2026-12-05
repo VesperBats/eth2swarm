@@ -232,6 +232,12 @@ reads (blocks1 and `lc1`):
    - In the flat cut, an empty trie rebuilds to the empty reference, which at the root
      means the empty-trie root `keccak256(0x80)` (`0x56e8…b421`).
    - The result must equal `R`. Otherwise the read fails and nothing is returned.
+   - The order of 4 and 5 is free where the result is the same. The reader in
+     `crates/verify` rebuilds from the bucket's top nodes up and checks `R` before it walks
+     below a split, since those references do not depend on the walk. Each node record is
+     then compared with a reference its proved parent holds, so a refused node record is
+     the wrong one, and a wrong path, bucket or crown record is found at the bucket (the
+     step API, `state1::step`, builds its refusals on this).
 6. **Answer.** The account if `k` is among the leaves (or is a leaf node's key), else its
    absence: the rebuilt root commits to every account below the path, so absence is proven
    like presence. An empty slot on `k`'s path, or an extension or leaf node whose nibbles
