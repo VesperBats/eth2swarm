@@ -204,17 +204,12 @@ test('every entry, newest first, page by page', async () => {
   assert.equal(once.entries.length, 1);
   assert.equal(once.entries[0].roles, ROLES.TOPIC);
   assert.deepEqual(await r.entries(meta.absent, head), { entries: [], firstBlock: 320, roles: meta.roles, more: false });
-  // Past the oldest entry, and before the index: nothing.
+  // Past the oldest entry: nothing; below the index's first block: not an entry it returned.
   const oldest = meta.busy.entries.at(-1);
   assert.equal(oldest.block, 320);
   const past = await r.entries(meta.busy.address, head, { before: oldest });
   assert.deepEqual(past, { entries: [], firstBlock: 320, roles: meta.roles, more: false });
-  assert.deepEqual(await r.entries(meta.busy.address, head, { before: { block: 319, slot: 0 } }), {
-    entries: [],
-    firstBlock: 320,
-    roles: meta.roles,
-    more: false,
-  });
+  await assert.rejects(r.entries(meta.busy.address, head, { before: { block: 319, slot: 0 } }), TypeError);
   await assert.rejects(r.entries(meta.busy.address, head, { limit: 0 }), TypeError);
   for (const before of [{ block: 400 }, { block: '400', slot: 1 }, { slot: 1 }]) {
     await assert.rejects(r.entries(meta.busy.address, head, { before }), TypeError);
@@ -326,9 +321,15 @@ test('a forged spill file or record is refused', async () => {
   assert.equal(first.entries.length, 5, 'a few pages read: not refused yet');
   // Fewer entries than the file has pages, and more read than it states.
   await assert.rejects(all(f.countLow, { limit: 1, before: deep }), (e) => e instanceof VerifyError && /3 pages for the 2 entries/.test(e.message));
-  // Slices that detect different roles: refused on every page, one in (1, 4) alone too.
+  // Slices that detect different roles: refused once a page reads both, on that page or a
+  // later one of the same reader.
   await assert.rejects(all(f.roles), (e) => e instanceof VerifyError && /different roles: 0x9f and 0xdf/.test(e.message));
-  await assert.rejects(all(f.roles, { limit: 1 }), VerifyError);
+  const mixed = reader({}, f.roles);
+  const h = await mixed.head(LAST);
+  const newest = await mixed.entries(meta.busy.address, h, { limit: 1 });
+  assert.equal(newest.roles, meta.roles & ~ROLES.BLOCK, 'a page of (1, 4) alone');
+  const deep2 = meta.busy.entries.find((e) => e.block === 330);
+  await assert.rejects(mixed.entries(meta.busy.address, h, { before: deep2, limit: 1 }), /different roles/);
   // The well-formed index under the same reader code passes all of it.
   assert.equal((await all(meta.owner)).entries.length, meta.busy.entries.length);
 });
