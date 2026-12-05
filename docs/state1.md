@@ -312,7 +312,10 @@ ethswarm --rpc <rpc> --bee <bee> state-get account <address> --owner <owner> --c
   later conversation asks the owner for it again (`.claude/agent/postage.md`). A record
   that cannot be fetched back is sent again and fetched once more. The end-to-end test
   stops it once in each phase, on a flat cut whose bucket splits into several groups of
-  records, makes one record miss at its fetch-back, and resumes it. The mainnet cut's step
+  records, and resumes it; it makes one record act as missing at its fetch-back, which
+  re-uploads a chunk Bee still holds (a chunk Bee really lost is not tested). Before
+  anything is sent, the upload looks for an origin of the key, which on a new key waits
+  out Bee's retries of a missing chunk. The mainnet cut's step
   from one staged file to the next is not covered there: the flat cut has one file.
 - **State-get** fetches the records through the step API (`ethswarm_verify::state1::step`),
   as the wasm module does, and verifies header `S` from `--rpc` against the origin's hash.

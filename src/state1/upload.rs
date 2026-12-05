@@ -391,12 +391,17 @@ static MISSED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 /// Refuses a key that published another state1 base: the origin's identifier names no block,
 /// so a second base would write a second origin over the same SOC address (docs/state1.md,
 /// *Identifiers*: a new dataset takes a new key). The staged origin found there is this base's
-/// own, from an earlier run. The read is best effort, as `addr-import`'s: Bee answers a
-/// missing chunk and one it cannot reach alike.
+/// own, from an earlier run. Bee answers a missing chunk and one it cannot reach alike, so
+/// only a found origin is conclusive; any other error stops the upload. A key whose earlier
+/// base stopped before its origin is not found here: a new base takes a new key.
 async fn check_origin(bee: &Bee, dir: &Path, chain: u64, owner: Address) -> Result<()> {
     let (id, staged) = single(dir, "origin.bin")?;
     let address = soc::soc_address(&id, &owner);
-    if let Some(raw) = bee.get_chunk_if_any(&address).await.ok().flatten() {
+    let found = bee
+        .get_chunk_if_any(&address)
+        .await
+        .with_context(|| format!("looking for an origin of owner {owner} (chunk {address})"))?;
+    if let Some(raw) = found {
         let what = match soc::verify(&raw, &address, &owner) {
             Ok(p) if p == staged => return Ok(()),
             Ok(p) => match ethswarm_verify::state1::records::Origin::decode(&p) {

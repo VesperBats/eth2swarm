@@ -874,14 +874,18 @@ case "$CHAIN_ID" in
   # 150 funded accounts more, so the one bucket does not fit a record and splits into node
   # records: several groups, and a walk below a split on every read.
   for i in $(seq 1 150); do
-    rpc anvil_setBalance "[\"0x$(printf '%040x' $((0x5a000 + i)))\", \"0x$(printf '%x' $((i * 1000)))\"]" >/dev/null
+    R=$(rpc anvil_setBalance "[\"0x$(printf '%040x' $((0x5a000 + i)))\", \"0x$(printf '%x' $((i * 1000)))\"]")
+    echo "$R" | grep -q '"error"' && { echo "FAIL: anvil_setBalance: $R"; exit 1; }
   done
   FUNDED=$(bn)
   for ((i = 0; i < 30; i++)); do [ "$(bn)" -gt $((FUNDED + 1)) ] && break; sleep 1; done
+  [ "$(bn)" -gt $((FUNDED + 1)) ] || { echo "FAIL: no block mined after the funding (tip $FUNDED)"; exit 1; }
   S=$(bn)
   # Every account Anvil holds now (anvil_dumpState: gzipped JSON, or plain in older Anvils).
-  # Those created after S come back empty and are left out; the build proves the rest whole.
-  rpc anvil_dumpState '[]' | python3 -c '
+  # Those created after the block come back empty and are left out; the build proves the
+  # rest whole.
+  accounts() {
+    rpc anvil_dumpState '[]' | python3 -c '
 import gzip, json, sys
 raw = bytes.fromhex(json.load(sys.stdin)["result"][2:])
 try:
@@ -889,7 +893,9 @@ try:
 except OSError:
     pass
 for a in json.loads(raw)["accounts"]:
-    print(a)' >"$ST/addresses"
+    print(a)'
+  }
+  accounts >"$ST/addresses"
   [ -s "$ST/addresses" ] || { echo "FAIL: anvil_dumpState listed no account"; exit 1; }
   read -r S_HASH S_ROOT < <(rpc eth_getBlockByNumber "[\"$(printf '0x%x' "$S")\", false]" \
     | python3 -c 'import json, sys; b = json.load(sys.stdin)["result"]; print(b["hash"], b["stateRoot"])')
@@ -938,7 +944,8 @@ for a in json.loads(raw)["accounts"]:
   # Another base under the same key is refused before anything is sent: its origin would
   # take the same SOC address.
   S2=$(bn)
-  $BIN state1-dump-dev --addresses "$ST/addresses" --block "$S2" --out "$ST/dump2.bin" >/dev/null \
+  accounts >"$ST/addresses2"
+  $BIN state1-dump-dev --addresses "$ST/addresses2" --block "$S2" --out "$ST/dump2.bin" >/dev/null \
     || { echo "FAIL: state1-dump-dev of block $S2"; exit 1; }
   read -r S2_HASH S2_ROOT < <(rpc eth_getBlockByNumber "[\"$(printf '0x%x' "$S2")\", false]" \
     | python3 -c 'import json, sys; b = json.load(sys.stdin)["result"]; print(b["hash"], b["stateRoot"])')
