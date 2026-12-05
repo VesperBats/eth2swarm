@@ -20,7 +20,8 @@ export class SlicedIndex {
     this._origin = null;
     this._head = null;
     // Slice descriptors' payloads by `level:index`, as promises (reads made together share
-    // one): immutable, and the same for every head of the index.
+    // one): signed and immutable, the same for every head of the index; the module checks
+    // one against the index's start and the key at every use.
     this._slices = new Map();
   }
 

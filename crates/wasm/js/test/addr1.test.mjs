@@ -328,6 +328,7 @@ test('a forged spill file or record is refused', async () => {
   const differ = (e) => e instanceof VerifyError && /different roles: 0x9f and 0xdf/.test(e.message);
   await assert.rejects(all(f.roles), differ);
   await assert.rejects(all(f.roles, { limit: 1 }), differ);
+  assert.ok(deep, 'an entry at block 330');
   await assert.rejects(all(f.roles, { before: deep, limit: 1 }), differ);
   // One reader, one head, page after page: refused each time.
   const mixed = reader({}, f.roles);
@@ -354,9 +355,18 @@ test('a slice descriptor is asked for once, by a page and its roles check togeth
   const seen = [];
   const r = reader({ seen });
   const head = await r.head(LAST);
+  const once = () => {
+    for (const [level, index] of head.slices) {
+      const a = socAddress(2, { level, index });
+      assert.equal(seen.filter((x) => x === a).length, 1, `${level}:${index}`);
+    }
+  };
   await r.entries(meta.quiet.address, head);
-  for (const [level, index] of head.slices) {
-    const a = socAddress(2, { level, index });
-    assert.equal(seen.filter((x) => x === a).length, 1, `${level}:${index}`);
-  }
+  once();
+  // A page back into (3, 0) alone, by a new reader: the roles check reads (1, 4)'s descriptor.
+  seen.length = 0;
+  const deep = meta.busy.entries.find((e) => e.block === 330);
+  assert.ok(deep);
+  await reader({ seen }).entries(meta.busy.address, head, { before: deep, limit: 1 });
+  once();
 });
