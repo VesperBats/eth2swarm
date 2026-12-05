@@ -3,7 +3,7 @@
 // (`ethswarm_verify::addr::read`); this file reads what a page of entries needs and chooses
 // the order. Verifying an entry against its block is `verify()`, part 4b.
 
-import { bytes, hex } from './e2s.mjs';
+import { VerifyError, bytes, hex } from './e2s.mjs';
 import { SlicedIndex, searchSorted } from './sliced.mjs';
 import { Missing, readLeaf } from './swarm.mjs';
 
@@ -23,8 +23,8 @@ export const ROLES = Object.freeze({
 
 /** Address records kept, per slice and address, for the next page of the same lookup. */
 const RECORDS_KEPT = 256;
-/** Entries past `limit` that share the last one's block and slot, at most (a publisher could
- * write any number; past these, the next page's `before` skips the rest of them). */
+/** Entries past `limit` that share the last one's block and slot, at most: more is a
+ * publisher's fault (a 64-bit fingerprint collision is rare enough), refused. */
 const SAME_SLOT_KEPT = 16;
 /** Heads whose slices' roles are kept (one or two are live at a time). */
 const HEADS_KEPT = 8;
@@ -183,7 +183,7 @@ export class Addr1 extends SlicedIndex {
    * block, slot }`, exclusive, an entry this method returned, else a `TypeError`) pages back
    * from an entry already shown; `limit` entries (25, at least 1), more only when entries
    * share the last one's block and slot (a fingerprint collision), so that `before` skips
-   * none. `more`: the page is
+   * none: 16 such at most, more is a `VerifyError`. `more`: the page is
    * full and older slices or entries remain (an older slice may hold none). `firstBlock`:
    * where the index starts. `roles`: the bits the index detects, the same in every slice of
    * the head (slices that differ are a `VerifyError`). Slices are read newest first; their
@@ -224,7 +224,10 @@ export class Addr1 extends SlicedIndex {
         // A page ends between two entries of different (block, slot): `before` is exclusive on
         // them, so one that shares the last one's (two records of one fingerprint, the
         // sender and the recipient of a transaction) comes along, past `limit`.
-        if (entries.length >= limit && (entries.length >= limit + SAME_SLOT_KEPT || !sameSlot(e, entries.at(-1)))) {
+        if (entries.length >= limit && sameSlot(e, entries.at(-1)) && entries.length >= limit + SAME_SLOT_KEPT) {
+          throw new VerifyError(`addr1: more than ${SAME_SLOT_KEPT} records of one fingerprint at one slot`);
+        }
+        if (entries.length >= limit && !sameSlot(e, entries.at(-1))) {
           await stream.return();
           return { entries, firstBlock: head.firstBlock, roles, more: true };
         }

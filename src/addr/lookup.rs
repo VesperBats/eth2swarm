@@ -268,14 +268,18 @@ pub async fn lookup(
         ..Default::default()
     };
     // The browser's check (`ethswarm_verify::addr::read`).
-    let roles: Vec<u8> = results.iter().rev().map(|(_, r)| r.2).collect();
-    let roles = if roles.is_empty() {
-        None
-    } else {
-        Some(
-            ethswarm_verify::addr::read::common_roles(&roles)
-                .with_context(|| format!("the head's slices {slices:?}"))?,
-        )
+    let roles: Vec<(usize, u8)> = results.iter().rev().map(|(i, r)| (*i, r.2)).collect();
+    let roles = match roles.first() {
+        None => None,
+        Some(&(newest, first)) => Some(
+            ethswarm_verify::addr::read::common_roles(
+                &roles.iter().map(|r| r.1).collect::<Vec<_>>(),
+            )
+            .with_context(|| {
+                let other = roles.iter().find(|r| r.1 != first).map_or(newest, |r| r.0);
+                format!("slices {:?} and {:?}", slices[newest], slices[other])
+            })?,
+        ),
     };
     // Newest slice first; within a slice, newest entry first.
     for (_, (mut entries, files, _)) in results.into_iter().rev() {

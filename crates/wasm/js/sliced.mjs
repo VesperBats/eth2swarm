@@ -107,9 +107,13 @@ export class SlicedIndex {
   async _slice([level, index], firstUnit, key) {
     const id = `${level}:${index}`;
     let read = this._slices.get(id);
-    if (!read) {
+    if (read) {
+      // Most recently used last: a slice every head keeps is not the first dropped.
+      this._slices.delete(id);
+      this._slices.set(id, read);
+    } else {
       // A reader following new heads meets new slices without end: keep a bounded number,
-      // dropping the oldest read (the current head's are the newest).
+      // dropping the least recently used.
       if (this._slices.size >= SLICES_KEPT) this._slices.delete(this._slices.keys().next().value);
       read = this._soc('slice', { level, index }, `slice:${id}`);
       this._slices.set(id, read);
