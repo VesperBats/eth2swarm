@@ -10,18 +10,23 @@
 //!    first, for every block not published yet;
 //! 2. the update itself as `lc1:optimistic:<signature slot>`.
 //!
-//! So an optimistic record existing means every block it leads to exists: a reader walks
-//! parent hashes down from it and never probes. Tip records are named by hash, so a reorg
-//! leaves the replaced blocks' records where they are and nothing reaches them.
+//! So an optimistic record existing means every block it leads to exists, down to
+//! [`BELOW_FINAL`] blocks below the node's finalized one: a reader walks parent hashes down
+//! from it and never probes. Tip records are named by hash, so a reorg leaves the replaced
+//! blocks' records where they are and nothing reaches them. A head more than [`MAX_WALK`]
+//! blocks above the last tip record (a long stop, finality stalled) is caught up from below,
+//! by number, [`MAX_WALK`] blocks a step, with no optimistic record until the walk from the
+//! head meets them.
 //!
-//! Records are written once. The state file names the last slot published, so a restarted
-//! run never writes a second record for a slot; a tip record is content-determined, and
-//! writing one again stores the same SOC.
+//! Records are written once. The state file names the last slot published, and keeps an
+//! optimistic record saved but not yet put (`pending`), which is put again unchanged, so a
+//! restarted run never writes a second record for a slot; a tip record is
+//! content-determined, and writing one again stores the same SOC.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alloy::eips::{BlockId, BlockNumberOrTag};
 use alloy::primitives::B256;
@@ -50,8 +55,20 @@ const REMEMBER: usize = 512;
 /// down from the head must meet a block they can verify.
 const BELOW_FINAL: u64 = 128;
 
-/// The most blocks one step walks below a head.
+/// The most blocks one step walks below a head, or catches up from below.
 const MAX_WALK: u64 = 384;
+
+/// How often the light client may be started again after an update it cannot check.
+const RESTART_EVERY: Duration = Duration::from_secs(60);
+
+/// Tries to put a saved optimistic record again before it is given up (about a minute).
+const PENDING_TRIES: u32 = 30;
+
+/// Failures counted across steps.
+#[derive(Default)]
+struct Tries {
+    pending: u32,
+}
 
 pub struct HeadArgs {
     pub state: PathBuf,
@@ -114,8 +131,8 @@ fn save(dir: &Path, s: &State) -> Result<()> {
 struct Client {
     spec: ChainSpec,
     verifier: Verifier,
-    /// When it was started.
-    started: std::time::SystemTime,
+    /// When a start was last tried, this one's or a failed one's after it.
+    tried: Instant,
 }
 
 impl Client {
@@ -140,7 +157,7 @@ impl Client {
         Ok(Client {
             spec: spec.clone(),
             verifier,
-            started: std::time::SystemTime::now(),
+            tried: Instant::now(),
         })
     }
 }
@@ -155,19 +172,24 @@ struct Tip {
 }
 
 /// Block `number` with its receipts, if the node's block of that number has hash `hash`
-/// (else `None`: the node is behind, or on another branch, and the next update tells).
-async fn tip<P: Provider>(provider: &P, number: u64, hash: B256) -> Result<Option<Tip>> {
+/// (any hash when `None`; else `None` is returned: the node is behind, or on another
+/// branch, and the next update tells).
+async fn tip<P: Provider>(provider: &P, number: u64, hash: Option<B256>) -> Result<Option<Tip>> {
     let quick = provider
         .get_block_by_number(BlockNumberOrTag::Number(number))
         .await
         .with_context(|| format!("querying block {number}"))?;
-    if quick.is_none_or(|b| b.header.hash != hash) {
+    let Some(quick) = quick else {
+        return Ok(None);
+    };
+    if hash.is_some_and(|h| quick.header.hash != h) {
         return Ok(None);
     }
     let b = crate::chain::fetch_verified_block(provider, number).await?;
-    if b.hash != hash {
+    if b.hash != quick.header.hash {
         return Ok(None);
     }
+    let hash = b.hash;
     ensure!(b.aura.is_none(), "block {number} is sealed by AuRa");
     let rs = provider
         .get_block_receipts(BlockId::hash(hash))
@@ -248,6 +270,7 @@ pub async fn cli<P: Provider + Clone + 'static>(
     );
     let mut client = Client::start(&beacon, &spec).await?;
     tracing::info!(%owner, chain_id, last_slot = ?state.last_slot, "head: following");
+    let mut tries = Tries::default();
     let mut tick = tokio::time::interval(args.poll);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -258,7 +281,17 @@ pub async fn cli<P: Provider + Clone + 'static>(
                 return Ok(());
             }
         }
-        if let Err(e) = step(provider, &beacon, &mut client, &sink, &args, &mut state).await {
+        if let Err(e) = step(
+            provider,
+            &beacon,
+            &mut client,
+            &sink,
+            &args,
+            &mut state,
+            &mut tries,
+        )
+        .await
+        {
             // A failed step publishes nothing it has not saved; the next tick tries again.
             tracing::warn!("head: {e:#}");
         }
@@ -272,11 +305,24 @@ async fn step<P: Provider>(
     sink: &Sink,
     args: &HeadArgs,
     state: &mut State,
+    tries: &mut Tries,
 ) -> Result<()> {
     if let Some((id, payload)) = state.pending.clone() {
-        sink.put_record(id, payload.to_vec())
-            .await
-            .context("putting the saved optimistic record again")?;
+        let slot = state.last_slot.unwrap_or_default();
+        match sink.put_record(id, payload.to_vec()).await {
+            Ok(()) => tries.pending = 0,
+            Err(e) if tries.pending + 1 < PENDING_TRIES => {
+                tries.pending += 1;
+                return Err(e.context(format!(
+                    "putting the saved optimistic record of slot {slot} again (try {})",
+                    tries.pending
+                )));
+            }
+            Err(e) => {
+                tracing::error!("head: the optimistic record of slot {slot} is lost: {e:#}");
+                tries.pending = 0;
+            }
+        }
         state.pending = None;
         save(&args.state, state)?;
     }
@@ -292,26 +338,18 @@ async fn step<P: Provider>(
         .spec
         .slot_at(now)
         .context("the clock is before genesis")?;
-    // A signature slot in a period whose committee the client does not know: start again
-    // from the node's finalized block (and the update of its period, which names the
-    // next committee). At most once a minute, so a node that cannot serve it yet (finality
-    // stalled more than a period, an update not served) is asked again, not hammered.
-    let knows = client.verifier.period() + u64::from(client.verifier.knows_next_committee());
-    if client.spec.period_of(s) > knows {
-        if client
-            .started
-            .elapsed()
-            .is_ok_and(|e| e < Duration::from_secs(60))
-        {
-            anyhow::bail!(
-                "slot {s} is signed in period {}, the light client knows up to {knows}: \
-                 starting it again within a minute",
-                client.spec.period_of(s)
-            );
-        }
+    // An update the client cannot check (a period past the committees it knows, a store
+    // the node's newer finality left behind): start it again from the node's finalized
+    // block and the update of its period, which names the next committee, and check once
+    // more. At most once a minute, failed starts included, so a node that cannot serve them
+    // yet (finality stalled, an update not served) is asked again, not hammered.
+    let mut checked = client.verifier.check_optimistic(s, now_slot, &ssz);
+    if checked.is_err() && client.tried.elapsed() >= RESTART_EVERY {
+        client.tried = Instant::now();
         *client = Client::start(beacon, &client.spec).await?;
+        checked = client.verifier.check_optimistic(s, now_slot, &ssz);
     }
-    let o = client.verifier.check_optimistic(s, now_slot, &ssz)?;
+    let o = checked?;
     let (Some(number), hash) = o.execution else {
         anyhow::bail!("the optimistic update of slot {s} names no block number (Gloas)");
     };
@@ -323,16 +361,22 @@ async fn step<P: Provider>(
         .number;
 
     // Down from the head to a block already published, or `BELOW_FINAL` below the
-    // finalized one.
+    // finalized one. Further than `MAX_WALK`: caught up from below instead (`catch_up`).
+    let floor = finalized.saturating_sub(BELOW_FINAL);
+    let base = state.tips.back().copied().filter(|(n, _)| *n >= floor);
+    let from = base.map_or(floor, |(n, _)| n);
+    if number > from + MAX_WALK {
+        return catch_up(provider, sink, args, state, from, base.map(|(_, h)| h)).await;
+    }
     let mut chain = Vec::new();
     let (mut n, mut h) = (number, hash);
-    // Never more than `MAX_WALK` blocks: a head far above finality (finality stalled, or a
-    // long stop) gets its newest blocks, and readers walk as far as tip records go.
-    let bottom = finalized
-        .saturating_sub(BELOW_FINAL)
-        .max(number.saturating_sub(MAX_WALK));
-    while n > bottom && !state.has(&h) {
-        let Some(t) = tip(provider, n, h).await? else {
+    while n > floor && !state.has(&h) {
+        ensure!(
+            number - n < 2 * MAX_WALK,
+            "the head {number} does not meet the blocks published below it (a reorg deeper \
+             than {MAX_WALK} blocks?)"
+        );
+        let Some(t) = tip(provider, n, Some(h)).await? else {
             tracing::debug!(n, %h, "head: the execution node does not have it yet");
             return Ok(());
         };
@@ -344,24 +388,7 @@ async fn step<P: Provider>(
     // Oldest first: a tip record only after its parent's, and all before the optimistic
     // record that leads to them.
     for t in chain.into_iter().rev() {
-        let mut w = sink.writer(sink.stamp(None).await?);
-        w.put(Object::File {
-            reference: t.record.body_ref,
-            data: t.body,
-        })
-        .await?;
-        w.put(Object::File {
-            reference: t.record.receipts_ref,
-            data: t.receipts,
-        })
-        .await?;
-        w.finish().await?;
-        sink.put_record(tip_id(state.chain_id, &t.hash), t.record.encode()?)
-            .await?;
-        state.tips.push_back((t.number, t.hash));
-        while state.tips.len() > REMEMBER {
-            state.tips.pop_front();
-        }
+        put_tip(sink, state, t).await?;
     }
     let p = Publication::new(&client.spec, Kind::Optimistic, s, o.attested.slot, &ssz)?;
     ensure!(
@@ -382,6 +409,64 @@ async fn step<P: Provider>(
         signers = o.participants,
         behind = now_slot.saturating_sub(s),
         "head: published"
+    );
+    Ok(())
+}
+
+/// Stores a block's body and receipts, then its tip record, and remembers it.
+async fn put_tip(sink: &Sink, state: &mut State, t: Tip) -> Result<()> {
+    let mut w = sink.writer(sink.stamp(None).await?);
+    w.put(Object::File {
+        reference: t.record.body_ref,
+        data: t.body,
+    })
+    .await?;
+    w.put(Object::File {
+        reference: t.record.receipts_ref,
+        data: t.receipts,
+    })
+    .await?;
+    w.finish().await?;
+    sink.put_record(tip_id(state.chain_id, &t.hash), t.record.encode()?)
+        .await?;
+    state.tips.push_back((t.number, t.hash));
+    while state.tips.len() > REMEMBER {
+        state.tips.pop_front();
+    }
+    Ok(())
+}
+
+/// Tip records for the `MAX_WALK` blocks after `from`, by number, each the child of the one
+/// before (of `parent`, the hash of `from`, when known), and no optimistic record: the
+/// head is too far above to walk down to them in one step. A later step goes on from the
+/// last of them, and the walk down from the head meets them once they are close.
+async fn catch_up<P: Provider>(
+    provider: &P,
+    sink: &Sink,
+    args: &HeadArgs,
+    state: &mut State,
+    from: u64,
+    mut parent: Option<B256>,
+) -> Result<()> {
+    for n in from + 1..=from + MAX_WALK {
+        let Some(t) = tip(provider, n, None).await? else {
+            break;
+        };
+        if let Some(p) = parent
+            && t.record.header.parent_hash != p
+        {
+            // A reorg under the last tip: the next step starts below finality again.
+            state.tips.clear();
+            save(&args.state, state)?;
+            anyhow::bail!("block {n} is not the child of the last tip record: starting again");
+        }
+        parent = Some(t.hash);
+        put_tip(sink, state, t).await?;
+    }
+    save(&args.state, state)?;
+    tracing::info!(
+        to = state.tips.back().map(|(n, _)| *n),
+        "head: catching up below the head"
     );
     Ok(())
 }

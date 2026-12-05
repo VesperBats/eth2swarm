@@ -111,9 +111,12 @@ participation (for example 498 of 512) and refuses fewer than two thirds.
   about two chunks a block (the tip record and the optimistic record), about 14,400 a day.
 - **Publisher:** `ethswarm head` (`src/head.rs`) asks the beacon node for
   `/eth/v1/beacon/light_client/optimistic_update` every two seconds, checks each new update
-  with its own light client (started from the node's finalized block, and again at a new
-  period), fetches the blocks from the one it names down to the finalized one, each by
-  number and kept only if its hash is the one walked to, and publishes in the order above.
+  with its own light client (started from the node's finalized block and the update of
+  its period; started again, at most once a minute, when it cannot check an update),
+  fetches the blocks from the one it names down to the last block it published (at most
+  128 below the finalized one), each by number and kept only if its hash is the one walked
+  to, and publishes in the order above. A head more than 384 blocks above them (a long
+  stop) is caught up from below, 384 blocks a step, before the next optimistic record.
   The slot is saved in its state file (`head.json`) before the optimistic record is put, so
   a restart never writes a second record for a slot. Measured on bee-factory on 2026-12-05:
   every record is published in the slot it was signed in, so the head the app sees is one
