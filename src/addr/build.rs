@@ -204,8 +204,12 @@ pub struct Built {
     pub paged: u32,
 }
 
-/// Where the sort runs of one slice go: a directory of its own, removed when dropped.
-struct TempDir(PathBuf);
+/// Where the sort runs of one slice go: a directory of its own, removed when dropped unless
+/// a checkpoint keeps it for a later run ([`SliceBuilder::checkpoint`]).
+struct TempDir {
+    path: PathBuf,
+    keep: bool,
+}
 
 impl TempDir {
     fn new(parent: &Path, slice: SliceId) -> Result<Self> {
@@ -219,13 +223,33 @@ impl TempDir {
         ));
         // `create_dir`, not `create_dir_all`: a path that is already there is not ours.
         std::fs::create_dir(&path).with_context(|| format!("creating {}", path.display()))?;
-        Ok(Self(path))
+        Ok(Self { path, keep: false })
     }
+}
+
+/// Whether `name` is one [`TempDir::new`] makes: `slice-<level>-<index>-<pid>-<n>`.
+pub fn is_slice_dir_name(name: &str) -> bool {
+    name.strip_prefix("slice-").is_some_and(|rest| {
+        let parts: Vec<&str> = rest.split('-').collect();
+        parts.len() == 4 && parts.iter().all(|p| p.parse::<u64>().is_ok())
+    })
+}
+
+/// Whether `path` is a slice directory of the builder ([`is_slice_dir_name`]), a directory and
+/// not a link to one.
+pub fn is_slice_dir(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(is_slice_dir_name)
+        && path.is_dir()
+        && !path.is_symlink()
 }
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if !self.keep {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
     }
 }
 
@@ -240,6 +264,8 @@ pub struct SliceBuilder {
     tmp_parent: PathBuf,
     tmp: Option<TempDir>,
     runs: Vec<PathBuf>,
+    /// How many of `runs` a checkpoint has synced to disk.
+    synced: usize,
     cancel: Arc<AtomicBool>,
     /// Spill files above this many bytes are handed out as chunks ([`STREAM_FILE`]).
     stream_file: usize,
@@ -288,6 +314,7 @@ impl SliceBuilder {
             tmp_parent: tmp_parent.to_path_buf(),
             tmp: None,
             runs: Vec::new(),
+            synced: 0,
             stream_file: STREAM_FILE,
             cancel: Arc::new(AtomicBool::new(false)),
         })
@@ -346,13 +373,109 @@ impl SliceBuilder {
         Ok(())
     }
 
+    /// Makes what was pushed so far survive this builder: the buffer is written as a run, every
+    /// run and the directory are synced, and the directory is kept when the builder is dropped
+    /// (until [`finish`](Self::finish) starts, which reads the runs up). Returns the directory
+    /// and the runs' file names and lengths, for [`resume`](Self::resume) in a later run.
+    pub fn checkpoint(&mut self) -> Result<(PathBuf, Vec<(String, u64)>)> {
+        if !self.buf.is_empty() {
+            self.spill_run()?;
+        }
+        if self.tmp.is_none() {
+            self.tmp = Some(TempDir::new(&self.tmp_parent, self.slice)?);
+        }
+        for path in &self.runs[self.synced..] {
+            File::open(path)
+                .and_then(|f| f.sync_all())
+                .with_context(|| format!("syncing {}", path.display()))?;
+        }
+        self.synced = self.runs.len();
+        let tmp = self.tmp.as_mut().expect("created above");
+        File::open(&tmp.path)
+            .and_then(|d| d.sync_all())
+            .with_context(|| format!("syncing {}", tmp.path.display()))?;
+        if !tmp.keep {
+            // The directory's own entry, once: the checkpoint file names it.
+            File::open(&self.tmp_parent)
+                .and_then(|d| d.sync_all())
+                .with_context(|| format!("syncing {}", self.tmp_parent.display()))?;
+        }
+        tmp.keep = true;
+        let names = self
+            .runs
+            .iter()
+            .map(|p| {
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_owned)
+                    .context("a run without a file name")?;
+                let len = std::fs::metadata(p)
+                    .with_context(|| format!("checkpoint run {}", p.display()))?
+                    .len();
+                Ok((name, len))
+            })
+            .collect::<Result<_>>()?;
+        Ok((tmp.path.clone(), names))
+    }
+
+    /// A builder for slice `slice` (as [`new`](Self::new)) that continues a
+    /// [`checkpoint`](Self::checkpoint): the runs `runs` (file names and lengths) in `dir` hold
+    /// what was pushed before it, and become this builder's. The directory stays kept until
+    /// [`finish`](Self::finish) starts. Refused if a run is missing or not its recorded length.
+    pub fn resume(
+        slice: SliceId,
+        first_unit: u64,
+        roles: u8,
+        tmp_parent: &Path,
+        buffer_bytes: usize,
+        dir: &Path,
+        runs: &[(String, u64)],
+    ) -> Result<Self> {
+        let mut b = Self::new(slice, first_unit, roles, tmp_parent, buffer_bytes)?;
+        ensure!(
+            dir.parent() == Some(tmp_parent) && is_slice_dir(dir),
+            "checkpoint directory {} is not a builder's slice directory in {}",
+            dir.display(),
+            tmp_parent.display()
+        );
+        for (i, (name, want)) in runs.iter().enumerate() {
+            // `run-0`, `run-1`, … in order: the next run is written as `run-<count>`.
+            ensure!(
+                *name == format!("run-{i}"),
+                "checkpoint run {name:?} is not run-{i}"
+            );
+            let path = dir.join(name);
+            let len = std::fs::metadata(&path)
+                .with_context(|| format!("checkpoint run {}", path.display()))?
+                .len();
+            ensure!(
+                len == *want,
+                "checkpoint run {} holds {len} bytes, the checkpoint says {want}",
+                path.display()
+            );
+            ensure!(
+                len % ITEM as u64 == 0,
+                "checkpoint run {} holds {len} bytes, not whole items",
+                path.display()
+            );
+            b.runs.push(path);
+        }
+        b.synced = b.runs.len();
+        b.tmp = Some(TempDir {
+            path: dir.to_path_buf(),
+            keep: true,
+        });
+        Ok(b)
+    }
+
     /// Sorts the buffer and writes it to disk as a run.
     fn spill_run(&mut self) -> Result<()> {
         self.buf.sort_unstable();
         if self.tmp.is_none() {
             self.tmp = Some(TempDir::new(&self.tmp_parent, self.slice)?);
         }
-        let dir = &self.tmp.as_ref().expect("created above").0;
+        let dir = &self.tmp.as_ref().expect("created above").path;
         let path = dir.join(format!("run-{}", self.runs.len()));
         write_run(&path, &self.buf)?;
         self.runs.push(path);
@@ -369,6 +492,10 @@ impl SliceBuilder {
         force_buckets: Option<u32>,
         emit: &mut dyn FnMut(Output) -> Result<()>,
     ) -> Result<Built> {
+        // The runs are read up and merged from here on: a checkpoint of them no longer holds.
+        if let Some(t) = self.tmp.as_mut() {
+            t.keep = false;
+        }
         let mut source = if self.runs.is_empty() {
             self.buf.sort_unstable();
             Source::Memory(std::mem::take(&mut self.buf).into_iter())
@@ -378,7 +505,7 @@ impl SliceBuilder {
             }
             // From here on only the runs are read: give the buffer back.
             self.buf = Vec::new();
-            let dir = self.tmp.as_ref().expect("runs were written").0.clone();
+            let dir = self.tmp.as_ref().expect("runs were written").path.clone();
             Source::Runs(Merge::open(
                 &dir,
                 std::mem::take(&mut self.runs),
@@ -393,7 +520,7 @@ impl SliceBuilder {
         let mut spool = match &self.tmp {
             None => Spool::Memory(Vec::new()),
             Some(t) => {
-                let path = t.0.join("records");
+                let path = t.path.join("records");
                 Spool::File(
                     BufWriter::with_capacity(1 << 20, File::create(&path)?),
                     path,
@@ -756,6 +883,133 @@ mod tests {
             })
             .unwrap();
         (built, buckets, files, chunks)
+    }
+
+    /// Every output of `b`'s build, in order, and its descriptor.
+    fn outputs(b: SliceBuilder) -> (Built, Vec<(u8, B256, Vec<u8>)>) {
+        let mut out = Vec::new();
+        let built = b
+            .finish(B256::ZERO, None, &mut |o| {
+                out.push(match o {
+                    Output::File(r, f) => (0, r, f),
+                    Output::Chunk(a, w) => (1, a, w),
+                    Output::Bucket(k, p) => (2, B256::with_last_byte(k as u8), p),
+                });
+                Ok(())
+            })
+            .unwrap();
+        (built, out)
+    }
+
+    /// Appearances in slice (0, 1) (blocks 64..=127) over a few addresses, many of them.
+    fn many_appearances() -> Vec<Appearance> {
+        (0..5000u64)
+            .map(|i| Appearance {
+                block: 64 + i % 64,
+                slot: (i % 7) as u32 + 1,
+                address: Address::with_last_byte((i % 13) as u8 + 1),
+                roles: 1 << (i % 3),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_build_continued_from_a_checkpoint_equals_one_in_a_single_go() {
+        let parent = std::env::temp_dir().join(format!("a1-checkpoint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        std::fs::create_dir_all(&parent).unwrap();
+        let apps = many_appearances();
+        // A small buffer: runs on disk before and after the checkpoint.
+        let buffer = 700 * ITEM;
+        let mut whole = SliceBuilder::new((0, 1), 0, 0xdf, &parent, buffer).unwrap();
+        for a in &apps {
+            whole.push(a).unwrap();
+        }
+        let (want_built, want) = outputs(whole);
+
+        let mut first = SliceBuilder::new((0, 1), 0, 0xdf, &parent, buffer).unwrap();
+        for a in &apps[..2345] {
+            first.push(a).unwrap();
+        }
+        let (dir, runs) = first.checkpoint().unwrap();
+        assert!(
+            runs.len() >= 3,
+            "the buffer was written as a run too: {runs:?}"
+        );
+        // A failure: the builder is dropped, its runs stay for the next run.
+        drop(first);
+        assert!(dir.is_dir(), "a checkpoint's runs outlive their builder");
+        let mut second =
+            SliceBuilder::resume((0, 1), 0, 0xdf, &parent, buffer, &dir, &runs).unwrap();
+        for a in &apps[2345..] {
+            second.push(a).unwrap();
+        }
+        let (built, got) = outputs(second);
+        assert_eq!(built.record.encode(), want_built.record.encode());
+        assert_eq!(got, want);
+        assert!(
+            !dir.exists(),
+            "a finished build removes the checkpoint's runs"
+        );
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn a_checkpoint_with_a_missing_or_partial_run_is_refused() {
+        let parent = std::env::temp_dir().join(format!("a1-checkpoint-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        std::fs::create_dir_all(&parent).unwrap();
+        let mut b = SliceBuilder::new((0, 1), 0, 0xdf, &parent, 1 << 20).unwrap();
+        for a in &many_appearances()[..100] {
+            b.push(a).unwrap();
+        }
+        let (dir, runs) = b.checkpoint().unwrap();
+        drop(b);
+        let resume = |runs: &[(String, u64)]| {
+            SliceBuilder::resume((0, 1), 0, 0xdf, &parent, 1 << 20, &dir, runs).map(|_| ())
+        };
+        assert!(resume(&runs).is_ok());
+        assert!(
+            resume(&[("run-9".to_string(), 0)]).is_err(),
+            "a run out of name order"
+        );
+        assert!(
+            resume(&[("../x".to_string(), 0)]).is_err(),
+            "not a run name"
+        );
+        // A second run listed but not there.
+        assert!(
+            resume(&[runs[0].clone(), ("run-1".to_string(), ITEM as u64)]).is_err(),
+            "a listed run that is missing"
+        );
+        // A run the checkpoint lists, deleted.
+        let first = dir.join(&runs[0].0);
+        let kept = std::fs::read(&first).unwrap();
+        std::fs::remove_file(&first).unwrap();
+        assert!(resume(&runs).is_err(), "a listed run deleted");
+        std::fs::write(&first, &kept).unwrap();
+        assert!(resume(&runs).is_ok());
+        let mut twice = runs.clone();
+        twice.push(runs[0].clone());
+        assert!(resume(&twice).is_err(), "a run listed twice");
+        let run = dir.join(&runs[0].0);
+        let len = runs[0].1;
+        let cut = |to| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&run)
+                .unwrap()
+                .set_len(to)
+                .unwrap()
+        };
+        cut(len - ITEM as u64);
+        assert!(resume(&runs).is_err(), "a run cut by whole items");
+        cut(len - 1);
+        assert!(resume(&runs).is_err(), "a run cut mid-item");
+        // Runs from elsewhere than the sort directory are not taken.
+        let other = std::env::temp_dir();
+        assert!(SliceBuilder::resume((0, 1), 0, 0xdf, &other, 1 << 20, &dir, &runs).is_err());
+        let _ = std::fs::remove_dir_all(&parent);
     }
 
     /// The bytes below `r` among `chunks` (wire form), walking the tree as a reader does.

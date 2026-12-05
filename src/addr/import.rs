@@ -22,7 +22,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
-use super::build::{Output, STREAM_FILE, SliceBuilder};
+use super::build::{Output, STREAM_FILE, SliceBuilder, is_slice_dir, is_slice_dir_name};
 use super::detect::role;
 use super::export::{self, ExportLog, ExportMeta};
 use super::fetch::{Traces, fetch_appearances};
@@ -38,6 +38,94 @@ use crate::swarm::{bee::Bee, soc};
 
 /// Name of the state file in the state directory.
 pub const STATE_FILE: &str = "addr-import.json";
+/// A backfill slice's progress while its blocks are fetched ([`SliceCheckpoint`]), next to
+/// [`STATE_FILE`].
+pub const CHECKPOINT_FILE: &str = "addr-import-slice.json";
+
+/// The [`SliceCheckpoint`] format: its runs are items of [`super::build`]'s layout, detected by
+/// this build's rules. Bumped whenever either changes, so that no slice mixes runs of two.
+pub const CHECKPOINT_VERSION: u32 = 1;
+
+/// How far the fetch of a backfill slice got, written every `--checkpoint-minutes` while its
+/// blocks are fetched (hours for a top-level slice): a run after a failure continues the slice
+/// from `next_block` with the sort runs in `dir` instead of fetching it again from its start.
+/// Removed when the slice's build starts (it reads the runs up): it covers the fetch only. It
+/// holds only for the slice the backfill continues with; any other one is dropped.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SliceCheckpoint {
+    /// [`CHECKPOINT_VERSION`] when written; any other is dropped.
+    pub version: u32,
+    pub slice: SliceId,
+    /// The first block not yet in the runs.
+    pub next_block: u64,
+    /// The parent of the slice's first block, checked against the published one as before.
+    pub first_parent: B256,
+    /// Hash and timestamp of block `next_block - 1`: the parent the next block must name.
+    pub last_hash: B256,
+    pub last_timestamp: u64,
+    /// The sort runs: the name of a directory in this run's sort directory, and the runs in it
+    /// (file name and length in bytes, each checked on resume).
+    pub dir: String,
+    pub runs: Vec<(String, u64)>,
+}
+
+impl SliceCheckpoint {
+    /// The checkpoint in state directory `dir`, if there is one. It only spares fetching
+    /// blocks again: one that does not parse is dropped with a warning. A failed read stops
+    /// the run (dropping the checkpoint then would throw its runs away over a passing error).
+    pub fn load(dir: &Path) -> Result<Option<Self>> {
+        let path = dir.join(CHECKPOINT_FILE);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        let cp: Self = match serde_json::from_slice(&bytes) {
+            Ok(cp) => cp,
+            Err(e) => {
+                tracing::warn!("ignoring the slice checkpoint {}: {e}", path.display());
+                return Ok(None);
+            }
+        };
+        if cp.version != CHECKPOINT_VERSION {
+            tracing::warn!(
+                "ignoring the slice checkpoint {}: format {}, this build writes {}",
+                path.display(),
+                cp.version,
+                CHECKPOINT_VERSION
+            );
+            return Ok(None);
+        }
+        Ok(Some(cp))
+    }
+
+    /// Written durably, like the state ([`write_atomic`]).
+    fn save(&self, path: &Path) -> Result<()> {
+        write_atomic(path, &serde_json::to_vec_pretty(self)?)
+    }
+}
+
+/// Removes the checkpoint file `path` and its runs' directory `name` in the sort directory
+/// `sort_dir` (only if it is one of the builder's).
+fn drop_checkpoint(path: &Path, name: &str, sort_dir: &Path) -> Result<()> {
+    remove_checkpoint(path)?;
+    let runs = sort_dir.join(name);
+    // The name check first: a `name` with `/` or `..` whose last part looks like a slice
+    // directory must not reach outside the sort directory.
+    if is_slice_dir_name(name) && is_slice_dir(&runs) {
+        std::fs::remove_dir_all(&runs).with_context(|| format!("removing {}", runs.display()))?;
+    }
+    Ok(())
+}
+
+/// Removes the checkpoint file `path`, if there is one.
+fn remove_checkpoint(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("removing {}", path.display())),
+    }
+}
 
 /// What publishing the unit that completes `n` units requires.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,9 +363,10 @@ impl StateLock {
 }
 
 /// Test hook: `ETH2SWARM_ADDR_FAILPOINT=before-head-upload` or `after-head-upload` makes a run
-/// stop around a head upload, `backfill-slice` after a backfill's next slice is saved and
-/// `backfill-slice-unsaved` after it is written but before it is saved, as a crash would (used
-/// by `scripts/e2e-bee-factory.sh`).
+/// stop around a head upload, `backfill-slice` after a backfill's next slice is saved,
+/// `backfill-slice-unsaved` after it is written but before it is saved, and `slice-checkpoint`
+/// after the first checkpoint of a slice that holds a run is written, as a crash would (used by
+/// `scripts/e2e-bee-factory.sh`).
 fn failpoint(name: &str) -> Result<()> {
     match std::env::var("ETH2SWARM_ADDR_FAILPOINT") {
         Ok(v) if v == name => bail!("failpoint {name}"),
@@ -319,6 +408,9 @@ pub struct ImportOptions {
     pub sort_dir: Option<PathBuf>,
     /// Bytes of one sort buffer.
     pub sort_buffer: usize,
+    /// How often a backfill slice saves how far its fetch got ([`SliceCheckpoint`]); `None`:
+    /// never (a failure then fetches the slice again from its start).
+    pub checkpoint_every: Option<std::time::Duration>,
 }
 
 /// Where the importer's records go: a Bee node, or an export directory's log, written in
@@ -357,6 +449,10 @@ struct Ctx<P> {
     sort_buffer: usize,
     /// Spill files above this many bytes are uploaded chunk by chunk as they are written.
     stream_file: usize,
+    /// For backfill slices: the checkpoint file, continued from whatever the setting, and
+    /// how often it is written (`None`: never).
+    checkpoint_file: PathBuf,
+    checkpoint_every: Option<std::time::Duration>,
 }
 
 /// Sets a build's cancel flag when dropped.
@@ -390,12 +486,17 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
     /// checked before anything is published. `head_units` is the head's unit count when the
     /// slice is written: with the slice's grid position, it fixes how long its records must
     /// live ([`stamps::life_units`]).
+    ///
+    /// A backfill slice (`checkpointed`) writes a [`SliceCheckpoint`] as its blocks are
+    /// fetched, and continues from `resume`, one for this slice, instead of its first block.
     async fn publish(
         &self,
         slice: SliceId,
         parent: Option<B256>,
         end: Option<B256>,
         head_units: u64,
+        checkpointed: bool,
+        resume: Option<SliceCheckpoint>,
     ) -> Result<Published> {
         check_level(slice, self.first_unit, self.max_level)?;
         let life = stamps::life_units(slice, head_units);
@@ -403,27 +504,103 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         // fetched (hours, for a large slice): its TTL is then as current as it can be.
         let mut batch: Option<B256> = None;
         let (level, index) = slice;
-        let mut builder = SliceBuilder::new(
-            slice,
-            self.first_unit,
-            role::mask(self.traces.detects()),
-            &self.sort_dir,
-            self.sort_buffer,
-        )?
-        .with_stream_file(self.stream_file);
+        let roles = role::mask(self.traces.detects());
         let (first, last) = (
             held_first_block(level, index, self.first_unit),
             last_block(level, index),
         );
+        let path = &self.checkpoint_file;
+        // Written only for a backfill slice, and only with an interval set.
+        let every = self.checkpoint_every.filter(|_| checkpointed);
+        // A checkpoint that cannot be continued (its runs gone or damaged, another slice) is
+        // dropped, and the slice is fetched from its start: it only ever spares work.
+        let mut resumed = None;
+        if let Some(cp) = resume.filter(|_| checkpointed) {
+            let usable = if cp.slice == slice && (first + 1..=last + 1).contains(&cp.next_block) {
+                SliceBuilder::resume(
+                    slice,
+                    self.first_unit,
+                    roles,
+                    &self.sort_dir,
+                    self.sort_buffer,
+                    &self.sort_dir.join(&cp.dir),
+                    &cp.runs,
+                )
+            } else {
+                Err(anyhow::anyhow!(
+                    "it is of slice {:?} at block {}, not of slice ({level}, {index}), blocks \
+                     {first}..={last}",
+                    cp.slice,
+                    cp.next_block
+                ))
+            };
+            match usable {
+                Ok(b) => {
+                    info!(
+                        level,
+                        index,
+                        next_block = cp.next_block,
+                        runs = cp.runs.len(),
+                        "continuing the slice from its checkpoint"
+                    );
+                    resumed = Some((cp, b));
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "fetching slice ({level}, {index}) from its start, not from the \
+                         checkpoint {}: {e:#} (its runs are looked for in this run's sort \
+                         directory {}: one an earlier run left in another is not removed)",
+                        path.display(),
+                        self.sort_dir.display()
+                    );
+                    if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
+                        tracing::warn!("dropping the slice checkpoint {}: {e:#}", path.display());
+                    }
+                }
+            }
+        }
+        let (resume, builder) = match resumed {
+            Some((cp, b)) => (Some(cp), b),
+            None => (
+                None,
+                SliceBuilder::new(
+                    slice,
+                    self.first_unit,
+                    roles,
+                    &self.sort_dir,
+                    self.sort_buffer,
+                )?,
+            ),
+        };
+        let mut builder = builder.with_stream_file(self.stream_file);
         // However publishing ends, a build still running stops at its next look.
         let _cancel = CancelOnDrop(builder.cancel_flag());
-        let (mut first_parent, mut last_hash, mut last_timestamp) = (None, B256::ZERO, 0);
-        fetch_appearances(
+        let (mut first_parent, mut last_hash, mut last_timestamp) = match &resume {
+            Some(cp) => (Some(cp.first_parent), cp.last_hash, cp.last_timestamp),
+            None => (None, B256::ZERO, 0),
+        };
+        // The first block fetched after a checkpoint must continue the block it ends with
+        // (the fetch checks every later one).
+        let mut continues = resume.as_ref().map(|cp| cp.last_hash);
+        let from = resume.as_ref().map_or(first, |cp| cp.next_block);
+        let mut since = std::time::Instant::now();
+        let mut broken = false;
+        let fetched = fetch_appearances(
             &self.provider,
-            first..=last,
+            from..=last,
             &self.traces,
             self.concurrency,
             |b| {
+                if let Some(prev) = continues.take() {
+                    broken = b.parent_hash != prev;
+                    ensure!(
+                        !broken,
+                        "block {}: parent {} is not {prev}, where the checkpoint of slice \
+                         ({level}, {index}) ends (reorg or another chain?)",
+                        b.number,
+                        b.parent_hash
+                    );
+                }
                 first_parent.get_or_insert(b.parent_hash);
                 last_hash = b.hash;
                 last_timestamp = b.timestamp;
@@ -434,24 +611,111 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                     } else {
                         builder.push(a)
                     }
-                })
+                })?;
+                // Between blocks only: the runs then hold every block up to this one whole.
+                if let Some(every) = every
+                    && b.number < last
+                    && since.elapsed() >= every
+                {
+                    let runs = tokio::task::block_in_place(|| {
+                        let (dir, runs) = builder.checkpoint()?;
+                        let dir = dir
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .context("a slice directory without a name")?
+                            .to_owned();
+                        let n = runs.len();
+                        SliceCheckpoint {
+                            version: CHECKPOINT_VERSION,
+                            slice,
+                            next_block: b.number + 1,
+                            first_parent: first_parent.expect("set by this block"),
+                            last_hash,
+                            last_timestamp,
+                            dir,
+                            runs,
+                        }
+                        .save(path)
+                        .map(|()| n)
+                    })?;
+                    info!(
+                        level,
+                        index,
+                        next_block = b.number + 1,
+                        runs,
+                        "slice checkpoint"
+                    );
+                    // The first checkpoint that holds a run (a block without appearances, as a
+                    // dev chain's genesis, leaves none).
+                    if runs > 0 {
+                        failpoint("slice-checkpoint")?;
+                    }
+                    since = std::time::Instant::now();
+                }
+                Ok(())
             },
         )
-        .await?;
-        if let (Some(expected), Some(got)) = (parent, first_parent) {
-            ensure!(
-                got == expected,
-                "slice ({level}, {index}): block {first}'s parent is {got}, not the published \
-                 {expected} (reorg or another chain?)"
-            );
+        .await;
+        match (broken, &resume) {
+            // The checkpoint's chain is not the node's: the next run starts the slice over. A
+            // failure to remove it must not hide why, nor leave the next run to fail alike.
+            (true, Some(cp)) => {
+                if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
+                    fetched.with_context(|| {
+                        format!(
+                            "the slice checkpoint {} could not be dropped ({e:#}): delete it, \
+                             and the next run fetches the slice from its start",
+                            path.display()
+                        )
+                    })?;
+                } else {
+                    fetched?;
+                }
+            }
+            _ => fetched?,
         }
-        if let Some(end) = end {
-            ensure!(
-                last_hash == end,
-                "slice ({level}, {index}) ends in block {last_hash}, not the published {end}"
-            );
+        let linked = (|| {
+            if let (Some(expected), Some(got)) = (parent, first_parent) {
+                ensure!(
+                    got == expected,
+                    "slice ({level}, {index}): block {first}'s parent is {got}, not the \
+                     published {expected} (reorg or another chain?)"
+                );
+            }
+            if let Some(end) = end {
+                ensure!(
+                    last_hash == end,
+                    "slice ({level}, {index}) ends in block {last_hash}, not the published {end}"
+                );
+            }
+            Ok(())
+        })();
+        // A resumed slice that does not link up took its first parent from its checkpoint,
+        // which may hold blocks of the wrong chain: the next run fetches it from its start (if
+        // the node agrees with the checkpoint, that run keeps failing on its own fetch).
+        if let Err(e) = linked {
+            let Some(cp) = resume.filter(|_| checkpointed) else {
+                return Err(e);
+            };
+            return Err(match drop_checkpoint(path, &cp.dir, &self.sort_dir) {
+                Ok(()) => e.context(format!(
+                    "the slice checkpoint {} was dropped: the next run fetches the slice from \
+                     its start",
+                    path.display()
+                )),
+                Err(d) => e.context(format!(
+                    "the slice checkpoint {} could not be dropped ({d:#}): delete it, and the \
+                     next run fetches the slice from its start",
+                    path.display()
+                )),
+            });
         }
 
+        // The build reads the runs up: from here a failure starts the slice over (for a Bee
+        // node the build lasts as long as the slice's uploads; an export's is local).
+        if checkpointed {
+            remove_checkpoint(path)?;
+        }
         // The build runs on a blocking thread and hands out files and buckets through a
         // channel; they are signed and sent here as they come.
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Output>(256);
@@ -621,7 +885,8 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         // Built while the head moves on: its own end is the earliest head it is written at,
         // which makes the lifetime the longest it can need.
         let at = units(slice).end;
-        self.publish(slice, before, Some(end), at).await?;
+        self.publish(slice, before, Some(end), at, false, None)
+            .await?;
         info!(level = slice.0, index = slice.1, "deferred merge uploaded");
         Ok(slice)
     }
@@ -631,18 +896,22 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
 /// (default: the state directory), locked for the run and emptied of the slice directories a
 /// stopped run left there (a slice's runs are removed when it is built). Nothing else in
 /// `--sort-dir` is touched.
-fn sort_dir(opts: &ImportOptions) -> Result<(PathBuf, std::fs::File)> {
-    let dir = opts
-        .sort_dir
-        .as_ref()
-        .unwrap_or(&opts.state_dir)
-        .join(export::SORT_DIR);
-    let lock = prepare_sort_dir(&dir)?;
+fn sort_dir(opts: &ImportOptions, keep: Option<&Path>) -> Result<(PathBuf, std::fs::File)> {
+    let dir = sort_dir_path(opts);
+    let lock = prepare_sort_dir(&dir, keep)?;
     Ok((dir, lock))
 }
 
-/// Creates, locks and cleans the sort directory `dir` (see [`sort_dir`]).
-fn prepare_sort_dir(dir: &Path) -> Result<std::fs::File> {
+fn sort_dir_path(opts: &ImportOptions) -> PathBuf {
+    opts.sort_dir
+        .as_ref()
+        .unwrap_or(&opts.state_dir)
+        .join(export::SORT_DIR)
+}
+
+/// Creates, locks and cleans the sort directory `dir` (see [`sort_dir`]), all but `keep`:
+/// the runs of a slice's checkpoint.
+fn prepare_sort_dir(dir: &Path, keep: Option<&Path>) -> Result<std::fs::File> {
     let dir = dir.to_path_buf();
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join("sort.lock");
@@ -656,16 +925,7 @@ fn prepare_sort_dir(dir: &Path) -> Result<std::fs::File> {
     })?;
     for entry in std::fs::read_dir(&dir)? {
         let path = entry?.path();
-        // Only what the builder makes: `slice-<level>-<index>-<pid>-<n>`, a directory.
-        let ours = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.strip_prefix("slice-"))
-            .is_some_and(|rest| {
-                let parts: Vec<&str> = rest.split('-').collect();
-                parts.len() == 4 && parts.iter().all(|p| p.parse::<u64>().is_ok())
-            });
-        if ours && path.is_dir() && !path.is_symlink() {
+        if is_slice_dir(&path) && Some(path.as_path()) != keep {
             std::fs::remove_dir_all(&path)
                 .with_context(|| format!("removing {}", path.display()))?;
         }
@@ -931,7 +1191,54 @@ where
         let done = existing.as_ref().map_or(0, |s| s.units.max(s.n0));
         check_coverage(index, first_unit, target.max(done), done)?;
     }
-    let (sort_dir, sort_lock) = sort_dir(&opts)?;
+    // A checkpoint holds only for the slice an unfinished backfill continues with; any other
+    // one is dropped, with a warning (its runs go with the sort directory's cleanup). Its runs
+    // are looked for in this run's sort directory, by name: there `publish` checks them.
+    let checkpoint_file = dir.join(CHECKPOINT_FILE);
+    let checkpoint = match SliceCheckpoint::load(dir)
+        .with_context(|| format!("reading the slice checkpoint in {}", dir.display()))?
+    {
+        // None there, or one `load` warned it ignores (damaged, another format).
+        None => {
+            remove_checkpoint(&checkpoint_file)?;
+            None
+        }
+        Some(cp) => {
+            let next = match &existing {
+                Some(s) if s.backfilling => {
+                    let done = s.backfill_progress.as_ref().map_or(0, |p| p.slices);
+                    backfill_slices(s.n0, s.first_unit, opts.max_level)
+                        .context("the backfill's slices (is --max-level the one it started with?)")?
+                        .get(done)
+                        .copied()
+                }
+                _ => None,
+            };
+            let why = if next != Some(cp.slice) {
+                Some(format!("the backfill continues with {next:?}"))
+            } else if !is_slice_dir_name(&cp.dir) {
+                Some(format!("{:?} is not a slice directory's name", cp.dir))
+            } else {
+                None
+            };
+            match why {
+                None => Some(cp),
+                Some(why) => {
+                    tracing::warn!(
+                        "dropping the slice checkpoint {} of slice {:?}: {why}",
+                        checkpoint_file.display(),
+                        cp.slice
+                    );
+                    remove_checkpoint(&checkpoint_file)?;
+                    None
+                }
+            }
+        }
+    };
+    let keep = checkpoint
+        .as_ref()
+        .map(|c| sort_dir_path(&opts).join(&c.dir));
+    let (sort_dir, sort_lock) = sort_dir(&opts, keep.as_deref())?;
     let sink = match (&opts.out, existing.as_ref().map(|s| s.export_len)) {
         (Some(out), None | Some(Some(_))) => {
             ensure!(
@@ -1017,6 +1324,15 @@ where
             Err(_) => opts.sort_buffer,
         },
         stream_file,
+        checkpoint_file,
+        // Test hook: `ETH2SWARM_ADDR_CHECKPOINT_EVERY_BLOCK=1` writes a checkpoint after every
+        // block (`scripts/e2e-bee-factory.sh`, with the `slice-checkpoint` failpoint).
+        checkpoint_every: opts.checkpoint_every.map(|every| {
+            match std::env::var("ETH2SWARM_ADDR_CHECKPOINT_EVERY_BLOCK") {
+                Ok(v) if v == "1" => std::time::Duration::ZERO,
+                _ => every,
+            }
+        }),
     };
 
     let mut state = match existing {
@@ -1030,7 +1346,7 @@ where
                         "resuming the unfinished backfill as it started"
                     );
                 }
-                backfill(&ctx, s.n0, roles, dir, Some(s)).await?
+                backfill(&ctx, s.n0, roles, dir, Some(s), checkpoint).await?
             } else {
                 s
             }
@@ -1043,7 +1359,7 @@ where
                  this key has not published another one",
                 signer.address()
             );
-            backfill(&ctx, target, roles, dir, None).await?
+            backfill(&ctx, target, roles, dir, None, None).await?
         }
         None => {
             // An origin under this key means an index exists: a second backfill would write
@@ -1073,7 +1389,7 @@ where
                     signer.address()
                 ),
             }
-            backfill(&ctx, target, roles, dir, None).await?
+            backfill(&ctx, target, roles, dir, None, None).await?
         }
     };
     // A head saved but perhaps not uploaded (the previous run stopped in between).
@@ -1143,7 +1459,7 @@ async fn import_unit<P: Provider + Clone + 'static>(
             .with_context(|| format!("publishing unit {}", n - 1))?;
     }
     let parent = state.parent_of(held(now, state.first_unit).start)?;
-    let f = ctx.publish(now, parent, None, n).await?;
+    let f = ctx.publish(now, parent, None, n, false, None).await?;
     state.unit_hashes.insert(n - 1, f.last_hash);
     if let Some(merge) = deferred {
         // Backpressure: not more than MAX_PENDING_MERGES listed at a time.
@@ -1220,13 +1536,15 @@ fn resume_at(
 /// upload, and the state again after every slice (for an export, this commits its log up to
 /// the slice's end). A run after a failure passes the saved state as `resumed`: it keeps the
 /// start, `target` and `batches`, and continues after the last slice it finished
-/// ([`State::backfill_progress`]); records of a slice it stopped in are written again.
+/// ([`State::backfill_progress`]); records of a slice it stopped in are written again. A
+/// `checkpoint` of that slice spares fetching its blocks again up to where it was written.
 async fn backfill<P: Provider + Clone + 'static>(
     ctx: &Ctx<P>,
     target: u64,
     roles: u8,
     dir: &Path,
     resumed: Option<State>,
+    mut checkpoint: Option<SliceCheckpoint>,
 ) -> Result<State> {
     let slices = backfill_slices(target, ctx.first_unit, ctx.max_level)?;
     let fresh = |batches| State {
@@ -1279,7 +1597,8 @@ async fn backfill<P: Provider + Clone + 'static>(
     for (i, s) in slices.into_iter().enumerate().skip(done) {
         info!(level = s.0, index = s.1, "backfill");
         let parent = last.as_ref().map(|l| l.last_hash);
-        let f = ctx.publish(s, parent, None, target).await?;
+        let resume = checkpoint.take().filter(|cp| cp.slice == s);
+        let f = ctx.publish(s, parent, None, target, true, resume).await?;
         failpoint("backfill-slice-unsaved")?;
         state.unit_hashes.insert(units(s).end - 1, f.last_hash);
         state.backfill_progress = Some(BackfillProgress {
@@ -1353,21 +1672,74 @@ mod tests {
     }
 
     #[test]
+    fn the_runs_of_a_checkpoint_survive_the_sort_directory_cleanup() {
+        let dir = std::env::temp_dir().join(format!("addr-sort-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (kept, stale) = (dir.join("slice-16-8-77-0"), dir.join("slice-16-7-77-0"));
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::create_dir_all(&stale).unwrap();
+        drop(prepare_sort_dir(&dir, Some(&kept)).unwrap());
+        assert!(kept.is_dir() && !stale.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_slice_checkpoint_round_trips() {
+        let dir = std::env::temp_dir().join(format!("addr-checkpoint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(SliceCheckpoint::load(&dir).unwrap(), None);
+        let cp = SliceCheckpoint {
+            version: CHECKPOINT_VERSION,
+            slice: (16, 8),
+            next_block: 33_708_000,
+            first_parent: B256::with_last_byte(1),
+            last_hash: B256::with_last_byte(2),
+            last_timestamp: 1_700_000_000,
+            dir: "slice-16-8-77-0".into(),
+            runs: vec![("run-0".into(), 4500), ("run-1".into(), 90)],
+        };
+        let path = dir.join(CHECKPOINT_FILE);
+        cp.save(&path).unwrap();
+        assert_eq!(SliceCheckpoint::load(&dir).unwrap(), Some(cp.clone()));
+        // Another format's runs are not taken.
+        SliceCheckpoint {
+            version: CHECKPOINT_VERSION + 1,
+            ..cp
+        }
+        .save(&path)
+        .unwrap();
+        assert_eq!(SliceCheckpoint::load(&dir).unwrap(), None);
+        remove_checkpoint(&path).unwrap();
+        remove_checkpoint(&path).unwrap();
+        // A damaged file is no checkpoint, not an error.
+        std::fs::write(&path, "{not json").unwrap();
+        assert_eq!(SliceCheckpoint::load(&dir).unwrap(), None);
+        remove_checkpoint(&path).unwrap();
+        // A file that cannot be read stops the run: its runs are not thrown away.
+        std::fs::create_dir(&path).unwrap();
+        assert!(SliceCheckpoint::load(&dir).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        assert_eq!(SliceCheckpoint::load(&dir).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_sort_directory_is_locked_and_only_our_leftovers_go() {
         let dir = std::env::temp_dir().join(format!("addr-sort-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("slice-3-7-123-0")).unwrap();
         std::fs::create_dir_all(dir.join("slice-mine")).unwrap();
         std::fs::write(dir.join("slice-1-2-3-4.txt"), "a file").unwrap();
-        let lock = prepare_sort_dir(&dir).unwrap();
+        let lock = prepare_sort_dir(&dir, None).unwrap();
         assert!(
             !dir.join("slice-3-7-123-0").exists(),
             "a stopped run's slice"
         );
         assert!(dir.join("slice-mine").exists() && dir.join("slice-1-2-3-4.txt").exists());
-        assert!(prepare_sort_dir(&dir).is_err(), "a second importer");
+        assert!(prepare_sort_dir(&dir, None).is_err(), "a second importer");
         drop(lock);
-        assert!(prepare_sort_dir(&dir).is_ok());
+        assert!(prepare_sort_dir(&dir, None).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
