@@ -249,7 +249,7 @@ def tamper_addr1_entry(socs, t):
         level, index, k = p[5], int.from_bytes(p[6:10], "big"), int.from_bytes(p[10:14], "big")
         sl = slices.get((level, index))
         if sl is None:
-            sys.exit(f"the slice record {level}:{index} of a collected bucket was not collected")
+            continue  # its slice record was not read: not a slice the app reads
         if not sl["first"] <= t["block"] <= sl["last"]:
             continue
         if k != (int.from_bytes(hsh[:4], "big") * sl["buckets"]) >> 32:
@@ -402,12 +402,14 @@ def do_site(bee, batch, path):
     with tarfile.open(fileobj=buf, mode="w") as tar:
         if not os.path.isfile(os.path.join(path, "index.html")):
             sys.exit(f"{path} has no index.html")
-        for root, dirs, files in os.walk(path, followlinks=True):
+        for root, dirs, files in os.walk(path):
             dirs[:] = [d for d in dirs if not d.startswith(".")]
             for f in files:
                 if f.startswith("."):
                     continue
                 full = os.path.join(root, f)
+                if not os.path.exists(full):
+                    sys.exit(f"{full} is a broken link")
                 tar.add(os.path.realpath(full), arcname=os.path.relpath(full, path))
     out = http("POST", f"{bee}/bzz", buf.getvalue(),
                {"Swarm-Postage-Batch-Id": batch, "Swarm-Deferred-Upload": "false",

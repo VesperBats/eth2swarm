@@ -25,7 +25,7 @@ const { Blocks1 } = await js('blocks1.mjs');
 const { Addr1 } = await js('addr1.mjs');
 const e2s = await load(readFileSync(process.env.E2S_WASM));
 
-// As explorer/src/transport.mjs: Bee answers a chunk it does not have with 404, or with 500
+// Like explorer/src/transport.mjs (without its body limit): Bee answers a chunk it does not have with 404, or with 500
 // and "read chunk failed"; any other failure stops the run, so that no record is left out.
 const get = async (path) => {
   const r = await fetch(`${bee}${path}`);
