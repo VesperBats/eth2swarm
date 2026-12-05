@@ -227,6 +227,24 @@ impl TempDir {
     }
 }
 
+/// Whether `name` is one [`TempDir::new`] makes: `slice-<level>-<index>-<pid>-<n>`.
+pub fn is_slice_dir_name(name: &str) -> bool {
+    name.strip_prefix("slice-").is_some_and(|rest| {
+        let parts: Vec<&str> = rest.split('-').collect();
+        parts.len() == 4 && parts.iter().all(|p| p.parse::<u64>().is_ok())
+    })
+}
+
+/// Whether `path` is a slice directory of the builder ([`is_slice_dir_name`]), a directory and
+/// not a link to one.
+pub fn is_slice_dir(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(is_slice_dir_name)
+        && path.is_dir()
+        && !path.is_symlink()
+}
+
 impl Drop for TempDir {
     fn drop(&mut self) {
         if !self.keep {
@@ -415,16 +433,8 @@ impl SliceBuilder {
         runs: &[(String, u64)],
     ) -> Result<Self> {
         let mut b = Self::new(slice, first_unit, roles, tmp_parent, buffer_bytes)?;
-        let slice_dir = dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.strip_prefix("slice-"))
-            .is_some_and(|rest| {
-                let parts: Vec<&str> = rest.split('-').collect();
-                parts.len() == 4 && parts.iter().all(|p| p.parse::<u64>().is_ok())
-            });
         ensure!(
-            slice_dir && dir.parent() == Some(tmp_parent) && dir.is_dir() && !dir.is_symlink(),
+            dir.parent() == Some(tmp_parent) && is_slice_dir(dir),
             "checkpoint directory {} is not a builder's slice directory in {}",
             dir.display(),
             tmp_parent.display()
@@ -966,6 +976,11 @@ mod tests {
         assert!(
             resume(&[("../x".to_string(), 0)]).is_err(),
             "not a run name"
+        );
+        // A second run listed but not there.
+        assert!(
+            resume(&[runs[0].clone(), ("run-1".to_string(), ITEM as u64)]).is_err(),
+            "a listed run that is missing"
         );
         // A run the checkpoint lists, deleted.
         let first = dir.join(&runs[0].0);

@@ -234,8 +234,11 @@ enum Command {
         #[arg(long, default_value_t = 512, value_parser = clap::value_parser!(u64).range(1..=1 << 20))]
         sort_memory_mb: u64,
         /// Minutes between checkpoints of a backfill slice while its blocks are fetched: a run
-        /// after a failure continues the slice from the last one instead of from its start
-        /// (a top-level slice takes hours). 0: no checkpoints; at most a week.
+        /// after a failure continues the slice's fetch from the last one instead of from its
+        /// start (a top-level slice takes hours). They cover the fetch only: a stop during the
+        /// slice's build (with `--bee`, its uploads too) starts the slice over, so use `--out`
+        /// for a long backfill. 0: none written (one left by an earlier run is still
+        /// continued); at most a week.
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(0..=10_080))]
         checkpoint_minutes: u64,
         /// Blocks fetched, and chunks uploaded, in parallel.

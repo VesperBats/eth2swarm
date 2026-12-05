@@ -26,7 +26,7 @@ code (`src/addr/`, `src/swarm/`) is right and this file is a bug.
 | Swarm | spill files and bucket pages files: content-addressed files | §3.3, §4.6, §4.7 | yes |
 | export directory (`addr-import --out`) | `addr1.log` and its bookkeeping files | §5 | yes, between `addr-import`, `addr-upload` and `ethswarm stamps` (which reads the log, `addr1-export.json` and `uploaded.json`), which may be different builds on different machines (versioned: layouts 1–3) |
 | state directory (`addr-import --state`) | `addr-import.json`, a lock, and `addr-import-slice.json` while a backfill slice is fetched | §6.1 | between runs of `addr-import`; `ethswarm stamps --state` reads its batches |
-| sort directory (`--sort-dir`, default: the state directory) | a lock, and sort runs and a spool while one slice is built | §6.2 | no: the runs and spool are deleted when the slice is done (a backfill slice's checkpointed runs are kept for the next run until its build starts) |
+| sort directory (`--sort-dir`, default: the state directory) | a lock, and sort runs and a spool while one slice is built | §6.2 | no: the runs and spool are deleted when the slice is done (a backfill slice's checkpointed runs are kept for the next run until its build starts; the next run must use the same sort directory to continue from them, §6.1) |
 | trace directory (`addr-import --trace-index`) | A1TR files from `tools/erigon-trace-export` | §7 | yes, between the Go tool and the importer (versioned) |
 
 Nothing on disk is uploaded as a file of its own: `addr-upload` reads the records out of
@@ -431,16 +431,18 @@ leave one behind; it is safe to delete.
 |---|---|
 | `addr-import.json` | the importer's progress (below), written atomically (temporary file, sync, rename, directory sync) |
 | `addr-import.lock` | empty; an exclusive OS lock for one run at a time |
-| `addr-import-slice.json` | while a backfill slice's blocks are fetched: how far that fetch got (below), written atomically every `--checkpoint-minutes` (default 60, 0: never); removed when the slice's build starts |
+| `addr-import-slice.json` | while a backfill slice's blocks are fetched: how far that fetch got (below), written atomically every `--checkpoint-minutes` (default 60, 0: never, though one already there is still continued); removed when the slice's build starts: it covers the fetch only (for a direct Bee upload the build includes the slice's uploads, so a long backfill goes through `--out`) |
 
-`addr-import-slice.json` fields: `slice` (`[level, index]`), `next_block` (the first block not
+`addr-import-slice.json` fields: `version` (the format, 1; another is dropped, so that no
+slice mixes runs of two builds), `slice` (`[level, index]`), `next_block` (the first block not
 yet in the runs), `first_parent` (the parent of the slice's first block), `last_hash` and
 `last_timestamp` (block `next_block - 1`, which the next block must continue), `dir` (the
-slice's directory in the sort directory, §6.2) and `runs` (`[name, bytes]` of each run file
+name of the slice's directory in the sort directory, §6.2: the next run looks for it in its
+own sort directory, so it needs the same `--state` and `--sort-dir`) and `runs` (`[name, bytes]` of each run file
 in it, all synced before the file is written). A run that continues the backfill with exactly this slice reads
-the runs and fetches from `next_block`; a checkpoint of another slice, one whose runs are
-missing or not their recorded length, or one that does not parse is dropped, and that slice is fetched from its
-start. Deleting the file (with or without its directory) is always safe: it only spares work.
+the runs and fetches from `next_block`, and logs "continuing the slice from its checkpoint"; a
+checkpoint of another slice, one whose runs are missing or not their recorded length, or one
+that does not parse is dropped with a warning, and that slice is fetched from its start. Deleting the file (with or without its directory) is always safe: it only spares work.
 
 `addr-import.json` fields:
 

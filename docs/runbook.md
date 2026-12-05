@@ -171,7 +171,13 @@ off the command line systemd records.
   committed up to its end. A run that stops, from a reboot, a kill or a failed block, loses
   only the slice it was building: the next run logs "continuing the backfill after its last
   finished slice" and truncates the export to that slice's end. A level-16 slice takes
-  1 to 27 hours on the nuc. A state from an importer before this has no slice progress, so
+  1 to 27 hours on the nuc.
+- **Within a slice, the fetch resumes from a checkpoint.** Every `--checkpoint-minutes`
+  (60 by default) the importer records how far the slice's fetch got and keeps its sort runs:
+  the next run logs "continuing the slice from its checkpoint" and loses at most that
+  interval. It needs the same `--state` and `--sort-dir`. A stop during the slice's build,
+  after the fetch, still starts the slice over (minutes to an hour for an export; with
+  `--bee` the build includes the uploads, so a backfill runs with `--out`). A state from an importer before this has no slice progress, so
   its backfill still starts over once.
 - **An export's `committed` advances after every backfill slice,** not only at the end. An
   `addr-upload` started during the backfill therefore uploads, and stamps, the finished
