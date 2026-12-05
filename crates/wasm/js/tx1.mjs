@@ -2,7 +2,7 @@
 // index claims it, then verified with blocks1. The module checks and decodes every record
 // (`ethswarm_verify::tx1`); this file reads what the lookup needs and chooses the order.
 
-import { bytes, hex } from './e2s.mjs';
+import { VerifyError, bytes, hex } from './e2s.mjs';
 import { StaleSummaries } from './blocks1.mjs';
 import { Missing, newestUpdate, readLeaf, readSoc } from './swarm.mjs';
 
@@ -116,6 +116,14 @@ export class Tx1 {
     if (hit.candidates) return hit.candidates;
     const name = `tx1 pages ${hit.pagesRef} of slice ${s.level}:${s.index}`;
     const root = bytes(hit.pagesRef, 32);
+    // The file's size, proven by its root chunk, against the bucket's page count, as the
+    // tool's `lookup::find` checks it: a mismatch is the publisher's bug, not "no candidate".
+    const wire = await this.src.chunk(root, 'cac');
+    if (!wire) throw new Missing(`the root chunk of ${name} is not there`);
+    const span = this.e2s.checkedFileChunk(wire, root).span;
+    if (span <= BigInt(hit.pages - 1) * 4096n || span > BigInt(hit.pages) * 4096n) {
+      throw new VerifyError(`${name} is ${span} bytes, the bucket says ${hit.pages} pages`);
+    }
     return searchPages(this.e2s, s.payload, t, hit.pages, (i) => readLeaf(this.e2s, this.src, root, i, name));
   }
 

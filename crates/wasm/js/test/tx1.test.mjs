@@ -205,16 +205,22 @@ test('every transaction found and verified with blocks1', async () => {
   trusted.drop();
 });
 
-test('a candidate whose block holds another transaction there is dropped', async () => {
+test('a candidate whose block holds another transaction, or none, there is dropped', async () => {
   const { tx1, blocks } = readers();
   const head = await tx1.head(meta.last);
   const { twice } = meta;
   const c = await tx1.candidates(twice.hash, head);
-  assert.deepEqual(c[0], { block: twice.block, position: twice.position });
-  assert.equal(c.length, 2);
+  assert.deepEqual(
+    c.map((x) => x.block),
+    [...twice.dropped, twice.block],
+  );
   const trusted = await blocks._fromFinalized(meta.last, hashOf(meta.last));
+  // The newest candidate's block holds a transaction at that position: another one.
+  const other = await blocks.body(await blocks.header(twice.dropped[0], trusted));
+  assert.notEqual(other.transactions[0].hash, twice.hash);
   const found = await tx1.find(twice.hash, head, blocks, trusted);
-  assert.deepEqual([found.header.number, found.position], [c[1].block, c[1].position]);
+  assert.deepEqual([found.header.number, found.position], [twice.block, twice.position]);
+  assert.equal(found.tx.hash, twice.hash);
   trusted.drop();
 });
 
@@ -227,16 +233,16 @@ test('a candidate whose block cannot be read is passed over; alone, its error is
     trusted.drop();
     return ref;
   };
-  const [newer, older] = [await bodyRef(twice.block), await bodyRef(twice.block - 1)];
+  const [newer, real] = [await bodyRef(twice.dropped[0]), await bodyRef(twice.block)];
   for (const [drop, ok] of [
     [[newer], true],
-    [[newer, older], false],
+    [[real], false],
   ]) {
     const { tx1, blocks } = readers({ drop });
     const head = await tx1.head(meta.last);
     const trusted = await blocks._fromFinalized(meta.last, hashOf(meta.last));
     const found = tx1.find(twice.hash, head, blocks, trusted);
-    if (ok) assert.equal((await found).header.number, twice.block - 1);
+    if (ok) assert.equal((await found).header.number, twice.block);
     else await assert.rejects(found, Missing);
     trusted.drop();
   }
@@ -278,10 +284,14 @@ test('a paged bucket is searched leaf by leaf, never read whole', async () => {
   seen.clear();
   const { outside } = meta;
   assert.deepEqual(await tx1.candidates(outside.hash, head), [{ block: outside.block, position: outside.position }]);
-  // Per slice its descriptor and its bucket; for the paged one, a root chunk and a few leaves
-  // of a pages file of more.
-  assert.ok(seen.size > 2 * head.slices.length, 'a pages file read');
-  assert.ok(seen.size <= 2 * head.slices.length + 1 + 4, `${seen.size} chunks read`);
+  // Per slice its descriptor and its bucket; for the paged one, the pages file's root chunk
+  // and the leaves of a binary search, plus the pages the hash's records run over: fewer than
+  // a walk over the pages.
+  const pages = meta.pages['1:187500'];
+  assert.ok(pages >= 12, `${pages} pages`);
+  const leaves = seen.size - 2 * head.slices.length - 1;
+  assert.ok(leaves >= 1, 'a pages file read');
+  assert.ok(leaves <= Math.ceil(Math.log2(pages)) + 2, `${leaves} of ${pages} pages read`);
 });
 
 test('a forged bucket or slice record is refused', async () => {

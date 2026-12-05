@@ -1,7 +1,10 @@
 //! tx1 behind the module's exports (docs/wasm-readers.md, *tx1*): its records checked and
 //! decoded, the slices a lookup reads, and the candidates a bucket or a page gives. Stateless:
-//! `js/tx1.mjs` keeps the verified payloads and hands them back. Every number here stays
-//! below 2^53 (units below 2^26, blocks below 2^32).
+//! `js/tx1.mjs` keeps the verified payloads and hands them back. Units (below 2^26), blocks
+//! (below 2^32) and positions stay below 2^53; two raw `u64` fields no decoder bounds are
+//! written as numbers too: `lastBlockTimestamp`, a timestamp as docs/wasm-readers.md
+//! (*Values*) has them, and `transactions`, a count `js/tx1.mjs` does not use (`JSON.parse`
+//! would round either from 2^53 on, which no honest publisher reaches).
 
 use ethswarm_verify::addr::cover::SliceId;
 use ethswarm_verify::addr::layout::HeadRecord;

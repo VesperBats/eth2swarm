@@ -1,5 +1,5 @@
 //! What a tx1 reader checks of each record before it uses it (`docs/tx-index.md`, "Client
-//! lookup"), for the browser's reader: a head against the origin, a slice descriptor against
+//! lookup"), for the browser's reader: a head against the origin (addr1's check), a slice descriptor against
 //! the slice it was read for, a page of a paged bucket against the hash looked up. The SOC
 //! signatures and the pages file's chunks are checked by the caller ([`crate::soc`],
 //! [`crate::file`]); the candidates are index claims until blocks1 verifies them.
@@ -12,26 +12,10 @@ use anyhow::{Result, ensure};
 use super::layout::{TxSliceRecord, fingerprint};
 use super::lookup::{page_candidates, page_first_fp};
 use crate::addr::cover::SliceId;
-use crate::addr::layout::{HeadRecord, held_first_block};
+use crate::addr::layout::held_first_block;
 
-/// Head update `n` of an index whose origin is `origin`: it announces `N0 + n` units and the
-/// origin's start.
-pub fn head(origin: &HeadRecord, n: u64, payload: &[u8]) -> Result<HeadRecord> {
-    let head = HeadRecord::decode(payload)?;
-    ensure!(
-        Some(head.units) == origin.units.checked_add(n),
-        "head update {n} announces {} units, expected {} + {n}",
-        head.units,
-        origin.units
-    );
-    ensure!(
-        head.first_unit == origin.first_unit,
-        "head update {n} starts at block {}, the origin at {}",
-        head.first_block(),
-        origin.first_block()
-    );
-    Ok(head)
-}
+// addr1 and tx1 share the head format and its check.
+pub use crate::addr::read::head;
 
 /// The descriptor of slice `s` in an index from unit `first_unit`: the record of `s`, starting
 /// where that index makes it start. `s` must exist in that index ([`crate::addr::cover::held`]
@@ -77,33 +61,6 @@ pub fn page(slice: &TxSliceRecord, page: &[u8], t: &B256) -> Result<(Ordering, V
 mod tests {
     use super::*;
     use crate::tx1::layout::{TxRecord, pages_file};
-
-    fn origin() -> HeadRecord {
-        HeadRecord {
-            first_unit: 5,
-            units: 13,
-            last_block_hash: B256::ZERO,
-            last_block_timestamp: 0,
-            pending: vec![],
-        }
-    }
-
-    #[test]
-    fn a_head_announces_n0_plus_n_units_from_the_origin_s_start() {
-        let o = origin();
-        let h = HeadRecord {
-            units: 15,
-            ..o.clone()
-        };
-        assert_eq!(head(&o, 2, &h.encode()).unwrap(), h);
-        assert!(head(&o, 1, &h.encode()).is_err());
-        let moved = HeadRecord {
-            first_unit: 6,
-            ..h.clone()
-        };
-        assert!(head(&o, 2, &moved.encode()).is_err());
-        assert!(head(&o, u64::MAX, &h.encode()).is_err());
-    }
 
     #[test]
     fn a_slice_is_the_one_asked_for_from_the_index_s_start() {

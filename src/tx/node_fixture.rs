@@ -6,7 +6,7 @@
 //! The chain is blocks 24,000,030 to 24,000,191 of period 1,700 (blocks1's test chain,
 //! `src/blocks1/read.rs`). tx1 starts at unit 375,000 (block 24,000,000): its first 30 blocks
 //! are not in blocks1, and the index lists made-up hashes there, enough for the slices that
-//! hold them to keep their one bucket in a pages file of several pages. Heads 0 to 2 cover
+//! hold them to keep their one bucket in a pages file of a dozen pages and more. Heads 0 to 2 cover
 //! units 375,000 to 375,002 (up to block 24,000,191).
 //!
 //! Format: `count (u32 LE)`, then per chunk `address ‖ length (u32 LE) ‖ wire`, then `length
@@ -28,7 +28,7 @@ use serde_json::json;
 use super::build::build_with;
 use super::layout::{bucket_id, head_id, origin_id, slice_id};
 use super::lookup::slices;
-use crate::addr::layout::{HeadRecord, UNIT_BLOCKS};
+use crate::addr::layout::{HeadRecord, PAGE_SIZE, UNIT_BLOCKS};
 use crate::blocks1::publish::tests::{SLOT0, block};
 use crate::blocks1::publish::{Planned, Publisher, State};
 use crate::swarm::file::{chunk_wire, file_tree};
@@ -37,6 +37,8 @@ use crate::swarm::soc::{sign, soc_address};
 const FIRST: u64 = 24_000_030;
 const LAST: u64 = 24_000_191;
 const FIRST_UNIT: u64 = 375_000;
+/// Made-up entries before blocks1's first block.
+const MADE_UP: u64 = 5_000;
 
 /// Chunks by address, as a node serves them.
 #[derive(Default)]
@@ -149,11 +151,12 @@ fn fixture() -> Vec<u8> {
         hashes.insert(n, (parent, h.timestamp));
     }
 
-    // tx1: the made-up entries before blocks1's first block, and one more place for a real
-    // hash: a record whose block holds another transaction (or none) at that position, newer
-    // than the real one, which the reader drops.
+    // tx1: the made-up entries before blocks1's first block (enough for pages files of a
+    // dozen pages and more), and two more places for a real hash, newer than the real one,
+    // which the reader drops: a block with no transaction there, and one with another
+    // transaction there.
     let first_block = FIRST_UNIT * UNIT_BLOCKS;
-    for i in 0..450u64 {
+    for i in 0..MADE_UP {
         entries.push((
             made_up(i),
             first_block + i % (FIRST - first_block),
@@ -166,6 +169,7 @@ fn fixture() -> Vec<u8> {
         .map(|e| e.0)
         .unwrap();
     entries.push((twice, FIRST + 11, 0));
+    entries.push((twice, FIRST + 35, 0));
     entries.sort_by_key(|e| (e.1, e.2));
 
     let heads: Vec<HeadRecord> = (1..=3)
@@ -182,6 +186,7 @@ fn fixture() -> Vec<u8> {
         })
         .collect();
     let every: BTreeSet<_> = heads.iter().flat_map(slices).collect();
+    let mut pages = serde_json::Map::new();
     for s in &every {
         let (lo, hi) = (
             crate::addr::layout::held_first_block(s.0, s.1, FIRST_UNIT),
@@ -197,6 +202,10 @@ fn fixture() -> Vec<u8> {
         let built = build_with(*s, FIRST_UNIT, &held, last, Some(1), usize::MAX / 2).unwrap();
         for (_, f) in &built.files {
             store.file(f);
+            pages.insert(
+                format!("{}:{}", s.0, s.1),
+                f.len().div_ceil(PAGE_SIZE).into(),
+            );
         }
         for (k, payload) in built.buckets.into_iter().enumerate() {
             store.soc(&t1, bucket_id(1, s.0, s.1, k as u32), payload);
@@ -210,7 +219,7 @@ fn fixture() -> Vec<u8> {
 
     let real: Vec<_> = entries
         .iter()
-        .filter(|e| e.1 >= FIRST && !(e.0 == twice && e.1 == FIRST + 11))
+        .filter(|e| e.1 >= FIRST && !(e.0 == twice && e.1 != FIRST + 10))
         .map(|(t, block, position)| json!({ "hash": t.to_string(), "block": block, "position": position }))
         .collect();
     let meta = json!({
@@ -220,9 +229,10 @@ fn fixture() -> Vec<u8> {
         "last": LAST,
         "hashes": hashes.values().map(|(h, _)| h.to_string()).collect::<Vec<_>>(),
         "transactions": real,
-        "twice": { "hash": twice.to_string(), "block": FIRST + 11, "position": 0 },
+        "twice": { "hash": twice.to_string(), "block": FIRST + 10, "position": 0, "dropped": [FIRST + 35, FIRST + 11] },
         "outside": { "hash": made_up(7).to_string(), "block": first_block + 7, "position": 0 },
-        "absent": made_up(1_000).to_string(),
+        "absent": made_up(MADE_UP + 1).to_string(),
+        "pages": pages,
         "slices": every.iter().map(|s| [s.0 as u32, s.1]).collect::<Vec<_>>(),
     });
 

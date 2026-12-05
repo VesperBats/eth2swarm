@@ -40,8 +40,7 @@ pub fn cover(n: u64) -> Vec<SliceId> {
 }
 
 /// [`cover`] with a cap of `l_max`; for tests of the cap with a small one.
-#[doc(hidden)]
-pub fn cover_with(n: u64, l_max: u8) -> Vec<SliceId> {
+fn cover_with(n: u64, l_max: u8) -> Vec<SliceId> {
     let mut out: Vec<SliceId> = (0..n >> l_max).map(|j| (l_max, j as u32)).collect();
     let mut start = (n >> l_max) << l_max;
     for level in (0..l_max).rev() {
@@ -59,8 +58,7 @@ pub fn new_slice(n: u64) -> SliceId {
 }
 
 /// [`new_slice`] with a cap of `l_max`; for tests of the cap with a small one.
-#[doc(hidden)]
-pub fn new_slice_with(n: u64, l_max: u8) -> SliceId {
+fn new_slice_with(n: u64, l_max: u8) -> SliceId {
     assert!(n >= 1, "no slice before the first unit");
     let level = (n.trailing_zeros() as u8).min(l_max);
     (level, ((n >> level) - 1) as u32)
