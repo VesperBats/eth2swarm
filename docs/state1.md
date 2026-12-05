@@ -27,8 +27,8 @@ more per split level (*Split buckets*).
 | Bucket | one `BucketRecord` per 23-bit prefix, 2^23 | every account whose key starts with the prefix: the subtrees of two neighbouring depth-6 nodes |
 | Node | `NodeRecord`s below a split bucket only | a trie node, or the accounts below it |
 
-**The structural requirement.** The root, and every non-empty child slot at depths 1 to 5
-on any path, must hold a branch node: then the nodes above the buckets are fixed by position and need no
+**The structural requirement** (mainnet cut). The root, and every non-empty child slot at
+depths 1 to 5 on any path, must hold a branch node: then the nodes above the buckets are fixed by position and need no
 paths of their own. On mainnet every node down to depth 5 is a full branch node (*measured*
 on 499 paths, state-on-swarm.md, *Numbers*). The builder checks it for the whole trie and
 refuses a state that breaks it.
@@ -43,8 +43,9 @@ has at least two children).
 **The flat cut,** for small chains such as bee-factory's Anvil, where the root's children
 are leaves: `bucket_bits = 0`, no crown and no path records, and one bucket record for the
 whole trie. Its leaf form holds every account; its split form holds the root node, and
-node records hold the rest (*Split buckets*). The head record names the cut, and a reader
-accepts exactly these two. Account-trie nodes are never shorter than
+node records hold the rest (*Split buckets*). It has no structural requirement: any trie,
+an empty one included, fits it. The head record names the cut, and a reader accepts
+exactly these two. The mainnet-cut builder refuses an empty trie. Account-trie nodes are never shorter than
 32 bytes, so no child is embedded in its parent: a reference is always a 32-byte hash. A
 reader refuses an embedded reference.
 
@@ -112,7 +113,8 @@ may rely on the rest having been written.
 | `cover` | u16 | the number of slices that follow: 0 in this version |
 
 A reader refuses a head whose `block` or `generation_start` is not the origin's `block`,
-whose `generation_start` is not a multiple of `2^generation_bits`, whose three depths are
+whose `generation_bits` is not 0, 16 or 20, whose `generation_start` is not a multiple of
+`2^generation_bits`, whose three depths are
 neither (23, 2, 5) nor (0, 0, 0), or whose `cover` is not 0. The slice entries that follow a non-zero `cover` are specified with the
 slices.
 
@@ -205,30 +207,39 @@ reads (blocks1 and `lc1`):
    dataset's life), the path record of `k`'s first 20 bits and the bucket record of its
    first 23 bits (the flat cut: the one bucket record only). Each must decode, carry the
    prefix or part it was asked for, and come from the owner.
-4. **Below a split,** follow `k`'s path through the node records. Each must carry the path
-   it was asked for, and its node's hash must equal its parent's reference. Stop at a
-   leaf-form record (every key in it must start with its path), at a leaf node, at an empty
-   slot on `k`'s path, or at an extension node whose nibbles differ from `k`'s next ones:
-   records exist only for the paths their parents name, so the reader asks for no other.
+4. **Below a split,** walk `k`'s path from the bucket's top node on it (one of the two
+   depth-6 nodes, or the root in the flat cut) through the node records. Each node record
+   must carry the path it was asked for. Stop at a leaf-form record (every key in it must
+   start with its path), at a leaf node, at an empty slot on `k`'s path, or at an extension
+   node whose nibbles differ from `k`'s next ones; the bucket's top node is subject to the
+   same stops. Records exist only for the paths their parents name, so the reader asks for
+   no other.
 5. **Rebuild.**
    - From the accounts of the leaf form, rebuild the node at its path (for a bucket, the
-     two depth-6 nodes it covers, or the root in the flat cut), as the trie builds it: keys relative to the path, the
+     two depth-6 nodes it covers, or the root in the flat cut; for a node record, the node
+     at the record's path), as the trie builds it: keys relative to the path, the
      full account RLP `[nonce, balance, storageRoot, codeHash]` as each leaf's value.
      A subtree with no account is an empty reference.
+   - Below a split, go back up the walk: put each rebuilt reference into its slot in the
+     node above, hash that node's RLP, and continue to the bucket's top node. Each node's
+     RLP is the one its record holds, except for the one slot on `k`'s path, so the
+     rebuilt reference must reproduce the hash the parent holds there (it is compared, as
+     the parent is fixed by its own parent's reference).
    - Put each rebuilt reference into its slot in the group above, hash that branch node,
      and continue up the path record's four groups and through the crown: the depth-2 hash
      goes into its crown slot, the 16 depth-1 nodes are hashed from the crown, and the root
      from them.
-   - An empty account trie rebuilds to the empty reference; at the root that is the
-     empty-trie root `keccak256(0x80)` (`0x56e8…b421`).
+   - In the flat cut, an empty trie rebuilds to the empty reference, which at the root
+     means the empty-trie root `keccak256(0x80)` (`0x56e8…b421`).
    - The result must equal `R`. Otherwise the read fails and nothing is returned.
 6. **Answer.** The account if `k` is among the leaves (or is a leaf node's key), else its
    absence: the rebuilt root commits to every account below the path, so absence is proven
    like presence. An empty slot on `k`'s path, or an extension or leaf node whose nibbles
    leave `k`'s path, proves absence once the levels above it are verified.
 
-The reader substitutes what it computed at every level rather than comparing level by level:
-any record that is wrong anywhere changes the root.
+From the bucket up, the reader substitutes what it computed at every level rather than
+comparing level by level: any record that is wrong anywhere changes the root. Below a split
+it compares, because a node record carries its node's RLP whole.
 
 Caching: the crown, path and bucket records of a base never change, so a reader keeps them
 for the dataset's life.
@@ -245,8 +256,9 @@ The base is built from a complete flat dump of the account trie at `S`, in key o
    mismatch stops it.
 4. Writes the records through the sink (`--out` directory or Bee) in this order: buckets and
    node records, path records, crown, the head record, and the origin last. The head and
-   the origin are records in the sink's sense (`src/sink.rs`, *Order*: saved in the state
-   file, then `put_record`, so everything before each is stored first). Before
+   the origin are records in the sink's sense (`src/sink.rs`, *Order*): `put_record` is the
+   barrier that stores everything before each first, and saving each in the state file
+   before it lets a resumed run republish exactly that record. Before
    the origin, the upload checks that every earlier chunk can be fetched back (part 5). Every record is
    deterministic, so a resumed run rewrites byte-identical chunks, and the run is
    resumable from the last record written (owner's rule, 2026-12-05: a job that runs
