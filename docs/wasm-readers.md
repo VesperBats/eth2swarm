@@ -87,6 +87,7 @@ and pass what `src` throws on unchanged.
 | `VerifyError` (`e2s.mjs`'s) | something did not verify: a forged or corrupt record, or a record that contradicts the chain | an error naming the object; never shows the data |
 | `OutOfWindow` (new, `blocks1.mjs`) | a block before the dataset's first block, or after the trusted one | the range, without reading |
 | `StaleSummaries` (new, `blocks1.mjs`), with its `period` | the block's period record is out (or the dataset ended in that period), the light client's finalized period is past it, but the `summaries` given do not list it, or none were given | `checkSummaries` on the same `synced` (its list then reaches the period), hand the roots over with `trusted.summaries(roots)` (or to `trust`), and retry; the reader does not walk across a period whose record is out, `recent()` included |
+| `TooLarge` (`swarm.mjs`) | a file larger than an object of its kind can be, its size proven by its root chunk: a dataset bug, not a forged answer | an error naming the object; another node gives the same |
 | anything else | what `src` threw (a timeout, say), a bug, or the module trapped (`E2S` refuses further calls) | `src`'s errors as the app's queue defines them; otherwise reload |
 
 ### Values

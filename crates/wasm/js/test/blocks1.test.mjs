@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 import { load, hex, VerifyError } from '../e2s.mjs';
 import { Blocks1, Missing, OutOfWindow, StaleSummaries } from '../blocks1.mjs';
+import { readFile, TooLarge } from '../swarm.mjs';
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 const wasmPath = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm`;
@@ -284,3 +285,24 @@ test('a mainnet body and its receipts', async () => {
   await assert.rejects(swapped.receipts(header, body), VerifyError);
 });
 
+
+test('a file cut off at its cap is too large; a forged answer of that size is not', async () => {
+  const data = new Uint8Array(200).map((_, i) => i);
+  const ref = e2s.fileReference(data);
+  const wire = new Uint8Array(8 + data.length);
+  new DataView(wire.buffer).setBigUint64(0, 200n, true);
+  wire.set(data, 8);
+  const src = (answer) => ({
+    async chunk(a) {
+      return hex(a) === hex(ref) ? wire : null;
+    },
+    async bytes(_, length) {
+      return answer.slice(0, length);
+    },
+  });
+  assert.deepEqual(await readFile(e2s, src(data), ref, { max: 200 }, 'f'), data);
+  await assert.rejects(readFile(e2s, src(data), ref, { max: 100 }, 'f'), TooLarge);
+  // As long as the cap, but not the file's start, or the file is not that long.
+  await assert.rejects(readFile(e2s, src(new Uint8Array(300)), ref, { max: 200 }, 'f'), VerifyError);
+  await assert.rejects(readFile(e2s, src(new Uint8Array(300)), ref, { max: 250 }, 'f'), VerifyError);
+});

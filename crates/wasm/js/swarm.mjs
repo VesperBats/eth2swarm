@@ -17,6 +17,14 @@ export class Missing extends Error {
   }
 }
 
+/** A file larger than an object of its kind can be: a dataset bug, not a forged answer. */
+export class TooLarge extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'TooLarge';
+  }
+}
+
 const equal = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 /** The payload of `owner`'s SOC `id`, its address and signature checked. */
@@ -36,8 +44,11 @@ export async function readFile(e2s, src, reference, { length, max }, name) {
   if (!data) throw new Missing(`${name} (${hex(reference)}) is not there`);
   const ok = (length === undefined || data.length === length) && equal(e2s.fileReference(data), reference);
   if (!ok && length === undefined && data.length >= max) {
-    // Cut off at `max`: a file larger than an object of its kind, not a forged answer.
-    throw new Error(`${name} (${hex(reference)}) is larger than ${max} bytes`);
+    // Cut off at `max`, or forged: the root chunk's span, which its address proves, tells.
+    const wire = await src.chunk(reference);
+    if (wire && e2s.checkedFileChunk(wire, reference).span > BigInt(max)) {
+      throw new TooLarge(`${name} (${hex(reference)}) is larger than ${max} bytes`);
+    }
   }
   if (!ok) throw new VerifyError(`${name} is not the file ${hex(reference)}`);
   return data;

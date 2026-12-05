@@ -217,9 +217,27 @@ impl Trusted {
         })
     }
 
-    /// Keeps at most `limit` verified headers (at least 2) instead of [`VERIFIED_MAX`].
+    /// Keeps at most `limit` verified headers (at least 2) instead of [`VERIFIED_MAX`],
+    /// evicting down to it now.
     pub fn set_limit(&mut self, limit: usize) {
         self.limit = limit.max(2);
+        let top = self.finalized.0;
+        self.evict(top);
+    }
+
+    /// Down to the limit, from above: never the trusted block or `keep`, the header just
+    /// kept (a walk goes down and stands on the lowest header it kept, so it always moves on).
+    fn evict(&mut self, keep: u64) {
+        let top = self.finalized.0;
+        while self.verified.len() > self.limit {
+            let k = *self
+                .verified
+                .keys()
+                .rev()
+                .find(|k| **k != top && **k != keep)
+                .expect("above the limit, there is a header besides these two");
+            self.verified.remove(&k);
+        }
     }
 
     pub fn finalized(&self) -> (u64, B256) {
@@ -291,18 +309,7 @@ impl Trusted {
 
     fn keep(&mut self, n: u64, hash: B256, parent: B256) {
         self.verified.insert(n, (hash, parent));
-        // A walk goes down and stands on the lowest header it kept: evict from above, never
-        // the trusted block or the header just kept, so a walk always moves on.
-        while self.verified.len() > self.limit {
-            let top = self.finalized.0;
-            let k = *self
-                .verified
-                .keys()
-                .rev()
-                .find(|k| **k != top && **k != n)
-                .expect("above the limit, there is a header besides these two");
-            self.verified.remove(&k);
-        }
+        self.evict(n);
     }
 
     /// The next step of the walk that verifies block `n` (its header record hashes to `want`
@@ -342,6 +349,13 @@ impl Trusted {
     }
 
     /// The child of block `m` that a walk stands on: its parent hash.
+    /// Whether the header above `m`, which the walk that asked for `m` stood on, was evicted
+    /// since (by another walk on this `Trusted`): then what was read is not kept, and the
+    /// next [`Trusted::walk`] decides again.
+    fn stale_step(&self, m: u64) -> bool {
+        m < self.finalized.0 && !self.verified.contains_key(&(m + 1))
+    }
+
     fn parent_of_child(&self, m: u64) -> Result<B256> {
         self.verified
             .get(&(m + 1))
@@ -354,13 +368,17 @@ impl Trusted {
     pub fn feed_group(&mut self, g: u64, record: &GroupRecord, file: &[u8]) -> Result<()> {
         let headers = group_headers(g, record, file)?;
         let (last, last_hash) = headers.last().context("an empty group file")?;
+        if self.stale_step(last.number) {
+            return Ok(());
+        }
         let parent = self.parent_of_child(last.number)?;
         ensure!(
             *last_hash == parent,
             "group {g}: block {} hashes to {last_hash}, its child names {parent}",
             last.number
         );
-        for (h, hash) in &headers {
+        // Highest first: the lowest, where the walk goes on from, is kept last.
+        for (h, hash) in headers.iter().rev() {
             self.keep(h.number, *hash, h.parent_hash);
         }
         Ok(())
@@ -370,6 +388,9 @@ impl Trusted {
     /// parent of the verified block above it, and kept.
     pub fn feed_header(&mut self, m: u64, payload: &[u8]) -> Result<()> {
         let (rec, hash) = header_record(&self.eras, m, payload)?;
+        if self.stale_step(m) {
+            return Ok(());
+        }
         let parent = self.parent_of_child(m)?;
         ensure!(
             hash == parent,
