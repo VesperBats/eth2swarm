@@ -25,14 +25,15 @@ const state = { e2s: null, spec: null, config: null, source: null, store: null, 
 // M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs is
 // optional until M7b ships it, and a load failure other than its absence is reported.
 async function loadReaders() {
+  // Browsers word a failed import differently: the file's presence is asked first.
   let Tx1 = null;
-  try {
-    Tx1 = (await import('../wasm/tx1.mjs')).Tx1;
-  } catch (e) {
-    // Chrome: "Failed to fetch dynamically imported module", Firefox: "error loading
-    // dynamically imported module", Safari: "Importing a module script failed".
-    const absent = /404|not found|failed to fetch|cannot find|dynamically imported module|module script failed/i.test(String(e?.message ?? e));
-    if (!absent) console.warn('tx1.mjs did not load:', e);
+  const there = await fetch(new URL('../wasm/tx1.mjs', import.meta.url), { method: 'HEAD' }).then((r) => r.ok, () => false);
+  if (there) {
+    try {
+      Tx1 = (await import('../wasm/tx1.mjs')).Tx1;
+    } catch (e) {
+      console.warn('tx1.mjs did not load:', e);
+    }
   }
   return { Blocks1, Tx1, checkSummaries };
 }

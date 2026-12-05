@@ -180,7 +180,11 @@ test('transactions: hint, wrong hint, tx1, unverified, missing', async () => {
   assert.equal(d.hintWrong, true, 'a hint below the window is a wrong hint');
   assert.equal(d.tx.hash, txHash(70, 0));
   const d2 = await c.tx(txHash(70, 0), { block: 200, index: 0 });
-  assert.equal(d2.hintWrong, false, 'a hint above the trusted block is not shown wrong');
+  assert.equal(d2.tx.hash, txHash(70, 0));
+  assert.equal(d2.hintWrong, true, 'found in another block than the hint named');
+  await assert.rejects(c.tx(hash(0xbeef), { block: 200, index: 0 }), (e) => e.name === 'NotYet', 'above the trusted block and not in tx1: retry');
+  const e = await c.tx(hash(0xbeef), { block: 20, index: 0 });
+  assert.deepEqual([e.missing, e.hintWrong], [true, true]);
   assert.equal(d.tx.hash, txHash(70, 0));
 
   const u = await c.tx(hash(0xdead), null);
@@ -265,6 +269,10 @@ test('an ended window: tx1 is aimed at its last block, and its head is kept acro
   const t = trust(120); // the light client is past the window's last block, 100
   const c = new Chain({ e2s, src: {}, config, trust: t, readers: readers({ log, ended: true }) });
   await c.tx(hash(0xbeef), null);
+  const noTx1 = { chain: 1, owners: { ...config.owners, tx1: null } };
+  const c2 = new Chain({ e2s, src: {}, config: noTx1, trust: trust(120), readers: readers({ ended: true }) });
+  await c2.recent(1);
+  await assert.rejects(c2.tx(txHash(70, 1), { block: 150, index: 0 }), (e) => e instanceof NoDataset && /do not hold/.test(e.message), 'past an ended window: a wrong hint, not NotYet');
   assert.deepEqual(log.find((x) => x[0] === 'tx1 head'), ['tx1 head', 100]);
   t.next();
   await c.recent(1);

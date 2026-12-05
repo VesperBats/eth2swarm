@@ -377,7 +377,8 @@ test('the bee-factory test config parses, and a build embeds it', async () => {
   assert.equal(c.node, 'http://localhost:1733');
   // The build needs the module: E2S_WASM, or where cargo puts it (CI's Wasm module job).
   const wasm = process.env.E2S_WASM ?? `${repo}target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm`;
-  if (!existsSync(wasm)) return;
+  if (process.env.E2S_WASM) assert.ok(existsSync(wasm), `E2S_WASM names no file: ${wasm}`);
+  else if (!existsSync(wasm)) return;
   const out = mkdtempSync(`${tmpdir()}/e2s-site-`);
   try {
     execFileSync('bash', [`${repo}explorer/build.sh`, `${out}/site`], { env: { ...process.env, E2S_CONFIG: file, E2S_WASM: wasm } });

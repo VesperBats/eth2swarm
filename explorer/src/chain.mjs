@@ -264,10 +264,10 @@ export class Chain {
    * `{missing, window}` ("not in this explorer's window", not a proof).
    * With a hint (`{block, index}`) the block is read and the transaction at the position
    * must hash to `hash`. A hint shown wrong (another transaction there, no such position,
-   * or a block below the window) is noted and the hash is looked up through tx1. A block
-   * above the trusted one is not verified yet: looked up through tx1 (which lists it as
-   * unverified), or without tx1 a `NotYet` to retry. Any other failure (`Missing`: the node
-   * did not return a record) is thrown, to retry.
+   * a block below the window, or past an ended window) is noted and the hash is looked up
+   * through tx1. A block above the trusted one of a window still open is not verified yet:
+   * looked up through tx1, and `NotYet` (to retry) if tx1 does not find it either. Any
+   * other failure (`Missing`: the node did not return a record) is thrown, to retry.
    */
   async tx(hash, hint) {
     let hintWrong = false;
@@ -281,7 +281,7 @@ export class Chain {
       } catch (e) {
         if (e?.name !== 'OutOfWindow') throw e;
         const { firstBlock } = await this.blocks1.origin();
-        if (hint.block < firstBlock) hintWrong = true;
+        if (hint.block < firstBlock || this.head?.ended) hintWrong = true;
         else notYet = Object.assign(new Error(`Block ${hint.block} is newer than the newest block verified yet: try again in a few minutes`), { name: 'NotYet' });
       }
     }
@@ -303,9 +303,13 @@ export class Chain {
       }
       const r = await this.#withSummaries(b, () => tx1.find(hash, head, b.reader, b.trusted));
       const window = { firstBlock: head.firstBlock, lastBlock: head.lastBlock };
-      if (r === null) return { missing: true, window, hintWrong };
+      if (r === null || (!r.tx && !r.unverified?.length && !r.outside?.length)) {
+        if (notYet) throw notYet;
+        return { missing: true, window, hintWrong };
+      }
       if (r.unverified?.length || r.outside?.length) return { unverified: r.unverified ?? [], outside: r.outside ?? [], window, hintWrong };
       const { receipts } = await b.reader.receipts(r.header, r.body);
+      if (hint && r.header.number !== hint.block) hintWrong = true; // found elsewhere
       return { tx: this.#txOut(r.tx, receipts[r.position]), header: this.#headerOut(r.header), hintWrong };
     });
   }
