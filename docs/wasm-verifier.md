@@ -2,8 +2,8 @@
 
 Status: **M7a built** (2026-12-04): the light client and the Swarm checks, with a sync
 driver tested in Node. Still open from M7a: the Web Worker and a run against bee-factory
-(they need lc1 from the follower). M7b adds blocks1, tx1 and addr1: its API for the web app
-is [wasm-readers.md](wasm-readers.md); blocks1, tx1 and addr1's entries are built (parts 2, 3 and 4a, 2026-12-05). Milestone M7 of [explorer-follower-plan.md](explorer-follower-plan.md);
+(they need lc1 from the follower). M7b adds blocks1, tx1, addr1 and state1: its API for the web app
+is [wasm-readers.md](wasm-readers.md); blocks1, tx1, addr1's entries and state1 are built (parts 2, 3, 4a and 5, 2026-12-05). Milestone M7 of [explorer-follower-plan.md](explorer-follower-plan.md);
 the app around it is [explorer-app-plan.md](explorer-app-plan.md).
 
 The explorer's page verifies every byte it shows. It fetches chunks and files from a Bee
@@ -64,6 +64,7 @@ once it has matured (app plan, decision 3).
   search, slice descriptors; `searchSorted`, the binary search over a paged bucket).
 - `crates/wasm/js/tx1.mjs`: `Tx1` ([wasm-readers.md](wasm-readers.md), *tx1*).
 - `crates/wasm/js/addr1.mjs`: `Addr1` and `ROLES` ([wasm-readers.md](wasm-readers.md), *addr1*).
+- `crates/wasm/js/state1.mjs`: `State1` ([wasm-readers.md](wasm-readers.md), *state1*).
 
 ## Building and testing
 
@@ -90,13 +91,16 @@ Node test runs `testdata/tx1-reader-vectors.txt` and reads a made-up chain publi
 blocks1 and tx1 (`crates/wasm/tests/tx1-store.bin`, kept current by
 `the_node_fixture_is_current` in `src/tx/node_fixture.rs`). addr1's runs
 `testdata/addr1-reader-vectors.txt` and reads a made-up index (`crates/wasm/tests/addr1-store.bin`,
-kept current by `the_node_fixture_is_current` in `src/addr/node_fixture.rs`). CI's
+kept current by `the_node_fixture_is_current` in `src/addr/node_fixture.rs`). state1's reads
+two bases over a made-up chain published to blocks1 (`crates/wasm/tests/state1-store.bin`,
+kept current by `the_node_fixture_is_current` in `src/state1/node_fixture.rs`; the mainnet-cut
+base is synthetic, from `ethswarm_verify::state1::testkit`). CI's
 *Wasm module* job builds the module, refuses one with imports, and runs the Node tests.
 
 ## Size and speed
 
 With the `wasm` profile (opt-level 3, LTO, stripped), measured 2026-12-04: about 420 KB
-raw, 151 KB gzip -9; with blocks1 (2026-12-05) 799 KB raw, 270 KB gzip -9; with tx1 828 KB and 280 KB; with addr1's entries 854 KB and 287 KB. `opt-level = "s"` gives 131 KB and would slow BLS down; `wasm-opt`
+raw, 151 KB gzip -9; with blocks1 (2026-12-05) 799 KB raw, 270 KB gzip -9; with tx1 828 KB and 280 KB; with addr1's entries 854 KB and 287 KB; with state1 950 KB and 320 KB. `opt-level = "s"` gives 131 KB and would slow BLS down; `wasm-opt`
 was not run. The spike's 33 KB was BLS and SSZ alone: secp256k1 (k256), keccak,
 `serde_json` and the error messages make up the rest, and are the first places to trim.
 The Node test's three walks, each with two or three aggregate signature checks, take

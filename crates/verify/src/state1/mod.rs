@@ -14,3 +14,5 @@ pub mod trie;
 mod proofs;
 #[cfg(test)]
 mod synthetic;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;

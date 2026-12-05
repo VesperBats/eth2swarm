@@ -1,6 +1,6 @@
 # The browser's dataset readers (M7b): API for the web app
 
-Status: **API fixed for M8; parts 2 (blocks1), 3 (tx1) and 4a (addr1's `entries`) built** (2026-12-05), parts 4b and 5 to come. Part of milestone M7 of
+Status: **API fixed for M8; parts 2 (blocks1), 3 (tx1), 4a (addr1's `entries`) and 5 (state1) built** (2026-12-05), part 4b to come. Part of milestone M7 of
 [explorer-follower-plan.md](explorer-follower-plan.md), step 2 (M7b) of
 [explorer-app-plan.md](explorer-app-plan.md). It builds on M7a's module and light client
 ([wasm-verifier.md](wasm-verifier.md)). This document fixes the JavaScript API the web app
@@ -18,7 +18,7 @@ Each part is a PR into `feature/explorer-week`.
 | 3 | tx1: its layout and lookup math (and addr1's layout and slice cover, which tx1 shares) move into `ethswarm-verify`; exports, `js/tx1.mjs`; `testdata/tx1-reader-vectors.txt` run in Node, and lookups on a made-up chain the Rust tests publish to blocks1 and tx1 (`tests/tx1-store.bin`): the head search, paged buckets read leaf by leaf, candidates verified, dropped, `unverified` and `outside`, forged records | 2 (it verifies a candidate with blocks1) |
 | 4a | addr1's `entries`: its record checks and decoders (`addr::read`) in `ethswarm-verify`, which the tool's reader (`IndexReader`, `newest_spill_pages`, `SpillPageCheck`) calls too; exports, `js/addr1.mjs`, and `js/sliced.mjs` with what tx1 and addr1 share (origin, head search, slice descriptors, the paged-bucket search); `testdata/addr1-reader-vectors.txt` run in Node, and lookups on a made-up index the Rust tests publish (`tests/addr1-store.bin`): the head search, entries paged with `before` through spill files of several pages, a spill page found by a binary search, paged buckets, forged records and forged indexes (spill pages swapped, a wrong entry count, slices with different roles) | 3 |
 | 4b | addr1's `verify`: role detection (`src/addr/detect.rs`) moves into `ethswarm-verify`; `addr1_detect` | 4a, 2 |
-| 5 | state1 (M5, option C): the account base reader, once M5's format is merged; its trie proof check is shared with M5's own reader, in `ethswarm-verify` | M5 |
+| 5 | state1 (M5, option C): the account base reader on M5's step API (`state1::step`, which `state-get` runs too), behind handles; exports, `js/state1.mjs`; a part of a base (one nibble) answered `outside` without a read. Node test `js/test/state1.test.mjs` on a store the Rust tests write (`tests/state1-store.bin`): a synthetic mainnet-cut base (`state1::testkit`, behind the `testkit` feature) and a flat one over a made-up blocks1 chain, each account proved against its block's header; split buckets, absence, the crown and bucket fetched ahead, a part, a wrong header, a missing or forged record, a root that does not rebuild | M5, 2 (the header) |
 
 The moves keep the tool's module paths (re-exports, as M7a did for `swarm::*` and
 `lc1::*`), so the publishers and the tool's readers use the code the browser runs.
@@ -45,6 +45,7 @@ import { sync, checkSummaries } from './lc1.mjs';
 import { Blocks1 } from './blocks1.mjs';
 import { Tx1 } from './tx1.mjs';
 import { Addr1 } from './addr1.mjs';
+import { State1 } from './state1.mjs';
 
 const e2s = await load(new URL('ethswarm_wasm.wasm', import.meta.url));
 const lc = await sync(e2s, src, { chainId: 1, owner: owners.lc1, anchor, saved, now });
@@ -204,10 +205,24 @@ names. Slot 0 is the block itself, slot `i + 1` transaction `i`.
 
 ## state1
 
-Part 5, after M5's format lands. Proposed: `new State1(e2s, src, { chainId, owner })`,
-`account(address, trusted)` → `{ nonce, balance, codeHash, storageRoot, block }` at the
-window's last block, verified against that block's `stateRoot`, or `null` with its proof of
-absence. M5's thread owns the format and the trie code; this reader calls it.
+Part 5 (built 2026-12-05). `new State1(e2s, src, { chainId, owner, nibble })`: one state1
+base ([state1.md](state1.md)), the account trie at one block `S`. `nibble` (0 to 15, or
+left out) names the part of the base a node holds, when it holds one: the keys (keccak256
+of the address) whose first nibble is `nibble` (state1.md, *A part of the base*; the
+demo's configuration names it). A record outside the part is not there, which no reader
+can tell from a record not stored yet, so the reader does not ask.
+
+| Method | Returns | Notes |
+|---|---|---|
+| `base()` | `{ block, blockHash, cut }` | the origin, the head and, in the mainnet cut, the three crown records (fetched together); `cut` `'mainnet'` or `'flat'`. Kept for the reader's life. Not proved until `account` checks it against the header of `block`: the page gets that header with `blocks.header(block, trusted)`, so `S` must be in blocks1's window |
+| `account(address, header)` | `{ block, blockHash, account }` or `{ block, blockHash, outside: true }` | `header` the verified `Header` of `block` (a header of another block is a `TypeError`; one whose hash is not `blockHash` a `VerifyError`, the base forgotten). `account` `{ nonce, balance, storageRoot, codeHash }` (`nonce` and `balance` `bigint`), or `null`: the state proves the address absent at `S`. `outside` for an address `covers` says the part does not hold, read from nothing but the base. Two round trips in the mainnet cut (the path record, with its bucket fetched beside it), one more per split level; one in the flat cut. A record that does not verify is a `VerifyError`; with `over` true the records did not rebuild the header's state root (any record from the bucket up, the crown included, may be the wrong one), and the base is forgotten: the next call opens it again. A record not there is `Missing` |
+| `covers(address)` | `boolean` | whether the base holds the address's key: always, unless `nibble` was given |
+| `key(address)` | `Uint8Array` | keccak256 of the address's 20 bytes |
+| `close()` | | drops the open base from the module |
+
+The module keeps the records a read was fed until it ends; the reader drops it then.
+A balance is at `S` only: the page says which block it is from (`block`), since the base
+is not updated with the chain.
 
 ## What the module adds
 
@@ -249,6 +264,13 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   Part 4b: `addr1_detect` (header RLP, body file, receipts file or none → the address's
   appearances and the undecided bits; the files, not decoded lists, so each is checked
   against the header again).
+- state1 (part 5): `state1_identifier` (origin, crown part, path record, bucket record of
+  the base at a block: the ones the reader fetches ahead), and the step API
+  (`ethswarm_verify::state1::step`) as handles: `s1_open` (an open of the chain's base),
+  `s1_read` (a read of a key against a state root, from an open that is done), `s1_next`
+  (the record to fetch next, or the base or the account), `s1_feed` (a verified SOC's
+  payload, the record asked for), `s1_over` (whether a refusal ended the step), `s1_origin`
+  (an open's origin once fed, for the crown's identifiers), `s1_drop`.
 - lc1: `lc_check_summaries` also returns `blockSummaryRoots`; `lc_apply_finality` (and
   `Finality`) also return the execution block of the record's own finalized header,
   `blockNumber` (null in the Gloas shape) and `blockHash`, whether or not the record moved
@@ -257,5 +279,5 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
 Sizes, measured with part 2 (2026-12-05, the `wasm` profile): 799 KB raw, 270 KB gzip -9,
 against M7a's 420 KB and 151 KB: alloy-consensus, the transaction types and the receipt and
 body codecs add about 370 KB raw. Part 3 (tx1) adds 29 KB raw, 10 KB gzip (828 KB and 280
-KB); part 4a (addr1's `entries`) 26 KB raw, 7 KB gzip (854 KB and 287 KB). Trimming (`opt-level = "s"`, `wasm-opt`) is open, as in
+KB); part 4a (addr1's `entries`) 26 KB raw, 7 KB gzip (854 KB and 287 KB); with part 5 (state1: its trie, RLP and step reader) 950 KB raw, 320 KB gzip. Trimming (`opt-level = "s"`, `wasm-opt`) is open, as in
 [wasm-verifier.md](wasm-verifier.md), *Size and speed*.

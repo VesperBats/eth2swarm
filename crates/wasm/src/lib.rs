@@ -501,6 +501,7 @@ pub unsafe extern "C" fn lc_check_summaries(
 
 pub mod addr1;
 pub mod blocks1;
+pub mod state1;
 pub mod tx1;
 
 #[cfg(test)]
