@@ -139,6 +139,11 @@ Read from its `docs/swarm-provider-api.md` and `docs/protocols/swarm.md` at `177
   every call of a page that is neither `https` nor `http` on loopback
   (`providerOriginKey`, freedom-browser-android, checked 2026-12-05), such as a test build
   served over plain `http` on a LAN or tailnet. The app treats it as `4900`: the next node.
+  A Swarm page passes: Android loads `bzz://<ref>/` and an ENS name from a virtual `https`
+  origin of its root, `https://<label>.bzz.freedom.baby` or, for `bzz://eth2swarm.eth/`,
+  `https://eth2swarm-eth.ens.freedom.baby` (`VirtualOrigin.kt`), which the page's
+  `location` shows. That origin is the root's own, not shared, and `pageNode()` finds no
+  `/bzz/` path in it, so the order above holds there as written.
 - **Read budget per origin and fixed 60 s window:** 120 requests and 512 KiB without a
   connection, 600 requests and 5 MiB once the origin is connected (`swarm_requestAccess`,
   one prompt per origin). These figures are tight, and the best case is a warm light
