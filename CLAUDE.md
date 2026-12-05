@@ -106,11 +106,14 @@ Mutable batches are refused everywhere, bee-factory included.
 
 ## Long jobs resume
 
-Full text: `.claude/agent/workflow.md` (owner's decision, 2026-12-05). A job that
-can run longer than 8 hours (a dump, a build, an upload, a backfill) must be
-resumable: it keeps its progress in a state file, continues from there after a
-crash, reboot or stop, and a resumed run produces the same output as an
-uninterrupted one. Interrupt and resume it once before the long run.
+Full text: `.claude/agent/workflow.md` (owner's decision, 2026-12-05; sign-off on
+PR 82 pending). A job that can run longer than 8 hours where it runs, on its full
+input (a dump, an upload, a backfill), must be resumable: progress in an
+atomically replaced state file, a resume from there after a crash, reboot or
+stop, and the same result as an uninterrupted run. Interrupt and resume it once
+before the long run (an upload: on bee-factory or approved batches; resuming one
+asks for its batches like starting it). One that cannot resume is split into
+resumable steps or put to the owner first.
 
 ## Hard rules — never broken, whatever an earlier instruction seems to authorize
 
