@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# Load an explorer window of mainnet (blocks1, tx1, addr1, lc1; not state1) into bee-factory,
+# so the readers (M7) and the app (M8) can be tried on real data at no cost.
+#
+# Usage:
+#   scripts/bee-factory-week.sh export   # build the window into $DIR/export (no Bee needed)
+#   scripts/bee-factory-week.sh upload [dataset...]  # buy bee-factory batches if needed,
+#                                        # upload (all datasets, or the ones named), resumable
+#   scripts/bee-factory-week.sh status   # what is exported, uploaded, and the batches
+#
+# Every step resumes where it stopped: `follow` from its state file, `addr-upload` from the
+# export's uploaded.json. bee-factory loses everything on a restart; `upload` notices that
+# (the recorded batch is gone), buys a new batch per dataset on the new cluster and uploads
+# every export again from the start. The export itself is kept and never rebuilt.
+#
+# It is the existing pipeline at another scale: `ethswarm follow --out`, then `addr-upload`.
+#
+# Settings (environment):
+#   DIR        data directory (default ~/bf-week); the SOC key is $DIR/key (a test key)
+#   ETHSWARM   the binary (default: target/release/ethswarm of this checkout)
+#   RPC        execution node (default zbox geth, http://localhost:8561)
+#   BEACON     beacon REST API (default zbox Nimbus, http://localhost:5054)
+#   LODESTAR   where lc1 reads Lodestar's historical_summaries route, which Nimbus lacks
+#              (default the public https://lodestar-mainnet.chainsafe.io)
+#   BLOCKS_BEACON  where blocks1 reads the beacon blocks of every slot (default BEACON). A
+#              public node can stand in, but publicnode.com answered most blocks in JSON
+#              whatever Accept said (2026-12-05). What blocks1 builds from them is checked
+#              against historical_summaries from BEACON's finalized state.
+#   A local proxy on PROXY_PORT (default 5099) sends those two routes there, retrying 429
+#   and 5xx answers (and a block in JSON: some publicnode backends ignore Accept; after the
+#   last try the block comes from BEACON), and everything else to BEACON.
+#   FROM, TO   the window (default: the five days 26526205..=26562204, ending on the last block
+#              of beacon period 1928, so blocks1 ends the window with --end)
+#   ANCHOR     lc1's anchor: the root of period 1924's first slot (15761408), the window's
+#              first period
+#   NOSYNC     1 (default) runs the export under eatmydata, so its fsyncs return at once:
+#              under zbox's IO load each fsync takes 0.1-1 s, and the follower makes many per
+#              block (0.08 blocks/s, 5 days of export). A stopped or crashed run still resumes
+#              (the page cache keeps every write); only a crash of the whole machine can leave
+#              the state behind the export: then delete $DIR/state and $DIR/export and start
+#              again. 0 keeps every fsync.
+#   BEE        bee-factory node to upload through (default worker 1 on the nuc)
+#   CONCURRENCY  parallel uploads (default 4: the nuc runs other jobs)
+#   DEPTH_<dataset>, AMOUNT  bee-factory batch depth per dataset (defaults below: the rule
+#              max(21, ceil(log2 chunks) + 2) on the five days' counts) and amount (2e10, about
+#              9.6 days at bee-factory's price; worker 1 starts with 100 BZZ, these four take
+#              about 47)
+#
+# Postage (.claude/agent/postage.md): `upload` buys batches only on a node whose GET /wallet
+# reports chainID 1337 (bee-factory), always immutable, one per dataset. It refuses any other
+# node.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+DIR=${DIR:-$HOME/bf-week}
+ETHSWARM=${ETHSWARM:-$HERE/target/release/ethswarm}
+RPC=${RPC:-http://localhost:8561}
+BEACON=${BEACON:-http://localhost:5054}
+LODESTAR=${LODESTAR:-https://lodestar-mainnet.chainsafe.io}
+BLOCKS_BEACON=${BLOCKS_BEACON:-$BEACON}
+PROXY_PORT=${PROXY_PORT:-5099}
+FROM=${FROM:-26526205}
+TO=${TO:-26562204}
+ANCHOR=${ANCHOR:-0x167caa4d06ad3e0387c6f4b3dbe3f995a789b00bce8f81707bd37757a2434463}
+BEE=${BEE:-http://nuc.tail2ab6c8.ts.net:1735}
+CONCURRENCY=${CONCURRENCY:-4}
+AMOUNT=${AMOUNT:-20000000000}
+DEPTH_blocks1=${DEPTH_blocks1:-24}
+DEPTH_tx1=${DEPTH_tx1:-21}
+DEPTH_addr1=${DEPTH_addr1:-22}
+DEPTH_lc1=${DEPTH_lc1:-18}
+DATASETS=(blocks1 tx1 addr1 lc1)
+# Uploaded smallest first, so the light client and the indexes are readable early.
+UPLOAD_ORDER=(lc1 tx1 addr1 blocks1)
+
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$DIR/run.log" >&2; }
+
+proxy_up() {
+  if curl -s -m 3 -o /dev/null "http://127.0.0.1:$PROXY_PORT/eth/v1/node/version"; then return; fi
+  python3 -I - "$PROXY_PORT" "$BEACON" "$LODESTAR" "$BLOCKS_BEACON" >>"$DIR/proxy.log" 2>&1 <<'PY' &
+# Test-only beacon proxy: Lodestar's historical_summaries route and the beacon blocks from
+# public nodes (retrying 429 and 5xx), everything else from the local beacon node.
+import http.server, socketserver, sys, time, urllib.error, urllib.request
+port, local, lodestar, blocks = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+class H(http.server.BaseHTTPRequestHandler):
+    def get(self, base, hdrs):
+        try:
+            r = urllib.request.urlopen(urllib.request.Request(base + self.path, headers=hdrs), timeout=180)
+            return r.status, r.read(), r.headers
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers
+        except Exception as e:  # transport failure
+            return 502, str(e).encode(), {}
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError):  # the client gave up
+            pass
+    def do_GET(self):
+        if self.path.startswith("/eth/v1/lodestar/"):
+            base = lodestar
+        elif self.path.startswith("/eth/v2/beacon/blocks/") and self.path[22:].isdigit():
+            base = blocks
+        else:
+            base = local
+        hdrs = {k: v for k, v in self.headers.items() if k.lower() == "accept"}
+        for wait in (0, 1, 2, 5, 10, 20, 30, 60):
+            time.sleep(wait)
+            code, body, rh = self.get(base, hdrs)
+            if base == local:
+                break
+            # Some of a public node's backends answer a block in JSON whatever Accept says.
+            ssz = base != blocks or code != 200 or (rh.get("content-type") or "").startswith("application/octet-stream")
+            if code != 429 and code < 500 and ssz:
+                break
+        else:
+            if base == blocks and blocks != local:  # the local node
+                code, body, rh = self.get(local, hdrs)
+        self.send_response(code)
+        for k in ("content-type", "eth-consensus-version"):
+            if rh.get(k):
+                self.send_header(k, rh.get(k))
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+S(("127.0.0.1", port), H).serve_forever()
+PY
+  echo $! >"$DIR/proxy.pid"
+  for _ in $(seq 20); do
+    curl -s -m 3 -o /dev/null "http://127.0.0.1:$PROXY_PORT/eth/v1/node/version" && return
+    sleep 0.5
+  done
+  log "the beacon proxy did not start (see $DIR/proxy.log)"; exit 1
+}
+
+key() { tr -d '\n' <"$DIR/key"; }
+
+do_export() {
+  [ -f "$DIR/key" ] || { (umask 077; echo "0x$(openssl rand -hex 32)" >"$DIR/key"); log "new test key in $DIR/key"; }
+  proxy_up
+  local first=()
+  [ -e "$DIR/state" ] || first=(--from "$FROM" --lc1-anchor "$ANCHOR")
+  log "export ${DATASETS[*]} $FROM..=$TO into $DIR/export"
+  local wrap=()
+  [ "${NOSYNC:-1}" = 1 ] && wrap=(eatmydata)
+  ETH2SWARM_KEY=$(key) "${wrap[@]}" "$ETHSWARM" --rpc "$RPC" follow \
+    --state "$DIR/state" --out "$DIR/export" \
+    --datasets "$(IFS=,; echo "${DATASETS[*]}")" "${first[@]}" --to "$TO" --end \
+    --beacon "http://127.0.0.1:$PROXY_PORT" 2>&1 | tee -a "$DIR/export.log"
+  log "export finished"
+}
+
+# The chain the node buys batches on: 1337 only on bee-factory.
+chain_of() { curl -s -m 10 "$1/wallet" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("chainID"))' 2>/dev/null || echo none; }
+
+batch_alive() { # usable and immutable on $BEE
+  curl -s -m 10 "$BEE/stamps/$1" | python3 -c 'import json,sys
+d=json.load(sys.stdin); sys.exit(0 if d.get("usable") and d.get("immutableFlag") else 1)' 2>/dev/null
+}
+
+buy_batch() { # dataset depth -> batch id, immutable, on bee-factory only
+  local id
+  id=$(curl -s -m 600 -X POST -H 'immutable: true' "$BEE/stamps/$AMOUNT/$2?label=bf-week-$1" |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["batchID"])')
+  for _ in $(seq 120); do batch_alive "$id" && break; sleep 5; done
+  batch_alive "$id" || { log "batch $id for $1 never became usable"; exit 1; }
+  echo "$id"
+}
+
+do_upload() {
+  local chain; chain=$(chain_of "$BEE")
+  [ "$chain" = 1337 ] || { log "$BEE reports chain $chain, not bee-factory's 1337: refusing to buy or upload"; exit 1; }
+  local order=("${UPLOAD_ORDER[@]}")
+  [ $# -gt 0 ] && order=("$@")
+  for d in "${order[@]}"; do
+    local ex="$DIR/export/$d" rec="$DIR/batch-$d" id="" fresh=()
+    [ -d "$ex" ] || { log "no export for $d yet"; continue; }
+    [ -f "$rec" ] && id=$(cat "$rec")
+    if [ -z "$id" ] || ! batch_alive "$id"; then
+      local depth_var="DEPTH_$d"; local depth=${!depth_var}
+      [ -n "$id" ] && log "batch $id of $d is gone (bee-factory restarted?): new batch, upload from the start"
+      id=$(buy_batch "$d" "$depth"); echo "$id" >"$rec"; fresh=(--from-start)
+      log "bought immutable batch $id (depth $depth, amount $AMOUNT) for $d on $BEE"
+    fi
+    log "upload $d with batch $id"
+    # blocks1's capacity check fails: a period proofs file holds a zero entry for every slot
+    # before the window's first block, so one all-zero chunk is listed about 1,200 times per
+    # such period, and the check counts each listing (`stamps plan`: fullest bucket 1,279 of
+    # 356,540 chunks). Bee stamps a chunk it already stamped with the batch into its old slot.
+    local nocheck=()
+    [ "$d" = blocks1 ] && nocheck=(--no-capacity-check)
+    "$ETHSWARM" --bee "$BEE" addr-upload "$ex" --batch "$id" --concurrency "$CONCURRENCY" "${fresh[@]}" "${nocheck[@]}" \
+      2>&1 | tee -a "$DIR/upload-$d.log"
+    log "upload of $d finished"
+  done
+}
+
+do_status() {
+  for d in "${DATASETS[@]}"; do
+    printf '%s: export %s, batch %s\n' "$d" "$(du -sh "$DIR/export/$d" 2>/dev/null | cut -f1)" "$(cat "$DIR/batch-$d" 2>/dev/null || echo none)"
+  done
+  "$ETHSWARM" --bee "$BEE" stamps 2>/dev/null || true
+}
+
+mkdir -p "$DIR"
+case "${1:-}" in
+  export) do_export ;;
+  upload) shift; do_upload "$@" ;;
+  status) do_status ;;
+  *) sed -n '2,12p' "$0"; exit 2 ;;
+esac

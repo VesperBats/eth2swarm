@@ -5,6 +5,7 @@ mod chain;
 mod checkpoints;
 mod client;
 mod devnet;
+mod explorer_check;
 mod follow;
 mod import;
 mod inspect;
@@ -530,6 +531,30 @@ enum Command {
         /// time or slot length moves which finality records count as current.
         #[arg(long, env = "ETH2SWARM_BEACON")]
         beacon: Url,
+    },
+    /// Read a published explorer window back the way a client does and verify it: lc1 from
+    /// the anchor, blocks1's end and every --every-th block (header, body, receipts), and
+    /// transactions of those blocks looked up in tx1 by hash (addr1: `addr-verify`).
+    ExplorerCheck {
+        /// Address of the SOC owner (the follower's key).
+        #[arg(long, env = "ETH2SWARM_OWNER")]
+        owner: Address,
+        /// lc1's trusted anchor, `<period>:<block root>`.
+        #[arg(long, value_parser = parse_lc1_anchor)]
+        anchor: (u64, B256),
+        /// A beacon node, for the chain's parameters (as `lc1-check`).
+        #[arg(long, env = "ETH2SWARM_BEACON")]
+        beacon: Url,
+        /// Read lc1 as of this Unix time instead of now: a window whose publisher has
+        /// stopped has no finality record near the clock.
+        #[arg(long)]
+        at: Option<u64>,
+        /// Check every this many blocks of the window (and its first and last).
+        #[arg(long, default_value_t = 64)]
+        every: u64,
+        /// Transactions of each checked block looked up in tx1.
+        #[arg(long, default_value_t = 4)]
+        txs_per_block: usize,
     },
     /// Read the published address index back and check what one head makes a client read:
     /// every slice's buckets against its descriptor, every file against its reference, and
@@ -1114,6 +1139,38 @@ async fn main() -> Result<()> {
                 walk.finalized_slot,
                 walk.finalized_root,
                 walk.closed_periods
+            );
+        }
+        Command::ExplorerCheck {
+            owner,
+            anchor,
+            beacon,
+            at,
+            every,
+            txs_per_block,
+        } => {
+            let args = explorer_check::Args {
+                owner,
+                anchor,
+                beacon,
+                at,
+                every,
+                txs_per_block,
+            };
+            let s = explorer_check::run(&bee, args, &mut |line| println!("{line}")).await?;
+            println!(
+                "Explorer window of {owner} verified: blocks1 {}..={} ({} blocks checked, {} by \
+                 period record, {} by walk; {} transactions, {} receipts), tx1 {} lookups over \
+                 {} slices",
+                s.first_block,
+                s.last_block,
+                s.blocks,
+                s.by_period,
+                s.by_walk,
+                s.transactions,
+                s.receipts,
+                s.tx_lookups,
+                s.tx_slices
             );
         }
         Command::AddrVerify {
