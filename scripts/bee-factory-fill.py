@@ -26,7 +26,8 @@ but not out of the nodes the retrieval passes: per-node counts include copies
 earlier probes left). 200 is held; 404 is missing; Bee's 500 "read chunk
 failed" on every try is tried again a minute and a half later and, if it
 holds, counted as not retrieved and also under queen_read_failed, so a reader
-can tell it from a 404. Any other answer, or a transport failure, is counted
+can tell it from a 404 (a 404 on the second ask counts as plain missing, an
+error on it as a probe error). Any other answer, or a transport failure, is counted
 under probe_errors, never as missing.
 
 Safety: refuses to run unless every node reports chain 1337 on GET /wallet
@@ -487,7 +488,7 @@ def run(args):
         try:
             info = get_json(f"{NODES[UPLOAD]}/stamps/{batch}")
             after = {"batch_ttl_after_probe": info["batchTTL"],
-                     "batch_usable_after_probe": bool(info.get("usable"))}
+                     "batch_usable_after_probe": info.get("usable")}
         except RuntimeError as e:
             after = {"batch_gone": " HTTP 404" in str(e), "batch_check_error": str(e)[:200]}
         except (*TRANSPORT, ValueError, KeyError) as e:

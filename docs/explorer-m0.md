@@ -88,9 +88,9 @@ with pull sync still running.
 **Capacity: about two reserves, not one.** Up to 4.19 M chunks the radius stays 0 and every
 node holds every chunk, as the plan expects. When the reserves fill, all five nodes move to
 radius 1 and keep only their half of the address space. The queen's and worker2's counts
-of the older tracer groups fall toward half as the leftovers outside their half are evicted
-(the queen holds 384–389 of 500 at stage 4 and 246–275 at stage 6), while the newest group
-stays whole on the node whose half it is. The other nodes' counts include copies the probe
+of the older tracer groups fall toward half as each node drops the chunks outside its radius
+(the queen holds 384–389 of 500 at stage 4 and 246–275 at stage 6); a node drops such
+leftovers gradually, so the newest group is still whole on worker2 at stages 5 and 6. The other nodes' counts include copies the probe
 itself leaves: retrieving a tracer through the queen leaves it on the nodes it passes, so
 worker1, worker3 and worker4 hold more of the old groups at each later stage (stage0: 386,
 407, 446 on worker1 at stages 4, 5, 6). The queen and worker2, whose counts only fall, are
@@ -100,8 +100,8 @@ and the queen's and worker2's counts add up to 507 or more in every group, which
 two halves covering every tracer though it does not prove it. The nodes' chunks within
 radius say which nodes shared a half: at stage 5 four nodes agree to within
 two chunks and worker2 stands apart, so after stage 6 the cluster held 4,087,044 + 4,088,525
-= 8.18 M distinct chunks, close to two reserves (8.39 M). Nothing was seen evicted: the run
-stopped before the cluster passed two reserves.
+= 8.18 M distinct chunks, close to two reserves (8.39 M). Nothing left the cluster: the run
+stopped before it passed two reserves.
 
 **Radius 2 would lose half the address space.** The overlays of a bee-factory start on
 2026-12-04 (`GET /addresses`; the nodes' keys come with the images, and they match the
