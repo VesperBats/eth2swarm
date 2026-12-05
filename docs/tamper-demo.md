@@ -34,9 +34,16 @@ honest file, which the node already holds.
   light client steps over a finality record it cannot verify (docs/lc1.md, step 3) and shows
   the newest one that does.
 
+The addr1 forgery leaves the slice record as it was: its `appearances` and `buckets_root`
+still count the honest bucket, which no reader checks (docs/address-index.md, *SliceRecord*).
+The update keeps 510 of 512 participants after the cleared bit (511 honest), so it fails on its
+signature, not on participation; `forge.py` refuses to go below two thirds plus a margin.
+
 Both builds are served as `/bzz/<ref>/` sites, so the app keeps its state in memory there
 (explorer/src/store.mjs): they never write into, or read from, the IndexedDB of the demo on the
-same origin.
+same origin. Their configs name no `node`: the app reads from the node the page came from,
+whose `GET /health`, `/chunks` and `/bytes` the netcup Caddy forwards to the queen as well
+(checked 2026-12-05), and the queen on the tailnet is that node itself.
 
 ## Uploaded (2026-12-05)
 
@@ -45,12 +52,12 @@ batch of the explorer's bzz demo site; bee-factory, so no postage question, `.cl
 
 | What | Reference |
 |---|---|
-| Index page | `d35c34f76326081f6c8ec960230a34e8b36a5568d8e876f843cff903bc1cc6b4` |
-| Data build | `146f5c38af4f4cb0f8b509b49fe8f943a7ef7e049fda7c4e126b486d9c7a1509` |
-| lc1 build | `a675c237af24a1b9b90118756e5f6e977ed2322ec312f10c2a1ab81611a81145` |
+| Index page | `a5dd9d8062f5d6588e484b8edd868d661de363d2187c2fcdb319dbc981e10a0d` |
+| Data build | `95b524aaf8eed8edf5ffda93878ff8aa60bab0a3b4a305e19eb0ccbcd4bdd5aa` |
+| lc1 build | `3b7e3246e13c07c609a43b69bce274040ddd3180d063fdab0a1e11fa8bf69206` |
 
-The index page is `https://netcup.jaeckel.com/bzz/d35c34f7…c6b4/` (Caddy sends `/bzz` to the
-queen) or `http://nuc.tail2ab6c8.ts.net:1733/bzz/d35c34f7…c6b4/` on the tailnet. A bee-factory
+The index page is `https://netcup.jaeckel.com/bzz/a5dd9d80…0a0d/` (Caddy sends `/bzz` to the
+queen) or `http://nuc.tail2ab6c8.ts.net:1733/bzz/a5dd9d80…0a0d/` on the tailnet. A bee-factory
 restart loses all of it: run the steps again.
 
 ## Making it again
@@ -72,6 +79,6 @@ python3 <repo>/scripts/tamper-demo/forge.py lc1 http://nuc.tail2ab6c8.ts.net:173
 the address; `tampers-data.json` the three data forgeries (`forge.py`'s header lists the kinds).
 
 Then each build with `E2S_CONFIG=explorer/configs/tamper-<data|lc1>.json explorer/build.sh <dir>`,
-uploaded as a tar to `POST /bzz` (`Swarm-Collection: true`, `Swarm-Index-Document: index.html`),
+uploaded with `forge.py site <bee> <batch> <dir>` (which asks the node for chain 1337 first),
 and the index page with `{{DATA}}`, `{{LC1}}`, `{{DATA_OWNER}}` and `{{LC1_OWNER}}` filled in,
-uploaded the same way.
+in a directory of its own, uploaded the same way.

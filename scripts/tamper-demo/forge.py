@@ -18,9 +18,14 @@ Tampers (a JSON list):
   {"kind": "header-beneficiary", "block": n, "to": "0x…"}   the fee recipient in the header
       record's header changed: its hash is no longer the block's
   {"kind": "addr1-entry", "address": "0x…", "block": n, "slot": s, "roles": r}   an entry
-      added to the address's record in the bucket that holds its newest entries before n
+      added to the address's record in the slice that holds block n (the address must have
+      a record there, inline). The slice record is copied as it is: its `appearances` and
+      `buckets_root` still count the honest bucket, which no reader checks
+      (docs/address-index.md, *SliceRecord*)
+  forge.py site <bee> <batch> <dir>
+      uploads <dir> as a website (POST /bzz, index.html) and prints its reference
 
-Refuses any node that does not report bee-factory's chain 1337 (GET /wallet): the demo's
+Mainnet only (chain 1 in the lc1 identifiers, Electra or Fulu objects). Refuses any node that does not report bee-factory's chain 1337 (GET /wallet): the demo's
 data never goes to a real network. Needs eth_keys and eth_utils.
 """
 import json
@@ -263,8 +268,9 @@ def tamper_addr1_entry(socs, t):
                 entries.append((block, slot, role))
             if rfp != fp:
                 continue
+            if any((b, sl_) == (t["block"], t["slot"]) for (b, sl_, _) in entries):
+                sys.exit(f"{t['address']} already has an entry at block {t['block']} slot {t['slot']}")
             new = sorted(entries + [(t["block"], t["slot"], t["roles"])])
-            assert new[-1] == (t["block"], t["slot"], t["roles"]), "the forged entry must be the newest"
             out, prev = bytearray(rfp + enc_varint(len(new) << 1)), sl["first"]
             for (b, sl_, r) in new:
                 out += enc_varint(b - prev) + enc_varint(sl_) + bytes([r])
@@ -336,7 +342,10 @@ def do_lc1(bee, batch, key_file, honest, beacon, period, root):
                                  headers={"Accept": "application/octet-stream"})
     with urllib.request.urlopen(req, timeout=60) as r:
         boot, version = r.read(), r.headers["Eth-Consensus-Version"]
-    fork = {"electra": bytes.fromhex("05000000"), "fulu": bytes.fromhex("06000000")}[version]
+    forks = {"electra": bytes.fromhex("05000000"), "fulu": bytes.fromhex("06000000")}
+    if version not in forks:
+        sys.exit(f"the beacon node answers a {version} bootstrap: only Electra and Fulu are known here")
+    fork = forks[version]
     put_soc(bee, batch, key, lc1_id("bootstrap", period),
             lc1_record(20, period, fork, put_file(bee, batch, boot), len(boot)))
     # update:<period>: the honest owner's, its signature broken.
@@ -354,10 +363,33 @@ def do_lc1(bee, batch, key_file, honest, beacon, period, root):
     # verifies, and well over two thirds still take part.
     i = next(j for j in range(bits, bits + 64) if obj[j])
     obj[i] &= obj[i] - 1
+    count = sum(bin(x).count("1") for x in obj[bits:bits + 64])
+    # Still a supermajority: the update then fails on its signature, not on participation.
+    assert 3 * count >= 2 * 512 + 30, f"only {count} participants left"
     put_soc(bee, batch, key, lc1_id("update", period),
             lc1_record(16, period, p[13:17], put_file(bee, batch, bytes(obj)), length))
     print(f"lc1 bootstrap:{period} and update:{period} (one sync-committee bit cleared) under "
           f"{key.public_key.to_checksum_address()}; anchor {period}:{root}")
+
+
+def do_site(bee, batch, path):
+    import io
+    import os
+    import tarfile
+    bee_factory(bee)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for root, _, files in os.walk(path):
+            for f in files:
+                if f.startswith("."):
+                    continue
+                full = os.path.join(root, f)
+                tar.add(full, arcname=os.path.relpath(full, path))
+    out = http("POST", f"{bee}/bzz", buf.getvalue(),
+               {"Swarm-Postage-Batch-Id": batch, "Swarm-Deferred-Upload": "false",
+                "Swarm-Collection": "true", "Swarm-Index-Document": "index.html",
+                "Content-Type": "application/x-tar"})
+    print(json.loads(out)["reference"])
 
 
 if __name__ == "__main__":
@@ -366,5 +398,7 @@ if __name__ == "__main__":
         do_data(*args)
     elif cmd == "lc1" and len(args) == 7:
         do_lc1(*args)
+    elif cmd == "site" and len(args) == 3:
+        do_site(*args)
     else:
         sys.exit(__doc__)

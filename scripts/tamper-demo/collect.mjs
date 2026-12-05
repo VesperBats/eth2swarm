@@ -25,6 +25,8 @@ const { Blocks1 } = await js('blocks1.mjs');
 const { Addr1 } = await js('addr1.mjs');
 const e2s = await load(readFileSync(process.env.E2S_WASM));
 
+// bee-factory's Bee answers 500 for a chunk it does not have, as the explorer's readers
+// expect (crates/wasm/js/swarm.mjs); a run that met a passing failure is run again.
 const get = async (path) => {
   const r = await fetch(`${bee}${path}`);
   if (r.status === 404 || r.status === 500) return null;
