@@ -506,7 +506,8 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
             _sort_lock: std::sync::Arc::new(lock),
             sort_buffer,
             stream_file,
-            // No slice checkpoints: the follower saves addr1's state itself, after a slice.
+            // No slice checkpoints (`backfill` publishes with `persist`): the follower saves
+            // addr1's state itself, after a slice.
             checkpoint_file: PathBuf::new(),
             checkpoint_every: None,
         })
@@ -1620,7 +1621,10 @@ pub(crate) async fn backfill<P: Provider + Clone + 'static>(
         info!(level = s.0, index = s.1, "backfill");
         let parent = last.as_ref().map(|l| l.last_hash);
         let resume = checkpoint.take().filter(|cp| cp.slice == s);
-        let f = ctx.publish(s, parent, None, target, true, resume).await?;
+        // Checkpointed only where the state is saved here: the follower saves its own.
+        let f = ctx
+            .publish(s, parent, None, target, ctx.persist, resume)
+            .await?;
         failpoint("backfill-slice-unsaved")?;
         state.unit_hashes.insert(units(s).end - 1, f.last_hash);
         state.backfill_progress = Some(BackfillProgress {
