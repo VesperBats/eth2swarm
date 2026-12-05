@@ -1,0 +1,595 @@
+//! Builds a state1 base from an account dump (docs/state1.md, *Publishing*, steps 1 to 3),
+//! into a staging directory that the upload (part 5) sends through the sink in order:
+//!
+//! - `buckets.bin`: every bucket record, 2^23 of them in the mainnet cut, with the node
+//!   records of each split bucket before it;
+//! - `paths.bin`: the 2^20 path records;
+//! - `crown.bin`, `head.bin`, `origin.bin`.
+//!
+//! Each file is a sequence of `identifier (32 bytes) ‖ length (u16) ‖ payload`. Nothing is
+//! staged past `buckets.bin` until the root the records rebuild equals the state root.
+//!
+//! The bucket pass is resumable (owner's rule, 2026-12-05): `build.json` records how far it
+//! got after every checkpoint, and a resume truncates `buckets.bin` and `tops.bin` to it.
+//! The pass after it reads only `tops.bin` (512 MB) and takes minutes, so it is redone whole.
+
+use super::dump::DumpReader;
+use crate::addr::io::write_atomic;
+use alloy::primitives::B256;
+use anyhow::{Context, Result, ensure};
+use ethswarm_verify::state1::account::{Account, EMPTY_ROOT};
+use ethswarm_verify::state1::build::{bucket, group_ref, ref_bytes};
+use ethswarm_verify::state1::records::{Crown, Cut, Head, Origin, PathRec, crown_nibbles, id};
+use serde::{Deserialize, Serialize};
+use std::fs::{File, OpenOptions};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const BUCKETS: u32 = 1 << 23;
+
+/// What the base is of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaseSpec {
+    pub chain: u64,
+    pub block: u64,
+    pub block_hash: B256,
+    /// Header `block`'s state root, which the records must rebuild.
+    pub state_root: B256,
+    pub mainnet_cut: bool,
+}
+
+impl BaseSpec {
+    fn cut(&self) -> Cut {
+        if self.mainnet_cut {
+            Cut::Mainnet
+        } else {
+            Cut::Flat
+        }
+    }
+}
+
+/// Where a build stands, saved in `build.json` after every checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildState {
+    pub spec: BaseSpec,
+    /// The next bucket prefix to build.
+    pub next_bucket: u32,
+    /// Accounts of the dump consumed, and the bytes of the dump file they take.
+    pub accounts: u64,
+    pub dump_offset: u64,
+    /// Bytes of `buckets.bin` and records in it that are complete.
+    pub buckets_offset: u64,
+    pub records: u64,
+    pub splits: u64,
+    /// The root the records rebuild, once checked against the state root.
+    pub root_checked: bool,
+    pub done: bool,
+}
+
+fn put(w: &mut impl Write, id: &B256, payload: &[u8]) -> Result<u64> {
+    w.write_all(id.as_slice())?;
+    w.write_all(&u16::try_from(payload.len())?.to_be_bytes())?;
+    w.write_all(payload)?;
+    Ok(34 + payload.len() as u64)
+}
+
+/// Reads a staged file back: `(identifier, payload)` in order.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the upload, M5 part 5, reads the staged files")
+)]
+pub fn staged(path: &Path) -> Result<impl Iterator<Item = Result<(B256, Vec<u8>)>>> {
+    let mut r = BufReader::with_capacity(
+        1 << 20,
+        File::open(path).with_context(|| format!("opening {}", path.display()))?,
+    );
+    Ok(std::iter::from_fn(move || {
+        let mut head = [0u8; 34];
+        match r.read_exact(&mut head[..1]) {
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return None,
+            Err(e) => return Some(Err(e.into())),
+            Ok(()) => {}
+        }
+        let mut rest = || -> Result<(B256, Vec<u8>)> {
+            r.read_exact(&mut head[1..])?;
+            let mut payload = vec![0u8; u16::from_be_bytes([head[32], head[33]]) as usize];
+            r.read_exact(&mut payload)?;
+            Ok((B256::from_slice(&head[..32]), payload))
+        };
+        Some(rest())
+    }))
+}
+
+/// Builds the base of `spec` from the complete dump at `dump` into `out`, resuming a build
+/// of the same base. Fails, with nothing staged past the buckets, when the records do not
+/// rebuild the state root.
+pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
+    std::fs::create_dir_all(out)?;
+    let state_path = out.join("build.json");
+    let mut state = if state_path.exists() {
+        let s: BuildState = serde_json::from_slice(&std::fs::read(&state_path)?)?;
+        ensure!(
+            s.spec == *spec,
+            "{} holds a build of another base",
+            out.display()
+        );
+        s
+    } else {
+        BuildState {
+            spec: spec.clone(),
+            next_bucket: 0,
+            accounts: 0,
+            dump_offset: 0,
+            buckets_offset: 0,
+            records: 0,
+            splits: 0,
+            root_checked: false,
+            done: false,
+        }
+    };
+    if state.done {
+        return Ok(state);
+    }
+    match spec.cut() {
+        Cut::Flat => flat(dump, out, &mut state)?,
+        Cut::Mainnet => {
+            buckets(dump, out, &mut state, Duration::from_secs(60), BUCKETS)?;
+            upper(out, &mut state)?;
+        }
+    }
+    finish(out, &mut state)?;
+    Ok(state)
+}
+
+fn save(out: &Path, state: &BuildState) -> Result<()> {
+    write_atomic(&out.join("build.json"), &serde_json::to_vec_pretty(state)?)
+}
+
+/// The flat cut: one bucket for the whole trie, built in memory (small chains only).
+fn flat(dump: &Path, out: &Path, state: &mut BuildState) -> Result<()> {
+    let spec = &state.spec;
+    let accounts: Vec<(B256, Account)> = DumpReader::open(dump)?.collect::<Result<_>>()?;
+    let built = bucket(spec.chain, spec.block, Cut::Flat, 0, &accounts)?;
+    let root = match ref_bytes(&built.tops[0])? {
+        h if h == B256::ZERO => EMPTY_ROOT,
+        h => h,
+    };
+    ensure!(
+        root == spec.state_root,
+        "the dump rebuilds state root {root}, not {}",
+        spec.state_root
+    );
+    let mut w = BufWriter::new(File::create(out.join("buckets.bin"))?);
+    let mut offset = 0;
+    for (id, rec) in &built.records {
+        offset += put(&mut w, id, rec)?;
+    }
+    w.flush()?;
+    w.get_ref().sync_all()?;
+    state.accounts = accounts.len() as u64;
+    state.records = built.records.len() as u64;
+    state.splits = built.split as u64;
+    state.buckets_offset = offset;
+    state.next_bucket = 1;
+    state.root_checked = true;
+    save(out, state)
+}
+
+/// The mainnet cut's bucket pass: every bucket in prefix order, with the two depth-6
+/// references of each into `tops.bin` (64 bytes a bucket, at its prefix's offset), up to
+/// bucket `until` (tests stop early to resume).
+fn buckets(
+    dump: &Path,
+    out: &Path,
+    state: &mut BuildState,
+    every: Duration,
+    until: u32,
+) -> Result<()> {
+    let (chain, s) = (state.spec.chain, state.spec.block);
+    let open = |name: &str| {
+        OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(out.join(name))
+    };
+    let mut bf = open("buckets.bin")?;
+    bf.set_len(state.buckets_offset)?;
+    bf.seek(SeekFrom::Start(state.buckets_offset))?;
+    let mut tf = open("tops.bin")?;
+    tf.set_len(state.next_bucket as u64 * 64)?;
+    tf.seek(SeekFrom::Start(state.next_bucket as u64 * 64))?;
+    let (mut bw, mut tw) = (
+        BufWriter::with_capacity(1 << 22, bf),
+        BufWriter::with_capacity(1 << 20, tf),
+    );
+
+    let mut df = File::open(dump)?;
+    df.seek(SeekFrom::Start(state.dump_offset))?;
+    let mut accounts = DumpReader::new(BufReader::with_capacity(1 << 22, df)).peekable();
+    let mut at = Instant::now();
+    let mut last: Option<B256> = None;
+    while state.next_bucket < until {
+        let b = state.next_bucket;
+        let mut mine = Vec::new();
+        let mut bytes = 0u64;
+        while let Some(next) = accounts.peek() {
+            let (k, _) = next.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            let kb = u32::from_be_bytes(k[..4].try_into()?) >> 9;
+            ensure!(kb >= b, "dump keys out of order at {k}");
+            if kb != b {
+                break;
+            }
+            let (k, a) = accounts.next().unwrap()?;
+            if let Some(l) = last {
+                ensure!(k > l, "dump keys out of order at {k}");
+            }
+            last = Some(k);
+            bytes += 33 + a.slim_rlp().len() as u64;
+            mine.push((k, a));
+        }
+        let built = bucket(chain, s, Cut::Mainnet, b, &mine)?;
+        for (id, rec) in &built.records {
+            state.buckets_offset += put(&mut bw, id, rec)?;
+        }
+        tw.write_all(ref_bytes(&built.tops[0])?.as_slice())?;
+        tw.write_all(ref_bytes(&built.tops[1])?.as_slice())?;
+        state.records += built.records.len() as u64;
+        state.splits += built.split as u64;
+        state.accounts += mine.len() as u64;
+        state.dump_offset += bytes;
+        state.next_bucket += 1;
+        if at.elapsed() >= every || state.next_bucket == until {
+            for w in [&mut bw as &mut BufWriter<File>, &mut tw] {
+                w.flush()?;
+                w.get_ref().sync_all()?;
+            }
+            save(out, state)?;
+            at = Instant::now();
+            eprintln!(
+                "state1 build: {} of {BUCKETS} buckets, {} accounts, {} split",
+                state.next_bucket, state.accounts, state.splits
+            );
+        }
+    }
+    if until == BUCKETS {
+        ensure!(
+            accounts.next().is_none(),
+            "the dump has accounts past the last bucket"
+        );
+    }
+    Ok(())
+}
+
+/// The mainnet cut's levels above the buckets: the root check, then the path records and
+/// the crown.
+fn upper(out: &Path, state: &mut BuildState) -> Result<()> {
+    let spec = state.spec.clone();
+    let tops_path = out.join("tops.bin");
+    ensure!(
+        std::fs::metadata(&tops_path)?.len() == BUCKETS as u64 * 64,
+        "tops.bin is incomplete"
+    );
+    // Depth-5 references, one per 512 bytes of tops (16 depth-6 references).
+    let mut r = BufReader::with_capacity(1 << 22, File::open(&tops_path)?);
+    let mut r5 = vec![B256::ZERO; 1 << 20];
+    let mut group = [B256::ZERO; 16];
+    let mut buf = [0u8; 512];
+    for slot in r5.iter_mut() {
+        r.read_exact(&mut buf)?;
+        for (g, c) in group.iter_mut().zip(buf.chunks(32)) {
+            *g = B256::from_slice(c);
+        }
+        *slot = group_ref(&group)?;
+    }
+    let up = |below: &[B256]| -> Result<Vec<B256>> { below.chunks(16).map(group_ref).collect() };
+    let r4 = up(&r5)?;
+    let r3 = up(&r4)?;
+    let r2 = up(&r3)?;
+    let r1 = up(&r2)?;
+    let root = match group_ref(&r1)? {
+        h if h == B256::ZERO => EMPTY_ROOT,
+        h => h,
+    };
+    ensure!(
+        root == spec.state_root,
+        "the dump rebuilds state root {root}, not {}",
+        spec.state_root
+    );
+    state.root_checked = true;
+    save(out, state)?;
+
+    let mut r = BufReader::with_capacity(1 << 22, File::open(&tops_path)?);
+    let mut w = BufWriter::with_capacity(1 << 22, File::create(out.join("paths.bin"))?);
+    let group16 =
+        |refs: &[B256], i: usize| -> [B256; 16] { refs[16 * i..16 * i + 16].try_into().unwrap() };
+    for p in 0..(1usize << 20) {
+        r.read_exact(&mut buf)?;
+        let mut tops = [B256::ZERO; 16];
+        for (g, c) in tops.iter_mut().zip(buf.chunks(32)) {
+            *g = B256::from_slice(c);
+        }
+        let rec = PathRec {
+            prefix: p as u32,
+            groups: [
+                group16(&r3, p >> 12),
+                group16(&r4, p >> 8),
+                group16(&r5, p >> 4),
+                tops,
+            ],
+        };
+        put(
+            &mut w,
+            &id::path(spec.chain, spec.block, p as u32),
+            &rec.encode()?,
+        )?;
+    }
+    w.flush()?;
+    w.get_ref().sync_all()?;
+    let mut w = BufWriter::new(File::create(out.join("crown.bin"))?);
+    for part in 0..3u8 {
+        let n = crown_nibbles(part);
+        let refs = r2[16 * n.start..16 * n.end].to_vec();
+        put(
+            &mut w,
+            &id::crown(spec.chain, spec.block, part),
+            &Crown { part, refs }.encode()?,
+        )?;
+    }
+    w.flush()?;
+    w.get_ref().sync_all()?;
+    Ok(())
+}
+
+/// The head and origin records, staged once the root is checked.
+fn finish(out: &Path, state: &mut BuildState) -> Result<()> {
+    ensure!(state.root_checked, "the root was not checked");
+    let spec = &state.spec;
+    let head = Head {
+        block: spec.block,
+        generation_start: spec.block,
+        generation_bits: 0,
+        cut: spec.cut(),
+        cover: 0,
+    };
+    let mut w = File::create(out.join("head.bin"))?;
+    put(
+        &mut w,
+        &id::head(spec.chain, &spec.block_hash),
+        &head.encode()?,
+    )?;
+    w.sync_all()?;
+    let origin = Origin {
+        block: spec.block,
+        block_hash: spec.block_hash,
+    };
+    let mut w = File::create(out.join("origin.bin"))?;
+    put(&mut w, &id::origin(spec.chain), &origin.encode()?)?;
+    w.sync_all()?;
+    state.done = true;
+    save(out, state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state1::dump::{DumpState, Every, ingest};
+    use ethswarm_verify::state1::read::Base;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    const DEV: &str = include_str!("../../testdata/state1/geth-dev-dump.jsonl");
+    const DEV_ROOT: &str = "0x38cf346d1b14e47dd5dcc18444ded9b3480ba9d616a59aa9a056b6f0091c07a9";
+
+    fn tmp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("state1-base-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn records(out: &Path) -> HashMap<B256, Vec<u8>> {
+        let mut all = HashMap::new();
+        for f in [
+            "buckets.bin",
+            "paths.bin",
+            "crown.bin",
+            "head.bin",
+            "origin.bin",
+        ] {
+            if out.join(f).exists() {
+                for r in staged(&out.join(f)).unwrap() {
+                    let (id, p) = r.unwrap();
+                    all.insert(id, p);
+                }
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn a_geth_dev_dump_builds_its_state_root_and_reads_back() {
+        let dir = tmp("dev");
+        let dump = dir.join("dump.bin");
+        let mut s = DumpState {
+            block: 9,
+            root: None,
+            offset: 0,
+            accounts: 0,
+            last_key: None,
+            done: false,
+        };
+        ingest(DEV.as_bytes(), &dump, &mut s, Every::default()).unwrap();
+        s.done = true;
+        std::fs::write(
+            dump.with_extension("bin.state.json"),
+            serde_json::to_vec(&s).unwrap(),
+        )
+        .unwrap();
+        let root: B256 = DEV_ROOT.parse().unwrap();
+        let spec = BaseSpec {
+            chain: 1337,
+            block: 9,
+            block_hash: B256::repeat_byte(9),
+            state_root: root,
+            mainnet_cut: false,
+        };
+        let out = dir.join("base");
+        let built = build(&dump, &out, &spec).unwrap();
+        assert!(built.done && built.root_checked);
+        assert_eq!(built.accounts, 26);
+        // Every account reads back against the state root.
+        let all = records(&out);
+        let mut fetch = |id: B256| all.get(&id).cloned().context("no record");
+        let base = Base::open(1337, &mut fetch).unwrap();
+        for acct in DumpReader::open(&dump).unwrap() {
+            let (k, a) = acct.unwrap();
+            assert_eq!(base.account(root, &k, &mut fetch).unwrap(), Some(a));
+        }
+        // A wrong state root stops the build before head and origin are staged.
+        let wrong = BaseSpec {
+            state_root: B256::repeat_byte(1),
+            ..spec
+        };
+        let out2 = dir.join("wrong");
+        assert!(build(&dump, &out2, &wrong).is_err());
+        assert!(!out2.join("origin.bin").exists() && !out2.join("buckets.bin").exists());
+    }
+
+    /// The mainnet cut over a small trie that meets the structural requirement: the first
+    /// six nibbles of every key from {0, 1}, so every node down to depth 5 has two
+    /// children. Writes all 2^23 buckets (about 200 MB); run with
+    /// `cargo test --release -- --ignored mainnet_cut`.
+    #[test]
+    #[ignore]
+    fn mainnet_cut_builds_resumes_and_reads_back() {
+        use alloy::primitives::{U256, keccak256};
+        use ethswarm_verify::state1::account::EMPTY_CODE;
+        let dir = tmp("mainnet");
+        let mut accounts: Vec<(B256, Account)> = (0..256u64)
+            .map(|i| {
+                let mut k = keccak256(i.to_be_bytes());
+                let six = (i % 64) as u32;
+                // Nibbles 0..6 are the six bits of `six`, one per nibble.
+                let bits: u32 =
+                    (0..6).fold(0, |acc, n| acc | (((six >> (5 - n)) & 1) << (4 * (5 - n))));
+                k.0[0] = (bits >> 16) as u8;
+                k.0[1] = (bits >> 8) as u8;
+                k.0[2] = bits as u8;
+                (
+                    k,
+                    Account {
+                        nonce: i,
+                        balance: U256::from(i),
+                        storage_root: EMPTY_ROOT,
+                        code_hash: EMPTY_CODE,
+                    },
+                )
+            })
+            .collect();
+        accounts.sort_by_key(|(k, _)| *k);
+        accounts.dedup_by_key(|(k, _)| *k);
+        let mut hb = alloy_trie::HashBuilder::default();
+        for (k, a) in &accounts {
+            hb.add_leaf(alloy_trie::Nibbles::unpack(k), &a.full_rlp());
+        }
+        let root = hb.root();
+        // The dump file, written directly.
+        let dump = dir.join("dump.bin");
+        let mut f = File::create(&dump).unwrap();
+        for (k, a) in &accounts {
+            let slim = a.slim_rlp();
+            f.write_all(k.as_slice()).unwrap();
+            f.write_all(&[slim.len() as u8]).unwrap();
+            f.write_all(&slim).unwrap();
+        }
+        let len = f.metadata().unwrap().len();
+        let st = DumpState {
+            block: 5,
+            root: Some(root),
+            offset: len,
+            accounts: accounts.len() as u64,
+            last_key: None,
+            done: true,
+        };
+        std::fs::write(
+            dump.with_extension("bin.state.json"),
+            serde_json::to_vec(&st).unwrap(),
+        )
+        .unwrap();
+        let spec = BaseSpec {
+            chain: 1,
+            block: 5,
+            block_hash: B256::repeat_byte(5),
+            state_root: root,
+            mainnet_cut: true,
+        };
+        // Uninterrupted, then interrupted halfway with bytes past the checkpoint, resumed.
+        let whole_dir = dir.join("whole");
+        let built = build(&dump, &whole_dir, &spec).unwrap();
+        assert!(built.done);
+        assert_eq!(
+            built.records, BUCKETS as u64,
+            "no bucket of 4 accounts splits"
+        );
+        let whole = records(&whole_dir);
+        let out = dir.join("base");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut state = BuildState {
+            spec: spec.clone(),
+            next_bucket: 0,
+            accounts: 0,
+            dump_offset: 0,
+            buckets_offset: 0,
+            records: 0,
+            splits: 0,
+            root_checked: false,
+            done: false,
+        };
+        buckets(
+            &dump,
+            &out,
+            &mut state,
+            Duration::from_secs(3600),
+            BUCKETS / 2 + 3,
+        )
+        .unwrap();
+        let mut bf = OpenOptions::new()
+            .append(true)
+            .open(out.join("buckets.bin"))
+            .unwrap();
+        bf.write_all(&[0xee; 100]).unwrap();
+        let mut tf = OpenOptions::new()
+            .append(true)
+            .open(out.join("tops.bin"))
+            .unwrap();
+        tf.write_all(&[0xee; 100]).unwrap();
+        let resumed = build(&dump, &out, &spec).unwrap();
+        assert_eq!(resumed, built);
+        for f in [
+            "buckets.bin",
+            "tops.bin",
+            "paths.bin",
+            "crown.bin",
+            "head.bin",
+            "origin.bin",
+        ] {
+            assert_eq!(
+                std::fs::read(out.join(f)).unwrap(),
+                std::fs::read(whole_dir.join(f)).unwrap(),
+                "{f}"
+            );
+        }
+        let all = records(&out);
+        for (id, rec) in &whole {
+            assert_eq!(all.get(id), Some(rec));
+        }
+        let mut fetch = |id: B256| all.get(&id).cloned().context("no record");
+        let base = Base::open(1, &mut fetch).unwrap();
+        for (k, a) in &accounts {
+            assert_eq!(base.account(root, k, &mut fetch).unwrap().as_ref(), Some(a));
+        }
+    }
+}

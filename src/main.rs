@@ -14,6 +14,7 @@ mod node_view;
 mod sink;
 mod sort;
 mod stamps;
+mod state1;
 mod swarm;
 mod tx;
 
@@ -132,6 +133,51 @@ enum StampsCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Dump the accounts of BLOCK from a stopped geth (`geth snapshot dump`) into a compact
+    /// file in key order, for state1's base (docs/state1.md, *Publishing*). Resumes a dump
+    /// of the same block that stopped. geth must not be running on DATADIR.
+    State1Dump {
+        /// The geth binary that runs on DATADIR.
+        #[arg(long, default_value = "geth")]
+        geth: std::path::PathBuf,
+        /// geth's data directory.
+        #[arg(long)]
+        datadir: std::path::PathBuf,
+        /// The block to dump: the base block, within the 128 blocks geth keeps state for.
+        #[arg(long)]
+        block: u64,
+        /// The dump file; its progress goes to <out>.state.json.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// The block's state root, from a verified header: checked against geth's.
+        #[arg(long)]
+        state_root: Option<B256>,
+    },
+    /// Build state1's base from a complete dump into a staging directory, and check that its
+    /// records rebuild the state root before staging the path records, crown, head and
+    /// origin. Resumes a build that stopped. Nothing is uploaded.
+    State1Build {
+        /// The dump file (`state1-dump`).
+        #[arg(long)]
+        dump: std::path::PathBuf,
+        /// The staging directory.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Chain ID used in the SOC identifiers.
+        #[arg(long, env = "ETH2SWARM_CHAIN_ID", default_value_t = 1)]
+        chain_id: u64,
+        /// The base block, its hash and its state root, from a verified header.
+        #[arg(long)]
+        block: u64,
+        #[arg(long)]
+        block_hash: B256,
+        #[arg(long)]
+        state_root: B256,
+        /// The flat cut (one bucket for the whole trie), for small chains such as
+        /// bee-factory's Anvil; the default is the mainnet cut.
+        #[arg(long)]
+        flat: bool,
+    },
     /// The hash of every 1024th block from genesis up to a finalized block (Myotis's
     /// checkpoint table, its docs/ideas/deep-block-verification.md): every header is hashed
     /// here and linked by parentHash down to the genesis hash; the node's hashes are never
@@ -607,6 +653,44 @@ async fn main() -> Result<()> {
     let bee = Bee::new(cli.bee.clone())?;
 
     match cli.command {
+        Command::State1Dump {
+            geth,
+            datadir,
+            block,
+            out,
+            state_root,
+        } => {
+            let s = state1::dump::run(&geth, &datadir, block, &out, state_root)?;
+            println!(
+                "dumped {} accounts of block {block} (state root {:?})",
+                s.accounts, s.root
+            );
+        }
+        Command::State1Build {
+            dump,
+            out,
+            chain_id,
+            block,
+            block_hash,
+            state_root,
+            flat,
+        } => {
+            let spec = state1::base::BaseSpec {
+                chain: chain_id,
+                block,
+                block_hash,
+                state_root,
+                mainnet_cut: !flat,
+            };
+            let s = state1::base::build(&dump, &out, &spec)?;
+            println!(
+                "state1 base of block {block} staged in {}: {} accounts, {} bucket and node records, {} split buckets; root {state_root} checked",
+                out.display(),
+                s.accounts,
+                s.records,
+                s.splits
+            );
+        }
         Command::CheckpointTable {
             out,
             extend: Some(from),
