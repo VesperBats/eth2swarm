@@ -32,7 +32,11 @@ export class RateLimited extends Error {
   }
 }
 
-/** The node cannot serve reads at all (Freedom's `4900`: Identity & Wallet off, node stopped). */
+/**
+ * The node cannot serve this page's reads at all: Freedom's `4900` (Identity & Wallet off,
+ * node stopped), or its `4100` (the page's origin may not use `window.swarm`: Freedom on
+ * Android permits it only to `https` pages and to `http` on loopback).
+ */
 export class Unavailable extends Error {
   constructor(message, reason) {
     super(message);
@@ -179,7 +183,8 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
         throw new RateLimited('Freedom Browser: the read budget is spent');
       }
       if (reason === 'data_too_large') throw new TooLarge(`Freedom Browser: ${e.message}`);
-      if (e?.code === 4900) throw new Unavailable(`Freedom Browser's node is not available: ${e.message}`, reason);
+      if (e?.code === 4900) throw new Unavailable(`Freedom Browser's node is not available: ${e.message} (Settings → Advanced → Enable Identity & Wallet reads through it)`, reason);
+      if (e?.code === 4100) throw new Unavailable(`Freedom Browser does not let this page read through its node: ${e.message} (it permits https pages and http on loopback)`, reason);
       if (e instanceof TooLarge || e instanceof NodeError) throw e;
       throw new NodeError(`Freedom Browser: ${e?.message ?? e}`, { reason });
     }

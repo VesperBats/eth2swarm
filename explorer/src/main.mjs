@@ -18,7 +18,7 @@ const app = {
   chain: null,
   node: null, // {kind, url?, why, name}
   chosen: null, // a node chosen for this session (settings, or an accepted `node=`)
-  freedomOff: false, // Freedom's node refused reads (Identity & Wallet off, node stopped)
+  freedomOff: false, // Freedom's node refused reads (Identity & Wallet off, node stopped, origin refused)
   fallback: null, // the one switch away from Freedom's node, shared by concurrent pages
   nodeSeq: 0, // the newest node switch: an older one that ends later is not applied
   anchor: null, // an anchor accepted from a link for this session
@@ -70,7 +70,8 @@ async function answers(url) {
 
 /**
  * Asks the worker. If Freedom's node refuses reads (`4900`: Identity & Wallet off, or
- * its node stopped), the app moves to the next data node once and says so in the footer.
+ * its node stopped; `4100`: this page's origin may not use it), the app moves to the next
+ * data node once and says why in the footer.
  */
 async function ask(op, args) {
   try {
@@ -80,7 +81,7 @@ async function ask(op, args) {
     app.fallback ??= (async () => {
       app.freedomOff = true;
       if (await useNode()) {
-        app.node.why += "; Freedom's node is not available (Settings → Advanced → Enable Identity & Wallet reads through it)";
+        app.node.why += `; ${e.message}`;
         renderFooter();
       }
     })();
