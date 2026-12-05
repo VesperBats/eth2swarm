@@ -158,7 +158,7 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
             bail!(
-                "another state1-build or a state1-upload holds {}",
+                "another state1-build, a state1-upload or a state1-select holds {}",
                 lock_path.display()
             )
         }
@@ -975,8 +975,8 @@ mod tests {
             .unwrap()
             .map(|r| r.unwrap().1[4])
             .fold((0u64, 0u64), |(b, n), k| match k {
-                25 => (b + 1, n),
-                26 => (b, n + 1),
+                ethswarm_verify::state1::records::KIND_BUCKET => (b + 1, n),
+                ethswarm_verify::state1::records::KIND_NODE => (b, n + 1),
                 k => panic!("kind {k} in the part's buckets.bin"),
             });
         assert_eq!(
@@ -984,7 +984,9 @@ mod tests {
             (1 << 19, sel.nodes),
             "the part's file holds what it counts"
         );
-        assert!(build(&dump, &part, &spec).is_err(), "a part is no build");
+        assert_eq!(pst.records, kinds.0 + kinds.1);
+        let err = build(&dump, &part, &spec).unwrap_err();
+        assert!(format!("{err}").contains("holds a part"), "{err}");
         let in_part = records(&part);
         let mut fetch = |id: B256| in_part.get(&id).cloned().context("no record");
         let base = Base::open(1, &mut fetch).unwrap();

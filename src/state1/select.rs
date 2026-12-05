@@ -60,7 +60,11 @@ pub fn select(from: &Path, out: &Path, nibble: u8) -> Result<(BuildState, Select
     ensure!(nibble < 16, "the nibble is 0 to 15, not {nibble}");
     // The base read stays as it is while it is read (a build of it, restaging head and
     // origin, waits), and one select or upload works on the part at a time.
-    let _from = lock(from, "build.lock", "a state1-build or a state1-upload")?;
+    ensure!(
+        std::fs::canonicalize(from).ok() != std::fs::canonicalize(out).ok() || !out.exists(),
+        "a part goes into another directory than its base"
+    );
+    let _from = lock_shared(from)?;
     let whole = load_done(from)?;
     ensure!(
         whole.spec.mainnet_cut,
@@ -206,4 +210,25 @@ pub fn select(from: &Path, out: &Path, nibble: u8) -> Result<(BuildState, Select
     write_atomic(&out.join("build.json"), &serde_json::to_vec_pretty(&state)?)?;
     let state = load_done(out)?;
     Ok((state, sel))
+}
+
+/// A shared lock on the base's `build.lock`: selects read it side by side, a build or an
+/// upload of it (exclusive) waits.
+fn lock_shared(dir: &Path) -> Result<File> {
+    let path = dir.join("build.lock");
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    match f.try_lock_shared() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            bail!("a state1-build or a state1-upload holds {}", path.display())
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("locking {}", path.display()))
+        }
+    }
 }
