@@ -36,6 +36,19 @@ impl TestBase {
         base.account(self.root, key, &mut f)
     }
 
+    /// The same read through the step API, with the records it asked for.
+    fn read_steps(&self, key: &B256) -> Result<(Option<Account>, Vec<B256>)> {
+        use super::step::{OpenBase, StateRead};
+        let mut asked = Vec::new();
+        let base = drive(&mut OpenBase::new(CHAIN), &self.records, &mut asked)?;
+        let a = drive(
+            &mut StateRead::new(base, self.root, *key),
+            &self.records,
+            &mut asked,
+        )?;
+        Ok((a, asked))
+    }
+
     fn put(&mut self, id: B256, rec: Vec<u8>) {
         self.records.insert(id, rec);
     }
@@ -450,6 +463,266 @@ fn an_honest_leaf_record_below_an_extension_reads() {
         base.read(&accounts[0].0).unwrap().as_ref(),
         Some(&accounts[0].1)
     );
+}
+
+/// A step of the step API, for [`drive`].
+trait Step {
+    type Out;
+    fn next(&self) -> Result<super::step::Need<Self::Out>>;
+    fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()>;
+}
+
+impl Step for super::step::OpenBase {
+    type Out = Base;
+    fn next(&self) -> Result<super::step::Need<Base>> {
+        super::step::OpenBase::next(self)
+    }
+    fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()> {
+        super::step::OpenBase::feed(self, id, payload)
+    }
+}
+
+impl Step for super::step::StateRead {
+    type Out = Option<Account>;
+    fn next(&self) -> Result<super::step::Need<Option<Account>>> {
+        super::step::StateRead::next(self)
+    }
+    fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()> {
+        super::step::StateRead::feed(self, id, payload)
+    }
+}
+
+/// Feeds `step` what it asks for from `records` until it is done, noting each identifier
+/// in `asked`; the first refusal is returned, its record the last in `asked`.
+fn drive<S: Step>(
+    step: &mut S,
+    records: &HashMap<B256, Vec<u8>>,
+    asked: &mut Vec<B256>,
+) -> Result<S::Out> {
+    use super::step::Need;
+    loop {
+        match step.next()? {
+            Need::Record(id) => {
+                asked.push(id);
+                let payload = records
+                    .get(&id)
+                    .cloned()
+                    .ok_or_else(|| anyhow!("no record {id}"))?;
+                step.feed(id, payload)?;
+            }
+            Need::Done(out) => return Ok(out),
+        }
+    }
+}
+
+fn base_of(base: &TestBase) -> Base {
+    drive(
+        &mut super::step::OpenBase::new(CHAIN),
+        &base.records,
+        &mut Vec::new(),
+    )
+    .unwrap()
+}
+
+/// A mainnet-cut base with a small bucket and a 200-account split one.
+fn step_base() -> (TestBase, Vec<(B256, Account)>) {
+    let a = keccak256(b"steps");
+    let b = keccak256(b"steps split");
+    let mut accounts = with_accounts(&keys_under(&a, 23, 5, 9), 0);
+    accounts.extend(with_accounts(&keys_under(&b, 23, 200, 10), 100));
+    (mainnet(&accounts, &[], &[]), accounts)
+}
+
+#[test]
+fn the_step_api_reads_what_the_callback_reads() {
+    let (base, accounts) = step_base();
+    for k in [accounts[0].0, accounts[150].0, neighbour(&accounts[150].0)] {
+        let (got, asked) = base.read_steps(&k).unwrap();
+        assert_eq!(got, base.read(&k).unwrap());
+        assert!(
+            asked.len() >= 7,
+            "origin, head, three crown parts, path, bucket"
+        );
+    }
+    let flat_base = flat(&accounts);
+    for (k, a) in accounts.iter().step_by(37) {
+        assert_eq!(flat_base.read_steps(k).unwrap().0.as_ref(), Some(a));
+    }
+    // By address.
+    let address = [0x42u8; 20];
+    let one = flat(&[(keccak256(address), account(1))]);
+    let mut read = super::step::StateRead::at(base_of(&one), one.root, &address);
+    assert_eq!(
+        drive(&mut read, &one.records, &mut Vec::new()).unwrap(),
+        Some(account(1))
+    );
+    assert_eq!(read.base().origin.block, S);
+}
+
+#[test]
+fn a_step_takes_only_the_record_it_asks_for() {
+    use super::step::{Need, OpenBase, read_over};
+    let (base, _) = step_base();
+    let mut open = OpenBase::new(CHAIN);
+    let Need::Record(origin) = open.next().unwrap() else {
+        panic!("the origin first")
+    };
+    assert_eq!(origin, id::origin(CHAIN));
+    assert!(open.origin().is_none());
+    // Another record, or an oversized one, is refused and not kept.
+    for (id, payload) in [
+        (id::crown(CHAIN, S, 0), base.records[&origin].clone()),
+        (origin, vec![0; 4097]),
+    ] {
+        let err = open.feed(id, payload).unwrap_err();
+        assert!(!read_over(&err), "{err}");
+        assert_eq!(open.next().unwrap(), Need::Record(origin));
+    }
+    open.feed(origin, base.records[&origin].clone()).unwrap();
+    assert_eq!(open.origin().unwrap().block, S);
+    let opened = drive(&mut open, &base.records, &mut Vec::new()).unwrap();
+    // A finished step takes nothing more.
+    assert!(open.feed(origin, base.records[&origin].clone()).is_err());
+    assert_eq!(open.next().unwrap(), Need::Done(opened));
+}
+
+#[test]
+fn a_record_refused_on_arrival_is_not_kept() {
+    use super::step::{Need, OpenBase, StateRead, read_over};
+    let (base, accounts) = step_base();
+    let k = accounts[150].0;
+    // The origin, and the path record of a read, refused for their own format.
+    let mut open = OpenBase::new(CHAIN);
+    let err = open.feed(id::origin(CHAIN), vec![0; 10]).unwrap_err();
+    assert!(!read_over(&err), "{err}");
+    let opened = drive(&mut open, &base.records, &mut Vec::new()).unwrap();
+    let mut read = StateRead::new(opened, base.root, k);
+    let Need::Record(path) = read.next().unwrap() else {
+        panic!("the path record first")
+    };
+    let err = read.feed(path, vec![0; 10]).unwrap_err();
+    assert!(!read_over(&err), "{err}");
+    assert_eq!(
+        drive(&mut read, &base.records, &mut Vec::new()).unwrap(),
+        base.read(&k).unwrap()
+    );
+    // A finished read takes nothing more.
+    assert!(read.feed(path, base.records[&path].clone()).is_err());
+}
+
+#[test]
+fn a_refusal_after_the_origin_ends_an_open() {
+    use super::step::{OpenBase, read_over};
+    let (base, _) = step_base();
+    // A head refused against an origin that is not proved yet: either may be wrong.
+    let mut records = base.records.clone();
+    let head = id::head(CHAIN, &B256::repeat_byte(0x5a));
+    records.get_mut(&head).unwrap()[6] ^= 1;
+    let mut open = OpenBase::new(CHAIN);
+    let mut asked = Vec::new();
+    let err = drive(&mut open, &records, &mut asked).unwrap_err();
+    assert!(read_over(&err), "{err}");
+    assert_eq!(asked.last(), Some(&head));
+    // Ended: every later call is refused, with the honest head too.
+    assert!(read_over(&open.next().unwrap_err()));
+    assert!(read_over(
+        &open.feed(head, base.records[&head].clone()).unwrap_err()
+    ));
+    assert!(open.origin().is_none(), "the records are dropped");
+}
+
+#[test]
+fn a_root_mismatch_ends_the_read_at_the_bucket() {
+    use super::step::{StateRead, read_over};
+    let (base, accounts) = step_base();
+    let k = accounts[150].0; // in the split bucket
+    let bucket = id::bucket(CHAIN, S, bucket_of(&k));
+    // A slot of the path record next to the key's own, and a child reference in the split
+    // bucket's top node: both rebuild another root, found at the bucket's feed, before
+    // any node record below it is asked for.
+    let (bytes, own) = tamper_positions(&k, &base.records);
+    let path = id::path(CHAIN, S, bucket_of(&k) >> 3);
+    let slot = *bytes[&path]
+        .iter()
+        .find(|i| !own.contains(&(path, **i)))
+        .unwrap();
+    // The child reference on k's path in the split bucket's top node for k's half.
+    let child = {
+        use super::records::{Body, Bucket};
+        use super::trie::{Node, NodeRef, nibbles};
+        let rec = &base.records[&bucket];
+        let Body::Nodes(nodes) = Bucket::decode(rec, Cut::Mainnet).unwrap().body else {
+            panic!("a split bucket")
+        };
+        let n = nibbles(&k);
+        let half = (n[5] & 1) as usize;
+        let Node::Branch { children, .. } = Node::decode(&nodes[half]).unwrap() else {
+            panic!("a branch at depth 6")
+        };
+        let NodeRef::Hash(h) = children[n[6] as usize] else {
+            panic!("a hashed child on k's path")
+        };
+        rec.windows(32).position(|w| w == h.as_slice()).unwrap() + 31
+    };
+    for (id, i) in [(path, slot), (bucket, child)] {
+        let mut records = base.records.clone();
+        records.get_mut(&id).unwrap()[i] ^= 1;
+        let mut read = StateRead::new(base_of(&base), base.root, k);
+        let mut asked = Vec::new();
+        let err = drive(&mut read, &records, &mut asked).unwrap_err();
+        assert!(read_over(&err), "record {id} at byte {i}: {err}");
+        assert_eq!(asked, vec![path, bucket], "refused at the bucket");
+        // Ended: the honest bucket is refused too, and the read starts with a new step.
+        assert!(read_over(&read.next().unwrap_err()));
+        assert!(read_over(
+            &read
+                .feed(bucket, base.records[&bucket].clone())
+                .unwrap_err()
+        ));
+    }
+    // A wrong crown part, kept in the base, ends every read through it.
+    let crown = id::crown(CHAIN, S, 0);
+    let mut records = base.records.clone();
+    records.get_mut(&crown).unwrap()[6 + 31] ^= 1;
+    let bad = drive(
+        &mut super::step::OpenBase::new(CHAIN),
+        &records,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let k0 = accounts.iter().find(|(k, _)| k[0] >> 4 != 0).unwrap().0;
+    let err = drive(
+        &mut StateRead::new(bad, base.root, k0),
+        &records,
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(read_over(&err), "{err}");
+}
+
+#[test]
+fn a_tampered_record_fails_a_read_through_steps() {
+    let (base, accounts) = step_base();
+    let k = accounts[150].0;
+    let (_, fetched) = base.read_steps(&k).unwrap();
+    let (bytes, own) = tamper_positions(&k, &base.records);
+    for id in &fetched {
+        let len = base.records[id].len();
+        let mut at = vec![0, len - 1];
+        at.extend(bytes.get(id).into_iter().flatten());
+        for i in at {
+            if own.contains(&(*id, i)) {
+                continue;
+            }
+            let mut bad = TestBase {
+                records: base.records.clone(),
+                root: base.root,
+                splits: 0,
+            };
+            bad.records.get_mut(id).unwrap()[i] ^= 1;
+            assert!(bad.read_steps(&k).is_err(), "record {id} at byte {i}");
+        }
+    }
 }
 
 #[test]

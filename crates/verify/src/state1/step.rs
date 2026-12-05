@@ -1,0 +1,252 @@
+//! The reader as steps, for callers that fetch on their own schedule (the tool's async
+//! client, the wasm module whose JavaScript does the I/O): no callback crosses into the
+//! caller. Each step asks for one record by its identifier with [`Need::Record`]; the caller
+//! fetches it (checking the SOC against the dataset's owner) and hands its payload to
+//! `feed`, until the step answers with [`Need::Done`].
+//!
+//! Two steps, as in docs/state1.md, *Reading an account*:
+//! - [`OpenBase`]: the origin, the head of the origin's block and, in the mainnet cut, the
+//!   crown, giving a [`Base`]. The caller verifies header `origin.block` and checks its hash
+//!   is `origin.block_hash` (docs/state1.md, step 1): as soon as the origin is fed
+//!   ([`OpenBase::origin`] gives it), or once the base is open. That header's state root is
+//!   what the read proves against.
+//! - [`StateRead`]: one account, or its absence, at that state root.
+//!
+//! A step keeps only the records it asked for, and runs the reader of [`super::read`] over
+//! them: each run stops at the first record not fed yet, which is what `next` asks for.
+//! A caller may fetch ahead once `next` has shown what exists: when it first asks for crown
+//! part 0, the other two parts exist too (the flat cut has no crown, and the head that names
+//! the cut is not shown before the base is open); when a mainnet-cut read asks for its path
+//! record, its bucket exists (`id::bucket`). It still feeds each record when `next` asks.
+//!
+//! `feed` runs the read at once, so a record is checked as soon as it can be. The reader
+//! checks the root before it walks below a split bucket, so every check is against records
+//! already proved or against the record's own format, with these exceptions, which end the
+//! step ([`read_over`]):
+//! - A rebuilt root that does not match the state root (or no trie at all) cannot say which
+//!   record from the bucket up was wrong, nor whether it was the base's crown.
+//! - In [`OpenBase`], the origin is not proved until its header is verified, so a head or a
+//!   crown part refused against it may be the origin's fault.
+//!
+//! An ended step drops its records and refuses everything after: the caller starts again
+//! from other sources, with a new [`OpenBase`] for a [`StateRead`] that ended (its crown is a
+//! suspect). Any other refusal concerns the record just fed, which is not kept: the caller
+//! may fetch it again elsewhere and feed that copy.
+//!
+//! Each step runs the read from its first record, so a read of n records runs it about 3n
+//! times with the caller's own `next` calls. Reads are short (an open is two to five
+//! records, a mainnet-cut read two and up, about ten at most), so this is kept simple.
+
+use super::account::Account;
+use super::read::{Base, RootMismatch};
+use super::records::{MAX_RECORD, Origin, id};
+use alloy_primitives::{B256, keccak256};
+use anyhow::{Result, bail, ensure};
+use std::collections::HashMap;
+
+/// What a step needs next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Need<T> {
+    /// The payload of the record with this identifier.
+    Record(B256),
+    /// The step's answer.
+    Done(T),
+}
+
+/// The identifier a run of the reader stopped at: not fed yet.
+#[derive(Debug)]
+struct Missing(B256);
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "state1: record {} not fed yet", self.0)
+    }
+}
+
+impl std::error::Error for Missing {}
+
+/// A step that has ended: see [`read_over`].
+#[derive(Debug, Clone)]
+struct Ended(String);
+
+impl std::fmt::Display for Ended {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "state1: the read is over ({}): start again with a new step",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Ended {}
+
+/// Whether an error of `feed` or `next` ended the step: it holds no record any more and
+/// refuses everything, and the caller starts again with a new step (for a [`StateRead`],
+/// from a newly opened base). Any other refusal of `feed` concerns the record just fed,
+/// which was not kept.
+pub fn read_over(e: &anyhow::Error) -> bool {
+    e.is::<Ended>()
+}
+
+/// The records a step has been fed, and the reader run over them.
+#[derive(Debug, Clone, Default)]
+struct Fed {
+    records: HashMap<B256, Vec<u8>>,
+    ended: Option<Ended>,
+}
+
+impl Fed {
+    fn run<T>(&self, read: impl FnOnce(&mut super::read::Fetch) -> Result<T>) -> Result<Need<T>> {
+        if let Some(e) = &self.ended {
+            return Err(e.clone().into());
+        }
+        let mut fetch = |id: B256| -> Result<Vec<u8>> {
+            match self.records.get(&id) {
+                Some(p) => Ok(p.clone()),
+                None => Err(Missing(id).into()),
+            }
+        };
+        match read(&mut fetch) {
+            Ok(t) => Ok(Need::Done(t)),
+            Err(e) => match e.downcast_ref::<Missing>() {
+                Some(Missing(id)) => Ok(Need::Record(*id)),
+                None => Err(e),
+            },
+        }
+    }
+
+    /// Stores `payload` as `id` if `id` is what `next` asks for, then runs the read again so
+    /// that what can be checked now is. A refusal for which `ends` holds ends the step.
+    fn feed<T>(
+        &mut self,
+        id: B256,
+        payload: Vec<u8>,
+        next: impl Fn(&Self) -> Result<Need<T>>,
+        ends: impl Fn(&anyhow::Error) -> bool,
+    ) -> Result<()> {
+        // Before the read runs again: no oversized payload is held even briefly.
+        ensure!(
+            payload.len() <= MAX_RECORD,
+            "state1: a record of {} bytes",
+            payload.len()
+        );
+        match next(self)? {
+            Need::Record(want) if want == id => {}
+            Need::Record(want) => bail!("state1: fed record {id}, the read needs {want}"),
+            Need::Done(_) => bail!("state1: fed record {id} to a finished read"),
+        }
+        self.records.insert(id, payload);
+        if let Err(e) = next(self) {
+            if ends(&e) {
+                let ended = Ended(format!("{e:#}"));
+                self.records.clear();
+                self.ended = Some(ended.clone());
+                return Err(ended.into());
+            }
+            self.records.remove(&id);
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+/// Opening a base, step by step ([`Base::open`]).
+#[derive(Debug, Clone)]
+pub struct OpenBase {
+    chain: u64,
+    fed: Fed,
+}
+
+impl OpenBase {
+    pub fn new(chain: u64) -> Self {
+        Self {
+            chain,
+            fed: Fed::default(),
+        }
+    }
+
+    /// The next record to fetch, or the opened base.
+    pub fn next(&self) -> Result<Need<Base>> {
+        self.fed.run(|fetch| Base::open(self.chain, fetch))
+    }
+
+    /// The origin record, once it is fed: the block and hash whose header the caller
+    /// verifies.
+    pub fn origin(&self) -> Option<Origin> {
+        let payload = self.fed.records.get(&id::origin(self.chain))?;
+        Origin::decode(payload).ok()
+    }
+
+    /// Hands over the payload of the record `next` asked for. Fails if it is not that
+    /// record, or if the read refuses it; a refusal of any record after the origin ends the
+    /// step ([`read_over`]), since the origin is not proved yet. That ends it also for a
+    /// head or crown part refused for its own format alone, which costs a caller the two to
+    /// five records of an open again; telling the two apart is not worth a second contract.
+    pub fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()> {
+        let chain = self.chain;
+        let origin = id::origin(chain);
+        self.fed.feed(
+            id,
+            payload,
+            |fed| fed.run(|fetch| Base::open(chain, fetch)),
+            |_| id != origin,
+        )
+    }
+}
+
+/// Reading one account of a base, step by step ([`Base::account`]).
+#[derive(Debug, Clone)]
+pub struct StateRead {
+    base: Base,
+    state_root: B256,
+    key: B256,
+    fed: Fed,
+}
+
+impl StateRead {
+    /// A read of the account with this key hash, proved against `state_root`: the state
+    /// root of header `base.origin.block`, which the caller has verified.
+    pub fn new(base: Base, state_root: B256, key: B256) -> Self {
+        Self {
+            base,
+            state_root,
+            key,
+            fed: Fed::default(),
+        }
+    }
+
+    /// A read of the account at this address.
+    pub fn at(base: Base, state_root: B256, address: &[u8; 20]) -> Self {
+        Self::new(base, state_root, keccak256(address))
+    }
+
+    /// The base this read runs on, for the next read of the same base. Not after this read
+    /// ended ([`read_over`]): its crown is then a suspect, and the next read needs a newly
+    /// opened base.
+    pub fn base(&self) -> &Base {
+        &self.base
+    }
+
+    /// The next record to fetch, or the account (`None`: proved absent).
+    pub fn next(&self) -> Result<Need<Option<Account>>> {
+        read(&self.base, self.state_root, &self.key, &self.fed)
+    }
+
+    /// Hands over the payload of the record `next` asked for. Fails if it is not that
+    /// record, or if the read refuses it; a root that the records do not rebuild ends the
+    /// step ([`read_over`]).
+    pub fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()> {
+        let (base, root, key) = (&self.base, self.state_root, self.key);
+        self.fed.feed(
+            id,
+            payload,
+            |fed| read(base, root, &key, fed),
+            |e| e.is::<RootMismatch>(),
+        )
+    }
+}
+
+fn read(base: &Base, root: B256, key: &B256, fed: &Fed) -> Result<Need<Option<Account>>> {
+    fed.run(|fetch| base.account(root, key, fetch))
+}

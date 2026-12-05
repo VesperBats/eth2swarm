@@ -7,6 +7,7 @@ pub mod build;
 pub mod read;
 pub mod records;
 pub mod rlp;
+pub mod step;
 pub mod trie;
 
 #[cfg(test)]
