@@ -5,4 +5,5 @@
 pub mod base;
 pub mod dump;
 pub mod get;
+pub mod select;
 pub mod upload;

@@ -846,6 +846,35 @@ mod tests {
         for (k, a) in &accounts {
             assert_eq!(base.account(root, k, &mut fetch).unwrap().as_ref(), Some(a));
         }
+        // A part (state1-select): the keys under nibble 1 read back from its records alone,
+        // proved against the same root; a key under nibble 0 finds no path record.
+        let part = dir.join("part");
+        let (pst, sel) = crate::state1::select::select(&whole_dir, &part, 1).unwrap();
+        assert_eq!((sel.buckets, sel.paths, sel.nodes), (1 << 19, 1 << 16, 0));
+        assert_eq!(pst.spec, spec);
+        assert_eq!(
+            crate::state1::select::select(&whole_dir, &part, 1)
+                .unwrap()
+                .1,
+            sel,
+            "a done part is taken as it is"
+        );
+        assert!(crate::state1::select::select(&whole_dir, &part, 2).is_err());
+        let in_part = records(&part);
+        let mut fetch = |id: B256| in_part.get(&id).cloned().context("no record");
+        let base = Base::open(1, &mut fetch).unwrap();
+        let (mut inside, mut outside) = (0, 0);
+        for (k, a) in &accounts {
+            if k[0] >> 4 == 1 {
+                assert_eq!(base.account(root, k, &mut fetch).unwrap().as_ref(), Some(a));
+                inside += 1;
+            } else {
+                assert!(base.account(root, k, &mut fetch).is_err());
+                outside += 1;
+            }
+        }
+        assert!(inside > 0 && outside > 0);
+        std::fs::remove_dir_all(&part).unwrap();
         std::fs::remove_dir_all(&whole_dir).unwrap();
         std::fs::remove_dir_all(&out).unwrap();
 

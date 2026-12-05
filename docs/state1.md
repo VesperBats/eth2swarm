@@ -320,6 +320,25 @@ ethswarm --rpc <rpc> --bee <bee> state-get account <address> --owner <owner> --c
 - **State-get** fetches the records through the step API (`ethswarm_verify::state1::step`),
   as the wasm module does, and verifies header `S` from `--rpc` against the origin's hash.
 
+**A part of the base.** A node that cannot hold the whole base (bee-factory's demo, about
+8 M chunks in all, already holding the explorer's other datasets) takes a sixteenth of it:
+`state1-select` copies, from a done build, the records of the keys (keccak256 of the
+address) whose first nibble is
+`--nibble` (the 2^19 buckets under it, each split one with its node records, and the 2^16
+path records under it), and the crown, head and origin unchanged, into a new staging
+directory. That is about 0.6 M of the 9.4 M records. `state1-upload` takes it like a whole
+base. Every record is the whole base's, so an account in the part is proved against the
+state root exactly as in the whole; an account outside it finds no path record, which a
+reader cannot tell from a record not yet stored. The app therefore names the part's nibble
+in its configuration and shows no balance for an address outside it. The select reads the
+staged base once and writes the part under temporary names, `build.json` last; a stopped
+one is run again whole.
+
+```sh
+ethswarm state1-select base --out part --nibble <0-f>
+ethswarm --rpc <rpc> --bee <bee> state1-upload part
+```
+
 **Who learns that the base is out.** The origin is written last, days after the week ends
 (the upload alone takes about 2.4 days). Until it exists a reader would only miss, so the app learns of state1
 from its release: a build names state1's owner address only once the origin record can be

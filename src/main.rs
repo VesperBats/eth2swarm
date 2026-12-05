@@ -212,6 +212,20 @@ enum Command {
         #[arg(long)]
         flat: bool,
     },
+    /// Copy a part of a staged mainnet-cut state1 base into a new staging directory: the
+    /// records of the keys whose first nibble is --nibble (one sixteenth), with the crown,
+    /// head and origin, for a node that cannot hold the whole base (docs/state1.md, *A part
+    /// of the base*). `state1-upload` takes the part like a whole base.
+    State1Select {
+        /// The staging directory of the done build.
+        from: std::path::PathBuf,
+        /// The new staging directory.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// The keys' first nibble, 0 to f.
+        #[arg(long, value_parser = parse_nibble)]
+        nibble: u8,
+    },
     /// Upload a staged state1 base (`state1-build`) to --bee, the origin last
     /// (docs/state1.md, *Publishing*). Checks first that the base block's header from --rpc has the
     /// base's hash and state root, and that the batch takes the whole base; before the
@@ -835,6 +849,18 @@ async fn main() -> Result<()> {
                 s.accounts,
                 s.records,
                 s.splits
+            );
+        }
+        Command::State1Select { from, out, nibble } => {
+            let (s, sel) = state1::select::select(&from, &out, nibble)?;
+            println!(
+                "state1 part of nibble {nibble:x} of the base of block {} staged in {}: {} \
+                 buckets, {} node records, {} path records",
+                s.spec.block,
+                out.display(),
+                sel.buckets,
+                sel.nodes,
+                sel.paths
             );
         }
         Command::CheckpointTable {
@@ -1809,4 +1835,14 @@ fn parse_lc1_anchor(s: &str) -> Result<(u64, B256)> {
         .split_once(':')
         .context("expected <period>:<block root>")?;
     Ok((period.parse()?, root.parse()?))
+}
+
+/// A nibble, 0 to 15, as a hex digit.
+fn parse_nibble(s: &str) -> Result<u8, String> {
+    let v = u8::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
+    if v < 16 {
+        Ok(v)
+    } else {
+        Err(format!("{s} is not a nibble (0 to f)"))
+    }
 }
