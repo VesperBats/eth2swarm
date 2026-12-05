@@ -108,14 +108,14 @@ impl SliceCheckpoint {
 /// Removes the checkpoint file `path` and its runs' directory `name` in the sort directory
 /// `sort_dir` (only if it is one of the builder's).
 fn drop_checkpoint(path: &Path, name: &str, sort_dir: &Path) -> Result<()> {
-    remove_checkpoint(path)?;
     let runs = sort_dir.join(name);
     // The name check first: a `name` with `/` or `..` whose last part looks like a slice
-    // directory must not reach outside the sort directory.
+    // directory must not reach outside the sort directory. The runs go first: a file left
+    // behind names them, and the next run's resume refuses them and drops it again.
     if is_slice_dir_name(name) && is_slice_dir(&runs) {
         std::fs::remove_dir_all(&runs).with_context(|| format!("removing {}", runs.display()))?;
     }
-    Ok(())
+    remove_checkpoint(path)
 }
 
 /// Removes the checkpoint file `path`, if there is one.
@@ -585,6 +585,8 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         let from = resume.as_ref().map_or(first, |cp| cp.next_block);
         let mut since = std::time::Instant::now();
         let mut broken = false;
+        // The directory of the slice's checkpoint on disk, resumed or written by this run.
+        let mut kept = resume.as_ref().map(|cp| cp.dir.clone());
         let fetched = fetch_appearances(
             &self.provider,
             from..=last,
@@ -632,11 +634,15 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                             first_parent: first_parent.expect("set by this block"),
                             last_hash,
                             last_timestamp,
-                            dir,
+                            dir: dir.clone(),
                             runs,
                         }
                         .save(path)
-                        .map(|()| n)
+                        .map(|()| (n, dir))
+                    })
+                    .map(|(n, dir)| {
+                        kept = Some(dir);
+                        n
                     })?;
                     info!(
                         level,
@@ -656,59 +662,48 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
             },
         )
         .await;
-        match (broken, &resume) {
-            // The checkpoint's chain is not the node's: the next run starts the slice over. A
-            // failure to remove it must not hide why, nor leave the next run to fail alike.
-            (true, Some(cp)) => {
-                if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
-                    fetched.with_context(|| {
-                        format!(
-                            "the slice checkpoint {} could not be dropped ({e:#}): delete it, \
-                             and the next run fetches the slice from its start",
-                            path.display()
-                        )
-                    })?;
-                } else {
-                    fetched?;
-                }
-            }
-            _ => fetched?,
+        // Dropping the slice's checkpoint after `e`, which shows its blocks are not the
+        // chain's: the next run starts the slice over. A failure to remove it must not hide
+        // why, nor leave the next run to fail alike.
+        let dropped = |e: anyhow::Error, dir: &str| match drop_checkpoint(path, dir, &self.sort_dir)
+        {
+            Ok(()) => e.context(format!(
+                "the slice checkpoint {} was dropped: the next run fetches the slice from its \
+                 start",
+                path.display()
+            )),
+            Err(d) => e.context(format!(
+                "the slice checkpoint {} could not be dropped ({d:#}): delete it and its \
+                 directory {}, and the next run fetches the slice from its start",
+                path.display(),
+                self.sort_dir.join(dir).display()
+            )),
+        };
+        match (fetched, &resume) {
+            // The checkpoint's chain is not the node's.
+            (Err(e), Some(cp)) if broken => return Err(dropped(e, &cp.dir)),
+            (fetched, _) => fetched?,
         }
-        let linked = (|| {
-            if let (Some(expected), Some(got)) = (parent, first_parent) {
-                ensure!(
-                    got == expected,
-                    "slice ({level}, {index}): block {first}'s parent is {got}, not the \
-                     published {expected} (reorg or another chain?)"
-                );
+        if let (Some(expected), Some(got)) = (parent, first_parent) {
+            let e = anyhow::anyhow!(
+                "slice ({level}, {index}): block {first}'s parent is {got}, not the published \
+                 {expected} (reorg or another chain?)"
+            );
+            // Every checkpoint of the slice holds this first parent (a resumed one took it
+            // from its checkpoint, a fresh one wrote it into each).
+            if got != expected {
+                return Err(match &kept {
+                    Some(dir) => dropped(e, dir),
+                    None => e,
+                });
             }
-            if let Some(end) = end {
-                ensure!(
-                    last_hash == end,
-                    "slice ({level}, {index}) ends in block {last_hash}, not the published {end}"
-                );
-            }
-            Ok(())
-        })();
-        // A resumed slice that does not link up took its first parent from its checkpoint,
-        // which may hold blocks of the wrong chain: the next run fetches it from its start (if
-        // the node agrees with the checkpoint, that run keeps failing on its own fetch).
-        if let Err(e) = linked {
-            let Some(cp) = resume.filter(|_| checkpointed) else {
-                return Err(e);
-            };
-            return Err(match drop_checkpoint(path, &cp.dir, &self.sort_dir) {
-                Ok(()) => e.context(format!(
-                    "the slice checkpoint {} was dropped: the next run fetches the slice from \
-                     its start",
-                    path.display()
-                )),
-                Err(d) => e.context(format!(
-                    "the slice checkpoint {} could not be dropped ({d:#}): delete it, and the \
-                     next run fetches the slice from its start",
-                    path.display()
-                )),
-            });
+        }
+        // The last block is never in a checkpoint: a mismatch here keeps it.
+        if let Some(end) = end {
+            ensure!(
+                last_hash == end,
+                "slice ({level}, {index}) ends in block {last_hash}, not the published {end}"
+            );
         }
 
         // The build reads the runs up: from here a failure starts the slice over (for a Bee
