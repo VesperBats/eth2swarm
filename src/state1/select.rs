@@ -18,7 +18,9 @@ use super::base::{BuildState, load_done, staged_at};
 use crate::addr::io::write_atomic;
 use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::format::HEADER_LEN;
-use ethswarm_verify::state1::records::{Bucket, Cut, KIND_BUCKET, KIND_NODE, KIND_PATH, PathRec};
+use ethswarm_verify::state1::records::{
+    Body, Bucket, Cut, KIND_BUCKET, KIND_NODE, KIND_PATH, PathRec,
+};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -61,14 +63,12 @@ pub fn select(from: &Path, out: &Path, nibble: u8) -> Result<(BuildState, Select
         "{} holds a flat cut: only a mainnet cut has parts",
         from.display()
     );
-    ensure!(
-        !out.join("upload.json").exists(),
-        "{} holds an upload that began: a part is selected into a new directory",
-        out.display()
-    );
     if out.join("build.json").exists() {
-        let was: Selected = serde_json::from_slice(&std::fs::read(out.join("select.json"))?)
-            .with_context(|| format!("reading {}", out.join("select.json").display()))?;
+        let sj = out.join("select.json");
+        let was: Selected = serde_json::from_slice(&std::fs::read(&sj).with_context(|| {
+            format!("reading {}: {} is not a part", sj.display(), out.display())
+        })?)
+        .with_context(|| format!("reading {}", sj.display()))?;
         ensure!(
             was.nibble == nibble,
             "{} holds the part of nibble {:x}, not {nibble:x}",
@@ -83,7 +83,28 @@ pub fn select(from: &Path, out: &Path, nibble: u8) -> Result<(BuildState, Select
         );
         return Ok((state, was));
     }
+    ensure!(
+        !out.join("upload.json").exists(),
+        "{} holds an upload but no part: a part is selected into a new directory",
+        out.display()
+    );
     std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    // One select or upload per directory at a time, as for a build.
+    let lock_path = out.join("build.lock");
+    let lock =
+        File::create(&lock_path).with_context(|| format!("creating {}", lock_path.display()))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            bail!(
+                "another state1-select or a state1-upload holds {}",
+                lock_path.display()
+            )
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            return Err(e).with_context(|| format!("locking {}", lock_path.display()));
+        }
+    }
     let n = nibble as u32;
     let tmp = |name: &str| out.join(format!("{name}.tmp"));
     let create = |name: &str| -> Result<BufWriter<File>> {
@@ -112,8 +133,14 @@ pub fn select(from: &Path, out: &Path, nibble: u8) -> Result<(BuildState, Select
             KIND_NODE => pending.push((id.0, payload)),
             KIND_BUCKET => {
                 let b = Bucket::decode(&payload, Cut::Mainnet)?;
+                let split = matches!(b.body, Body::Nodes(_));
+                ensure!(
+                    split || pending.is_empty(),
+                    "node records before the unsplit bucket {}",
+                    b.prefix
+                );
                 if b.prefix >> 19 == n {
-                    splits += !pending.is_empty() as u64;
+                    splits += split as u64;
                     for (nid, np) in pending.drain(..) {
                         offset += put(&mut w, &nid, &np)?;
                         sel.nodes += 1;
@@ -173,7 +200,10 @@ pub fn select(from: &Path, out: &Path, nibble: u8) -> Result<(BuildState, Select
     ] {
         std::fs::rename(tmp(f), out.join(f))?;
     }
+    // The dump's fields name the source the whole base was built from; the part counts no
+    // accounts of its own.
     let state = BuildState {
+        accounts: 0,
         buckets_offset: offset,
         records: sel.buckets + sel.nodes,
         splits,

@@ -895,6 +895,92 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A part of a base with a split bucket on each side of the nibble: the part keeps the
+    /// node records of its own split bucket only, and its accounts read back through them.
+    #[test]
+    fn a_part_keeps_its_split_buckets_node_records() {
+        use alloy::primitives::{U256, keccak256};
+        use ethswarm_verify::state1::account::EMPTY_CODE;
+        let dir = tmp("part-split");
+        // 300 accounts in bucket (1 << 19) + 5 (nibble 1) and 300 in bucket 7 (nibble 0).
+        let mut accounts: Vec<(B256, Account)> = (0..600u64)
+            .map(|i| {
+                let mut k = keccak256(i.to_be_bytes());
+                let b: u32 = if i < 300 { (1 << 19) + 5 } else { 7 };
+                let top = (b << 9) | (u32::from_be_bytes(k[..4].try_into().unwrap()) & 0x1ff);
+                k.0[..4].copy_from_slice(&top.to_be_bytes());
+                (
+                    k,
+                    Account {
+                        nonce: i,
+                        balance: U256::from(i),
+                        storage_root: EMPTY_ROOT,
+                        code_hash: EMPTY_CODE,
+                    },
+                )
+            })
+            .collect();
+        // And the dense trie a mainnet cut needs above the buckets: the first six nibbles
+        // 0 or 1 in every combination, as in the test above.
+        accounts.extend((0..64u64).map(|six| {
+            let mut k = keccak256((1000 + six).to_be_bytes());
+            let bits: u32 = (0..6).fold(0, |acc, n| {
+                acc | ((((six as u32) >> (5 - n)) & 1) << (4 * (5 - n)))
+            });
+            k.0[0] = (bits >> 16) as u8;
+            k.0[1] = (bits >> 8) as u8;
+            k.0[2] = bits as u8;
+            (
+                k,
+                Account {
+                    nonce: six,
+                    balance: U256::from(six),
+                    storage_root: EMPTY_ROOT,
+                    code_hash: EMPTY_CODE,
+                },
+            )
+        }));
+        accounts.sort_by_key(|(k, _)| *k);
+        accounts.dedup_by_key(|(k, _)| *k);
+        let mut hb = alloy_trie::HashBuilder::default();
+        for (k, a) in &accounts {
+            hb.add_leaf(alloy_trie::Nibbles::unpack(k), &a.full_rlp());
+        }
+        let root = hb.root();
+        let spec = BaseSpec {
+            chain: 1,
+            block: 5,
+            block_hash: B256::repeat_byte(5),
+            state_root: root,
+            mainnet_cut: true,
+        };
+        let dump = write_dump(&dir.join("dump.bin"), &accounts, root);
+        let whole = dir.join("whole");
+        let built = build(&dump, &whole, &spec).unwrap();
+        assert_eq!(built.splits, 2, "both dense buckets split");
+        let part = dir.join("part");
+        let (pst, sel) = crate::state1::select::select(&whole, &part, 1).unwrap();
+        assert_eq!(pst.splits, 1);
+        assert!(sel.nodes > 0);
+        assert!(
+            sel.nodes < built.records - BUCKETS as u64,
+            "the other split bucket's node records stay out"
+        );
+        assert_eq!(pst.records, sel.buckets + sel.nodes);
+        let in_part = records(&part);
+        let mut fetch = |id: B256| in_part.get(&id).cloned().context("no record");
+        let base = Base::open(1, &mut fetch).unwrap();
+        for (k, a) in &accounts {
+            let got = base.account(root, k, &mut fetch);
+            if k[0] >> 4 == 1 {
+                assert_eq!(got.unwrap().as_ref(), Some(a));
+            } else {
+                assert!(got.is_err());
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A dump file of `accounts` (sorted) and its state, complete, of state root `root`.
     fn write_dump(path: &Path, accounts: &[(B256, Account)], root: B256) -> PathBuf {
         let mut f = BufWriter::new(File::create(path).unwrap());
