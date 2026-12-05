@@ -9,6 +9,7 @@
 use alloy_primitives::B256;
 use anyhow::{Context, Result, bail, ensure};
 use myotis_consensus::fork::{ForkSchedule, LcFork};
+use myotis_consensus::spec::SYNC_COMMITTEE_SIZE;
 use myotis_consensus::store::{FinalityOutcome, LightClientProcessor, LightClientStore};
 use myotis_consensus::types::{
     BeaconBlockHeader, HeaderExecution, LightClientBootstrap, LightClientFinalityUpdate,
@@ -17,11 +18,10 @@ use myotis_consensus::types::{
 
 use super::record::SummariesProof;
 use crate::chain::ChainSpec;
-use myotis_consensus::spec::SYNC_COMMITTEE_SIZE;
 
 /// The most slots an optimistic update's signature slot may lie after the slot it attests
 /// (`lc1.md`, *Optimistic*): one, plus missed slots. The readers' step back is the same
-/// (`lc1.mjs`, `OPTIMISTIC_LOOKBACK`).
+/// (`lc1.mjs`, `OPTIMISTIC_LOOKBACK`), so a head shown is at most about twice that old.
 pub const OPTIMISTIC_MAX_LAG: u64 = 8;
 
 /// A finality update that verifies in form but is attested before the epoch it is asked
@@ -415,6 +415,15 @@ impl Verifier {
         Ok(f)
     }
 
+    /// Whether the light client holds the committee that signs in slot `s` (its period's
+    /// current or next one): an optimistic update of `s` it cannot check otherwise.
+    pub fn knows_committee_of(&self, s: u64) -> bool {
+        let store = &self.processor.store;
+        let period = self.spec.period_of(s);
+        (period == store.current_period() && store.current_sync_committee().is_some())
+            || (period == store.current_period() + 1 && store.next_sync_committee().is_some())
+    }
+
     /// The signature slot an optimistic update names, unverified: for a publisher to know
     /// which record it is before [`Verifier::check_optimistic`] checks it.
     pub fn optimistic_signature_slot(&self, ssz: &[u8]) -> Result<u64> {
@@ -618,6 +627,13 @@ mod tests {
         let mut relabelled = ssz.clone();
         relabelled[164..172].copy_from_slice(&15_805_540u64.to_le_bytes());
         assert!(err(&relabelled, 15_805_540).contains("at most"));
+        // Within the bound a relabelled update still verifies: the bound limits how old a
+        // head it can show, it does not sign the slot.
+        relabelled[164..172].copy_from_slice(&15_805_535u64.to_le_bytes());
+        assert!(
+            v.check_optimistic(15_805_535, 15_805_600, &relabelled)
+                .is_ok()
+        );
         // Fewer than two thirds of the committee.
         let mut few = ssz.clone();
         few[4..4 + 22].fill(0);

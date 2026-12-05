@@ -93,7 +93,8 @@ spec accepts an optimistic update with a single participant. The app therefore s
 participation (for example 498 of 512) and refuses fewer than two thirds. Its signature
 slot is not signed, so the update must attest a slot at most 8 before it (`lc1.md`, reader
 step 3): an old update relabelled with a new slot would otherwise show an old block as the
-head.
+head. With the readers' step back of 8 slots from the clock, the head shown is at most
+about 16 slots old.
 
 ### New records
 

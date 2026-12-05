@@ -342,13 +342,15 @@ async fn step<P: Provider>(
         .spec
         .slot_at(now)
         .context("the clock is before genesis")?;
-    // An update the client cannot check (a period past the committees it knows, a store
-    // the node's newer finality left behind): start it again from the node's finalized
-    // block and the update of its period, which names the next committee, and check once
-    // more. At most once a minute, failed starts included, so a node that cannot serve them
-    // yet (finality stalled, an update not served) is asked again, not hammered.
+    // An update of a period past the committees the client knows: start it again from the
+    // node's finalized block and the update of its period, which names the next committee,
+    // and check once more. At most once a minute, failed starts included, so a node that
+    // cannot serve them yet (finality stalled, an update not served) is asked again, not
+    // hammered. Any other refusal (too few signers, an old attested slot, a bad signature)
+    // only skips the update.
     let mut checked = client.verifier.check_optimistic(s, now_slot, &ssz);
     if let Err(e) = &checked
+        && !client.verifier.knows_committee_of(s)
         && client.tried.elapsed() >= RESTART_EVERY
     {
         client.tried = Instant::now();
