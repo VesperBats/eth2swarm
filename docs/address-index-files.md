@@ -441,8 +441,13 @@ name of the slice's directory in the sort directory, §6.2: the next run looks f
 own sort directory, so it needs the same `--state` and `--sort-dir`) and `runs` (`[name, bytes]` of each run file
 in it, all synced before the file is written). A run that continues the backfill with exactly this slice reads
 the runs and fetches from `next_block`, and logs "continuing the slice from its checkpoint"; a
-checkpoint of another slice, one whose runs are missing or not their recorded length, or one
-that does not parse is dropped with a warning, and that slice is fetched from its start. Its
+checkpoint of another slice, one whose `first_parent` is not the published parent of the
+slice, one whose runs are missing or not their recorded length, or one that does not parse is
+dropped with a warning, and that slice is fetched from its start. A fresh fetch checks the
+published parent at the slice's first block, so no checkpoint this version writes holds a wrong one. A resume whose
+first fetched block does not continue the checkpoint's last block (a reorg,
+or another chain) drops it too, and that run fails; the next one fetches the slice from its
+start. A drop that cannot remove the file or its runs stops the run and names what to delete. Its
 runs are looked for in the run's own sort directory only: after a change of `--sort-dir`
 those an earlier run left in the old one stay there, to be deleted by hand. Deleting the file (with or without its directory) is always safe: it only spares work.
 
