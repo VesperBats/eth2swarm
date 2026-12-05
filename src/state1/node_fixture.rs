@@ -9,6 +9,11 @@
 //! in a split bucket of 200 (made-up keys around it), one in a split bucket whose 150 keys
 //! share 12 nibbles (its top node an extension), and an absent address whose bucket is
 //! empty. The flat base is at block 24,000,055: three accounts, and an absent address.
+//! Four forged bases, each under an owner of its own, every record signed: the mainnet-cut
+//! base with a crown part changed (no read rebuilds the state root), and with a node record
+//! below the split bucket changed (that record is refused, the rest reads); the flat base
+//! with a head of another block (the open is refused after the origin), and the flat base
+//! at another block hash (its origin names a hash the chain does not have).
 //!
 //! Format: as `src/tx/node_fixture.rs`: `count (u32 LE)`, then per chunk `address ‖ length
 //! (u32 LE) ‖ wire`, then `length (u32 LE) ‖` JSON with the owners, the blocks' hashes and
@@ -19,6 +24,7 @@ use std::collections::BTreeMap;
 use alloy::primitives::{Address, B256, U256, keccak256};
 use alloy::signers::local::PrivateKeySigner;
 use ethswarm_verify::state1::account::{Account, EMPTY_CODE, EMPTY_ROOT};
+use ethswarm_verify::state1::records::{Body, Crown, Cut, Head, NodeRec, id, under};
 use ethswarm_verify::state1::testkit::{self, Synthetic, keys_under};
 use serde_json::{Value, json};
 
@@ -66,8 +72,8 @@ impl Store {
     }
 }
 
-/// Account `i`: a contract every third one, its balance `i` ether and some wei, so that it
-/// passes 2^53 wei and 2^64.
+/// Account `i`: a contract every third one, its balance `i` ether and `i` wei: past 2^53 wei
+/// from `i` = 1, past 2^64 from `i` = 19.
 fn account(i: u64) -> Account {
     let contract = i.is_multiple_of(3);
     Account {
@@ -118,7 +124,8 @@ fn fixture() -> Vec<u8> {
     let absent = Address::repeat_byte(0xab);
     let mut accounts = Vec::new();
     for (i, a) in small.iter().chain([&split, &deep]).enumerate() {
-        let acct = account(i as u64 + 1);
+        // Past 2^64 wei, from account 19 on.
+        let acct = account(i as u64 + 20);
         wanted.push(account_json("mainnet", a, &acct));
         accounts.push((key(a), acct));
     }
@@ -129,6 +136,15 @@ fn fixture() -> Vec<u8> {
         accounts.push((k, account(1_000 + i as u64)));
     }
     let empty = [bucket_of(&key(&absent))];
+    // The Node test reads the first small account in one round trip: alone in its bucket.
+    let first = bucket_of(&key(&small[0]));
+    assert_eq!(
+        accounts
+            .iter()
+            .filter(|(k, _)| bucket_of(k) == first)
+            .count(),
+        1
+    );
     assert!(accounts.iter().all(|(k, _)| bucket_of(k) != empty[0]));
 
     // The flat base's.
@@ -172,10 +188,56 @@ fn fixture() -> Vec<u8> {
     assert_eq!(flat.root, flat_root);
     store.base(&flat_owner, &flat);
 
+    // The forged bases.
+    let signer = |b: u8| PrivateKeySigner::from_bytes(&B256::repeat_byte(b)).unwrap();
+    let (crown_owner, node_owner, head_owner, hash_owner) =
+        (signer(10), signer(11), signer(12), signer(13));
+    let mut crown = main.clone();
+    let c0 = id::crown(1, MAINNET_AT, 0);
+    let mut c = Crown::decode(&crown.records[&c0]).unwrap();
+    c.refs[0].0[31] ^= 1;
+    crown.put(c0, c.encode().unwrap());
+    store.base(&crown_owner, &crown);
+    let mut node = main.clone();
+    let k = key(&split);
+    let (nid, mut rec) = node
+        .records
+        .iter()
+        .filter_map(|(i, p)| NodeRec::decode(p).ok().map(|r| (*i, r)))
+        .find(|(_, r)| {
+            under(&k, &r.path)
+                && matches!(&r.body, Body::Leaves(l) if l.iter().any(|(x, _)| *x == k))
+        })
+        .expect("the split address's leaf record");
+    if let Body::Leaves(l) = &mut rec.body {
+        let a = l.iter_mut().find(|(x, _)| *x == k).unwrap();
+        a.1.balance += U256::from(1u64);
+    }
+    node.put(nid, rec.encode().unwrap());
+    store.base(&node_owner, &node);
+    let mut head = flat.clone();
+    let wrong = Head {
+        block: FLAT_AT + 1,
+        generation_start: FLAT_AT + 1,
+        generation_bits: 0,
+        cut: Cut::Flat,
+        cover: 0,
+    };
+    head.put(id::head(1, &hashes[&FLAT_AT]), wrong.encode().unwrap());
+    store.base(&head_owner, &head);
+    let other = testkit::flat(1, FLAT_AT, B256::repeat_byte(0x77), &flat_accounts);
+    store.base(&hash_owner, &other);
+
     let meta = json!({
         "blocks1Owner": b1.address().to_string().to_lowercase(),
         "mainnetOwner": s1.address().to_string().to_lowercase(),
         "flatOwner": flat_owner.address().to_string().to_lowercase(),
+        "forged": {
+            "crown": crown_owner.address().to_string().to_lowercase(),
+            "node": node_owner.address().to_string().to_lowercase(),
+            "head": head_owner.address().to_string().to_lowercase(),
+            "hash": hash_owner.address().to_string().to_lowercase(),
+        },
         "first": FIRST,
         "last": LAST,
         "hashes": hashes.values().map(|h| h.to_string()).collect::<Vec<_>>(),

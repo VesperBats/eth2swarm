@@ -12,13 +12,14 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use ethswarm_verify::alloy_primitives::B256;
+use ethswarm_verify::alloy_primitives::{B256, keccak256};
 use ethswarm_verify::state1::account::Account;
 use ethswarm_verify::state1::read::Base;
 use ethswarm_verify::state1::records::{Cut, id};
 use ethswarm_verify::state1::step::{Need, OpenBase, StateRead, read_over};
 use serde_json::{Value, json};
 
+use crate::blocks1::header_rlp;
 use crate::{finish, fixed, input, json_out};
 
 enum Step {
@@ -108,22 +109,22 @@ pub extern "C" fn s1_open(chain_id: u64) -> i32 {
 }
 
 /// A new read, from the open `open` that is done, of the account whose key (keccak256 of
-/// the address) is `key` (32 bytes), proved against `state_root` (32 bytes): the state root
-/// of the verified header of the base's block, whose hash the caller checked against the
-/// base's. Returns the handle (`u32` LE).
+/// the address) is `key` (32 bytes), proved against the header whose RLP is the input: the
+/// verified header of the base's block (taken as given, as `blocks1_body` takes it). The
+/// module checks that its number and hash are the base's origin's (docs/state1.md, *Reading
+/// an account*, step 1) and takes the state root from the same bytes. A header of another
+/// hash means the base is wrong (or the header is not blocks1's): the message starts with
+/// "state1: the base names". Returns the handle (`u32` LE).
 ///
 /// # Safety
 /// See the module's calling convention.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn s1_read(open: u32, state_root: *const u8, key: *const u8) -> i32 {
+pub unsafe extern "C" fn s1_read(open: u32, ptr: *const u8, len: usize, key: *const u8) -> i32 {
     finish((|| {
         // SAFETY: the caller's inputs.
-        let (root, key) = unsafe {
-            (
-                B256::from(fixed::<32>(state_root)?),
-                B256::from(fixed::<32>(key)?),
-            )
-        };
+        let (rlp, key) = unsafe { (input(ptr, len), B256::from(fixed::<32>(key)?)) };
+        let header = header_rlp(rlp)?;
+        let hash = keccak256(rlp);
         let base = with_step(open, |s| match s {
             Step::Open(o) => match o.next()? {
                 Need::Done(base) => Ok(base),
@@ -133,7 +134,24 @@ pub unsafe extern "C" fn s1_read(open: u32, state_root: *const u8, key: *const u
             },
             Step::Read(_) => Err(anyhow::anyhow!("state1 step {open} is a read, not an open")),
         })?;
-        Ok(keep(Step::Read(StateRead::new(base, root, key))))
+        let o = &base.origin;
+        anyhow::ensure!(
+            header.number == o.block,
+            "state1: a header of block {}, the base is at {}",
+            header.number,
+            o.block
+        );
+        anyhow::ensure!(
+            hash == o.block_hash,
+            "state1: the base names block {} with hash {}, the verified header has {hash}",
+            o.block,
+            o.block_hash
+        );
+        Ok(keep(Step::Read(StateRead::new(
+            base,
+            header.state_root,
+            key,
+        ))))
     })())
 }
 

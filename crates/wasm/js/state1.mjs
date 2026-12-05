@@ -109,7 +109,8 @@ export class State1 {
     if (!this.e2s.trapped) this.e2s._call([], () => this.#x().s1_drop(h));
   }
 
-  async #open() {
+  /** Opens the base; `onOrigin({block, blockHash})` as soon as the origin is fed. */
+  async #open(onOrigin) {
     const h = u32(this.e2s._call([], () => this.#x().s1_open(BigInt(this.chainId))));
     try {
       let crown = null;
@@ -117,6 +118,7 @@ export class State1 {
         if (crown === null) {
           const o = this.#json([], () => this.#x().s1_origin(h));
           if (o === null) return;
+          onOrigin(o);
           crown = [0, 1, 2].map((j) => this.#id(KIND.crown, o.block, j));
         }
         // Asking for crown part 0 means all three are there (the mainnet cut).
@@ -134,13 +136,30 @@ export class State1 {
 
   #opened() {
     if (!this.opened) {
-      const p = this.#open();
+      let origin;
+      const o = new Promise((resolve, reject) => {
+        origin = { resolve, reject };
+      });
+      o.catch(() => {});
+      const p = this.#open(origin.resolve);
+      // A later resolve does nothing: the origin came first, or the open failed before it.
+      p.then(({ base }) => origin.resolve({ block: base.block, blockHash: base.blockHash }), origin.reject);
+      p.origin = o;
       this.opened = p;
       p.catch((e) => {
         if (this.opened === p && !(e instanceof NoParts)) this.opened = null;
       });
     }
     return this.opened;
+  }
+
+  /**
+   * The base's block and hash, `{block, blockHash}`, as soon as its origin record is read:
+   * the page can ask blocks1 for that header while the rest of the base is read. Not proved
+   * (as `base()`).
+   */
+  origin() {
+    return this.#opened().origin;
   }
 
   /**
@@ -171,18 +190,22 @@ export class State1 {
 
   /**
    * The account at `address` at the base's block, proved against `header`, the verified
-   * header of that block (`blocks1.header(base.block, trusted)`): `{block, blockHash,
-   * account}`, `account` `{nonce, balance, storageRoot, codeHash}` (`nonce` and `balance`
-   * `bigint`) or `null` when the state proves the address absent. An address the base does
-   * not hold (a part, `covers`) is `{block, blockHash, outside: true}`, read from nothing but
-   * the base: `header` checked as for any address when it is given, and may be left out
-   * (`null` or `undefined`; the base is then not proved). A record that does not verify is a
-   * `VerifyError`. Whatever shows the base wrong against the header forgets it, so the next call opens it again: a header whose
-   * hash is not the base's (`VerifyError`), and a read whose records rebuilt another state
-   * root (`VerifyError` with `over`: any record from the bucket up, the crown included, may
-   * be the wrong one). Both assume `header` is blocks1's. A record not there is `Missing`.
+   * header of that block (`blocks1.header(base.block, trusted)`, taken whole: the module
+   * checks its RLP's hash against the base's and takes the state root from the same bytes):
+   * `{block, blockHash, account}`, `account` `{nonce, balance, storageRoot, codeHash}`
+   * (`nonce` and `balance` `bigint`) or `null` when the state proves the address absent.
+   *
+   * An address the base does not hold (a part, `covers`) is `{block, blockHash, outside:
+   * true}`, read from nothing but the base: `header` is checked as for any address when it
+   * is given, and may be left out (`null` or `undefined`; the base is then not proved).
+   *
+   * A record that does not verify is a `VerifyError`, and the base is kept. Whatever shows
+   * the base wrong forgets it, so the next call opens it again: a header whose hash is not
+   * the base's (`VerifyError`), a read whose records rebuilt another state root, and an open
+   * that a refused record ended (both a `VerifyError` with `over`: any record from the
+   * bucket up, the crown included, may be the wrong one). A record not there is `Missing`.
    * `base()` and `account()` refuse a `nibble` on a flat-cut base, which has no parts, with
-   * a `TypeError`.
+   * `NoParts`.
    */
   async account(address, header) {
     const key = this.key(address);
@@ -190,15 +213,22 @@ export class State1 {
     const { h: open, base } = await p;
     const at = { block: base.block, blockHash: base.blockHash };
     if (header == null && !this.#holds(key)) return { ...at, outside: true };
-    if (header?.number !== base.block || typeof header.stateRoot !== 'string' || typeof header.hash !== 'string') {
+    if (header?.number !== base.block || typeof header.rlp !== 'string') {
       throw new TypeError(`account() needs the verified header of block ${base.block}`);
     }
-    if (header.hash !== base.blockHash) {
-      this.#forget(p);
-      throw new VerifyError(`the state1 base names block ${base.block} with hash ${base.blockHash}, the verified header has ${header.hash}`);
+    // The module checks the header's hash against the base's and takes the state root from
+    // the same bytes.
+    let h;
+    try {
+      h = u32(this.e2s._call([bytes(header.rlp), key], (r, rn, k) => this.#x().s1_read(open, r, rn, k)));
+    } catch (e) {
+      if (e instanceof VerifyError && e.message.startsWith('state1: the base names')) this.#forget(p);
+      throw e;
     }
-    if (!this.#holds(key)) return { ...at, outside: true };
-    const h = u32(this.e2s._call([bytes(header.stateRoot, 32), key], (r, _, k) => this.#x().s1_read(open, r, k)));
+    if (!this.#holds(key)) {
+      this.#drop(h);
+      return { ...at, outside: true };
+    }
     try {
       const prefix = ((key[0] << 24) | (key[1] << 16) | (key[2] << 8) | key[3]) >>> 0;
       const path = base.cut === 'mainnet' ? this.#id(KIND.path, base.block, prefix >>> 12) : null;

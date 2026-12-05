@@ -97,7 +97,7 @@ blocks1 and tx1 (`crates/wasm/tests/tx1-store.bin`, kept current by
 kept current by `the_node_fixture_is_current` in `src/addr/node_fixture.rs`). state1's reads
 two bases over a made-up chain published to blocks1 (`crates/wasm/tests/state1-store.bin`,
 kept current by `the_node_fixture_is_current` in `src/state1/node_fixture.rs`; the mainnet-cut
-base is synthetic, from `ethswarm_verify::state1::testkit`). CI's
+base is synthetic, from `ethswarm_verify::state1::testkit`), and four forged bases, each under an owner of its own. CI's
 *Wasm module* job builds the module, refuses one with imports, and runs the Node tests.
 
 ## Size and speed

@@ -71,10 +71,10 @@ function source({ drop = [], tamper = [], seen } = {}) {
 const ownerOf = (cut) => (cut === 'mainnet' ? meta.mainnetOwner : meta.flatOwner);
 const blockOf = (cut) => (cut === 'mainnet' ? meta.mainnetAt : meta.flatAt);
 
-/** The SOC address of the record `kind` (`state1_identifier`) of a base. */
-function recordAddress(cut, kind, n) {
+/** The SOC address of the record `kind` (`state1_identifier`) of a base (under `owner`). */
+function recordAddress(cut, kind, n, owner = ownerOf(cut)) {
   const id = e2s._call([], () => e2s.x.state1_identifier(1n, kind, BigInt(blockOf(cut)), n));
-  return hex(e2s.socAddress(id, ownerOf(cut)));
+  return hex(e2s.socAddress(id, owner));
 }
 
 function prefixOf(state, address) {
@@ -86,7 +86,7 @@ async function setup(cut, opts = {}, nibble) {
   const src = source(opts);
   const blocks = new Blocks1(e2s, src, { chainId: 1, owner: meta.blocks1Owner });
   const trusted = await blocks._fromFinalized(meta.last, hashOf(meta.last));
-  const state = new State1(e2s, src, { chainId: 1, owner: ownerOf(cut), nibble });
+  const state = new State1(e2s, src, { chainId: 1, owner: opts.owner ?? ownerOf(cut), nibble });
   const header = await blocks.header(blockOf(cut), trusted);
   return { state, header, blocks, trusted };
 }
@@ -107,8 +107,9 @@ for (const cut of ['mainnet', 'flat']) {
       const got = await state.account(a.address, header);
       assert.deepEqual(got, { block: base.block, blockHash: base.blockHash, account: expected(a) }, a.address);
     }
-    // Balances past 2^64 come back whole.
-    assert.ok(meta.accounts.some((a) => BigInt(a.balance) > 2n ** 64n));
+    // Balances past 2^64 come back whole, in each cut (in the mainnet cut, through split
+    // buckets' node records too).
+    assert.ok(meta.accounts.filter((a) => a.base === cut).every((a) => BigInt(a.balance) > 2n ** 64n));
     const absent = await state.account(meta.absent[cut], header);
     assert.equal(absent.account, null);
     state.close();
@@ -213,25 +214,26 @@ test('close() drops the base, pending or open, and the next read opens it again'
   }
 });
 
-test('a header of another block, or another hash, is refused', async () => {
-  const seen = [];
-  const origin = recordAddress('flat', 0, 0);
-  const { state, header, blocks, trusted } = await setup('flat', { seen });
+test('a header of another block is a TypeError; a base at another hash is forgotten', async () => {
+  const { state, header, blocks, trusted } = await setup('flat');
   const other = await blocks.header(meta.flatAt - 1, trusted);
   await assert.rejects(state.account(meta.absent.flat, other), TypeError);
-  await assert.rejects(state.account(meta.absent.flat, { ...header, hash: hashOf(meta.flatAt - 1) }), (e) => {
+  await assert.rejects(state.account(meta.absent.flat, { ...header, rlp: undefined }), TypeError);
+  // A base whose origin names another hash for the block: the module compares the header's.
+  const seen = [];
+  const forged = await setup('flat', { seen, owner: meta.forged.hash });
+  const origin = recordAddress('flat', 0, 0, meta.forged.hash);
+  await assert.rejects(forged.state.account(meta.absent.flat, forged.header), (e) => {
     assert.ok(e instanceof VerifyError, e);
     assert.match(e.message, /verified header has/);
     return true;
   });
-  // The base is forgotten: the right header reads from a base opened again.
   seen.length = 0;
-  const a = meta.accounts.find((x) => x.base === 'flat');
-  assert.deepEqual((await state.account(a.address, header)).account, expected(a));
+  await assert.rejects(forged.state.account(meta.absent.flat, forged.header), VerifyError);
   assert.ok(seen.includes(origin), 'the base is opened again');
 });
 
-test('a missing record is Missing; a tampered bucket fails and the base is opened again', async () => {
+test('a missing record is Missing; a forged SOC is a VerifyError', async () => {
   const small = meta.accounts.filter((a) => a.base === 'mainnet')[1];
   const probe = new State1(e2s, source(), { chainId: 1, owner: meta.mainnetOwner });
   const p = prefixOf(probe, small.address);
@@ -246,20 +248,52 @@ test('a missing record is Missing; a tampered bucket fails and the base is opene
     const { state, header } = await setup('mainnet', { tamper: [bucket] });
     await assert.rejects(state.account(small.address, header), VerifyError);
   }
-  {
-    // A crown that rebuilds another root: the read is over, and the base is opened again.
-    const seen = [];
-    const crown = recordAddress('mainnet', 1, 0);
-    const { state, header } = await setup('mainnet', { seen });
-    const wrongRoot = { ...header, stateRoot: '0x' + '11'.repeat(32) };
-    await assert.rejects(state.account(small.address, wrongRoot), (e) => {
+});
+
+test('a signed crown that rebuilds another root ends the read and forgets the base', async () => {
+  const small = meta.accounts.filter((a) => a.base === 'mainnet')[1];
+  const seen = [];
+  const owner = meta.forged.crown;
+  const { state, header } = await setup('mainnet', { seen, owner });
+  for (let i = 0; i < 2; i++) {
+    seen.length = 0;
+    await assert.rejects(state.account(small.address, header), (e) => {
       assert.ok(e instanceof VerifyError, e);
       assert.equal(e.over, true);
       return true;
     });
+    if (i === 1) assert.ok(seen.includes(recordAddress('mainnet', 1, 0, owner)), 'the crown is read again');
+  }
+});
+
+test('a signed node record refused below a split: the read fails, the base is kept', async () => {
+  const seen = [];
+  const owner = meta.forged.node;
+  const { state, header } = await setup('mainnet', { seen, owner });
+  await state.base();
+  await assert.rejects(state.account(meta.split, header), (e) => {
+    assert.ok(e instanceof VerifyError, e);
+    assert.equal(e.over, false);
+    return true;
+  });
+  seen.length = 0;
+  const small = meta.accounts.find((a) => a.base === 'mainnet');
+  assert.deepEqual((await state.account(small.address, header)).account, expected(small));
+  assert.ok(!seen.includes(recordAddress('mainnet', 0, 0, owner)), 'the base is kept');
+});
+
+test('a head of another block ends the open, and the next call opens again', async () => {
+  const seen = [];
+  const owner = meta.forged.head;
+  const { state } = await setup('flat', { seen, owner });
+  for (let i = 0; i < 2; i++) {
     seen.length = 0;
-    assert.deepEqual((await state.account(small.address, header)).account, expected(small));
-    assert.ok(seen.includes(crown), 'the crown is read again');
+    await assert.rejects(state.base(), (e) => {
+      assert.ok(e instanceof VerifyError, e);
+      assert.equal(e.over, true);
+      return true;
+    });
+    assert.ok(seen.includes(recordAddress('flat', 0, 0, owner)), 'the origin is read');
   }
 });
 
@@ -349,13 +383,23 @@ test('a base forgotten while reads are under way hurts none of them', async () =
   const r = state.account(accounts[0].address, header);
   state.close();
   assert.deepEqual((await r).account, expected(accounts[0]));
-  // Two reads at once, one of them against a root that does not rebuild, which forgets the
-  // base under the other.
-  const wrong = { ...header, stateRoot: '0x' + '11'.repeat(32) };
-  const [bad, good] = await Promise.allSettled([state.account(accounts[1].address, wrong), state.account(accounts[2].address, header)]);
-  assert.equal(bad.status, 'rejected');
-  assert.equal(bad.reason.over, true);
-  assert.deepEqual(good.value.account, expected(accounts[2]));
+  // Two reads waiting on the base when it is forgotten: both have their copy.
+  const both = Promise.all([state.account(accounts[1].address, header), state.account(accounts[2].address, header)]);
+  state.close();
+  const [one, two] = await both;
+  assert.deepEqual(one.account, expected(accounts[1]));
+  assert.deepEqual(two.account, expected(accounts[2]));
+});
+
+test('origin() answers before the rest of the base is read', async () => {
+  const h = held();
+  const state = new State1(e2s, h.src, { chainId: 1, owner: meta.mainnetOwner });
+  const order = [];
+  const o = state.origin().then((v) => (order.push('origin'), v));
+  const b = state.base().then((v) => (order.push('base'), v));
+  await waves(h, Promise.all([o, b]));
+  assert.deepEqual(order, ['origin', 'base']);
+  assert.deepEqual(await o, { block: meta.mainnetAt, blockHash: hashOf(meta.mainnetAt) });
 });
 
 test('an address outside the part: the header is checked when given', async () => {
@@ -367,8 +411,10 @@ test('an address outside the part: the header is checked when given', async () =
   const { state, header } = await setup('mainnet', {}, nibble);
   assert.equal((await state.account(out.address)).outside, true);
   assert.equal((await state.account(out.address, null)).outside, true);
-  await assert.rejects(state.account(out.address, { ...header, hash: undefined }), TypeError);
-  await assert.rejects(state.account(out.address, { ...header, hash: hashOf(meta.mainnetAt - 1) }), VerifyError);
+  await assert.rejects(state.account(out.address, { ...header, rlp: undefined }), TypeError);
+  const flat = await setup('flat');
+  await assert.rejects(state.account(out.address, flat.header), TypeError);
+  assert.equal((await state.account(out.address, header)).outside, true);
   await assert.rejects(state.account(accounts[0].address), TypeError);
 });
 
