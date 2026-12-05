@@ -133,8 +133,9 @@ do). The page checks again every minute, from the last answer up; between two ch
 rate gives an estimate of when blocks1 reaches the light client's block ("At the 252
 blocks a minute seen since this page started watching, it gets there in about 60 min").
 When the number stands still the page says since when, and that an ended window waits for
-its end record. The head itself is searched once per epoch; the minute's checks in
-between read only header records. When the end record is there but the light client has
-not finalized past its period, the page says when it will: about two epochs into the next
-period (the clock and the period the end record names). Each record read is the owner's SOC for the block asked for, but its header
-is not checked against the chain, so the page labels it as a guess.
+its end record. The head itself is searched once per epoch; the minute's checks in between
+read only header records. When the end record is there but the light client has not
+finalized past its period, the page says when it will: about two epochs into the next
+period (the clock and the period the end record names). Each record read is the owner's
+SOC for the block asked for, but its header is not checked against the chain, so the page
+labels it as a guess.

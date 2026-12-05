@@ -33,7 +33,8 @@ export class Chain {
     this.pendingHead = null;
     this.summaries = null;
     this.tx1Head = null; // {epoch, head}
-    this.progress = null; // the last `#progress` check: {reader, number, at, since, stalledSince}
+    this.progress = null; // the last `#progress` check: {reader, number, at, since, stalledSince, target, out}
+    this.failed = null; // {reader, epoch, error}: blocks1 did not reach the light client in that epoch
     this.setSource(src);
   }
 
@@ -48,6 +49,7 @@ export class Chain {
     // A head still being found belongs to the old reader: it is retired when it ends.
     this.pendingHead = null;
     this.tx1Head = null;
+    this.failed = null;
   }
 
   /** Frees what this chain holds in the module (a new light client replaces it). */
@@ -56,6 +58,7 @@ export class Chain {
     this.#retire(this.head);
     this.head = null;
     this.pendingHead = null;
+    this.failed = null;
   }
 
   // A head's `Trusted` lives in the module until dropped: once it is replaced and no read
@@ -122,10 +125,13 @@ export class Chain {
         this.head.uses++;
         return { lc, head: this.head };
       }
+      // blocks1 does not reach the light client in this epoch (#held, below): a read gets
+      // the failure again with a fresh progress check, not another search of the head.
       const f = this.failed;
       if (f && f.reader === this.blocks1 && f.epoch === lc.epoch && !this.pendingHead) {
-        if (f.error.progress && !f.error.end) f.error.progress = await this.#progress(f.reader, lc.state.blockNumber).catch(() => f.error.progress);
-        throw f.error;
+        const progress = f.error.end ? f.error.progress : await this.#progress(f.reader, lc.state.blockNumber).catch(() => f.error.progress);
+        if (f.reader !== this.blocks1) continue; // a node change meanwhile: the new one is read
+        throw Object.assign(new Error(f.error.message), { name: f.error.name, end: f.error.end, progress });
       }
       if (!this.pendingHead) {
         const reader = this.blocks1;
@@ -146,9 +152,12 @@ export class Chain {
             if (left()) return;
             // blocks1 holds nothing the light client reaches yet: how far it has got.
             if (e?.name === 'Missing') e.progress = await this.#progress(reader, lc.state.blockNumber, e.end).catch(() => null);
-            // Not searched again in this epoch: until the next, a read answers this failure
-            // with a fresh progress check only (the page asks every minute).
-            if (e?.name === 'Missing') this.failed = { reader, epoch: lc.epoch, error: e };
+            // Not searched again in this epoch when the progress shows blocks1 really lags
+            // (or its end record waits for the light client): until the next, a read answers
+            // with a fresh progress check only (the page asks every minute). A miss with
+            // blocks1 at the light client's block may pass, and is tried again at once.
+            const lags = e?.end || (e?.progress && e.progress.published !== e.progress.target);
+            if (lags) this.failed = { reader, epoch: lc.epoch, error: e };
             throw e;
           }
           const head = { epoch: lc.epoch, trusted: r.trusted, reader, behind: r.behind, ended: r.ended, uses: 0, retired: false };
@@ -185,6 +194,8 @@ export class Chain {
     }
     if (F === null) return null;
     const prev = this.progress?.reader === reader ? this.progress : null;
+    // Reads close together (the minute's tick and a page opened) share one check.
+    if (prev && prev.target === F && now - prev.at < 20) return prev.out;
     const p = await reader.published(F, prev?.number ?? undefined);
     const { firstBlock } = await reader.origin().catch(() => ({ firstBlock: null }));
     const number = p?.number ?? null;
@@ -192,8 +203,8 @@ export class Chain {
     const since = prev?.since?.number != null && number !== null && number >= prev.since.number ? prev.since : { number, at: now };
     const changed = !prev || number !== prev.number;
     const stalledSince = changed ? null : prev.stalledSince ?? prev.at;
-    this.progress = { reader, number, at: now, since, stalledSince };
     const out = { published: number, timestamp: p?.timestamp ?? null, target: F, firstBlock, perMinute: null, etaSeconds: null, stalledSince };
+    this.progress = { reader, number, at: now, since, stalledSince, target: F, out };
     const span = now - since.at;
     // No estimate while it stands still: the rate since the start would promise too much.
     if (stalledSince === null && number !== null && since.number !== null && number > since.number && span >= 30) {
