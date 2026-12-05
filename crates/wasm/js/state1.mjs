@@ -200,9 +200,9 @@ export class State1 {
    * true}`, read from nothing but the base: `header` is checked as for any address when it
    * is given, and may be left out (`null` or `undefined`; the base is then not proved).
    *
-   * A record that does not verify is a `VerifyError`, and the base is kept. Whatever shows
-   * the base wrong forgets it, so the next call opens it again: a header whose hash is not
-   * the base's (`VerifyError`), a read whose records rebuilt another state root, and an open
+   * A record that does not verify is a `VerifyError`, and the base is kept, as for a header
+   * whose RLP is not a header of the base's block. Whatever shows the base wrong forgets it,
+   * so the next call opens it again: a header whose hash is not the base's (`VerifyError`), a read whose records rebuilt another state root, and an open
    * that a refused record ended (both a `VerifyError` with `over`: any record from the
    * bucket up, the crown included, may be the wrong one). A record not there is `Missing`.
    * `base()` and `account()` refuse a `nibble` on a flat-cut base, which has no parts, with
@@ -218,16 +218,13 @@ export class State1 {
       throw new TypeError(`account() needs the verified header of block ${base.block}`);
     }
     // The module checks the header's hash against the base's and takes the state root from
-    // the same bytes.
-    let h;
-    try {
-      h = u32(this.e2s._call([bytes(header.rlp), key], (r, rn, k) => this.#x().s1_read(open, r, rn, k)));
-    } catch (e) {
-      // Another hash (or RLP that is not a header of this block): the base, or the header,
-      // is not what it should be; the next call opens the base again.
-      if (e instanceof VerifyError) this.#forget(p);
-      throw e;
+    // the same bytes; another hash shows the base wrong, and the next call opens it again.
+    const out = this.e2s._call([bytes(header.rlp), key], (r, rn, k) => this.#x().s1_read(open, r, rn, k));
+    if (out[0] === 1) {
+      this.#forget(p);
+      throw new VerifyError(new TextDecoder().decode(out.slice(1)));
     }
+    const h = u32(out.slice(1));
     if (!this.#holds(key)) {
       this.#drop(h);
       return { ...at, outside: true };

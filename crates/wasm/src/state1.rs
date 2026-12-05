@@ -112,9 +112,11 @@ pub extern "C" fn s1_open(chain_id: u64) -> i32 {
 /// the address) is `key` (32 bytes), proved against the header whose RLP is the input: the
 /// verified header of the base's block (taken as given, as `blocks1_body` takes it). The
 /// module checks that its number and hash are the base's origin's (docs/state1.md, *Reading
-/// an account*, step 1) and takes the state root from the same bytes. A header of another
-/// hash means the base is wrong (or the header is not blocks1's): the message starts with
-/// "state1: the base names". Returns the handle (`u32` LE).
+/// an account*, step 1) and takes the state root from the same bytes. Returns `0` and the
+/// handle (`u32` LE), or, for a header of the base's block at another hash, which shows the
+/// base wrong (the header is blocks1's), `1` and the message: the caller drops the base and
+/// opens it again. RLP that is not a header of the base's block is refused (`ERR`), the base
+/// not in question.
 ///
 /// # Safety
 /// See the module's calling convention.
@@ -141,17 +143,24 @@ pub unsafe extern "C" fn s1_read(open: u32, ptr: *const u8, len: usize, key: *co
             header.number,
             o.block
         );
-        anyhow::ensure!(
-            hash == o.block_hash,
-            "state1: the base names block {} with hash {}, the verified header has {hash}",
-            o.block,
-            o.block_hash
-        );
-        Ok(keep(Step::Read(StateRead::new(
+        if hash != o.block_hash {
+            let mut out = vec![1];
+            out.extend(
+                format!(
+                    "state1: the base names block {} with hash {}, the verified header has {hash}",
+                    o.block, o.block_hash
+                )
+                .into_bytes(),
+            );
+            return Ok(out);
+        }
+        let mut out = vec![0];
+        out.extend(keep(Step::Read(StateRead::new(
             base,
             header.state_root,
             key,
-        ))))
+        ))));
+        Ok(out)
     })())
 }
 

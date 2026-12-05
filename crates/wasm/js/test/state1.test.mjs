@@ -219,6 +219,15 @@ test('a header of another block is a TypeError; a base at another hash is forgot
   const other = await blocks.header(meta.flatAt - 1, trusted);
   await assert.rejects(state.account(meta.absent.flat, other), TypeError);
   await assert.rejects(state.account(meta.absent.flat, { ...header, rlp: undefined }), TypeError);
+  // RLP that is not a header of the block: refused, the base kept.
+  const seenOwn = [];
+  const plain = await setup('flat', { seen: seenOwn });
+  await plain.state.base();
+  await assert.rejects(plain.state.account(meta.absent.flat, { ...plain.header, rlp: '0xc0' }), VerifyError);
+  await assert.rejects(plain.state.account(meta.absent.flat, { ...plain.header, rlp: other.rlp }), VerifyError);
+  seenOwn.length = 0;
+  assert.equal((await plain.state.account(meta.absent.flat, plain.header)).account, null);
+  assert.ok(!seenOwn.includes(recordAddress('flat', 0, 0)), 'the base is kept');
   // A base whose origin names another hash for the block: the module compares the header's.
   const seen = [];
   const forged = await setup('flat', { seen, owner: meta.forged.hash });
@@ -402,15 +411,22 @@ test('origin() answers before the rest of the base is read', async () => {
   });
   const o = state.origin();
   let origin = null;
-  o.then((v) => {
-    origin = v;
-  });
+  let failed = null;
+  o.then(
+    (v) => {
+      origin = v;
+    },
+    (e) => {
+      failed = e;
+    },
+  );
   // Release one wave at a time until the origin is in: the crown is not read yet then.
-  while (origin === null) {
+  for (let i = 0; origin === null && failed === null && i < 20; i++) {
     await new Promise((r) => setTimeout(r, 1));
     h.release();
     await new Promise((r) => setTimeout(r, 1));
   }
+  assert.equal(failed, null);
   assert.equal(based, false);
   assert.deepEqual(origin, { block: meta.mainnetAt, blockHash: hashOf(meta.mainnetAt) });
   await waves(h, b);
