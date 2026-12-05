@@ -15,7 +15,7 @@ so the browser runs the code the tests run.
 
 | Crate | Path | What |
 |---|---|---|
-| `ethswarm-verify` | `crates/verify` | Verification without I/O: BMT and chunk addresses, Swarm file references and chunk-tree checks, SOC addresses and signatures, the record header, the chain table, lc1's records and its light client (Myotis's `myotis-consensus`, BLS through `blst`). |
+| `ethswarm-verify` | `crates/verify` | Verification without I/O: BMT and chunk addresses, Swarm file references and chunk-tree checks, SOC addresses and signatures, the record header, the chain table, lc1's records and its light client (Myotis's `myotis-consensus`, BLS through `blst`), state1's trie core (RLP, accounts, trie nodes and proofs). |
 | `ethswarm-wasm` | `crates/wasm` | That crate behind plain `extern "C"` exports, built for `wasm32-unknown-unknown`; `js/` wraps it. |
 | `ethswarm` | `.` | The tool. Its `swarm::{bmt, soc, file}` and `lc1::{record, verify, source::ChainSpec}` re-export the core, so their paths are unchanged. |
 

@@ -1,0 +1,10 @@
+//! state1: the account state at a block, cut into records (docs/state1.md). This module
+//! holds what a reader needs without I/O: strict RLP, the slim and full account encodings,
+//! and the trie that rebuilds a bucket's subtree and its path up to the state root.
+
+pub mod account;
+pub mod rlp;
+pub mod trie;
+
+#[cfg(test)]
+mod proofs;

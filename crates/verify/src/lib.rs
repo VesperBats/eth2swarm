@@ -1,5 +1,6 @@
 //! What a reader of the eth2swarm datasets verifies, without I/O: Swarm chunk and file
-//! addresses, single owner chunks, the chain table and lc1's light-client records.
+//! addresses, single owner chunks, the chain table, lc1's light-client records and
+//! state1's account trie (RLP, accounts, trie nodes and proofs).
 //!
 //! The `ethswarm` tool and the browser's wasm module (`crates/wasm`) share this crate, so
 //! the code that checks a dataset in the browser is the code its tests and its publisher
@@ -16,3 +17,4 @@ pub mod file;
 pub mod format;
 pub mod lc1;
 pub mod soc;
+pub mod state1;
