@@ -1,0 +1,357 @@
+// The explorer's pure modules in Node: routes, config, data-node choice, the read queue
+// and the two transports. Run with `node --test explorer/test/*.test.mjs`; no wasm needed.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { parseRoute, href, classifySearch, parseAnchor } from '../src/routes.mjs';
+import { parseConfig } from '../src/config.mjs';
+import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, GATEWAY } from '../src/node.mjs';
+import { ReadQueue, readCapped, TooLarge, CAP } from '../src/queue.mjs';
+import { httpSource, freedomSource, NodeError, RateLimited, Unavailable } from '../src/transport.mjs';
+import { freedomCaller, serveFreedom } from '../src/freedom.mjs';
+
+const H = '0x' + 'ab'.repeat(32);
+const A = '0x' + 'Cd'.repeat(20);
+
+test('routes', () => {
+  assert.deepEqual(parseRoute(''), { page: 'home', node: null, anchor: null });
+  assert.equal(parseRoute('#/').page, 'home');
+  assert.equal(parseRoute('#/settings').page, 'settings');
+  assert.equal(parseRoute('#/block/123').number, 123);
+  assert.ok(parseRoute('#/block/0123').error);
+  assert.ok(parseRoute('#/block/99999999999999999999').error);
+  assert.ok(parseRoute('#/block/12/x').error);
+  assert.equal(parseRoute('#/nope').page, 'notfound');
+
+  const tx = parseRoute(`#/tx/${H.toUpperCase().replace('0X', '0x')}?b=7&i=2`);
+  assert.equal(tx.hash, H);
+  assert.deepEqual(tx.hint, { block: 7, index: 2 });
+  assert.equal(parseRoute(`#/tx/${H}?b=7`).hint, null, 'half a hint is dropped');
+  assert.equal(parseRoute(`#/tx/${H}?b=7&i=x`).hint, null);
+  assert.ok(parseRoute('#/tx/0x12').error);
+
+  const a = parseRoute(`#/address/${A}?before=10.3&roles=all`);
+  assert.equal(a.address, A.toLowerCase());
+  assert.deepEqual(a.before, { block: 10, slot: 3 });
+  assert.equal(a.roles, 'all');
+  assert.equal(parseRoute(`#/address/${A}?roles=bogus`).roles, 'tx');
+  assert.equal(parseRoute(`#/address/${A}?before=10`).before, null);
+
+  const g = parseRoute(`#/block/1?node=http://x&anchor=5:${H}`);
+  assert.equal(g.node, 'http://x');
+  assert.deepEqual(g.anchor, { period: 5, root: H });
+  assert.ok(parseRoute('#/?anchor=5:0x12').anchorError);
+  assert.equal(parseAnchor(`5:${H}:x`), null);
+});
+
+test('links round-trip through the parser', () => {
+  for (const r of [
+    { page: 'home' },
+    { page: 'settings' },
+    { page: 'block', number: 42 },
+    { page: 'tx', hash: H, hint: { block: 9, index: 0 } },
+    { page: 'tx', hash: H, hint: null },
+    { page: 'address', address: A.toLowerCase(), roles: 'all', before: { block: 5, slot: 1 } },
+    { page: 'address', address: A.toLowerCase(), roles: 'tx', before: null },
+  ]) {
+    const back = parseRoute(href(r));
+    for (const [k, v] of Object.entries(r)) assert.deepEqual(back[k], v, `${href(r)}: ${k}`);
+  }
+});
+
+test('the search box', () => {
+  assert.deepEqual(classifySearch(' 17 '), { page: 'block', number: 17 });
+  assert.equal(classifySearch(H).page, 'tx');
+  assert.equal(classifySearch(A).address, A.toLowerCase());
+  assert.match(classifySearch('vitalik.eth').error, /ENS/);
+  assert.match(classifySearch('99999999999999999999').error, /too large/);
+  assert.deepEqual(classifySearch('0123'), { page: 'block', number: 123 });
+  assert.deepEqual(classifySearch('000'), { page: 'block', number: 0 });
+  assert.ok(classifySearch('0xzz').error);
+  assert.ok(classifySearch('').error);
+});
+
+test('config', () => {
+  const ok = JSON.stringify({ chain: 1, anchor: { period: 3, root: H.toUpperCase().replace('0X', '0x') }, owners: { lc1: A } });
+  const c = parseConfig(ok);
+  assert.equal(c.anchor.root, H);
+  assert.equal(c.owners.lc1, A.toLowerCase());
+  assert.equal(c.owners.blocks1, null);
+  assert.throws(() => parseConfig('{'), /not JSON/);
+  assert.throws(() => parseConfig(JSON.stringify({ chain: 0, anchor: { period: 1, root: H } })), /chain/);
+  assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: '0x1' } })), /anchor/);
+  assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { x: A } })), /unknown/);
+  assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { lc1: '0x1' } })), /owner/);
+});
+
+test('which node the app reads from', () => {
+  const eth = { pathname: '/', protocol: 'https:', origin: 'https://eth2swarm.eth.limo' };
+  const bzz = { pathname: '/bzz/abc/', protocol: 'http:', origin: 'http://localhost:1633' };
+  const freedomPage = { pathname: '/', protocol: 'bzz:', origin: 'bzz://eth2swarm.eth' };
+
+  assert.deepEqual(nodeCandidates({ location: eth }).map((c) => c.url), [GATEWAY]);
+  assert.equal(sharedOrigin(eth), false);
+  assert.equal(sharedOrigin(bzz), true);
+
+  const own = nodeCandidates({ location: bzz });
+  assert.deepEqual(own.map((c) => [c.url, c.probe]), [['http://localhost:1633', true], [GATEWAY, false]]);
+
+  const chosen = nodeCandidates({ chosen: 'https://bee.example', freedom: true, location: freedomPage });
+  assert.deepEqual(chosen.map((c) => c.kind), ['http', 'freedom', 'http']);
+  // In Freedom a local node is not reachable: the choice is passed over.
+  const local = nodeCandidates({ chosen: 'http://localhost:1633', freedom: true, location: freedomPage });
+  assert.deepEqual(local.map((c) => c.kind), ['freedom', 'http']);
+
+  assert.deepEqual(parseNodeUrl('http://localhost:1633/'), { url: 'http://localhost:1633' });
+  assert.deepEqual(parseNodeUrl('https://gw.example/api/'), { url: 'https://gw.example/api' });
+  assert.ok(parseNodeUrl('ftp://x').error);
+  assert.ok(parseNodeUrl('https://u:p@x').error);
+  assert.ok(parseNodeUrl('https://x/?a=1').error);
+  assert.ok(parseNodeUrl('nope').error);
+
+  assert.equal(mixedContent('https:', 'http://localhost:1633'), null);
+  assert.equal(mixedContent('https:', 'http://127.0.0.2:1633'), null);
+  assert.equal(mixedContent('https:', 'http://bee.localhost:1633'), null);
+  assert.match(mixedContent('https:', 'http://127.0.0.1.example:1633'), /mixed content/);
+  assert.match(mixedContent('https:', 'http://192.168.1.5:1633'), /mixed content/);
+  assert.equal(mixedContent('http:', 'http://192.168.1.5:1633'), null);
+});
+
+function streamResponse(chunks, { status = 200, length } = {}) {
+  const body = new ReadableStream({
+    start(c) {
+      for (const x of chunks) c.enqueue(x);
+      c.close();
+    },
+  });
+  const headers = length === undefined ? {} : { 'content-length': String(length) };
+  return new Response(body, { status, headers });
+}
+
+test('a read is dropped past its cap', async () => {
+  const two = [new Uint8Array(3), new Uint8Array(3)];
+  assert.equal((await readCapped(streamResponse(two), 6)).length, 6);
+  await assert.rejects(readCapped(streamResponse(two), 5), TooLarge);
+  await assert.rejects(readCapped(streamResponse([new Uint8Array(1)], { length: 100 }), 5), TooLarge);
+});
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+test('the queue keeps to its limits and its priorities', async () => {
+  const q = new ReadQueue({ maxInFlight: 2, maxBytes: 100 });
+  const order = [];
+  let live = 0;
+  let most = 0;
+  const gates = [];
+  const job = (name) => () =>
+    new Promise((resolve) => {
+      live++;
+      most = Math.max(most, live);
+      order.push(name);
+      gates.push(() => {
+        live--;
+        resolve(name);
+      });
+    });
+  const done = [
+    q.run(10, job('a')),
+    q.run(10, job('b')),
+    q.run(10, job('later'), { priority: 5 }),
+    q.run(10, job('front'), { priority: 0 }),
+  ];
+  await tick();
+  assert.deepEqual(order, ['a', 'b']);
+  while (gates.length) {
+    gates.shift()();
+    await tick();
+    await tick();
+  }
+  assert.deepEqual(await Promise.all(done), ['a', 'b', 'later', 'front']);
+  assert.deepEqual(order, ['a', 'b', 'front', 'later']);
+  assert.equal(most, 2);
+
+  // The byte limit: two reads of 60 do not run together under 100.
+  const qb = new ReadQueue({ maxBytes: 100 });
+  let running = 0;
+  let peak = 0;
+  const slow = () => new Promise((r) => { running++; peak = Math.max(peak, running); setTimeout(() => { running--; r(); }, 5); });
+  await Promise.all([qb.run(60, slow), qb.run(60, slow), qb.run(60, slow)]);
+  await assert.rejects(qb.run(101, slow), TooLarge, 'a cap over the bytes in flight is refused');
+  assert.equal(peak, 1);
+
+  await assert.rejects(q.run(0, job('x')), TypeError);
+  await assert.rejects(q.run(10, () => { throw new Error('boom'); }), /boom/);
+});
+
+test('the queue keeps to a budget window', async () => {
+  let now = 1000;
+  const waits = [];
+  const q = new ReadQueue({ budget: { requests: 2, bytes: 1000, windowMs: 50 }, now: () => now, onWait: (ms) => waits.push(ms) });
+  const ran = [];
+  const p = [1, 2, 3].map((i) => q.run(10, async () => ran.push(i), { budgeted: true }));
+  await tick();
+  assert.deepEqual(ran, [1, 2]);
+  assert.deepEqual(waits, [50]);
+  now += 50; // the window ends; the queue's timer runs the third read
+  await Promise.all(p);
+  assert.deepEqual(ran, [1, 2, 3]);
+  await assert.rejects(q.run(2000, async () => {}, { budgeted: true }), TooLarge);
+  // A read that is not budgeted (a Bee node's) never counts against it.
+  assert.equal(await q.run(2000, async () => 'bee'), 'bee');
+
+  // The node says the budget is spent after our window has ended: a new window starts
+  // now, full, and reads wait for its end.
+  now += 500;
+  q.spent();
+  assert.equal(q.windowLeft(), 50);
+  const late = [];
+  const pl = q.run(10, async () => late.push(now), { budgeted: true });
+  await tick();
+  assert.deepEqual(late, []);
+  now += 50;
+  await pl;
+  assert.deepEqual(late, [now]);
+});
+
+test('http source', async () => {
+  const seen = [];
+  const answers = {
+    [`/chunks/${'11'.repeat(32)}`]: () => streamResponse([new Uint8Array(200)]),
+    [`/chunks/${'22'.repeat(32)}`]: () => streamResponse([], { status: 404 }),
+    [`/chunks/${'33'.repeat(32)}`]: () => streamResponse([], { status: 500 }),
+    // Bee's answer for a chunk it does not have (measured on Bee 2.8.3).
+    [`/chunks/${'66'.repeat(32)}`]: () => streamResponse([new TextEncoder().encode('{"code":500,"message":"read chunk failed"}')], { status: 500 }),
+    [`/bytes/${'66'.repeat(32)}`]: () => streamResponse([new TextEncoder().encode('{"code":500,"message":"read chunk failed"}')], { status: 500 }),
+    [`/bytes/${'44'.repeat(32)}`]: () => streamResponse([new Uint8Array(10)]),
+    [`/chunks/${'55'.repeat(32)}`]: () => streamResponse([new Uint8Array(CAP.soc + 1)]),
+  };
+  const fetch = async (url) => {
+    const path = url.replace('https://gw.example', '');
+    seen.push(path);
+    return answers[path]();
+  };
+  const src = httpSource('https://gw.example/', new ReadQueue(), { fetch });
+  assert.equal((await src.chunk('0x' + '11'.repeat(32))).length, 200);
+  assert.equal(await src.chunk(new Uint8Array(32).fill(0x22)), null);
+  await assert.rejects(src.chunk('0x' + '33'.repeat(32)), NodeError);
+  assert.equal(await src.chunk('0x' + '66'.repeat(32)), null, "Bee's 500 for a missing chunk is a miss");
+  await assert.rejects(src.bytes('0x' + '66'.repeat(32), 100), NodeError, 'only for /chunks');
+  await assert.rejects(src.chunk('0x12'), TypeError, 'a bad reference rejects, as Freedom does');
+  assert.equal((await src.bytes('0x' + '44'.repeat(32), 10)).length, 10);
+  await assert.rejects(src.bytes('0x' + '44'.repeat(32), 9), TooLarge);
+  await assert.rejects(src.chunk('0x' + '55'.repeat(32)), TooLarge);
+
+});
+
+test('Freedom source through the bridge', async () => {
+  // A fake worker/page pair: two EventTargets that deliver each other's messages.
+  const pageSide = new EventTarget();
+  const workerSide = new EventTarget();
+  const deliver = (to) => (data) => queueMicrotask(() => to.dispatchEvent(Object.assign(new Event('message'), { data })));
+  pageSide.postMessage = deliver(workerSide); // the page posting to the worker
+  workerSide.postMessage = deliver(pageSide); // the worker posting to the page
+
+  const payload = new Uint8Array([1, 2, 3]);
+  const b64 = Buffer.from(payload).toString('base64');
+  const calls = [];
+  const swarm = {
+    isFreedomBrowser: true,
+    async request({ method, params }) {
+      calls.push([method, params]);
+      const ref = params.address ?? params.reference;
+      if (ref === '00'.repeat(32)) throw Object.assign(new Error('nf'), { code: -32602, data: { reason: 'chunk_not_found' } });
+      if (ref === '99'.repeat(32)) throw Object.assign(new Error('rl'), { code: -32602, data: { reason: 'rate_limited' } });
+      if (ref === '88'.repeat(32)) throw Object.assign(new Error('off'), { code: 4900, data: { reason: 'provider-disabled' } });
+      if (ref === '13'.repeat(32) && method === 'swarm_readSingleOwnerChunk') {
+        throw Object.assign(new Error('cac'), { code: -32602, data: { reason: 'chunk_type_mismatch' } });
+      }
+      if (method === 'swarm_readSingleOwnerChunk') {
+        return { data: b64, encoding: 'base64', span: 3, identifier: '0x' + '0a'.repeat(32), signature: '0b'.repeat(65) };
+      }
+      return { data: b64, encoding: 'base64', span: 3 };
+    },
+  };
+  serveFreedom(pageSide, swarm);
+  const queue = new ReadQueue({ budget: { requests: 100, bytes: 1 << 20, windowMs: 30 } });
+  const src = freedomSource(freedomCaller(workerSide), queue);
+
+  const soc = await src.chunk('0x' + '12'.repeat(32));
+  assert.equal(soc.length, 32 + 65 + 8 + 3);
+  assert.equal(soc[0], 0x0a);
+  assert.equal(soc[32], 0x0b);
+  assert.deepEqual([...soc.slice(97, 105)], [3, 0, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual([...soc.slice(105)], [1, 2, 3]);
+  assert.deepEqual(calls[0], ['swarm_readSingleOwnerChunk', { address: '12'.repeat(32) }]);
+
+  // A content-addressed chunk: Freedom says it is no SOC, and it is read as a chunk.
+  assert.deepEqual([...(await src.chunk('0x' + '13'.repeat(32)))], [3, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3]);
+  assert.equal(calls.at(-1)[0], 'swarm_readChunk');
+  assert.deepEqual([...(await src.bytes('0x' + '14'.repeat(32), 3))], [1, 2, 3]);
+  await assert.rejects(src.bytes('0x' + '14'.repeat(32), 2), TooLarge);
+  assert.equal(await src.chunk('0x' + '00'.repeat(32)), null);
+  // A rate limit spends the window: the read waits for the next one and is tried again,
+  // three times, before it fails.
+  const n = calls.length;
+  const t0 = Date.now();
+  await assert.rejects(src.chunk('0x' + '99'.repeat(32)), RateLimited);
+  assert.equal(calls.length - n, 4);
+  assert.ok(Date.now() - t0 >= 3 * 25, 'each retry waited for a new window');
+
+  // A content-addressed chunk asked for as such costs one request.
+  const m = calls.length;
+  assert.deepEqual([...(await src.chunk('0x' + '15'.repeat(32), 'cac'))], [3, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3]);
+  assert.deepEqual(calls.slice(m).map((c) => c[0]), ['swarm_readChunk']);
+});
+
+test('Freedom unavailable and refused methods', async () => {
+  const pageSide = new EventTarget();
+  const workerSide = new EventTarget();
+  const deliver = (to) => (data) => queueMicrotask(() => to.dispatchEvent(Object.assign(new Event('message'), { data })));
+  pageSide.postMessage = deliver(workerSide);
+  workerSide.postMessage = deliver(pageSide);
+  const swarm = {
+    isFreedomBrowser: true,
+    async request() {
+      throw Object.assign(new Error('off'), { code: 4900, data: { reason: 'provider-disabled' } });
+    },
+  };
+  serveFreedom(pageSide, swarm);
+  const call = freedomCaller(workerSide);
+  const src = freedomSource(call, new ReadQueue());
+  await assert.rejects(src.chunk('0x' + '88'.repeat(32)), Unavailable);
+  await assert.rejects(call('swarm_publishData', {}), (e) => e.code === 4200);
+});
+
+test('a Freedom read that never settles ends', async () => {
+  const never = () => new Promise(() => {});
+  const src = freedomSource(never, new ReadQueue(), { timeoutMs: 20 });
+  await assert.rejects(src.chunk('0x' + '12'.repeat(32)), (e) => e instanceof NodeError && /^Freedom Browser: [^:]+ took longer than/.test(e.message));
+});
+
+test('a budgeted read over a budget set while it waited is refused at the head', async () => {
+  const q = new ReadQueue({ maxInFlight: 1 });
+  let release;
+  const first = q.run(10, () => new Promise((r) => (release = r)));
+  const big = q.run(1000, async () => 'ran', { budgeted: true });
+  const small = q.run(10, async () => 'small', { budgeted: true });
+  q.setBudget({ requests: 10, bytes: 100, windowMs: 1000 });
+  await tick();
+  release();
+  await first;
+  await assert.rejects(big, TooLarge);
+  assert.equal(await small, 'small');
+});
+
+test('an aborted Freedom call forgets its id and drops the late answer', async () => {
+  const port = new EventTarget();
+  const sent = [];
+  port.postMessage = (m) => sent.push(m);
+  const call = freedomCaller(port);
+  const ac = new AbortController();
+  const p = call('swarm_readChunk', { reference: '00' }, { signal: ac.signal });
+  ac.abort(new Error('gave up'));
+  await assert.rejects(p, /gave up/);
+  // The answer arriving later finds no caller and is ignored.
+  port.dispatchEvent(Object.assign(new Event('message'), { data: { type: 'freedom', id: sent[0].id, ok: true, result: {} } }));
+});

@@ -1,0 +1,83 @@
+// Which Bee API the app reads from (docs/explorer-app-plan.md, *Which Bee API the app
+// reads from*, *Shared origins*, *Local nodes*). Pure functions over the page's location;
+// the main thread does the probing.
+
+/** bee-js's `SWARM_GATEWAY_URL`: the default data node. */
+export const GATEWAY = 'https://api.gateway.ethswarm.org';
+
+/** A local Bee or `antd`, offered as an opt-in only (Chrome's Local Network Access prompt). */
+export const LOCAL_NODE = 'http://localhost:1633';
+
+/**
+ * Whether the page shares its origin with every other Swarm site of its node: loaded from
+ * `…/bzz/<ref>/`. Then the app keeps nothing in the browser (*Shared origins*).
+ */
+export function sharedOrigin(location) {
+  return String(location?.pathname ?? '').startsWith('/bzz/');
+}
+
+/** The Bee API the page itself came from, if it was loaded through `/bzz/` over http(s). */
+export function pageNode(location) {
+  if (!sharedOrigin(location)) return null;
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') return null;
+  return location.origin;
+}
+
+// What browsers treat as this machine (potentially trustworthy, so readable from an https
+// page): localhost and its subdomains, 127.0.0.0/8 and ::1.
+function loopbackHost(host) {
+  return host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host);
+}
+
+/** Whether `url` names a node on this machine. */
+export function isLoopback(url) {
+  return loopbackHost(new URL(url).hostname);
+}
+
+/**
+ * A data node URL as typed or linked: `{url}` (origin plus path, no trailing slash) or
+ * `{error}`. Only http(s), no credentials, no query or fragment.
+ */
+export function parseNodeUrl(text) {
+  let u;
+  try {
+    u = new URL(String(text ?? '').trim());
+  } catch {
+    return { error: `not a URL: ${text}` };
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return { error: `not an http(s) URL: ${text}` };
+  if (u.username || u.password) return { error: 'a node URL must not carry credentials' };
+  if (u.search || u.hash) return { error: 'a node URL has no query or fragment' };
+  return { url: `${u.origin}${u.pathname.replace(/\/+$/, '')}` };
+}
+
+/**
+ * Why `nodeUrl` cannot be read from a page at `pageProtocol`, or null: an `https:` page
+ * may not fetch from plain `http:` except loopback (mixed content).
+ */
+export function mixedContent(pageProtocol, nodeUrl) {
+  const u = new URL(nodeUrl);
+  if (pageProtocol !== 'https:' || u.protocol !== 'http:' || loopbackHost(u.hostname)) return null;
+  return `${u.origin} is plain http: an https page cannot read from it (mixed content); open the explorer from that node itself`;
+}
+
+/**
+ * The data nodes to try, in order: an explicit choice (saved, or a `node=` the user
+ * accepted for this session), Freedom's `window.swarm`, the page's own node, the public
+ * gateway. Each is `{kind: 'http', url, why, probe}` or `{kind: 'freedom', why}`; `probe`
+ * says whether one `GET /health` decides if it is used (only the page's own node, which
+ * may be a server that serves `/bzz` but not `/chunks`). An explicit choice is used as
+ * given, and in Freedom it may name a remote node or the gateway, not a local one.
+ */
+export function nodeCandidates({ chosen = null, freedom = false, location }) {
+  const out = [];
+  if (chosen) {
+    const local = isLoopback(chosen);
+    if (!(freedom && local)) out.push({ kind: 'http', url: chosen, why: 'chosen for this session', probe: false });
+  }
+  if (freedom) out.push({ kind: 'freedom', why: "Freedom Browser's own node" });
+  const own = pageNode(location);
+  if (own) out.push({ kind: 'http', url: own, why: 'the node this page was loaded from', probe: true });
+  out.push({ kind: 'http', url: GATEWAY, why: 'the public gateway', probe: false });
+  return out;
+}

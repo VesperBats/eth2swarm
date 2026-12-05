@@ -1,0 +1,218 @@
+// Where the worker's reads go (docs/explorer-app-plan.md, *Which Bee API the app reads
+// from*): a Bee API over HTTP (the public gateway, the page's own node, a local node), or
+// Freedom Browser's own node through `window.swarm`, which only the main thread has.
+//
+// A source has the shape `crates/wasm/js/lc1.mjs` reads through:
+//
+//   chunk(address)            -> Uint8Array | null   `GET /chunks/<address>`: a SOC
+//                                                    (identifier ‖ signature ‖ span ‖ payload)
+//                                                    or a content-addressed chunk (span ‖ payload)
+//   bytes(reference, length)  -> Uint8Array | null   a file, at most `length` bytes
+//
+// null means "not there". Nothing a source returns is trusted: the wasm module checks
+// every answer against what was asked for.
+
+import { CAP, TooLarge, readCapped } from './queue.mjs';
+
+/** The node answered with something other than the object or "not found". */
+export class NodeError extends Error {
+  constructor(message, { status, reason } = {}) {
+    super(message);
+    this.name = 'NodeError';
+    this.status = status;
+    this.reason = reason;
+  }
+}
+
+/** Freedom's read budget for this window is spent. */
+export class RateLimited extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'RateLimited';
+  }
+}
+
+/** The node cannot serve reads at all (Freedom's `4900`: Identity & Wallet off, node stopped). */
+export class Unavailable extends Error {
+  constructor(message, reason) {
+    super(message);
+    this.name = 'Unavailable';
+    this.reason = reason;
+  }
+}
+
+/** `0x…` hex or bytes, as 64 lowercase hex digits without `0x`. */
+export function hex32(v) {
+  let s;
+  if (v instanceof Uint8Array) s = Array.from(v, (x) => x.toString(16).padStart(2, '0')).join('');
+  else s = String(v).replace(/^0x/, '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(s)) throw new TypeError(`not a 32-byte reference: ${v}`);
+  return s;
+}
+
+/** How long one HTTP read may take: the gateway took up to 17 s for an existing chunk (measured). */
+export const READ_TIMEOUT_MS = 60_000;
+
+/** How long a Freedom read may take: its page shim allows `swarm_readData` 300 s. */
+export const FREEDOM_TIMEOUT_MS = 300_000;
+
+/** How many times a Freedom read refused for a spent budget goes back in the queue. */
+export const RATE_LIMIT_RETRIES = 3;
+
+// Bee answers `GET /chunks` for a chunk it does not have, or cannot reach, with 500 and
+// `{"code":500,"message":"read chunk failed"}` (measured on Bee 2.8.3, bee-factory,
+// 2026-12-04; `Bee::get_chunk_if_any` in src/swarm/bee.rs takes it as a miss too). The
+// gateway answers 404. Up to this many bytes of a 500's body are read to tell them apart.
+const ERROR_BODY_CAP = 1024;
+const READ_CHUNK_FAILED = 'read chunk failed';
+
+/**
+ * A source reading a Bee API at `base` (`https://api.gateway.ethswarm.org`,
+ * `http://localhost:1633`, …) through `queue`.
+ */
+export function httpSource(base, queue, { fetch = globalThis.fetch, timeoutMs = READ_TIMEOUT_MS, priority = () => 0 } = {}) {
+  const root = base.replace(/\/+$/, '');
+  async function get(path, cap, { chunk = false } = {}) {
+    return queue.run(
+      cap,
+      async () => {
+        const response = await fetch(`${root}${path}`, { signal: AbortSignal.timeout(timeoutMs) });
+        if (response.status === 404) {
+          await response.body?.cancel().catch(() => {});
+          return null;
+        }
+        if (chunk && response.status === 500) {
+          let text = '';
+          try {
+            text = new TextDecoder().decode(await readCapped(response, ERROR_BODY_CAP));
+          } catch {
+            // a longer body is not Bee's miss
+          }
+          if (text.includes(READ_CHUNK_FAILED)) return null;
+          throw new NodeError(`${root}${path}: HTTP 500`, { status: 500 });
+        }
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
+          throw new NodeError(`${root}${path}: HTTP ${response.status}`, { status: response.status });
+        }
+        return readCapped(response, cap);
+      },
+      { priority: priority() },
+    );
+  }
+  return {
+    kind: 'http',
+    name: root,
+    chunk: async (address) => get(`/chunks/${hex32(address)}`, CAP.soc, { chunk: true }),
+    bytes: async (reference, length) => get(`/bytes/${hex32(reference)}`, length),
+  };
+}
+
+function hexBytes(s, len, what) {
+  const h = String(s ?? '').replace(/^0x/, '');
+  if (h.length !== 2 * len || /[^0-9a-fA-F]/.test(h)) throw new NodeError(`Freedom returned a malformed ${what}`);
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) out[i] = parseInt(h.slice(2 * i, 2 * i + 2), 16);
+  return out;
+}
+
+function spanBytes(span) {
+  let v;
+  try {
+    v = BigInt(span);
+  } catch {
+    throw new NodeError(`Freedom returned a malformed span: ${span}`);
+  }
+  if (v < 0n || v >= 1n << 64n) throw new NodeError(`Freedom returned a span out of range: ${span}`);
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigUint64(0, v, true);
+  return b;
+}
+
+// A chunk's payload is at most 4,096 bytes; Freedom's answer is held to that as a stream
+// read from a Bee node is held to its cap.
+function payload(data) {
+  if (data.length > 4096) throw new TooLarge(`Freedom returned a chunk payload of ${data.length} bytes`);
+  return data;
+}
+
+function concat(...parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+/**
+ * A source reading through Freedom Browser's `window.swarm` (*Freedom Browser*): `call`
+ * is `(method, params) => Promise<result>`, the main thread's transport (freedom.mjs),
+ * rejecting with `{code, data: {reason}}` as the provider does, and returning `data` as
+ * bytes already decoded. The answers are rebuilt into what `/chunks` and `/bytes` return,
+ * so the wasm module checks them the same way.
+ */
+export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FREEDOM_TIMEOUT_MS } = {}) {
+  // One provider call, ended after `timeoutMs` so a request that never settles does not
+  // hold a slot of the queue for good. `call` drops its wait on the signal; the provider
+  // has no way to cancel, so Freedom may still finish (and count) the read.
+  function timed(method, params) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(new NodeError(`Freedom Browser: ${method} took longer than ${timeoutMs / 1000} s`)), timeoutMs);
+    return new Promise((resolve, reject) => {
+      ac.signal.addEventListener('abort', () => reject(ac.signal.reason), { once: true });
+      call(method, params, { signal: ac.signal }).then(resolve, reject);
+    }).finally(() => clearTimeout(timer));
+  }
+  async function read(cap, method, params, tries = 0) {
+    try {
+      return await queue.run(cap, () => timed(method, params), { priority: priority(), budgeted: true });
+    } catch (e) {
+      const reason = e?.data?.reason;
+      if (reason === 'chunk_not_found') return null;
+      if (reason === 'rate_limited') {
+        // Freedom's window is spent, whatever our count said: the read waits in the queue
+        // for the next one, behind the reads already waiting.
+        queue.spent();
+        if (tries < RATE_LIMIT_RETRIES) return read(cap, method, params, tries + 1);
+        throw new RateLimited('Freedom Browser: the read budget is spent');
+      }
+      if (reason === 'data_too_large') throw new TooLarge(`Freedom Browser: ${e.message}`);
+      if (e?.code === 4900) throw new Unavailable(`Freedom Browser's node is not available: ${e.message}`, reason);
+      if (e instanceof TooLarge || e instanceof NodeError) throw e;
+      throw new NodeError(`Freedom Browser: ${e?.message ?? e}`, { reason });
+    }
+  }
+  return {
+    kind: 'freedom',
+    name: 'Freedom Browser',
+    // A SOC, or a content-addressed chunk (a file tree's) when Freedom says it is not a
+    // SOC: `/chunks` serves both, and Freedom has a method for each. A reader that knows
+    // it wants a content-addressed chunk passes `'cac'` and spends one request, not two.
+    async chunk(address, kind) {
+      const a = hex32(address);
+      if (kind === 'cac') {
+        const c = await read(CAP.chunk, 'swarm_readChunk', { reference: a });
+        return c === null ? null : concat(spanBytes(c.span), payload(c.data));
+      }
+      let r;
+      try {
+        r = await read(CAP.soc, 'swarm_readSingleOwnerChunk', { address: a });
+      } catch (e) {
+        if (e.reason !== 'chunk_type_mismatch') throw e;
+        const c = await read(CAP.chunk, 'swarm_readChunk', { reference: a });
+        return c === null ? null : concat(spanBytes(c.span), payload(c.data));
+      }
+      if (r === null) return null;
+      // The wire `/chunks` returns, which the module's SOC check takes.
+      return concat(hexBytes(r.identifier, 32, 'identifier'), hexBytes(r.signature, 65, 'signature'), spanBytes(r.span), payload(r.data));
+    },
+    async bytes(reference, length) {
+      const r = await read(length, 'swarm_readData', { reference: hex32(reference) });
+      if (r === null) return null;
+      if (r.data.length > length) throw new TooLarge(`Freedom Browser returned ${r.data.length} bytes, more than the ${length} expected`);
+      return r.data;
+    },
+  };
+}

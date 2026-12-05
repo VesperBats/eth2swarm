@@ -1,0 +1,88 @@
+# The explorer web app (M8)
+
+Status: **M8a part 1 built** (2026-12-05): the shell, hash routes, the worker with its
+read queue, and the data-node choice. The pages show no chain data yet. The design is
+[explorer-app-plan.md](explorer-app-plan.md); the wasm module it runs is
+[wasm-verifier.md](wasm-verifier.md).
+
+## Parts
+
+Part PRs into `feature/explorer-week`:
+
+1. **Shell and reads** (this): `explorer/index.html` with the trust config, hash routes,
+   the page layout, the worker and its read queue, the HTTP and Freedom Browser
+   transports, and the choice of data node.
+2. **Trust anchor:** the worker syncs the light client from the anchor
+   (`crates/wasm/js/lc1.mjs`), keeps its state in IndexedDB on an origin of its own,
+   polls one finality record per epoch and shows the newest finalized block.
+3. **Home, block and transaction pages** on M7b's blocks1 and tx1 readers.
+4. **Address page and settings:** addr1 rows verified in the background, the saved node
+   setting and the paste-a-checkpoint dialog.
+
+Uploading the site and the ENS contenthash (M8c) come with M9.
+
+## Files
+
+| File | What |
+|---|---|
+| `explorer/index.html`, `style.css` | The page and the trust config (`<script id="e2s-config">`). |
+| `explorer/src/main.mjs` | Main thread: routing, rendering, settings, the data-node choice, Freedom's `window.swarm` bridge. |
+| `explorer/src/worker.mjs` | The worker: the wasm module, the read queue, every read. The page gets verified values only. |
+| `explorer/src/routes.mjs` | Parses and builds hash routes, classifies the search box. |
+| `explorer/src/node.mjs` | Which data node to try, in the plan's order; URL and mixed-content checks. |
+| `explorer/src/queue.mjs` | The read queue: 16 in flight, answers capped while they stream, 64 MiB reserved at most, Freedom's per-minute budget. |
+| `explorer/src/transport.mjs` | Sources over a Bee API (`/chunks`, `/bytes`) and over Freedom's read methods, both shaped as `lc1.mjs` reads. |
+| `explorer/src/freedom.mjs` | Passes the worker's Freedom reads to the main thread, which alone has `window.swarm`. |
+| `explorer/src/config.mjs` | Checks the trust config's shape. |
+| `explorer/src/dom.mjs` | A DOM builder that only ever adds text as text. |
+| `explorer/build.sh` | Assembles the site, with `crates/wasm/js` and the module, into one directory. |
+
+No bundler and no npm packages: the site is the modules as written, loaded with relative
+URLs, so every entry point of the plan (*Entry points*) loads them. That is a dozen files or so where
+the plan expected one bundle: the page loads them in a few rounds before its first read,
+and the manifest must serve `.mjs` as JavaScript. *Proposed in this part; a bundle (one
+file, one round) is the alternative, and the owner decides.* bee-js is not used: its
+downloads return whole buffers, so the worker reads with `fetch` and caps answers as they
+arrive (app plan, *Code layout in the browser*).
+
+A Bee node answers `GET /chunks` for a chunk it does not have with `500` and `read chunk
+failed` (Bee 2.8.3), the gateway with `404`; the HTTP source takes both as "not there", as
+`Bee::get_chunk_if_any` does.
+
+### What the Freedom source relies on
+
+From Freedom Browser's `docs/swarm-provider-api.md`, read on 2026-12-05 on its default
+branch. **Not yet run in Freedom Browser**: only a fake provider tests it.
+
+- `window.swarm.request({method, params})`; `window.swarm.isFreedomBrowser === true`.
+- `swarm_readSingleOwnerChunk {address}` (the SOC address, 64 hex digits) →
+  `{data, encoding: 'base64', span, reference, owner, identifier, signature}`, the
+  signature checked by Freedom (and again here).
+- `swarm_readChunk {reference}` → `{data, encoding: 'base64', span}`; `span` a number, or a
+  BigInt above 2^53.
+- `swarm_readData {reference}` → `{data, encoding: 'base64'}`, the whole file.
+- Errors carry `code` and `data.reason`: `chunk_not_found`, `chunk_type_mismatch` (asked
+  for a SOC, got a content-addressed chunk, or the other way), `rate_limited`,
+  `data_too_large`; `4900` when the node is not available or Identity & Wallet is off.
+- The budget: 120 requests and 512 KiB per fixed 60 s window from the origin's first read,
+  600 and 5 MiB once connected (`swarm_requestAccess`).
+
+A rate-limited read waits in the queue for the next window, up to three times; a read ends
+after 300 s (the shim's own limit for `swarm_readData`). A chunk read tries the SOC method
+first; a reader that wants a content-addressed chunk can say so (`chunk(address, 'cac')`)
+and spend one request instead of two. When Freedom's node refuses reads (`4900`), the app
+moves to the next node once and says so in the footer. A node chosen in the settings or
+accepted from a link is used only once it answers `GET /health`, asked from the main
+thread, where Chrome shows its Local Network Access prompt.
+
+## Building and running
+
+```bash
+cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
+explorer/build.sh                       # into target/explorer
+python3 -m http.server -d target/explorer 8080
+node --test explorer/test/*.test.mjs    # the pure modules, no wasm needed
+```
+
+Open `http://localhost:8080/`. `file:` does not work: browsers refuse module workers
+there. CI's *Wasm module* job runs the tests and the build script.
