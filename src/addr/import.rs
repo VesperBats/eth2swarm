@@ -108,14 +108,16 @@ impl SliceCheckpoint {
 /// Removes the checkpoint file `path` and its runs' directory `name` in the sort directory
 /// `sort_dir` (only if it is one of the builder's).
 fn drop_checkpoint(path: &Path, name: &str, sort_dir: &Path) -> Result<()> {
+    // The file first: without it the runs are never resumed, and a directory left behind
+    // goes with the next run's sort-directory cleanup.
+    remove_checkpoint(path)?;
     let runs = sort_dir.join(name);
     // The name check first: a `name` with `/` or `..` whose last part looks like a slice
-    // directory must not reach outside the sort directory. The runs go first: a file left
-    // behind names them, and the next run's resume refuses them and drops it again.
+    // directory must not reach outside the sort directory.
     if is_slice_dir_name(name) && is_slice_dir(&runs) {
         std::fs::remove_dir_all(&runs).with_context(|| format!("removing {}", runs.display()))?;
     }
-    remove_checkpoint(path)
+    Ok(())
 }
 
 /// Removes the checkpoint file `path`, if there is one.
@@ -516,7 +518,7 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         // dropped, and the slice is fetched from its start: it only ever spares work.
         let mut resumed = None;
         if let Some(cp) = resume.filter(|_| checkpointed) {
-            let usable = if cp.slice == slice && (first + 1..=last + 1).contains(&cp.next_block) {
+            let usable = if cp.slice == slice && (first + 1..=last).contains(&cp.next_block) {
                 SliceBuilder::resume(
                     slice,
                     self.first_unit,
@@ -673,8 +675,9 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                 path.display()
             )),
             Err(d) => e.context(format!(
-                "the slice checkpoint {} could not be dropped ({d:#}): delete it and its \
-                 directory {}, and the next run fetches the slice from its start",
+                "the slice checkpoint {} could not be dropped ({d:#}): delete it, and the \
+                 next run fetches the slice from its start (its directory {} goes with the \
+                 next run's cleanup)",
                 path.display(),
                 self.sort_dir.join(dir).display()
             )),
@@ -1675,6 +1678,28 @@ mod tests {
         std::fs::create_dir_all(&stale).unwrap();
         drop(prepare_sort_dir(&dir, Some(&kept)).unwrap());
         assert!(kept.is_dir() && !stale.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dropped_checkpoint_takes_its_runs_and_nothing_outside_the_sort_directory() {
+        let dir = std::env::temp_dir().join(format!("addr-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (sort, outside) = (dir.join("ethswarm-sort"), dir.join("slice-1-2-3-4"));
+        let runs = sort.join("slice-16-8-77-0");
+        std::fs::create_dir_all(&runs).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(runs.join("run-0"), [0u8; 45]).unwrap();
+        let file = dir.join(CHECKPOINT_FILE);
+        std::fs::write(&file, b"{}").unwrap();
+        drop_checkpoint(&file, "slice-16-8-77-0", &sort).unwrap();
+        assert!(!file.exists() && !runs.exists());
+        // A name that leaves the sort directory removes the file only.
+        std::fs::write(&file, b"{}").unwrap();
+        drop_checkpoint(&file, "../slice-1-2-3-4", &sort).unwrap();
+        assert!(!file.exists() && outside.is_dir());
+        // No file and no directory: nothing to do.
+        drop_checkpoint(&file, "slice-16-8-77-0", &sort).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
