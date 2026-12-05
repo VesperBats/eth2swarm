@@ -136,6 +136,15 @@ mod tests {
         ]);
         assert!(Account::from_slim(&full_in_slim).is_err());
         assert!(Account::from_slim(&a.full_rlp()).is_err());
+        // The empty code hash in full, with the storage root in slim form.
+        let full_code = rlp::list(&[
+            &rlp::uint(&[0]),
+            &rlp::uint(&[0]),
+            &rlp::bytes(&[]),
+            &rlp::bytes(EMPTY_CODE.as_slice()),
+        ]);
+        let err = Account::from_slim(&full_code).unwrap_err();
+        assert!(err.to_string().contains("code hash"), "{err}");
         let short_hash = rlp::list(&[
             &rlp::uint(&[1]),
             &rlp::uint(&[1]),
