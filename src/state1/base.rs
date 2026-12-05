@@ -166,6 +166,11 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
             return Err(e).with_context(|| format!("locking {}", lock_path.display()));
         }
     }
+    ensure!(
+        !out.join("select.json").exists(),
+        "{} holds a part (state1-select), not a build",
+        out.display()
+    );
     let state_path = out.join("build.json");
     let mut state = if state_path.exists() {
         let mut s: BuildState =
@@ -966,7 +971,20 @@ mod tests {
             sel.nodes < built.records - BUCKETS as u64,
             "the other split bucket's node records stay out"
         );
-        assert_eq!(pst.records, sel.buckets + sel.nodes);
+        let kinds = staged(&part.join("buckets.bin"))
+            .unwrap()
+            .map(|r| r.unwrap().1[4])
+            .fold((0u64, 0u64), |(b, n), k| match k {
+                25 => (b + 1, n),
+                26 => (b, n + 1),
+                k => panic!("kind {k} in the part's buckets.bin"),
+            });
+        assert_eq!(
+            kinds,
+            (1 << 19, sel.nodes),
+            "the part's file holds what it counts"
+        );
+        assert!(build(&dump, &part, &spec).is_err(), "a part is no build");
         let in_part = records(&part);
         let mut fetch = |id: B256| in_part.get(&id).cloned().context("no record");
         let base = Base::open(1, &mut fetch).unwrap();

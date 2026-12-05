@@ -15,6 +15,7 @@
 //! run leaves no `build.json` in the part and is run again whole.
 
 use super::base::{BuildState, load_done, staged_at};
+use super::upload::lock;
 use crate::addr::io::write_atomic;
 use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::format::HEADER_LEN;
@@ -57,12 +58,21 @@ fn put(w: &mut impl Write, id: &[u8], payload: &[u8]) -> Result<u64> {
 /// Copies the part of the done build in `from` whose keys start with `nibble` into `out`.
 pub fn select(from: &Path, out: &Path, nibble: u8) -> Result<(BuildState, Selected)> {
     ensure!(nibble < 16, "the nibble is 0 to 15, not {nibble}");
+    // The base read stays as it is while it is read (a build of it, restaging head and
+    // origin, waits), and one select or upload works on the part at a time.
+    let _from = lock(from, "build.lock", "a state1-build or a state1-upload")?;
     let whole = load_done(from)?;
     ensure!(
         whole.spec.mainnet_cut,
         "{} holds a flat cut: only a mainnet cut has parts",
         from.display()
     );
+    std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    let _out = lock(
+        out,
+        "build.lock",
+        "another state1-select or a state1-upload",
+    )?;
     if out.join("build.json").exists() {
         let sj = out.join("select.json");
         let was: Selected = serde_json::from_slice(&std::fs::read(&sj).with_context(|| {
@@ -88,23 +98,6 @@ pub fn select(from: &Path, out: &Path, nibble: u8) -> Result<(BuildState, Select
         "{} holds an upload but no part: a part is selected into a new directory",
         out.display()
     );
-    std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
-    // One select or upload per directory at a time, as for a build.
-    let lock_path = out.join("build.lock");
-    let lock =
-        File::create(&lock_path).with_context(|| format!("creating {}", lock_path.display()))?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => {
-            bail!(
-                "another state1-select or a state1-upload holds {}",
-                lock_path.display()
-            )
-        }
-        Err(std::fs::TryLockError::Error(e)) => {
-            return Err(e).with_context(|| format!("locking {}", lock_path.display()));
-        }
-    }
     let n = nibble as u32;
     let tmp = |name: &str| out.join(format!("{name}.tmp"));
     let create = |name: &str| -> Result<BufWriter<File>> {

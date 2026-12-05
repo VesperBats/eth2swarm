@@ -1839,14 +1839,8 @@ fn parse_lc1_anchor(s: &str) -> Result<(u64, B256)> {
 
 /// A nibble, 0 to 15, as a hex digit.
 fn parse_nibble(s: &str) -> Result<u8, String> {
-    let d = s.strip_prefix("0x").unwrap_or(s);
-    let v = match d.as_bytes() {
-        [c] if c.is_ascii_hexdigit() => (*c as char).to_digit(16).unwrap() as u8,
-        _ => return Err(format!("{s} is not a nibble (one hex digit, 0 to f)")),
-    };
-    if v < 16 {
-        Ok(v)
-    } else {
-        Err(format!("{s} is not a nibble (0 to f)"))
+    match s.strip_prefix("0x").unwrap_or(s).as_bytes() {
+        [c] if c.is_ascii_hexdigit() => Ok((*c as char).to_digit(16).unwrap() as u8),
+        _ => Err(format!("{s} is not a nibble (one hex digit, 0 to f)")),
     }
 }
