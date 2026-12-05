@@ -214,12 +214,22 @@ export class Blocks1 {
   /** An ended dataset's last block, through its period record and the summaries. */
   async _ended(summaries, q) {
     const e2s = this.e2s;
-    const endPayload = await this.#soc(KIND.end, 0, 'end');
+    let endPayload;
+    try {
+      endPayload = await this.#soc(KIND.end, 0, 'end');
+    } catch (e) {
+      // `noEnd`: no end record either, the last thing `trust()` reads; a caller tells this
+      // "not there yet" from the other misses of a dataset that is there.
+      if (e instanceof Missing) e.noEnd = true;
+      throw e;
+    }
     const end = this.#json([endPayload], (p, n) => e2s.x.blocks1_end(p, n));
     // The summaries of the light client's finalized period `q` list the periods before it.
     if (q <= end.lastPeriod) {
-      throw new Missing(
-        `blocks1 ended in period ${end.lastPeriod}, which the light client has not finalized past yet: sync again later`,
+      // `end`: what the record names, for a page that says when it can verify it.
+      throw Object.assign(
+        new Missing(`blocks1 ended in period ${end.lastPeriod}, which the light client has not finalized past yet: sync again later`),
+        { end: { lastBlock: end.lastBlock, lastPeriod: end.lastPeriod } },
       );
     }
     if (!summaries) throw new StaleSummaries(`blocks1 ended in period ${end.lastPeriod}: the summaries are needed`, end.lastPeriod);
@@ -292,6 +302,58 @@ export class Blocks1 {
       by = 'walk';
     }
     return { ...headerOut(view), by };
+  }
+
+  /**
+   * How far the publisher has got, for a page that waits on blocks1: a guess, not a
+   * verified value. The newest block in `[from, to]` whose header record is there, found
+   * by bisection on the assumption that header records are put in block order (the
+   * follower and an export's upload both do). Each record read is the owner's (its
+   * signature is checked) and names the block asked for, but its header is not checked
+   * against the chain. `from` defaults to the window's first block; a `from` whose record
+   * is not there falls back to it. Answers `{number, timestamp}`, or null when no record
+   * in the range is there (or the origin is not).
+   */
+  async published(to, from) {
+    let first;
+    try {
+      first = (await this.origin()).firstBlock;
+    } catch (e) {
+      if (e instanceof Missing) return null;
+      throw e;
+    }
+    const at = async (n) => {
+      try {
+        return await this.#headerPayload(n);
+      } catch (e) {
+        if (e instanceof Missing) return null;
+        throw e;
+      }
+    };
+    const view = (n, p) => this.#json([p], (a, len) => this.e2s.x.blocks1_header(BigInt(this.chainId), BigInt(n), a, len));
+    let hi = to;
+    let lo = Math.max(Math.min(from ?? first, hi), first);
+    if (hi < lo) return null;
+    let p = await at(lo);
+    if (!p && lo > first) {
+      lo = first;
+      p = await at(lo);
+    }
+    if (!p) return null;
+    const top = hi === lo ? p : await at(hi);
+    if (top) return { number: hi, timestamp: view(hi, top).timestamp };
+    hi--;
+    while (lo < hi) {
+      const mid = lo + Math.ceil((hi - lo) / 2);
+      const q = await at(mid);
+      if (q) {
+        lo = mid;
+        p = q;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return { number: lo, timestamp: view(lo, p).timestamp };
   }
 
   /** The trusted block and up to `count − 1` below it, newest first, never below the first block. */

@@ -107,7 +107,7 @@ fn single(dir: &Path, name: &str) -> Result<(B256, Vec<u8>)> {
 }
 
 /// Locks `name` in `dir` for this process, or says which command holds it.
-fn lock(dir: &Path, name: &str, what: &str) -> Result<std::fs::File> {
+pub(crate) fn lock(dir: &Path, name: &str, what: &str) -> Result<std::fs::File> {
     let path = dir.join(name);
     let f = std::fs::OpenOptions::new()
         .create(true)
@@ -144,7 +144,7 @@ pub async fn upload(
         dir.display()
     );
     let _upload = lock(dir, "upload.lock", "another state1-upload")?;
-    let _build = lock(dir, "build.lock", "a state1-build")?;
+    let _build = lock(dir, "build.lock", "a state1-build or a state1-select")?;
     let build = load_done(dir)?;
     let spec = build.spec.clone();
     let owner = signer.address();

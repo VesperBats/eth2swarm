@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { Chain, NoDataset, BLOCK_CACHE } from '../src/chain.mjs';
-import { eip55, units, eth, gwei, short, count, age } from '../src/format.mjs';
+import { eip55, units, eth, gwei, short, count, age, progressText, duration } from '../src/format.mjs';
 
 // keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
 // minimal keccak-f[1600] for the test.
@@ -75,19 +75,24 @@ function body(n) {
 }
 const receipts = (n) => [0, 1].map((i) => ({ index: i, status: i === 0, gasUsed: 21000, effectiveGasPrice: 8n, contractAddress: i ? addr(9) : null, logs: [] }));
 
-function readers({ stale = 0, log = [], gate = null, ended = false, missing = null } = {}) {
+function readers({ stale = 0, log = [], gate = null, ended = false, missing = null, published = null, end = null, plain = 0, pubGate = null } = {}) {
   let staleLeft = stale;
+  let plainLeft = plain;
   let made = 0;
   class Blocks1 {
     constructor(e2s, src, opts) { this.opts = opts; this.src = src; }
     async trust(synced, { summaries }) {
       log.push(['trust', summaries]);
+      if (end) throw Object.assign(named('Missing', 'blocks1 ended in period 3'), { end });
+      if (plainLeft > 0) { plainLeft--; throw named('Missing', 'the node did not return period:3'); }
+      if (published && this.src.n !== 2) throw Object.assign(named('Missing', 'blocks1 end is not there'), { noEnd: true });
       if (gate && this.src.n === 1) await gate.wait;
       const id = ++made;
       const trusted = { id, reader: this, number: 100, hash: hash(100), summaries: (r) => log.push(['handed', r]), drop: () => log.push(['drop', id]) };
       return { trusted, behind: false, ended };
     }
     async origin() { return { firstBlock: 50, firstBlockHash: hash(50) }; }
+    async published(to, from) { log.push(['published', to, from]); if (pubGate?.on) await pubGate.wait; const n = published(); return n === null ? null : { number: Math.min(n, to), timestamp: 1000 + n }; }
     async recent(count, trusted) {
       return Array.from({ length: count }, (_, i) => header(trusted.number - i));
     }
@@ -118,7 +123,7 @@ function readers({ stale = 0, log = [], gate = null, ended = false, missing = nu
   };
 }
 
-const e2s = { keccak256: keccak256 };
+const e2s = { keccak256: keccak256, chain: () => ({ genesisTime: 0, secondsPerSlot: 12, slotsPerEpoch: 32, slotsPerPeriod: 8192 }) };
 const config = { chain: 1, owners: { blocks1: addr(0xb1), tx1: addr(0x71), lc1: addr(0x1c) } };
 function trust(F = 100) {
   let epoch = 7;
@@ -285,4 +290,180 @@ test('a block page bounds its links by the window', async () => {
   assert.deepEqual([b.firstBlock, b.newest], [50, 100]);
   c.setSource({ n: 2 });
   assert.equal((await c.block(50)).newest, null, 'a cached block after a node change does not call itself the newest');
+});
+
+test('while blocks1 does not reach the light client: how far it has got, and when it gets there', async () => {
+  const log = [];
+  let n = 60;
+  let now = 10_000;
+  const t = trust();
+  const c = new Chain({ e2s, src: {}, config, trust: t, readers: readers({ log, published: () => n }), now: () => now });
+  const first = await c.recent(3).catch((e) => e);
+  assert.equal(first.name, 'Missing');
+  assert.deepEqual({ ...first.progress }, { published: 60, timestamp: 1060, target: 100, firstBlock: 50, perMinute: null, etaSeconds: null, stalledSince: null });
+  now += 60;
+  n = 70;
+  const second = await c.recent(3).catch((e) => e);
+  assert.equal(second.progress.perMinute, 10);
+  assert.equal(second.progress.etaSeconds, 180);
+  assert.deepEqual(log.filter((x) => x[0] === 'published').at(-1), ['published', 100, 60], 'searched from the last answer');
+  now += 120;
+  const third = await c.recent(3).catch((e) => e);
+  assert.equal(third.progress.stalledSince, 10_060, 'no new block since the last check');
+  assert.equal(third.progress.etaSeconds, null, 'no estimate while it stands still');
+  now += 60;
+  n = 90;
+  const fourth = await c.recent(3).catch((e) => e);
+  assert.equal(fourth.progress.stalledSince, null);
+  assert.equal(fourth.progress.perMinute, 7.5, 'the rate over the whole watch: 30 blocks in 4 min');
+  const reads = log.filter((x) => x[0] === 'trust').length;
+  assert.equal(reads, 1, 'the head is searched once per epoch; later reads only check the progress');
+  t.next();
+  await c.recent(3).catch((e) => e);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 2, 'and again in the next epoch');
+});
+
+test('a watch that starts before anything is published still gets a rate', async () => {
+  let n = null;
+  let now = 10_000;
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ published: () => n }), now: () => now });
+  assert.equal((await c.recent(3).catch((e) => e)).progress.published, null);
+  now += 60; n = 60;
+  await c.recent(3).catch((e) => e);
+  now += 60; n = 72;
+  assert.equal((await c.recent(3).catch((e) => e)).progress.perMinute, 12);
+});
+
+test('the progress text', () => {
+  const now = 100_000;
+  const base = { published: 26_547_135, timestamp: now - 3600, target: 26_562_237, firstBlock: 26_526_205, perMinute: null, etaSeconds: null, stalledSince: null };
+  const a = progressText(base, now);
+  assert.match(a[0], /^blocks1 has published up to block 26,547,135, a block from 60 min ago; the light client is at 26,562,237, 15,102 blocks further \(58 % of the way/);
+  assert.match(a[1], /next check/);
+  assert.match(a.at(-1), /not yet verified/);
+  assert.match(progressText({ ...base, perMinute: 252, etaSeconds: 3600 }, now)[1], /^At the 252 blocks a minute .* in about 60 min\.$/);
+  assert.match(progressText({ ...base, stalledSince: now - 600 }, now)[1], /^No new block since 10 min ago/);
+  assert.match(progressText({ ...base, published: null, firstBlock: null }, now)[0], /upload has not started/);
+  assert.deepEqual(progressText(null), []);
+  assert.equal(duration(30), 'about a minute');
+  assert.equal(duration(7200), 'about 2 h');
+  assert.match(progressText({ ...base, perMinute: 0.3, etaSeconds: 86400 * 5 }, now)[1], /less than one block a minute .* about 5 days/);
+  const end = progressText({ end: { lastBlock: 26_562_204, lastPeriod: 1928 }, readyAt: now + 1800 }, now);
+  assert.match(end[0], /^blocks1's window ended at block 26,562,204, in period 1,928\. .* in about 30 min\.$/);
+  assert.match(progressText({ end: { lastBlock: 1, lastPeriod: 1 }, readyAt: now - 60 }, now)[0], /now due, as soon as lc1/);
+  assert.match(progressText({ ...base, perMinute: 1.2, etaSeconds: 600 }, now)[1], /^At the one block a minute/);
+  assert.match(progressText({ ...base, published: base.target }, now)[0], /has reached the light client's block/);
+});
+
+test('an ended window whose end record is there: when the light client can verify it', async () => {
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ end: { lastBlock: 90, lastPeriod: 3 } }), now: () => 0 });
+  const e = await c.recent(3).catch((x) => x);
+  assert.deepEqual(e.progress, { end: { lastBlock: 90, lastPeriod: 3 }, readyAt: 4 * 8192 * 12 + 2 * 32 * 12 });
+});
+
+test('progress: close checks share one; a miss at the light client\'s block is searched again', async () => {
+  const log = [];
+  let n = 60;
+  let now = 10_000;
+  const t = trust();
+  const c = new Chain({ e2s, src: {}, config, trust: t, readers: readers({ log, published: () => n }), now: () => now });
+  await c.recent(3).catch((e) => e);
+  now += 5;
+  n = 61;
+  const near = await c.recent(3).catch((e) => e);
+  assert.equal(near.progress.published, 60, 'a check 5 s later shares the first');
+  assert.equal(log.filter((x) => x[0] === 'published').length, 1);
+  now += 60;
+  n = 100; // caught up with the light client's block
+  await c.recent(3).catch((e) => e);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 2, 'searched again once the check shows it there');
+  // Still a miss with blocks1 at the target: searched again on every read.
+  now += 30;
+  const at = await c.recent(3).catch((e) => e);
+  assert.equal(at.progress.published, 100);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 3);
+  now += 31;
+  await c.recent(3).catch((e) => e);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 4);
+});
+
+test('a miss of a dataset that is there is kept a minute, not the epoch', async () => {
+  const log = [];
+  let now = 10_000;
+  // blocks1 below the light client's block, but the miss is a record's (no `noEnd`).
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log, plain: 1, published: () => 60 }), now: () => now });
+  const e = await c.recent(3).catch((x) => x);
+  assert.equal(e.name, 'Missing');
+  assert.equal(e.progress, undefined, 'a failed read, not shown as an upload that lags');
+  now += 30;
+  assert.ok(!(await c.recent(3).catch((x) => x)).progress);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 1, 'within the minute: the progress only');
+  now += 31;
+  const again = await c.recent(3).catch((x) => x);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 2, 'searched again after the minute');
+  assert.ok(again.progress && again.progress.published === 60, 'this time the end record is missing: a lag, with its progress');
+});
+
+test('a lag whose progress check fails is held, and searched again once a check shows it there', async () => {
+  const log = [];
+  let now = 10_000;
+  let n = null;
+  const published = () => { if (n === null) throw named('Missing', 'the origin did not come back'); return n; };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log, published }), now: () => now });
+  assert.equal((await c.recent(3).catch((x) => x)).progress, null);
+  now += 61;
+  assert.equal((await c.recent(3).catch((x) => x)).progress, null, 'a failed check: no progress for another target');
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 1, 'held past the minute');
+  n = 100;
+  now += 61;
+  await c.recent(3).catch((x) => x);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 2);
+});
+
+test('a failed progress check falls back to the last good one for the same target', async () => {
+  let now = 10_000;
+  let n = 60;
+  const published = () => { if (n === null) throw named('Missing', 'gone'); return n; };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ published }), now: () => now });
+  await c.recent(3).catch((x) => x);
+  now += 30;
+  n = 70;
+  assert.equal((await c.recent(3).catch((x) => x)).progress.published, 70);
+  now += 30;
+  n = null;
+  assert.equal((await c.recent(3).catch((x) => x)).progress.published, 70, 'the last good check, not the first');
+});
+
+test('a node change during a held failure\'s progress check reads the new node', async () => {
+  const log = [];
+  let now = 10_000;
+  let open;
+  const pubGate = { on: false, wait: new Promise((r) => (open = r)) };
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: trust(), readers: readers({ log, published: () => 60, pubGate }), now: () => now });
+  await c.recent(3).catch((x) => x);
+  now += 30;
+  pubGate.on = true;
+  const p = c.recent(3);
+  await new Promise((r) => setTimeout(r, 5));
+  c.setSource({ n: 2 });
+  open();
+  const r = await p;
+  assert.equal(r.headers[0].number, 100, 'read through the new node, which holds the block');
+});
+
+test('reads during a progress check share it', async () => {
+  const log = [];
+  let now = 10_000;
+  let open;
+  const pubGate = { on: false, wait: new Promise((r) => (open = r)) };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log, published: () => 60, pubGate }), now: () => now });
+  await c.recent(3).catch((x) => x);
+  now += 30;
+  pubGate.on = true;
+  const a = c.recent(3).catch((x) => x);
+  const b = c.recent(3).catch((x) => x);
+  await new Promise((r) => setTimeout(r, 5));
+  open();
+  await Promise.all([a, b]);
+  assert.equal(log.filter((x) => x[0] === 'published').length, 2, 'the first check and one shared');
 });

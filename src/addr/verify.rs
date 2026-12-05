@@ -8,8 +8,8 @@ use anyhow::{Context, Result, ensure};
 use super::layout::{
     AddressRecord, BucketBody, BucketRecord, Entries, Entry, HeadRecord, MAX_FILE, PAGE_SIZE,
     SliceRecord, SpillPageCheck, bucket_id, bucket_pages_file, decode_bucket_page,
-    decode_spill_page, head_id, held_first_block, last_block, origin_id, pages, slice_id,
-    spill_file, spill_page,
+    decode_spill_page, head_id, last_block, origin_id, pages, slice_id, spill_count, spill_file,
+    spill_page, spill_page_content, spill_pages_follow,
 };
 use super::slice::{SliceId, resolve_after};
 use crate::accumulator::{Tree, depth_for};
@@ -18,6 +18,7 @@ use crate::swarm::file::{
     CachedChunks, ChunkSource, file_reference, file_span, read_leaf, read_leaves,
 };
 use crate::swarm::soc::{self, soc_address};
+use ethswarm_verify::addr::read;
 
 /// The largest spill file read whole (one `GET /bytes`); a larger one is read page by page
 /// through its chunk tree. `ETH2SWARM_ADDR_WHOLE_FILE_BYTES` lowers it, a test hook.
@@ -66,12 +67,15 @@ pub async fn read_spill_pages<S: ChunkSource>(
 }
 
 /// Up to `limit` of the newest entries of a spill file read from its last page backwards
-/// through its chunk tree from `src`, newest first; only those pages are read and checked
-/// (each on its own, and in order against the newer one read before it).
+/// through its chunk tree from `src`, newest first; only those pages are read and checked:
+/// each on its own, against the newer one read before it as the browser checks pages read
+/// apart (in order, and the older one filled as the writer fills it, [`spill_pages_follow`]),
+/// and the record's `count` against the pages and the entries read ([`spill_count`]).
 pub async fn newest_spill_pages<S: ChunkSource>(
     src: &S,
     rec: &SliceRecord,
     spill_ref: &B256,
+    count: u64,
     limit: usize,
 ) -> Result<Vec<Entry>> {
     let (first, last) = (rec.first_block, rec.last_block());
@@ -79,19 +83,22 @@ pub async fn newest_spill_pages<S: ChunkSource>(
     let src = CachedChunks::new(src.clone());
     let span = file_span(&src, *spill_ref).await?;
     let pages = span.div_ceil(PAGE_SIZE as u64);
+    let what = || format!("spill file {spill_ref}");
+    spill_count(count, pages, 0, false).with_context(what)?;
     let mut out: Vec<Entry> = Vec::new();
+    let mut seen = 0;
     let mut i = pages;
     while i > 0 && out.len() < limit {
         i -= 1;
         let page = read_leaf(&src, *spill_ref, i).await?;
         let es = spill_page(&page, first, last, i + 1 == pages)?;
         if let Some(newer) = out.last() {
-            let e = es.last().unwrap();
-            ensure!(
-                (e.block, e.slot) < (newer.block, newer.slot),
-                "spill file {spill_ref}: entries not ascending across pages"
-            );
+            // The browser's check across pages, on adjacent pages.
+            spill_pages_follow(spill_page_content(&es), *es.last().unwrap(), *newer, true)
+                .with_context(what)?;
         }
+        seen += es.len() as u64;
+        spill_count(count, pages, seen, i == 0).with_context(what)?;
         out.extend(es.into_iter().rev());
     }
     out.truncate(limit);
@@ -135,29 +142,15 @@ impl IndexReader {
     /// The descriptor of slice `s` in an index from unit `first_unit` (the head's): it must
     /// start where that index makes it start.
     pub async fn slice(&self, s: SliceId, first_unit: u64) -> Result<SliceRecord> {
-        let rec = SliceRecord::decode(
+        // The browser's check (`ethswarm_verify::addr::read`).
+        read::slice(
+            s,
+            first_unit,
             &self
                 .soc(slice_id(self.chain_id, s.0, s.1))
                 .await
                 .with_context(|| format!("reading slice ({}, {})", s.0, s.1))?,
-        )?;
-        ensure!(
-            (rec.level, rec.index) == s,
-            "slice ({}, {}) holds the record of ({}, {})",
-            s.0,
-            s.1,
-            rec.level,
-            rec.index
-        );
-        let first = held_first_block(s.0, s.1, first_unit);
-        ensure!(
-            rec.first_block == first,
-            "slice ({}, {}) starts at block {}, the index makes it start at {first}",
-            s.0,
-            s.1,
-            rec.first_block
-        );
-        Ok(rec)
+        )
     }
 
     /// Bucket `k` of the slice `rec` describes: its payload (for `buckets_root`) and its record.
@@ -167,16 +160,7 @@ impl IndexReader {
             .soc(bucket_id(self.chain_id, s.0, s.1, k))
             .await
             .with_context(|| format!("reading bucket {k} of slice ({}, {})", s.0, s.1))?;
-        let b = BucketRecord::decode(&payload, rec.first_block)?;
-        ensure!(
-            (b.level, b.index, b.bucket) == (s.0, s.1, k),
-            "bucket {k} of slice ({}, {}) holds bucket {} of ({}, {})",
-            s.0,
-            s.1,
-            b.bucket,
-            b.level,
-            b.index
-        );
+        let b = read::bucket_record(rec, &payload, k)?;
         Ok((payload, b))
     }
 
@@ -360,7 +344,7 @@ impl IndexReader {
             return Ok((all.into_iter().rev().take(limit).collect(), true));
         }
         Ok((
-            newest_spill_pages(&self.bee, rec, spill_ref, limit).await?,
+            newest_spill_pages(&self.bee, rec, spill_ref, count, limit).await?,
             false,
         ))
     }
@@ -497,18 +481,14 @@ pub async fn verify_published(r: &IndexReader, units: Option<u64>) -> Result<Rep
         last_block_timestamp: head.last_block_timestamp,
         ..Default::default()
     };
-    let mut roles = None;
+    let mut first_roles = None;
     // The slices of the cover that hold units from the index's start on.
     for s in resolve_after(head.first_unit, units, &head.pending) {
         let rec = r.slice(s, head.first_unit).await?;
-        ensure!(
-            *roles.get_or_insert(rec.roles) == rec.roles,
-            "slice ({}, {}) detects roles {:#04x}, another slice {:#04x}",
-            s.0,
-            s.1,
-            rec.roles,
-            roles.unwrap_or_default()
-        );
+        // The browser's check (`ethswarm_verify::addr::read`).
+        let first = *first_roles.get_or_insert(rec.roles);
+        read::common_roles(&[first, rec.roles])
+            .with_context(|| format!("slice ({}, {})", s.0, s.1))?;
         // Results arrive out of order; nothing is sized from the descriptor before the buckets
         // are read.
         let mut checks: std::collections::BTreeMap<u32, BucketCheck> = Default::default();
@@ -660,9 +640,23 @@ mod tests {
         assert!(format!("{err:#}").contains("more than"), "{err:#}");
         // The newest entries, from the last pages backwards, across a page boundary.
         for limit in [1, 10, 2000] {
-            let newest = newest_spill_pages(&src, &rec, &root, limit).await.unwrap();
+            let newest = newest_spill_pages(&src, &rec, &root, entries.len() as u64, limit)
+                .await
+                .unwrap();
             let want: Vec<Entry> = entries.iter().rev().take(limit).copied().collect();
             assert_eq!(newest, want, "limit {limit}");
         }
+        // The stated count against the pages, and against the entries of the pages read.
+        let err = newest_spill_pages(&src, &rec, &root, 2, 1)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("pages for the 2 entries"),
+            "{err:#}"
+        );
+        let err = newest_spill_pages(&src, &rec, &root, entries.len() as u64 + 1, usize::MAX)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("the record states"), "{err:#}");
     }
 }

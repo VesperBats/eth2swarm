@@ -1,0 +1,5 @@
+[
+ {"kind": "body-value", "block": 26550000, "tx": 25, "factor": 1000},
+ {"kind": "header-beneficiary", "block": 26550003, "to": "0x000000000000000000000000000000000000dEaD"},
+ {"kind": "addr1-entry", "address": "0xdb939bceeb6dd002f599e1dfe75c112922037332", "block": 26550005, "slot": 4, "roles": 1}
+]

@@ -5,6 +5,7 @@ mod chain;
 mod checkpoints;
 mod client;
 mod devnet;
+mod explorer_check;
 mod follow;
 mod head;
 mod import;
@@ -211,6 +212,20 @@ enum Command {
         /// bee-factory's Anvil; the default is the mainnet cut.
         #[arg(long)]
         flat: bool,
+    },
+    /// Copy a part of a staged mainnet-cut state1 base into a new staging directory: the
+    /// records of the keys whose first nibble is --nibble (one sixteenth), with the crown,
+    /// head and origin, for a node that cannot hold the whole base (docs/state1.md, *A part
+    /// of the base*). `state1-upload` takes the part like a whole base.
+    State1Select {
+        /// The staging directory of the done build.
+        from: std::path::PathBuf,
+        /// The new staging directory.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// The keys' first nibble, 0 to f.
+        #[arg(long, value_parser = parse_nibble)]
+        nibble: u8,
     },
     /// Upload a staged state1 base (`state1-build`) to --bee, the origin last
     /// (docs/state1.md, *Publishing*). Checks first that the base block's header from --rpc has the
@@ -560,6 +575,30 @@ enum Command {
         #[arg(long, env = "ETH2SWARM_BEACON")]
         beacon: Url,
     },
+    /// Read a published explorer window back the way a client does and verify it: lc1 from
+    /// the anchor, blocks1's end and every --every-th block (header, body, receipts), and
+    /// transactions of those blocks looked up in tx1 by hash (addr1: `addr-verify`).
+    ExplorerCheck {
+        /// Address of the SOC owner (the follower's key).
+        #[arg(long, env = "ETH2SWARM_OWNER")]
+        owner: Address,
+        /// lc1's trusted anchor, `<period>:<block root>`.
+        #[arg(long, value_parser = parse_lc1_anchor)]
+        anchor: (u64, B256),
+        /// A beacon node, for the chain's parameters (as `lc1-check`).
+        #[arg(long, env = "ETH2SWARM_BEACON")]
+        beacon: Url,
+        /// Read lc1 as of this Unix time instead of now: a window whose publisher has
+        /// stopped has no finality record near the clock.
+        #[arg(long)]
+        at: Option<u64>,
+        /// Check every this many blocks of the window (and its first and last).
+        #[arg(long, default_value_t = 64)]
+        every: u64,
+        /// Transactions of each checked block looked up in tx1.
+        #[arg(long, default_value_t = 4)]
+        txs_per_block: usize,
+    },
     /// Read the published address index back and check what one head makes a client read:
     /// every slice's buckets against its descriptor, every file against its reference, and
     /// every slice's last block against the chain (--rpc).
@@ -839,6 +878,18 @@ async fn main() -> Result<()> {
                 s.accounts,
                 s.records,
                 s.splits
+            );
+        }
+        Command::State1Select { from, out, nibble } => {
+            let (s, sel) = state1::select::select(&from, &out, nibble)?;
+            println!(
+                "state1 part of nibble {nibble:x} of the base of block {} staged in {}: {} \
+                 buckets, {} node records, {} path records",
+                s.spec.block,
+                out.display(),
+                sel.buckets,
+                sel.nodes,
+                sel.paths
             );
         }
         Command::CheckpointTable {
@@ -1164,6 +1215,39 @@ async fn main() -> Result<()> {
                 walk.finalized_slot,
                 walk.finalized_root,
                 walk.closed_periods
+            );
+        }
+        Command::ExplorerCheck {
+            owner,
+            anchor,
+            beacon,
+            at,
+            every,
+            txs_per_block,
+        } => {
+            let args = explorer_check::Args {
+                owner,
+                anchor,
+                beacon,
+                at,
+                every,
+                txs_per_block,
+            };
+            let s = explorer_check::run(&bee, args, &mut |line| println!("{line}")).await?;
+            println!(
+                "Explorer window of {owner} verified: blocks1 {}..={} ({} blocks checked, {} by \
+                 period record, {} by walk; {} transactions, {} receipts), tx1 {} lookups over \
+                 {} slices ({} checked blocks outside its units)",
+                s.first_block,
+                s.last_block,
+                s.blocks,
+                s.by_period,
+                s.by_walk,
+                s.transactions,
+                s.receipts,
+                s.tx_lookups,
+                s.tx_slices,
+                s.tx_uncovered
             );
         }
         Command::AddrVerify {
@@ -1810,5 +1894,13 @@ fn share(s: &str) -> Result<f64, String> {
         Ok(v)
     } else {
         Err(format!("{v} is not a share from 0 to 1"))
+    }
+}
+
+/// A nibble, 0 to 15, as a hex digit.
+fn parse_nibble(s: &str) -> Result<u8, String> {
+    match s.strip_prefix("0x").unwrap_or(s).as_bytes() {
+        [c] if c.is_ascii_hexdigit() => Ok((*c as char).to_digit(16).unwrap() as u8),
+        _ => Err(format!("{s} is not a nibble (one hex digit, 0 to f)")),
     }
 }
