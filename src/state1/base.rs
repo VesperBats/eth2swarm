@@ -13,7 +13,7 @@
 //! got after every checkpoint, and a resume truncates `buckets.bin` and `tops.bin` to it.
 //! The pass after it reads only `tops.bin` (512 MB) and takes minutes, so it is redone whole.
 
-use super::dump::DumpReader;
+use super::dump::{DumpReader, open_complete};
 use crate::addr::io::write_atomic;
 use alloy::primitives::B256;
 use anyhow::{Context, Result, ensure};
@@ -40,6 +40,13 @@ pub struct BaseSpec {
 }
 
 impl BaseSpec {
+    /// What the staged bucket records depend on: a resume may correct the rest.
+    fn same_records(&self, other: &Self) -> bool {
+        (self.chain, self.block, self.mainnet_cut) == (other.chain, other.block, other.mainnet_cut)
+    }
+}
+
+impl BaseSpec {
     fn cut(&self) -> Cut {
         if self.mainnet_cut {
             Cut::Mainnet
@@ -53,6 +60,9 @@ impl BaseSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildState {
     pub spec: BaseSpec,
+    /// The dump the build reads: its accounts and length, which a resume must find again.
+    pub dump_accounts: u64,
+    pub dump_len: u64,
     /// The next bucket prefix to build.
     pub next_bucket: u32,
     /// Accounts of the dump consumed, and the bytes of the dump file they take.
@@ -105,19 +115,37 @@ pub fn staged(path: &Path) -> Result<impl Iterator<Item = Result<(B256, Vec<u8>)
 /// of the same base. Fails, with nothing staged past the buckets, when the records do not
 /// rebuild the state root.
 pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
+    // Before anything else: the dump must be complete and of the state root.
+    let (_, dumped) = open_complete(dump, spec.state_root)?;
     std::fs::create_dir_all(out)?;
     let state_path = out.join("build.json");
     let mut state = if state_path.exists() {
-        let s: BuildState = serde_json::from_slice(&std::fs::read(&state_path)?)?;
+        let mut s: BuildState = serde_json::from_slice(&std::fs::read(&state_path)?)?;
         ensure!(
-            s.spec == *spec,
+            s.spec.same_records(spec),
             "{} holds a build of another base",
             out.display()
         );
+        ensure!(
+            (s.dump_accounts, s.dump_len) == (dumped.accounts, dumped.offset),
+            "{} was built from another dump than {}",
+            out.display(),
+            dump.display()
+        );
+        if s.spec != *spec {
+            // A corrected block hash or state root: the buckets stand, the rest is redone.
+            eprintln!("state1 build: block hash or state root changed, redoing the root check");
+            s.spec = spec.clone();
+            s.root_checked = false;
+            s.done = false;
+            save(out, &s)?;
+        }
         s
     } else {
         BuildState {
             spec: spec.clone(),
+            dump_accounts: dumped.accounts,
+            dump_len: dumped.offset,
             next_bucket: 0,
             accounts: 0,
             dump_offset: 0,
@@ -149,7 +177,8 @@ fn save(out: &Path, state: &BuildState) -> Result<()> {
 /// The flat cut: one bucket for the whole trie, built in memory (small chains only).
 fn flat(dump: &Path, out: &Path, state: &mut BuildState) -> Result<()> {
     let spec = &state.spec;
-    let accounts: Vec<(B256, Account)> = DumpReader::open(dump)?.collect::<Result<_>>()?;
+    let accounts: Vec<(B256, Account)> =
+        DumpReader::open(dump, spec.state_root)?.collect::<Result<_>>()?;
     let built = bucket(spec.chain, spec.block, Cut::Flat, 0, &accounts)?;
     let root = match ref_bytes(&built.tops[0])? {
         h if h == B256::ZERO => EMPTY_ROOT,
@@ -195,20 +224,29 @@ fn buckets(
             .truncate(false)
             .open(out.join(name))
     };
-    let mut bf = open("buckets.bin")?;
-    bf.set_len(state.buckets_offset)?;
-    bf.seek(SeekFrom::Start(state.buckets_offset))?;
-    let mut tf = open("tops.bin")?;
-    tf.set_len(state.next_bucket as u64 * 64)?;
-    tf.seek(SeekFrom::Start(state.next_bucket as u64 * 64))?;
+    // Whatever came after the last checkpoint is redone; what came before must be there.
+    let resume = |name: &str, at: u64| -> Result<File> {
+        let mut f = open(name)?;
+        let len = f.metadata()?.len();
+        ensure!(
+            len >= at,
+            "{name} has {len} bytes, fewer than the {at} build.json records"
+        );
+        f.set_len(at)?;
+        f.seek(SeekFrom::Start(at))?;
+        Ok(f)
+    };
+    let bf = resume("buckets.bin", state.buckets_offset)?;
+    let tf = resume("tops.bin", state.next_bucket as u64 * 64)?;
     let (mut bw, mut tw) = (
         BufWriter::with_capacity(1 << 22, bf),
         BufWriter::with_capacity(1 << 20, tf),
     );
 
-    let mut df = File::open(dump)?;
+    let (mut df, _) = open_complete(dump, state.spec.state_root)?;
     df.seek(SeekFrom::Start(state.dump_offset))?;
-    let mut accounts = DumpReader::new(BufReader::with_capacity(1 << 22, df)).peekable();
+    let mut reader = DumpReader::new(BufReader::with_capacity(1 << 22, df));
+    let mut accounts = std::iter::from_fn(|| reader.next_sized()).peekable();
     let mut at = Instant::now();
     let mut last: Option<B256> = None;
     while state.next_bucket < until {
@@ -216,18 +254,18 @@ fn buckets(
         let mut mine = Vec::new();
         let mut bytes = 0u64;
         while let Some(next) = accounts.peek() {
-            let (k, _) = next.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            let (k, _, _) = next.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
             let kb = u32::from_be_bytes(k[..4].try_into()?) >> 9;
             ensure!(kb >= b, "dump keys out of order at {k}");
             if kb != b {
                 break;
             }
-            let (k, a) = accounts.next().unwrap()?;
+            let (k, a, size) = accounts.next().unwrap()?;
             if let Some(l) = last {
                 ensure!(k > l, "dump keys out of order at {k}");
             }
             last = Some(k);
-            bytes += 33 + a.slim_rlp().len() as u64;
+            bytes += size;
             mine.push((k, a));
         }
         let built = bucket(chain, s, Cut::Mainnet, b, &mine)?;
@@ -421,7 +459,7 @@ mod tests {
             last_key: None,
             done: false,
         };
-        ingest(DEV.as_bytes(), &dump, &mut s, Every::default()).unwrap();
+        ingest(DEV.as_bytes(), &dump, &mut s, None, Every::default()).unwrap();
         s.done = true;
         std::fs::write(
             dump.with_extension("bin.state.json"),
@@ -444,7 +482,7 @@ mod tests {
         let all = records(&out);
         let mut fetch = |id: B256| all.get(&id).cloned().context("no record");
         let base = Base::open(1337, &mut fetch).unwrap();
-        for acct in DumpReader::open(&dump).unwrap() {
+        for acct in DumpReader::open(&dump, root).unwrap() {
             let (k, a) = acct.unwrap();
             assert_eq!(base.account(root, &k, &mut fetch).unwrap(), Some(a));
         }
@@ -456,6 +494,51 @@ mod tests {
         let out2 = dir.join("wrong");
         assert!(build(&dump, &out2, &wrong).is_err());
         assert!(!out2.join("origin.bin").exists() && !out2.join("buckets.bin").exists());
+        // A corrected block hash restages head and origin over the same build.
+        let fixed = BaseSpec {
+            block_hash: B256::repeat_byte(7),
+            ..spec.clone()
+        };
+        let rebuilt = build(&dump, &out, &fixed).unwrap();
+        assert!(rebuilt.done && rebuilt.spec == fixed);
+        assert!(records(&out).contains_key(&id::head(1337, &fixed.block_hash)));
+        // Another chain is refused.
+        assert!(
+            build(
+                &dump,
+                &out,
+                &BaseSpec {
+                    chain: 1,
+                    ..spec.clone()
+                }
+            )
+            .is_err()
+        );
+        // A resume whose staged files are shorter than build.json records is refused.
+        let out3 = dir.join("short");
+        std::fs::create_dir_all(&out3).unwrap();
+        let mut state = BuildState {
+            spec: BaseSpec {
+                mainnet_cut: true,
+                ..spec
+            },
+            dump_accounts: 26,
+            dump_len: s.offset,
+            next_bucket: 0,
+            accounts: 0,
+            dump_offset: 0,
+            buckets_offset: 100,
+            records: 0,
+            splits: 0,
+            root_checked: false,
+            done: false,
+        };
+        let err = buckets(&dump, &out3, &mut state, Duration::from_secs(60), 1).unwrap_err();
+        assert!(format!("{err}").contains("fewer than"), "{err}");
+        assert_eq!(
+            std::fs::metadata(out3.join("buckets.bin")).unwrap().len(),
+            0
+        );
     }
 
     /// The mainnet cut over a small trie that meets the structural requirement: the first
@@ -539,6 +622,8 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         let mut state = BuildState {
             spec: spec.clone(),
+            dump_accounts: accounts.len() as u64,
+            dump_len: len,
             next_bucket: 0,
             accounts: 0,
             dump_offset: 0,

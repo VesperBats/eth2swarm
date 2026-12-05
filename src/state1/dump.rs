@@ -110,13 +110,27 @@ impl Default for Every {
 /// Reads geth's dump output from `input` into the dump file at `out`, continuing `state`.
 /// Returns when `input` ends, with every account written and checkpointed; a crash in
 /// between loses at most what came after the last checkpoint, which a resume redoes.
-pub fn ingest(input: impl BufRead, out: &Path, state: &mut DumpState, every: Every) -> Result<()> {
+/// `expect_root`, when given, is checked against geth's first line before any account.
+pub fn ingest(
+    input: impl BufRead,
+    out: &Path,
+    state: &mut DumpState,
+    expect_root: Option<B256>,
+    every: Every,
+) -> Result<()> {
     let mut file = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
         .open(out)?;
-    // Whatever came after the last checkpoint is redone.
+    // Whatever came after the last checkpoint is redone; what came before must be there.
+    let len = file.metadata()?.len();
+    ensure!(
+        len >= state.offset,
+        "{} has {len} bytes, fewer than the {} its state records",
+        out.display(),
+        state.offset
+    );
     file.set_len(state.offset)?;
     file.seek(SeekFrom::Start(state.offset))?;
     let mut w = BufWriter::new(file);
@@ -125,6 +139,7 @@ pub fn ingest(input: impl BufRead, out: &Path, state: &mut DumpState, every: Eve
     let first = lines.next().context("geth printed nothing")??;
     let root: RootLine =
         serde_json::from_str(&first).with_context(|| format!("dump's first line {first}"))?;
+    check_root(expect_root, root.root)?;
     match state.root {
         Some(r) => ensure!(
             r == root.root,
@@ -154,6 +169,13 @@ pub fn ingest(input: impl BufRead, out: &Path, state: &mut DumpState, every: Eve
         }
     }
     checkpoint(&mut w, offset, state, out)
+}
+
+fn check_root(want: Option<B256>, got: B256) -> Result<()> {
+    if let Some(want) = want {
+        ensure!(want == got, "geth dumped state root {got}, not {want}");
+    }
+    Ok(())
 }
 
 fn checkpoint(
@@ -196,6 +218,9 @@ pub fn run(
             done: false,
         },
     };
+    if let Some(got) = state.root {
+        check_root(expect_root, got)?;
+    }
     if state.done {
         eprintln!(
             "dump of block {block} already complete: {} accounts",
@@ -228,14 +253,12 @@ pub fn run(
         BufReader::with_capacity(1 << 20, stdout),
         out,
         &mut state,
+        expect_root,
         Every::default(),
     );
     let status = child.wait()?;
     result?;
     ensure!(status.success(), "geth snapshot dump failed: {status}");
-    if let (Some(want), Some(got)) = (expect_root, state.root) {
-        ensure!(want == got, "geth dumped state root {got}, not {want}");
-    }
     state.done = true;
     state.save(out)?;
     Ok(state)
@@ -253,20 +276,58 @@ impl<R: Read> DumpReader<R> {
     }
 }
 
+/// Opens a dump file for reading after checking that it is complete, as long as its state
+/// says, and of state root `root`. Returns the file and the dump's state.
+pub fn open_complete(path: &Path, root: B256) -> Result<(File, DumpState)> {
+    let state =
+        DumpState::load(path)?.with_context(|| format!("{} has no state file", path.display()))?;
+    ensure!(state.done, "the dump {} is not complete", path.display());
+    ensure!(
+        state.root == Some(root),
+        "the dump {} is of state root {:?}, not {root}",
+        path.display(),
+        state.root
+    );
+    let f = File::open(path)?;
+    ensure!(
+        f.metadata()?.len() == state.offset,
+        "{} is not the length its state says",
+        path.display()
+    );
+    Ok((f, state))
+}
+
 impl DumpReader<BufReader<File>> {
-    pub fn open(path: &Path) -> Result<Self> {
-        let state = DumpState::load(path)?
-            .with_context(|| format!("{} has no state file", path.display()))?;
-        ensure!(state.done, "the dump {} is not complete", path.display());
-        let f = File::open(path)?;
-        ensure!(
-            f.metadata()?.len() == state.offset,
-            "{} is not the length its state says",
-            path.display()
-        );
-        Ok(Self {
-            r: BufReader::with_capacity(1 << 20, f),
-        })
+    /// Opens a complete dump of state root `root` (`open_complete`).
+    pub fn open(path: &Path, root: B256) -> Result<Self> {
+        Ok(Self::new(BufReader::with_capacity(
+            1 << 20,
+            open_complete(path, root)?.0,
+        )))
+    }
+}
+
+impl<R: Read> DumpReader<R> {
+    /// The next account, with the bytes of the file it took.
+    pub fn next_sized(&mut self) -> Option<Result<(B256, Account, u64)>> {
+        let mut head = [0u8; 33];
+        match self.r.read_exact(&mut head[..1]) {
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return None,
+            Err(e) => return Some(Err(e.into())),
+            Ok(()) => {}
+        }
+        let mut read = || -> Result<(B256, Account, u64)> {
+            self.r.read_exact(&mut head[1..])?;
+            let mut slim = vec![0u8; head[32] as usize];
+            self.r.read_exact(&mut slim)?;
+            let account = Account::from_slim(&slim)?;
+            Ok((
+                B256::from_slice(&head[..32]),
+                account,
+                33 + slim.len() as u64,
+            ))
+        };
+        Some(read())
     }
 }
 
@@ -274,19 +335,7 @@ impl<R: Read> Iterator for DumpReader<R> {
     type Item = Result<(B256, Account)>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut head = [0u8; 33];
-        match self.r.read_exact(&mut head[..1]) {
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return None,
-            Err(e) => return Some(Err(e.into())),
-            Ok(()) => {}
-        }
-        let mut read = || -> Result<(B256, Account)> {
-            self.r.read_exact(&mut head[1..])?;
-            let mut slim = vec![0u8; head[32] as usize];
-            self.r.read_exact(&mut slim)?;
-            Ok((B256::from_slice(&head[..32]), Account::from_slim(&slim)?))
-        };
-        Some(read())
+        self.next_sized().map(|r| r.map(|(k, a, _)| (k, a)))
     }
 }
 
@@ -334,7 +383,7 @@ mod tests {
             accounts: 4,
             time: Duration::from_secs(3600),
         };
-        ingest(geth_output(None).as_bytes(), &whole, &mut s, every).unwrap();
+        ingest(geth_output(None).as_bytes(), &whole, &mut s, None, every).unwrap();
         assert_eq!(s.accounts, 26);
         // A run that stopped after its checkpoint at 8 accounts, with bytes written past it.
         let part = tmp("part");
@@ -344,13 +393,20 @@ mod tests {
             .take(9)
             .map(|l| format!("{l}\n"))
             .collect();
-        ingest(eight.as_bytes(), &part, &mut p, every).unwrap();
+        ingest(eight.as_bytes(), &part, &mut p, None, every).unwrap();
         let mut f = OpenOptions::new().append(true).open(&part).unwrap();
         f.write_all(&[0xff; 50]).unwrap();
         // The resume reloads the saved state, truncates, and asks geth from the next key.
         let mut p = DumpState::load(&part).unwrap().unwrap();
         assert_eq!(p.accounts, 8);
-        ingest(geth_output(p.next_key()).as_bytes(), &part, &mut p, every).unwrap();
+        ingest(
+            geth_output(p.next_key()).as_bytes(),
+            &part,
+            &mut p,
+            None,
+            every,
+        )
+        .unwrap();
         assert_eq!(p, s);
         assert_eq!(
             std::fs::read(&part).unwrap(),
@@ -358,12 +414,47 @@ mod tests {
         );
         p.done = true;
         p.save(&part).unwrap();
-        let back: Vec<_> = DumpReader::open(&part)
+        let back: Vec<_> = DumpReader::open(&part, s.root.unwrap())
             .unwrap()
             .collect::<Result<_>>()
             .unwrap();
         assert_eq!(back.len(), 26);
         assert!(back.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(DumpReader::open(&part, B256::repeat_byte(1)).is_err());
+        // A dump file shorter than its state records is refused, not padded.
+        std::fs::write(&part, [0u8; 10]).unwrap();
+        let mut p = DumpState::load(&part).unwrap().unwrap();
+        p.done = false;
+        assert!(
+            ingest(
+                geth_output(p.next_key()).as_bytes(),
+                &part,
+                &mut p,
+                None,
+                every
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), 10);
+    }
+
+    #[test]
+    fn a_wrong_expected_root_fails_before_any_account() {
+        let out = tmp("expect");
+        let mut s = fresh();
+        let wrong = Some(B256::repeat_byte(2));
+        assert!(
+            ingest(
+                geth_output(None).as_bytes(),
+                &out,
+                &mut s,
+                wrong,
+                Every::default()
+            )
+            .is_err()
+        );
+        assert_eq!(s.accounts, 0);
+        assert_eq!(std::fs::metadata(&out).unwrap().len(), 0);
     }
 
     #[test]
@@ -371,10 +462,28 @@ mod tests {
         let out = tmp("refuse");
         let mut s = fresh();
         s.root = Some(B256::repeat_byte(1));
-        assert!(ingest(geth_output(None).as_bytes(), &out, &mut s, Every::default()).is_err());
+        assert!(
+            ingest(
+                geth_output(None).as_bytes(),
+                &out,
+                &mut s,
+                None,
+                Every::default()
+            )
+            .is_err()
+        );
         let mut lines: Vec<&str> = DEV.lines().collect();
         lines.swap(2, 3);
         let mut s = fresh();
-        assert!(ingest(lines.join("\n").as_bytes(), &out, &mut s, Every::default()).is_err());
+        assert!(
+            ingest(
+                lines.join("\n").as_bytes(),
+                &out,
+                &mut s,
+                None,
+                Every::default()
+            )
+            .is_err()
+        );
     }
 }

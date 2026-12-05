@@ -166,11 +166,14 @@ enum Command {
         /// Chain ID used in the SOC identifiers.
         #[arg(long, env = "ETH2SWARM_CHAIN_ID", default_value_t = 1)]
         chain_id: u64,
-        /// The base block, its hash and its state root, from a verified header.
+        /// The base block: the block the dump is of.
         #[arg(long)]
         block: u64,
+        /// The base block's hash, from a verified header: the head record's identifier.
         #[arg(long)]
         block_hash: B256,
+        /// The base block's state root, from a verified header: the dump must be of it, and
+        /// the records must rebuild it.
         #[arg(long)]
         state_root: B256,
         /// The flat cut (one bucket for the whole trie), for small chains such as
