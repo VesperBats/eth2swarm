@@ -18,7 +18,7 @@ const app = {
   chain: null,
   node: null, // {kind, url?, why, name}
   chosen: null, // a node chosen for this session (settings, or an accepted `node=`)
-  freedomOff: false, // Freedom's node refused reads (Identity & Wallet off, node stopped, origin refused)
+  freedomOff: null, // why Freedom's node refused reads (Identity & Wallet off, node stopped, origin refused)
   fallback: null, // the one switch away from Freedom's node, shared by concurrent pages
   nodeSeq: 0, // the newest node switch: an older one that ends later is not applied
   anchor: null, // an anchor accepted from a link for this session
@@ -79,7 +79,7 @@ async function ask(op, args) {
   } catch (e) {
     if (e.name !== 'Unavailable' || app.node?.kind !== 'freedom') throw e;
     app.fallback ??= (async () => {
-      app.freedomOff = true;
+      app.freedomOff = e.message;
       if (await useNode()) {
         app.node.why += `; ${e.message}`;
         renderFooter();
@@ -183,7 +183,8 @@ function linkPrompts(route) {
     );
   } else if (parsed && !app.dismissed.has(`node=${route.node}`) && parsed.url !== app.chosen && parsed.url !== app.node?.url) {
     if (isFreedom(window.swarm) && isLoopback(parsed.url)) {
-      out.push(h('div', { class: 'prompt' }, `The link names a node on this machine (${parsed.url}); Freedom Browser's pages cannot reach it${app.freedomOff ? '' : ", so the explorer keeps reading through Freedom's own node"}.`));
+      out.push(h('div', { class: 'prompt' }, `The link names a node on this machine (${parsed.url}); Freedom Browser's pages cannot reach it${app.freedomOff ? '' : ", so the explorer keeps reading through Freedom's own node"}. `,
+        h('button', { onclick: () => { app.dismissed.add(`node=${route.node}`); render(); } }, 'Ignore')));
     } else {
       const blocked = mixedContent(location.protocol, parsed.url);
       out.push(
@@ -407,7 +408,7 @@ const pages = {
       h('form', { onsubmit: (e) => { e.preventDefault(); choose(input.value); } }, input, ' ', h('button', {}, 'Use this node')),
       freedom
         ? h('p', {}, app.freedomOff
-          ? 'In Freedom Browser a local node is not reachable from its pages.' // why Freedom's node is not used: the line above
+          ? `In Freedom Browser a local node is not reachable from its pages. Not reading through Freedom's own node: ${app.freedomOff}.`
           : "In Freedom Browser the explorer reads through the browser's own node; a local node is not reachable from its pages.")
         : h('p', {}, h('button', { onclick: () => choose(LOCAL_NODE) }, `Use my local node (${LOCAL_NODE})`),
           ' Your browser may ask whether this page may reach your local network. The node needs ',

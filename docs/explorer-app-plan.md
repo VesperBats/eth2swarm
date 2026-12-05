@@ -143,7 +143,8 @@ Read from its `docs/swarm-provider-api.md` and `docs/protocols/swarm.md` at `177
   origin of its root, `https://<label>.bzz.freedom.baby` or, for `bzz://eth2swarm.eth/`,
   `https://eth2swarm-eth.ens.freedom.baby` (`VirtualOrigin.kt`), which the page's
   `location` shows. That origin is the root's own, not shared, and `pageNode()` finds no
-  `/bzz/` path in it, so the order above holds there as written.
+  `/bzz/` path in it (the explorer has no path of its own under `/bzz/`), so the order
+  above holds there as written.
 - **Read budget per origin and fixed 60 s window:** 120 requests and 512 KiB without a
   connection, 600 requests and 5 MiB once the origin is connected (`swarm_requestAccess`,
   one prompt per origin). These figures are tight, and the best case is a warm light
