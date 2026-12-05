@@ -353,6 +353,14 @@ enum Command {
         /// hold one.
         #[arg(long, default_value_t = 512, value_parser = clap::value_parser!(u64).range(1..=1 << 20))]
         sort_memory_mb: u64,
+        /// Minutes between checkpoints of a backfill slice while its blocks are fetched: a run
+        /// after a failure continues the slice's fetch from the last one instead of from its
+        /// start (a top-level slice takes hours). They cover the fetch only: a stop during the
+        /// slice's build (with `--bee`, its uploads too) starts the slice over, so use `--out`
+        /// for a long backfill. 0: none written (one left by an earlier run is still
+        /// continued); at most a week.
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(0..=10_080))]
+        checkpoint_minutes: u64,
         /// Blocks fetched, and chunks uploaded, in parallel.
         #[arg(long, default_value_t = 16)]
         concurrency: usize,
@@ -833,6 +841,7 @@ async fn main() -> Result<()> {
             concurrency,
             sort_dir,
             sort_memory_mb,
+            checkpoint_minutes,
         } => {
             let opts = addr::import::ImportOptions {
                 state_dir: state,
@@ -852,6 +861,8 @@ async fn main() -> Result<()> {
                 concurrency,
                 sort_dir,
                 sort_buffer: usize::try_from(sort_memory_mb << 20)?,
+                checkpoint_every: (checkpoint_minutes > 0)
+                    .then(|| std::time::Duration::from_secs(checkpoint_minutes * 60)),
             };
             let s = addr::import::run(&provider, &bee, &key, opts).await?;
             println!(

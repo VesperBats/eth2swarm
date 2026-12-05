@@ -85,7 +85,7 @@ mainnet nodes and their roles in the [README](../README.md#ethereum-mainnet-node
 | One week (superseded) | `0x01229dbb4201bd5b2c93ce7c744af90600114b70` | a week before 2026-11-19 | no | the nuc, as an export (`~/addr1-export`, layout 1, 631 MB) | superseded by the month index; not uploaded again since bee-factory was wiped |
 | One month | `0xefdb28e3Eac685FC0fFb8B61A2692FC671559e4b` | 26,236,928 → the tip | no: built without `--trace-index`, so that it can follow the tip | bee-factory on the nuc (local) | follows the tip, one unit about every 13 minutes; the export is about 2.3 GB after following it to 2026-11-22 (1.7 GB for the month itself) |
 | One year | `0xb11B5F07FEb04076c21092A64eb827f418087241` | 23,838,784 → 26,468,607 | yes, from the frame index | the nuc, as an export | being built since 2026-11-22. Estimated by *Full history and cost*'s method (linear from 720 appearances per block at 22 M to 1,901 at 26.4 M, 2.30 chunks per 1000): ≈ 4.1 billion appearances, ≈ 9.5 M chunks. For a test upload to Swarm mainnet |
-| From genesis | — | — | — | — | not built: the import takes several days (a stop loses at most the backfill slice it was building), and it needs a Swarm-mainnet Bee node and the owner's batches |
+| From genesis | — | — | — | — | not built: the import takes several days (a stop loses at most the `--checkpoint-minutes` of fetching since the last slice checkpoint, or the build of the slice it was building), and it needs a Swarm-mainnet Bee node and the owner's batches |
 
 - **bee-factory is not durable:** a reboot wipes its chain, so the month index is uploaded
   again after one (`addr-upload --from-start` with a new batch).
@@ -423,7 +423,10 @@ covers and merges; only the slices that hold nothing are left out:
   falls into depends on `S`, its identifiers do not, and they are written once. The
   importer saves its state after every slice of the backfill, and a run after a failure
   continues after the last slice it finished; the records of a slice it stopped in are
-  written again, identically. A merge the start falls into holds its units from `S`
+  written again, identically. Within a slice, the fetch of its blocks is checkpointed every
+  `--checkpoint-minutes` (sort runs kept, [address-index-files.md](address-index-files.md)
+  §6.1), and the next run continues it from there; the slice's records still come out of
+  one build. A merge the start falls into holds its units from `S`
   on, so it still holds exactly the entries of the slices it replaces.
 - A client reads what an incremental sync from unit `S` would read: the slices of the
   resolved cover that end after `S`. It reports the blocks before `S·U` as **not covered**,

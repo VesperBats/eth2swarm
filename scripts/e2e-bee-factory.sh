@@ -356,6 +356,66 @@ cmp "$BF_ROOT/whole-out/addr1.log" "$BF_ROOT/stopped-out/addr1.log" \
 rm -rf "$BF_ROOT"
 echo "ok: the exported backfill started over from inside its first slice, continued after each finished slice and wrote the same log"
 
+echo "== a backfill slice stopped after a checkpoint continues from it and writes the same log"
+# A checkpoint after every block, a tiny sort buffer (runs on disk on both sides of it), and
+# a stop right after the first checkpoint of slice (2, 0): the next run continues that slice
+# from its checkpoint, and the log matches one written without a stop.
+CP_KEY=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+CP_ROOT=$(mktemp -d)
+cp_import() {
+  ETH2SWARM_ADDR_SORT_BUFFER_BYTES=180 $BIN --bee http://127.0.0.1:9 addr-import --key "$CP_KEY" \
+    --state "$CP_ROOT/$1-state" --out "$CP_ROOT/$1-out" --units 5 "${TRACE_FLAG[@]}" "${@:2}"
+}
+cp_import whole --init >/dev/null || { echo "FAIL: backfill export without checkpoints"; exit 1; }
+cp_log() {
+  ETH2SWARM_ADDR_CHECKPOINT_EVERY_BLOCK=1 RUST_LOG=info cp_import stopped "$@" 2>&1 \
+    | sed 's/\x1b\[[0-9;]*m//g'
+}
+# (Here-strings, not `echo | grep -q`: grep's early exit is a SIGPIPE under pipefail.)
+OUT=$(ETH2SWARM_ADDR_FAILPOINT=slice-checkpoint cp_log --init) || true
+grep -q "failpoint slice-checkpoint" <<<"$OUT" \
+  || { echo "FAIL: failpoint slice-checkpoint did not stop the backfill: $OUT"; exit 1; }
+[ -f "$CP_ROOT/stopped-state/addr-import-slice.json" ] \
+  || { echo "FAIL: the stopped backfill left no slice checkpoint"; exit 1; }
+# The block the stop's checkpoint continues from (the failpoint fires at the first one that
+# holds a run, not necessarily after block 0).
+CP_NEXT=$(sed -n 's/.*slice checkpoint.*next_block=\([0-9]*\).*/\1/p' <<<"$OUT" | tail -1)
+[ -n "$CP_NEXT" ] || { echo "FAIL: the stopped backfill logged no slice checkpoint: $OUT"; exit 1; }
+OUT=$(cp_log) || { echo "FAIL: finishing the backfill from its checkpoint"; echo "$OUT"; exit 1; }
+grep -q "continuing the slice from its checkpoint.*next_block=$CP_NEXT .*runs=[1-9]" <<<"$OUT" \
+  || { echo "FAIL: the backfill did not continue slice (2, 0) from its checkpoint at block $CP_NEXT: $OUT"; exit 1; }
+[ ! -e "$CP_ROOT/stopped-state/addr-import-slice.json" ] \
+  || { echo "FAIL: a finished backfill left its slice checkpoint"; exit 1; }
+cmp "$CP_ROOT/whole-out/addr1.log" "$CP_ROOT/stopped-out/addr1.log" \
+  || { echo "FAIL: the backfill continued from a checkpoint differs from the one never stopped"; exit 1; }
+# A checkpoint whose runs are gone is dropped: the slice is fetched from its start instead,
+# and the kept directory goes.
+cp_lost() {
+  ETH2SWARM_ADDR_CHECKPOINT_EVERY_BLOCK=1 RUST_LOG=info cp_import lost "$@" 2>&1 \
+    | sed 's/\x1b\[[0-9;]*m//g'
+}
+OUT=$(ETH2SWARM_ADDR_FAILPOINT=slice-checkpoint cp_lost --init) || true
+grep -q "failpoint slice-checkpoint" <<<"$OUT" \
+  || { echo "FAIL: failpoint slice-checkpoint did not stop the second backfill: $OUT"; exit 1; }
+# The directory the checkpoint names, in the sort directory (the file is pretty-printed JSON,
+# one field per line). The failpoint fires only at a checkpoint that lists a run: run-0.
+CP_FILE="$CP_ROOT/lost-state/addr-import-slice.json"
+[ -f "$CP_FILE" ] || { echo "FAIL: the second backfill left no slice checkpoint"; exit 1; }
+CP_NAME=$(sed -n 's/^ *"dir": "\(slice-[0-9-]*\)",\{0,1\}$/\1/p' "$CP_FILE" || true)
+CP_DIR="$CP_ROOT/lost-state/ethswarm-sort/$CP_NAME"
+[ -n "$CP_NAME" ] && [ -d "$CP_DIR" ] && grep -q '"run-0"' "$CP_FILE" \
+  || { echo "FAIL: the first checkpoint names no kept directory with run-0 ('$CP_NAME')"; exit 1; }
+rm -f "$CP_DIR/run-0"
+OUT=$(cp_lost) || { echo "FAIL: a backfill whose checkpoint lost its runs"; echo "$OUT"; exit 1; }
+grep -q "fetching slice (2, 0) from its start, not from the checkpoint" <<<"$OUT" \
+  || { echo "FAIL: a checkpoint that lost its runs was not dropped: $OUT"; exit 1; }
+[ ! -e "$CP_DIR" ] \
+  || { echo "FAIL: the dropped checkpoint's directory was left behind"; exit 1; }
+cmp "$CP_ROOT/whole-out/addr1.log" "$CP_ROOT/lost-out/addr1.log" \
+  || { echo "FAIL: the backfill that dropped its checkpoint differs from the one never stopped"; exit 1; }
+rm -rf "$CP_ROOT"
+echo "ok: the backfill continued slice (2, 0) from its checkpoint, dropped one that lost its runs, and wrote the same log both times"
+
 if [ "$CHAIN_ID" = 1337 ] || [ "$CHAIN_ID" = 31337 ]; then
   echo "== address index with traffic: devnet-activity, import, lookups checked against the chain"
   # Public Foundry dev keys #0 (sender) and #2 (EIP-7702 authority), dev chains only.

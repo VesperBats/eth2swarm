@@ -140,7 +140,7 @@ impl<P: Provider + Clone + 'static> Addr1<P> {
                 );
                 import::backfill_slices(n, self.first_unit, L_MAX)?;
                 // The work directory is not read: the follower saves addr1's state.
-                import::backfill(&self.ctx, n, self.roles, Path::new(""), None).await?
+                import::backfill(&self.ctx, n, self.roles, Path::new(""), None, None).await?
             }
         };
         let mut state = state;
