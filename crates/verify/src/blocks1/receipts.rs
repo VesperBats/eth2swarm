@@ -5,17 +5,17 @@
 //! one per transaction. The encoding is canonical: [`decode`] refuses bytes that
 //! [`encode`] would not have produced.
 
-use alloy::consensus::proofs::calculate_receipt_root;
-use alloy::consensus::{Eip658Value, Header, Receipt, ReceiptEnvelope, TxReceipt, TxType};
-use alloy::primitives::{Bloom, Log};
-use alloy::rlp::{Decodable, Encodable};
+use alloy_consensus::proofs::calculate_receipt_root;
+use alloy_consensus::{Eip658Value, Header, Receipt, ReceiptEnvelope, TxReceipt, TxType};
+use alloy_primitives::{Bloom, Log};
+use alloy_rlp::{Decodable, Encodable};
 use anyhow::{Context, Result, ensure};
 
 /// The lean receipts file of a block's receipts.
 pub fn encode(receipts: &[ReceiptEnvelope]) -> Vec<u8> {
     let items: Vec<Vec<u8>> = receipts.iter().map(encode_one).collect();
     let mut out = Vec::new();
-    alloy::rlp::Header {
+    alloy_rlp::Header {
         list: true,
         payload_length: items.iter().map(Vec::len).sum(),
     }
@@ -30,9 +30,9 @@ fn encode_one(r: &ReceiptEnvelope) -> Vec<u8> {
     let gas = r.cumulative_gas_used();
     let logs = r.logs();
     let payload_length =
-        tx_type.length() + status.length() + gas.length() + alloy::rlp::list_length(logs);
+        tx_type.length() + status.length() + gas.length() + alloy_rlp::list_length(logs);
     let mut out = Vec::with_capacity(payload_length + 4);
-    alloy::rlp::Header {
+    alloy_rlp::Header {
         list: true,
         payload_length,
     }
@@ -40,7 +40,7 @@ fn encode_one(r: &ReceiptEnvelope) -> Vec<u8> {
     tx_type.encode(&mut out);
     status.encode(&mut out);
     gas.encode(&mut out);
-    alloy::rlp::encode_list(logs, &mut out);
+    alloy_rlp::encode_list(logs, &mut out);
     out
 }
 
@@ -48,7 +48,7 @@ fn encode_one(r: &ReceiptEnvelope) -> Vec<u8> {
 /// that is not canonical; whether they are the block's is [`check`]'s.
 pub fn decode(file: &[u8]) -> Result<Vec<ReceiptEnvelope>> {
     let mut buf = file;
-    let list = alloy::rlp::Header::decode(&mut buf).context("lean receipts: list header")?;
+    let list = alloy_rlp::Header::decode(&mut buf).context("lean receipts: list header")?;
     ensure!(list.list, "lean receipts: not a list");
     ensure!(
         buf.len() == list.payload_length,
@@ -71,7 +71,7 @@ pub fn decode(file: &[u8]) -> Result<Vec<ReceiptEnvelope>> {
 }
 
 fn decode_one(buf: &mut &[u8]) -> Result<ReceiptEnvelope> {
-    let h = alloy::rlp::Header::decode(buf)?;
+    let h = alloy_rlp::Header::decode(buf)?;
     ensure!(h.list, "not a list");
     ensure!(buf.len() >= h.payload_length, "truncated");
     let (mut item, rest) = buf.split_at(h.payload_length);
@@ -113,14 +113,14 @@ pub fn check(header: &Header, receipts: &[ReceiptEnvelope]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloy::primitives::{Address, B256, Bytes, LogData, b256};
+    use alloy_primitives::{Address, B256, Bytes, LogData, b256};
 
     /// A mainnet block's header and receipts, as zbox's geth served them on 2026-12-03
     /// (`testdata/blocks1`, the receipts cut to the fields a lean receipt keeps).
     fn mainnet(n: u64) -> (Header, Vec<ReceiptEnvelope>) {
         let read = |name: &str| -> serde_json::Value {
             let path = format!(
-                "{}/testdata/blocks1/{name}-{n}.json",
+                "{}/../../testdata/blocks1/{name}-{n}.json",
                 env!("CARGO_MANIFEST_DIR")
             );
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
@@ -170,6 +170,50 @@ mod tests {
         types.sort();
         types.dedup();
         assert_eq!(types, [0, 2, 3, 4]);
+    }
+
+    /// The Node test's mainnet block (`crates/wasm/js/test/blocks1.test.mjs`):
+    /// `crates/wasm/tests/blocks1-mainnet.bin`, each part its length (u32 LE) first: the
+    /// header's RLP, its lean receipts file, then the root chunks (wire form) of the body file
+    /// (`testdata/blocks1/body-26547105.rlp`) and of the receipts file, which a reader checks
+    /// a file's size against before it reads the file.
+    #[test]
+    fn the_node_mainnet_fixture_is_current() {
+        use alloy_rlp::Encodable;
+        let (header, receipts) = mainnet(26_547_105);
+        let mut rlp = Vec::new();
+        header.encode(&mut rlp);
+        let file = encode(&receipts);
+        let body = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/blocks1/body-26547105.rlp"
+        ))
+        .unwrap();
+        let root_chunk = |data: &[u8]| {
+            let mut last = Vec::new();
+            crate::file::file_tree(data, &mut |_, span, p| {
+                last = crate::file::chunk_wire(span, p);
+                Ok(())
+            })
+            .unwrap();
+            last
+        };
+        let mut want = Vec::new();
+        for part in [rlp, file.clone(), root_chunk(&body), root_chunk(&file)] {
+            want.extend((part.len() as u32).to_le_bytes());
+            want.extend(part);
+        }
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../wasm/tests/blocks1-mainnet.bin"
+        );
+        if std::env::var_os("E2S_REGENERATE").is_some() {
+            std::fs::write(path, &want).unwrap();
+        }
+        assert!(
+            std::fs::read(path).unwrap() == want,
+            "{path} is stale: E2S_REGENERATE=1 cargo test -p ethswarm-verify blocks1"
+        );
     }
 
     fn log(n: u8) -> Log {
@@ -233,7 +277,7 @@ mod tests {
         // The bloom is not stored: 256 bytes per receipt less than the canonical encoding.
         let canonical: usize = receipts
             .iter()
-            .map(alloy::eips::eip2718::Encodable2718::encode_2718_len)
+            .map(alloy_eips::eip2718::Encodable2718::encode_2718_len)
             .sum();
         assert!(
             file.len() + 4 * 256 - 64 < canonical,

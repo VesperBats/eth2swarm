@@ -114,6 +114,21 @@ export class E2S {
     return { span: new DataView(out.buffer).getBigUint64(0, true), payload: out.slice(8) };
   }
 
+  /**
+   * One step down a file's tree towards byte `offset`: checks the chunk (`GET /chunks`) as
+   * `checkedFileChunk` does; `{leaf}` (its payload) at a leaf, else `{address, span,
+   * offset}` of the child to read next.
+   */
+  fileDescend(wire, address, expectedSpan, offset) {
+    const span = expectedSpan == null ? 0xffffffffffffffffn : BigInt(expectedSpan);
+    const out = this.#call([bytes(wire), bytes(address, 32)], (w, n, a) =>
+      this.x.file_descend(w, n, a, span, BigInt(offset)),
+    );
+    if (out[0] === 0) return { leaf: out.slice(1) };
+    const v = new DataView(out.buffer);
+    return { address: out.slice(1, 33), span: v.getBigUint64(33, true), offset: v.getBigUint64(41, true) };
+  }
+
   lc1Identifier(chainId, kind, key) {
     return this.#call([], () => this.x.lc1_identifier(BigInt(chainId), kind, BigInt(key)));
   }
@@ -144,6 +159,11 @@ export class E2S {
   }
 
   _lc(inputs, f) {
+    return this.#call(inputs, f);
+  }
+
+  /** For the dataset readers (`blocks1.mjs`, …): a call of export `f` on `inputs`. */
+  _call(inputs, f) {
     return this.#call(inputs, f);
   }
 

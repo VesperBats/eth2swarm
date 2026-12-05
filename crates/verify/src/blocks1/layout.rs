@@ -1,18 +1,18 @@
 //! `blocks1` on Swarm: identifiers and records (`docs/blocks1.md`, "Identifiers" and "Record
 //! formats").
 //!
-//! Records use the block store's encoder (`crate::layout`): `"E2S" ‖ 0x01 ‖ kind`, then
+//! Records use the record encoder (`crate::format`): `"E2S" ‖ 0x01 ‖ kind`, then
 //! big-endian fields. Decoders refuse trailing bytes and anchor kinds this build does not
 //! verify yet (the accumulator and historical roots, specified but not built). Every record
 //! is a write-once SOC, so each encoder runs the checks its decoder runs (`validate`) and
 //! refuses to write what no reader would accept.
 
-use alloy::consensus::Header;
-use alloy::primitives::{B256, keccak256};
-use alloy::rlp::{Decodable, Encodable};
+use alloy_consensus::Header;
+use alloy_primitives::{B256, keccak256};
+use alloy_rlp::{Decodable, Encodable};
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::layout::{Reader, Writer};
+use crate::format::{Reader, Writer};
 
 const KIND_HEADER: u8 = 11;
 const KIND_ORIGIN: u8 = 12;

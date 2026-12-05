@@ -134,13 +134,9 @@ pub async fn read_leaf<S: ChunkSource>(src: &S, root: B256, i: u64) -> Result<Ve
     let leaves = span.div_ceil(CHUNK_SIZE as u64).max(1);
     ensure!(i < leaves, "leaf {i} of a file of {leaves} leaves");
     let mut offset = i * CHUNK_SIZE as u64;
-    while span > CHUNK_SIZE as u64 {
-        let cap = child_cap(span);
-        let k = (offset / cap) as usize;
-        let address = B256::from_slice(&payload[32 * k..32 * k + 32]);
-        let s = child_spans(span)[k];
+    while let Some((address, s, o)) = descend(span, &payload, offset)? {
         (span, payload) = checked_chunk(&src.chunk(address).await?, &address, Some(s))?;
-        offset -= k as u64 * cap;
+        offset = o;
     }
     Ok(payload)
 }

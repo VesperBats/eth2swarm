@@ -2,7 +2,7 @@
 //! `PeriodRecord`): the chain's fork schedule, the slot of a header, the entries of a period
 //! proofs file, and their Merkle branches.
 
-use alloy::primitives::B256;
+use alloy_primitives::B256;
 use anyhow::{Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
@@ -13,7 +13,7 @@ pub const SLOTS_PER_PERIOD: u64 = 8192;
 /// Bytes per entry of a period proofs file; four entries per chunk, none across two.
 pub const ENTRY_SIZE: usize = 1024;
 /// `roots_branch` for `historical_summaries`: `block_roots` is a `Vector[Root, 8192]`.
-pub(crate) const ROOTS_BRANCH_SUMMARIES: usize = 13;
+pub const ROOTS_BRANCH_SUMMARIES: usize = 13;
 
 /// Consensus forks with an execution payload, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -167,7 +167,7 @@ fn branch_lengths(anchor: Anchor, fork: Fork) -> Result<(usize, usize)> {
 }
 
 /// SHA-256 of two 32-byte nodes: one step of an SSZ Merkle tree.
-pub(crate) fn sha256_pair(a: &B256, b: &B256) -> B256 {
+pub fn sha256_pair(a: &B256, b: &B256) -> B256 {
     let mut h = Sha256::new();
     h.update(a);
     h.update(b);
@@ -324,7 +324,7 @@ impl VectorTree {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloy::primitives::keccak256;
+    use alloy_primitives::keccak256;
 
     #[test]
     fn generalized_index_zero_is_an_error() {

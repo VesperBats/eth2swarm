@@ -1,6 +1,6 @@
 # The browser's dataset readers (M7b): API for the web app
 
-Status: **API fixed for M8, nothing built yet** (2026-12-05). Part of milestone M7 of
+Status: **API fixed for M8; part 2 (blocks1) built** (2026-12-05), parts 3 to 5 to come. Part of milestone M7 of
 [explorer-follower-plan.md](explorer-follower-plan.md), step 2 (M7b) of
 [explorer-app-plan.md](explorer-app-plan.md). It builds on M7a's module and light client
 ([wasm-verifier.md](wasm-verifier.md)). This document fixes the JavaScript API the web app
@@ -64,8 +64,8 @@ The same object `lc1.mjs` takes, which the worker's request queue implements
 
 | Method | Request | Returns |
 |---|---|---|
-| `src.chunk(address)` | `GET /chunks/<address>`: a SOC, or a content-addressed chunk of a file's tree | the bytes, or `null` when the node says it does not have it |
-| `src.bytes(reference, maxLength)` | `GET /bytes/<reference>`, the answer cut off past `maxLength` | the bytes, or `null` |
+| `src.chunk(address, kind)` | `GET /chunks/<address>`: a SOC, or a content-addressed chunk of a file's tree; `kind` is `'cac'` when the reader knows it wants a file's chunk (a hint: Freedom's transport then spends one request, not two; HTTP ignores it) | the bytes, or `null` when the node says it does not have it |
+| `src.bytes(reference, length)` | `GET /bytes/<reference>`: a file whose size the reader knows, `length` (from the record that names it, or from the file's root chunk, read first and checked); `src` may refuse an answer longer than that, or reserve that many bytes in its budget | the bytes, or `null` |
 
 `address` and `reference` are 32 bytes (`Uint8Array`). Nothing `src` returns is trusted:
 every chunk is checked against the address and owner it was asked for, every file against
@@ -73,8 +73,8 @@ its reference, before anything in it is used. So `src` may serve from any cache,
 included, without weakening a check: the cache the app plan lists for files and index
 records can sit inside `src`. A rejected answer throws `VerifyError` (the node, or the
 cache, served something else), never `Missing`. `lc1.mjs`'s `readObject` throws a plain
-`Error` for a file that is not the one its record names today; part 2 makes that a
-`VerifyError` too.
+`Error` for a file that is not the one its record names before part 2; since part 2 it
+throws `VerifyError` too (`swarm.mjs`, shared by every reader).
 
 A read that times out or fails is `src`'s to retry or to throw; the readers do not retry,
 and pass what `src` throws on unchanged.
@@ -83,10 +83,11 @@ and pass what `src` throws on unchanged.
 
 | Error | Meaning | The page |
 |---|---|---|
-| `Missing` (`lc1.mjs`'s) | from `trust()`: nothing within reach is published yet. From any other read: a record or file known to exist (a record already read names it) that `src` did not return; a gateway's 404 says little about absence | from `trust()`: "not published yet", `sync()` again later. Otherwise: "not available from this node", retry, or another node |
+| `Missing` (`swarm.mjs`'s, re-exported by `lc1.mjs` and `blocks1.mjs`) | from `trust()`: nothing within reach is published yet. From any other read: a record or file known to exist (a record already read names it) that `src` did not return; a gateway's 404 says little about absence | from `trust()`: "not published yet", `sync()` again later. Otherwise: "not available from this node", retry, or another node |
 | `VerifyError` (`e2s.mjs`'s) | something did not verify: a forged or corrupt record, or a record that contradicts the chain | an error naming the object; never shows the data |
 | `OutOfWindow` (new, `blocks1.mjs`) | a block before the dataset's first block, or after the trusted one | the range, without reading |
 | `StaleSummaries` (new, `blocks1.mjs`), with its `period` | the block's period record is out (or the dataset ended in that period), the light client's finalized period is past it, but the `summaries` given do not list it, or none were given | `checkSummaries` on the same `synced` (its list then reaches the period), hand the roots over with `trusted.summaries(roots)` (or to `trust`), and retry; the reader does not walk across a period whose record is out, `recent()` included |
+| `FileTooLarge` (`swarm.mjs`) | a file larger than an object of its kind can be, its size proven by its root chunk before anything else of it is read: a dataset bug, not a forged answer. (An error `src` throws for an answer longer than it asked for is the node's, under "anything else") | an error naming the object; another node gives the same |
 | anything else | what `src` threw (a timeout, say), a bug, or the module trapped (`E2S` refuses further calls) | `src`'s errors as the app's queue defines them; otherwise reload |
 
 ### Values
@@ -129,7 +130,11 @@ the same `Trusted` starts from; `trusted.summaries(roots)` hands it newer
 `blockSummaryRoots` (after a `StaleSummaries`) and keeps its walks. Headers verified against
 another `Trusted` are not used, as `docs/blocks1.md` (step 4) says: a newer `F_k` walks
 again, from its own block. A `Trusted` lives in memory only: after a reload the app makes a
-new one, and its walks start over. The app's `headers` store is a cache of shown values,
+new one, and its walks start over. Its headers are held in the module: `trusted.drop()`
+frees them once the app has moved on to a newer one (each `trust()` makes a new `Trusted`).
+A `Trusted` serves only the `Blocks1` that made it (`TypeError` otherwise). `header()` takes
+a third argument, the header record's payload when the caller has read it already;
+`recent()` uses it, and an app leaves it out. The app's `headers` store is a cache of shown values,
 not a start for a walk.
 
 Anchors: kind 3 (`historical_summaries`, Capella onwards) only. blocks1 publishes no records
@@ -139,7 +144,8 @@ of kinds 1 and 2 yet; when it does, `trust` takes their roots too.
 transactionsRoot, receiptsRoot, withdrawalsRoot, logsBloom, difficulty, mixHash, nonce,
 gasLimit, gasUsed,
 baseFeePerGas, blobGasUsed, excessBlobGas, parentBeaconBlockRoot, requestsHash,
-extraData, by, bodyRef, receiptsRef, rlp }`, with `by` `'period'` or `'walk'` and fields a
+extraData, by, bodyRef, receiptsRef, slot, period, rlp }`, `slot` and `period` the beacon
+slot and sync-committee period of its timestamp, with `by` `'period'` or `'walk'` and fields a
 block does not have `null`.
 
 `Body`: `{ transactions: Tx[], withdrawals: [{ index, validatorIndex, address, amount }],
@@ -147,7 +153,7 @@ ommers: number, file }`, `amount` in gwei as `bigint`.
 
 `Tx`: `{ hash, index, type, from, to, nonce, value, gasLimit, gasPrice, maxFeePerGas,
 maxPriorityFeePerGas, maxFeePerBlobGas, input, accessList, blobVersionedHashes,
-authorizations, raw }`. `to` is `null` for a contract creation; fields of other types
+authorizations, chainId, raw }`, `chainId` (`bigint`) for the types that carry one. `to` is `null` for a contract creation; fields of other types
 `null`. `authorizations`: `[{ chainId, address, nonce, authority }]`, `authority`
 recovered (`null` for an invalid signature, which the chain skips). `raw` is the EIP-2718
 encoding, whose keccak256 is `hash`.
@@ -155,7 +161,8 @@ encoding, whose keccak256 is `hash`.
 `Receipts`: `{ receipts: Receipt[], file }`.
 
 `Receipt`: `{ index, status, cumulativeGasUsed, gasUsed, effectiveGasPrice, blobGasUsed,
-contractAddress, logs: [{ index, address, topics, data }] }`, `index` of a log within the
+contractAddress, root, logs: [{ index, address, topics, data }] }`, `status` `null` and
+`root` the post-state root before Byzantium (else `root` `null`), `index` of a log within the
 block. blocks1's lean receipts (`docs/blocks1.md`) carry no bloom: it is rebuilt.
 
 ## tx1: `Tx1`
@@ -201,15 +208,17 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
 
 - blocks1: `blocks1_identifier` (kind and key → identifier), `blocks1_origin`,
   `blocks1_header` (a header record's verified SOC payload → `Header` fields, its file
-  references, slot and period), `blocks1_group` (a group file → its headers, checked in
-  order), `blocks1_period`, `blocks1_end`, `blocks1_entry_leaf` (slot → the proofs-file
-  leaf and offset), `blocks1_check_end` (end record, its last header, its period record,
-  the leaf, the summaries → the window's last block, or stale), `blocks1_body` (header
-  RLP, body file → `Body`, the class adding `file`, a copy), `blocks1_receipts` (header RLP, body file, receipts file →
-  `Receipt[]`, both files checked against the header; the class adds `file`, a copy). The reader's state behind a `Trusted`, as a handle: `b1_trust`,
-  `b1_summaries`, `b1_route` (period path, walk, stale or out of window), `b1_check_period`,
-  `b1_walk` (the next group or header record to read, or done), `b1_feed_group`,
-  `b1_feed_header`, `b1_drop`.
+  references, slot and period), `blocks1_group` (a group record → its first block, count
+  and file reference; `b1_feed_group` checks the file), `blocks1_period`, `blocks1_end`,
+  `blocks1_entry_leaf` (slot → the index of the proofs-file leaf that holds its entry),
+  `blocks1_check_end` (end record, its last header, its period record, the leaf, the
+  summaries → the window's last block, or stale), `blocks1_body` (header RLP, body file →
+  `Body`, the class adding `file`, a copy), `blocks1_receipts` (header RLP, body file,
+  receipts file → `Receipt[]`, both files checked against the header; the class adds
+  `file`, a copy). The reader's state behind a `Trusted`, as a handle: `b1_trust`,
+  `b1_summaries`, `b1_route` (period path, walk, stale or out of window),
+  `b1_check_period`, `b1_walk` (the next group or header record to read, or done),
+  `b1_feed_group`, `b1_feed_header`, `b1_drop`.
 - files: `file_descend` (one chunk of a file's tree → the child for an offset), so a leaf
   of the proofs file is read without the whole file.
 - tx1: `tx1_identifier`, `tx1_record` (origin, head, slice, bucket), `tx1_slices` (head →
@@ -223,5 +232,7 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   `blockNumber` (null in the Gloas shape) and `blockHash`, whether or not the record moved
   the store.
 
-Sizes, measured once part 2 builds: M7a's module is 420 KB raw; alloy-consensus and the
-codecs are expected to add 150 to 300 KB.
+Sizes, measured with part 2 (2026-12-05, the `wasm` profile): 799 KB raw, 270 KB gzip -9,
+against M7a's 420 KB and 151 KB: alloy-consensus, the transaction types and the receipt and
+body codecs add about 370 KB raw. Trimming (`opt-level = "s"`, `wasm-opt`) is open, as in
+[wasm-verifier.md](wasm-verifier.md), *Size and speed*.

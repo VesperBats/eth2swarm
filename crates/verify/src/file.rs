@@ -188,6 +188,31 @@ pub fn checked_chunk(wire: &[u8], address: &B256, expected: Option<u64>) -> Resu
     Ok((span, payload.to_vec()))
 }
 
+/// One step down a file's tree towards the byte at `offset` (within the chunk's span): from a
+/// chunk checked with [`checked_chunk`] (its `span` and `payload`), the child to read next,
+/// its span and the offset within it; `None` at a leaf. An offset past the span is refused.
+pub fn descend(span: u64, payload: &[u8], offset: u64) -> Result<Option<(B256, u64, u64)>> {
+    ensure!(
+        offset < span.max(1),
+        "byte {offset} of a chunk spanning {span}"
+    );
+    if span <= CHUNK_SIZE as u64 {
+        return Ok(None);
+    }
+    let cap = child_cap(span);
+    let k = (offset / cap) as usize;
+    ensure!(
+        payload.len() >= 32 * (k + 1),
+        "intermediate chunk too short"
+    );
+    let address = B256::from_slice(&payload[32 * k..32 * k + 32]);
+    Ok(Some((
+        address,
+        child_spans(span)[k],
+        offset - k as u64 * cap,
+    )))
+}
+
 /// Bytes each child of an intermediate chunk of `span` bytes covers: the largest power of 128
 /// leaves below the span (every child but the last covers exactly that).
 pub fn child_cap(span: u64) -> u64 {

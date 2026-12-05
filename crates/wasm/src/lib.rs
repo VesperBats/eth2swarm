@@ -20,7 +20,7 @@ use std::collections::HashMap;
 
 use ethswarm_verify::alloy_primitives::{Address, B256, keccak256};
 use ethswarm_verify::chain::ChainSpec;
-use ethswarm_verify::file::{checked_chunk, file_reference};
+use ethswarm_verify::file::{checked_chunk, descend, file_reference};
 use ethswarm_verify::lc1::record::{Kind, Object, Record, SummariesProof, identifier, object_max};
 use ethswarm_verify::lc1::verify::{Finality, Verifier};
 use ethswarm_verify::soc;
@@ -116,6 +116,8 @@ fn finality_json(f: &Finality) -> Value {
         "signatureSlot": f.signature_slot,
         "finalizedSlot": f.finalized.slot,
         "finalizedRoot": f.finalized_root.to_string(),
+        "blockNumber": f.finalized_execution.0,
+        "blockHash": f.finalized_execution.1.to_string(),
         "advanced": f.advanced,
     })
 }
@@ -257,6 +259,39 @@ pub unsafe extern "C" fn checked_file_chunk(
         let mut out = span.to_le_bytes().to_vec();
         out.extend(payload);
         Ok(out)
+    })())
+}
+
+/// One step down a file's tree towards the byte at `offset`: checks the chunk as
+/// [`checked_file_chunk`] does, then returns `0 ‖ payload` at a leaf, or `1 ‖ child address
+/// (32) ‖ child span (u64 LE) ‖ offset within the child (u64 LE)`.
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn file_descend(
+    wire: *const u8,
+    wire_len: usize,
+    address: *const u8,
+    expected_span: u64,
+    offset: u64,
+) -> i32 {
+    finish((|| {
+        // SAFETY: the caller's inputs.
+        let wire = unsafe { input(wire, wire_len) };
+        let address = B256::from(unsafe { fixed::<32>(address) }?);
+        let expected = (expected_span != u64::MAX).then_some(expected_span);
+        let (span, payload) = checked_chunk(wire, &address, expected)?;
+        Ok(match descend(span, &payload, offset)? {
+            None => [&[0u8][..], &payload].concat(),
+            Some((child, s, o)) => {
+                let mut out = vec![1u8];
+                out.extend(child.as_slice());
+                out.extend(s.to_le_bytes());
+                out.extend(o.to_le_bytes());
+                out
+            }
+        })
     })())
 }
 
@@ -412,7 +447,8 @@ pub unsafe extern "C" fn lc_apply_update(h: u32, period: u64, ptr: *const u8, le
 /// Applies `finality:<epoch>`'s object (SSZ `LightClientFinalityUpdate`) read at the
 /// clock slot `now_slot`: refused unless attested in `epoch` or later and not after
 /// `now_slot`. Returns JSON: `attestedSlot`, `signatureSlot`, `finalizedSlot`,
-/// `finalizedRoot`, `advanced`.
+/// `finalizedRoot`, the finalized header's execution block `blockNumber` (null in the Gloas
+/// shape) and `blockHash`, and `advanced`.
 ///
 /// # Safety
 /// See the module's calling convention.
@@ -432,8 +468,9 @@ pub unsafe extern "C" fn lc_apply_finality(
 }
 
 /// Checks `summaries:<period>`'s object and applies the finality update inside. Returns
-/// JSON: the finality fields as [`lc_apply_finality`], and `summaries`, the number of
-/// entries (closed periods since Capella).
+/// JSON: the finality fields as [`lc_apply_finality`], `summaries`, the number of
+/// entries (closed periods since Capella), and `blockSummaryRoots`, their
+/// `block_summary_root`s in order.
 ///
 /// # Safety
 /// See the module's calling convention.
@@ -451,9 +488,18 @@ pub unsafe extern "C" fn lc_check_summaries(
         let f = v.check_summaries(period, &proof)?;
         let mut j = finality_json(&f);
         j["summaries"] = proof.summaries.len().into();
+        // What blocks1 checks a closed period's entries against (`b1_summaries`).
+        j["blockSummaryRoots"] = proof
+            .summaries
+            .iter()
+            .map(|(block, _)| block.to_string())
+            .collect::<Vec<_>>()
+            .into();
         json_out(j)
     }))
 }
+
+pub mod blocks1;
 
 #[cfg(test)]
 mod tests;

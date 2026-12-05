@@ -2,6 +2,9 @@
 //! from its period record and `historical_summaries`, or by walking parent hashes from a
 //! finalized header the light client verified; then its body and receipts against it.
 //!
+//! The decisions and checks are `ethswarm_verify::blocks1::read`'s, which the browser's
+//! wasm module runs too; this module does the reads they ask for.
+//!
 //! The reader never probes: it reads a period or group record only once a record put after
 //! it is known to exist (a header record of a later period or group, or the end record). One
 //! read rests on less: the origin, read with the trusted block's header record. The origin is
@@ -11,72 +14,43 @@
 //!
 //! Every header a walk verifies against a [`Trusted`] is kept in it (number, hash and parent
 //! hash), the whole group file once its last header is tied to the chain, and a later walk
-//! against it starts from the nearest one above its block instead of from the trusted block:
-//! verifying the newest blocks one by one walks each block once per `Trusted` (a new one, for
-//! a newer finalized block, walks again). A kept header was checked along the chain to the
-//! trusted block; one is never taken from another `Trusted`. Blocks proven by their period
-//! record are not kept: no walk can start from them, since a walk of a kind 3 block stays
-//! above the periods whose records are known (older eras, kinds 1 and 2, are not published
-//! yet; when they are, their walk will want those as starts).
+//! against it starts from the nearest one above its block instead of from the trusted block.
+//! A kept header was checked along the chain to the trusted block; one is never taken from
+//! another `Trusted`. Blocks proven by their period record are not kept.
 
-use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use alloy::consensus::{Header, ReceiptEnvelope};
-use alloy::primitives::{Address, B256, keccak256};
-use alloy::rlp::Decodable;
-use anyhow::{Context, Result, ensure};
+use alloy::primitives::{Address, B256};
+use anyhow::{Context, Result, bail, ensure};
+use ethswarm_verify::blocks1::read::{self as check, Need, Route};
 
-use super::beacon::{BeaconEras, ENTRY_SIZE, Entry, SLOTS_PER_PERIOD};
+use super::beacon::{BeaconEras, SLOTS_PER_PERIOD};
 use super::layout::{
-    Anchor, EndRecord, GROUP_BLOCKS, GroupRecord, HeaderRecord, OriginRecord, PeriodRecord, end_id,
-    group_id, header_id, origin_id, period_id,
+    EndRecord, GroupRecord, HeaderRecord, OriginRecord, PeriodRecord, end_id, group_id, header_id,
+    origin_id, period_id,
 };
 use super::receipts;
 use crate::chain::{Body, check_body};
-use crate::swarm::bmt::CHUNK_SIZE;
 use crate::swarm::file::{ChunkSource, read_leaf, read_leaves};
 use crate::swarm::soc::{self, soc_address};
 
 /// The largest body, receipts or group file read whole.
 const MAX_FILE: u64 = 64 << 20;
 
-/// What the light client (`lc1`) has verified, which every check ends at, with what the
-/// reader learned of the dataset from it. Made by [`Reader::trusted`], which reads the
-/// trusted block's header record and the origin once for every block verified against it.
-pub struct Trusted<'a> {
-    /// A verified block blocks1 holds, by number and hash: a finalized block the light client
-    /// verified (`F_k` of `docs/blocks1.md`, *No head record*), or the last block of an ended
-    /// dataset ([`Reader::ended`]).
-    finalized: (u64, B256),
-    /// The parent hash its header names: where a walk from it goes on.
-    finalized_parent: B256,
-    /// `block_summary_root` of every `historical_summaries` entry, from Capella's period on.
-    block_summary_roots: &'a [B256],
-    /// Every period up to this one has its record out (`None`: none known yet).
-    periods_known: Option<u64>,
-    /// The dataset's first block.
-    first_block: u64,
-    /// Headers verified against this one: number → (hash, parent hash).
-    verified: Mutex<BTreeMap<u64, (B256, B256)>>,
+/// What the light client (`lc1`) has verified, which every check ends at, with the headers
+/// verified against it. Made by [`Reader::trusted`], which reads the trusted block's header
+/// record and the origin once for every block verified against it.
+pub struct Trusted {
+    inner: Mutex<check::Trusted>,
     /// The dataset it was read from: a `Trusted` serves only the reader that made it.
     owner: Address,
     chain_id: u64,
 }
 
-/// The most headers a [`Trusted`] keeps (a week of blocks is about 50,400); past it, the lowest
-/// go first, so a walk that goes below them keeps its upper headers until the bound and loses
-/// its lowest, and a later walk down there starts again from the lowest one still kept.
-const VERIFIED_MAX: usize = 1 << 16;
-
-impl Trusted<'_> {
-    /// Keeps a header verified against this one.
-    fn keep(&self, n: u64, hash: B256, parent: B256) {
-        let mut v = self.verified.lock().expect("not poisoned");
-        v.insert(n, (hash, parent));
-        while v.len() > VERIFIED_MAX {
-            v.pop_first();
-        }
+impl Trusted {
+    fn with<T>(&self, f: impl FnOnce(&mut check::Trusted) -> T) -> T {
+        f(&mut self.inner.lock().expect("not poisoned"))
     }
 }
 
@@ -143,69 +117,44 @@ impl<S: ChunkSource> Reader<S> {
         )
     }
 
+    async fn record_payload(&self, n: u64) -> Result<Vec<u8>> {
+        self.soc(header_id(self.chain_id, n))
+            .await
+            .with_context(|| format!("reading header record {n}"))
+    }
+
     /// Header record `n`, decoded and checked to hold block `n` under the anchor its era
     /// needs. Not yet tied to the chain: that is [`Reader::verify`]'s.
     pub async fn record(&self, n: u64) -> Result<(HeaderRecord, Header, B256)> {
-        let rec = HeaderRecord::decode(
-            &self
-                .soc(header_id(self.chain_id, n))
-                .await
-                .with_context(|| format!("reading header record {n}"))?,
-            n,
-        )?;
-        let anchor = self.eras.anchor_for(n, rec.header.timestamp)?;
-        ensure!(
-            rec.anchor == anchor,
-            "header record {n} names anchor {:?}, its era's is {anchor:?}",
-            rec.anchor
-        );
-        let hash = rec.hash();
+        let (rec, hash) = check::header_record(&self.eras, n, &self.record_payload(n).await?)?;
         let header = rec.header.clone();
         Ok((rec, header, hash))
-    }
-
-    fn period_of(&self, header: &Header) -> Result<u64> {
-        Ok(self.eras.slot_of(header.timestamp)? / SLOTS_PER_PERIOD)
     }
 
     /// What every check against `finalized` ends at: a block the light client verified that
     /// the dataset holds, or `ended` the last block [`Reader::ended`] verified. Reads its header
     /// record, checked against the hash, and the origin, once.
-    pub async fn trusted<'a>(
+    pub async fn trusted(
         &self,
         finalized: (u64, B256),
         ended: bool,
-        block_summary_roots: &'a [B256],
-    ) -> Result<Trusted<'a>> {
-        let (_, header, hash) = self.record(finalized.0).await.with_context(|| {
+        block_summary_roots: &[B256],
+    ) -> Result<Trusted> {
+        let payload = self.record_payload(finalized.0).await.with_context(|| {
             format!(
                 "block {}, which checks end at, is not in blocks1 (yet)",
                 finalized.0
             )
         })?;
-        ensure!(
-            hash == finalized.1,
-            "header record {} hashes to {hash}, the trusted hash is {}",
-            finalized.0,
-            finalized.1
-        );
-        // A period's record is put before the header record of the next period's first block,
-        // and before the end record: every period before the trusted block's has its record,
-        // and the trusted block's own once the dataset has ended.
-        let at = self.period_of(&header)?;
-        let periods_known = if ended { Some(at) } else { at.checked_sub(1) };
-        let trusted = Trusted {
-            finalized,
-            finalized_parent: header.parent_hash,
-            block_summary_roots,
-            periods_known,
-            first_block: self.origin().await?.first_block,
-            verified: Mutex::default(),
+        let first_block = self.origin().await?.first_block;
+        let mut inner =
+            check::Trusted::new(self.eras.clone(), finalized, &payload, ended, first_block)?;
+        inner.set_summaries(block_summary_roots.to_vec());
+        Ok(Trusted {
+            inner: Mutex::new(inner),
             owner: self.owner,
             chain_id: self.chain_id,
-        };
-        trusted.keep(finalized.0, hash, header.parent_hash);
-        Ok(trusted)
+        })
     }
 
     /// An ended dataset's last block, verified through its last period's record, which the
@@ -220,70 +169,73 @@ impl<S: ChunkSource> Reader<S> {
             .await
             .context("reading the end record")?;
         let end = EndRecord::decode(&raw)?;
-        let (_, header, hash) = self.record(end.last_block).await?;
-        let period = self.period_of(&header)?;
+        let header = self.record_payload(end.last_block).await?;
+        let (rec, _) = check::header_record(&self.eras, end.last_block, &header)?;
+        let slot = self.eras.slot_of(rec.header.timestamp)?;
+        let period = slot / SLOTS_PER_PERIOD;
         ensure!(
             period == end.last_period,
             "the end record names period {} for block {}, which is in period {period}",
             end.last_period,
             end.last_block
         );
-        let root = period
+        // Not listed yet: no need to read the period record to say so. Before Capella no
+        // summaries ever list it.
+        let index = period
             .checked_sub(self.eras.capella_period)
-            .and_then(|i| block_summary_roots.get(i as usize))
             .with_context(|| {
                 format!(
-                    "the dataset ended in period {period}, which the light client does not \
-                     list as closed yet: try again later"
+                    "the dataset ended in period {period}, before Capella: no summaries list it"
                 )
             })?;
-        let slot = self.eras.slot_of(header.timestamp)?;
-        let (rec, leaf) = self.period_entry(period, slot).await?;
-        self.check_entry(&rec, &leaf, end.last_block, &hash, slot, root)?;
-        end.check(&rec, hash)?;
-        Ok((end.last_block, hash))
+        let listed = (index as usize) < block_summary_roots.len();
+        ensure!(
+            listed,
+            "the dataset ended in period {period}, which the light client does not list as \
+             closed yet: try again later"
+        );
+        let (period_rec, leaf) = self.period_entry(period, slot).await?;
+        check::check_end(
+            &self.eras,
+            &end,
+            &header,
+            &period_rec,
+            &leaf,
+            block_summary_roots,
+        )?
+        .with_context(|| {
+            format!(
+                "the dataset ended in period {period}, which the light client does not \
+                 list as closed yet: try again later"
+            )
+        })
     }
 
     /// Block `n`'s header, verified: by its period record if its period is closed and the
     /// record exists, else by walking parent hashes from the finalized block.
-    pub async fn verify(&self, n: u64, trusted: &Trusted<'_>) -> Result<Verified> {
-        let (finalized, _) = trusted.finalized;
+    pub async fn verify(&self, n: u64, trusted: &Trusted) -> Result<Verified> {
         ensure!(
             (trusted.owner, trusted.chain_id) == (self.owner, self.chain_id),
             "a Trusted made by the reader of owner {} on chain {}",
             trusted.owner,
             trusted.chain_id
         );
+        let (finalized, first_block) = trusted.with(|t| (t.finalized().0, t.first_block()));
         ensure!(
             n <= finalized,
             "block {n} is after the finalized block {finalized}"
         );
         ensure!(
-            n >= trusted.first_block,
-            "block {n} is before the dataset's first block {}",
-            trusted.first_block
+            n >= first_block,
+            "block {n} is before the dataset's first block {first_block}"
         );
         let (record, header, hash) = self.record(n).await?;
-        if record.anchor == Anchor::HistoricalSummaries {
-            let slot = self.eras.slot_of(header.timestamp)?;
-            let period = slot / SLOTS_PER_PERIOD;
-            if trusted.periods_known.is_some_and(|k| period <= k) {
+        match trusted.with(|t| t.route(n, &record))? {
+            Route::Period { period, slot, .. } => {
                 // Its record is known to exist: a record or proof that is missing, or does
-                // not hold, is a failure, not a reason to walk; and the walk would cross
-                // periods whose records are out, which it never does.
-                let index = period - self.eras.capella_period;
-                let root = trusted
-                    .block_summary_roots
-                    .get(index as usize)
-                    .with_context(|| {
-                        format!(
-                            "block {n}'s period {period} is not closed for the light client \
-                             yet, though its record is out: try again with newer \
-                             historical_summaries"
-                        )
-                    })?;
+                // not hold, is a failure, not a reason to walk.
                 let (rec, leaf) = self.period_entry(period, slot).await?;
-                self.check_entry(&rec, &leaf, n, &hash, slot, root)?;
+                trusted.with(|t| t.check_period(&record, &hash, &rec, &leaf))?;
                 return Ok(Verified {
                     hash,
                     header,
@@ -291,9 +243,27 @@ impl<S: ChunkSource> Reader<S> {
                     by: By::Period,
                 });
             }
+            Route::StaleSummaries { period } => bail!(
+                "block {n}'s period {period} is not closed for the light client yet, though \
+                 its record is out: try again with newer historical_summaries"
+            ),
+            Route::OutOfWindow => bail!("block {n} is outside the dataset's window"),
+            Route::Walk => {}
         }
-        self.walk(trusted, n, hash).await?;
-        trusted.keep(n, hash, header.parent_hash);
+        loop {
+            match trusted.with(|t| t.walk(n, hash, header.parent_hash))? {
+                Need::Done => break,
+                Need::Group(g) => {
+                    let rec = GroupRecord::decode(&self.soc(group_id(self.chain_id, g)).await?, g)?;
+                    let file = self.file(rec.headers_ref).await?;
+                    trusted.with(|t| t.feed_group(g, &rec, &file))?;
+                }
+                Need::Header(m) => {
+                    let payload = self.record_payload(m).await?;
+                    trusted.with(|t| t.feed_header(m, &payload))?;
+                }
+            }
+        }
         Ok(Verified {
             hash,
             header,
@@ -306,166 +276,16 @@ impl<S: ChunkSource> Reader<S> {
     /// retrieval only, nothing verified.
     async fn period_entry(&self, period: u64, slot: u64) -> Result<(PeriodRecord, Vec<u8>)> {
         let rec = PeriodRecord::decode(&self.soc(period_id(self.chain_id, period)).await?, period)?;
-        let offset = (slot % SLOTS_PER_PERIOD) as usize * ENTRY_SIZE;
-        let leaf = read_leaf(&self.src, rec.proofs_ref, (offset / CHUNK_SIZE) as u64)
+        let leaf = read_leaf(&self.src, rec.proofs_ref, check::entry_leaf(slot).0)
             .await
             .with_context(|| format!("period {period} proofs"))?;
         Ok((rec, leaf))
     }
 
-    fn check_entry(
-        &self,
-        rec: &PeriodRecord,
-        leaf: &[u8],
-        n: u64,
-        hash: &B256,
-        slot: u64,
-        block_summary_root: &B256,
-    ) -> Result<()> {
-        ensure!(
-            rec.anchor == Anchor::HistoricalSummaries,
-            "period {} names anchor {:?}, its era's is historical summaries",
-            rec.period,
-            rec.anchor
-        );
-        ensure!(
-            (rec.first_block..=rec.last_block).contains(&n),
-            "period {} holds blocks {} to {}, not {n}",
-            rec.period,
-            rec.first_block,
-            rec.last_block
-        );
-        let at = (slot % SLOTS_PER_PERIOD) as usize * ENTRY_SIZE % CHUNK_SIZE;
-        ensure!(
-            leaf.len() >= at + ENTRY_SIZE,
-            "period {} proofs file too short",
-            rec.period
-        );
-        let fork = self
-            .eras
-            .fork_at(slot)
-            .with_context(|| format!("slot {slot} before Bellatrix"))?;
-        let entry = Entry::decode(&leaf[at..at + ENTRY_SIZE], rec.anchor, fork)?
-            .with_context(|| format!("period {} has no entry for slot {slot}", rec.period))?;
-        entry
-            .verify_summaries(hash, slot, fork, block_summary_root)
-            .with_context(|| format!("block {n}"))
-    }
-
-    /// Checks that block `n` (between the dataset's first block and the trusted one) is
-    /// `want`, walking parent hashes back from the nearest verified header above it (the
-    /// trusted block at the latest), through group files where the group is complete and
-    /// header records elsewhere. Every header passed is kept as verified.
-    async fn walk(&self, trusted: &Trusted<'_>, n: u64, want: B256) -> Result<()> {
-        let (top, top_hash) = trusted.finalized;
-        ensure!(
-            (trusted.first_block..=top).contains(&n),
-            "a walk from block {top} back to {n}"
-        );
-        let start = trusted
-            .verified
-            .lock()
-            .expect("not poisoned")
-            .range(n..=top)
-            .next()
-            .map(|(m, (h, p))| (*m, *h, *p));
-        let (mut at, mut hash, mut parent) =
-            start.unwrap_or((top, top_hash, trusted.finalized_parent));
-        while at > n {
-            let before = at - 1;
-            let group = before / GROUP_BLOCKS;
-            // A group's record is put before the header record of the next group's first
-            // block, so it exists once the walk stands on a later group: no probe.
-            let headers = if (group + 1) * GROUP_BLOCKS <= at {
-                Some(self.group_headers(group).await?)
-            } else {
-                None
-            };
-            match headers {
-                Some(hs) => {
-                    // Oldest first, each one the parent of the next (`group_headers`): once the
-                    // last is the parent of block `at`, every header of the file is verified,
-                    // and all are kept, those below `n` too.
-                    let (last, last_hash) = hs.last().context("an empty group file")?;
-                    ensure!(
-                        *last_hash == parent,
-                        "group {group}: block {} hashes to {last_hash}, its child names {parent}",
-                        last.number
-                    );
-                    for (h, h_hash) in &hs {
-                        trusted.keep(h.number, *h_hash, h.parent_hash);
-                    }
-                    let (h, h_hash) = &hs[n.saturating_sub(hs[0].0.number) as usize];
-                    (at, hash, parent) = (h.number, *h_hash, h.parent_hash);
-                }
-                // Block `n`'s own record is the caller's: compared, not read again.
-                None if before == n => (at, hash) = (n, parent),
-                None => {
-                    let (_, header, h) = self.record(before).await?;
-                    ensure!(
-                        h == parent,
-                        "header record {before} hashes to {h}, its child names {parent}"
-                    );
-                    (at, hash, parent) = (before, h, header.parent_hash);
-                    trusted.keep(at, hash, parent);
-                }
-            }
-        }
-        ensure!(
-            hash == want,
-            "block {n}: header record hashes to {want}, the chain from the finalized block \
-             says {hash}"
-        );
-        Ok(())
-    }
-
-    /// The headers of group `group`, oldest first, with their hashes; numbered as the record
-    /// says, and each the parent of the next.
-    async fn group_headers(&self, group: u64) -> Result<Vec<(Header, B256)>> {
-        let rec = GroupRecord::decode(&self.soc(group_id(self.chain_id, group)).await?, group)?;
-        let file = self.file(rec.headers_ref).await?;
-        let mut buf = file.as_slice();
-        let mut out: Vec<(Header, B256)> = Vec::with_capacity(rec.count as usize);
-        while !buf.is_empty() {
-            let start = buf;
-            let h = Header::decode(&mut buf).context("group file: a header")?;
-            let rlp = &start[..start.len() - buf.len()];
-            let hash = keccak256(rlp);
-            ensure!(
-                alloy::rlp::encode(&h) == rlp,
-                "group {group}: header {} not in canonical RLP",
-                h.number
-            );
-            let expected = rec.first_block + out.len() as u64;
-            ensure!(
-                h.number == expected,
-                "group {group}: block {} where {expected} belongs",
-                h.number
-            );
-            if let Some((_, prev)) = out.last() {
-                ensure!(
-                    h.parent_hash == *prev,
-                    "group {group}: block {} does not follow",
-                    h.number
-                );
-            }
-            out.push((h, hash));
-        }
-        ensure!(
-            out.len() == rec.count as usize,
-            "group {group}: {} headers, its record says {}",
-            out.len(),
-            rec.count
-        );
-        Ok(out)
-    }
-
     /// The body of a verified block, checked against its header.
     pub async fn body(&self, v: &Verified) -> Result<Body> {
         let data = self.file(v.record.body_ref).await?;
-        let mut buf = data.as_slice();
-        let body = Body::decode(&mut buf).context("decoding the body")?;
-        ensure!(buf.is_empty(), "{} bytes after the body", buf.len());
+        let body = ethswarm_verify::blocks1::body::decode_body(&data)?;
         check_body(&v.header, &body)?;
         Ok(body)
     }
@@ -480,13 +300,16 @@ impl<S: ChunkSource> Reader<S> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::beacon::Entry;
     use super::super::beacon::{Fork, VectorTree, branch_root};
+    use super::super::layout::GROUP_BLOCKS;
     use super::super::publish::tests::{SLOT0, block};
     use super::super::publish::{Planned, Publisher, State};
     use super::*;
+    use alloy::primitives::keccak256;
     use alloy::signers::local::PrivateKeySigner;
     use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     /// Chunks in memory, as a node serves them.
     #[derive(Clone, Default)]
@@ -598,6 +421,36 @@ mod tests {
         store.put(signer, planned);
         hashes.push(h.hash_slow());
         root
+    }
+
+    /// With room for a few headers only, a walk still ends: the cache evicts from above,
+    /// never the header the walk stands on.
+    #[tokio::test]
+    async fn a_walk_ends_with_a_full_cache() {
+        let (store, signer, hashes, _) = chain();
+        let r = reader(&store, &signer);
+        let top = (FIRST + 199, hashes[199]);
+        // Below 66 (a group, the trusted block and one more) a limit is raised to 66.
+        for limit in [66, 70, 200] {
+            let trusted = r.trusted(top, false, &[]).await.unwrap();
+            trusted.inner.lock().unwrap().set_limit(limit);
+            // Down, and then back up into a group above everything else kept.
+            for n in [
+                FIRST + 150,
+                FIRST + 40,
+                FIRST,
+                FIRST + 190,
+                FIRST + 150,
+                FIRST + 60,
+            ] {
+                let v = r.verify(n, &trusted).await.unwrap();
+                assert_eq!(
+                    v.hash,
+                    hashes[(n - FIRST) as usize],
+                    "limit {limit}, block {n}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -772,6 +625,15 @@ mod tests {
         store.put(&signer, p.end(&next).unwrap());
 
         // Not usable until the light client lists the last period as closed.
+        // Summaries that do not list the period yet: said before the period record is read.
+        let gone = Store(Arc::new(Mutex::new(store.0.lock().unwrap().clone())));
+        gone.remove_soc(signer.address(), period_id(1, 1_700));
+        let err = reader(&gone, &signer)
+            .ended(&summaries[..summaries.len() - 1])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("try again later"), "{err}");
         assert!(r.ended(&summaries[..summaries.len() - 1]).await.is_err());
         let last = r.ended(&summaries).await.unwrap();
         assert_eq!(last, (FIRST + 199, hashes[199]));
@@ -781,5 +643,83 @@ mod tests {
             assert_eq!((v.hash, v.by), (hashes[i as usize], By::Period));
         }
         assert!(r.verify(FIRST + 200, &trusted).await.is_err());
+    }
+
+    fn put_chunks(m: Vec<(&B256, &Vec<u8>)>, out: &mut Vec<u8>, tag: u8) {
+        let mut m = m;
+        m.sort();
+        for (a, w) in m {
+            out.push(tag);
+            out.extend(a.as_slice());
+            out.extend((w.len() as u32).to_le_bytes());
+            out.extend(w);
+        }
+    }
+
+    /// The Node test's blocks1 (`crates/wasm/js/test/blocks1.test.mjs`): the 200 blocks of
+    /// [`chain`] (tag 0); what [`close`] adds (period 1,700's record and block 200) and what
+    /// an end after block 199 adds instead (the period record and the end record), tagged 1
+    /// for the closed chain only, 2 for the ended one only, 3 for both; each chunk `tag ‖
+    /// address ‖ length (u32 LE) ‖ wire`. Then `0xff`, the owner (20 bytes), the period's
+    /// `block_summary_root` and every block's hash (201).
+    fn node_fixture() -> Vec<u8> {
+        let (store, signer, mut hashes, p) = chain();
+        let base = store.0.lock().unwrap().clone();
+        let (entries, root) = period(&hashes);
+
+        let ended = Store::default();
+        let mut pe = p.clone();
+        let (next, _) = block(FIRST + 200, SLOT0 + SLOTS_PER_PERIOD, hashes[199]);
+        let planned = pe.period(&next, 1_700, &entries).unwrap();
+        pe.commit(planned.state.clone());
+        ended.put(&signer, planned);
+        ended.put(&signer, pe.end(&next).unwrap());
+
+        let closed = Store::default();
+        let mut po = p;
+        assert_eq!(close(&closed, &signer, &mut hashes, &mut po), root);
+
+        let (closed, ended) = (closed.0.lock().unwrap(), ended.0.lock().unwrap());
+        let mut out = Vec::new();
+        put_chunks(base.iter().collect(), &mut out, 0);
+        fn only<'a>(
+            base: &HashMap<B256, Vec<u8>>,
+            a: &'a HashMap<B256, Vec<u8>>,
+            b: &HashMap<B256, Vec<u8>>,
+        ) -> Vec<(&'a B256, &'a Vec<u8>)> {
+            a.iter()
+                .filter(|(k, _)| !base.contains_key(*k) && !b.contains_key(*k))
+                .collect()
+        }
+        put_chunks(only(&base, &closed, &ended), &mut out, 1);
+        put_chunks(only(&base, &ended, &closed), &mut out, 2);
+        put_chunks(
+            closed
+                .iter()
+                .filter(|(k, _)| !base.contains_key(*k) && ended.contains_key(*k))
+                .collect(),
+            &mut out,
+            3,
+        );
+        out.push(0xff);
+        out.extend(signer.address().as_slice());
+        out.extend(root.as_slice());
+        hashes.iter().for_each(|h| out.extend(h.as_slice()));
+        out
+    }
+
+    #[test]
+    fn the_node_fixture_is_current() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/crates/wasm/tests/blocks1-store.bin"
+        );
+        if std::env::var_os("E2S_REGENERATE").is_some() {
+            std::fs::write(path, node_fixture()).unwrap();
+        }
+        assert!(
+            std::fs::read(path).unwrap() == node_fixture(),
+            "{path} is stale: E2S_REGENERATE=1 cargo test blocks1::read"
+        );
     }
 }

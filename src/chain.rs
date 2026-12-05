@@ -1,12 +1,13 @@
 //! Reading canonical block data from an execution-layer JSON-RPC endpoint.
 
-use alloy::consensus::{BlockBody, Header, TxEnvelope};
+use alloy::consensus::Header;
 use alloy::eips::BlockId;
 use alloy::primitives::{B256, Bytes, U64, keccak256};
 use alloy::providers::Provider;
 use anyhow::{Context, Result, bail, ensure};
 
-pub type Body = BlockBody<TxEnvelope>;
+// The body type and its check against a header are shared with the browser.
+pub use ethswarm_verify::blocks1::body::{Body, check_body};
 
 /// A block in canonical (hashable) encodings.
 pub struct CanonicalBlock {
@@ -220,29 +221,6 @@ pub async fn fetch_block(provider: &impl Provider, number: u64) -> Result<Canoni
         body_rlp: alloy::rlp::encode(&b.body),
         header: b.header,
     })
-}
-
-/// Check that `body` matches the commitments in `header`.
-pub fn check_body(header: &Header, body: &Body) -> Result<()> {
-    let tx_root = alloy::consensus::proofs::calculate_transaction_root(&body.transactions);
-    ensure!(
-        tx_root == header.transactions_root,
-        "transactions root {tx_root} != header {}",
-        header.transactions_root
-    );
-    let ommers_root = body.calculate_ommers_root();
-    ensure!(
-        ommers_root == header.ommers_hash,
-        "ommers hash {ommers_root} != header {}",
-        header.ommers_hash
-    );
-    let withdrawals_root = body.calculate_withdrawals_root();
-    ensure!(
-        withdrawals_root == header.withdrawals_root,
-        "withdrawals root {withdrawals_root:?} != header {:?}",
-        header.withdrawals_root
-    );
-    Ok(())
 }
 
 /// Number of fields in the header's RLP list — identifies the fork "shape" of the header

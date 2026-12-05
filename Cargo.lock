@@ -2062,7 +2062,11 @@ dependencies = [
 name = "ethswarm-verify"
 version = "0.1.0"
 dependencies = [
+ "alloy",
+ "alloy-consensus",
+ "alloy-eips",
  "alloy-primitives",
+ "alloy-rlp",
  "alloy-trie",
  "anyhow",
  "myotis-consensus",
