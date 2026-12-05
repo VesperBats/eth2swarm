@@ -1,0 +1,165 @@
+# Explorer live updates: finalized blocks that keep coming, and the head (design)
+
+Status: **design, for the owner's decisions** (2026-12-05). Nothing below is built yet.
+
+The explorer's first data is a fixed five-day window on bee-factory (blocks
+26,526,205 to 26,562,204, ended with an end record), and only `lc1` keeps publishing.
+The owner asked (2026-12-05) about updates, and about head versus finalized blocks.
+This note covers both:
+
+- **Live finalized blocks:** blocks1, tx1 and addr1 keep following the chain after the
+  window, about 13 to 19 minutes behind the head, as the follower already does while a
+  window is open.
+- **Head blocks:** the newest blocks, about half a minute old, shown as unfinalized and
+  verified through the light client's optimistic updates. This is the blocks1 and `lc1`
+  share of the plan's M10 (*Head following*); tx1's and addr1's tip indexes stay in M10.
+
+The rolling window (M11, old data expiring with a retention length in the origin
+records) is not needed for either. It only matters once a live dataset runs longer than
+its batches or the cluster can hold, and stays a later milestone.
+
+## Part 1: live finalized blocks
+
+### A second dataset, not a reopened one
+
+The five-day blocks1 dataset ended: its end record names block 26,562,204 as the last
+block it holds (`blocks1.md`, *EndRecord*), and the follower's state says `ended`. A
+write-once record cannot be taken back, and a reader that meets it rightly stops there.
+So the live data is a **new dataset under a new owner key** (one key publishes one blocks1
+dataset per chain, `blocks1.md`, *Identifiers*), started by `ethswarm follow` without
+`--to` and without `--end`:
+
+| Dataset | Starts at | Why there |
+|---|---|---|
+| blocks1 | 26,562,205, the first block of period 1929 | the block after the old end; a period start, so its first period proof has no all-zero entries (findings of the bee-factory load, item 3) |
+| tx1, addr1 | unit 415,034 (block 26,562,176) | the unit the old indexes did not reach: they ended on the last full unit, so blocks 26,562,176 to 26,562,204 are in no index today. The new ones cover them; their blocks1 records are in the old dataset |
+
+`lc1` stays as it is: its publisher already runs under the old key, and the live datasets
+need nothing new from it.
+
+### What the app changes: datasets as segments
+
+The app config names one owner per dataset today. It becomes a list of segments, newest
+last, each with its owner and block range:
+
+```json
+"blocks1": [
+  { "owner": "0x4719…5a66", "first": 26526205, "last": 26562204 },
+  { "owner": "0x<live key>", "first": 26562205 }
+]
+```
+
+- **blocks1:** the segment whose range holds `n` serves `hdr:<n>`. A walk back over parent
+  hashes crosses from the live segment into the old one at 26,562,205 without a change: the
+  parent hash links them. The old segment's end record stays what closes it.
+- **tx1:** a hash is looked up in the newest segment first, then the older ones. A miss in
+  a segment is a verified absence (tx1's cover), so a lookup costs one extra cover per
+  segment.
+- **addr1:** an address's history is the concatenation of each segment's entries, newest
+  segment first, as the address page pages through them.
+- **Home and `F`:** unchanged. `F` comes from `lc1`; `hdr:<F>` is read in the live segment.
+
+A mainnet explorer will have the same shape (a fixed week, then a live dataset), so this
+is not a bee-factory workaround.
+
+### Running it on bee-factory
+
+- **Capacity:** the cluster holds about 8.2 M distinct chunks (two reserves,
+  `explorer-m0.md`), and each node holds 4.06 M today. A live dataset writes about 1 M
+  chunks a day (blocks1 0.52 M, tx1 0.11 M, addr1 0.34 M; the plan's table), so the cluster
+  is full in about **four days**. Past one reserve the upload rate fell to 36 to 81 chunks a
+  second in M0, still above the 12 a second a live dataset needs. Before it reaches two
+  reserves the run stops, or bee-factory is rebuilt with only the live data.
+- **Resumable:** the follower keeps its state file and writes records ahead (plan,
+  *Resume*), so a run of days survives a restart, as the rule for runs over eight hours
+  asks.
+- **Postage:** bee-factory (`chainID` 1337) is exempt from `postage.md`'s owner questions;
+  the batches are immutable, as everywhere.
+- **Where it runs:** zbox, like the five-day export, reading Erigon and the beacon node as
+  the `lc1` publisher does, and uploading to the queen over the tailnet.
+
+## Part 2: head blocks
+
+### What the light client gives
+
+A `LightClientOptimisticUpdate` carries an attested beacon header and, since Capella, its
+execution header (block number `H`, block hash), signed by the sync committee the app
+already trusts. It is about one slot behind the chain, so `H` is the head, give or take a
+block. It is not finality: a reorg can still replace the newest one or two blocks, and the
+spec accepts an optimistic update with a single participant. The app therefore shows the
+participation (for example 498 of 512) and refuses fewer than two thirds.
+
+### New records
+
+| Object | Identifier | Payload | When |
+|---|---|---|---|
+| `lc1` optimistic update | `eth:<chain>:lc1:optimistic:<s>` (kind 18, reserved in `lc1.md`) | the `LightClientOptimisticUpdate` with `signature_slot = s` | each slot the source serves a newer one |
+| blocks1 tip header | `eth:<chain>:blocks1:tip:<block hash>` (a new kind, the next free one after state1's 21 to 26) | the header RLP and the references of its body and lean receipts, as `HeaderRecord` without an anchor proof | before the optimistic record that names the block or a descendant |
+
+- **Named by hash:** a reorg leaves the replaced block's tip record in place, and nothing
+  reaches it, since every read starts from the verified head and walks parent hashes.
+  Nothing is overwritten, as the tip index of `address-index.md` already requires.
+- **In order:** the publisher puts the tip records of every block from `F + 1` to `H`
+  before `optimistic:<s>`, so an optimistic record existing means the blocks it names
+  exist, and the reader never probes for a block.
+- **No double storage:** bodies and receipts are Swarm files, content-addressed. When the
+  block is finalized, the follower's normal `hdr:<n>` record references the same files; it
+  keeps their references from the tip step and uploads them once. Head following adds
+  about two chunks a block (the tip record and the optimistic record), about 14,400 a day.
+- **Publisher:** a loop next to the `lc1` publisher that asks the beacon node for
+  `/eth/v1/beacon/light_client/optimistic_update` every few seconds (the nuc's source
+  serves it today), fetches each new execution block by hash from Erigon, and publishes in
+  the order above. It writes the optimistic record ahead in its state file, as `lc1`'s
+  other records are.
+
+### What the app reads and verifies
+
+1. **Head:** from the clock, slot `s`. Read `optimistic:<s>`, stepping back at most 8 slots
+   (a missed slot or a slow publisher). Verify its signature with the current sync
+   committee: `H` and its hash are now verified, with that participation.
+2. **Blocks above `F`:** read `tip:<hash of H>`, check that the header hashes to it, then
+   follow `parent_hash` down to `F + 1`, whose parent must be `F`'s verified hash. About 80
+   to 95 reads, one chunk each, run eight at a time; the home page needs only the newest
+   ten, and a block page the blocks from `H` down to its own.
+3. **Promotion:** once a later finality update passes `n`, block `n` is read and verified
+   as a finalized block (`hdr:<n>`), and its unfinalized mark goes. If the finalized hash
+   differs from the one shown, the page says the block was replaced by a reorg.
+
+### What the user sees
+
+- **Home:** the newest ten blocks from the head. Those above `F` carry an *unfinalized*
+  mark, with a line between them and the finalized ones ("finalized up to #F, 14 minutes
+  ago"). The page refreshes the head every slot (12 s) while it is visible, and `F` every
+  epoch.
+- **Block page of a head block:** a banner "Unfinalized: signed by 498 of 512 of the sync
+  committee, not final yet", re-checked on every refresh; "replaced by a reorg" if the
+  block drops out of the chain from the head.
+- **Transactions in head blocks:** reachable from the block page (block and index,
+  verified against the tip header's transactions root). A search by hash finds them only
+  once their block is final and its tx1 unit published, up to about half an hour; tx1's tip
+  index is M10's rest.
+- **Address pages:** finalized blocks only, until addr1's tip index (M10's rest).
+
+## Order of work
+
+1. **Live finalized dataset on bee-factory:** start the follower under a new key from
+   26,562,205 (no code change expected), and the app's segments (config, blocks1 walk
+   across segments, tx1 and addr1 over several segments). Tested on bee-factory with the
+   app.
+2. **Head:** spec changes in `lc1.md` (optimistic records) and `blocks1.md` (tip records),
+   the publisher loop, the readers in the verifier crate and wasm, the app's head view.
+   Tested on bee-factory against mainnet's head, and a reorg test on Anvil as M10 plans.
+
+Each step is a PR into `feature/explorer-week`; the app's view parts are coordinated with
+the explorer web app's own work (M8).
+
+## Owner decisions
+
+1. **Finalized updates:** a live dataset beside the fixed five days, as above
+   (recommended), or the rolling window (M11) first, so that old blocks expire and a run
+   never fills the cluster.
+2. **Head:** head blocks through optimistic updates and tip records now, with tx search and
+   address history for head blocks later (recommended), the whole of M10 now (tx1 and addr1
+   tip indexes too), or finalized only.
+3. **On bee-factory, after about four days:** stop the live run, or rebuild bee-factory
+   with only the live data and keep going.
