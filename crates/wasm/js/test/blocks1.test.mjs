@@ -131,6 +131,8 @@ test('headers walked down from the trusted block, through group files', async ()
   for (const n of [FIRST - 1, top + 1]) {
     await assert.rejects(b.header(n, trusted), OutOfWindow, `block ${n}`);
   }
+  // A Trusted serves only the reader that made it.
+  await assert.rejects(reader(stores.open).header(top, trusted), TypeError);
   trusted.drop();
 });
 

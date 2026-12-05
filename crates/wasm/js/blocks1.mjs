@@ -91,6 +91,11 @@ export class Blocks1 {
     return this.e2s._call([], () => this.e2s.x.blocks1_identifier(BigInt(this.chainId), kind, BigInt(key)));
   }
 
+  /** A `Trusted` serves only the reader that made it (another owner's or chain's records). */
+  #mine(trusted) {
+    if (trusted?.reader !== this) throw new TypeError('a Trusted made by another Blocks1');
+  }
+
   #json(inputs, f) {
     return this.e2s._json(this.e2s._call(inputs, f));
   }
@@ -237,6 +242,7 @@ export class Blocks1 {
 
   /** Block `n`'s header, verified against `trusted` (docs/wasm-readers.md, `Header`). */
   async header(n, trusted, payload) {
+    this.#mine(trusted);
     const e2s = this.e2s;
     const { firstBlock } = await this.origin();
     if (n < firstBlock || n > trusted.number) {
@@ -279,6 +285,7 @@ export class Blocks1 {
 
   /** The trusted block and up to `count − 1` below it, newest first, never below the first block. */
   async recent(count, trusted) {
+    this.#mine(trusted);
     const { firstBlock } = await this.origin();
     const from = Math.max(firstBlock, trusted.number - count + 1);
     const ns = [];

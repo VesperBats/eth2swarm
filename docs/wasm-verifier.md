@@ -87,7 +87,7 @@ current by `the_node_fixture_is_current` in `src/blocks1/read.rs`) and mainnet b
 ## Size and speed
 
 With the `wasm` profile (opt-level 3, LTO, stripped), measured 2026-12-04: about 420 KB
-raw, 151 KB gzip -9; with blocks1 (2026-12-05) 794 KB raw, 268 KB gzip -9. `opt-level = "s"` gives 131 KB and would slow BLS down; `wasm-opt`
+raw, 151 KB gzip -9; with blocks1 (2026-12-05) 796 KB raw, 268 KB gzip -9. `opt-level = "s"` gives 131 KB and would slow BLS down; `wasm-opt`
 was not run. The spike's 33 KB was BLS and SSZ alone: secp256k1 (k256), keccak,
 `serde_json` and the error messages make up the rest, and are the first places to trim.
 The Node test's three walks, each with two or three aggregate signature checks, take

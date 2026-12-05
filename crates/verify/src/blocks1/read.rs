@@ -171,6 +171,8 @@ pub struct Trusted {
     periods_known: Option<u64>,
     first_block: u64,
     verified: BTreeMap<u64, (B256, B256)>,
+    /// The most headers `verified` keeps ([`VERIFIED_MAX`]).
+    limit: usize,
 }
 
 impl Trusted {
@@ -211,7 +213,13 @@ impl Trusted {
             periods_known,
             first_block,
             verified,
+            limit: VERIFIED_MAX,
         })
+    }
+
+    /// Keeps at most `limit` verified headers (at least 2) instead of [`VERIFIED_MAX`].
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = limit.max(2);
     }
 
     pub fn finalized(&self) -> (u64, B256) {
@@ -283,8 +291,17 @@ impl Trusted {
 
     fn keep(&mut self, n: u64, hash: B256, parent: B256) {
         self.verified.insert(n, (hash, parent));
-        while self.verified.len() > VERIFIED_MAX {
-            self.verified.pop_first();
+        // A walk goes down and stands on the lowest header it kept: evict from above, never
+        // the trusted block or the header just kept, so a walk always moves on.
+        while self.verified.len() > self.limit {
+            let top = self.finalized.0;
+            let k = *self
+                .verified
+                .keys()
+                .rev()
+                .find(|k| **k != top && **k != n)
+                .expect("above the limit, there is a header besides these two");
+            self.verified.remove(&k);
         }
     }
 

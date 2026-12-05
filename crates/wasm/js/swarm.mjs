@@ -34,9 +34,12 @@ export async function readSoc(e2s, src, id, owner, name) {
 export async function readFile(e2s, src, reference, { length, max }, name) {
   const data = await src.bytes(reference, length ?? max);
   if (!data) throw new Missing(`${name} (${hex(reference)}) is not there`);
-  if ((length !== undefined && data.length !== length) || !equal(e2s.fileReference(data), reference)) {
-    throw new VerifyError(`${name} is not the file ${hex(reference)}`);
+  const ok = (length === undefined || data.length === length) && equal(e2s.fileReference(data), reference);
+  if (!ok && length === undefined && data.length >= max) {
+    // Cut off at `max`: a file larger than an object of its kind, not a forged answer.
+    throw new Error(`${name} (${hex(reference)}) is larger than ${max} bytes`);
   }
+  if (!ok) throw new VerifyError(`${name} is not the file ${hex(reference)}`);
   return data;
 }
 

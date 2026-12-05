@@ -408,6 +408,27 @@ mod tests {
         root
     }
 
+    /// With room for a few headers only, a walk still ends: the cache evicts from above,
+    /// never the header the walk stands on.
+    #[tokio::test]
+    async fn a_walk_ends_with_a_full_cache() {
+        let (store, signer, hashes, _) = chain();
+        let r = reader(&store, &signer);
+        let top = (FIRST + 199, hashes[199]);
+        for limit in [2, 8, 70] {
+            let trusted = r.trusted(top, false, &[]).await.unwrap();
+            trusted.inner.lock().unwrap().set_limit(limit);
+            for n in [FIRST + 150, FIRST + 40, FIRST, FIRST + 190] {
+                let v = r.verify(n, &trusted).await.unwrap();
+                assert_eq!(
+                    v.hash,
+                    hashes[(n - FIRST) as usize],
+                    "limit {limit}, block {n}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn walks_through_groups_and_records() {
         let (store, signer, hashes, _) = chain();
