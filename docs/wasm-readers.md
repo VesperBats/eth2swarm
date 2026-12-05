@@ -1,6 +1,6 @@
 # The browser's dataset readers (M7b): API for the web app
 
-Status: **API proposed, nothing built** (2026-12-05). Part of milestone M7 of
+Status: **API fixed for M8, nothing built yet** (2026-12-05). Part of milestone M7 of
 [explorer-follower-plan.md](explorer-follower-plan.md), step 2 (M7b) of
 [explorer-app-plan.md](explorer-app-plan.md). It builds on M7a's module and light client
 ([wasm-verifier.md](wasm-verifier.md)). This document fixes the JavaScript API the web app
@@ -14,7 +14,7 @@ Each part is a PR into `feature/explorer-week`.
 | Part | What | Depends on |
 |---|---|---|
 | 1 | This document | |
-| 2 | blocks1 in `ethswarm-verify`: the record codecs, the beacon branch check, the body and receipts checks, header decoding and sender recovery; wasm exports and `js/blocks1.mjs`; the lc1 summaries check returns the roots blocks1 needs | 1 |
+| 2 | blocks1 in `ethswarm-verify`: the record codecs, the beacon branch check, the body and receipts checks, header decoding and sender recovery, and the reader's decisions (which record to read next, the parent walk, the end record) as a state machine the tool's reader drives too; wasm exports and `js/blocks1.mjs`; the lc1 summaries check returns the roots blocks1 needs, a finality record's check its execution block. Node test `js/test/blocks1.test.mjs` on a store the Rust tests write and keep current (`tests/blocks1-store.bin`): the period path, the walk, the end record, `StaleSummaries`, `OutOfWindow`, and forged records (another owner, a changed header, group, period entry or end record); a mainnet block's body and receipts | 1 |
 | 3 | tx1: its layout and lookup math move into `ethswarm-verify`; exports, `js/tx1.mjs`; `testdata/tx1-reader-vectors.txt` run in Node | 2 (it verifies a candidate with blocks1) |
 | 4 | addr1: its layout, slice math and role detection move into `ethswarm-verify`; exports, `js/addr1.mjs`; `testdata/addr1-reader-vectors.txt` run in Node | 2 |
 | 5 | state1 (M5, option C): the account base reader, once M5's format is merged; its trie proof check is shared with M5's own reader, in `ethswarm-verify` | M5 |
@@ -29,8 +29,11 @@ tool already uses, so `ethswarm-verify` gains no codec of its own for them.
 
 ## Shape
 
-As in M7a: the module verifies and decodes, JavaScript decides what to read next and does
-no check of its own. Three files beside `e2s.mjs` and `lc1.mjs`, one per dataset, each a
+As in M7a: the module verifies and decodes, JavaScript does no check of its own. For
+blocks1 the module also decides what to read next (a period record, a group file, a
+header record, or done), from the state it keeps behind a `Trusted`; JavaScript reads what
+it asks for. The `F_k` search's order is JavaScript's (`newest_update`'s steps), each
+probe verified by the module. Three files beside `e2s.mjs` and `lc1.mjs`, one per dataset, each a
 class around the module, the I/O and one dataset's owner:
 
 ```js
@@ -71,26 +74,31 @@ cache, served something else), never `Missing`. `lc1.mjs`'s `readObject` throws 
 `Error` for a file that is not the one its record names today; part 2 makes that a
 `VerifyError` too.
 
-A read that times out or fails is `src`'s to retry or to throw; the readers do not retry.
+A read that times out or fails is `src`'s to retry or to throw; the readers do not retry,
+and pass what `src` throws on unchanged.
 
 ### Errors
 
 | Error | Meaning | The page |
 |---|---|---|
-| `Missing` (`lc1.mjs`'s) | a record the reader had to read is not there (yet) | "not published yet", retry later |
+| `Missing` (`lc1.mjs`'s) | from `trust()`: nothing within reach is published yet. From any other read: a record or file known to exist (a record already read names it) that `src` did not return; a gateway's 404 says little about absence | from `trust()`: "not published yet", `sync()` again later. Otherwise: "not available from this node", retry, or another node |
 | `VerifyError` (`e2s.mjs`'s) | something did not verify: a forged or corrupt record, or a record that contradicts the chain | an error naming the object; never shows the data |
 | `OutOfWindow` (new, `blocks1.mjs`) | a block before the dataset's first block, or after the trusted one | the range, without reading |
-| `StaleSummaries` (new, `blocks1.mjs`) | the block's period record is out (or the dataset has ended in it, and it is over by the clock), but the `summaries` given do not list its period yet, or none were given | check the summaries again (`checkSummaries`), hand them over with `trusted.summaries(roots)` (or to `trust`), and retry; the reader does not walk across a period whose record is out |
-| anything else | a bug, or the module trapped (`E2S` refuses further calls) | reload |
+| `StaleSummaries` (new, `blocks1.mjs`), with its `period` | the block's period record is out (or the dataset ended in that period), the light client's finalized period is past it, but the `summaries` given do not list it, or none were given | `checkSummaries` on the same `synced` (its list then reaches the period), hand the roots over with `trusted.summaries(roots)` (or to `trust`), and retry; the reader does not walk across a period whose record is out, `recent()` included |
+| anything else | what `src` threw (a timeout, say), a bug, or the module trapped (`E2S` refuses further calls) | `src`'s errors as the app's queue defines them; otherwise reload |
 
 ### Values
 
 Everything a reader returns is verified. A value from the chain that can pass 2^53 is `bigint`:
-wei, gas prices, `difficulty`, nonces, an EIP-7702 authorization's `chainId` (a uint256);
-the `chainId` the classes and `sync` take stays a `number`; block numbers, positions, timestamps and gas are `number`.
-Hashes, addresses and byte strings are `0x` lowercase hex strings; addresses as the chain
-gives them, so the page applies EIP-55 itself. Every object keeps the raw verified bytes it
-was decoded from (`rlp`, `raw`) for the page's cache.
+wei, gas prices, `difficulty`, account nonces (a transaction's, an authorization's), an
+EIP-7702 authorization's `chainId` (a uint256); the `chainId` the classes and `sync` take
+stays a `number`; block numbers, positions, timestamps and gas are `number`. Hashes,
+addresses and byte strings are `0x` lowercase hex strings, the header's 8-byte `nonce`
+among them; addresses as the chain gives them, so the page applies EIP-55 itself. Every
+object keeps the raw verified bytes it was decoded from for the page's cache: a header's
+and a transaction's as `rlp` and `raw` (hex), a `Body`'s and a receipts list's as `file`
+(the verified file, a `Uint8Array`, not enumerable), which `receipts()` and `Addr1.verify`
+take back.
 
 ## blocks1: `Blocks1`
 
@@ -99,9 +107,9 @@ was decoded from (`rlp`, `raw`) for the page's cache.
 | Method | Returns | Notes |
 |---|---|---|
 | `origin()` | `{ firstBlock }` | read once, cached in the object |
-| `trust(synced, { lc1Owner, summaries, now })` | `{ trusted, behind, ended }` | what every check below ends at (`docs/blocks1.md`, *No head record*). `synced` is `sync()`'s answer. The newest finalized block the light client verified, `F`, if blocks1 holds it; else the newest `F_k` blocks1 holds (`behind` true), searched back over older lc1 finality records from `E`, the clock's epoch at `now`, with `newest_update`'s steps from the aim `E − 1` (`E − 1`, `E − 2`, `E − 3`, `E − 5`, …, then bisecting). Each record is verified by a light client restored afresh from `synced.walked` for that record (as `checkSummaries` does; `synced.client` and the other probes are not touched, since applying a newer record rotates a store), so "within reach" is what the walked committees can verify, back to the start of the period `sync()` walked to. A miss is a record that is not there or that the light client refuses; a record that is not the owner's SOC, or a file that is not the one it names, throws `VerifyError` (as `sync()` will once part 2 makes `readObject` throw it). Gloas, whose light-client header names no execution block for a slot without a payload, is not covered: the search for it is specified with the Gloas light-client header (see `head(F)` below). If no finality record within reach names a block blocks1 holds, the end record's last block, verified through its period record (`ended` true, app plan G1): `Missing` while that period is still open by the clock (up to about 27 hours after the stop), `StaleSummaries` once it is closed but `summaries` do not list it; if there is no end record either, `Missing`. `summaries`: the `blockSummaryRoots` from `checkSummaries` (part 2 adds them to its answer) |
+| `trust(synced, { lc1Owner, summaries, now })` | `{ trusted, behind, ended }` | what every check below ends at (`docs/blocks1.md`, *No head record*). `synced` is `sync()`'s answer. In order: (1) the newest finalized block the light client verified, `F`, if blocks1 holds it. (2) Else the newest `F_k` blocks1 holds (`behind` true), searched back over older lc1 finality records with `newest_update`'s steps from the aim one below the record `sync()` applied (`synced.finality.epoch − 1`, then − 2, − 3, − 5, …, then bisecting; `E − 2` from the clock's epoch `E` at `now` when `sync()` applied none). Each record is verified by a light client restored afresh from `synced.walked` (as `checkSummaries` does; `synced.client` and the other probes are not touched, since applying a newer record rotates a store), and names its own execution block (`lc_apply_finality`'s `blockNumber`, `blockHash`), also when it is older than the store's (`Stale`). A miss is a record that is not there or that the light client refuses; a record that is not the owner's SOC, or a file that is not the one it names, throws `VerifyError`. (3) Else the finalized block `synced.walked` itself holds, if blocks1 holds it (`behind` true; verified already, no record to read). (4) Else the end record's last block, verified through its period record (`ended` true, app plan G1): `Missing` while the light client's finalized period `q` is not past the end's period (`sync()` again later; the summaries of this `synced` cannot list it), `StaleSummaries` once `q` is past it but `summaries` do not list it; if there is no end record either, `Missing`. **Reach:** what `synced.walked` verifies. On a first visit, or one in a new period, `sync()` applied an update, and the reach is that committee's two periods (27 to 54 hours of records); on a returning visit in the same period `walked` is the saved state, which a finality record already rotated, and the reach is the current period so far. Step (3) covers that case's outage: the saved state's own block. Gloas, whose light-client header names no execution block for a slot without a payload, is not covered: the search for it is specified with the Gloas light-client header (see `head(n)` below). `summaries`: the `blockSummaryRoots` from `checkSummaries` (part 2 adds them to its answer) |
 | `header(n, trusted)` | a `Header` | by its period record if its period is closed for the light client **and** its record is known to exist (a later period's header was read, or the end record covers it); else by walking parent hashes down from the nearest header already verified against this `Trusted` (group files for whole groups). A period whose record is known to exist but that `summaries` do not list throws `StaleSummaries`. Below the origin's `firstBlock` or above `trusted.number`: `OutOfWindow`, without reading |
-| `recent(count, trusted)` | `Header[]`, newest first | the home page: the trusted block and up to `count − 1` below it, never below `firstBlock` (fewer headers near the window's start), read in parallel, checked by parent hash |
+| `recent(count, trusted)` | `Header[]`, newest first | the home page: the trusted block and up to `count − 1` below it, never below `firstBlock` (fewer headers near the window's start), each as `header()` reads it: a block in a period whose record is known to exist takes the period path, so for an ended dataset (whose blocks all lie in such periods) or a `trusted` among its period's first blocks it can throw `StaleSummaries`, which the home page handles as above on its first load |
 | `body(header)` | a `Body` | the body file, checked against `transactionsRoot`, `ommersHash` and `withdrawalsRoot`; senders recovered |
 | `receipts(header, body)` | `Receipt[]` | the receipts file, its blooms rebuilt, checked against `receiptsRoot` and `logsBloom`; `gasUsed`, `effectiveGasPrice` and `contractAddress` derived with the body |
 
@@ -144,9 +152,9 @@ block. blocks1's lean receipts (`docs/blocks1.md`) carry no bloom: it is rebuilt
 | Method | Returns | Notes |
 |---|---|---|
 | `origin()` | `{ firstUnit, firstBlock, n0 }` | read once |
-| `head(F)` | a `Head` | `F` the light client's finalized block (`synced.state.blockNumber`), not `trusted.number`: tx1 lags blocks1, not the other way round. After Gloas the light client's state names no block number (`lc_state`), and the head is aimed from `trusted.number` instead, so a tx1 ahead of a lagging blocks1 is not used: a known limit until the Gloas light-client header is specified. The newest head update at or below the aim `⌊(F + 1) / 64⌋ − N0`, searched back as `newest_update` (`src/addr/lookup.rs`) does: the aim, then 1, 2, 4, … below, then bisecting. Reuses the object's last head as the lower bound |
+| `head(n)` | a `Head` | `n`: `trusted.number` when `trust()` answered `ended` (exact: nothing above the window's last complete unit is ever written, so no probe past it, app plan G1 (b)); otherwise the light client's finalized block `F` (`synced.state.blockNumber`), not `trusted.number`, so that a head above an older `F_k` is found while blocks1 is ahead of `trusted` (its candidates above `trusted.number` are the ones `find()` lists in `unverified`). After Gloas the light client's state names no block number (`lc_state`), and `n` is `trusted.number` there too, a known limit until the Gloas light-client header is specified. The newest head update at or below the aim `⌊(n + 1) / 64⌋ − N0`, searched back as `newest_update` (`src/addr/lookup.rs`) does: the aim, then 1, 2, 4, … below, then bisecting. Reuses the object's last head as the lower bound |
 | `candidates(hash, head)` | `[{ block, position }]`, newest first | the cover's slices (descriptors cached in the object), one bucket each, a paged bucket's pages by binary search; index claims, not verified |
-| `find(hash, head, blocks1, trusted)` | `{ header, body, tx, position }`, or `{ unverified }`, or `null` | each candidate verified with blocks1, newest first: the first whose transaction hashes to `hash` and whose block lies in its slice. A candidate above `trusted.number` (before Gloas tx1 is aimed from `F`, and `trusted` may be an older `F_k`) is skipped and listed in `unverified` if nothing else verifies. `null` is "not in this window", not a proof of absence |
+| `find(hash, head, blocks1, trusted)` | `{ header, body, tx, position }`, or `{ unverified }`, or `null` | each candidate verified with blocks1, newest first: the first whose transaction hashes to `hash` and whose block lies in its slice. A candidate above `trusted.number` (tx1 is aimed from `F`, and `trusted` may be an older `F_k`) or below blocks1's `firstBlock` (a window whose `--from` lies inside a unit, `docs/tx-index.md`) is skipped and listed in `unverified` if nothing else verifies. `null` is "not in this window", not a proof of absence |
 
 `Head`: `{ n, firstUnit, units, firstBlock, lastBlock, lastBlockHash, pending, settled }`;
 `lastBlock` is the newest block the index covers, `settled` the reason the search stopped
@@ -158,9 +166,9 @@ below its aim (`null` when the aim was there).
 
 | Method | Returns | Notes |
 |---|---|---|
-| `origin()`, `head(F)` | as tx1's | addr1's own `N0` |
+| `origin()`, `head(n)` | as tx1's | addr1's own `N0` |
 | `entries(address, head, { before, limit })` | `{ entries, firstBlock, roles, more }` | the address's appearances, newest first, as index claims: `entries` `[{ block, slot, roles }]` with `roles` the role bits; `before` `{ block, slot }` (exclusive) pages back; `limit` default 25; `more` says older entries exist; `firstBlock` where the index starts; `roles` the bits the index detects. Spill files are read page by page from the newest |
-| `verify(address, entry, { header, body, receipts })` (a block above `trusted.number` is shown as a claim until a newer `Trusted` covers it) | `{ roles, verifiedRoles, txHash, trace }` | detects the address's appearances in the verified block and compares: `verifiedRoles` the claimed bits the block shows, `trace` that the claim includes `TRACE`, which a block cannot show. `receipts` only when the claim has a log role (`EMITTER`, `TOPIC`, a `WORD` in log data). `txHash` for slot ≥ 1 |
+| `verify(address, entry, { header, body, receipts })` (a block above `trusted.number` is shown as a claim until a newer `Trusted` covers it) | `{ roles, verifiedRoles, undecided, txHash, trace }` | detects the address's appearances in the verified block and compares: `roles` the claimed bits (the entry's), `verifiedRoles` the claimed bits the block shows, `undecided` the claimed bits it could not check because `receipts` was not given (`EMITTER`, `TOPIC`, and `WORD` when the header, input and authorizations do not show it: `WORD` is one bit for a word in input, in an authorization and in log data), `trace` that the claim includes `TRACE`, which a block cannot show. `receipts` is optional: the page passes them when the claim has `EMITTER` or `TOPIC`, and calls again with them when `undecided` is not 0. `txHash` for slot ≥ 1 |
 
 Role bits, as `src/addr/detect.rs`: `FROM` 0x01, `TO` 0x02, `EMITTER` 0x04, `TOPIC` 0x08,
 `WORD` 0x10, `TRACE` 0x20, `BLOCK` 0x40, `AUTH` 0x80; `ROLES` exports them with their
@@ -178,19 +186,28 @@ absence. M5's thread owns the format and the trie code; this reader calls it.
 Low-level exports behind these classes, for the record; the app uses the classes. All take
 and return bytes as M7a's do (`e2s.mjs` wraps them):
 
-- blocks1: `blocks1_identifier` (kind and key → identifier), `blocks1_record` (a verified
-  SOC payload → decoded origin, header, group, period or end record, checked against its
-  name and the era's anchor), `blocks1_group` (a group file → its headers, checked in
-  order), `blocks1_period_entry` (a proofs-file leaf, the header hash, slot and
-  `block_summary_root` → ok), `blocks1_body` (header RLP, body file → `Body`),
-  `blocks1_receipts` (header RLP, body file, receipts file → `Receipt[]`),
-  `decode_header` (RLP → `Header` fields).
+- blocks1: `blocks1_identifier` (kind and key → identifier), `blocks1_origin`,
+  `blocks1_header` (a header record's verified SOC payload → `Header` fields, its file
+  references, slot and period), `blocks1_group` (a group file → its headers, checked in
+  order), `blocks1_period`, `blocks1_end`, `blocks1_entry_leaf` (slot → the proofs-file
+  leaf and offset), `blocks1_check_end` (end record, its last header, its period record,
+  the leaf, the summaries → the window's last block, or stale), `blocks1_body` (header
+  RLP, body file → `Body`), `blocks1_receipts` (header RLP, body file, receipts file →
+  `Receipt[]`). The reader's state behind a `Trusted`, as a handle: `b1_trust`,
+  `b1_summaries`, `b1_route` (period path, walk, stale or out of window), `b1_check_period`,
+  `b1_walk` (the next group or header record to read, or done), `b1_feed_group`,
+  `b1_feed_header`, `b1_drop`.
+- files: `file_descend` (one chunk of a file's tree → the child for an offset), so a leaf
+  of the proofs file is read without the whole file.
 - tx1: `tx1_identifier`, `tx1_record` (origin, head, slice, bucket), `tx1_slices` (head →
   the slices to read), `tx1_candidates` (a bucket or a page → candidates).
 - addr1: `addr1_identifier`, `addr1_record`, `addr1_slices`, `addr1_records` (a bucket or
   pages → the address's records), `addr1_spill_page`, `addr1_detect` (header, body,
   receipts → the address's appearances).
-- lc1: `lc_check_summaries` also returns `blockSummaryRoots`.
+- lc1: `lc_check_summaries` also returns `blockSummaryRoots`; `lc_apply_finality` (and
+  `Finality`) also return the execution block of the record's own finalized header,
+  `blockNumber` (null in the Gloas shape) and `blockHash`, whether or not the record moved
+  the store.
 
 Sizes, measured once part 2 builds: M7a's module is 420 KB raw; alloy-consensus and the
 codecs are expected to add 150 to 300 KB.
