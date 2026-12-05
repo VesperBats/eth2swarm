@@ -51,6 +51,31 @@ impl Account {
         ])
     }
 
+    /// Decodes the full encoding, a leaf's value in the trie.
+    pub fn from_full(buf: &[u8]) -> Result<Self> {
+        let items = rlp::list_items(buf)?;
+        ensure!(
+            items.len() == 4,
+            "account: {} fields, expected 4",
+            items.len()
+        );
+        let nonce_be = rlp::as_uint(items[0], 8)?;
+        let mut nonce = [0u8; 8];
+        nonce[8 - nonce_be.len()..].copy_from_slice(nonce_be);
+        let balance = U256::from_be_slice(rlp::as_uint(items[1], 32)?);
+        let hash = |i: &[u8]| -> Result<B256> {
+            let b = rlp::as_bytes(i)?;
+            ensure!(b.len() == 32, "account: hash of {} bytes", b.len());
+            Ok(B256::from_slice(b))
+        };
+        Ok(Self {
+            nonce: u64::from_be_bytes(nonce),
+            balance,
+            storage_root: hash(items[2])?,
+            code_hash: hash(items[3])?,
+        })
+    }
+
     /// Decodes the slim encoding, refusing every form `slim_rlp` would not write: a full
     /// empty root or empty-code hash, integers with leading zeros, a hash of another length.
     pub fn from_slim(buf: &[u8]) -> Result<Self> {
