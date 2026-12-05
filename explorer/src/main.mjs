@@ -18,7 +18,7 @@ const app = {
   chain: null,
   node: null, // {kind, url?, why, name}
   chosen: null, // a node chosen for this session (settings, or an accepted `node=`)
-  freedomOff: false, // Freedom's node refused reads (Identity & Wallet off, node stopped)
+  freedomOff: null, // why Freedom's node refused reads (Identity & Wallet off, node stopped, origin refused)
   fallback: null, // the one switch away from Freedom's node, shared by concurrent pages
   nodeSeq: 0, // the newest node switch: an older one that ends later is not applied
   anchor: null, // an anchor accepted from a link for this session
@@ -70,7 +70,8 @@ async function answers(url) {
 
 /**
  * Asks the worker. If Freedom's node refuses reads (`4900`: Identity & Wallet off, or
- * its node stopped), the app moves to the next data node once and says so in the footer.
+ * its node stopped; `4100`: this page's origin may not use it), the app moves to the next
+ * data node once and says why in the footer.
  */
 async function ask(op, args) {
   try {
@@ -78,9 +79,9 @@ async function ask(op, args) {
   } catch (e) {
     if (e.name !== 'Unavailable' || app.node?.kind !== 'freedom') throw e;
     app.fallback ??= (async () => {
-      app.freedomOff = true;
+      app.freedomOff = e.message;
       if (await useNode()) {
-        app.node.why += "; Freedom's node is not available (Settings → Advanced → Enable Identity & Wallet reads through it)";
+        app.node.why += `; ${e.message}`;
         renderFooter();
       }
     })();
@@ -182,7 +183,8 @@ function linkPrompts(route) {
     );
   } else if (parsed && !app.dismissed.has(`node=${route.node}`) && parsed.url !== app.chosen && parsed.url !== app.node?.url) {
     if (isFreedom(window.swarm) && isLoopback(parsed.url)) {
-      out.push(h('div', { class: 'prompt' }, `The link names a node on this machine (${parsed.url}); Freedom Browser's pages cannot reach it, so the explorer keeps reading through Freedom's own node.`));
+      out.push(h('div', { class: 'prompt' }, `The link names a node on this machine (${parsed.url}); Freedom Browser's pages cannot reach it${app.freedomOff ? '' : ", so the explorer keeps reading through Freedom's own node"}. `,
+        h('button', { onclick: () => { app.dismissed.add(`node=${route.node}`); render(); } }, 'Ignore')));
     } else {
       const blocked = mixedContent(location.protocol, parsed.url);
       out.push(
@@ -395,7 +397,7 @@ const pages = {
       if (p.error) return void (msg.textContent = p.error);
       const blocked = mixedContent(location.protocol, p.url);
       if (blocked) return void (msg.textContent = blocked);
-      if (freedom && isLoopback(p.url)) return void (msg.textContent = "Freedom Browser's pages cannot reach a node on this machine; the explorer reads through Freedom's own node.");
+      if (freedom && isLoopback(p.url)) return void (msg.textContent = `Freedom Browser's pages cannot reach a node on this machine${app.freedomOff ? '' : "; the explorer reads through Freedom's own node"}.`);
       await chooseExplicit(p.url);
     }, msg);
     return [
@@ -405,7 +407,9 @@ const pages = {
       h('p', {}, 'Every chunk is verified here, so no node is trusted for data; the node does see which blocks, transactions and addresses you look up.'),
       h('form', { onsubmit: (e) => { e.preventDefault(); choose(input.value); } }, input, ' ', h('button', {}, 'Use this node')),
       freedom
-        ? h('p', {}, "In Freedom Browser the explorer reads through the browser's own node; a local node is not reachable from its pages.")
+        ? h('p', {}, app.freedomOff
+          ? `In Freedom Browser a local node is not reachable from its pages. Not reading through Freedom's own node: ${app.freedomOff}.`
+          : "In Freedom Browser the explorer reads through the browser's own node; a local node is not reachable from its pages.")
         : h('p', {}, h('button', { onclick: () => choose(LOCAL_NODE) }, `Use my local node (${LOCAL_NODE})`),
           ' Your browser may ask whether this page may reach your local network. The node needs ',
           h('code', {}, `--cors-allowed-origins=${location.origin}`), '.'),
