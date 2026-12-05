@@ -106,7 +106,7 @@ may rely on the rest having been written.
 |---|---|---|
 | `block` | u64 | the block this head describes |
 | `generation_start` | u64 | `S`, the base block, a multiple of `2^generation_bits` |
-| `generation_bits` | u8 | the generation length as a power of two: 16 for the explorer week, 20 at full scale, 0 for a test base at any block |
+| `generation_bits` | u8 | the generation length as a power of two: 16 or 20 for a base on state1's grid, 0 for a one-off base at any block (the explorer week's, proposed, and a test's) |
 | `bucket_bits` | u8 | 23 for the mainnet cut, 0 for the flat cut |
 | `crown_depth` | u8 | 2 for the mainnet cut, 0 for the flat cut |
 | `path_depth` | u8 | 5 for the mainnet cut (the path record ends at the children of the depth-5 node), 0 for the flat cut |
@@ -264,8 +264,16 @@ The base is built from a complete flat dump of the account trie at `S`, in key o
    resumable from the last record written (owner's rule, 2026-12-05: a job that runs
    longer than 8 hours must resume).
 
-`S` is a multiple of `2^16` (owner decision for M9, pending): the explorer week ends at `S`,
-and the base sits on state1's grid with a generation length of `2^16`.
+`S` is blocks1's last block, and the week's head carries `generation_bits = 0` (proposed;
+the owner's decision 6 of the [explorer plan](explorer-follower-plan.md), pending). blocks1
+ends a window only on the last block of a beacon period (blocks1.md, *Ending a window*),
+which is a multiple of `2^16` about once in 65,536 periods, so a base on state1's grid
+cannot sit at the window's end.
+
+**Who learns that the base is out.** The origin is written last, days after the week ends
+(the upload alone takes about 2.4 days). Until it exists a reader would only miss, so the app learns of state1
+from its release: a build names state1's owner address only once the origin record can be
+fetched, and until then shows no balance and asks for nothing.
 
 Postage: one immutable batch for the base, about 9.4 M chunks (depth 25 by `ethswarm stamps
 plan`'s half-full rule), proposed to the
@@ -276,11 +284,29 @@ owner and never bought (`.claude/agent/postage.md`); its batch ID is recorded in
 | Object | Records |
 |---|---|
 | Buckets | 2^23, 8.4 M |
-| Node records | a few, below split buckets |
+| Node records | about 50,000, below some 1,800 split buckets |
 | Path records | 2^20, 1.0 M |
 | Crown | 3 |
 | Head and origin | 2 |
 | **Total** | **about 9.4 M chunks** |
+
+## Testing the mainnet cut
+
+bee-factory cannot hold the mainnet cut (9.4 M chunks against a reserve of about 4.2 M,
+explorer-follower-plan.md, *Sizing*), and Anvil's trie fails its structural requirement,
+so part 5's end-to-end test publishes and reads the flat cut only. The mainnet cut is
+covered without a Bee node:
+
+- **Reader (part 3):** an offline reader runs over a synthetic mainnet-cut base generated
+  on demand: the accounts of a few buckets are real records, every other subtree is a
+  random 32-byte hash, and the path, crown and state root are computed from them. The
+  reader cannot tell the difference, since it only ever hashes what lies on its path, so
+  this tests the crown, the path groups, the 23-bit prefix, the substitution up six
+  levels, the all-zero group, split buckets and absence, with a few dozen records.
+- **Builder (part 4):** the builder checks the root it computes against header `S`'s
+  state root before writing anything (*Publishing*, step 3), on the real dump, so a
+  mainnet-cut build that is wrong stops offline, before any upload. It runs first on a
+  mainnet dump written to a directory sink, where part 3's reader reads it back.
 
 ## Out of this version
 
