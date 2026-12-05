@@ -289,7 +289,7 @@ const pages = {
       if (e.name === 'NoDataset') return [...out, h('p', { class: 'todo' }, e.message)];
       // While blocks1 does not reach the light client yet (how far it has got), or a read
       // failed: checked again on the next minute's tick (a shown key no block matches).
-      if (e.progress || e.name === 'Missing') app.shown = null;
+      app.shown = null;
       return [...out, h('p', { class: 'warn' }, e.message), ...progressText(e.progress).map((s) => h('p', { class: 'guess' }, s))];
     }
     if (r.behind && !r.ended) out.push(h('p', { class: 'warn' }, 'blocks1 is behind the light client: these are the newest blocks it has published.'));

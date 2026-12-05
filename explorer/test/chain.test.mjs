@@ -420,6 +420,20 @@ test('a lag whose progress check fails is held, and searched again once a check 
   assert.equal(log.filter((x) => x[0] === 'trust').length, 2);
 });
 
+test('a failed progress check falls back to the last good one for the same target', async () => {
+  let now = 10_000;
+  let n = 60;
+  const published = () => { if (n === null) throw named('Missing', 'gone'); return n; };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ published }), now: () => now });
+  await c.recent(3).catch((x) => x);
+  now += 30;
+  n = 70;
+  assert.equal((await c.recent(3).catch((x) => x)).progress.published, 70);
+  now += 30;
+  n = null;
+  assert.equal((await c.recent(3).catch((x) => x)).progress.published, 70, 'the last good check, not the first');
+});
+
 test('a node change during a held failure\'s progress check reads the new node', async () => {
   const log = [];
   let now = 10_000;

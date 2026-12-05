@@ -176,9 +176,10 @@ export class Chain {
             // be checked (the next reads check it again). Any other
             // miss (a period record, a proofs chunk, the origin, the summaries) is a read that
             // failed for a dataset that is there: kept for a minute.
+            // (55 s: under the page's minute tick, so that tick searches again.)
             if (e?.name === 'Missing') {
-              const lags = e.end || (e.noEnd && (!e.progress || e.progress.published !== e.progress.target));
-              this.failed = { reader, epoch: lc.epoch, until: lags ? Infinity : this.now() + 60, error: e };
+              const lags = e.end || (e.noEnd && lc.state.blockNumber !== null && (!e.progress || e.progress.published !== e.progress.target));
+              this.failed = { reader, epoch: lc.epoch, until: lags ? Infinity : this.now() + 55, error: e };
             }
             throw e;
           }
