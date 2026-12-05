@@ -331,9 +331,10 @@ test('the crown parts go out together, and the bucket with its path record', asy
   const { header } = await setup('mainnet');
   // The first mainnet account is alone in its bucket (src/state1/node_fixture.rs).
   const small = meta.accounts.find((a) => a.base === 'mainnet');
-  assert.notEqual(small.address, meta.split);
-  assert.notEqual(small.address, meta.deep);
   const p = prefixOf(state, small.address);
+  for (const other of [meta.split, meta.deep, ...meta.accounts.filter((a) => a !== small).map((a) => a.address)]) {
+    assert.notEqual(prefixOf(state, other) >>> 9, p >>> 9, 'alone in its bucket');
+  }
   const read = await waves(h, state.account(small.address, header));
   assert.deepEqual(read.result.account, expected(small));
   assert.deepEqual(read.waves, [new Set([recordAddress('mainnet', 2, p >>> 12), recordAddress('mainnet', 3, p >>> 9)])]);
@@ -369,4 +370,25 @@ test('an address outside the part: the header is checked when given', async () =
   await assert.rejects(state.account(out.address, { ...header, hash: undefined }), TypeError);
   await assert.rejects(state.account(out.address, { ...header, hash: hashOf(meta.mainnetAt - 1) }), VerifyError);
   await assert.rejects(state.account(accounts[0].address), TypeError);
+});
+
+test('after a trap, close() leaves nothing unhandled', async () => {
+  const rejected = [];
+  const onRejection = (e) => rejected.push(e);
+  process.on('unhandledRejection', onRejection);
+  try {
+    // A module of its own, marked trapped once the base is open.
+    const own = await load(readFileSync(wasmPath));
+    const src = source();
+    const state = new State1(own, src, { chainId: 1, owner: meta.flatOwner });
+    const { header } = await setup('flat');
+    await state.base();
+    own.trapped = 'a test';
+    state.close();
+    await assert.rejects(state.account(meta.absent.flat, header), /trapped earlier/);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(rejected, []);
+  } finally {
+    process.off('unhandledRejection', onRejection);
+  }
 });

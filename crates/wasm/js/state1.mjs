@@ -104,8 +104,9 @@ export class State1 {
     }
   }
 
+  /** Drops step `h`; after a trap nothing is left to drop, and the error in flight stays. */
   #drop(h) {
-    this.e2s._call([], () => this.#x().s1_drop(h));
+    if (!this.e2s.trapped) this.e2s._call([], () => this.#x().s1_drop(h));
   }
 
   async #open() {
@@ -150,14 +151,12 @@ export class State1 {
   #forget(p) {
     if (this.opened !== p) return;
     this.opened = null;
-    // A failed open dropped its handle already. A drop after the module trapped throws, which
-    // nobody could catch here; any other failure of a drop is a bug, and stays loud.
+    // A failed open dropped its handle already. A drop that fails here is a bug nobody could
+    // catch: it is logged.
     p.then(
-      ({ h }) => {
-        if (!this.e2s.trapped) this.#drop(h);
-      },
+      ({ h }) => this.#drop(h),
       () => {},
-    );
+    ).catch((e) => console.error('state1: dropping a base failed', e));
   }
 
   /**
@@ -176,9 +175,9 @@ export class State1 {
    * account}`, `account` `{nonce, balance, storageRoot, codeHash}` (`nonce` and `balance`
    * `bigint`) or `null` when the state proves the address absent. An address the base does
    * not hold (a part, `covers`) is `{block, blockHash, outside: true}`, read from nothing but
-   * the base: `header` checked as for any address when it is given, and may be left out, `null` or `undefined` (the
-   * base is then not proved). A record that does not verify is a `VerifyError`. Whatever shows the base
-   * wrong against the header forgets it, so the next call opens it again: a header whose
+   * the base: `header` checked as for any address when it is given, and may be left out
+   * (`null` or `undefined`; the base is then not proved). A record that does not verify is a
+   * `VerifyError`. Whatever shows the base wrong against the header forgets it, so the next call opens it again: a header whose
    * hash is not the base's (`VerifyError`), and a read whose records rebuilt another state
    * root (`VerifyError` with `over`: any record from the bucket up, the crown included, may
    * be the wrong one). Both assume `header` is blocks1's. A record not there is `Missing`.
