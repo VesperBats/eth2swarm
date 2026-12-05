@@ -674,18 +674,39 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
             }
             _ => fetched?,
         }
-        if let (Some(expected), Some(got)) = (parent, first_parent) {
-            ensure!(
-                got == expected,
-                "slice ({level}, {index}): block {first}'s parent is {got}, not the published \
-                 {expected} (reorg or another chain?)"
-            );
-        }
-        if let Some(end) = end {
-            ensure!(
-                last_hash == end,
-                "slice ({level}, {index}) ends in block {last_hash}, not the published {end}"
-            );
+        let linked = (|| {
+            if let (Some(expected), Some(got)) = (parent, first_parent) {
+                ensure!(
+                    got == expected,
+                    "slice ({level}, {index}): block {first}'s parent is {got}, not the \
+                     published {expected} (reorg or another chain?)"
+                );
+            }
+            if let Some(end) = end {
+                ensure!(
+                    last_hash == end,
+                    "slice ({level}, {index}) ends in block {last_hash}, not the published {end}"
+                );
+            }
+            Ok(())
+        })();
+        // Checkpoints of a slice that does not link up hold blocks of the wrong chain (a
+        // resumed one keeps its first parent from them): the next run fetches it from its start.
+        if let Err(e) = linked {
+            if checkpointed
+                && let Err(d) = SliceCheckpoint::load(path.parent().unwrap_or(Path::new(".")))
+                    .and_then(|cp| match cp {
+                        Some(cp) => drop_checkpoint(path, &cp.dir, &self.sort_dir),
+                        None => Ok(()),
+                    })
+            {
+                return Err(e.context(format!(
+                    "the slice checkpoint {} could not be dropped ({d:#}): delete it, and the \
+                     next run fetches the slice from its start",
+                    path.display()
+                )));
+            }
+            return Err(e);
         }
 
         // The build reads the runs up: from here a failure starts the slice over (for a Bee
@@ -1185,7 +1206,7 @@ where
                 Some(s) if s.backfilling => {
                     let done = s.backfill_progress.as_ref().map_or(0, |p| p.slices);
                     backfill_slices(s.n0, s.first_unit, opts.max_level)
-                        .context("the backfill's slices, to match its slice checkpoint")?
+                        .context("the backfill's slices (is --max-level the one it started with?)")?
                         .get(done)
                         .copied()
                 }

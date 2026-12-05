@@ -971,7 +971,7 @@ mod tests {
         assert!(resume(&runs).is_ok());
         assert!(
             resume(&[("run-9".to_string(), 0)]).is_err(),
-            "a missing run"
+            "a run out of name order"
         );
         assert!(
             resume(&[("../x".to_string(), 0)]).is_err(),
