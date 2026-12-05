@@ -42,6 +42,11 @@ publish a second copy under their own key.
    stepped back over like a missing one: the records of the last epochs of `P − 1` were
    signed by committee `P − 1`, so a reader stays current through the grace epoch, at
    most one epoch behind, and keeps the newest finalized header it verified.
+   **Head** (docs/explorer-live.md): the same holds for `optimistic:<s>`, whose signature
+   slot is not signed either. Its attested slot must be before `s` and at most 8 slots
+   before it (an honest update attests the block before `s`, further back only over missed
+   slots), and at least two thirds of the committee must have signed; a record that fails
+   this counts as missing (`Verifier::check_optimistic`).
 4. **Closed periods.** When blocks1 needs a period proof, it reads `summaries:<p>` for the
    period `p` of the finalized header it verified in step 3 (not the clock's period, which
    finality reaches only a few epochs in). It checks the finality update inside and the

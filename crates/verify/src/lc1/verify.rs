@@ -17,6 +17,12 @@ use myotis_consensus::types::{
 
 use super::record::SummariesProof;
 use crate::chain::ChainSpec;
+use myotis_consensus::spec::SYNC_COMMITTEE_SIZE;
+
+/// The most slots an optimistic update's signature slot may lie after the slot it attests
+/// (`lc1.md`, *Optimistic*): one, plus missed slots. The readers' step back is the same
+/// (`lc1.mjs`, `OPTIMISTIC_LOOKBACK`).
+pub const OPTIMISTIC_MAX_LAG: u64 = 8;
 
 /// A finality update that verifies in form but is attested before the epoch it is asked
 /// for: the source is behind, or finality is stalling. Not a fault of the source.
@@ -445,10 +451,22 @@ impl Verifier {
             "an optimistic update signed at slot {s}, after the clock's {now}"
         );
         let attested = u.attested_header.beacon.clone();
+        // `signature_slot` is not signed: an old update relabelled with a newer slot would
+        // pass the signature check. An honest update attests the block before `s`, more
+        // than one slot back only over missed slots; bounded as the readers' step back.
         ensure!(
-            attested.slot < s,
-            "an optimistic update signed at slot {s} attests slot {}",
+            attested.slot < s && s - attested.slot <= OPTIMISTIC_MAX_LAG,
+            "an optimistic update signed at slot {s} attests slot {} (at most \
+             {OPTIMISTIC_MAX_LAG} slots before it)",
             attested.slot
+        );
+        // Checked here too, not only by the dependency's signature check: a head block
+        // rests on it (`lc1.md`).
+        let participants = u.sync_aggregate.count_participants();
+        ensure!(
+            participants * 3 >= SYNC_COMMITTEE_SIZE * 2,
+            "an optimistic update signed by {participants} of {SYNC_COMMITTEE_SIZE}, fewer \
+             than two thirds"
         );
         let store = &self.processor.store;
         let period = self.spec.period_of(s);
@@ -479,15 +497,14 @@ impl Verifier {
                 &version,
                 &self.spec.genesis_validators_root.0,
             ),
-            "the optimistic update signed at slot {s} does not verify (fewer than two thirds \
-             signed, or a wrong signature)"
+            "the optimistic update signed at slot {s} does not verify (a wrong signature)"
         );
         Ok(Optimistic {
             attested_root: B256::from(attested.hash_tree_root()),
             attested,
             signature_slot: s,
             execution: execution_of(&u.attested_header.execution),
-            participants: u.sync_aggregate.count_participants(),
+            participants,
         })
     }
 
@@ -592,6 +609,23 @@ mod tests {
         let mut bad = ssz.clone();
         bad[100] ^= 1;
         assert!(v.check_optimistic(15_805_532, 15_805_540, &bad).is_err());
+        // Pre-Gloas layout: the header's offset (4), the sync aggregate (bits 4..68, then
+        // the signature), signature_slot 164..172, the header from 172; its execution
+        // payload header from 172 + 244, whose block hash is at 472.
+        let err =
+            |b: &[u8], s: u64| format!("{:#}", v.check_optimistic(s, 15_805_600, b).unwrap_err());
+        // An old update relabelled with a later slot: signature_slot is not signed.
+        let mut relabelled = ssz.clone();
+        relabelled[164..172].copy_from_slice(&15_805_540u64.to_le_bytes());
+        assert!(err(&relabelled, 15_805_540).contains("at most"));
+        // Fewer than two thirds of the committee.
+        let mut few = ssz.clone();
+        few[4..4 + 22].fill(0);
+        assert!(err(&few, 15_805_532).contains("fewer than two thirds"));
+        // The execution block hash the head rests on.
+        let mut hash = ssz.clone();
+        hash[172 + 244 + 472] ^= 1;
+        assert!(err(&hash, 15_805_532).contains("execution branch"));
     }
 
     /// Mainnet, measured 2026-12-03: from the finalized block of period 1,925's update,

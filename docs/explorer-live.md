@@ -90,7 +90,10 @@ execution header (block number `H`, block hash), signed by the sync committee th
 already trusts. It is about one slot behind the chain, so `H` is the head, give or take a
 block. It is not finality: a reorg can still replace the newest one or two blocks, and the
 spec accepts an optimistic update with a single participant. The app therefore shows the
-participation (for example 498 of 512) and refuses fewer than two thirds.
+participation (for example 498 of 512) and refuses fewer than two thirds. Its signature
+slot is not signed, so the update must attest a slot at most 8 before it (`lc1.md`, reader
+step 3): an old update relabelled with a new slot would otherwise show an old block as the
+head.
 
 ### New records
 
