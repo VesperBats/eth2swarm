@@ -40,9 +40,13 @@ pub struct BaseSpec {
 }
 
 impl BaseSpec {
-    /// What the staged bucket records depend on: a resume may correct the rest.
+    /// Everything but the block hash, which only the head and origin records carry: a
+    /// resume may correct it. The state root names the dump, so it is never corrected.
     fn same_records(&self, other: &Self) -> bool {
-        (self.chain, self.block, self.mainnet_cut) == (other.chain, other.block, other.mainnet_cut)
+        Self {
+            block_hash: other.block_hash,
+            ..self.clone()
+        } == *other
     }
 }
 
@@ -60,9 +64,11 @@ impl BaseSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildState {
     pub spec: BaseSpec,
-    /// The dump the build reads: its accounts and length, which a resume must find again.
+    /// The dump the build reads (its root is the spec's state root): its accounts, length
+    /// and last key, which a resume must find again.
     pub dump_accounts: u64,
     pub dump_len: u64,
+    pub dump_last_key: Option<B256>,
     /// The next bucket prefix to build.
     pub next_bucket: u32,
     /// Accounts of the dump consumed, and the bytes of the dump file they take.
@@ -115,26 +121,50 @@ pub fn staged(path: &Path) -> Result<impl Iterator<Item = Result<(B256, Vec<u8>)
 /// of the same base. Fails, with nothing staged past the buckets, when the records do not
 /// rebuild the state root.
 pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
-    // Before anything else: the dump must be complete and of the state root.
+    // Before anything else: the dump must be complete, of the state root and of the block.
     let (_, dumped) = open_complete(dump, spec.state_root)?;
+    ensure!(
+        dumped.block == spec.block,
+        "{} is a dump of block {}, not {}",
+        dump.display(),
+        dumped.block,
+        spec.block
+    );
     std::fs::create_dir_all(out)?;
     let state_path = out.join("build.json");
     let mut state = if state_path.exists() {
-        let mut s: BuildState = serde_json::from_slice(&std::fs::read(&state_path)?)?;
+        let mut s: BuildState =
+            serde_json::from_slice(&std::fs::read(&state_path)?).with_context(|| {
+                format!(
+                    "reading {}: a build that cannot be read starts over in a new directory",
+                    state_path.display()
+                )
+            })?;
         ensure!(
             s.spec.same_records(spec),
             "{} holds a build of another base",
             out.display()
         );
         ensure!(
-            (s.dump_accounts, s.dump_len) == (dumped.accounts, dumped.offset),
+            (s.dump_accounts, s.dump_len, s.dump_last_key)
+                == (dumped.accounts, dumped.offset, dumped.last_key),
             "{} was built from another dump than {}",
             out.display(),
             dump.display()
         );
         if s.spec != *spec {
-            // A corrected block hash or state root: the buckets stand, the rest is redone.
-            eprintln!("state1 build: block hash or state root changed, redoing the root check");
+            // A corrected block hash: the bucket pass stands, the rest is restaged, and
+            // nothing of the old hash stays staged while it is.
+            eprintln!(
+                "state1 build: block hash changed from {} to {}, restaging paths, crown, head \
+                 and origin",
+                s.spec.block_hash, spec.block_hash
+            );
+            for f in ["head.bin", "origin.bin", "crown.bin", "paths.bin"] {
+                if out.join(f).exists() {
+                    std::fs::remove_file(out.join(f))?;
+                }
+            }
             s.spec = spec.clone();
             s.root_checked = false;
             s.done = false;
@@ -146,6 +176,7 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
             spec: spec.clone(),
             dump_accounts: dumped.accounts,
             dump_len: dumped.offset,
+            dump_last_key: dumped.last_key,
             next_bucket: 0,
             accounts: 0,
             dump_offset: 0,
@@ -502,18 +533,19 @@ mod tests {
         let rebuilt = build(&dump, &out, &fixed).unwrap();
         assert!(rebuilt.done && rebuilt.spec == fixed);
         assert!(records(&out).contains_key(&id::head(1337, &fixed.block_hash)));
-        // Another chain is refused.
-        assert!(
-            build(
-                &dump,
-                &out,
-                &BaseSpec {
-                    chain: 1,
-                    ..spec.clone()
-                }
-            )
-            .is_err()
-        );
+        // Another chain or another block is refused.
+        for other in [
+            BaseSpec {
+                chain: 1,
+                ..spec.clone()
+            },
+            BaseSpec {
+                block: 10,
+                ..spec.clone()
+            },
+        ] {
+            assert!(build(&dump, &out, &other).is_err());
+        }
         // A resume whose staged files are shorter than build.json records is refused.
         let out3 = dir.join("short");
         std::fs::create_dir_all(&out3).unwrap();
@@ -524,6 +556,7 @@ mod tests {
             },
             dump_accounts: 26,
             dump_len: s.offset,
+            dump_last_key: s.last_key,
             next_bucket: 0,
             accounts: 0,
             dump_offset: 0,
@@ -624,6 +657,7 @@ mod tests {
             spec: spec.clone(),
             dump_accounts: accounts.len() as u64,
             dump_len: len,
+            dump_last_key: None,
             next_bucket: 0,
             accounts: 0,
             dump_offset: 0,
