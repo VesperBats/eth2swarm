@@ -33,7 +33,7 @@ Uploading the site and the ENS contenthash (M8c) come with M9.
 |---|---|
 | `explorer/index.html`, `style.css` | The page and the trust config (`<script id="e2s-config">`). |
 | `explorer/src/main.mjs` | Main thread: routing, rendering, settings, the data-node choice, Freedom's `window.swarm` bridge. |
-| `explorer/src/worker.mjs` | The worker: the wasm module, the read queue, every read. The page gets verified values only. |
+| `explorer/src/worker.mjs` | The worker: the wasm module, the read queue, every read. The page gets verified values only, but for the upload progress of a page that waits, which it marks as a guess. |
 | `explorer/src/routes.mjs` | Parses and builds hash routes, classifies the search box. |
 | `explorer/src/node.mjs` | Which data node to try, in the plan's order; URL and mixed-content checks. |
 | `explorer/src/queue.mjs` | The read queue: 16 in flight, answers capped while they stream, 64 MiB reserved at most, Freedom's per-minute budget. |
@@ -120,3 +120,24 @@ python3 -m http.server -d target/explorer-bf 8080
 
 The home page lists the newest blocks of the window (it has ended, so the newest is its
 last block); a block number opens the block with its transactions.
+
+### While blocks1 is not there yet
+
+When blocks1 holds nothing the light client reaches (an upload or a follower still
+catching up, or an ended window whose end record is not written yet), the home page says
+how far the publisher has got, from what the node already holds, with no change to the
+publisher (the owner's request, 2026-12-05): `Blocks1.published` bisects for the newest
+header record between the window's first block and the light client's block, about 16
+reads, assuming records are put in block order (the follower and an export's upload both
+do). The page checks again every minute, from the last answer up; between two checks the
+rate gives an estimate of when blocks1 reaches the light client's block ("At the 252
+blocks a minute seen since this page started watching, it gets there in about 60 min").
+When the number stands still the page says since when, and that an ended window waits for
+its end record. While blocks1 lags, its head is searched once per epoch and the minute's
+checks in between read only header records (checks less than 20 s apart share one); once
+the check shows it at the light client's block, or after a miss it does not explain, the
+head is searched again within a minute. When the end record is there but the light client
+has not finalized past its period, the page says when it will: about two epochs into the
+next period (the clock and the period the end record names). Each record read is the
+owner's SOC for the block asked for, but its header is not checked against the chain, so
+the page labels it as a guess.

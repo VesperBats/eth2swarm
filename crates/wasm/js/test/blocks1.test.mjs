@@ -139,6 +139,26 @@ test('headers walked down from the trusted block, through group files', async ()
   trusted.drop();
 });
 
+test('how far the publisher has got: the newest header record, by bisection', async () => {
+  const seen = new Set();
+  const all = new Blocks1(e2s, source(stores.open, { seen }), { chainId: 1, owner });
+  const p = await all.published(top + 5000);
+  assert.equal(p.number, top);
+  assert.equal(typeof p.timestamp, 'number');
+  assert.ok(seen.size < 30, `a bisection, not a scan: ${seen.size} reads`);
+  // Records put in block order, cut at FIRST + 120.
+  const cut = new Map(stores.open);
+  for (let n = FIRST + 121; n <= top; n++) cut.delete(address(KIND.header, n));
+  const b = reader(cut);
+  assert.equal((await b.published(top + 5000)).number, FIRST + 120);
+  assert.equal((await b.published(top, FIRST + 100)).number, FIRST + 120, 'from an earlier answer');
+  assert.equal((await b.published(top, FIRST + 150)).number, FIRST + 120, 'a from past the cut falls back to the first block');
+  assert.equal((await b.published(FIRST + 50)).number, FIRST + 50, 'never past `to`');
+  assert.equal((await b.published(FIRST + 50, FIRST + 100)).number, FIRST + 50, 'a from above `to`');
+  assert.equal(await b.published(FIRST - 1), null);
+  assert.equal(await reader(new Map()).published(top), null, 'no origin');
+});
+
 test('a block blocks1 does not hold is not trusted', async () => {
   assert.equal(await reader(stores.open)._fromFinalized(top + 1, hashes[200]), null);
 });
@@ -203,7 +223,7 @@ test('a closed period: its record, once the summaries list it', async () => {
 test('an ended dataset: its end record, through its period record', async () => {
   const b = reader(stores.ended);
   // The light client has not finalized past the end's period: not usable yet.
-  await assert.rejects(b._ended(summaries, PERIOD), Missing);
+  await assert.rejects(b._ended(summaries, PERIOD), (e) => e instanceof Missing && e.end?.lastPeriod === PERIOD && !e.noEnd);
   // Past it, but no summaries, or summaries that do not reach it.
   await assert.rejects(b._ended(undefined, PERIOD + 1), (e) => e instanceof StaleSummaries && e.period === PERIOD);
   await assert.rejects(b._ended(summaries.slice(0, -1), PERIOD + 1), StaleSummaries);
@@ -218,7 +238,7 @@ test('an ended dataset: its end record, through its period record', async () => 
   await assert.rejects(reader(stores.ended)._ended([...summaries.slice(0, -1), hashes[0]], PERIOD + 1), VerifyError);
   await assert.rejects(reader(stores.ended, { tamper: [address(KIND.end, 0)] })._ended(summaries, PERIOD + 1), VerifyError);
   // No end record: not published.
-  await assert.rejects(reader(stores.open)._ended(summaries, PERIOD + 1), Missing);
+  await assert.rejects(reader(stores.open)._ended(summaries, PERIOD + 1), (e) => e instanceof Missing && e.noEnd === true);
 });
 
 // Mainnet block 26,547,105: types 0, 2, 3 and 4, 139 transactions, 16 withdrawals.

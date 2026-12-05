@@ -49,3 +49,48 @@ export function age(unix, now = Date.now() / 1000) {
   if (s < 172800) return `${Math.round(s / 3600)} h ago`;
   return `${Math.round(s / 86400)} days ago`;
 }
+
+/** "about 25 min" for a duration of `s` seconds. */
+export function duration(s) {
+  if (s < 90) return 'about a minute';
+  if (s < 5400) return `about ${Math.round(s / 60)} min`;
+  if (s < 172800) return `about ${Math.round(s / 3600)} h`;
+  return `about ${Math.round(s / 86400)} days`;
+}
+
+/**
+ * What the home page says while blocks1 does not reach the light client's block yet, from
+ * `Chain`'s progress guess (`{published, timestamp, target, firstBlock, perMinute,
+ * etaSeconds, stalledSince}`): sentences, newest knowledge first. A guess from the
+ * publisher's signed records, not from verified blocks, and it says so.
+ */
+export function progressText(p, now = Date.now() / 1000) {
+  if (!p) return [];
+  const out = [];
+  if (p.end) {
+    const wait = p.readyAt > now ? `in ${duration(p.readyAt - now)}` : "now due, as soon as lc1's records reach that period";
+    out.push(`blocks1's window ended at block ${count(p.end.lastBlock)}, in period ${count(p.end.lastPeriod)}. The light client can verify it once it has finalized a block of the next period: ${wait}.`);
+  } else if (p.published !== null && p.published >= p.target) {
+    out.push(`blocks1 has reached the light client's block, ${count(p.target)}; a record it needs was not there, and the page reads it again in a minute.`);
+  } else if (p.published === null) {
+    out.push(p.firstBlock === null
+      ? 'Nothing of blocks1 is on this node yet: its origin record is not there, so its upload has not started.'
+      : `Nothing of blocks1 is on this node yet: not even its first block, ${count(p.firstBlock)}.`);
+  } else {
+    const done = p.firstBlock !== null && p.target > p.firstBlock
+      ? ` (${Math.floor((100 * (p.published - p.firstBlock + 1)) / (p.target - p.firstBlock + 1))} % of the way from its first block, ${count(p.firstBlock)})`
+      : '';
+    out.push(`blocks1 has published up to block ${count(p.published)}${p.timestamp === null ? '' : `, a block from ${age(p.timestamp, now)}`}; the light client is at ${count(p.target)}, ${count(p.target - p.published)} blocks further${done}.`);
+    if (p.etaSeconds !== null) {
+      const r = Math.round(p.perMinute);
+      const rate = p.perMinute < 1 ? 'less than one block a minute' : r === 1 ? 'one block a minute' : `${count(r)} blocks a minute`;
+      out.push(`At the ${rate} seen since this page started watching, it gets there in ${duration(p.etaSeconds)}.`);
+    } else if (p.stalledSince !== null) {
+      out.push(`No new block since ${age(p.stalledSince, now)}. If its window has ended there, the page waits for the end record, which the publisher writes after the last period's record.`);
+    } else {
+      out.push('A first estimate of when it gets there comes with the next check, in a minute.');
+    }
+  }
+  out.push('This is read from the publisher\'s signed records, not yet verified against the chain; the page checks again every minute.');
+  return out;
+}

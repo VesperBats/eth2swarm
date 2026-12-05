@@ -2,7 +2,9 @@
 // reads Swarm*), over M7b's readers (docs/wasm-readers.md): the light client's finalized
 // block, blocks1's trusted head below it, headers, bodies and receipts, and tx1 for a
 // hash without a hint. Every value handed to the page comes out of a reader, which has
-// verified it; this file decides what to read and shapes the answers for the page.
+// verified it, but one: the upload progress of a page that waits (`#progress`), signed by
+// the owner but not checked against the chain, and marked so on the page. This file decides
+// what to read and shapes the answers for the page.
 
 import { eip55 } from './format.mjs';
 
@@ -33,6 +35,9 @@ export class Chain {
     this.pendingHead = null;
     this.summaries = null;
     this.tx1Head = null; // {epoch, head}
+    this.progress = null; // the last `#progress` check: {reader, number, at, since, stalledSince, target, out}
+    this.progressRun = null; // a `#progress` check in flight, shared by the reads that arrive meanwhile: {reader, target, promise}
+    this.failed = null; // {reader, epoch, until, error}: blocks1's head was not there, not searched again until then
     this.setSource(src);
   }
 
@@ -47,6 +52,7 @@ export class Chain {
     // A head still being found belongs to the old reader: it is retired when it ends.
     this.pendingHead = null;
     this.tx1Head = null;
+    this.failed = null;
   }
 
   /** Frees what this chain holds in the module (a new light client replaces it). */
@@ -55,6 +61,7 @@ export class Chain {
     this.#retire(this.head);
     this.head = null;
     this.pendingHead = null;
+    this.failed = null;
   }
 
   // A head's `Trusted` lives in the module until dropped: once it is replaced and no read
@@ -121,6 +128,27 @@ export class Chain {
         this.head.uses++;
         return { lc, head: this.head };
       }
+      // blocks1 does not reach the light client in this epoch (#held, below): a read gets
+      // the failure again with a fresh progress check, not another search of the head.
+      const f = this.failed;
+      if (f && f.reader === this.blocks1 && f.epoch === lc.epoch && this.now() < f.until && !this.pendingHead) {
+        // Upload progress only for a dataset that has not got there yet (`noEnd`); an end
+        // record's wait is fixed, and any other miss is a read that failed, not a lag.
+        const F = lc.state.blockNumber;
+        const last = () => {
+          if (this.progress?.reader === f.reader && this.progress.target === F) return this.progress.out;
+          return f.error.progress?.target === F ? f.error.progress : null;
+        };
+        const progress = f.error.noEnd ? await this.#progress(f.reader, F).catch(last) : f.error.progress;
+        // A node change, a disposed chain or a head found by another read meanwhile: the top
+        // of the loop decides again (a node change and dispose clear `failed`, a head does too).
+        if (this.disposed || this.failed !== f) continue;
+        if (f.error.noEnd && progress && progress.published === progress.target) {
+          this.failed = null; // caught up since: the head is searched again
+          continue;
+        }
+        throw Object.assign(new Error(f.error.message), { name: f.error.name, end: f.error.end, noEnd: f.error.noEnd, progress });
+      }
       if (!this.pendingHead) {
         const reader = this.blocks1;
         const left = () => this.disposed || reader !== this.blocks1;
@@ -138,6 +166,21 @@ export class Chain {
           } catch (e) {
             // The failure of a node since left is not this read's: the loop tries the new one.
             if (left()) return;
+            // blocks1 holds nothing the light client reaches yet: how far it has got.
+            if (e?.name === 'Missing' && (e.end || e.noEnd)) e.progress = await this.#progress(reader, lc.state.blockNumber, e.end).catch(() => null);
+            // Not searched again for a while: a read answers with a fresh progress check
+            // only (the page asks every minute). For the rest of the epoch, or until progress
+            // shows it caught up, when blocks1 has not got there yet: its end record waits for
+            // the light client (`end`), or there is no end record (`noEnd`, the last thing the
+            // search reads) and the progress shows blocks1 below the light client, or could not
+            // be checked (the next reads check it again). Any other
+            // miss (a period record, a proofs chunk, the origin, the summaries) is a read that
+            // failed for a dataset that is there: kept for a minute.
+            // (55 s: under the page's minute tick, so that tick searches again.)
+            if (e?.name === 'Missing') {
+              const lags = e.end || (e.noEnd && lc.state.blockNumber !== null && (!e.progress || e.progress.published !== e.progress.target));
+              this.failed = { reader, epoch: lc.epoch, until: lags ? Infinity : this.now() + 55, error: e };
+            }
             throw e;
           }
           const head = { epoch: lc.epoch, trusted: r.trusted, reader, behind: r.behind, ended: r.ended, uses: 0, retired: false };
@@ -145,6 +188,7 @@ export class Chain {
           if (left()) return this.#retire(head);
           const old = this.head;
           this.head = head;
+          this.failed = null;
           if (old && old.trusted !== head.trusted) this.#retire(old);
         })().finally(() => {
           if (this.pendingHead === pending) this.pendingHead = null;
@@ -153,6 +197,59 @@ export class Chain {
       }
       await this.pendingHead;
     }
+  }
+
+  /**
+   * A guess of when blocks1 reaches the light client's block `F`, for a page that waits:
+   * the newest header record published (`Blocks1.published`, signed by the owner but not
+   * checked against the chain), and the rate it grew at between this page's checks.
+   * `{published, timestamp, target, firstBlock, perMinute, etaSeconds, stalledSince}`;
+   * `published` null when nothing is there yet. Not a verified value: the page says so.
+   */
+  async #progress(reader, F, end) {
+    const now = this.now();
+    if (end) {
+      // The end record is there: the light client verifies it once it has finalized a
+      // block of the next period, about two epochs into it.
+      const spec = this.e2s.chain(this.config.chain);
+      const periodS = spec.slotsPerPeriod * spec.secondsPerSlot;
+      const readyAt = spec.genesisTime + (end.lastPeriod + 1) * periodS + 2 * spec.slotsPerEpoch * spec.secondsPerSlot;
+      return { end, readyAt };
+    }
+    if (F === null) return null;
+    const prev = this.progress?.reader === reader ? this.progress : null;
+    // Reads close together (the minute's tick and a page opened) share one check.
+    if (prev && prev.target === F && now - prev.at < 20) return prev.out;
+    // So do reads that arrive while a check runs.
+    const run = this.progressRun;
+    if (run && run.reader === reader && run.target === F) return run.promise;
+    const promise = this.#check(reader, F, prev, now);
+    this.progressRun = { reader, target: F, promise };
+    try {
+      return await promise;
+    } finally {
+      if (this.progressRun?.promise === promise) this.progressRun = null;
+    }
+  }
+
+  async #check(reader, F, prev, now) {
+    const p = await reader.published(F, prev?.number ?? undefined);
+    const { firstBlock } = await reader.origin().catch(() => ({ firstBlock: null }));
+    const number = p?.number ?? null;
+    // The rate is measured from the first answer with a number, kept while it only grows.
+    const since = prev?.since?.number != null && number !== null && number >= prev.since.number ? prev.since : { number, at: now };
+    const changed = !prev || number !== prev.number;
+    const stalledSince = changed ? null : prev.stalledSince ?? prev.at;
+    const out = { published: number, timestamp: p?.timestamp ?? null, target: F, firstBlock, perMinute: null, etaSeconds: null, stalledSince };
+    this.progress = { reader, number, at: now, since, stalledSince, target: F, out };
+    const span = now - since.at;
+    // No estimate while it stands still: the rate since the start would promise too much.
+    if (stalledSince === null && number !== null && since.number !== null && number > since.number && span >= 30) {
+      const perSecond = (number - since.number) / span;
+      out.perMinute = perSecond * 60;
+      out.etaSeconds = Math.max(0, (F - number) / perSecond);
+    }
+    return out;
   }
 
   #headerOut(h) {
