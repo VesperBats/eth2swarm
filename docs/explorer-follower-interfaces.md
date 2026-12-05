@@ -68,7 +68,7 @@ to every dataset in the fixed order blocks1, tx1, addr1, state1, lc1:
 pub struct Block {
     pub block: chain::VerifiedBlock, // hash, consensus `Header`, `Body` (TxEnvelope), aura
     pub receipts: Vec<alloy::rpc::types::TransactionReceipt>,
-    // addr1's traces and state1's change sets are fetched by those datasets (M4, M5).
+    // addr1's traces are fetched by addr1 (M4); state1's base comes from a state dump (M5).
 }
 
 /// A record to write ahead: built, saved in the follower's state, then `put_record`.
@@ -158,4 +158,5 @@ or for a per-unit dataset (tx1, addr1) the objects of the unit it stopped in.
 ## Record kinds
 
 Agreed between the sessions, 2026-12-03, for the one-byte kind each dataset's records
-carry: block store 1–3, addr1 4–8, tx1 9–10, blocks1 11–15, lc1 16–20.
+carry: block store 1–3, addr1 4–8, tx1 9–10, blocks1 11–15, lc1 16–20, and state1 21–26
+(added 2026-12-05, [state1.md](state1.md)).

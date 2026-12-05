@@ -494,7 +494,10 @@ and on how much a reader keeps cached, both unmeasured.
   by how much is open.
 - **Split buckets.** The rule is stated, not specified: the record for a split in the
   base and in a slice, and what a reader pays below a prefix someone has ground keys
-  into, are still to be written down.
+  into, are still to be written down. For the base of the account trie,
+  [state1.md](state1.md) (2026-12-05) specifies them and supersedes the hash groups and
+  sub-buckets above: a split bucket holds the trie's own nodes, and node records hold
+  what lies below.
 - **Measure before building:**
   1. Entry sizes and bucket fill, from a full flat-state dump: accounts, slots, and the
      size distribution of storage tries.
