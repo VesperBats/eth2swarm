@@ -967,6 +967,13 @@ mod tests {
             resume(&[("../x".to_string(), 0)]).is_err(),
             "not a run name"
         );
+        // A run the checkpoint lists, deleted.
+        let first = dir.join(&runs[0].0);
+        let kept = std::fs::read(&first).unwrap();
+        std::fs::remove_file(&first).unwrap();
+        assert!(resume(&runs).is_err(), "a listed run deleted");
+        std::fs::write(&first, &kept).unwrap();
+        assert!(resume(&runs).is_ok());
         let mut twice = runs.clone();
         twice.push(runs[0].clone());
         assert!(resume(&twice).is_err(), "a run listed twice");
