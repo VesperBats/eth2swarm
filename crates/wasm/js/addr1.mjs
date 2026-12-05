@@ -77,10 +77,11 @@ export class Addr1 extends SlicedIndex {
   /**
    * A spilled record's entries older than `before` (or all), newest first, page by page from
    * the newest page that holds one: the last page, or the one a binary search over the pages'
-   * first entries finds. The module checks each page alone; the checks across pages that
-   * reading them all would make (`SpillPageCheck`) are made on the pages read: at least one
-   * entry per page, the entries ascending from one page read to the next, and, once every
-   * page is read, the record's count.
+   * first entries finds. The module checks each page alone. Of the checks across pages that
+   * reading them all makes (`SpillPageCheck`), these are made on the pages read: no more
+   * pages than entries, the entries ascending from one page read to the next, never more
+   * entries than the record's count, and that count once every page is read. Not made: that
+   * each full page was filled greedily (a canonical encoding, which changes no entry).
    */
   async *#spilled(s, spill, before) {
     const what = `addr1 spill file of slice ${s.level}:${s.index}`;
@@ -101,11 +102,10 @@ export class Addr1 extends SlicedIndex {
           throw new VerifyError(`${what} (${spill.ref}): its entries do not ascend across pages`);
         }
         read.set(i, entries);
-        if (read.size === pages) {
-          const count = [...read.values()].reduce((n, e) => n + e.length, 0);
-          if (count !== spill.count) {
-            throw new VerifyError(`${what} (${spill.ref}) holds ${count} entries, its record says ${spill.count}`);
-          }
+        const count = [...read.values()].reduce((n, e) => n + e.length, 0);
+        if (count > spill.count || (read.size === pages && count !== spill.count)) {
+          const held = read.size === pages ? 'holds' : 'holds at least';
+          throw new VerifyError(`${what} (${spill.ref}) ${held} ${count} entries, its record says ${spill.count}`);
         }
       }
       return read.get(i);
@@ -162,7 +162,7 @@ export class Addr1 extends SlicedIndex {
     // A failed read the loop does not reach is not this page's: keep it from going unhandled.
     reads.forEach((r) => r.catch(() => {}));
     const entries = [];
-    // No slice read (`before` at the index's first block): no claim, `null`.
+    // No slice read (`before` below the index's first block): no claim, `null`.
     let roles = ids.length ? 0xff : null;
     for (let i = 0; i < ids.length; i++) {
       const got = await reads[i];
