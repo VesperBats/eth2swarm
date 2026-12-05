@@ -21,9 +21,13 @@ changing, then probes.
 rate from GET /status; for every tracer, whether each node holds it locally
 (HEAD /chunks, which asks only the local store); and for the tracers the
 queen does not hold, whether the queen retrieves them from the network (GET
-/chunks with Swarm-Cache: false, so the probe does not leave a copy behind).
-A tracer whose probe fails at the transport level is counted under
-probe_errors, never as missing.
+/chunks with Swarm-Cache: false, which keeps the copy out of the queen's cache
+but not out of the nodes the retrieval passes: per-node counts include copies
+earlier probes left). 200 is held; 404 is missing; Bee's 500 "read chunk
+failed" on every try is tried again a minute and a half later and, if it
+holds, counted as not retrieved and also under queen_read_failed, so a reader
+can tell it from a 404. Any other answer, or a transport failure, is counted
+under probe_errors, never as missing.
 
 Safety: refuses to run unless every node reports chain 1337 on GET /wallet
 (.claude/agent/postage.md: bee-factory), and refuses a mutable batch. It never
@@ -46,13 +50,18 @@ Tracers that stall the same way are skipped and counted under failed_tracers
 and failed_pinned in uploaded.json. A stage record with nodes_stale: true
 holds an earlier poll's node status (or null): the last /status call after
 settling failed. Each record also names the batch, its TTL when the stage was
-checked to start (or to settle, for a resumed one), and the nodes' overlays; a DIR is tied to its first batch, and a
+checked to start (or to settle, for a resumed one), its TTL after the probe
+(batch_ttl_after_probe; batch_gone on a 404), which is what shows a record
+untouched by an expiry, and the nodes' overlays; a DIR is tied to its first batch, and a
 stage does not start while the batch's TTL is below twice the longest
 recorded stage (all its uploads, settling and probing; records from before
 stage_upload_secs count the filler alone) or two hours, whichever is longer,
 or, for a stage that only settles and probes, twice an hour plus 1.5 times the
-longest probe (at least half an hour) (top
-it up, or an expiry during the stage would read as eviction).
+longest probe (at least half an hour) but never more than a whole stage would
+need. Top the batch up when it refuses, or an expiry during the stage would
+read as eviction. That check is a backstop: the first stage past a reserve
+took 4.5 times the longest before it.
+
 Python 3 standard library only.
 """
 import argparse
@@ -228,12 +237,14 @@ def load_tracers(d):
     return out
 
 
+READ_FAILED = "read chunk failed"
+
+
 def chunk_answer(method, url, headers=None, tries=3):
-    """True for 200, False for a chunk that is not there: 404, or the 500 "read chunk
-    failed" Bee 2.8.3 gives a GET no node can serve (checked on bee-factory, 2026-12-05)
-    on every try.
-    Any other status or a transport error is retried and then None, which the probe
-    counts under probe_errors, never as missing."""
+    """True for 200, False for 404, READ_FAILED for the 500 "read chunk failed" Bee
+    2.8.3 gives a GET no node can serve (checked on bee-factory, 2026-12-05) when every
+    try says it. Any other status or a transport error is retried and then None, which
+    the probe counts under probe_errors, never as missing."""
     missing = True
     for attempt in range(tries):
         try:
@@ -251,7 +262,7 @@ def chunk_answer(method, url, headers=None, tries=3):
         missing = missing and status == 500 and b"read chunk failed" in body
         if attempt < tries - 1:
             time.sleep(2 ** attempt)
-    return False if missing else None
+    return READ_FAILED if missing else None
 
 
 def probe(d, stage):
@@ -271,12 +282,20 @@ def probe(d, stage):
     need = [t for t, h in zip(tracers, held) if h[QUEEN] is False]
     with concurrent.futures.ThreadPoolExecutor(16) as pool:
         got = dict(zip((t["address"] for t in need), pool.map(retrieve, need)))
+        # Bee skips a peer that failed to deliver a chunk for a while, so tries seconds
+        # apart can be one sample: ask once more for every read failure after 90 s.
+        again = [t for t in need if got[t["address"]] == READ_FAILED]
+        if again:
+            print(f"  {len(again)} tracers read failed; asking again in 90 s", flush=True)
+            time.sleep(90)
+            got.update(zip((t["address"] for t in again), pool.map(retrieve, again)))
 
     groups = {}
     for t, h in zip(tracers, held):
         key = f"stage{t['stage']}" + ("-pinned" if t["pinned"] else "")
         g = groups.setdefault(key, {"tracers": 0, "on_no_node": 0, "queen_retrieves": 0,
-                                    "probe_errors": 0, **{f"on_{n}": 0 for n in NODES}})
+                                    "queen_read_failed": 0, "probe_errors": 0,
+                                    **{f"on_{n}": 0 for n in NODES}})
         g["tracers"] += 1
         fetched = got.get(t["address"])
         if None in h.values() or (h[QUEEN] is False and fetched is None):
@@ -285,7 +304,8 @@ def probe(d, stage):
         for n in NODES:
             g[f"on_{n}"] += h[n]
         g["on_no_node"] += not any(h.values())
-        g["queen_retrieves"] += h[QUEEN] or fetched
+        g["queen_read_failed"] += fetched == READ_FAILED
+        g["queen_retrieves"] += h[QUEEN] or fetched is True
     return {"probed_stage": stage, "tracer_groups": groups}
 
 
@@ -441,7 +461,8 @@ def run(args):
         if (sd / "uploaded.json").exists():
             # Each probe covers every stage so far and grows: half as long again as the
             # longest one, and at least half an hour.
-            need = 2 * (3600 + max(1.5 * longest_probe, 1800))
+            need = min(2 * (3600 + max(1.5 * longest_probe, 1800)),
+                       max(2 * longest, 2 * 3600))
         else:
             need = max(2 * longest, 2 * 3600)
         if ttl < need:
@@ -456,6 +477,14 @@ def run(args):
         status, settle_secs, settled, stale = settle()
         probe_start = time.monotonic()
         probed_now = probe(d, stage)
+        # The exact check, where the one before the stage only guesses: a batch still
+        # alive after the probe means no expiry touched this record.
+        try:
+            after = {"batch_ttl_after_probe": get_json(f"{NODES[UPLOAD]}/stamps/{batch}")["batchTTL"]}
+        except RuntimeError as e:
+            after = {"batch_gone": " HTTP 404" in str(e), "batch_check_error": str(e)[:200]}
+        except (*TRANSPORT, ValueError, KeyError) as e:
+            after = {"batch_check_error": str(e)[:200]}
         done = [json.loads((p / "uploaded.json").read_text()) for p in stage_dirs(d)]
         total = sum(u["filler_chunks"] for u in done)
         record = {
@@ -472,6 +501,7 @@ def run(args):
             "nodes": status,
             "nodes_stale": stale,
             "probe_secs": round(time.monotonic() - probe_start),
+            **after,
             **probed_now,
         }
         with records.open("a") as f:

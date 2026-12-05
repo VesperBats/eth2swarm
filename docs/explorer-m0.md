@@ -88,16 +88,21 @@ with pull sync still running.
 **Capacity: about two reserves, not one.** Up to 4.19 M chunks the radius stays 0 and every
 node holds every chunk, as the plan expects. When the reserves fill, all five nodes move to
 radius 1 and keep only their half of the address space: each node's tracers drop from 500
-to between 250 and 460 per stage group. The cluster as a whole lost nothing: after stage 6,
-with every reserve at its 4,194,304 limit, the queen still retrieved every tracer of every
-stage (4,000 of 4,000). Counted by the nodes' chunks within radius, the cluster then held
-8.0 to 8.2 M distinct chunks, close to two reserves (8.39 M): the records hold no overlays,
-so which nodes shared a half is not in them; with today's overlays (below) it is 8.2 M.
-Nothing was seen evicted: the run stopped before the cluster passed two reserves.
+to between 250 and 460 per stage group. Those per-node counts include copies the probe
+itself leaves: retrieving a tracer through the queen leaves it on the nodes it passes, so
+worker1, worker3 and worker4 hold more of the old groups at each later stage (stage0: 386,
+407, 446 on worker1 at stages 4, 5, 6). The queen and worker2, whose counts only fall, are
+the clean ones. The cluster as a whole lost nothing: after stage 6, with every reserve at
+its 4,194,304 limit, the queen still retrieved every tracer of every stage (4,000 of 4,000),
+and the queen's and worker2's own counts add up to 500 or more in every group. The nodes'
+chunks within radius say which nodes shared a half: at stage 5 four nodes agree to within
+two chunks and worker2 stands apart, so after stage 6 the cluster held 4,087,044 + 4,088,525
+= 8.18 M distinct chunks, close to two reserves (8.39 M). Nothing was seen evicted: the run
+stopped before the cluster passed two reserves.
 
 **Radius 2 would lose half the address space.** The overlays of a bee-factory start on
-2026-12-04 (`GET /addresses`; the nodes' keys come with the images, so they are most likely
-the same at every start, but the run's own overlays were not recorded):
+2026-12-04 (`GET /addresses`; the nodes' keys come with the images, and they match the
+four-against-worker2 split the run's records show):
 
 | Node | Overlay | First bits |
 |---|---|---|
@@ -114,10 +119,14 @@ capacity is about two reserves, and past it chunks start to go.
 
 **Pinning keeps the chunks on the upload node; retrieval of a chunk that only the pin
 holds was not tested.** The 500 pinned tracers stayed on worker1, the upload node (500 of
-500 at every stage), while the other nodes dropped up to half of them at radius 1. The
+500 at every stage). At stage 4, before any probe had fetched a tracer (the queen held them
+all until then), worker1 held 500 of 500 pinned tracers but 386 of the 500 unpinned ones
+from the same stage. The
 queen retrieved all 500 every time, but so it did every unpinned tracer: nothing had left
 the reserves, so every pinned chunk was still in the reserves of its half, and the case the
-plan leaves open (no reserve holds the chunk any more) did not occur.
+plan leaves open (no reserve holds the chunk any more) did not occur. A later run testing it
+needs a control group of tracers that the probe does not retrieve until the end: a copy the
+probe left on another node would otherwise answer for the pin.
 
 **Throughput drops sharply once the reserves are full.** Below one reserve the cluster took
 260–520 chunks per second. Above it, it took 36–81 chunks per second, and single 4 MiB
@@ -142,8 +151,7 @@ The owner decided on 2026-12-05 to skip that run: M0 ends here.
 - whether a chunk that only a pin holds can still be retrieved through the queen;
 - the follower's Erigon → Bee rate in chunks per second, which the plan names for M0: no
   milestone measures it yet, and which one should is the owner's call;
-- the tx1 figures that `docs/tx-index.md` expects from M0 ("M0's and M9's measurements
-  replace these figures"): they are left to M9.
+- tx1 figures: `docs/tx-index.md` now leaves them to M9.
 
 ## Reproduce
 

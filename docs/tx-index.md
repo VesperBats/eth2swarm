@@ -255,8 +255,9 @@ A mainnet unit has about 18,000 transactions (*measured*, below):
 | kept | the cover only: one copy of every entry | about 1.2 chunks | 12–14 bytes per record at the higher levels |
 
 For the explorer's week (50,400 blocks, 787 units, no merge above level 9): about 0.4–0.6 M
-chunks written and about 0.06 M kept, within the plan's estimate (0.8 M and 0.1 M). M0's
-and M9's measurements replace these figures.
+chunks written and about 0.06 M kept, within the plan's estimate (0.8 M and 0.1 M). M9's
+measurements replace these figures (M0 measured none for tx1: see the "Not measured" list
+in [explorer-m0.md](explorer-m0.md)).
 
 **Measured** with `ethswarm tx-slice` against geth, 2026-12-03 (every transaction read back
 from the slice):

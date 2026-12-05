@@ -78,7 +78,7 @@ it needs none of the state plan's parts first.
   and the cluster holds about one reserve. When a reserve runs over, Bee raises the radius
   and keeps its own neighbourhood, so five nodes may hold more than one reserve after the
   first fill. M0 measured it ([explorer-m0.md](explorer-m0.md)): past one reserve all five
-  nodes move to radius 1 and the cluster holds about two reserves (8.0–8.2 M chunks) with
+  nodes move to radius 1 and the cluster holds about two reserves (8.18 M chunks) with
   nothing lost; with bee-factory's overlays, radius 2 leaves half the address space without
   a node.
 - Pinned chunks survive eviction: the chunk store counts references, and an upload with
