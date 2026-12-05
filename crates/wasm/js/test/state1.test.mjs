@@ -255,6 +255,8 @@ test('a signed crown that rebuilds another root ends the read and forgets the ba
   const seen = [];
   const owner = meta.forged.crown;
   const { state, header } = await setup('mainnet', { seen, owner });
+  // The base opens: the crown is refused only once a read rebuilds the root through it.
+  await state.base();
   for (let i = 0; i < 2; i++) {
     seen.length = 0;
     await assert.rejects(state.account(small.address, header), (e) => {
@@ -394,12 +396,25 @@ test('a base forgotten while reads are under way hurts none of them', async () =
 test('origin() answers before the rest of the base is read', async () => {
   const h = held();
   const state = new State1(e2s, h.src, { chainId: 1, owner: meta.mainnetOwner });
-  const order = [];
-  const o = state.origin().then((v) => (order.push('origin'), v));
-  const b = state.base().then((v) => (order.push('base'), v));
-  await waves(h, Promise.all([o, b]));
-  assert.deepEqual(order, ['origin', 'base']);
-  assert.deepEqual(await o, { block: meta.mainnetAt, blockHash: hashOf(meta.mainnetAt) });
+  let based = false;
+  const b = state.base().then(() => {
+    based = true;
+  });
+  const o = state.origin();
+  let origin = null;
+  o.then((v) => {
+    origin = v;
+  });
+  // Release one wave at a time until the origin is in: the crown is not read yet then.
+  while (origin === null) {
+    await new Promise((r) => setTimeout(r, 1));
+    h.release();
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  assert.equal(based, false);
+  assert.deepEqual(origin, { block: meta.mainnetAt, blockHash: hashOf(meta.mainnetAt) });
+  await waves(h, b);
+  assert.equal(based, true);
 });
 
 test('an address outside the part: the header is checked when given', async () => {

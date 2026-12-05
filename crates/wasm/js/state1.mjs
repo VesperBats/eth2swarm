@@ -156,7 +156,8 @@ export class State1 {
   /**
    * The base's block and hash, `{block, blockHash}`, as soon as its origin record is read:
    * the page can ask blocks1 for that header while the rest of the base is read. Not proved
-   * (as `base()`).
+   * (as `base()`), and of the open under way: when `base()` or `account()` then fails, call
+   * `origin()` again, for the next open's.
    */
   origin() {
     return this.#opened().origin;
@@ -222,7 +223,9 @@ export class State1 {
     try {
       h = u32(this.e2s._call([bytes(header.rlp), key], (r, rn, k) => this.#x().s1_read(open, r, rn, k)));
     } catch (e) {
-      if (e instanceof VerifyError && e.message.startsWith('state1: the base names')) this.#forget(p);
+      // Another hash (or RLP that is not a header of this block): the base, or the header,
+      // is not what it should be; the next call opens the base again.
+      if (e instanceof VerifyError) this.#forget(p);
       throw e;
     }
     if (!this.#holds(key)) {
