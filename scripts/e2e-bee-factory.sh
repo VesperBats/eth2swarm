@@ -395,6 +395,7 @@ echo "$OUT" | grep -q "failpoint slice-checkpoint" \
 # The directory the checkpoint names (the file is pretty-printed JSON, one field per line; the
 # temporary path needs no JSON escaping).
 CP_FILE="$CP_ROOT/lost-state/addr-import-slice.json"
+[ -f "$CP_FILE" ] || { echo "FAIL: the second backfill left no slice checkpoint"; exit 1; }
 CP_DIR=$(sed -n 's/^ *"dir": "\(.*\)",\{0,1\}$/\1/p' "$CP_FILE" || true)
 [ -n "$CP_DIR" ] && [ -d "$CP_DIR" ] \
   || { echo "FAIL: the first checkpoint names no kept directory ('$CP_DIR')"; exit 1; }
