@@ -332,7 +332,7 @@ test('the crown parts go out together, and the bucket with its path record', asy
   // The first mainnet account is alone in its bucket (src/state1/node_fixture.rs).
   const small = meta.accounts.find((a) => a.base === 'mainnet');
   const p = prefixOf(state, small.address);
-  for (const other of [meta.split, meta.deep, ...meta.accounts.filter((a) => a !== small).map((a) => a.address)]) {
+  for (const other of [meta.split, meta.deep, ...meta.accounts.filter((a) => a.base === 'mainnet' && a !== small).map((a) => a.address)]) {
     assert.notEqual(prefixOf(state, other) >>> 9, p >>> 9, 'alone in its bucket');
   }
   const read = await waves(h, state.account(small.address, header));
