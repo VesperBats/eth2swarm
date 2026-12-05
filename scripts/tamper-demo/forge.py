@@ -295,6 +295,8 @@ def tamper_addr1_entry(socs, t):
             s["payload"] = payload
             done = f"bucket {level}:{index}:{k}: entry block {t['block']} slot {t['slot']} roles {t['roles']} added to {entries}"
             break
+    if done and skipped:
+        sys.exit(f"buckets of slices {', '.join(sorted(skipped))} were skipped (their records were not collected): one may hold block {t['block']} too")
     if done:
         return done
     sys.exit(f"no bucket among the SOCs holds {t['address']} in a slice with block {t['block']}"
@@ -403,6 +405,8 @@ def do_site(bee, batch, path):
     bee_factory(bee)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
+        if os.path.islink(path):
+            sys.exit(f"{path} is a link: name the directory itself")
         if not os.path.isfile(os.path.join(path, "index.html")):
             sys.exit(f"{path} has no index.html")
         for root, dirs, files in os.walk(path):
