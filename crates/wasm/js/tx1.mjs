@@ -3,7 +3,7 @@
 // (`ethswarm_verify::tx1`); this file reads what the lookup needs and chooses the order.
 
 import { VerifyError, bytes, hex } from './e2s.mjs';
-import { StaleSummaries } from './blocks1.mjs';
+import { OutOfWindow, StaleSummaries } from './blocks1.mjs';
 import { FileTooLarge, Missing, newestUpdate, readLeaf, readSoc } from './swarm.mjs';
 
 export { Missing };
@@ -140,20 +140,20 @@ export class Tx1 {
   /**
    * Transaction `hash` verified with blocks1: `{ header, body, tx, position }` for the newest
    * candidate whose block's transaction at its position hashes to `hash`; else `{ unverified,
-   * outside }` when candidates were skipped (above `trusted.number`, or below blocks1's first
-   * block), or `null` (not in this window; not a proof of absence). A transaction hash is in
-   * one block only, so any candidate that verifies is the answer: a candidate whose block
-   * cannot be checked (`Missing`, `StaleSummaries`, `VerifyError`, `FileTooLarge`) is passed
-   * over, and its error thrown only when nothing verifies and nothing was skipped into
-   * `unverified` or `outside`, for the page to act on.
+   * outside, unreadable }` when candidates were skipped (above `trusted.number`, below
+   * blocks1's first block, or whose block could not be checked: `Missing`, `StaleSummaries`,
+   * `VerifyError`, `FileTooLarge`, `OutOfWindow`, each with its `error`), or `null` (not in
+   * this window; not a proof of absence). A transaction hash is in one block only, so any
+   * candidate that verifies is the answer, whatever happened to the others; none of their
+   * errors is lost when nothing verifies.
    */
   async find(hash, head, blocks1, trusted) {
     if (typeof trusted?.number !== 'number') throw new TypeError('find() needs a Trusted');
     const want = hex(bytes(hash, 32));
-    let held = null;
     const { firstBlock } = await blocks1.origin();
     const unverified = [];
     const outside = [];
+    const unreadable = [];
     for (const c of await this.candidates(hash, head)) {
       if (c.block > trusted.number) {
         unverified.push(c);
@@ -169,9 +169,11 @@ export class Tx1 {
         header = await blocks1.header(c.block, trusted);
         body = await blocks1.body(header);
       } catch (e) {
-        const blockError = [Missing, StaleSummaries, VerifyError, FileTooLarge].some((k) => e instanceof k);
-        if (!blockError) throw e;
-        held ??= e;
+        // The readers' own errors about this block; anything else (`src`'s, a trap) ends the
+        // lookup.
+        const kinds = [Missing, StaleSummaries, VerifyError, FileTooLarge, OutOfWindow];
+        if (!kinds.some((k) => e instanceof k)) throw e;
+        unreadable.push({ ...c, error: e });
         continue;
       }
       // The module verified the body against the header and hashed each transaction; a
@@ -180,9 +182,7 @@ export class Tx1 {
       const tx = body.transactions[c.position];
       if (tx && tx.hash === want) return { header, body, tx, position: c.position };
     }
-    if (unverified.length || outside.length) return { unverified, outside };
-    if (held) throw held;
-    return null;
+    return unverified.length || outside.length || unreadable.length ? { unverified, outside, unreadable } : null;
   }
 }
 

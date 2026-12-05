@@ -233,6 +233,7 @@ fn fixture() -> Vec<u8> {
         "outside": { "hash": made_up(7).to_string(), "block": first_block + 7, "position": 0 },
         "absent": made_up(MADE_UP + 1).to_string(),
         "pages": pages,
+        "bucketsPerSlice": 1,
         "slices": every.iter().map(|s| [s.0 as u32, s.1]).collect::<Vec<_>>(),
     });
 

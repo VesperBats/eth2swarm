@@ -119,7 +119,7 @@ function join(address) {
   return out;
 }
 
-/** `src` over the store, without the chunks at `drop`, the chunks at `tamper` changed. */
+/** `src` over the store, without the chunks at `drop`, the chunks and files at `tamper` changed. */
 function source({ drop = [], tamper = [], seen } = {}) {
   return {
     async chunk(address) {
@@ -136,6 +136,7 @@ function source({ drop = [], tamper = [], seen } = {}) {
       const f = join(reference);
       if (!f) return null;
       assert.equal(length, f.length, `the length asked for ${hex(reference)}`);
+      if (tamper.includes(hex(reference))) f[f.length - 1] ^= 1;
       return f;
     },
   };
@@ -224,7 +225,7 @@ test('a candidate whose block holds another transaction, or none, there is dropp
   trusted.drop();
 });
 
-test('a candidate whose block cannot be read is passed over; alone, its error is thrown', async () => {
+test('a candidate whose block cannot be checked is passed over, and listed with its error', async () => {
   const { twice } = meta;
   const bodyRef = async (n) => {
     const { blocks } = readers();
@@ -243,7 +244,30 @@ test('a candidate whose block cannot be read is passed over; alone, its error is
     const trusted = await blocks._fromFinalized(meta.last, hashOf(meta.last));
     const found = tx1.find(twice.hash, head, blocks, trusted);
     if (ok) assert.equal((await found).header.number, twice.block);
-    else await assert.rejects(found, Missing);
+    else {
+      const { unverified, outside, unreadable } = await found;
+      assert.deepEqual([unverified, outside], [[], []]);
+      assert.deepEqual(
+        unreadable.map((u) => [u.block, u.position, u.error instanceof Missing]),
+        [[twice.block, twice.position, true]],
+      );
+    }
+    trusted.drop();
+  }
+  // A forged body of a wrong candidate: passed over, the real one found.
+  {
+    const { tx1, blocks } = readers({ tamper: [newer] });
+    const trusted = await blocks._fromFinalized(meta.last, hashOf(meta.last));
+    const head = await tx1.head(meta.last);
+    const found = await tx1.find(twice.hash, head, blocks, trusted);
+    assert.equal(found.header.number, twice.block);
+    // That block's own transaction: its forged body is listed, not thrown.
+    const own = meta.transactions.find((t) => t.block === twice.dropped[0] && t.position === 0);
+    const { unreadable } = await tx1.find(own.hash, head, blocks, trusted);
+    assert.deepEqual(
+      unreadable.map((u) => [u.block, u.error instanceof VerifyError]),
+      [[twice.dropped[0], true]],
+    );
     trusted.drop();
   }
   const { tx1, blocks } = readers();
@@ -265,11 +289,13 @@ test('candidates above the trusted block are unverified, below blocks1 outside',
   assert.deepEqual(await tx1.find(late.hash, head, blocks, trusted), {
     unverified: [{ block: late.block, position: late.position }],
     outside: [],
+    unreadable: [],
   });
   const { outside } = meta;
   assert.deepEqual(await tx1.find(outside.hash, head, blocks, trusted), {
     unverified: [],
     outside: [{ block: outside.block, position: outside.position }],
+    unreadable: [],
   });
   assert.equal(await tx1.find(meta.absent, head, blocks, trusted), null);
   trusted.drop();
@@ -288,6 +314,8 @@ test('a paged bucket is searched leaf by leaf, never read whole', async () => {
   // and the leaves of a binary search, plus the pages the hash's records run over: fewer than
   // a walk over the pages.
   assert.deepEqual(Object.keys(meta.pages), ['0:375000', '1:187500'], 'the paged slices');
+  // One bucket per slice (the fixture forces it), so bucket 0 is the one read.
+  assert.equal(meta.bucketsPerSlice, 1);
   assert.ok(head.slices.some(([l, i]) => l === 1 && i === 187_500));
   const pages = meta.pages['1:187500'];
   assert.ok(pages >= 12, `${pages} pages`);
