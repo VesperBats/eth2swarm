@@ -309,6 +309,90 @@ pub fn run(
     Ok(state)
 }
 
+/// Dumps the accounts of `block` on a dev chain (bee-factory's Anvil, which has no `geth
+/// snapshot dump`) from `eth_getProof` for each of `addresses` (read from Anvil's
+/// `anvil_dumpState`, which also lists accounts created after `block`: those come back empty
+/// and are left out). Written through [`ingest`] as geth's dump would be, with the header's
+/// state root as its root line, into a new dump file. Whether the addresses were all of the
+/// trie is only known when the builder rebuilds the state root from them. Seconds on a dev
+/// chain, so not resumable: a stopped one is removed and run again.
+pub async fn from_rpc(
+    provider: &impl alloy::providers::Provider,
+    addresses: &[alloy::primitives::Address],
+    block: u64,
+    out: &Path,
+) -> Result<DumpState> {
+    use alloy::primitives::KECCAK256_EMPTY as KECCAK_EMPTY;
+    use alloy::primitives::keccak256;
+    use ethswarm_verify::state1::account::EMPTY_ROOT;
+    let chain = provider
+        .get_chain_id()
+        .await
+        .context("reading the chain ID")?;
+    ensure!(
+        crate::devnet::DEV_CHAINS.contains(&chain),
+        "chain {chain} is not a dev chain ({:?}): dump a mainnet node with geth",
+        crate::devnet::DEV_CHAINS
+    );
+    ensure!(
+        !out.exists() && !DumpState::path(out).exists(),
+        "{} or its state file exists: remove both to dump again",
+        out.display()
+    );
+    let header = crate::chain::fetch_verified_block(provider, block)
+        .await?
+        .header;
+    let mut accounts = std::collections::BTreeMap::new();
+    for &address in addresses {
+        let p = provider
+            .get_proof(address, vec![])
+            .number(block)
+            .await
+            .with_context(|| format!("eth_getProof of {address} at block {block}"))?;
+        let account = Account {
+            nonce: p.nonce,
+            balance: p.balance,
+            storage_root: p.storage_hash,
+            code_hash: p.code_hash,
+        };
+        // An empty account is not in the trie (EIP-161): one created after `block`, or never.
+        // A node may answer one that does not exist with zero hashes instead of the empty ones.
+        let empty = account.nonce == 0
+            && account.balance.is_zero()
+            && [KECCAK_EMPTY, B256::ZERO].contains(&account.code_hash)
+            && [EMPTY_ROOT, B256::ZERO].contains(&account.storage_root);
+        if !empty {
+            accounts.insert(keccak256(address), account);
+        }
+    }
+    let mut lines = format!("{{\"root\":\"{:#x}\"}}\n", header.state_root);
+    for (key, a) in &accounts {
+        lines.push_str(&format!(
+            "{{\"balance\":\"{}\",\"nonce\":{},\"root\":\"{:#x}\",\"codeHash\":\"{:#x}\",\"key\":\"{key:#x}\"}}\n",
+            a.balance, a.nonce, a.storage_root, a.code_hash
+        ));
+    }
+    let mut state = DumpState {
+        block,
+        root: None,
+        offset: 0,
+        accounts: 0,
+        last_key: None,
+        done: false,
+    };
+    state.save(out)?;
+    ingest(
+        lines.as_bytes(),
+        out,
+        &mut state,
+        Some(header.state_root),
+        Every::default(),
+    )?;
+    state.done = true;
+    state.save(out)?;
+    Ok(state)
+}
+
 /// Reads a dump file back: each account in key order.
 pub struct DumpReader<R> {
     r: R,

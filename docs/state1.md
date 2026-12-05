@@ -1,6 +1,8 @@
 # state1: the account trie on Swarm (spec, base only)
 
-Status: **spec, not built** (2026-12-05). Part 1 of milestone M5 of the
+Status: **built, not yet published on mainnet** (2026-12-05): the dump, the builder, the upload and
+`state-get account` are in the tool, and the end-to-end test publishes the flat cut on
+bee-factory. Mainnet's base is uploaded in M9. Part 1 of milestone M5 of the
 [explorer plan](explorer-follower-plan.md), option C of
 [explorer-state-options.md](explorer-state-options.md) (owner's choice, 2026-12-05): the
 account trie at one finalized block, with no slices, no storage tries and no contract code.
@@ -263,7 +265,7 @@ afterwards. The builder:
    and computes the state root from them.
 3. Compares that root with header `S`'s state root **before anything is written**. A
    mismatch stops it.
-4. Writes the records through the sink (`--out` directory or Bee) in this order: buckets and
+4. Writes the records through the sink (a Bee node; `state1-upload`) in this order: buckets and
    node records, path records, crown, the head record, and the origin last. The head and
    the origin are records in the sink's sense (`src/sink.rs`, *Order*): `put_record` is the
    barrier that stores everything before each first, and saving each in the state file
@@ -278,6 +280,34 @@ decision 6 of the [explorer plan](explorer-follower-plan.md), 2026-12-05). block
 ends a window only on the last block of a beacon period (blocks1.md, *Ending a window*),
 which is a multiple of `2^16` about once in 65,536 periods, so a base on state1's grid
 cannot sit at the window's end.
+
+**Running it.** Each step resumes after a stop, from its own record of what is finished
+(`.claude/agent/long-jobs.md`):
+
+```sh
+# 1. The dump: geth stopped at S (mainnet), or from eth_getProof on a dev chain (Anvil)
+ethswarm state1-dump --datadir <geth datadir> --block <S> --out dump.bin --state-root <root>
+ethswarm --rpc <anvil> state1-dump-dev --addresses <file> --block <S> --out dump.bin
+# 2. The base, staged and checked against the state root (--flat on a dev chain)
+ethswarm state1-build --dump dump.bin --out base --chain-id 1 --block <S>   --block-hash <hash> --state-root <root>
+# 3. The upload, after checking header S from --rpc, and the batch's room for every chunk
+ethswarm --bee <bee> state1-upload base --batch <immutable batch the owner approved>
+# 4. A read, proved against the state root of the header the origin names
+ethswarm --bee <bee> state-get account <address> --owner <owner> --chain-id 1
+```
+
+- **The dump** checkpoints every million accounts or minute (`<out>.state.json`), and resumes
+  geth at the key after the last one written. On a dev chain it takes seconds and is not
+  resumable: a stopped one is removed and run again.
+- **The build** checkpoints its bucket pass every minute (`build.json`); the pass after it
+  reads only the tops and takes minutes, and is redone whole.
+- **The upload** saves `upload.json` after every 4,096 records stored, then after the head,
+  after every 4,096 records fetched back, and after the origin; a stop loses one group.
+  `--batch` is required on every node but bee-factory, also to resume, and a resume in a
+  later conversation asks the owner for it again (`.claude/agent/postage.md`). The
+  end-to-end test stops it once in each phase and resumes it.
+- **State-get** fetches the records through the step API (`ethswarm_verify::state1::step`),
+  as the wasm module does, and verifies header `S` from `--rpc` against the origin's hash.
 
 **Who learns that the base is out.** The origin is written last, days after the week ends
 (the upload alone takes about 2.4 days). Until it exists a reader would only miss, so the app learns of state1

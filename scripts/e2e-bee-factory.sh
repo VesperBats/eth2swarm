@@ -860,4 +860,89 @@ if [ -n "${LM_OWNER:-}" ]; then
   echo "ok: inspector's head probing found update 3 of the index from block 64, then again from its cache"
 fi
 
+echo "== state1: a flat-cut base of the dev chain, built, uploaded through four stops, and read back"
+# bee-factory cannot hold the mainnet cut (docs/state1.md, *Testing the mainnet cut*): this
+# publishes the flat cut of Anvil's whole account trie at the tip and proves every account.
+case "$CHAIN_ID" in
+1337 | 31337)
+  ST=$(mktemp -d)
+  rpc() {
+    curl -s -X POST -H 'content-type: application/json' \
+      --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}" "$ETH2SWARM_RPC"
+  }
+  S=$(rpc eth_blockNumber '[]' | python3 -c 'import json, sys; print(int(json.load(sys.stdin)["result"], 16))')
+  # Every account Anvil holds now (anvil_dumpState: gzipped JSON, or plain in older Anvils).
+  # Those created after S come back empty and are left out; the build proves the rest whole.
+  rpc anvil_dumpState '[]' | python3 -c '
+import gzip, json, sys
+raw = bytes.fromhex(json.load(sys.stdin)["result"][2:])
+try:
+    raw = gzip.decompress(raw)
+except OSError:
+    pass
+for a in json.loads(raw)["accounts"]:
+    print(a)' >"$ST/addresses"
+  [ -s "$ST/addresses" ] || { echo "FAIL: anvil_dumpState listed no account"; exit 1; }
+  read -r S_HASH S_ROOT < <(rpc eth_getBlockByNumber "[\"$(printf '0x%x' "$S")\", false]" \
+    | python3 -c 'import json, sys; b = json.load(sys.stdin)["result"]; print(b["hash"], b["stateRoot"])')
+  OUT=$($BIN state1-dump-dev --addresses "$ST/addresses" --block "$S" --out "$ST/dump.bin") \
+    || { echo "FAIL: state1-dump-dev"; echo "$OUT"; exit 1; }
+  N_ACCOUNTS=$(echo "$OUT" | awk '/^dumped/ {print $2}')
+  OUT=$($BIN state1-build --dump "$ST/dump.bin" --out "$ST/base" --chain-id "$CHAIN_ID" \
+    --block "$S" --block-hash "$S_HASH" --state-root "$S_ROOT" --flat) \
+    || { echo "FAIL: state1-build of block $S"; echo "$OUT"; exit 1; }
+  echo "$OUT"
+  # A base built for another hash is refused before anything is sent.
+  WRONG=$(mktemp -d)
+  $BIN state1-build --dump "$ST/dump.bin" --out "$WRONG" --chain-id "$CHAIN_ID" --block "$S" \
+    --block-hash 0x$(printf '11%.0s' {1..32}) --state-root "$S_ROOT" --flat >/dev/null \
+    || { echo "FAIL: state1-build with another hash"; exit 1; }
+  ST_KEY=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+  if OUT=$($BIN --bee "$UPLOAD_BEE" state1-upload "$WRONG" --key "$ST_KEY" 2>&1); then
+    echo "FAIL: a base built for another block hash was uploaded"; exit 1
+  fi
+  echo "$OUT" | grep -q "the base was built for" || { echo "FAIL: unexpected refusal: $OUT"; exit 1; }
+  [ ! -e "$WRONG/upload.json" ] || { echo "FAIL: the refused upload saved a state"; exit 1; }
+  rm -rf "$WRONG"
+  # Groups of 4 records, so the bucket's node records take several; a stop at each phase.
+  up() { ETH2SWARM_STATE1_GROUP=4 $BIN --bee "$UPLOAD_BEE" state1-upload "$ST/base" --key "$ST_KEY" "$@"; }
+  for fp in stored-group head checked-group origin; do
+    if OUT=$(ETH2SWARM_STATE1_FAILPOINT=$fp up 2>&1); then
+      echo "FAIL: failpoint $fp did not stop the upload: $OUT"; exit 1
+    fi
+    echo "$OUT" | grep -q "failpoint $fp" || { echo "FAIL: the upload stopped elsewhere than $fp: $OUT"; exit 1; }
+  done
+  OUT=$(up) || { echo "FAIL: resuming state1-upload"; echo "$OUT"; exit 1; }
+  echo "$OUT"
+  ST_OWNER=$(echo "$OUT" | awk '/uploaded under owner/ {print $9}')
+  # The counts an uninterrupted upload ends with: every staged record once, all fetched back.
+  N_RECORDS=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["records"])' "$ST/base/build.json")
+  echo "$OUT" | grep -q ": $((N_RECORDS + 2)) records, $((N_RECORDS + 1)) fetched back" \
+    || { echo "FAIL: the resumed upload's counts, expected $((N_RECORDS + 2)) records: $OUT"; exit 1; }
+  up 2>&1 | grep -q "already uploaded" || { echo "FAIL: a finished upload did not say so"; exit 1; }
+  # Every account of the dump, read through the queen against the header's state root, and
+  # one that is not there proved absent.
+  n=0
+  while read -r A; do
+    GOT=$($BIN --bee "$READ_BEE" state-get account "$A" --owner "$ST_OWNER" --chain-id "$CHAIN_ID") \
+      || { echo "FAIL: state-get account $A"; echo "$GOT"; exit 1; }
+    BAL=$(echo "$GOT" | awk '/^account/ {print $6}')
+    WANT=$(rpc eth_getBalance "[\"$A\", \"$(printf '0x%x' "$S")\"]" | python3 -c 'import json, sys; print(int(json.load(sys.stdin)["result"], 16))')
+    if echo "$GOT" | grep -q "absent (proved)"; then
+      [ "$WANT" = 0 ] || { echo "FAIL: $A proved absent, its balance at $S is $WANT"; exit 1; }
+    else
+      [ "$BAL" = "$WANT" ] || { echo "FAIL: $A has balance $BAL in state1, $WANT at block $S"; exit 1; }
+      n=$((n + 1))
+    fi
+  done <"$ST/addresses"
+  [ "$n" = "$N_ACCOUNTS" ] || { echo "FAIL: $n accounts read, the dump has $N_ACCOUNTS"; exit 1; }
+  GOT=$($BIN --bee "$READ_BEE" state-get account 0x$(printf '5a%.0s' {1..20}) --owner "$ST_OWNER" --chain-id "$CHAIN_ID") \
+    || { echo "FAIL: state-get of an absent account"; echo "$GOT"; exit 1; }
+  echo "$GOT" | grep -q "absent (proved)" || { echo "FAIL: an unknown account was not proved absent: $GOT"; exit 1; }
+  rm -rf "$ST"
+  echo "ok: state1's flat cut of block $S ($N_ACCOUNTS accounts) uploaded through stops at every phase, every account read back against the state root"
+  ;;
+*) echo "skip: state1's end-to-end test needs a dev chain (chain $CHAIN_ID)" ;;
+esac
+
 echo "== all checks passed (anchor $ANCHOR)"

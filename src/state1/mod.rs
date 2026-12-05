@@ -1,5 +1,8 @@
-//! state1's publisher side: the account dump and the base built from it
-//! (docs/state1.md, *Publishing*). The records and the reader are in `ethswarm-verify`.
+//! state1's publisher side: the account dump, the base built from it and its upload
+//! (docs/state1.md, *Publishing*), and `state-get account`. The records and the reader are
+//! in `ethswarm-verify`.
 
 pub mod base;
 pub mod dump;
+pub mod get;
+pub mod upload;
