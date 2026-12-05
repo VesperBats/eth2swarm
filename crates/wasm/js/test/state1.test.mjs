@@ -168,6 +168,7 @@ test('a part of the base answers outside for an address of another nibble, readi
   await assert.rejects(flat.state.base(), NoParts);
   assert.deepEqual(flatSeen, [], 'refused again without a read');
   await assert.rejects(flat.state.account(meta.absent.flat, flat.header), NoParts);
+  assert.deepEqual(flatSeen, [], 'account() too');
 });
 
 test('close() drops the base, pending or open, and the next read opens it again', async () => {
