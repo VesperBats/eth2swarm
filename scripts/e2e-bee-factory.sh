@@ -919,7 +919,8 @@ for a in json.loads(raw)["accounts"]:
   N_RECORDS=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["records"])' "$ST/base/build.json")
   echo "$OUT" | grep -q ": $((N_RECORDS + 2)) records, $((N_RECORDS + 1)) fetched back" \
     || { echo "FAIL: the resumed upload's counts, expected $((N_RECORDS + 2)) records: $OUT"; exit 1; }
-  up 2>&1 | grep -q "already uploaded" || { echo "FAIL: a finished upload did not say so"; exit 1; }
+  OUT=$(up 2>&1) || { echo "FAIL: a finished upload run again"; echo "$OUT"; exit 1; }
+  echo "$OUT" | grep -q "already uploaded" || { echo "FAIL: a finished upload did not say so: $OUT"; exit 1; }
   # Every account of the dump, read through the queen against the header's state root, and
   # one that is not there proved absent.
   n=0

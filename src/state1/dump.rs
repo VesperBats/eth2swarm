@@ -312,7 +312,8 @@ pub fn run(
 /// Dumps the accounts of `block` on a dev chain (bee-factory's Anvil, which has no `geth
 /// snapshot dump`) from `eth_getProof` for each of `addresses` (read from Anvil's
 /// `anvil_dumpState`, which also lists accounts created after `block`: those come back empty
-/// and are left out). Written through [`ingest`] as geth's dump would be, with the header's
+/// and are left out; an account deleted after `block` is missing from it, and the build then
+/// fails its root check, so `block` is best the tip). Written through [`ingest`] as geth's dump would be, with the header's
 /// state root as its root line, into a new dump file. Whether the addresses were all of the
 /// trie is only known when the builder rebuilds the state root from them. Seconds on a dev
 /// chain, so not resumable: a stopped one is removed and run again.

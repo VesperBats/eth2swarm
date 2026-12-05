@@ -36,11 +36,17 @@ pub const GROUP: usize = 4096;
 
 /// [`GROUP`], or for a test `ETH2SWARM_STATE1_GROUP` (a small base still in several groups).
 fn group() -> usize {
-    std::env::var("ETH2SWARM_STATE1_GROUP")
+    match std::env::var("ETH2SWARM_STATE1_GROUP")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&n| n > 0)
-        .unwrap_or(GROUP)
+    {
+        Some(n) => {
+            eprintln!("state1 upload: groups of {n} records (ETH2SWARM_STATE1_GROUP, a test's)");
+            n
+        }
+        None => GROUP,
+    }
 }
 
 /// Stops the upload at `name` when `ETH2SWARM_STATE1_FAILPOINT` names it (the end-to-end
@@ -80,10 +86,6 @@ pub struct UploadState {
 impl UploadState {
     fn save(&self, dir: &Path) -> Result<()> {
         write_atomic(&dir.join("upload.json"), &serde_json::to_vec_pretty(self)?)
-    }
-
-    fn started(&self) -> bool {
-        self.file > 0 || self.offset > 0 || self.head
     }
 }
 
@@ -136,6 +138,11 @@ pub async fn upload(
     concurrency: usize,
 ) -> Result<UploadState> {
     // No build may restage the files while they are sent, and one upload at a time.
+    ensure!(
+        dir.join("build.json").is_file(),
+        "{} is not a staging directory of state1-build (no build.json)",
+        dir.display()
+    );
     let _build = lock(dir, "build.lock", "a state1-build")?;
     let _upload = lock(dir, "upload.lock", "another state1-upload")?;
     let build = load_done(dir)?;
@@ -217,6 +224,8 @@ pub async fn upload(
             saved.as_ref().map_or(first, |s| s.batch)
         }
     };
+    // A saved state, even of offset 0, may have stored a group before its first save.
+    let resumed = saved.is_some();
     let mut state = saved.unwrap_or(UploadState {
         spec: spec.clone(),
         owner,
@@ -239,7 +248,7 @@ pub async fn upload(
         return Ok(state);
     }
     let stamps = Stamps::open(bee.clone(), batch, Vec::new(), GRACE_DAYS, SLOT_SECS).await?;
-    check_capacity(bee, dir, names, owner, batch, state.started()).await?;
+    check_capacity(bee, dir, names, owner, batch, resumed).await?;
     state.save(dir)?;
     let sink = Sink::bee(bee.clone(), Arc::new(stamps), signer, concurrency);
     let group = group();
@@ -352,7 +361,9 @@ async fn fetch_back(bee: &Bee, owner: Address, id: B256, payload: &[u8]) -> Resu
 
 /// Refuses an upload the batch cannot take (`.claude/agent/postage.md`): every chunk of the
 /// base, counted per bucket, on top of what the batch holds. A resumed upload stamps the
-/// chunks it stored already into the same slots, so it counts the larger of the two.
+/// chunks it stored already into the same slots, so it counts the larger of the two: exact on
+/// a batch that serves this base only, as `postage.md` asks (on bee-factory's shared default
+/// batch a resume may pass and the batch refuse a chunk later).
 async fn check_capacity(
     bee: &Bee,
     dir: &Path,

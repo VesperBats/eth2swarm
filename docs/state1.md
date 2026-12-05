@@ -289,11 +289,11 @@ cannot sit at the window's end.
 ethswarm state1-dump --datadir <geth datadir> --block <S> --out dump.bin --state-root <root>
 ethswarm --rpc <anvil> state1-dump-dev --addresses <file> --block <S> --out dump.bin
 # 2. The base, staged and checked against the state root (--flat on a dev chain)
-ethswarm state1-build --dump dump.bin --out base --chain-id 1 --block <S>   --block-hash <hash> --state-root <root>
+ethswarm state1-build --dump dump.bin --out base --chain-id 1 --block <S> --block-hash <hash> --state-root <root>
 # 3. The upload, after checking header S from --rpc, and the batch's room for every chunk
-ethswarm --bee <bee> state1-upload base --batch <immutable batch the owner approved>
+ethswarm --rpc <rpc> --bee <bee> state1-upload base --batch <immutable batch the owner approved>
 # 4. A read, proved against the state root of the header the origin names
-ethswarm --bee <bee> state-get account <address> --owner <owner> --chain-id 1
+ethswarm --rpc <rpc> --bee <bee> state-get account <address> --owner <owner> --chain-id 1
 ```
 
 - **The dump** checkpoints every million accounts or minute (`<out>.state.json`), and resumes

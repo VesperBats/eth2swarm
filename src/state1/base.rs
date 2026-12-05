@@ -185,6 +185,16 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
             dump.display()
         );
         if s.spec != *spec {
+            // An upload that began sent the old head, or will: its records stay as staged.
+            ensure!(
+                !out.join("upload.json").exists(),
+                "the upload of {} began with block hash {}: its head and origin are not \
+                 restaged. Build the base for {} in a new directory, and upload that under \
+                 another key",
+                out.display(),
+                s.spec.block_hash,
+                spec.block_hash
+            );
             // A corrected block hash, which only the head and origin records carry: they are
             // restaged, everything below them stands. build.json says not done first, so
             // the old ones never count; finish() overwrites them.
@@ -650,6 +660,12 @@ mod tests {
         let rebuilt = build(&dump, &out, &fixed).unwrap();
         assert!(rebuilt.done && rebuilt.spec == fixed);
         assert!(records(&out).contains_key(&id::head(1337, &fixed.block_hash)));
+        // Not once its upload began: the head it sent stays the staged one.
+        std::fs::write(out.join("upload.json"), b"{}").unwrap();
+        let err = build(&dump, &out, &spec).unwrap_err();
+        assert!(format!("{err}").contains("upload of"), "{err}");
+        assert!(records(&out).contains_key(&id::head(1337, &fixed.block_hash)));
+        std::fs::remove_file(out.join("upload.json")).unwrap();
         // Another chain or another block is refused.
         for other in [
             BaseSpec {
