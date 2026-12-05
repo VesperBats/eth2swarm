@@ -1,7 +1,10 @@
 # Long jobs — a job that runs longer than 8 hours must resume
 
-> The owner's decision of 2026-12-05 (said in the project chat; signed off on PR 82:
-> pending). `CLAUDE.md` (the always-loaded core) keeps a summary and points here.
+> The owner's decision of 2026-12-05 (said in the project chat; signed off on PR 82
+> on 2026-12-05, in writing in the project chat after its merge). The worst-place check
+> and the split job's own restart point: the owner's written yes of 2026-12-05 in the
+> project chat, to the questions the last review of PR 82 raised.
+> `CLAUDE.md` (the always-loaded core) keeps a summary and points here.
 
 **Scope.** A job that ends, and can run longer than 8 hours on the machine it will run on,
 with its full input: a dump, an upload, a backfill, an index build, a long measurement. A
@@ -27,16 +30,20 @@ not a resume.
   apart from such records and from copies a redone unit writes again (an export log may
   list one twice). Re-stamping a redone unit's chunks is fine; a measurement keeps its
   finished units and redoes only the interrupted one.
-- **Its resume is checked.** Its design says how it resumes, and a test or a manual check
-  interrupts it once and resumes it before its first long run. That holds until the resume
-  code changes; the work item's PR or issue says which check and how it went. For an
+- **Its resume is checked where a stop costs most.** Its design says, for each phase of
+  the job, what is recorded and the most a stop there loses. Before its first long run, a
+  test or a manual check interrupts it where that loss is largest (or in each phase) and
+  resumes it. That holds until the resume code changes; the work item's PR or issue says
+  which check, where it interrupted, and how it went. For an
   upload that check runs on bee-factory, or on batches the owner approved under
   `postage.md`.
 - **Uploads follow `postage.md`** on resume like on start: a later conversation asks for
   the batches again before it continues.
 - **A job that does not meet this** is split into steps that are each short enough to run
-  again (under 8 hours), with the finished ones recorded as above, or put to the owner
-  before each start or resume. The owner's answer covers that run, in that conversation,
+  again (under 8 hours), whose next step the job finds from the record by itself (the
+  record checked against the data, and only whole output kept, as above), or put to the
+  owner before each start or resume. A split whose next step a person or a session
+  picks by hand is not such a split. The owner's answer covers that run, in that conversation,
   like a batch answer under `postage.md`.
 
 Whether a job the runbook describes meets this is said in `docs/runbook.md`, at its step,
