@@ -84,6 +84,26 @@ fn build(
     })
 }
 
+/// [`build_slice`] with `force_buckets` buckets (tests: a paged bucket on purpose).
+#[cfg(test)]
+pub(crate) fn build_forced(
+    slice: SliceId,
+    first_unit: u64,
+    appearances: &[Appearance],
+    last_block_hash: B256,
+    roles: u8,
+    force_buckets: u32,
+) -> Result<BuiltSlice> {
+    build(
+        slice,
+        first_unit,
+        appearances,
+        last_block_hash,
+        roles,
+        Some(force_buckets),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

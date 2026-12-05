@@ -9,7 +9,7 @@ use super::fetch::{Traces, fetch_appearances};
 use super::layout::{
     AddressRecord, Entries, Entry, HeadRecord, MAX_UNITS, SliceRecord, UNIT_BLOCKS,
 };
-use super::slice::{SliceId, bucket_of, fingerprint, resolve_after};
+use super::slice::{SliceId, bucket_of, resolve_after};
 use super::verify::IndexReader;
 
 /// The newest existing update in `0..=aim`, by `exists(n)` (`Ok(Err(reason))` for a miss):
@@ -203,11 +203,10 @@ pub async fn address_records(
     rec: &SliceRecord,
     h: &B256,
 ) -> Result<(Vec<AddressRecord>, u64)> {
-    let fp = fingerprint(h);
     let (_, records, files) = r
         .bucket_records(rec, bucket_of(h, rec.bucket_count))
         .await?;
-    Ok((records.into_iter().filter(|x| x.fp == fp).collect(), files))
+    Ok((ethswarm_verify::addr::read::records_of(records, h), files))
 }
 
 /// The entries of the address with hash `h` in slice `s` of an index from unit `first_unit`,
@@ -268,13 +267,23 @@ pub async fn lookup(
         first_block: min_block,
         ..Default::default()
     };
+    // The browser's check (`ethswarm_verify::addr::read`), on the slices read: with `since`,
+    // a subset of the head's (the browser compares all of them).
+    let roles: Vec<(usize, u8)> = results.iter().rev().map(|(i, r)| (*i, r.2)).collect();
+    let roles = match roles.first() {
+        None => None,
+        Some(&(newest, first)) => Some(
+            ethswarm_verify::addr::read::common_roles(
+                &roles.iter().map(|r| r.1).collect::<Vec<_>>(),
+            )
+            .with_context(|| {
+                let other = roles.iter().find(|r| r.1 != first).map_or(newest, |r| r.0);
+                format!("slices {:?} and {:?}", slices[newest], slices[other])
+            })?,
+        ),
+    };
     // Newest slice first; within a slice, newest entry first.
-    let mut roles = None;
-    for (_, (mut entries, files, slice_roles)) in results.into_iter().rev() {
-        ensure!(
-            *roles.get_or_insert(slice_roles) == slice_roles,
-            "the slices detect different roles"
-        );
+    for (_, (mut entries, files, _)) in results.into_iter().rev() {
         entries.retain(|e| e.block >= min_block);
         entries.sort_by_key(|e| std::cmp::Reverse((e.block, e.slot)));
         found.entries.extend(entries);
