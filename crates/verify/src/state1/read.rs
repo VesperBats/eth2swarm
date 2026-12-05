@@ -3,9 +3,9 @@
 //! dataset's owner, and hands over the payload.
 
 use super::account::{Account, EMPTY_ROOT};
-use super::build::{group_ref, trie_entries};
+use super::build::{group_ref, stored, stored_of};
 use super::records::{Body, Bucket, Crown, Cut, Head, NodeRec, Origin, PathRec, id};
-use super::trie::{Node, NodeRef, nibbles, subtree_rlp};
+use super::trie::{Node, NodeRef, nibbles};
 use alloy_primitives::{B256, keccak256};
 use anyhow::{Result, bail, ensure};
 
@@ -18,6 +18,9 @@ pub struct Base {
     pub chain: u64,
     pub origin: Origin,
     pub cut: Cut,
+    /// The mainnet cut's 256 depth-2 references from the crown, fetched once and kept for
+    /// the base's life (docs/state1.md, *Caching*).
+    pub crown: Vec<B256>,
 }
 
 impl Base {
@@ -35,10 +38,22 @@ impl Base {
             head.generation_start,
             origin.block
         );
+        let crown = match head.cut {
+            Cut::Flat => vec![],
+            Cut::Mainnet => (0..3u8)
+                .map(|j| {
+                    let c = Crown::decode(&fetch(id::crown(chain, origin.block, j))?)?;
+                    ensure!(c.part == j, "state1: crown part {} for {j}", c.part);
+                    Ok(c.refs)
+                })
+                .collect::<Result<Vec<_>>>()?
+                .concat(),
+        };
         Ok(Self {
             chain,
             origin,
             cut: head.cut,
+            crown,
         })
     }
 
@@ -83,13 +98,7 @@ impl Base {
             bucket.prefix
         );
         match bucket.body {
-            Body::Leaves(accounts) => {
-                let root = match subtree_rlp(&trie_entries(&accounts), 0)? {
-                    None => EMPTY_ROOT,
-                    Some(rlp) => keccak256(rlp),
-                };
-                Ok((root, lookup(&accounts, key)))
-            }
+            Body::Leaves(accounts) => Ok((root_of(rebuilt(&accounts, 0)?), lookup(&accounts, key))),
             Body::Nodes(nodes) => {
                 let [node] = &nodes[..] else {
                     bail!("state1: flat bucket of {} nodes", nodes.len())
@@ -97,7 +106,10 @@ impl Base {
                 if node.is_empty() {
                     return Ok((EMPTY_ROOT, None));
                 }
-                Ok((keccak256(node), self.walk(k, &[], node, fetch)?))
+                Ok((
+                    root_of(stored_of(Some(node))?),
+                    self.walk(k, &[], node, fetch, false)?,
+                ))
             }
         }
     }
@@ -109,13 +121,6 @@ impl Base {
         fetch: &mut Fetch,
     ) -> Result<(B256, Option<Account>)> {
         let (chain, s) = (self.chain, self.origin.block);
-        let crown = (0..3u8)
-            .map(|j| {
-                let c = Crown::decode(&fetch(id::crown(chain, s, j))?)?;
-                ensure!(c.part == j, "state1: crown part {} for {j}", c.part);
-                Ok(c)
-            })
-            .collect::<Result<Vec<_>>>()?;
         let p = u32::from_be_bytes(key[..4].try_into()?) >> 12;
         let b = u32::from_be_bytes(key[..4].try_into()?) >> 9;
         let path = PathRec::decode(&fetch(id::path(chain, s, p))?)?;
@@ -154,17 +159,13 @@ impl Base {
                     nodes.len()
                 );
                 for (top, node) in tops.iter_mut().zip(&nodes) {
-                    *top = if node.is_empty() {
-                        B256::ZERO
-                    } else {
-                        keccak256(node)
-                    };
+                    *top = stored_of((!node.is_empty()).then_some(&node[..]))?;
                 }
                 let node = &nodes[mine];
                 if node.is_empty() {
                     None
                 } else {
-                    self.walk(k, &k[..6], node, fetch)?
+                    self.walk(k, &k[..6], node, fetch, false)?
                 }
             }
         };
@@ -179,8 +180,12 @@ impl Base {
         }
         let depth2 = group_ref(&groups[0])?;
         // Through the crown: 256 depth-2 references, 16 per depth-1 nibble.
-        let mut refs: Vec<B256> = crown.into_iter().flat_map(|c| c.refs).collect();
-        debug_assert_eq!(refs.len(), 256);
+        let mut refs = self.crown.clone();
+        ensure!(
+            refs.len() == 256,
+            "state1: a crown of {} references",
+            refs.len()
+        );
         refs[16 * k[0] as usize + k[1] as usize] = depth2;
         let depth1: Vec<B256> = (0..16)
             .map(|n| group_ref(&refs[16 * n..16 * n + 16]))
@@ -200,9 +205,15 @@ impl Base {
         path: &[u8],
         node: &[u8],
         fetch: &mut Fetch,
+        below_extension: bool,
     ) -> Result<Option<Account>> {
         let d = path.len();
-        match Node::decode(node)? {
+        let node = Node::decode(node)?;
+        ensure!(
+            !below_extension || matches!(node, Node::Branch { .. }),
+            "state1: an extension to a node that is not a branch"
+        );
+        match node {
             Node::Leaf { path: rest, value } => {
                 ensure!(
                     rest.len() == 64 - d,
@@ -223,13 +234,13 @@ impl Base {
                 if k[d..d + ext.len()] != ext[..] {
                     return Ok(None);
                 }
-                self.record(k, &k[..d + ext.len()], &child, fetch)
+                self.record(k, &k[..d + ext.len()], &child, fetch, true)
             }
             Node::Branch { children } => {
                 ensure!(d < 64, "state1: branch below a full key");
                 match &children[k[d] as usize] {
                     NodeRef::Empty => Ok(None),
-                    child => self.record(k, &k[..d + 1], child, fetch),
+                    child => self.record(k, &k[..d + 1], child, fetch, false),
                 }
             }
         }
@@ -242,6 +253,7 @@ impl Base {
         path: &[u8],
         expect: &NodeRef,
         fetch: &mut Fetch,
+        below_extension: bool,
     ) -> Result<Option<Account>> {
         let NodeRef::Hash(expect) = *expect else {
             bail!("state1: an embedded reference")
@@ -251,6 +263,14 @@ impl Base {
         match rec.body {
             Body::Leaves(accounts) => {
                 ensure!(!accounts.is_empty(), "state1: node record with no account");
+                // Below an extension the node is a branch: its keys part at the record's
+                // path, the first and the last at least (they are sorted).
+                ensure!(
+                    !below_extension
+                        || nibbles(&accounts[0].0)[path.len()]
+                            != nibbles(&accounts[accounts.len() - 1].0)[path.len()],
+                    "state1: an extension to a node that is not a branch"
+                );
                 ensure!(
                     rebuilt(&accounts, path.len())? == expect,
                     "state1: node record's accounts do not rebuild the node its parent names"
@@ -265,7 +285,7 @@ impl Base {
                     keccak256(node) == expect,
                     "state1: node record is not the node its parent names"
                 );
-                self.walk(k, path, node, fetch)
+                self.walk(k, path, node, fetch, below_extension)
             }
         }
     }
@@ -273,15 +293,15 @@ impl Base {
 
 /// The stored reference of the node at `depth` that holds `accounts`.
 fn rebuilt(accounts: &[(B256, Account)], depth: usize) -> Result<B256> {
-    match subtree_rlp(&trie_entries(accounts), depth)? {
-        None => Ok(B256::ZERO),
-        Some(rlp) => {
-            ensure!(
-                rlp.len() >= 32,
-                "state1: an account-trie node shorter than 32 bytes"
-            );
-            Ok(keccak256(rlp))
-        }
+    stored(accounts, depth)
+}
+
+/// The root a stored reference stands for: zero is the empty trie.
+fn root_of(stored: B256) -> B256 {
+    if stored == B256::ZERO {
+        EMPTY_ROOT
+    } else {
+        stored
     }
 }
 

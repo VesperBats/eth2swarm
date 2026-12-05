@@ -373,3 +373,40 @@ fn the_head_must_belong_to_the_origin() {
     let mut f = base.fetch();
     assert!(Base::open(CHAIN, &mut f).is_err());
 }
+
+#[test]
+fn a_record_below_an_extension_must_be_a_branch() {
+    use super::records::{Body, Bucket, NodeRec};
+    use super::trie::{NodeRef, extension_rlp, subtree_rlp};
+    // A flat split bucket whose root is an extension to a single account's leaf: a trie no
+    // builder makes (the leaf would hold the whole path), each record naming the next.
+    let key = keccak256(b"one");
+    let acct = account(3);
+    let entries = vec![(key, acct.full_rlp())];
+    let k = super::trie::nibbles(&key);
+    let leaf = subtree_rlp(&entries, 2).unwrap().unwrap();
+    let ext = extension_rlp(&k[..2], &NodeRef::of(&leaf));
+    for body in [
+        Body::Leaves(vec![(key, acct.clone())]),
+        Body::Nodes(vec![leaf.clone()]),
+    ] {
+        let mut base = TestBase {
+            records: HashMap::new(),
+            root: keccak256(&ext),
+            splits: 1,
+        };
+        base.heads(Cut::Flat);
+        let bucket = Bucket {
+            prefix: 0,
+            body: Body::Nodes(vec![ext.clone()]),
+        };
+        base.put(id::bucket(CHAIN, S, 0), bucket.encode(Cut::Flat).unwrap());
+        let rec = NodeRec {
+            path: k[..2].to_vec(),
+            body,
+        };
+        base.put(id::node(CHAIN, S, &k[..2]).unwrap(), rec.encode().unwrap());
+        let err = base.read(&key).unwrap_err();
+        assert!(err.to_string().contains("not a branch"), "{err}");
+    }
+}

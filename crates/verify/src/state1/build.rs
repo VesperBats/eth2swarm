@@ -50,19 +50,26 @@ pub fn trie_entries(accounts: &[(B256, Account)]) -> Vec<(B256, Vec<u8>)> {
     accounts.iter().map(|(k, a)| (*k, a.full_rlp())).collect()
 }
 
-/// The reference to the node at `depth` that holds `accounts` (all sharing their first
-/// `depth` nibbles).
-pub fn node_ref(accounts: &[(B256, Account)], depth: usize) -> Result<NodeRef> {
-    match subtree_rlp(&trie_entries(accounts), depth)? {
-        None => Ok(NodeRef::Empty),
+/// The stored reference to an account-trie node with this RLP: zero for no node. The
+/// account trie embeds no node (every one is at least 32 bytes), so a shorter one is
+/// refused, by the builder and the reader alike.
+pub fn stored_of(rlp: Option<&[u8]>) -> Result<B256> {
+    match rlp {
+        None => Ok(B256::ZERO),
         Some(rlp) => {
             ensure!(
                 rlp.len() >= 32,
                 "state1: an account-trie node shorter than 32 bytes"
             );
-            Ok(NodeRef::Hash(keccak256(rlp)))
+            Ok(keccak256(rlp))
         }
     }
+}
+
+/// The stored reference to the node at `depth` that holds `accounts` (all sharing their
+/// first `depth` nibbles).
+pub fn stored(accounts: &[(B256, Account)], depth: usize) -> Result<B256> {
+    stored_of(subtree_rlp(&trie_entries(accounts), depth)?.as_deref())
 }
 
 /// A built bucket: its records, by identifier, and the references of its top nodes (the
@@ -125,16 +132,7 @@ pub fn bucket(
     let mut nodes = Vec::new();
     for (path, below) in halves(cut, prefix, accounts) {
         let rlp = subtree_rlp(&trie_entries(below), depth)?;
-        tops.push(match &rlp {
-            None => NodeRef::Empty,
-            Some(r) => {
-                ensure!(
-                    r.len() >= 32,
-                    "state1: an account-trie node shorter than 32 bytes"
-                );
-                NodeRef::Hash(keccak256(r))
-            }
-        });
+        tops.push(stored_ref(stored_of(rlp.as_deref())?));
         if split {
             if let Some(r) = &rlp {
                 children(chain, s, &path, r, below, &mut records)?;
