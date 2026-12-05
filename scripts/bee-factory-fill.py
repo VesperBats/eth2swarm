@@ -289,11 +289,20 @@ def probe(d, stage):
 
 def upload_stage(sd, stage, args, restarted):
     """Upload a stage's filler and tracers; uploaded.json marks it complete."""
-    # Kept in the stage directory, so a restarted upload still counts the time before.
-    started = sd / "started"
+    # Upload time of earlier attempts, kept in the stage directory, so a restarted
+    # upload still counts it (and not the time the script was not running).
     sd.mkdir(exist_ok=True)
-    if not started.exists():
-        started.write_text(f"{time.time()}\n")
+    spent = sd / "upload_secs_before"
+    try:
+        before = float(spent.read_text())
+    except (OSError, ValueError):
+        before = 0.0
+    attempt_start = time.monotonic()
+
+    def save_spent():
+        tmp = sd / "upload_secs_before.tmp"
+        tmp.write_text(f"{before + time.monotonic() - attempt_start:.1f}\n")
+        tmp.rename(spent)
     per_file = file_chunks(FILE_BYTES)
     files = -(-args.stage_chunks // per_file)
     print(f"stage {stage}: {files} files of {FILE_BYTES >> 20} MiB "
@@ -315,6 +324,7 @@ def upload_stage(sd, stage, args, restarted):
     start = time.monotonic()
 
     def progress(i):
+        save_spent()
         if i % 100 == 0 or i == files:
             print(f"  {i}/{files} files, {i * per_file / (time.monotonic() - start):,.0f} chunks/s",
                   flush=True)
@@ -343,7 +353,7 @@ def upload_stage(sd, stage, args, restarted):
     with (sd / "tracers.jsonl").open("w") as f:
         f.writelines(json.dumps(t) + "\n" for t in tracers)
     uploaded = {"filler_chunks": (files - failed) * per_file, "failed_files": failed,
-                "stage_upload_secs": round(time.time() - float(started.read_text()), 1),
+                "stage_upload_secs": round(before + time.monotonic() - attempt_start, 1),
                 "failed_tracers": failed_tracers, "failed_pinned": failed_pinned,
                 "upload_secs": round(upload_secs, 1),
                 "chunks_per_sec": round((files - failed) * per_file / upload_secs),
@@ -405,7 +415,7 @@ def run(args):
     # The longest recorded stage and probe, so a resumed run checks its first stage too.
     old = [json.loads(l) for l in keep]
     longest = max(map(stage_secs, old), default=0)
-    longest_probe = max((r.get("probe_secs", 0) for r in old), default=0)
+    longest_probe = max(((r.get("probe_secs") or 0) for r in old), default=0)
     for stage in range(args.stages):
         if stage in probed:
             continue
@@ -416,7 +426,8 @@ def run(args):
                 ttl = check_cluster(batch)["batchTTL"]
                 break
             except (*TRANSPORT, RuntimeError, ValueError) as e:
-                if attempt == 9:
+                # A refusal (an unknown or expired batch: 404) ends the run at once.
+                if attempt == 9 or (isinstance(e, RuntimeError) and " HTTP 4" in str(e)):
                     raise
                 print(f"  batch check failed ({e}), retrying in a minute", flush=True)
                 time.sleep(60)
