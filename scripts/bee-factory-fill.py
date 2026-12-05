@@ -51,8 +51,8 @@ and failed_pinned in uploaded.json. A stage record with nodes_stale: true
 holds an earlier poll's node status (or null): the last /status call after
 settling failed. Each record also names the batch, its TTL when the stage was
 checked to start (or to settle, for a resumed one), its TTL after the probe
-(batch_ttl_after_probe; batch_gone on a 404), which is what shows a record
-untouched by an expiry, and the nodes' overlays; a DIR is tied to its first batch, and a
+(batch_ttl_after_probe and batch_usable_after_probe; batch_gone on a 404): a
+positive TTL on a usable batch shows a record untouched by an expiry, and the nodes' overlays; a DIR is tied to its first batch, and a
 stage does not start while the batch's TTL is below twice the longest
 recorded stage (all its uploads, settling and probing; records from before
 stage_upload_secs count the filler alone) or two hours, whichever is longer,
@@ -252,7 +252,9 @@ def chunk_answer(method, url, headers=None, tries=3):
         except TRANSPORT:
             status, body = None, b""
         if status == 200:
-            return method == "HEAD" or len(body) > 8
+            if method == "HEAD" or len(body) > 8:
+                return True
+            # a 200 without a chunk's body falls through: retried, then a probe error
         if status == 404:
             return False
         # A HEAD has no body, so a HEAD 500 is never "read chunk failed": it ends as a
@@ -288,7 +290,9 @@ def probe(d, stage):
         if again:
             print(f"  {len(again)} tracers read failed; asking again in 90 s", flush=True)
             time.sleep(90)
-            got.update(zip((t["address"] for t in again), pool.map(retrieve, again)))
+            for t, r in zip(again, pool.map(retrieve, again)):
+                if r is not None:  # an error on the second ask keeps the first answer
+                    got[t["address"]] = r
 
     groups = {}
     for t, h in zip(tracers, held):
@@ -480,7 +484,9 @@ def run(args):
         # The exact check, where the one before the stage only guesses: a batch still
         # alive after the probe means no expiry touched this record.
         try:
-            after = {"batch_ttl_after_probe": get_json(f"{NODES[UPLOAD]}/stamps/{batch}")["batchTTL"]}
+            info = get_json(f"{NODES[UPLOAD]}/stamps/{batch}")
+            after = {"batch_ttl_after_probe": info["batchTTL"],
+                     "batch_usable_after_probe": info.get("usable")}
         except RuntimeError as e:
             after = {"batch_gone": " HTTP 404" in str(e), "batch_check_error": str(e)[:200]}
         except (*TRANSPORT, ValueError, KeyError) as e:

@@ -87,14 +87,13 @@ with pull sync still running.
 
 **Capacity: about two reserves, not one.** Up to 4.19 M chunks the radius stays 0 and every
 node holds every chunk, as the plan expects. When the reserves fill, all five nodes move to
-radius 1 and keep only their half of the address space: each node's tracers drop from 500
-to between 250 and 460 per stage group. Those per-node counts include copies the probe
+radius 1 and keep only their half of the address space: the queen's and worker2's tracers drop
+from 500 to about half of each stage group. Those per-node counts include copies the probe
 itself leaves: retrieving a tracer through the queen leaves it on the nodes it passes, so
 worker1, worker3 and worker4 hold more of the old groups at each later stage (stage0: 386,
 407, 446 on worker1 at stages 4, 5, 6). The queen and worker2, whose counts only fall, are
 the clean ones. The cluster as a whole lost nothing: after stage 6, with every reserve at
-its 4,194,304 limit, the queen still retrieved every tracer of every stage (4,000 of 4,000),
-and the queen's and worker2's own counts add up to 500 or more in every group. The nodes'
+its 4,194,304 limit, the queen still retrieved every tracer of every stage (4,000 of 4,000). The nodes'
 chunks within radius say which nodes shared a half: at stage 5 four nodes agree to within
 two chunks and worker2 stands apart, so after stage 6 the cluster held 4,087,044 + 4,088,525
 = 8.18 M distinct chunks, close to two reserves (8.39 M). Nothing was seen evicted: the run
