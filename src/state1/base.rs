@@ -153,22 +153,22 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
             dump.display()
         );
         if s.spec != *spec {
-            // A corrected block hash: the bucket pass stands, the rest is restaged, and
-            // nothing of the old hash stays staged while it is.
+            // A corrected block hash. The mainnet cut keeps its bucket pass; the flat cut is
+            // redone whole anyway. build.json says not done before the head and origin of the
+            // old hash, and what upper() restages, are removed.
             eprintln!(
-                "state1 build: block hash changed from {} to {}, restaging paths, crown, head \
-                 and origin",
+                "state1 build: block hash changed from {} to {}, restaging head and origin",
                 s.spec.block_hash, spec.block_hash
             );
+            s.spec = spec.clone();
+            s.root_checked = false;
+            s.done = false;
+            save(out, &s)?;
             for f in ["head.bin", "origin.bin", "crown.bin", "paths.bin"] {
                 if out.join(f).exists() {
                     std::fs::remove_file(out.join(f))?;
                 }
             }
-            s.spec = spec.clone();
-            s.root_checked = false;
-            s.done = false;
-            save(out, &s)?;
         }
         s
     } else {
@@ -546,6 +546,28 @@ mod tests {
         ] {
             assert!(build(&dump, &out, &other).is_err());
         }
+        // A build.json of another state root, or of another dump with the same count and
+        // length, is refused.
+        let saved = std::fs::read(out.join("build.json")).unwrap();
+        let state: BuildState = serde_json::from_slice(&saved).unwrap();
+        for changed in [
+            BuildState {
+                spec: BaseSpec {
+                    state_root: B256::repeat_byte(3),
+                    ..fixed.clone()
+                },
+                ..state.clone()
+            },
+            BuildState {
+                dump_last_key: Some(B256::repeat_byte(4)),
+                ..state.clone()
+            },
+        ] {
+            save(&out, &changed).unwrap();
+            assert!(build(&dump, &out, &fixed).is_err());
+        }
+        std::fs::write(out.join("build.json"), saved).unwrap();
+        assert!(build(&dump, &out, &fixed).unwrap().done);
         // A resume whose staged files are shorter than build.json records is refused.
         let out3 = dir.join("short");
         std::fs::create_dir_all(&out3).unwrap();
