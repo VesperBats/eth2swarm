@@ -160,6 +160,41 @@ test('a part of the base answers outside for an address of another nibble, readi
   }
   assert.ok(outside > 0, 'the fixture has an address outside the part');
   assert.throws(() => new State1(e2s, source(), { chainId: 1, owner: meta.mainnetOwner, nibble: 16 }), TypeError);
+  // A flat base has no parts.
+  const flat = await setup('flat', {}, 0);
+  await assert.rejects(flat.state.account(meta.absent.flat, flat.header), TypeError);
+});
+
+test('close() drops the base, pending or open, and the next read opens it again', async () => {
+  const rejected = [];
+  const onRejection = (e) => rejected.push(e);
+  process.on('unhandledRejection', onRejection);
+  try {
+    const a = meta.accounts.find((x) => x.base === 'flat');
+    const { state, header } = await setup('flat');
+    // Closed while the open is pending, the open failing: nothing left unhandled.
+    const failing = new State1(e2s, source({ drop: [recordAddress('flat', 0, 0)] }), { chainId: 1, owner: meta.flatOwner });
+    const pending = failing.base();
+    failing.close();
+    await assert.rejects(pending, Missing);
+    // Closed after it opened, and closed twice.
+    assert.deepEqual((await state.account(a.address, header)).account, expected(a));
+    state.close();
+    state.close();
+    const seen = [];
+    const again = await setup('flat', { seen });
+    again.state.close();
+    assert.deepEqual((await again.state.account(a.address, header)).account, expected(a));
+    // Closed while pending, the open succeeding.
+    const p = state.base();
+    state.close();
+    await p;
+    assert.deepEqual((await state.account(a.address, header)).account, expected(a));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(rejected, []);
+  } finally {
+    process.off('unhandledRejection', onRejection);
+  }
 });
 
 test('a header of another block, or another hash, is refused', async () => {
@@ -171,7 +206,7 @@ test('a header of another block, or another hash, is refused', async () => {
     assert.match(e.message, /verified header has/);
     return true;
   });
-  // The base is opened again, and the right header still reads.
+  // The right header still reads, from the base kept.
   const a = meta.accounts.find((x) => x.base === 'flat');
   assert.deepEqual((await state.account(a.address, header)).account, expected(a));
 });
