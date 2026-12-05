@@ -27,8 +27,12 @@ function request(r) {
   return new Promise((resolve, reject) => {
     r.onsuccess = () => resolve(r.result);
     r.onerror = () => reject(r.error);
-    // An open held up by a tab running an older version that does not close: memory then.
-    r.onblocked = () => reject(new Error('IndexedDB is held by another tab'));
+    // An open held up by another connection that does not close (an upgrade or a delete
+    // pending elsewhere): memory then, and the connection, if it opens later, is closed.
+    r.onblocked = () => {
+      r.onsuccess = () => r.result.close();
+      reject(new Error('IndexedDB is held by another tab'));
+    };
   });
 }
 

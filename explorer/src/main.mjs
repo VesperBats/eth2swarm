@@ -244,7 +244,7 @@ function explain(e) {
 }
 
 // What the home page shows: drawn again only when it changes.
-const shownKey = (t) => `${t.epoch}:${t.state.finalizedSlot}:${t.refreshError ?? ''}`;
+const shownKey = (t) => `${t.epoch}:${t.state.finalizedSlot}:${t.refreshError?.message ?? ''}`;
 
 const pages = {
   async home() {
@@ -261,7 +261,8 @@ const pages = {
           : h('a', { href: href({ page: 'block', number: s.blockNumber }) }, `${s.blockNumber}`),
         ', ', h('code', {}, s.blockHash), `, slot ${s.finalizedSlot}, ${age(at)}.`),
       t.refreshError
-        ? h('p', { class: 'warn' }, `Could not refresh: ${t.refreshError}. This is the block verified an epoch or more ago; the explorer tries again within a minute.`)
+        ? h('p', { class: 'warn' }, `Could not refresh: ${explain(Object.assign(new Error(t.refreshError.message), { name: t.refreshError.name })).message} `,
+          `This is the block verified an epoch or more ago; the explorer tries again ${t.refreshError.name === 'Stale' ? 'in the next epoch' : 'within a minute'}.`)
         : null,
       t.behind
         ? h('p', { class: 'warn' }, 'No finality record of the last 8 epochs verified: the publisher is behind, or finality has stalled. This is the newest block the light client could verify.')
@@ -331,6 +332,16 @@ const pages = {
   },
 };
 
+// The link prompts, or none if building them fails (never a page stuck half drawn).
+function safePrompts(route) {
+  try {
+    return linkPrompts(route);
+  } catch (e) {
+    console.error(e);
+    return [];
+  }
+}
+
 let renderSeq = 0;
 async function render() {
   const seq = ++renderSeq;
@@ -342,21 +353,25 @@ async function render() {
     if (!app.ready) return; // start() renders once the worker is up
     if (route.error) content = pages.notfound(route);
     else {
-      const pending = pages[route.page](route);
-      // A page that reads (the light client first) may take a while: the link prompts and
-      // a line saying so are shown meanwhile, unless this is a redraw of the same page.
-      if (!app.drawn || app.drawn !== location.hash) {
+      // A page that reads (the light client first) may take a while: after a moment the
+      // link prompts and a line saying so are shown, unless this redraws the same page.
+      const wait = app.drawn === location.hash ? null : setTimeout(() => {
+        if (seq !== renderSeq) return;
         clear(view);
-        view.append(...linkPrompts(route), h('p', { class: 'muted' }, 'Reading and verifying…'));
+        view.append(...safePrompts(route), h('p', { class: 'muted' }, 'Reading and verifying…'));
+      }, 150);
+      try {
+        content = await pages[route.page](route);
+      } finally {
+        clearTimeout(wait);
       }
-      content = await pending;
     }
     // Built after the wait, so they name the node in use now.
-    prompts = linkPrompts(route);
+    prompts = safePrompts(route);
   } catch (e) {
     content = [h('h1', {}, 'Something went wrong'), h('p', { class: 'warn' }, String(e?.message ?? e))];
     // A link's `node=` is the way off a node that fails: its prompt stays.
-    if (app.ready && !app.error) prompts = linkPrompts(route);
+    if (app.ready && !app.error) prompts = safePrompts(route);
   }
   if (seq !== renderSeq) return; // a newer navigation won
   app.drawn = location.hash;

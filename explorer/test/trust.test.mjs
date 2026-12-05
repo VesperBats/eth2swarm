@@ -175,9 +175,19 @@ test('a failed refresh after a verified epoch answers from that epoch', async ()
   fail = true;
   const b = await t.refresh(now + 32 * 12); // the next epoch
   assert.equal(b.state.finalizedRoot, a.state.finalizedRoot);
-  assert.match(b.refreshError, /the node is down/);
+  assert.match(b.refreshError.message, /the node is down/);
   assert.equal(b.epoch, a.epoch, 'the epoch it verified');
   t.dispose();
+
+  // A node that refuses reads is thrown even so, so the page moves to the next node.
+  let off = false;
+  const unavailable = () => { throw Object.assign(new Error('off'), { name: 'Unavailable' }); };
+  const u = new Trust(e2s, { chunk: async (x) => (off ? unavailable() : inner.chunk(x)), bytes: async (r, n) => (off ? unavailable() : inner.bytes(r, n)) },
+    { chainId: 1, owner, anchor, store: memoryStore() });
+  await u.refresh(now);
+  off = true;
+  await assert.rejects(u.refresh(now + 32 * 12), (e) => e.name === 'Unavailable');
+  u.dispose();
 });
 
 test('no owner, and an anchor past the bound', async () => {

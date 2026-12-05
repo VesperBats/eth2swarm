@@ -76,8 +76,8 @@ export class Trust {
    * lc1.mjs's `sync` returns them. Concurrent callers share one sync. A sync that failed
    * is not tried again in its epoch for `RETRY_AFTER_S` (a `Stale` anchor: the whole
    * epoch), unless the data node changes. Meanwhile a light client that verified an
-   * earlier epoch answers from that, with `refreshError` saying why it is not newer; one
-   * that never synced throws the failure.
+   * earlier epoch answers from that, with `refreshError` (`{name, message}`) saying why
+   * it is not newer; one that never synced, or a node that refuses reads, throws it.
    */
   async refresh(now) {
     if (!this.owner) throw new NotPublished('lc1 is not published for this release yet: the config names no owner');
@@ -88,12 +88,16 @@ export class Trust {
       if (this.disposed) throw new Replaced();
       const f = this.failed;
       if (f?.epoch === t.epoch && (f.error instanceof Stale || now < f.until)) {
-        if (this.synced) return { ...this.#answer(), refreshError: String(f.error?.message ?? f.error) };
+        // A node that refuses reads (`Unavailable`) is thrown even so: the page then moves
+        // to the next node, which an answer would keep it from doing.
+        if (this.synced && f.error?.name !== 'Unavailable') {
+          return { ...this.#answer(), refreshError: { name: f.error?.name ?? 'Error', message: String(f.error?.message ?? f.error) } };
+        }
         throw f.error;
       }
       if (!this.pending) {
         const src = this.src;
-        this.pending = this.#sync(now, t.epoch)
+        this.pending = this.#sync(now, t.epoch, src)
           .catch((error) => {
             // Kept only if the data node is still the one that failed.
             if (this.src === src && !this.disposed) this.failed = { epoch: t.epoch, error, until: now + RETRY_AFTER_S };
@@ -120,7 +124,8 @@ export class Trust {
     };
   }
 
-  async #sync(now, epoch) {
+  // `src`: the node this sync was started for; it reads through no other.
+  async #sync(now, epoch, src) {
     const key = trustKey(this.chainId, this.owner);
     // A stored state is the light client's own earlier work; on a session anchor the user
     // asked to start from that checkpoint, so nothing stored is used or written.
@@ -135,7 +140,7 @@ export class Trust {
       }
     }
     if (this.disposed) return;
-    const r = await sync(this.e2s, this.#guarded(this.src), { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now });
+    const r = await sync(this.e2s, this.#guarded(src), { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now });
     if (this.disposed) {
       r.client.drop();
       return;
