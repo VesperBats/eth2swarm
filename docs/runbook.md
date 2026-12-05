@@ -102,10 +102,11 @@ systemd-run --user --unit a1tr-export -p MemoryHigh=3G -p MemoryMax=6G \
 ```
 
 - **Long jobs (`.claude/agent/long-jobs.md`):** the full export does not meet the rule. A
-  finished range shows in the log (`wrote … blocks A-B`); its files alone do not prove it,
-  since a range that stops while it writes leaves its first files in place. The loop reads
-  neither: after a failure START is read from the log and passed by hand. Each full-export start or restart is put
-  to the owner first. The month is well under 8 hours.
+  finished range shows in the log (`wrote … blocks A-B`), and in its files only when all of
+  them are there: a range that stops while it writes leaves its first files in place (the
+  last file is renamed into place just before the log line). The loop reads neither: after
+  a failure START is read from the log and passed by hand. Each full-export start or
+  restart is put to the owner first. The month is well under 8 hours.
 - **Files:** one per 100,000 blocks (`--blocks-per-file`), named `trace-<first>-<last>.a1tr`,
   aligned to multiples of 100,000 and clipped to `--from`/`--to`.
 - **A run stopped during its scan writes nothing.** The export first scans every index file
@@ -192,9 +193,12 @@ off the command line systemd records.
   stop during the slice's build loses the slice's whole fetch as well (a level-16 slice takes
   1 to 27 hours in all); with `--bee` the slice's uploads are redone and stamped again too.
   The end-to-end test stops it during a slice's fetch and between slices, never during a
-  build. Each
-  full start or resume is put to the owner first, until the fetch is kept through the build.
-  The month is under 8 hours.
+  build. A slice's build takes minutes to an hour for an export, not measured for a
+  level-16 slice yet. Each start or resume of a backfill that can run longer than 8 hours
+  (the full history, and the year of `docs/address-index.md`, about 18 to 21 hours) is put
+  to the owner first. Keeping the fetch through the build is the first condition for that
+  to change; the change to "meets" is the owner's, with the evidence. The month is under 8
+  hours.
 - **An export's `committed` advances after every backfill slice,** not only at the end. An
   `addr-upload` started during the backfill therefore uploads, and stamps, the finished
   slices days before head 0 exists. That is safe (a client reads nothing without a head),
@@ -245,9 +249,9 @@ ethswarm --bee <bee> addr-upload ~/addr1-<name>/export --batch <permanent batch>
 - **Resumable:** an upload resumes where the last one of the directory stopped.
   `--from-start` sends everything again, which another batch requires.
 - **Long jobs (`.claude/agent/long-jobs.md`):** an upload resumes by itself from
-  `uploaded.json`; a resume in a later conversation asks for the batches again before it continues (`postage.md`). The end-to-end test
-  resumes only an upload that had finished: an upload stopped part way and resumed is still
-  to be checked. Until then an upload that can run longer than 8 hours does not meet the
+  `uploaded.json`; a resume in a later conversation asks for the batches again before it
+  continues (`postage.md`). The end-to-end test resumes only an upload that had finished:
+  an upload stopped part way and resumed is still to be checked. Until then an upload that can run longer than 8 hours does not meet the
   rule, and each start or resume of one is put to the owner first.
 - **`--batch` is required** on every node but bee-factory, even to resume.
 - **Capacity check:** before sending anything, the upload counts its chunks per bucket of
