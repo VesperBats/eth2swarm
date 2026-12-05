@@ -187,6 +187,10 @@ test('close() drops the base, pending or open, and the next read opens it again'
     await assert.rejects(pending, Missing);
     // origin() rejects with the open that failed before its origin was read.
     await assert.rejects(pendingOrigin, Missing);
+    // A new call is the next open's.
+    const next = failing.origin();
+    assert.notEqual(next, pendingOrigin);
+    await assert.rejects(next, Missing);
     // Closed before it opened: a no-op.
     const seen = [];
     const { state, header } = await setup('flat', { seen });
@@ -442,7 +446,8 @@ test('an address outside the part: the header is checked when given', async () =
   const nibble = probe.key(accounts[0].address)[0] >> 4;
   const out = accounts.find((a) => probe.key(a.address)[0] >> 4 !== nibble);
   assert.ok(out, 'the fixture has an address outside the part');
-  const { state, header } = await setup('mainnet', {}, nibble);
+  const seen = [];
+  const { state, header } = await setup('mainnet', { seen }, nibble);
   assert.equal((await state.account(out.address)).outside, true);
   assert.equal((await state.account(out.address, null)).outside, true);
   await assert.rejects(state.account(out.address, { ...header, rlp: undefined }), TypeError);
@@ -450,7 +455,10 @@ test('an address outside the part: the header is checked when given', async () =
   await assert.rejects(state.account(out.address, flat.header), TypeError);
   assert.equal((await state.account(out.address, header)).outside, true);
   // The module's check too: RLP that is not a header of the base's block, refused before the answer.
-  await assert.rejects(state.account(out.address, { ...header, rlp: flat.header.rlp }), VerifyError);
+  seen.length = 0;
+  await assert.rejects(state.account(out.address, { ...header, rlp: flat.header.rlp }), /a header of block/);
+  assert.equal((await state.account(out.address, header)).outside, true);
+  assert.ok(!seen.includes(recordAddress('mainnet', 0, 0)), 'the base is kept');
   await assert.rejects(state.account(accounts[0].address), TypeError);
 });
 
