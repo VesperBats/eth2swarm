@@ -241,7 +241,7 @@ def tamper_addr1_entry(socs, t):
         if p[:5] == b"E2S\x01\x04":
             r = slice_record(p)
             slices[(r["level"], r["index"])] = r
-    done = None
+    done, skipped = None, []
     for s in socs:
         p = s["payload"]
         if p[:5] != b"E2S\x01\x05":
@@ -249,7 +249,8 @@ def tamper_addr1_entry(socs, t):
         level, index, k = p[5], int.from_bytes(p[6:10], "big"), int.from_bytes(p[10:14], "big")
         sl = slices.get((level, index))
         if sl is None:
-            continue  # its slice record was not read: not a slice the app reads
+            skipped.append(f"{level}:{index}")
+            continue
         if not sl["first"] <= t["block"] <= sl["last"]:
             continue
         if k != (int.from_bytes(hsh[:4], "big") * sl["buckets"]) >> 32:
@@ -295,7 +296,8 @@ def tamper_addr1_entry(socs, t):
             break
     if done:
         return done
-    sys.exit(f"no bucket among the SOCs holds {t['address']} in a slice with block {t['block']}")
+    sys.exit(f"no bucket among the SOCs holds {t['address']} in a slice with block {t['block']}"
+             + (f" (buckets of slices {', '.join(skipped)} skipped: their slice records were not collected)" if skipped else ""))
 
 
 # --- the steps ------------------------------------------------------------------------
@@ -404,13 +406,14 @@ def do_site(bee, batch, path):
             sys.exit(f"{path} has no index.html")
         for root, dirs, files in os.walk(path):
             dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for d in dirs + files:
+                if os.path.islink(os.path.join(root, d)):
+                    sys.exit(f"{os.path.join(root, d)} is a link: a site is uploaded without links")
             for f in files:
                 if f.startswith("."):
                     continue
                 full = os.path.join(root, f)
-                if not os.path.exists(full):
-                    sys.exit(f"{full} is a broken link")
-                tar.add(os.path.realpath(full), arcname=os.path.relpath(full, path))
+                tar.add(full, arcname=os.path.relpath(full, path))
     out = http("POST", f"{bee}/bzz", buf.getvalue(),
                {"Swarm-Postage-Batch-Id": batch, "Swarm-Deferred-Upload": "false",
                 "Swarm-Collection": "true", "Swarm-Index-Document": "index.html",
