@@ -557,9 +557,10 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                     );
                     if let Err(e) = drop_checkpoint(path, &cp.dir, &self.sort_dir) {
                         tracing::warn!(
-                            "dropping the slice checkpoint {} or its runs: {e:#} (runs left \
-                             behind go with the next run's cleanup)",
-                            path.display()
+                            "dropping the slice checkpoint {} or its runs {}: {e:#} (delete \
+                             whichever is still there)",
+                            path.display(),
+                            self.sort_dir.join(&cp.dir).display()
                         );
                     }
                 }
@@ -679,9 +680,8 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                 path.display()
             )),
             Err(d) => e.context(format!(
-                "the slice checkpoint {} or its runs could not be removed ({d:#}): delete the \
-                 file if it is still there, and the next run fetches the slice from its start \
-                 (its directory {} goes with the next run's cleanup)",
+                "the slice checkpoint {} or its runs {} could not be removed ({d:#}): delete \
+                 whichever is still there, and the next run fetches the slice from its start",
                 path.display(),
                 self.sort_dir.join(dir).display()
             )),
