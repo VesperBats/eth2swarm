@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Assembles the explorer's static site (docs/explorer-app.md) into one directory, with
+# every URL relative, so the same files work under eth.limo, `/bzz/<ref>/` and a dev
+# server:
+#
+#   index.html  style.css  src/*.mjs  wasm/{e2s,lc1}.mjs  wasm/ethswarm_wasm.wasm
+#
+# Usage: explorer/build.sh [out-dir]   (default target/explorer)
+# Needs the wasm module built first:
+#   cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
+set -euo pipefail
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+out=${1:-$repo/target/explorer}
+wasm=${E2S_WASM:-$repo/target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm}
+
+[ -f "$wasm" ] || { echo "no wasm module at $wasm: build it first (see the header)" >&2; exit 1; }
+
+rm -rf "$out"
+mkdir -p "$out/src" "$out/wasm"
+cp "$repo/explorer/index.html" "$repo/explorer/style.css" "$out/"
+cp "$repo"/explorer/src/*.mjs "$out/src/"
+cp "$repo/crates/wasm/js/e2s.mjs" "$repo/crates/wasm/js/lc1.mjs" "$out/wasm/"
+cp "$wasm" "$out/wasm/ethswarm_wasm.wasm"
+echo "explorer site in $out ($(du -sk "$out" | cut -f1) KiB)"

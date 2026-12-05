@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eth2swarm explorer</title>
+<link rel="stylesheet" href="./style.css">
+<!-- The trust configuration (docs/explorer-app-plan.md, *Trust configuration in the HTML*).
+     A release fills in the owners and a fresh anchor; the anchor below is mainnet's period
+     1927 bootstrap root from testdata/lc1. -->
+<script type="application/json" id="e2s-config">
+{
+  "chain": 1,
+  "anchor": { "period": 1927, "root": "0x5e82a5a6d5933f32454a3caff6cffa33f60f39c7178d058bda2d61d0cfb43ef2" },
+  "owners": { "blocks1": null, "tx1": null, "addr1": null, "lc1": null, "state1": null },
+  "release": "development"
+}
+</script>
+<script type="module" src="./src/main.mjs"></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="#/">eth2swarm explorer</a>
+  <form id="search" role="search">
+    <input type="search" name="q" placeholder="Block number, transaction hash or address" aria-label="Search" autocomplete="off" spellcheck="false">
+    <button>Go</button>
+  </form>
+  <a href="#/settings">Settings</a>
+</header>
+<p id="search-msg" class="warn" aria-live="polite"></p>
+<main id="view"><p>Loading…</p></main>
+<footer id="node">Connecting…</footer>
+</body>
+</html>
