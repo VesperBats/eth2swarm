@@ -329,7 +329,10 @@ test('the crown parts go out together, and the bucket with its path record', asy
   assert.ok(open.waves.some((w) => crown.every((c) => w.has(c))), 'the three crown parts in one wave');
   // The header from the plain store, the read through the held one.
   const { header } = await setup('mainnet');
+  // The first mainnet account is alone in its bucket (src/state1/node_fixture.rs).
   const small = meta.accounts.find((a) => a.base === 'mainnet');
+  assert.notEqual(small.address, meta.split);
+  assert.notEqual(small.address, meta.deep);
   const p = prefixOf(state, small.address);
   const read = await waves(h, state.account(small.address, header));
   assert.deepEqual(read.result.account, expected(small));
@@ -338,6 +341,7 @@ test('the crown parts go out together, and the bucket with its path record', asy
 
 test('a base forgotten while reads are under way hurts none of them', async () => {
   const accounts = meta.accounts.filter((x) => x.base === 'flat');
+  assert.ok(accounts.length >= 3, 'three flat accounts');
   const { state, header } = await setup('flat');
   await state.base();
   // close() right after the call: the read already holds its copy of the base.
@@ -358,8 +362,11 @@ test('an address outside the part: the header is checked when given', async () =
   const probe = new State1(e2s, source(), { chainId: 1, owner: meta.mainnetOwner });
   const nibble = probe.key(accounts[0].address)[0] >> 4;
   const out = accounts.find((a) => probe.key(a.address)[0] >> 4 !== nibble);
+  assert.ok(out, 'the fixture has an address outside the part');
   const { state, header } = await setup('mainnet', {}, nibble);
   assert.equal((await state.account(out.address)).outside, true);
+  assert.equal((await state.account(out.address, null)).outside, true);
+  await assert.rejects(state.account(out.address, { ...header, hash: undefined }), TypeError);
   await assert.rejects(state.account(out.address, { ...header, hash: hashOf(meta.mainnetAt - 1) }), VerifyError);
   await assert.rejects(state.account(accounts[0].address), TypeError);
 });

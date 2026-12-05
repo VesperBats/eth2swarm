@@ -150,9 +150,14 @@ export class State1 {
   #forget(p) {
     if (this.opened !== p) return;
     this.opened = null;
-    // A failed open dropped its handle already; a drop after the module trapped throws, which
-    // nobody could catch here.
-    p.then(({ h }) => this.#drop(h)).catch(() => {});
+    // A failed open dropped its handle already. A drop after the module trapped throws, which
+    // nobody could catch here; any other failure of a drop is a bug, and stays loud.
+    p.then(
+      ({ h }) => {
+        if (!this.e2s.trapped) this.#drop(h);
+      },
+      () => {},
+    );
   }
 
   /**
@@ -171,7 +176,7 @@ export class State1 {
    * account}`, `account` `{nonce, balance, storageRoot, codeHash}` (`nonce` and `balance`
    * `bigint`) or `null` when the state proves the address absent. An address the base does
    * not hold (a part, `covers`) is `{block, blockHash, outside: true}`, read from nothing but
-   * the base: `header` checked as for any address when it is given, and may be left out (the
+   * the base: `header` checked as for any address when it is given, and may be left out, `null` or `undefined` (the
    * base is then not proved). A record that does not verify is a `VerifyError`. Whatever shows the base
    * wrong against the header forgets it, so the next call opens it again: a header whose
    * hash is not the base's (`VerifyError`), and a read whose records rebuilt another state
@@ -185,8 +190,8 @@ export class State1 {
     const p = this.#opened();
     const { h: open, base } = await p;
     const at = { block: base.block, blockHash: base.blockHash };
-    if (header === undefined && !this.#holds(key)) return { ...at, outside: true };
-    if (header?.number !== base.block || typeof header.stateRoot !== 'string') {
+    if (header == null && !this.#holds(key)) return { ...at, outside: true };
+    if (header?.number !== base.block || typeof header.stateRoot !== 'string' || typeof header.hash !== 'string') {
       throw new TypeError(`account() needs the verified header of block ${base.block}`);
     }
     if (header.hash !== base.blockHash) {
