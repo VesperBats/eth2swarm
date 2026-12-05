@@ -223,15 +223,19 @@ export class Blocks1 {
       );
     }
     if (!summaries) throw new StaleSummaries(`blocks1 ended in period ${end.lastPeriod}: the summaries are needed`, end.lastPeriod);
-    // The end record is the owner's SOC: its period decides what to read. Before Capella no
-    // summaries list it, ever; past the summaries given, they are stale (no read to say so).
+    const header = await this.#headerPayload(end.lastBlock);
+    const view = this.#json([header], (p, n) => e2s.x.blocks1_header(BigInt(this.chainId), BigInt(end.lastBlock), p, n));
+    // As the tool's reader: the end record's period is its last block's, before it decides
+    // anything. Before Capella no summaries list it, ever; past the summaries given, they are
+    // stale, said before the period record is read.
+    if (view.period !== end.lastPeriod) {
+      throw new VerifyError(`the end record names period ${end.lastPeriod} for block ${end.lastBlock}, which is in period ${view.period}`);
+    }
     const capella = e2s.chain(this.chainId).capellaPeriod;
     if (end.lastPeriod < capella) throw new VerifyError(`blocks1 ended in period ${end.lastPeriod}, before Capella`);
     if (end.lastPeriod - capella >= summaries.length) {
       throw new StaleSummaries(`blocks1 ended in period ${end.lastPeriod}, which the summaries do not list yet`, end.lastPeriod);
     }
-    const header = await this.#headerPayload(end.lastBlock);
-    const view = this.#json([header], (p, n) => e2s.x.blocks1_header(BigInt(this.chainId), BigInt(end.lastBlock), p, n));
     const periodPayload = await this.#soc(KIND.period, end.lastPeriod, `period:${end.lastPeriod}`);
     const period = this.#json([periodPayload], (p, n) => e2s.x.blocks1_period(BigInt(end.lastPeriod), p, n));
     const leafIndex = new DataView(e2s._call([], () => e2s.x.blocks1_entry_leaf(BigInt(view.slot))).buffer).getBigUint64(0, true);
