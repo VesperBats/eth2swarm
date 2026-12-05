@@ -11,6 +11,9 @@ export { Missing };
 
 const u32 = (out) => new DataView(out.buffer).getUint32(0, true);
 
+/** A `nibble` on a flat-cut base, which has no parts: the one failed open that is kept. */
+class NoParts extends TypeError {}
+
 /** Kinds of `state1_identifier`. */
 const KIND = { crown: 1, path: 2, bucket: 3 };
 
@@ -32,7 +35,7 @@ export class State1 {
     this.nibble = nibble ?? null;
     // The open base: a promise of `{h, base}`, kept until `close()`, or until the header
     // shows it wrong (another hash, or a root its records do not rebuild). A failed open is
-    // forgotten too, but for a `TypeError` (a nibble on a flat cut), which another try repeats.
+    // forgotten too, but for `NoParts` (a nibble on a flat cut), which another try repeats.
     this.opened = null;
   }
 
@@ -107,7 +110,7 @@ export class State1 {
         if (id === crown[0]) for (const c of crown.slice(1)) get(c);
       });
       if (base.cut === 'flat' && this.nibble !== null) {
-        throw new TypeError('a flat-cut base has no parts: leave nibble out');
+        throw new NoParts('a flat-cut base has no parts: leave nibble out');
       }
       return { h, base };
     } catch (e) {
@@ -121,7 +124,7 @@ export class State1 {
       const p = this.#open();
       this.opened = p;
       p.catch((e) => {
-        if (this.opened === p && !(e instanceof TypeError)) this.opened = null;
+        if (this.opened === p && !(e instanceof NoParts)) this.opened = null;
       });
     }
     return this.opened;

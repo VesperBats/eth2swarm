@@ -186,6 +186,7 @@ test('close() drops the base, pending or open, and the next read opens it again'
     const seen = [];
     const { state, header } = await setup('flat', { seen });
     state.close();
+    assert.ok(!seen.includes(origin), 'close() reads nothing');
     // Closed after a read, and closed twice: the next read fetches the origin again.
     assert.deepEqual((await state.account(a.address, header)).account, expected(a));
     seen.length = 0;
@@ -259,4 +260,23 @@ test('a missing record is Missing; a tampered bucket fails and the base is opene
     assert.deepEqual((await state.account(small.address, header)).account, expected(small));
     assert.ok(seen.includes(crown), 'the crown is read again');
   }
+});
+
+test('an open that failed is tried again, a network TypeError included', async () => {
+  const origin = recordAddress('flat', 0, 0);
+  const inner = source();
+  let fail = true;
+  const src = {
+    ...inner,
+    async chunk(address, kind) {
+      if (fail && hex(address) === origin) {
+        fail = false;
+        throw new TypeError('Failed to fetch');
+      }
+      return inner.chunk(address, kind);
+    },
+  };
+  const state = new State1(e2s, src, { chainId: 1, owner: meta.flatOwner });
+  await assert.rejects(state.base(), TypeError);
+  assert.deepEqual(await state.base(), { block: meta.flatAt, blockHash: hashOf(meta.flatAt), cut: 'flat' });
 });
