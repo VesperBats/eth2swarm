@@ -179,10 +179,16 @@ impl<S: ChunkSource> Reader<S> {
             end.last_period,
             end.last_block
         );
-        // Not listed yet: no need to read the period record to say so.
-        let listed = period
+        // Not listed yet: no need to read the period record to say so. Before Capella no
+        // summaries ever list it.
+        let index = period
             .checked_sub(self.eras.capella_period)
-            .is_some_and(|i| (i as usize) < block_summary_roots.len());
+            .with_context(|| {
+                format!(
+                    "the dataset ended in period {period}, before Capella: no summaries list it"
+                )
+            })?;
+        let listed = (index as usize) < block_summary_roots.len();
         ensure!(
             listed,
             "the dataset ended in period {period}, which the light client does not list as \
@@ -619,6 +625,15 @@ mod tests {
         store.put(&signer, p.end(&next).unwrap());
 
         // Not usable until the light client lists the last period as closed.
+        // Summaries that do not list the period yet: said before the period record is read.
+        let gone = Store(Arc::new(Mutex::new(store.0.lock().unwrap().clone())));
+        gone.remove_soc(signer.address(), period_id(1, 1_700));
+        let err = reader(&gone, &signer)
+            .ended(&summaries[..summaries.len() - 1])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("try again later"), "{err}");
         assert!(r.ended(&summaries[..summaries.len() - 1]).await.is_err());
         let last = r.ended(&summaries).await.unwrap();
         assert_eq!(last, (FIRST + 199, hashes[199]));

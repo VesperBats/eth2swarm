@@ -1175,7 +1175,7 @@ fn tx_json(tx: &TxEnvelope) -> Value {
     json!({
         "hash": tx.tx_hash(),
         "type": tx.ty(),
-        "from": tx.recover_signer().ok(),
+        "from": tx.recover_signer_unchecked().ok(),
         "to": tx.to(),
         "nonce": tx.nonce(),
         "value": tx.value().to_string(),

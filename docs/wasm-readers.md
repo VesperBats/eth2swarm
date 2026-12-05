@@ -209,14 +209,16 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
 - blocks1: `blocks1_identifier` (kind and key → identifier), `blocks1_origin`,
   `blocks1_header` (a header record's verified SOC payload → `Header` fields, its file
   references, slot and period), `blocks1_group` (a group record → its first block, count
-  and file reference; `b1_feed_group` checks the file), `blocks1_period`, `blocks1_end`, `blocks1_entry_leaf` (slot → the index of the
-  proofs-file leaf that holds its entry), `blocks1_check_end` (end record, its last header, its period record,
-  the leaf, the summaries → the window's last block, or stale), `blocks1_body` (header
-  RLP, body file → `Body`, the class adding `file`, a copy), `blocks1_receipts` (header RLP, body file, receipts file →
-  `Receipt[]`, both files checked against the header; the class adds `file`, a copy). The reader's state behind a `Trusted`, as a handle: `b1_trust`,
-  `b1_summaries`, `b1_route` (period path, walk, stale or out of window), `b1_check_period`,
-  `b1_walk` (the next group or header record to read, or done), `b1_feed_group`,
-  `b1_feed_header`, `b1_drop`.
+  and file reference; `b1_feed_group` checks the file), `blocks1_period`, `blocks1_end`,
+  `blocks1_entry_leaf` (slot → the index of the proofs-file leaf that holds its entry),
+  `blocks1_check_end` (end record, its last header, its period record, the leaf, the
+  summaries → the window's last block, or stale), `blocks1_body` (header RLP, body file →
+  `Body`, the class adding `file`, a copy), `blocks1_receipts` (header RLP, body file,
+  receipts file → `Receipt[]`, both files checked against the header; the class adds
+  `file`, a copy). The reader's state behind a `Trusted`, as a handle: `b1_trust`,
+  `b1_summaries`, `b1_route` (period path, walk, stale or out of window),
+  `b1_check_period`, `b1_walk` (the next group or header record to read, or done),
+  `b1_feed_group`, `b1_feed_header`, `b1_drop`.
 - files: `file_descend` (one chunk of a file's tree → the child for an offset), so a leaf
   of the proofs file is read without the whole file.
 - tx1: `tx1_identifier`, `tx1_record` (origin, head, slice, bucket), `tx1_slices` (head →

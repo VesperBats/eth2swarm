@@ -223,6 +223,13 @@ export class Blocks1 {
       );
     }
     if (!summaries) throw new StaleSummaries(`blocks1 ended in period ${end.lastPeriod}: the summaries are needed`, end.lastPeriod);
+    // The end record is the owner's SOC: its period decides what to read. Before Capella no
+    // summaries list it, ever; past the summaries given, they are stale (no read to say so).
+    const capella = e2s.chain(this.chainId).capellaPeriod;
+    if (end.lastPeriod < capella) throw new VerifyError(`blocks1 ended in period ${end.lastPeriod}, before Capella`);
+    if (end.lastPeriod - capella >= summaries.length) {
+      throw new StaleSummaries(`blocks1 ended in period ${end.lastPeriod}, which the summaries do not list yet`, end.lastPeriod);
+    }
     const header = await this.#headerPayload(end.lastBlock);
     const view = this.#json([header], (p, n) => e2s.x.blocks1_header(BigInt(this.chainId), BigInt(end.lastBlock), p, n));
     const periodPayload = await this.#soc(KIND.period, end.lastPeriod, `period:${end.lastPeriod}`);
@@ -323,7 +330,11 @@ function keepOrDrop(trusted, f) {
   try {
     f();
   } catch (e) {
-    trusted.drop();
+    try {
+      trusted.drop();
+    } catch {
+      // The first error is the one to report.
+    }
     throw e;
   }
 }
