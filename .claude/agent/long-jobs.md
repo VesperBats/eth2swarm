@@ -13,7 +13,9 @@
 > answer to PR 97's reviews (among them the journal as a record, what a unit and a stop's
 > loss are, the slowest sample, when the check and the estimate are made again, an
 > upload's rate, the design's reason for a longer unit, the note on how a resume went, a
-> split job's check per kind of step): OWNER'S YES PENDING, asked on PR 97.
+> split job's check per kind of step), and the node an upload's estimate is measured
+> against: the owner's written yes of 2026-12-05 in the project chat, to the text of
+> a088497 and the node, asked on PR 97.
 > `CLAUDE.md` (the always-loaded core) keeps a summary and points here.
 
 **Scope.** A job that ends, and can run longer than 8 hours on the machine it will run on,
@@ -60,12 +62,13 @@ checkpoint loses the fetch too). The 8-hour limit applies to that loss, phase by
   (blocks, chunks, records) where it is slowest, on the machine the job runs on, and
   extrapolate to the most a stop redoes. For an upload the rate is that of the node it
   talks to. The check is made again when the resume code changes; the estimate when the
-  machine it was measured on changes, or for an input whose slowest stretch may be slower
-  than the one sampled (another chain, a later range, a higher slice level). The work
-  item's PR or issue says which check, where it interrupted, what was redone, how it went
-  (where it ended, and that its output is an uninterrupted run's), and the estimate with
-  its sample and machine. For an upload that check runs on bee-factory, or on batches the
-  owner approved under `postage.md`.
+  machine it was measured on changes, for an upload when the node changes, or for an input
+  whose slowest stretch may be slower than the one sampled (another chain, a later range,
+  a higher slice level). The work item's PR or issue says which check, where it
+  interrupted, what was redone, how it went (where it ended, and that its output is an
+  uninterrupted run's), and the estimate with its sample, machine and, for an upload,
+  node. For an upload that check runs on bee-factory, or on batches the owner approved
+  under `postage.md`.
 - **Uploads follow `postage.md`** on resume like on start: a later conversation asks for
   the batches again before it continues.
 - **A job that does not meet this** is split into steps that are each short enough to run
