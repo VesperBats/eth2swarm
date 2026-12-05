@@ -3,6 +3,7 @@
 // (`ethswarm_verify::tx1`); this file reads what the lookup needs and chooses the order.
 
 import { bytes, hex } from './e2s.mjs';
+import { StaleSummaries } from './blocks1.mjs';
 import { Missing, newestUpdate, readLeaf, readSoc } from './swarm.mjs';
 
 export { Missing };
@@ -33,12 +34,16 @@ export class Tx1 {
     return readSoc(this.e2s, this.src, id, this.owner, `tx1 ${name}`);
   }
 
-  async #originRecord() {
-    if (!this._origin) {
+  /** The origin, read once: calls made together share the read; a failed one is read again. */
+  #originRecord() {
+    this._origin ??= (async () => {
       const payload = await this.#soc(KIND.origin, {}, 'origin');
       const o = this.#json([payload], (p, n) => this.e2s.x.tx1_origin(p, n));
-      this._origin = { payload, head: { ...o, settled: null } };
-    }
+      return { payload, head: { ...o, settled: null } };
+    })().catch((e) => {
+      this._origin = null;
+      throw e;
+    });
     return this._origin;
   }
 
@@ -67,11 +72,16 @@ export class Tx1 {
    * The newest head at or below the aim for block `n` (docs/wasm-readers.md, *tx1*: the light
    * client's finalized block, or `trusted.number` for an ended dataset): update
    * `⌊(n + 1) / 64⌋ − N0`, searched back as `newest_update` does, never below the last head
-   * this object found. `settled` says why it stopped below the aim (`null` at the aim).
+   * this object found. `settled` says why it stopped below the aim (`null` at the aim), or,
+   * for a block below the origin's last, that the origin reaches past it.
    */
   async head(n) {
     const origin = await this.#originRecord();
-    const aim = Math.max(Math.floor((n + 1) / UNIT_BLOCKS) - origin.head.units, 0);
+    const units = Math.floor((n + 1) / UNIT_BLOCKS);
+    if (units < origin.head.units) {
+      return { ...origin.head, settled: `the index's first head reaches block ${origin.head.lastBlock}, past block ${n}` };
+    }
+    const aim = units - origin.head.units;
     const last = this._head && this._head.head.n <= aim ? this._head : null;
     const floor = last ? last.head.n : 0;
     const found = await newestUpdate(aim, floor, (k) => (last && k === last.head.n ? last : this.#probe(k)));
@@ -82,7 +92,7 @@ export class Tx1 {
     return { ...value.head, settled };
   }
 
-  /** Slice `[level, index]`'s descriptor for an index from `firstUnit`, with `hash`'s bucket. */
+  /** Slice `[level, index]`'s descriptor for an index from `firstUnit`, with `t`'s bucket. */
   async #slice([level, index], firstUnit, t) {
     const key = `${level}:${index}`;
     let payload = this._slices.get(key);
@@ -123,10 +133,15 @@ export class Tx1 {
    * Transaction `hash` verified with blocks1: `{ header, body, tx, position }` for the newest
    * candidate whose block's transaction at its position hashes to `hash`; else `{ unverified,
    * outside }` when candidates were skipped (above `trusted.number`, or below blocks1's first
-   * block), or `null` (not in this window; not a proof of absence).
+   * block), or `null` (not in this window; not a proof of absence). A transaction hash is in
+   * one block only, so any candidate that verifies is the answer: a candidate whose block
+   * cannot be read now (`Missing`, `StaleSummaries`) is passed over, and its error thrown
+   * only when no other candidate verifies, for the page to act on and retry.
    */
   async find(hash, head, blocks1, trusted) {
+    if (typeof trusted?.number !== 'number') throw new TypeError('find() needs a Trusted');
     const want = hex(bytes(hash, 32));
+    let held = null;
     const { firstBlock } = await blocks1.origin();
     const unverified = [];
     const outside = [];
@@ -139,14 +154,23 @@ export class Tx1 {
         outside.push(c);
         continue;
       }
-      const header = await blocks1.header(c.block, trusted);
-      const body = await blocks1.body(header);
+      let header;
+      let body;
+      try {
+        header = await blocks1.header(c.block, trusted);
+        body = await blocks1.body(header);
+      } catch (e) {
+        if (!(e instanceof Missing || e instanceof StaleSummaries)) throw e;
+        held ??= e;
+        continue;
+      }
       // The module verified the body against the header and hashed each transaction; a
       // candidate whose transaction is another one (a fingerprint collision, a wrong record)
       // is dropped.
       const tx = body.transactions[c.position];
       if (tx && tx.hash === want) return { header, body, tx, position: c.position };
     }
+    if (held) throw held;
     return unverified.length || outside.length ? { unverified, outside } : null;
   }
 }

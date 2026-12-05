@@ -218,6 +218,39 @@ test('a candidate whose block holds another transaction there is dropped', async
   trusted.drop();
 });
 
+test('a candidate whose block cannot be read is passed over; alone, its error is thrown', async () => {
+  const { twice } = meta;
+  const bodyRef = async (n) => {
+    const { blocks } = readers();
+    const trusted = await blocks._fromFinalized(meta.last, hashOf(meta.last));
+    const ref = (await blocks.header(n, trusted)).bodyRef;
+    trusted.drop();
+    return ref;
+  };
+  const [newer, older] = [await bodyRef(twice.block), await bodyRef(twice.block - 1)];
+  for (const [drop, ok] of [
+    [[newer], true],
+    [[newer, older], false],
+  ]) {
+    const { tx1, blocks } = readers({ drop });
+    const head = await tx1.head(meta.last);
+    const trusted = await blocks._fromFinalized(meta.last, hashOf(meta.last));
+    const found = tx1.find(twice.hash, head, blocks, trusted);
+    if (ok) assert.equal((await found).header.number, twice.block - 1);
+    else await assert.rejects(found, Missing);
+    trusted.drop();
+  }
+  const { tx1, blocks } = readers();
+  await assert.rejects(tx1.find(twice.hash, await tx1.head(meta.last), blocks, null), TypeError);
+});
+
+test('a block below the first head: the origin, settled', async () => {
+  const { tx1 } = readers();
+  const head = await tx1.head(24_000_010);
+  assert.equal(head.n, 0);
+  assert.match(head.settled, /reaches block 24000063/);
+});
+
 test('candidates above the trusted block are unverified, below blocks1 outside', async () => {
   const { tx1, blocks } = readers();
   const head = await tx1.head(meta.last);
