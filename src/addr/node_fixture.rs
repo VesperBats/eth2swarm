@@ -32,6 +32,7 @@ use super::layout::{
     spill_file,
 };
 use super::slice::{BuiltSlice, SliceId, build_forced, fingerprint};
+use crate::accumulator::{Tree, depth_for};
 use crate::swarm::file::{chunk_wire, file_tree};
 use crate::swarm::soc::{sign, soc_address};
 use ethswarm_verify::addr::read::slices;
@@ -90,6 +91,12 @@ fn forge_busy(built: &mut BuiltSlice, busy: Address, forge: Forge) {
             },
         );
         built.buckets[0] = b.encode();
+        // The descriptor states the bucket's hash and counts: kept true (its buckets root and
+        // counts as `addr-verify` computes them).
+        let leaf = keccak256(&built.buckets[0]);
+        built.record.buckets_root = Tree::new(&[leaf], depth_for(1)).root();
+        built.record.addresses += 1;
+        built.record.appearances += collision().len() as u64;
         return;
     }
     let rec = records.iter_mut().find(|r| r.fp == fp).unwrap();

@@ -179,7 +179,7 @@ test('the origin and the newest head', async () => {
 });
 
 /** Every entry of `address`, paged through `limit` at a time. */
-async function all(r, address, head, limit, roles = meta.roles) {
+async function all(r, address, head, limit, { roles = meta.roles, records = 1 } = {}) {
   const out = [];
   let before = null;
   for (;;) {
@@ -189,6 +189,8 @@ async function all(r, address, head, limit, roles = meta.roles) {
     // Past `limit` only by entries at the last one's slot.
     const extra = page.entries.slice(limit);
     assert.ok(extra.every((e) => e.block === page.entries[limit - 1].block && e.slot === page.entries[limit - 1].slot));
+    // One more at most per record of the address's fingerprint.
+    assert.ok(extra.length < records, `${extra.length} past the limit`);
     out.push(...page.entries);
     if (!page.more) return out;
     assert.ok(page.entries.length >= limit);
@@ -408,14 +410,19 @@ test('a fingerprint collision: both records merged, no entry lost at a page boun
   const head = await r.head(LAST);
   const key = (e) => `${e.block}.${e.slot}.${e.roles}`;
   const want = [...meta.busy.entries, ...meta.collision].sort((a, b) => b.block - a.block || b.slot - a.slot);
-  const extra = await all(r, meta.busy.address, head, 1000);
-  assert.deepEqual(extra.map(key).sort(), want.map(key).sort());
-  // Every page boundary that can fall between two entries of one slot: a page of 1 ends there.
-  const at = want.findIndex((e) => e.block === 400 && e.slot === 39);
-  const before = want[at - 1];
-  const page = await r.entries(meta.busy.address, head, { before, limit: 1 });
-  assert.equal(page.entries.length, 2, 'both entries at block 400, slot 39');
-  assert.deepEqual(page.entries.map((e) => [e.block, e.slot]), [[400, 39], [400, 39]]);
-  const next = await r.entries(meta.busy.address, head, { before: page.entries.at(-1), limit: 1 });
-  assert.deepEqual([next.entries[0].block, next.entries[0].slot], [400, 38]);
+  const slot = (e) => [e.block, e.slot];
+  const got = await all(r, meta.busy.address, head, 1000, { records: 2 });
+  // Newest first across both records (the order within a slot is either), and every entry.
+  assert.deepEqual(got.map(slot), want.map(slot));
+  assert.deepEqual(got.map(key).sort(), want.map(key).sort());
+  // A page of 1 that ends at each shared slot: both entries come along, and the next page
+  // goes on with the entry below them.
+  for (const c of meta.collision) {
+    const at = want.findIndex((e) => e.block === c.block && e.slot === c.slot);
+    const page = await r.entries(meta.busy.address, head, { before: want[at - 1], limit: 1 });
+    assert.deepEqual(page.entries.map(slot), [slot(c), slot(c)], `${c.block}.${c.slot}`);
+    assert.equal(page.more, true);
+    const next = await r.entries(meta.busy.address, head, { before: page.entries.at(-1), limit: 1 });
+    assert.deepEqual(slot(next.entries[0]), slot(want[at + 2]));
+  }
 });

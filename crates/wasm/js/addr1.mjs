@@ -181,7 +181,7 @@ export class Addr1 extends SlicedIndex {
    * from an entry already shown; `limit` entries (25, at least 1), more only when entries
    * share the last one's block and slot (a fingerprint collision), so that `before` skips
    * none (at most one more per record of the address's fingerprint in the slice, as each
-   * record's entries ascend; the tool lists them all too). `more`: the page is
+   * record's entries ascend). `more`: the page is
    * full and older slices or entries remain (an older slice may hold none). `firstBlock`:
    * where the index starts. `roles`: the bits the index detects, the same in every slice of
    * the head (slices that differ are a `VerifyError`). Slices are read newest first; their
