@@ -9,6 +9,7 @@ import { Missing, readSoc } from './swarm.mjs';
 
 export { Missing };
 
+const decoder = new TextDecoder();
 const u32 = (out) => new DataView(out.buffer).getUint32(0, true);
 
 /**
@@ -202,9 +203,10 @@ export class State1 {
    *
    * A record that does not verify is a `VerifyError`, and the base is kept, as for a header
    * whose RLP is not a header of the base's block. Whatever shows the base wrong forgets it,
-   * so the next call opens it again: a header whose hash is not the base's (`VerifyError`), a read whose records rebuilt another state root, and an open
-   * that a refused record ended (both a `VerifyError` with `over`: any record from the
-   * bucket up, the crown included, may be the wrong one). A record not there is `Missing`.
+   * so the next call opens it again: a header whose hash is not the base's (`VerifyError`),
+   * a read whose records rebuilt another state root, and an open that a refused record
+   * ended (both a `VerifyError` with `over`: any record from the bucket up, the crown
+   * included, may be the wrong one). A record not there is `Missing`.
    * `base()` and `account()` refuse a `nibble` on a flat-cut base, which has no parts, with
    * `NoParts`.
    */
@@ -222,7 +224,7 @@ export class State1 {
     const out = this.e2s._call([bytes(header.rlp), key], (r, rn, k) => this.#x().s1_read(open, r, rn, k));
     if (out[0] === 1) {
       this.#forget(p);
-      throw new VerifyError(new TextDecoder().decode(out.slice(1)));
+      throw new VerifyError(decoder.decode(out.slice(1)));
     }
     const h = u32(out.slice(1));
     if (!this.#holds(key)) {
