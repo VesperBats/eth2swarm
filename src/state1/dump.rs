@@ -7,6 +7,14 @@
 //! key-hash order, `{"balance": "<decimal>", "nonce": n, "root": "0x…", "codeHash": "0x…",
 //! "key": "0x…"}` (checked against geth 1.17.11's output on a dev chain,
 //! testdata/state1/geth-dev-dump.jsonl). `--start <key>` resumes at a key, inclusive.
+//!
+//! The command, as `run` spawns it (and as it made the fixture, on a stopped `geth --dev`
+//! chain): `geth snapshot dump --nocode --nostorage --datadir <dir> [--start <key>] <block>`.
+//! geth 1.17's `snapshot dump` has no `--incompletes`: it walks the flat snapshot by key hash
+//! and never needs an address preimage (checked in geth 1.17.7's help on zbox).
+//!
+//! The state file is saved before geth starts, so a dump file without one is never this
+//! tool's: it is refused rather than truncated.
 
 use crate::addr::io::write_atomic;
 use alloy::primitives::{B256, U256};
@@ -238,6 +246,9 @@ pub fn run(
         );
         return Ok(state);
     }
+    // Saved before geth starts: a stop before the first checkpoint leaves a state of offset
+    // 0, which the next run resumes from.
+    state.save(out)?;
     let mut cmd = Command::new(geth);
     cmd.args(["snapshot", "dump", "--nocode", "--nostorage", "--datadir"])
         .arg(datadir);
@@ -272,8 +283,16 @@ pub fn run(
         Every::default(),
     );
     let status = child.wait()?;
+    // An ingest error closes the pipe, and geth then dies of SIGPIPE: report the cause, with
+    // geth's status beside it.
+    if let Err(e) = result {
+        return Err(if status.success() {
+            e
+        } else {
+            e.context(format!("geth snapshot dump ended with {status}"))
+        });
+    }
     ensure!(status.success(), "geth snapshot dump failed: {status}");
-    result?;
     state.done = true;
     state.save(out)?;
     Ok(state)
@@ -303,7 +322,7 @@ pub fn open_complete(path: &Path, root: B256) -> Result<(File, DumpState)> {
         path.display(),
         state.root
     );
-    let f = File::open(path)?;
+    let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     ensure!(
         f.metadata()?.len() == state.offset,
         "{} is not the length its state says",

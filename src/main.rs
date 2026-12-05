@@ -665,8 +665,9 @@ async fn main() -> Result<()> {
         } => {
             let s = state1::dump::run(&geth, &datadir, block, &out, state_root)?;
             println!(
-                "dumped {} accounts of block {block} (state root {:?})",
-                s.accounts, s.root
+                "dumped {} accounts of block {block} (state root {})",
+                s.accounts,
+                s.root.map_or("unknown".to_string(), |r| r.to_string())
             );
         }
         Command::State1Build {

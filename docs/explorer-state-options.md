@@ -232,11 +232,12 @@ afterwards is storage tries, slices and merges, the follower, head reads and han
 **The flat-state source** is the open cost. The base needs all about 440 M accounts at `E`,
 sorted by key hash. Three ways, each the owner's call because it occupies a node:
 
-- `geth snapshot dump --nocode --nostorage --incompletes <E>` on zbox's geth, stopped at
-  `E` (its flags checked in geth 1.17's help on zbox, not run). It reads the flat snapshot,
-  which is in key-hash order, so no external sort; `--incompletes` keeps the accounts whose
-  address preimage the node lacks, which is nearly all of them, by key hash. Hours, during
-  which Myotis loses that serving node.
+- `geth snapshot dump --nocode --nostorage <E>` on zbox's geth, stopped at `E`. It reads the
+  flat snapshot, which is in key-hash order, so no external sort, and prints every account
+  by key hash without needing its address preimage. (An earlier version of this line named
+  `--incompletes`, which geth 1.17's `snapshot dump` does not have; corrected in M5 part 4,
+  whose `state1-dump` runs this command and made its fixture with it.) Hours, during which
+  Myotis loses that serving node.
 - #52 part 4's Erigon helper (`tools/erigon-state-export`) on the nuc. Erigon keeps
   accounts by plain address, so the helper hashes and sorts about 440 M entries (about
   25 GB) externally; the nuc is IO-bound already (79 % iowait while measuring this).

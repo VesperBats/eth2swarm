@@ -132,7 +132,13 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
         dumped.block,
         spec.block
     );
-    std::fs::create_dir_all(out)?;
+    std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    // One build per directory at a time.
+    let lock_path = out.join("build.lock");
+    let lock =
+        File::create(&lock_path).with_context(|| format!("creating {}", lock_path.display()))?;
+    lock.try_lock()
+        .map_err(|_| anyhow::anyhow!("another state1-build holds {}", lock_path.display()))?;
     let state_path = out.join("build.json");
     let mut state = if state_path.exists() {
         let mut s: BuildState =
@@ -379,10 +385,9 @@ fn upper(out: &Path, state: &mut BuildState) -> Result<()> {
     let r3 = up(&r4)?;
     let r2 = up(&r3)?;
     let r1 = up(&r2)?;
-    let root = match group_ref(r1.as_slice().try_into()?)? {
-        h if h == B256::ZERO => EMPTY_ROOT,
-        h => h,
-    };
+    // The mainnet cut refuses an empty trie (docs/state1.md, *The flat cut*).
+    let root = group_ref(r1.as_slice().try_into()?)?;
+    ensure!(root != B256::ZERO, "the mainnet cut refuses an empty trie");
     ensure!(
         root == spec.state_root,
         "the dump rebuilds state root {root}, not {}",
@@ -457,6 +462,7 @@ fn finish(out: &Path, state: &mut BuildState) -> Result<()> {
     put(&mut w, &id::origin(spec.chain), &origin.encode()?)?;
     w.sync_all()?;
     state.done = true;
+    staged_whole(out, state)?;
     save(out, state)
 }
 
@@ -542,8 +548,25 @@ mod tests {
             ..spec
         };
         let out2 = dir.join("wrong");
+        // Refused by the dump's own root, before anything is created.
         assert!(build(&dump, &out2, &wrong).is_err());
-        assert!(!out2.join("origin.bin").exists() && !out2.join("buckets.bin").exists());
+        assert!(!out2.exists());
+        // A dump whose state file claims that root reaches the builder's root check, which
+        // stops it with nothing staged.
+        let claimed = dir.join("claimed.bin");
+        std::fs::copy(&dump, &claimed).unwrap();
+        let mut cs = s.clone();
+        cs.root = Some(wrong.state_root);
+        std::fs::write(
+            claimed.with_extension("bin.state.json"),
+            serde_json::to_vec(&cs).unwrap(),
+        )
+        .unwrap();
+        let err = build(&claimed, &out2, &wrong).unwrap_err();
+        assert!(format!("{err}").contains("rebuilds state root"), "{err}");
+        for f in ["buckets.bin", "head.bin", "origin.bin", "build.json"] {
+            assert!(!out2.join(f).exists(), "{f}");
+        }
         // A corrected block hash restages head and origin over the same build.
         let fixed = BaseSpec {
             block_hash: B256::repeat_byte(7),
@@ -620,8 +643,10 @@ mod tests {
 
     /// The mainnet cut over a small trie that meets the structural requirement: the first
     /// six nibbles of every key from {0, 1}, so every node down to depth 5 has two
-    /// children. Writes all 2^23 buckets (about 200 MB); run with
-    /// `cargo test --release -- --ignored mainnet_cut`.
+    /// children. Builds all 2^23 buckets three times (a whole build, a resumed one, and one
+    /// whose dump rebuilds another root); each build stages about 3.1 GB (`buckets.bin`
+    /// 386 MB, `tops.bin` 512 MiB, `paths.bin` 2.2 GB) under the temp directory, which the
+    /// test removes as it goes. Run with `cargo test --release -- --ignored mainnet_cut`.
     #[test]
     #[ignore]
     fn mainnet_cut_builds_resumes_and_reads_back() {
@@ -656,29 +681,6 @@ mod tests {
             hb.add_leaf(alloy_trie::Nibbles::unpack(k), &a.full_rlp());
         }
         let root = hb.root();
-        // The dump file, written directly.
-        let dump = dir.join("dump.bin");
-        let mut f = File::create(&dump).unwrap();
-        for (k, a) in &accounts {
-            let slim = a.slim_rlp();
-            f.write_all(k.as_slice()).unwrap();
-            f.write_all(&[slim.len() as u8]).unwrap();
-            f.write_all(&slim).unwrap();
-        }
-        let len = f.metadata().unwrap().len();
-        let st = DumpState {
-            block: 5,
-            root: Some(root),
-            offset: len,
-            accounts: accounts.len() as u64,
-            last_key: None,
-            done: true,
-        };
-        std::fs::write(
-            dump.with_extension("bin.state.json"),
-            serde_json::to_vec(&st).unwrap(),
-        )
-        .unwrap();
         let spec = BaseSpec {
             chain: 1,
             block: 5,
@@ -686,6 +688,8 @@ mod tests {
             state_root: root,
             mainnet_cut: true,
         };
+        let dump = write_dump(&dir.join("dump.bin"), &accounts, root);
+        let len = std::fs::metadata(&dump).unwrap().len();
         // Uninterrupted, then interrupted halfway with bytes past the checkpoint, resumed.
         let whole_dir = dir.join("whole");
         let built = build(&dump, &whole_dir, &spec).unwrap();
@@ -694,7 +698,6 @@ mod tests {
             built.records, BUCKETS as u64,
             "no bucket of 4 accounts splits"
         );
-        let whole = records(&whole_dir);
         let out = dir.join("base");
         std::fs::create_dir_all(&out).unwrap();
         let mut state = BuildState {
@@ -719,16 +722,10 @@ mod tests {
             BUCKETS / 2 + 3,
         )
         .unwrap();
-        let mut bf = OpenOptions::new()
-            .append(true)
-            .open(out.join("buckets.bin"))
-            .unwrap();
-        bf.write_all(&[0xee; 100]).unwrap();
-        let mut tf = OpenOptions::new()
-            .append(true)
-            .open(out.join("tops.bin"))
-            .unwrap();
-        tf.write_all(&[0xee; 100]).unwrap();
+        for f in ["buckets.bin", "tops.bin"] {
+            let mut w = OpenOptions::new().append(true).open(out.join(f)).unwrap();
+            w.write_all(&[0xee; 100]).unwrap();
+        }
         let resumed = build(&dump, &out, &spec).unwrap();
         assert_eq!(resumed, built);
         for f in [
@@ -739,20 +736,103 @@ mod tests {
             "head.bin",
             "origin.bin",
         ] {
-            assert_eq!(
-                std::fs::read(out.join(f)).unwrap(),
-                std::fs::read(whole_dir.join(f)).unwrap(),
-                "{f}"
-            );
+            assert!(same_file(&out.join(f), &whole_dir.join(f)), "{f}");
         }
-        let all = records(&out);
-        for (id, rec) in &whole {
-            assert_eq!(all.get(id), Some(rec));
+        // Every account reads back, from the records on its path only.
+        let mut wanted =
+            std::collections::HashSet::from([id::origin(1), id::head(1, &spec.block_hash)]);
+        wanted.extend((0..3).map(|p| id::crown(1, 5, p)));
+        for (k, _) in &accounts {
+            let b = u32::from_be_bytes(k[..4].try_into().unwrap()) >> 9;
+            wanted.extend([id::path(1, 5, b >> 3), id::bucket(1, 5, b)]);
         }
+        let all = records_in(&out, &wanted);
         let mut fetch = |id: B256| all.get(&id).cloned().context("no record");
         let base = Base::open(1, &mut fetch).unwrap();
         for (k, a) in &accounts {
             assert_eq!(base.account(root, k, &mut fetch).unwrap().as_ref(), Some(a));
         }
+        std::fs::remove_dir_all(&whole_dir).unwrap();
+        std::fs::remove_dir_all(&out).unwrap();
+
+        // A dump that rebuilds another root, under the state file's root: the bucket pass
+        // completes, the check above it stops the build, and nothing past it is staged.
+        let mut changed = accounts.clone();
+        changed[100].1.balance += U256::from(1u8);
+        let bad_dump = write_dump(&dir.join("bad.bin"), &changed, root);
+        let bad_out = dir.join("bad");
+        let err = build(&bad_dump, &bad_out, &spec).unwrap_err();
+        assert!(format!("{err}").contains("rebuilds state root"), "{err}");
+        for f in ["paths.bin", "crown.bin", "head.bin", "origin.bin"] {
+            assert!(!bad_out.join(f).exists(), "{f}");
+        }
+        let st: BuildState =
+            serde_json::from_slice(&std::fs::read(bad_out.join("build.json")).unwrap()).unwrap();
+        assert!(!st.root_checked && !st.done && st.next_bucket == BUCKETS);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A dump file of `accounts` (sorted) and its state, complete, of state root `root`.
+    fn write_dump(path: &Path, accounts: &[(B256, Account)], root: B256) -> PathBuf {
+        let mut f = BufWriter::new(File::create(path).unwrap());
+        for (k, a) in accounts {
+            let slim = a.slim_rlp();
+            f.write_all(k.as_slice()).unwrap();
+            f.write_all(&[slim.len() as u8]).unwrap();
+            f.write_all(&slim).unwrap();
+        }
+        f.flush().unwrap();
+        let st = DumpState {
+            block: 5,
+            root: Some(root),
+            offset: std::fs::metadata(path).unwrap().len(),
+            accounts: accounts.len() as u64,
+            last_key: accounts.last().map(|(k, _)| *k),
+            done: true,
+        };
+        std::fs::write(
+            path.with_extension("bin.state.json"),
+            serde_json::to_vec(&st).unwrap(),
+        )
+        .unwrap();
+        path.to_path_buf()
+    }
+
+    /// Whether two files hold the same bytes, read in pieces.
+    fn same_file(a: &Path, b: &Path) -> bool {
+        let (mut a, mut b) = (
+            BufReader::new(File::open(a).unwrap()),
+            BufReader::new(File::open(b).unwrap()),
+        );
+        let (mut x, mut y) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+        loop {
+            let n = a.read(&mut x).unwrap();
+            if n == 0 {
+                return b.read(&mut y).unwrap() == 0;
+            }
+            if b.read_exact(&mut y[..n]).is_err() || x[..n] != y[..n] {
+                return false;
+            }
+        }
+    }
+
+    /// The staged records of `out` whose identifiers are in `ids`.
+    fn records_in(out: &Path, ids: &std::collections::HashSet<B256>) -> HashMap<B256, Vec<u8>> {
+        let mut all = HashMap::new();
+        for f in [
+            "buckets.bin",
+            "paths.bin",
+            "crown.bin",
+            "head.bin",
+            "origin.bin",
+        ] {
+            for r in staged(&out.join(f)).unwrap() {
+                let (id, p) = r.unwrap();
+                if ids.contains(&id) {
+                    all.insert(id, p);
+                }
+            }
+        }
+        all
     }
 }
