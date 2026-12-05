@@ -150,10 +150,12 @@ export class Addr1 extends SlicedIndex {
   /**
    * The address's appearances as of `head`, newest first, as index claims (docs/wasm-readers.md,
    * *addr1*): `{ entries: [{ block, slot, roles }], firstBlock, roles, more }`. `before` (`{
-   * block, slot }`, exclusive) pages back from an entry already shown; `limit` entries at most
-   * (25). `more`: the page is full and older slices or entries remain (an older slice may
-   * hold none). `firstBlock`: where the index starts. `roles`: the bits the index detects in
-   * every slice read. Slices are read newest first; their descriptors and buckets all at once.
+   * block, slot }`, exclusive, an entry this method returned, else a `TypeError`) pages back
+   * from an entry already shown; `limit` entries at most (25, at least 1). `more`: the page is
+   * full and older slices or entries remain (an older slice may hold none). `firstBlock`:
+   * where the index starts. `roles`: the bits the index detects, the same in every slice of
+   * the head (slices that differ are a `VerifyError`). Slices are read newest first; their
+   * descriptors and buckets all at once.
    */
   async entries(address, head, { before = null, limit = 25 } = {}) {
     const a = bytes(address, 20);
@@ -164,19 +166,21 @@ export class Addr1 extends SlicedIndex {
     }
     // The slices that can hold an entry older than `before`.
     const ids = head.slices.filter((id) => !before || sliceFirstBlock(id, head.firstUnit) <= before.block);
+    // The roles every slice of the head detects (descriptors only, cached): the tool refuses
+    // an index whose slices differ (`addr::lookup`), and so does this, on every page.
+    const descriptors = await Promise.all(head.slices.map((id) => this._slice(id, head.firstUnit, a)));
+    const roles = descriptors[0].roles;
+    for (const d of descriptors) {
+      if (d.roles !== roles) {
+        throw new VerifyError(`addr1 slices detect different roles: ${hexByte(roles)} and ${hexByte(d.roles)}`);
+      }
+    }
     const reads = ids.map((id) => this.#slice(id, head.firstUnit, a));
     // A failed read the loop does not reach is not this page's: keep it from going unhandled.
     reads.forEach((r) => r.catch(() => {}));
     const entries = [];
-    // No slice read (`before` below the index's first block): no claim, `null`.
-    let roles = null;
     for (let i = 0; i < ids.length; i++) {
       const got = await reads[i];
-      // The tool refuses an index whose slices detect different roles (`addr::lookup`).
-      if (roles !== null && got.s.roles !== roles) {
-        throw new VerifyError(`addr1 slices detect different roles: ${roles} and ${got.s.roles}`);
-      }
-      roles = got.s.roles;
       const stream = this.#inSlice(got, before);
       for await (const e of stream) {
         if (entries.length === limit) {
@@ -202,6 +206,7 @@ function sliceFirstBlock([level, index], firstUnit) {
 }
 
 const isCount = (v) => Number.isInteger(v) && v >= 0;
+const hexByte = (v) => `0x${v.toString(16).padStart(2, '0')}`;
 
 /** Async streams of entries, each newest first, merged newest first (exported for its test). */
 export async function* merge(streams) {

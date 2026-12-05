@@ -8,8 +8,8 @@ use anyhow::{Context, Result, ensure};
 use super::layout::{
     AddressRecord, BucketBody, BucketRecord, Entries, Entry, HeadRecord, MAX_FILE, PAGE_SIZE,
     SliceRecord, SpillPageCheck, bucket_id, bucket_pages_file, decode_bucket_page,
-    decode_spill_page, head_id, last_block, origin_id, pages, slice_id, spill_file, spill_page,
-    spill_page_content, spill_pages_follow,
+    decode_spill_page, head_id, last_block, origin_id, pages, slice_id, spill_count, spill_file,
+    spill_page, spill_page_content, spill_pages_follow,
 };
 use super::slice::{SliceId, resolve_after};
 use crate::accumulator::{Tree, depth_for};
@@ -67,12 +67,15 @@ pub async fn read_spill_pages<S: ChunkSource>(
 }
 
 /// Up to `limit` of the newest entries of a spill file read from its last page backwards
-/// through its chunk tree from `src`, newest first; only those pages are read and checked
-/// (each on its own, and in order against the newer one read before it).
+/// through its chunk tree from `src`, newest first; only those pages are read and checked:
+/// each on its own, against the newer one read before it as the browser checks pages read
+/// apart (in order, and the older one filled as the writer fills it, [`spill_pages_follow`]),
+/// and the record's `count` against the pages and the entries read ([`spill_count`]).
 pub async fn newest_spill_pages<S: ChunkSource>(
     src: &S,
     rec: &SliceRecord,
     spill_ref: &B256,
+    count: u64,
     limit: usize,
 ) -> Result<Vec<Entry>> {
     let (first, last) = (rec.first_block, rec.last_block());
@@ -80,7 +83,10 @@ pub async fn newest_spill_pages<S: ChunkSource>(
     let src = CachedChunks::new(src.clone());
     let span = file_span(&src, *spill_ref).await?;
     let pages = span.div_ceil(PAGE_SIZE as u64);
+    let what = || format!("spill file {spill_ref}");
+    spill_count(count, pages, 0, false).with_context(what)?;
     let mut out: Vec<Entry> = Vec::new();
+    let mut seen = 0;
     let mut i = pages;
     while i > 0 && out.len() < limit {
         i -= 1;
@@ -89,8 +95,10 @@ pub async fn newest_spill_pages<S: ChunkSource>(
         if let Some(newer) = out.last() {
             // The browser's check across pages, on adjacent pages.
             spill_pages_follow(spill_page_content(&es), *es.last().unwrap(), *newer, true)
-                .with_context(|| format!("spill file {spill_ref}"))?;
+                .with_context(what)?;
         }
+        seen += es.len() as u64;
+        spill_count(count, pages, seen, i == 0).with_context(what)?;
         out.extend(es.into_iter().rev());
     }
     out.truncate(limit);
@@ -336,7 +344,7 @@ impl IndexReader {
             return Ok((all.into_iter().rev().take(limit).collect(), true));
         }
         Ok((
-            newest_spill_pages(&self.bee, rec, spill_ref, limit).await?,
+            newest_spill_pages(&self.bee, rec, spill_ref, count, limit).await?,
             false,
         ))
     }
@@ -636,9 +644,23 @@ mod tests {
         assert!(format!("{err:#}").contains("more than"), "{err:#}");
         // The newest entries, from the last pages backwards, across a page boundary.
         for limit in [1, 10, 2000] {
-            let newest = newest_spill_pages(&src, &rec, &root, limit).await.unwrap();
+            let newest = newest_spill_pages(&src, &rec, &root, entries.len() as u64, limit)
+                .await
+                .unwrap();
             let want: Vec<Entry> = entries.iter().rev().take(limit).copied().collect();
             assert_eq!(newest, want, "limit {limit}");
         }
+        // The stated count against the pages, and against the entries of the pages read.
+        let err = newest_spill_pages(&src, &rec, &root, 2, 1)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("pages for the 2 entries"),
+            "{err:#}"
+        );
+        let err = newest_spill_pages(&src, &rec, &root, entries.len() as u64 + 1, usize::MAX)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("the record states"), "{err:#}");
     }
 }

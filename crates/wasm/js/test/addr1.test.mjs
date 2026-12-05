@@ -204,8 +204,7 @@ test('every entry, newest first, page by page', async () => {
   assert.equal(once.entries.length, 1);
   assert.equal(once.entries[0].roles, ROLES.TOPIC);
   assert.deepEqual(await r.entries(meta.absent, head), { entries: [], firstBlock: 320, roles: meta.roles, more: false });
-  // Past the oldest entry: nothing, `roles` from the slice read; before the index: no slice
-  // is read, and none claims roles.
+  // Past the oldest entry, and before the index: nothing.
   const oldest = meta.busy.entries.at(-1);
   assert.equal(oldest.block, 320);
   const past = await r.entries(meta.busy.address, head, { before: oldest });
@@ -213,7 +212,7 @@ test('every entry, newest first, page by page', async () => {
   assert.deepEqual(await r.entries(meta.busy.address, head, { before: { block: 319, slot: 0 } }), {
     entries: [],
     firstBlock: 320,
-    roles: null,
+    roles: meta.roles,
     more: false,
   });
   await assert.rejects(r.entries(meta.busy.address, head, { limit: 0 }), TypeError);
@@ -327,8 +326,9 @@ test('a forged spill file or record is refused', async () => {
   assert.equal(first.entries.length, 5, 'a few pages read: not refused yet');
   // Fewer entries than the file has pages, and more read than it states.
   await assert.rejects(all(f.countLow, { limit: 1, before: deep }), (e) => e instanceof VerifyError && /3 pages for the 2 entries/.test(e.message));
-  // Slices that detect different roles.
-  await assert.rejects(all(f.roles), (e) => e instanceof VerifyError && /different roles/.test(e.message));
+  // Slices that detect different roles: refused on every page, one in (1, 4) alone too.
+  await assert.rejects(all(f.roles), (e) => e instanceof VerifyError && /different roles: 0x9f and 0xdf/.test(e.message));
+  await assert.rejects(all(f.roles, { limit: 1 }), VerifyError);
   // The well-formed index under the same reader code passes all of it.
   assert.equal((await all(meta.owner)).entries.length, meta.busy.entries.length);
 });
