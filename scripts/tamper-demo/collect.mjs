@@ -25,13 +25,12 @@ const { Blocks1 } = await js('blocks1.mjs');
 const { Addr1 } = await js('addr1.mjs');
 const e2s = await load(readFileSync(process.env.E2S_WASM));
 
-// bee-factory's Bee answers 500 for a chunk it does not have, which the explorer also takes
-// as "not there" (explorer/src/transport.mjs). Each 500 is logged: a run that met a passing
-// failure is run again.
+// As explorer/src/transport.mjs: Bee answers a chunk it does not have with 404, or with 500
+// and "read chunk failed"; any other failure stops the run, so that no record is left out.
 const get = async (path) => {
   const r = await fetch(`${bee}${path}`);
-  if (r.status === 500) console.error(`500 (taken as not there): ${path}`);
-  if (r.status === 404 || r.status === 500) return null;
+  if (r.status === 404) return null;
+  if (r.status === 500 && path.startsWith('/chunks/') && (await r.text()).includes('read chunk failed')) return null;
   if (!r.ok) throw new Error(`${path}: ${r.status}`);
   return new Uint8Array(await r.arrayBuffer());
 };

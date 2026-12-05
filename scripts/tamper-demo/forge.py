@@ -234,7 +234,7 @@ def tamper_addr1_entry(socs, t):
     fp = hsh[4:12]
     if not any(s["payload"][:5] == b"E2S\x01\x0b" and header_number(header_record(s["payload"])) == t["block"]
                for s in socs):
-        sys.exit(f"no header record of block {t['block']}: add it to the plan's extraHeaders")
+        sys.exit(f"no header record of block {t['block']}: add it to the plan's blocks or extraHeaders")
     slices = {}
     for s in socs:
         p = s["payload"]
@@ -247,7 +247,9 @@ def tamper_addr1_entry(socs, t):
         if p[:5] != b"E2S\x01\x05":
             continue
         level, index, k = p[5], int.from_bytes(p[6:10], "big"), int.from_bytes(p[10:14], "big")
-        sl = slices[(level, index)]
+        sl = slices.get((level, index))
+        if sl is None:
+            sys.exit(f"the slice record {level}:{index} of a collected bucket was not collected")
         if not sl["first"] <= t["block"] <= sl["last"]:
             continue
         if k != (int.from_bytes(hsh[:4], "big") * sl["buckets"]) >> 32:
@@ -274,6 +276,8 @@ def tamper_addr1_entry(socs, t):
                 entries.append((block, slot, role))
             if rfp != fp:
                 continue
+            if done:
+                sys.exit(f"two slices hold block {t['block']} with a record of {t['address']}: not supported")
             if any((b, sl_) == (t["block"], t["slot"]) for (b, sl_, _) in entries):
                 sys.exit(f"{t['address']} already has an entry at block {t['block']} slot {t['slot']}")
             new = sorted(entries + [(t["block"], t["slot"], t["roles"])])
@@ -286,8 +290,6 @@ def tamper_addr1_entry(socs, t):
             payload = p[:start] + bytes(out) + p[i:]
             if len(payload) > 4096:
                 sys.exit("the forged bucket passes 4096 bytes: pick another address")
-            if done:
-                sys.exit(f"two slices hold block {t['block']} with a record of {t['address']}: not supported")
             s["payload"] = payload
             done = f"bucket {level}:{index}:{k}: entry block {t['block']} slot {t['slot']} roles {t['roles']} added to {entries}"
             break
@@ -400,7 +402,7 @@ def do_site(bee, batch, path):
     with tarfile.open(fileobj=buf, mode="w") as tar:
         if not os.path.isfile(os.path.join(path, "index.html")):
             sys.exit(f"{path} has no index.html")
-        for root, dirs, files in os.walk(path):
+        for root, dirs, files in os.walk(path, followlinks=True):
             dirs[:] = [d for d in dirs if not d.startswith(".")]
             for f in files:
                 if f.startswith("."):
