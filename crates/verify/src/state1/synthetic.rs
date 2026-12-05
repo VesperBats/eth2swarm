@@ -150,9 +150,9 @@ fn mainnet(
         base.put(id::path(CHAIN, S, rec.prefix), rec.encode().unwrap());
     }
     let depth1: Vec<B256> = (0..16)
-        .map(|n| group_ref(&crown[16 * n..16 * n + 16]).unwrap())
+        .map(|n| group_ref(crown[16 * n..16 * n + 16].try_into().unwrap()).unwrap())
         .collect();
-    base.root = group_ref(&depth1).unwrap();
+    base.root = group_ref(depth1.as_slice().try_into().unwrap()).unwrap();
     base
 }
 
@@ -301,20 +301,25 @@ fn a_wrong_record_on_the_path_fails_the_read() {
             opened.account(base.root, k, &mut f).unwrap();
         }
         assert!(fetched.len() >= 7, "origin, head, crown, path, bucket");
+        let (bytes, own) = tamper_positions(k);
         for id in base.records.keys() {
-            for at in [0, 5, usize::MAX] {
+            let len = base.records[id].len();
+            let mut at = vec![0, 5, len - 1];
+            if let Some(more) = bytes.get(id) {
+                at.extend(more);
+            }
+            for i in at {
                 let mut bad = TestBase {
                     records: base.records.clone(),
                     root: base.root,
                     splits: 0,
                 };
-                let rec = bad.records.get_mut(id).unwrap();
-                let i = at.min(rec.len() - 1);
-                rec[i] ^= 0x01;
-                if fetched.contains(id) {
-                    assert!(bad.read(k).is_err(), "record {id} changed at byte {i}");
+                bad.records.get_mut(id).unwrap()[i] ^= 0x01;
+                if !fetched.contains(id) || own.contains(&(*id, i)) {
+                    // Not on the path, or a slot the reader replaces with what it rebuilt.
+                    assert_eq!(bad.read(k).unwrap(), honest, "record {id} at byte {i}");
                 } else {
-                    assert_eq!(bad.read(k).unwrap(), honest);
+                    assert!(bad.read(k).is_err(), "record {id} changed at byte {i}");
                 }
             }
         }
@@ -332,6 +337,80 @@ fn a_wrong_record_on_the_path_fails_the_read() {
         splits: 0,
     };
     assert!(mixed.read(&accounts[0].0).is_err());
+}
+
+/// Byte offsets to change, by record.
+type Bytes = HashMap<B256, Vec<usize>>;
+
+/// For a read of `k`, the last byte of slots in its path record and crown to change: in
+/// each of the four groups and the crown, the key's own slot (which the reader replaces with
+/// what it rebuilt, so a change there must not change the answer) and the one next to it
+/// (which it hashes, so a change there must fail the read).
+fn tamper_positions(k: &B256) -> (Bytes, Vec<(B256, usize)>) {
+    let n = super::trie::nibbles(k);
+    let (mut bytes, mut own) = (Bytes::new(), Vec::new());
+    // A path record: 5 header bytes, the 4-byte prefix, then 4 × 16 references.
+    let path = id::path(CHAIN, S, bucket_of(k) >> 3);
+    let t = (bucket_of(k) & 7) as usize;
+    let slot = |l: usize, i: usize| 9 + 32 * (16 * l + i) + 31;
+    for l in 0..3 {
+        let mine = n[l + 2] as usize;
+        own.push((path, slot(l, mine)));
+        bytes
+            .entry(path)
+            .or_default()
+            .extend([slot(l, mine), slot(l, mine ^ 1)]);
+    }
+    own.extend([(path, slot(3, 2 * t)), (path, slot(3, 2 * t + 1))]);
+    bytes.entry(path).or_default().extend([
+        slot(3, 2 * t),
+        slot(3, 2 * t + 1),
+        slot(3, (2 * t + 2) % 16),
+    ]);
+    // A crown part: 5 header bytes, the part, then 16 references per depth-1 nibble.
+    let part = (0..3u8)
+        .find(|p| crown_nibbles(*p).contains(&(n[0] as usize)))
+        .unwrap();
+    let crown = id::crown(CHAIN, S, part);
+    let first = crown_nibbles(part).start;
+    let at = |m: usize| 6 + 32 * (16 * (n[0] as usize - first) + m) + 31;
+    own.push((crown, at(n[1] as usize)));
+    bytes
+        .entry(crown)
+        .or_default()
+        .extend([at(n[1] as usize), at(n[1] as usize ^ 1)]);
+    (bytes, own)
+}
+
+#[test]
+fn an_honest_leaf_record_below_an_extension_reads() {
+    use super::records::{Body, NodeRec};
+    // One bucket: 150 keys in one half force the split; three keys sharing 40 bits in the
+    // other half make that half's top node an extension to a branch at depth 10, whose
+    // record takes the leaf form.
+    let a = keccak256(b"below an extension");
+    let mut b = a;
+    b.0[2] ^= 0x01; // bit 23: the other depth-6 node of the same bucket
+    let mut accounts = with_accounts(&keys_under(&a, 24, 150, 7), 0);
+    let few = with_accounts(&keys_under(&b, 40, 3, 8), 500);
+    accounts.extend(few.clone());
+    let base = mainnet(&accounts, &[], &[]);
+    assert!(base.splits >= 1);
+    let below = id::node(CHAIN, S, &super::trie::nibbles(&b)[..10]).unwrap();
+    let rec = NodeRec::decode(&base.records[&below]).unwrap();
+    assert!(matches!(rec.body, Body::Leaves(_)), "the leaf form");
+    for (k, acct) in &few {
+        assert_eq!(base.read(k).unwrap().as_ref(), Some(acct));
+        assert_eq!(base.read(&neighbour(k)).unwrap(), None);
+    }
+    // A key of the same half that leaves the extension at nibble 7.
+    let mut off = b;
+    off.0[3] ^= 0x10;
+    assert_eq!(base.read(&off).unwrap(), None);
+    assert_eq!(
+        base.read(&accounts[0].0).unwrap().as_ref(),
+        Some(&accounts[0].1)
+    );
 }
 
 #[test]

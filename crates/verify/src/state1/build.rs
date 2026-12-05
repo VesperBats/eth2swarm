@@ -34,7 +34,7 @@ pub fn stored_ref(h: B256) -> NodeRef {
 /// The reference to the branch node whose children are `group`, or zero when every child
 /// is empty (an empty slot). A group with exactly one child is refused: no branch node has
 /// fewer than two children, so such a trie breaks the structural requirement.
-pub fn group_ref(group: &[B256]) -> Result<B256> {
+pub fn group_ref(group: &[B256; 16]) -> Result<B256> {
     match group.iter().filter(|h| **h != B256::ZERO).count() {
         0 => Ok(B256::ZERO),
         1 => bail!("state1: a branch node with one child (the structural requirement)"),
@@ -83,7 +83,11 @@ pub struct BuiltBucket {
 
 /// Each top node of a bucket: its path and its accounts (a contiguous range, the keys being
 /// sorted).
-fn halves(cut: Cut, prefix: u32, accounts: &[(B256, Account)]) -> Vec<(Vec<u8>, &[Entry])> {
+pub(crate) fn halves(
+    cut: Cut,
+    prefix: u32,
+    accounts: &[(B256, Account)],
+) -> Vec<(Vec<u8>, &[Entry])> {
     match cut {
         Cut::Flat => vec![(vec![], accounts)],
         Cut::Mainnet => {

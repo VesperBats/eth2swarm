@@ -3,13 +3,21 @@
 //! dataset's owner, and hands over the payload.
 
 use super::account::{Account, EMPTY_ROOT};
-use super::build::{group_ref, stored, stored_of};
+use super::build::{group_ref, halves, stored, stored_of};
 use super::records::{Body, Bucket, Crown, Cut, Head, NodeRec, Origin, PathRec, id};
 use super::trie::{Node, NodeRef, nibbles};
 use alloy_primitives::{B256, keccak256};
 use anyhow::{Result, bail, ensure};
 
 /// Fetches the payload of the record with this identifier, from the dataset's owner.
+///
+/// A read is pure and deterministic, so a caller that cannot answer synchronously (the
+/// tool's async client, the wasm module whose JavaScript does the I/O) drives it by retry:
+/// serve `fetch` from what it holds, fail on a miss while noting the identifier, fetch that
+/// record, and run the read again. Opening a mainnet-cut base misses five times (origin,
+/// head, three crown parts), or twice for a caller that fetches the head and the crown
+/// together once the origin names the block; a read then misses once per record on its
+/// path, and `id::path` and `id::bucket` let a caller fetch the first two of those at once.
 pub type Fetch<'a> = dyn FnMut(B256) -> Result<Vec<u8>> + 'a;
 
 /// A base a reader has opened: the block it holds state at and how it is cut.
@@ -142,13 +150,8 @@ impl Base {
         let mut tops = [B256::ZERO; 2];
         let found = match bucket.body {
             Body::Leaves(accounts) => {
-                for (h, top) in tops.iter_mut().enumerate() {
-                    let half: Vec<_> = accounts
-                        .iter()
-                        .filter(|(key, _)| nibbles(key)[5] as usize == 2 * t + h)
-                        .cloned()
-                        .collect();
-                    *top = rebuilt(&half, 6)?;
+                for (top, (_, half)) in tops.iter_mut().zip(halves(Cut::Mainnet, b, &accounts)) {
+                    *top = rebuilt(half, 6)?;
                 }
                 lookup(&accounts, key)
             }
@@ -188,9 +191,9 @@ impl Base {
         );
         refs[16 * k[0] as usize + k[1] as usize] = depth2;
         let depth1: Vec<B256> = (0..16)
-            .map(|n| group_ref(&refs[16 * n..16 * n + 16]))
+            .map(|n| group_ref(refs[16 * n..16 * n + 16].try_into()?))
             .collect::<Result<_>>()?;
-        let root = match group_ref(&depth1)? {
+        let root = match group_ref(depth1.as_slice().try_into()?)? {
             h if h == B256::ZERO => EMPTY_ROOT,
             h => h,
         };
