@@ -331,6 +331,15 @@ test('Freedom unavailable and refused methods', async () => {
   const src = freedomSource(call, new ReadQueue());
   await assert.rejects(src.chunk('0x' + '88'.repeat(32)), Unavailable);
   await assert.rejects(call('swarm_publishData', {}), (e) => e.code === 4200);
+
+  // Freedom on Android refuses `window.swarm` to an http page off loopback: no reads at all.
+  const refusing = new EventTarget();
+  const worker2 = new EventTarget();
+  refusing.postMessage = deliver(worker2);
+  worker2.postMessage = deliver(refusing);
+  serveFreedom(refusing, { isFreedomBrowser: true, async request() { throw Object.assign(new Error('Origin not permitted'), { code: 4100 }); } });
+  const src2 = freedomSource(freedomCaller(worker2), new ReadQueue());
+  await assert.rejects(src2.chunk('0x' + '12'.repeat(32)), (e) => e instanceof Unavailable && /origin/.test(e.message));
 });
 
 test('a Freedom read that never settles ends', async () => {

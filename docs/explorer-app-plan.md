@@ -135,6 +135,16 @@ Read from its `docs/swarm-provider-api.md` and `docs/protocols/swarm.md` at `177
 - **It must be switched on:** with *Settings → Advanced → Enable Identity & Wallet* off,
   every call fails with `4900`. The app then reads from the gateway and says that
   enabling it would read through the user's own node.
+- **Only for some origins:** Freedom on Android answers `4100` ("Origin not permitted") to
+  every call of a page that is neither `https` nor `http` on loopback
+  (`providerOriginKey`, freedom-browser-android, checked 2026-12-05), such as a test build
+  served over plain `http` on a LAN or tailnet. The app treats it as `4900`: the next node.
+  A Swarm page passes: Android loads `bzz://<ref>/` and an ENS name from a virtual `https`
+  origin of its root, `https://<label>.bzz.freedom.baby` or, for `bzz://eth2swarm.eth/`,
+  `https://eth2swarm-eth.ens.freedom.baby` (`VirtualOrigin.kt`), which the page's
+  `location` shows. That origin is the root's own, not shared, and `pageNode()` finds no
+  `/bzz/` path in it (the explorer has no path of its own under `/bzz/`), so the order
+  above holds there as written.
 - **Read budget per origin and fixed 60 s window:** 120 requests and 512 KiB without a
   connection, 600 requests and 5 MiB once the origin is connected (`swarm_requestAccess`,
   one prompt per origin). These figures are tight, and the best case is a warm light
