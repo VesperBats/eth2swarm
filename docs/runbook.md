@@ -102,9 +102,10 @@ systemd-run --user --unit a1tr-export -p MemoryHigh=3G -p MemoryMax=6G \
 ```
 
 - **Long jobs (`.claude/agent/long-jobs.md`):** the full export does not meet the rule. A
-  finished range shows in the log (`wrote … blocks A-B`), and in its files only when all of
-  them are there: a range that stops while it writes leaves its first files in place (the
-  last file is renamed into place just before the log line). The loop reads neither: after
+  finished range shows in the log (`wrote … blocks A-B`). Its files show it only when all of
+  them are there and the directory held none of them before the run: a range that stops
+  while it writes leaves its first files in place, and a rerun over the same range keeps the
+  earlier run's files until it replaces them. The loop reads neither: after
   a failure START is read from the log and passed by hand. Each full-export start or
   restart is put to the owner first. The month is well under 8 hours.
 - **Files:** one per 100,000 blocks (`--blocks-per-file`), named `trace-<first>-<last>.a1tr`,
@@ -186,7 +187,7 @@ off the command line systemd records.
   interval. It needs the same `--state` and `--sort-dir`. A stop during the slice's build,
   after the fetch, still starts the slice over: the checkpoint is removed when the build
   starts, so a stop there fetches the whole slice again. The build takes minutes to an hour
-  for an export; with `--bee` it includes the uploads, so a backfill runs with `--out`.
+  for an export (not measured for a level-16 slice yet); with `--bee` it includes the uploads, so a backfill runs with `--out`.
 - **Long jobs (`.claude/agent/long-jobs.md`):** the full backfill does not meet the rule
   yet. It resumes by itself, and during a slice's fetch a stop loses at most a checkpoint
   interval (with `--checkpoint-minutes` between 1 and 480; 0 turns checkpoints off), but a
@@ -195,7 +196,7 @@ off the command line systemd records.
   The end-to-end test stops it during a slice's fetch and between slices, never during a
   build. A slice's build takes minutes to an hour for an export, not measured for a
   level-16 slice yet. Each start or resume of a backfill that can run longer than 8 hours
-  (the full history, and the year of `docs/address-index.md`, about 18 to 21 hours) is put
+  (the full history, and the year of `docs/address-index.md`) is put
   to the owner first. Keeping the fetch through the build is the first condition for that
   to change; the change to "meets" is the owner's, with the evidence. The month is under 8
   hours.
