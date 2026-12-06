@@ -17,9 +17,12 @@ export function isFreedom(swarm) {
  * or its answer has no `reason`). A connected origin reads on the larger budget
  * (`FREEDOM_BUDGET.connected`).
  */
-export async function freedomConnected(swarm) {
+export async function freedomConnected(swarm, timeoutMs = 3000) {
+  let timer;
   try {
-    const r = await swarm.request({ method: 'swarm_getCapabilities' });
+    // A provider that never answers (its node still starting) must not hold the start.
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, timeoutMs, undefined)));
+    const r = await Promise.race([swarm.request({ method: 'swarm_getCapabilities' }), late]);
     // Freedom names 'not-connected' before any other reason, and a connected origin's
     // `reason` is null or a node state (`handleGetCapabilities`, in its June and December
     // 2026 sources alike).
@@ -27,6 +30,8 @@ export async function freedomConnected(swarm) {
     return r.reason !== 'not-connected';
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
