@@ -28,7 +28,8 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
 
 1. **Ask the owner which batches to use**, before the first such upload of an index in a
    work item, and again before a new upload in a later conversation. A resume of that
-   upload continues on the same batches without asking, in any conversation (rule 4).
+   upload continues on the same batches without asking, in any conversation (owner's
+   decision, 2026-12-06; rule 4).
    - Show the candidates, each with its ID, label, depth, fullest bucket against capacity,
      immutable flag, remaining lifetime in days, and what already uses it. The source is
      `ethswarm stamps`, or Bee's `GET /stamps` until that exists.
@@ -70,8 +71,8 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
      record the ID of every batch an index uses, lower batches included, in the PR or
      issue of the work item.
    - Do not rely on the tools to record them. `addr-upload`'s progress file keeps the
-     permanent batch (`batch`) and every batch it stamped with (`batches`), but not which
-     of them is lower or current, and `addr-import` without `--out` keeps none. Part 14 adds
+     permanent batch and, as of its last save, the batches it stamped with, but not which
+     of them is lower; `addr-import` without `--out` keeps none. Part 14 adds
      the rest.
    - For an embargoed security fix, the IDs go into the short report sent to the owner
      beside the patch, never into the patch or onto GitHub (`security-fixes.md`, step 5).
@@ -82,13 +83,10 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
      item, or a new upload in a later conversation.
    - A later conversation without the answer in its own history treats it as "no answer
      yet" for a new upload, as `multi-pr-plans.md` step 3 does.
-   - A resume of an upload, or a backfill already running, continues without asking on
-     the batches it was started with, and may stamp again chunks it had stamped before.
-     `--batch` is the progress file's `batch`; the lower batches are the owner's answer as
-     recorded under rule 3 (the PR description, or for an embargoed fix the report to the
-     owner), each of them in the progress file's `batches` where that file has one. When
-     they do not agree, or the run would need another batch (`--from-start`, an expired
-     batch), it is a new upload and asks.
+   - A resume of an upload, or of a backfill already running, continues without asking
+     on the batches recorded for it under rule 3 (the PR or issue, or for an embargoed fix
+     the report to the owner), and may stamp again chunks it had stamped before (owner's
+     decision, 2026-12-06). A run on another batch is a new upload and asks.
    - Apart from such a resume, it is never inferred from an earlier conversation, a standing instruction or a comment
      on GitHub.
 5. **Immutable batches only, everywhere, bee-factory included.** A mutable batch whose
