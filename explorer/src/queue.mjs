@@ -93,9 +93,13 @@ export class ReadQueue {
   /**
    * Replaces the budget: on a node change (null for a Bee API) and on Freedom's
    * connection. The window carries on, since Freedom counts per origin, not per choice.
+   * A wait armed under the old budget is dropped: the pump arms a new one (and says so
+   * through `onWait`) if reads still wait under the new budget.
    */
   setBudget(budget) {
     this.budget = budget;
+    clearTimeout(this.timer);
+    this.timer = null;
     this.#pump();
   }
 

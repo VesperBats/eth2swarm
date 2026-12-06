@@ -19,7 +19,10 @@ export function isFreedom(swarm) {
 export async function freedomConnected(swarm) {
   try {
     const r = await swarm.request({ method: 'swarm_getCapabilities' });
-    return r?.reason !== 'not-connected';
+    // Freedom names 'not-connected' before any other reason (`handleGetCapabilities`), and
+    // a connected origin's `reason` is null or a node state: only an answer that has the
+    // field, and not that value, says connected.
+    return r !== null && typeof r === 'object' && 'reason' in r && r.reason !== 'not-connected';
   } catch {
     return false;
   }

@@ -443,6 +443,9 @@ test("Freedom's connection: read from its capabilities, asked for with swarm_req
   assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: false, reason: 'not-connected' } })), false);
   assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: false, reason: 'no-usable-stamps' } })), true);
   assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: new Error('4900') })), false);
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: true, reason: null } })), true);
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: undefined })), false);
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: false } })), false);
   const s = swarm({ swarm_requestAccess: { connected: true, origin: 'x', capabilities: ['publish'] } });
   assert.equal(await connectFreedom(s), true);
   assert.deepEqual(s.calls, ['swarm_requestAccess']);
@@ -452,7 +455,7 @@ test("Freedom's connection: read from its capabilities, asked for with swarm_req
 
 test('the queue takes a larger budget at once: reads held by the smaller one go on', async () => {
   let now = 0;
-  const q = new ReadQueue({ budget: { requests: 1, bytes: 1 << 20, windowMs: 60_000 }, now: () => now });
+  const q = new ReadQueue({ budget: { requests: 1, bytes: 1 << 20, windowMs: 50 }, now: () => now });
   const a = q.run(10, async () => 'a', { budgeted: true });
   const b = q.run(10, async () => 'b', { budgeted: true });
   assert.equal(await a, 'a');
@@ -460,6 +463,7 @@ test('the queue takes a larger budget at once: reads held by the smaller one go 
   b.then(() => (done = true));
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(done, false);
-  q.setBudget({ requests: 5, bytes: 1 << 20, windowMs: 60_000 });
+  q.setBudget({ requests: 5, bytes: 1 << 20, windowMs: 50 });
+  assert.equal(q.timer, null);
   assert.equal(await b, 'b');
 });
