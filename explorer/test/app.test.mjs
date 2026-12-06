@@ -439,17 +439,24 @@ test('the bee-factory test config parses, and a build embeds it', async () => {
     const shim = readFileSync(`${out}/site/src/main.mjs`, 'utf8');
     const { runInNewContext } = await import('node:vm');
     const runShim = (href) => {
-      const seen = { replaced: [], view: null };
-      const el = (id) => ({ set textContent(t) { if (id === 'view') seen.view = t; } });
-      runInNewContext(shim, { URL, location: { href, replace: (u) => seen.replaced.push(u) }, document: { getElementById: el } });
+      const seen = { replaced: [], text: {}, address: null };
+      const el = (id) => (id === 'view' || id === 'node' ? { set textContent(t) { seen.text[id] = t; } } : null);
+      runInNewContext(shim, {
+        URL,
+        location: { href, replace: (u) => seen.replaced.push(u) },
+        history: { replaceState: (_s, _t, u) => (seen.address = u) },
+        document: { getElementById: el },
+      });
       return seen;
     };
     const first = runShim('https://x/?a=1#/block/5');
     assert.equal(first.replaced.length, 1);
     assert.match(first.replaced[0], /^https:\/\/x\/\?a=1&e2s-reload=\d+#\/block\/5$/);
-    const again = runShim('https://x/?e2s-reload=1#/');
+    const again = runShim('https://x/?a=1&e2s-reload=1#/');
     assert.deepEqual(again.replaced, []);
-    assert.match(again.view, /could not load its code/);
+    assert.match(again.text.view, /old copy of the explorer/);
+    assert.equal(again.text.node, '');
+    assert.equal(again.address, 'https://x/?a=1#/'); // the next reload tries once more
     assert.deepEqual(readdirSync(`${out}/site/src`), ['main.mjs']);
     execFileSync('bash', [`${repo}explorer/build.sh`, `${out}/again`], { env: { ...process.env, E2S_CONFIG: file, E2S_WASM: wasm } });
     assert.ok(existsSync(`${out}/again/v/${version}`), 'the same files give the same version');

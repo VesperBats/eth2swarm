@@ -57,8 +57,9 @@ cp "$wasm" "$stage/wasm/ethswarm_wasm.wasm"
 version=$(cd "$stage" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
 mv -- "$stage" "$out/v/$version"
 # The entry of an index.html from before v/<version>/ (releases up to 2026-12-06), which
-# has no fallback of its own: it loads the page once more, past the cache. Kept until no
-# page of those releases can still be cached.
+# has no fallback of its own: it loads the page once more, past the cache. A browser
+# keeps such a page about a tenth of the time since it was fetched, so the shim can go
+# from releases after 2027-01-06.
 mkdir -p -- "$out/src"
 cat > "$out/src/main.mjs" <<'JS'
 // Entry of an index.html from before versioned URLs (explorer/build.sh): load the page
@@ -68,8 +69,14 @@ if (!u.searchParams.has('e2s-reload')) {
   u.searchParams.set('e2s-reload', String(Date.now()));
   location.replace(u.href);
 } else {
-  document.getElementById('view').textContent = 'This page could not load its code. Reload it; if that does not help, this release may be incomplete on the node that serves it.';
-  document.getElementById('node').textContent = '';
+  // Even that URL gave the old page: a cache in between keeps it. Without the parameter
+  // the next reload tries once more.
+  u.searchParams.delete('e2s-reload');
+  history.replaceState(null, '', u.href);
+  const view = document.getElementById('view');
+  if (view) view.textContent = 'This is an old copy of the explorer, kept by a cache on the way. Reload the page in a while, or clear the cache for this site.';
+  const node = document.getElementById('node');
+  if (node) node.textContent = '';
 }
 JS
 python3 - "$out/index.html" "$version" <<'PY'
