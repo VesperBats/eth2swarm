@@ -72,9 +72,9 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
      issue of the work item.
    - Do not rely on the tools to record them. `addr-upload`'s progress file keeps the
      permanent batch and, as of its last save, every batch an upload of the directory
-     stamped with (earlier `--from-start` runs included; empty in an older file), but not
-     which of them is lower; `addr-import` without `--out` keeps none. Part 14 adds
-     the rest.
+     stamped with (earlier `--from-start` runs included, unless the file was unreadable or
+     removed; empty in an older file), but not which of them is lower; `addr-import`
+     without `--out` keeps none. Part 14 adds the rest.
    - For an embargoed security fix, the IDs go into the short report sent to the owner
      beside the patch, never into the patch or onto GitHub (`security-fixes.md`, step 5).
 4. **An answer covers what it names.** It covers the batches it names for that index in
@@ -87,11 +87,11 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
    - A resume of an upload, or of a backfill already running, continues without asking
      (owner's decision, 2026-12-06) on the batches recorded for it under rule 3 (the PR or
      issue, or for an embargoed fix the report to the owner), and may stamp again chunks
-     it had stamped before. A run with `--from-start`, on a batch outside that record (an
-     expired one replaced included), with no record of its batches, or whose progress
-     file lists a batch the record does not is a new upload and asks.
-   - Apart from such a resume, it is never inferred from an earlier conversation, a standing instruction or a comment
-     on GitHub.
+     it had stamped before. A run with `--from-start`, on a batch outside that record (a
+     batch that replaces an expired one included), or with no record of its batches is a
+     new upload and asks.
+   - Apart from such a resume, it is never inferred from an earlier conversation, a
+     standing instruction or a comment on GitHub.
 5. **Immutable batches only, everywhere, bee-factory included.** A mutable batch whose
    bucket is full overwrites that bucket's oldest chunk. For an index's write-once SOCs,
    heads and slices, that is silent data loss. Refuse a mutable batch, and say so.

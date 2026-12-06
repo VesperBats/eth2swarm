@@ -105,7 +105,8 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
 - **An answer covers what it names**: those batches for that index in that work
   item, in this conversation (further units of the index included), and every resume
   of those uploads in any conversation, on the batches recorded in the PR or issue (for
-  an embargoed fix, the report to the owner; `postage.md`, rule 4); otherwise never inferred from an earlier one.
+  an embargoed fix, the report to the owner; `postage.md`, rule 4); otherwise never
+  inferred from an earlier one.
 
 Mutable batches are refused everywhere, bee-factory included.
 
