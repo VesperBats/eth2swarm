@@ -57,9 +57,9 @@ cp "$wasm" "$stage/wasm/ethswarm_wasm.wasm"
 version=$(cd "$stage" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
 mv -- "$stage" "$out/v/$version"
 # The entry of an index.html from before v/<version>/ (releases up to 2026-12-06), which
-# has no fallback of its own: it loads the page once more, past the cache. A browser
-# keeps such a page about a tenth of the time since it was fetched, so the shim can go
-# from releases after 2027-01-06.
+# has no fallback of its own: it loads the page once more, past the cache. A browser may
+# show such a page for a long time (heuristic freshness, restored tabs, back and forward),
+# so no date bounds it; dropping the shim is the owner's call, not before 2027-01-06.
 mkdir -p -- "$out/src"
 cat > "$out/src/main.mjs" <<'JS'
 // Entry of an index.html from before versioned URLs (explorer/build.sh): load the page
@@ -73,8 +73,9 @@ if (!u.searchParams.has('e2s-reload')) {
   // the next reload tries once more.
   u.searchParams.delete('e2s-reload');
   history.replaceState(null, '', u.href);
+  fetch(u.pathname + u.search, { cache: 'reload' }).catch(() => {});
   const view = document.getElementById('view');
-  if (view) view.textContent = 'This is an old copy of the explorer, kept by a cache on the way. Reload the page in a while, or clear the cache for this site.';
+  if (view) view.textContent = 'This is an old copy of the explorer, kept by a cache on the way: this browser\'s, or the node\'s that serves the site. Reload the page in a while, or clear this browser\'s cache for the site.';
   const node = document.getElementById('node');
   if (node) node.textContent = '';
 }

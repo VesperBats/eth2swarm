@@ -445,6 +445,7 @@ test('the bee-factory test config parses, and a build embeds it', async () => {
         URL,
         location: { href, replace: (u) => seen.replaced.push(u) },
         history: { replaceState: (_s, _t, u) => (seen.address = u) },
+        fetch: (u, init) => ((seen.fetched = [u, init.cache]), Promise.resolve()),
         document: { getElementById: el },
       });
       return seen;
@@ -457,6 +458,8 @@ test('the bee-factory test config parses, and a build embeds it', async () => {
     assert.match(again.text.view, /old copy of the explorer/);
     assert.equal(again.text.node, '');
     assert.equal(again.address, 'https://x/?a=1#/'); // the next reload tries once more
+    assert.equal(runShim('https://x/?e2s-reload=1#/').address, 'https://x/#/');
+    assert.deepEqual(again.fetched, ['/?a=1', 'reload']); // the address read again past the cache
     assert.deepEqual(readdirSync(`${out}/site/src`), ['main.mjs']);
     execFileSync('bash', [`${repo}explorer/build.sh`, `${out}/again`], { env: { ...process.env, E2S_CONFIG: file, E2S_WASM: wasm } });
     assert.ok(existsSync(`${out}/again/v/${version}`), 'the same files give the same version');
