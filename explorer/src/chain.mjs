@@ -748,15 +748,19 @@ export function keepTips(reader, max = TIP_WALK_MAX * 2) {
   if (typeof reader.tip !== 'function') return reader;
   const tipOf = reader.tip.bind(reader);
   const kept = new Map();
-  reader.tip = async (hash) => {
+  // The read itself is kept, so two walks at once read a record once; a failed one is not.
+  reader.tip = (hash) => {
     if (typeof hash !== 'string') return tipOf(hash);
     const k = hash.toLowerCase();
     const hit = kept.get(k);
     if (hit) return hit;
-    const h = await tipOf(hash);
-    kept.set(k, h);
+    const p = tipOf(hash);
+    kept.set(k, p);
+    p.catch(() => {
+      if (kept.get(k) === p) kept.delete(k);
+    });
     while (kept.size > max) kept.delete(kept.keys().next().value);
-    return h;
+    return p;
   };
   return reader;
 }

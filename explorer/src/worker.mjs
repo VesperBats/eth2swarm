@@ -25,13 +25,21 @@ const queue = new ReadQueue({ onWait: (ms) => event('budget', { msLeft: ms }) })
 // `anchors()`'s last answer, for the node it was read from.
 let anchorsSeen = null;
 
-// The slot of a LightClientBootstrap's header (SSZ): the header is its first field, a
-// variable-size container from Capella on, so the bootstrap opens with its offset; the
-// header opens with the beacon block header, whose first field is the slot.
-function bootstrapSlot(ssz) {
+// The slot of a LightClientBootstrap's header (SSZ), or null. The header is its first
+// field and opens with the beacon block header, whose first field is the slot. From
+// Capella to Electra the header is variable-size, so the bootstrap opens with its offset;
+// in the Gloas shape it is fixed-size and the slot comes first. The one that falls in
+// `period` is taken.
+function bootstrapSlot(ssz, period, slotsPerPeriod) {
   const v = new DataView(ssz.buffer, ssz.byteOffset, ssz.byteLength);
-  const at = v.getUint32(0, true);
-  return Number(v.getBigUint64(at, true));
+  const inPeriod = (s) => Math.floor(s / slotsPerPeriod) === period;
+  const at = ssz.length >= 4 ? v.getUint32(0, true) : -1;
+  const shapes = [at, 0].filter((o) => o >= 0 && o + 8 <= ssz.length);
+  for (const o of shapes) {
+    const s = Number(v.getBigUint64(o, true));
+    if (inPeriod(s)) return s;
+  }
+  return null;
 }
 
 const state = { e2s: null, spec: null, config: null, source: null, store: null, trust: null, readers: null, chain: null };
@@ -199,12 +207,13 @@ const ops = {
    * bootstrap record lc1 holds (the light client starts from nothing else).
    * `{current, bound, published: [period, …]}`, newest first.
    */
-  async anchors() {
+  async anchors({ fresh = false } = {}) {
     ready();
     const current = clock(state.spec, Date.now() / 1000).period;
-    // Asked again at most every few minutes, per node: a period's bootstrap appears once.
+    // Asked again at most every few minutes, per node (a period's bootstrap appears once),
+    // unless asked `fresh`.
     const seen = anchorsSeen;
-    if (seen && seen.period === current && seen.source === state.source && Date.now() - seen.at < 300_000) return seen.value;
+    if (!fresh && seen && seen.period === current && seen.source === state.source && Date.now() - seen.at < 300_000) return seen.value;
     const bound = state.spec.weakSubjectivityPeriods ?? 0;
     const { chain: chainId, owners: { lc1: owner } } = state.config;
     const ctx = { chainId, owner };
@@ -224,11 +233,13 @@ const ops = {
     // The newest one's block slot, for the user to ask a source they trust for that
     // block's root (the plan, *Routes*, "Which checkpoint"). Read from the record, not
     // verified: the light client verifies it once started from it.
+    // Best effort: a failure here costs the hint, not the list.
     let newest = null;
     if (published.length) {
       const p = published[0];
-      const ssz = await readObject(state.e2s, state.source, ctx, KIND.bootstrap, p).catch(missing);
-      if (ssz) newest = { period: p, slot: bootstrapSlot(ssz) };
+      const ssz = await readObject(state.e2s, state.source, ctx, KIND.bootstrap, p).catch(() => null);
+      const slot = ssz ? bootstrapSlot(ssz, p, state.spec.slotsPerPeriod) : null;
+      if (slot !== null) newest = { period: p, slot };
     }
     const value = { current, bound, published, newest };
     anchorsSeen = { period: current, source: state.source, at: Date.now(), value };
