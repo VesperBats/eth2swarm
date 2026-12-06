@@ -137,3 +137,16 @@ export function verdict(v) {
   if (v.roles & TRACE) parts.push("trace: the importer's claim");
   return { ok: true, text: parts.join('; ') };
 }
+
+/**
+ * A user's checkpoint the light client cannot start from, `e` as the worker gave it: past
+ * the bound (`Stale`), or the bootstrap is for another block (`crates/verify/src/lc1/
+ * verify.rs`, `check_bootstrap`), does not verify for the root, or is of a block in
+ * another period (`crates/wasm/js/lc1.mjs`, `sync`). Not a record not returned or a chunk
+ * that does not verify, which may be the node's moment.
+ */
+export const MISMATCH = /the bootstrap is for block|the bootstrap of 0x[0-9a-f]+ does not verify|bootstrap of period \d+ is for a block in period/i;
+export const anchorBroken = (e) => e?.name === 'Stale' || MISMATCH.test(e?.message ?? '');
+
+/** `anchorBroken`, or, for a checkpoint about to be kept, its bootstrap record not there. */
+export const anchorRefused = (e) => anchorBroken(e) || (e?.name === 'Missing' && /^lc1 bootstrap:\d+ is not there/.test(e.message ?? ''));

@@ -8,7 +8,7 @@ import { parseRoute, parseAnchor, href, classifySearch } from './routes.mjs';
 import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, LOCAL_NODE } from './node.mjs';
 import { isFreedom, serveFreedom } from './freedom.mjs';
 import { h, clear } from './dom.mjs';
-import { age, count, eth, gwei, progressText, roleNames, short, TX_ROLES, verdict } from './format.mjs';
+import { age, count, eth, gwei, progressText, roleNames, short, TX_ROLES, verdict, MISMATCH, anchorBroken, anchorRefused } from './format.mjs';
 
 const app = {
   config: null,
@@ -222,14 +222,6 @@ function linkPrompts(route) {
 
 // ---- The trust anchor ----
 
-// A user's checkpoint the light client cannot start from, `e` as the worker gave it: past
-// the bound, or the bootstrap (verified as the publisher's) is for another block or of
-// another period. Not a record not returned or a chunk that does not verify, which may be
-// the node's moment. `anchorRefused`, for a checkpoint about to be kept, also counts a
-// bootstrap not returned: it is not kept then, and the user can try again.
-const MISMATCH = /the bootstrap is for block|the bootstrap of 0x[0-9a-f]+ does not verify|bootstrap of period \d+ is for a block in period/i;
-const anchorBroken = (e) => e?.name === 'Stale' || MISMATCH.test(e?.message ?? '');
-const anchorRefused = (e) => anchorBroken(e) || (e?.name === 'Missing' && /lc1 bootstrap:\d+ is not there/.test(e.message ?? ''));
 // Why, in a few words, for a notice (explain()'s text advises what the notice has done).
 const brokenWhy = (e) => (e?.name === 'Stale' ? 'it is older than the bound the light client starts from' : 'its bootstrap record does not match it');
 
@@ -315,8 +307,8 @@ function anchorSettings() {
     await setAnchor({ ...p, set }, keep ? 'remembered' : 'settings');
     if (keep) {
       // Kept only once its bootstrap matched: a root that does not is not kept to fail
-      // every later visit, nor one whose bootstrap this node did not return. Another
-      // failure (the node, the network) keeps it.
+      // every later visit, nor one whose bootstrap record (its signed chunk) this node did
+      // not return. Another failure (a chunk of its file, the network) keeps it.
       msg.textContent = 'Starting the light client from it…';
       const e = await ask('trust', {}).then(() => null, (x) => x);
       if (e && anchorRefused(e)) {

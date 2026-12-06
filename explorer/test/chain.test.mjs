@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips } from '../src/chain.mjs';
-import { eip55, units, eth, gwei, short, count, age, progressText, duration, roleNames, verdict } from '../src/format.mjs';
+import { eip55, units, eth, gwei, short, count, age, progressText, duration, roleNames, verdict, anchorBroken, anchorRefused } from '../src/format.mjs';
 
 // keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
 // minimal keccak-f[1600] for the test.
@@ -803,4 +803,20 @@ test('tip headers are kept by hash between walks', async () => {
   await reader.tips(5, 1);
   await reader.tips(1, 1);
   assert.deepEqual(asked.slice(3), ['0x5', '0x1'], 'the oldest dropped past the bound');
+});
+
+test('a user checkpoint: which failures are its own', () => {
+  const err = (name, message) => Object.assign(new Error(message), { name });
+  const root = `0x${'ab'.repeat(32)}`;
+  // The module's and lc1.mjs's messages (crates/verify/src/lc1/verify.rs, crates/wasm/js/lc1.mjs).
+  assert.ok(anchorBroken(err('VerifyError', `the bootstrap is for block ${root}, not 0x${'11'.repeat(32)}`)));
+  assert.ok(anchorBroken(err('VerifyError', `the bootstrap of ${root} does not verify: InvalidBranch`)));
+  assert.ok(anchorBroken(err('Error', 'the bootstrap of period 1928 is for a block in period 1929')));
+  assert.ok(anchorBroken(err('Stale', 'the anchor of period 1900 is older than 13 periods')));
+  // The node's moment: neither removed nor refused.
+  assert.ok(!anchorBroken(err('VerifyError', 'the file of lc1 bootstrap:1929 is not the file 0x12')));
+  assert.ok(!anchorRefused(err('Missing', 'the root chunk of the file of lc1 bootstrap:1929 (0x12) is not there')));
+  // Not there at all: not kept, never removed.
+  assert.ok(anchorRefused(err('Missing', 'lc1 bootstrap:1928 is not there')));
+  assert.ok(!anchorBroken(err('Missing', 'lc1 bootstrap:1928 is not there')));
 });
