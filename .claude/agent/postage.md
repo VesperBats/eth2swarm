@@ -70,8 +70,8 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
    - A top-up is permissionless on chain: anyone holding the batch ID can extend it. So
      record the ID of every batch an index uses, lower batches included, in the PR
      description or issue body of the work item, each with its role (permanent or lower)
-     and the uploads it serves (each named by its export directory, or `addr-import`'s
-     state file, and its node).
+     and the uploads it serves (each named by its export directory or its `--state`
+     directory, and its node).
    - Do not rely on the tools to record them. `addr-upload`'s progress file keeps the
      permanent batch and, as of its last save, every batch an upload of the directory
      stamped with (earlier `--from-start` runs included, unless the file was unreadable or
@@ -98,7 +98,7 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
      expired, the permanent one included, a capacity check that refuses) does not start
      and is not changed to fit (no batch left out, none added, no `--no-capacity-check`,
      whatever the tool's message suggests: the capacity check's count can be an upper
-     bound, and only the owner overrides a refusal, for a resume they name). It is
+     bound). The owner may say how a stopped resume goes on, for a resume they name. It is
      reported to the owner at once as a failed job (`long-jobs.md`), naming the upload and
      what stopped it (the batch or record that is missing and where it was looked for, or
      the capacity check's message).
