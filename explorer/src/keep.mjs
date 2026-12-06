@@ -9,7 +9,7 @@
 //   d.store              {get(), set(v), remove()}   the kept checkpoint (may throw)
 //   d.before             {anchor, from}  the anchor in use before this one
 
-import { anchorRefused } from './format.mjs';
+import { anchorBroken, anchorRefused } from './format.mjs';
 
 /** Why a broken checkpoint cannot be used, in a few words. */
 export const brokenWhy = (e) => (e?.name === 'Stale' ? 'it is older than the bound the light client starts from' : 'its bootstrap record does not match it');
@@ -41,19 +41,25 @@ export async function keepCheckpoint(p, set, d) {
   if (e && anchorRefused(e)) {
     const why = e.name === 'Missing' ? 'this node did not return its bootstrap record' : brokenWhy(e);
     const wasInUse = same(d.before.anchor, p);
-    // Kept earlier and refused now: it would fail the next visit too.
-    try {
-      if (same(d.store.get(), p)) d.store.remove();
-    } catch {
-      // a store that cannot be read holds nothing to remove
+    // Kept earlier and broken now (not a record this node did not return): it would fail
+    // the next visit too.
+    let dropped = false;
+    if (anchorBroken(e)) {
+      try {
+        if (same(d.store.get(), p)) {
+          d.store.remove();
+          dropped = true;
+        }
+      } catch {
+        // a store that cannot be read holds nothing to remove
+      }
     }
     const back = await d.setAnchor(wasInUse ? null : d.before.anchor, wasInUse ? null : d.before.from);
     if (d.newest() !== back) return superseded;
     return {
       outcome: 'refused',
-      notice: wasInUse
-        ? `The checkpoint ${cp} was not used, and is no longer kept in this browser: ${why}. The light client started from the anchor this release ships.`
-        : `The checkpoint ${cp} was not used: ${why}.`,
+      notice: `The checkpoint ${cp} was not used${dropped ? ', and is no longer kept in this browser' : ''}: ${why}.` +
+        (wasInUse ? ' The light client started from the anchor this release ships.' : ''),
     };
   }
   const back = await d.setAnchor({ ...p, set: null }, 'settings'); // nothing stored for it

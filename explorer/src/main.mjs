@@ -25,7 +25,7 @@ const app = {
   anchor: null, // an anchor the user accepted (a link or the settings), else the shipped one
   anchorFrom: null, // where `anchor` came from: 'link', 'settings' (this session) or 'remembered' (this browser)
   anchorGen: 0, // bumped by every anchor change, when it starts
-  keeping: 0, // the generation of a "Use and keep" waiting for the light client, else 0
+  keeping: null, // a waiting "Use and keep": the generations of its own anchor changes
   notice: null, // a line about the anchor shown above every page (a kept one dropped or not kept)
   dismissed: new Set(), // `node=` / `anchor=` values the user declined this session
   persistent: false,
@@ -225,7 +225,6 @@ function linkPrompts(route) {
 
 // ---- The trust anchor ----
 
-
 // localStorage, or null where the browser refuses site data (its getter throws then).
 const storage = () => {
   try {
@@ -316,7 +315,8 @@ function anchorSettings() {
     }
     // One keep at a time: a second one while one waits would take it for the anchor in use.
     // One that another anchor change has overtaken no longer counts.
-    if (keep && app.keeping && app.keeping === app.anchorGen) return void (msg.textContent = 'A checkpoint is still being started: wait for it.');
+    const busy = 'A checkpoint is still being started: wait for it.';
+    if (keep && app.keeping?.has(app.anchorGen)) return void (msg.textContent = busy);
     const set = keep ? new Date().toISOString() : null;
     app.notice = null;
     if (!keep) {
@@ -327,13 +327,14 @@ function anchorSettings() {
     const starting = 'Starting the light client from it…';
     msg.textContent = starting;
     let kept;
-    let mine = 0;
+    // The generations of this keep's own changes: while the newest is one of them, it waits.
+    const mine = new Set();
+    app.keeping = mine;
     try {
       kept = await keepCheckpoint(p, set, {
-        // Its first change's generation marks the keep as waiting.
-        setAnchor: async (x, from) => {
-          const started = setAnchor(x, from);
-          mine ||= app.keeping = app.anchorGen;
+        setAnchor: (x, from) => {
+          const started = setAnchor(x, from); // bumps app.anchorGen before its first await
+          mine.add(app.anchorGen);
           return started;
         },
         newest: () => app.anchorGen,
@@ -350,8 +351,8 @@ function anchorSettings() {
         before: { anchor: app.anchor, from: app.anchorFrom },
       });
     } finally {
-      if (app.keeping === mine) app.keeping = 0;
-      if (msg.textContent === starting) msg.textContent = '';
+      if (app.keeping === mine) app.keeping = null;
+      if (msg.textContent === starting || msg.textContent === busy) msg.textContent = '';
     }
     if (kept.outcome === 'superseded') return;
     app.notice = kept.notice;

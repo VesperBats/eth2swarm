@@ -519,11 +519,19 @@ test('keep: a bootstrap not returned is refused; the store keeps another checkpo
   assert.equal(r.outcome, 'refused');
   assert.match(r.notice, /this node did not return its bootstrap record/);
   assert.deepEqual(w.stored, { ...other, set: 'then' }, 'another checkpoint stays kept');
+  assert.doesNotMatch(r.notice, /no longer kept/);
 });
 
-test('keep: a refused checkpoint kept earlier leaves the store, whatever is in use', async () => {
+test('keep: a broken checkpoint kept earlier leaves the store, whatever is in use', async () => {
   const w = keepWorld({ trust: () => Promise.reject(err('Stale', 'too old')), stored: { ...cp, set: 'then' }, before: { anchor: other, from: 'link' } });
-  assert.equal((await keepCheckpoint(cp, 'now', w.d)).outcome, 'refused');
+  const r = await keepCheckpoint(cp, 'now', w.d);
+  assert.equal(r.outcome, 'refused');
+  assert.match(r.notice, /not used, and is no longer kept/);
+  assert.doesNotMatch(r.notice, /anchor this release ships/);
   assert.equal(w.stored, null);
   assert.deepEqual(w.anchors.at(-1), [`6:${other.root}`, 'link']);
+  // A bootstrap this node did not return may be the node's: the kept one stays.
+  const m = keepWorld({ trust: () => Promise.reject(err('Missing', 'lc1 bootstrap:7 is not there')), stored: { ...cp, set: 'then' }, before: { anchor: other, from: 'link' } });
+  await keepCheckpoint(cp, 'now', m.d);
+  assert.deepEqual(m.stored, { ...cp, set: 'then' });
 });
