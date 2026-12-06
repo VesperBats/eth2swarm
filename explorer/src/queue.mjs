@@ -122,6 +122,11 @@ export class ReadQueue {
     });
   }
 
+  /** Milliseconds reads still wait for the budget window to end (0 when none wait for it). */
+  waitLeft() {
+    return this.timer ? this.windowLeft() : 0;
+  }
+
   /** Milliseconds until the current budget window ends (0 without a budget or a window). */
   windowLeft() {
     if (!this.budget || !this.window) return 0;

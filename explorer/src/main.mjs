@@ -106,13 +106,7 @@ function onWorkerMessage(event) {
     if (m.ok) c.resolve(m.value);
     else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name, progress: m.error.progress ?? null }));
   } else if (m?.type === 'event' && m.name === 'budget') {
-    app.budgetLeft = m.msLeft;
-    clearTimeout(app.budgetTimer);
-    app.budgetTimer = setTimeout(() => {
-      app.budgetLeft = 0;
-      renderFooter();
-    }, m.msLeft);
-    renderFooter();
+    showWait(m.msLeft);
     // Waiting on the larger budget: the site may have been disconnected in Freedom's own
     // settings, which then allows only the smaller one.
     if (app.freedomConnected && app.node?.kind === 'freedom') recheckFreedom().catch((e) => console.warn('Freedom connection check:', e));
@@ -135,6 +129,19 @@ async function recheckFreedom() {
   } finally {
     rechecking = false;
   }
+}
+
+/** Shows reads waiting `ms` for Freedom's budget window (0: none waiting). */
+function showWait(ms) {
+  app.budgetLeft = ms;
+  clearTimeout(app.budgetTimer);
+  if (ms > 0) {
+    app.budgetTimer = setTimeout(() => {
+      app.budgetLeft = 0;
+      renderFooter();
+    }, ms);
+  }
+  renderFooter();
 }
 
 // The node to read from: the first candidate that answers. The page's own node is probed
@@ -226,29 +233,32 @@ function budgetText({ requests, bytes, windowMs }) {
   return `${requests} reads and ${size} a ${windowMs === 60_000 ? 'minute' : `${windowMs / 1000} s`}`;
 }
 
-let connecting = null; // the `swarm_requestAccess` in flight, shared by every button
+let connecting = null; // the connect in flight, shared by every button
+
+// Outcomes go to app state, shown by the footer and the settings page, since a budget
+// event may rebuild the footer (and its button) while Freedom's prompt is open.
+async function connect() {
+  const ok = await connectFreedom(window.swarm);
+  app.freedomDeclined = !ok;
+  if (ok) {
+    app.connects++;
+    app.freedomConnected = true;
+    app.freedomUnknown = false;
+    if (app.node?.kind === 'freedom') {
+      // The worker answers with the wait left under the larger budget: `budget` events
+      // posted before its reply may be from the smaller one, so the reply sets the notice.
+      const { msLeft } = await call('setFreedomBudget', { connected: true });
+      showWait(msLeft);
+    } else showWait(0);
+  }
+  renderFooter();
+  if (parseRoute(location.hash).page === 'settings') render();
+}
 
 function connectButton() {
   const out = h('span', {});
-  out.append(h('button', { onclick: guarded(async () => {
-    // Outcomes go to app state, shown by the footer and the settings page, since a budget
-    // event may rebuild the footer (and this button) while Freedom's prompt is open.
-    // One prompt at a time: every button shares the request in flight.
-    const ok = await (connecting ??= connectFreedom(window.swarm).finally(() => { connecting = null; }));
-    app.freedomDeclined = !ok;
-    if (ok) {
-      app.connects++;
-      app.freedomConnected = true;
-      app.freedomUnknown = false;
-      // Cleared before the call: a wait the worker still reports under the larger budget
-      // arrives as a `budget` event ahead of the reply, and stays shown.
-      app.budgetLeft = 0;
-      clearTimeout(app.budgetTimer);
-      if (app.node?.kind === 'freedom') await call('setFreedomBudget', { connected: true });
-    }
-    renderFooter();
-    if (parseRoute(location.hash).page === 'settings') render();
-  }) }, 'Connect this site in Freedom'), ` for ${budgetText(FREEDOM_BUDGET.connected)} instead of ${budgetText(FREEDOM_BUDGET.unconnected)}.`,
+  // One connect at a time: every button shares the one in flight, prompt and all.
+  out.append(h('button', { onclick: guarded(() => (connecting ??= connect().finally(() => { connecting = null; }))) }, 'Connect this site in Freedom'), ` for ${budgetText(FREEDOM_BUDGET.connected)} instead of ${budgetText(FREEDOM_BUDGET.unconnected)}.`,
   ...(app.freedomDeclined ? [' (Declined last time: reads keep to the smaller budget.)'] : []));
   return out;
 }
