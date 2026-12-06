@@ -76,16 +76,16 @@ function releaseGone() {
 }
 
 /**
- * Whether `url` is not there: any answer but a success, a network error, or no answer
- * within 5 s. Taken broadly, since a node or Freedom may answer a removed release with
- * another status than 404; a release that is in fact there costs one reload (`reloaded`
- * stops a second).
+ * Whether the site says `url` is not there (404 or 410). A network error, no answer within
+ * 5 s or a refused HEAD says nothing: the page then shows the worker's error, which names
+ * the real cause.
  */
 async function missing(url) {
   try {
-    return !(await fetch(url, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(5000) })).ok;
+    const r = await fetch(url, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout?.(5000) });
+    return r.status === 404 || r.status === 410;
   } catch {
-    return true;
+    return false;
   }
 }
 

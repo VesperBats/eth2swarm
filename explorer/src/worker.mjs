@@ -51,11 +51,12 @@ const state = { e2s: null, spec: null, config: null, source: null, store: null, 
 const there = (url) => fetch(url, { method: 'HEAD' }).then((r) => r.ok, () => false);
 
 // A page kept from an earlier release (explorer/build.sh, versioned URLs) runs modules the
-// site may no longer have: this worker's own file not being there tells. Any answer but a
-// success counts, as in main.mjs's `missing`, since a node or Freedom may answer a removed
-// release with another status than 404; the page reloads at most once.
+// site may no longer have: the site saying this worker's own file is not there (404 or
+// 410, as main.mjs's `missing`) tells; a network error, a slow answer or a refused HEAD
+// does not.
 const gone = () =>
-  fetch(import.meta.url, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(5000) }).then((r) => !r.ok, () => true);
+  fetch(import.meta.url, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout?.(5000) })
+    .then((r) => r.status === 404 || r.status === 410, () => false);
 const releaseGone = () => Object.assign(new Error('this release of the explorer is no longer on the site'), { name: 'ReleaseGone' });
 
 async function loadReaders() {
@@ -144,7 +145,7 @@ const ops = {
   async init({ config, node, shared }) {
     const wasm = await fetch(new URL('../wasm/ethswarm_wasm.wasm', import.meta.url));
     if (!wasm.ok) {
-      if (wasm.status === 404 && (await gone())) throw releaseGone();
+      if (await gone()) throw releaseGone();
       throw new Error(`the wasm module did not load: HTTP ${wasm.status}`);
     }
     state.e2s = await load(new Uint8Array(await wasm.arrayBuffer()));
