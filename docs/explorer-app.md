@@ -103,8 +103,9 @@ From Freedom Browser's `docs/swarm-provider-api.md`, read on 2026-12-05 on its d
 branch. The reads have run in Freedom Browser, on mainnet, on 2026-12-06 (where the
 smaller read budget stalled the app). Only a fake provider tests so far the
 `swarm_getCapabilities` check, the `swarm_requestAccess` prompt and the move to the
-larger budget: a headless run with a fake `window.swarm`, done once by hand for PR 110
-(its description says what it showed; the script is not in the repository).
+larger budget. `explorer/test/app.test.mjs` covers how answers to both are read; the
+flow in the page (button, prompt, move to the larger budget) was checked once by hand
+with a fake `window.swarm` for PR 110, whose description says what it showed.
 
 - `window.swarm.request({method, params})`; `window.swarm.isFreedomBrowser === true`.
 - `swarm_readSingleOwnerChunk {address}` (the SOC address, 64 hex digits) →

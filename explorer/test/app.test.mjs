@@ -632,6 +632,8 @@ test("Freedom's connection: read from its capabilities, asked for with swarm_req
     assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: false, reason } })), true, reason);
   }
   assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: true, reason: 'node-syncing' } })), true);
+  // 'not-connected' wins over everything else in the answer.
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: true, reason: 'not-connected' } })), false);
   assert.equal(await freedomConnected({ request: () => new Promise(() => {}) }, 20), null);
   const s = swarm({ swarm_requestAccess: { connected: true, origin: 'x', capabilities: ['publish'] } });
   assert.equal(await connectFreedom(s), true);
