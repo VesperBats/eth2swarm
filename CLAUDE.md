@@ -109,7 +109,8 @@ Mutable batches are refused everywhere, bee-factory included.
 Full text: `.claude/agent/long-jobs.md` (owner's decision, 2026-12-05; signed off on
 PR 82, 2026-12-05; the follow-ups to PR 82's and PR 92's reviews signed off in the
 project chat, 2026-12-05; the wording of ace45f8 signed off in the project chat,
-asked on PR 97, 2026-12-05; the answers to its reviews and the node, 2026-12-05). A
+asked on PR 97, 2026-12-05; the answers to its reviews and the node, 2026-12-05; no start or resume put to the
+owner, 2026-12-06). A
 job that ends and can run longer than 8 hours where it runs, on its full input (a
 dump, an upload, a backfill), must resume by itself, and a stop loses at most 8
 hours of wall-clock time: what is finished is recorded (an atomically replaced state
@@ -125,11 +126,12 @@ measured where the work is slowest), the check again after its resume code chang
 the estimate after its machine or an upload's node changes or for a slower input,
 noted in the PR or issue with what was redone and how the resume ended (an upload:
 on bee-factory or approved batches; a resume in a later conversation asks for its
-batches again). One that does not meet this is split into steps short enough to run
-again, finding its next step by itself and held to all of the above with its steps
-as units (its check interrupts each phase of each kind of step). It is made to meet this; a
-session starts and resumes it without asking the owner first (owner's decision, 2026-12-06).
-A follower's catch-up counts; its following does not.
+batches again). One that does not meet this is made to meet it, or split into steps
+short enough to run again, finding its next step by itself and held to all of the above
+with its steps as units (its check interrupts each phase of each kind of step), before
+its long run; a session starts and resumes it without putting the run to the owner
+first, an upload still asking for its batches (owner's decision, 2026-12-06). A
+follower's catch-up counts; its following does not.
 `docs/runbook.md` says, per step, whether its job meets it and on which conditions;
 a change to "meets" is put to the owner.
 

@@ -74,8 +74,8 @@ checkpoint loses the fetch too). The 8-hour limit applies to that loss, phase by
   the batches again before it continues.
 - **A job that does not meet this** is made to meet it, or split into steps that are each
   short enough to run again (under 8 hours), before its long run. A session starts and
-  resumes a job without asking the owner first (owner's decision, 2026-12-06). A
-  split job is a resumable job whose units are its steps: it finds its next step from the
+  resumes a job without putting the run to the owner first; an upload still asks for its
+  batches under `postage.md` (owner's decision, 2026-12-06). A split job is a resumable job whose units are its steps: it finds its next step from the
   record by itself, every bullet above applies to it (its check interrupts each phase of
   each kind of step), and a change saying it meets this is put to the owner, as below. A
   split whose next step a person or a session picks by hand is not such a split.

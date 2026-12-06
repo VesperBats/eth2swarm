@@ -106,8 +106,9 @@ systemd-run --user --unit a1tr-export -p MemoryHigh=3G -p MemoryMax=6G \
   them are there and the directory held none of them before the run: a range that stops
   while it writes leaves its first files in place, and a rerun over the same range keeps the
   earlier run's files until it replaces them. The loop reads neither: after
-  a failure START is read from the log and passed by hand. A full export is made to
-  meet the rule before it runs (`long-jobs.md`); no start or restart is put to the owner. The month is well under 8 hours.
+  a failure START is read from the log and passed by hand. So the full export does not
+  run until it is made to meet the rule and that change to "meets" is signed off
+  (`long-jobs.md`); no start or restart of it is put to the owner. The month is well under 8 hours.
 - **Files:** one per 100,000 blocks (`--blocks-per-file`), named `trace-<first>-<last>.a1tr`,
   aligned to multiples of 100,000 and clipped to `--from`/`--to`.
 - **A run stopped during its scan writes nothing.** The export first scans every index file
@@ -201,11 +202,12 @@ off the command line systemd records.
   fetch's worst place), the fetch and between-slices stops with `--bee`, the estimate for a
   level-16 build, and the reason for the fetch's 60-minute checkpoint default (a checkpoint
   writes the sort buffer out as a run and syncs it), or a shorter default. A slice's build
-  takes minutes to an hour for an export, not measured for a level-16 slice yet. Each start
-  or resume of a backfill that can run longer than 8 hours (the full history, and the year
-  of `docs/address-index.md`) is made to meet the rule before it runs; no start or resume is put to the owner. Keeping
-  the fetch through the build is the first condition for that; the change to "meets" is the owner's, with the
-  evidence. The month is under 8 hours.
+  takes minutes to an hour for an export, not measured for a level-16 slice yet. A backfill
+  that can run longer than 8 hours (the full history, and the year of
+  `docs/address-index.md`) does not run until it is made to meet the rule; no start or
+  resume of it is put to the owner. Keeping the fetch through the build is the first
+  condition for that; the change to "meets" is the owner's, with the evidence. The month
+  is under 8 hours.
 - **An export's `committed` advances after every backfill slice,** not only at the end. An
   `addr-upload` started during the backfill therefore uploads, and stamps, the finished
   slices days before head 0 exists. That is safe (a client reads nothing without a head),
@@ -261,7 +263,8 @@ ethswarm --bee <bee> addr-upload ~/addr1-<name>/export --batch <permanent batch>
   upload stopped just before a save (at a head, or every 2,048 records) and resumed is still
   to be checked, with what the resumed run sent again and the estimate at the rate of the
   node it talks to. Until then an upload that can run longer than 8 hours does not meet the
-  rule: it is made to meet it before such a run, and no start or resume is put to the owner.
+  rule and does not run until that check is done; no start or resume of one is put to the
+  owner.
 - **`--batch` is required** on every node but bee-factory, even to resume.
 - **Capacity check:** before sending anything, the upload counts its chunks per bucket of
   each batch and refuses a batch that cannot take them. `stamps plan` sizes one that can.
