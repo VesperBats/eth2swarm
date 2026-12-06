@@ -22,8 +22,8 @@ Five part PRs into `feature/explorer-week`:
 3. **Block list and block page** (PR 95) on M7b's blocks1 reader: the newest blocks of the dataset
    on the home page, each opening its block (the owner's priority, 2026-12-05), with a
    setting for a bee-factory node to try it on.
-4. **Transaction page and settings** on tx1: the saved node, Freedom's connection prompt
-   and the paste-a-checkpoint dialog.
+4. **Transaction page and settings** on tx1: the saved node and the paste-a-checkpoint
+   dialog (Freedom's connection prompt came ahead of the parts, below).
 5. **Address page** on addr1, its rows verified in the background: `#/address/<a>` lists
    addr1's claims at once (25 a page, `before=` pages back, `roles=all` adds logs, words,
    traces and block appearances), each marked `above` (newer than the trusted block),
@@ -55,6 +55,12 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 - **Balance** from state1 (`owners.state1`, an address or `{owner, nibble}` for a part):
   the account at the base's block, proved against that block's verified header; an
   address outside the part, or a state not readable yet, is said so.
+- **Freedom's connection** (2026-12-06, PR 110, after the read budget stalled the app on
+  mainnet): the app reads whether the origin is connected (`swarm_getCapabilities`) and
+  paces to that budget; when the budget is spent, and in the settings, a button asks
+  Freedom to connect the site (`swarm_requestAccess`). The footer says which budget is in
+  force. Still to come: the plan's offer to read a page through the gateway while the
+  budget is spent.
 
 ## Files
 
@@ -67,7 +73,7 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/src/node.mjs` | Which data node to try, in the plan's order; URL and mixed-content checks. |
 | `explorer/src/queue.mjs` | The read queue: 16 in flight, answers capped while they stream, 64 MiB reserved at most, Freedom's per-minute budget. |
 | `explorer/src/transport.mjs` | Sources over a Bee API (`/chunks`, `/bytes`) and over Freedom's read methods, both shaped as `lc1.mjs` reads. |
-| `explorer/src/freedom.mjs` | Passes the worker's Freedom reads to the main thread, which alone has `window.swarm`. |
+| `explorer/src/freedom.mjs` | Passes the worker's Freedom reads to the main thread, which alone has `window.swarm`; tells whether the origin is connected (`swarm_getCapabilities`) and asks Freedom to connect it (`swarm_requestAccess`), for the larger read budget. |
 | `explorer/src/trust.mjs` | The light client: `lc1.mjs`'s `sync` from the stored state or the anchor, at most once per clock epoch, its state stored per chain and lc1 owner and used only if it descends from the anchor in use: the one this release ships, or a checkpoint the user kept in this browser in the settings (an unreadable store means starting from the anchor). While a kept checkpoint's bootstrap is not returned, the shipped anchor runs for that visit as a session one, whose state is not stored. A sync that failed is tried again after a minute (a `Stale` anchor: the next epoch) or on another data node; meanwhile the block verified in an earlier epoch is shown with the reason it is not newer. A superseded sync stops at its next read. A checkpoint accepted from a link (`anchor=`) or set in the settings for this session starts over from it and is never stored. |
 | `explorer/src/store.mjs` | IndexedDB on an origin of its own, memory under `/bzz/` (*Shared origins*) or where IndexedDB is refused. |
 | `explorer/wasm` | A link to `crates/wasm/js`, so the modules import `../wasm/…` in the repository as on the site. |
@@ -94,7 +100,12 @@ failed` (Bee 2.8.3), the gateway with `404`; the HTTP source takes both as "not 
 ### What the Freedom source relies on
 
 From Freedom Browser's `docs/swarm-provider-api.md`, read on 2026-12-05 on its default
-branch. **Not yet run in Freedom Browser**: only a fake provider tests it.
+branch. The reads have run in Freedom Browser, on mainnet, on 2026-12-06 (where the
+smaller read budget stalled the app). Only a fake provider tests so far the
+`swarm_getCapabilities` check, the `swarm_requestAccess` prompt and the move to the
+larger budget. `explorer/test/app.test.mjs` covers how answers to both are read; the
+flow in the page (button, prompt, move to the larger budget) was checked once by hand
+with a fake `window.swarm` for PR 110, whose description says what it showed.
 
 - `window.swarm.request({method, params})`; `window.swarm.isFreedomBrowser === true`.
 - `swarm_readSingleOwnerChunk {address}` (the SOC address, 64 hex digits) →
@@ -108,7 +119,17 @@ branch. **Not yet run in Freedom Browser**: only a fake provider tests it.
   `data_too_large`; `4900` when the node is not available or Identity & Wallet is off;
   `4100` ("Origin not permitted") on Android for a page neither `https` nor `http` on loopback.
 - The budget: 120 requests and 512 KiB per fixed 60 s window from the origin's first read,
-  600 and 5 MiB once connected (`swarm_requestAccess`).
+  600 and 5 MiB once connected (`READ_BUDGETS` in `src/main/swarm/swarm-provider-ipc.js`,
+  read on 2026-12-06).
+- `swarm_getCapabilities {}` → `{canPublish, reason, …}`, no prompt: an unconnected origin
+  gets `reason: 'not-connected'`, named before any node state; a connected one `null` or a
+  node state, `node-stopped`, `node-not-ready`, `ultra-light-mode` or `no-usable-stamps`
+  (`handleGetCapabilities` and `checkSwarmPreFlight`, same file, read on 2026-12-06 and in
+  its June 2026 version). The app takes only those as connected; any other answer, or none
+  within 3 s, is unknown: the smaller budget, the button kept, and asked again on a wait.
+- `swarm_requestAccess {}` → `{connected: true, origin, capabilities}` once the user
+  approves Freedom's prompt (once per origin); rejected with `4001` on a decline
+  (`handleRequestAccess` in `src/renderer/lib/swarm-provider.js`, read on 2026-12-06).
 
 A rate-limited read waits in the queue for the next window, up to three times; a read ends
 after 300 s (the shim's own limit for `swarm_readData`). A chunk read tries the SOC method

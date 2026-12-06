@@ -100,11 +100,15 @@ function event(name, fields) {
   self.postMessage({ type: 'event', name, ...fields });
 }
 
+function freedomBudget(connected) {
+  return connected ? FREEDOM_BUDGET.connected : FREEDOM_BUDGET.unconnected;
+}
+
 function setNode(node) {
-  // Freedom's larger budget needs the origin connected (`swarm_requestAccess`), which the
-  // settings part asks for; until then the unconnected one.
+  // Freedom's larger budget needs the origin connected (`swarm_requestAccess`): the main
+  // thread says whether it is (`node.connected`), and `setFreedomBudget` when that changes.
   // Reads already waiting in the queue keep the source they were made for.
-  queue.setBudget(node.kind === 'freedom' ? FREEDOM_BUDGET.unconnected : null);
+  queue.setBudget(node.kind === 'freedom' ? freedomBudget(node.connected) : null);
   state.source = node.kind === 'freedom' ? freedomSource(callFreedom, queue) : httpSource(node.url, queue);
   state.trust?.setSource(state.source);
   state.chain?.setSource(state.source);
@@ -247,6 +251,15 @@ const ops = {
     return value;
   },
 
+  /**
+   * Freedom's connection changed: its budget follows, if Freedom is the source. Returns
+   * how long reads still wait under the new budget (0: none wait).
+   */
+  setFreedomBudget({ connected }) {
+    if (state.source?.kind !== 'freedom') return { msLeft: 0 };
+    queue.setBudget(freedomBudget(connected));
+    return { msLeft: queue.waitLeft() };
+  },
   setNode({ node }) {
     return setNode(node);
   },

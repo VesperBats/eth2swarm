@@ -6,7 +6,8 @@
 import { parseConfig } from './config.mjs';
 import { parseRoute, parseAnchor, href, classifySearch } from './routes.mjs';
 import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, LOCAL_NODE } from './node.mjs';
-import { isFreedom, serveFreedom } from './freedom.mjs';
+import { connectFreedom, freedomConnected, isFreedom, serveFreedom } from './freedom.mjs';
+import { FREEDOM_BUDGET } from './queue.mjs';
 import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, TX_ROLES, verdict, MISMATCH } from './format.mjs';
@@ -32,6 +33,10 @@ const app = {
   shown: null, // shownKey of the light client's answer on the home page
   drawn: null, // the route the view shows (a redraw of it keeps it up while it reads)
   budgetLeft: 0,
+  freedomConnected: false, // this origin is connected in Freedom: the larger read budget
+  freedomUnknown: false, // Freedom did not say whether it is (no answer, or none we read)
+  freedomDeclined: false, // the user declined Freedom's connection prompt
+  connects: 0, // counts connects, so an answer asked for before one does not undo it
   budgetTimer: null,
   ready: false,
   error: null,
@@ -104,14 +109,58 @@ function onWorkerMessage(event) {
     if (m.ok) c.resolve(m.value);
     else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name, progress: m.error.progress ?? null }));
   } else if (m?.type === 'event' && m.name === 'budget') {
-    app.budgetLeft = m.msLeft;
-    clearTimeout(app.budgetTimer);
+    showWait(m.msLeft);
+    // A wait while the site counts as connected (it may have been disconnected in
+    // Freedom's own settings, which then allows only the smaller budget) or while Freedom
+    // has not said (its node perhaps still starting): ask again, and follow a plain answer.
+    if ((app.freedomConnected || app.freedomUnknown) && app.node?.kind === 'freedom') recheckFreedom().catch((e) => console.warn('Freedom connection check:', e));
+  }
+}
+
+let rechecking = false;
+async function recheckFreedom() {
+  if (rechecking) return;
+  rechecking = true;
+  try {
+    const connects = app.connects;
+    const seq = app.nodeSeq;
+    const said = await freedomConnected(window.swarm);
+    // Not past a connect or a node switch made meanwhile (useNode asked afresh); only a
+    // plain answer changes the budget.
+    if (app.connects !== connects || app.nodeSeq !== seq || app.node?.kind !== 'freedom' || said === null) return;
+    if (said === app.freedomConnected) {
+      // An unknown that turned out not connected: the footer says so now.
+      if (app.freedomUnknown) {
+        app.freedomUnknown = false;
+        renderFooter();
+      }
+      return;
+    }
+    app.freedomConnected = said;
+    app.freedomUnknown = false;
+    app.freedomDeclined = false;
+    try {
+      showWait((await call('setFreedomBudget', { connected: said })).msLeft);
+    } finally {
+      renderFooter();
+      if (parseRoute(location.hash).page === 'settings') render();
+    }
+  } finally {
+    rechecking = false;
+  }
+}
+
+/** Shows reads waiting `ms` for Freedom's budget window (0: none waiting). */
+function showWait(ms) {
+  app.budgetLeft = ms;
+  clearTimeout(app.budgetTimer);
+  if (ms > 0) {
     app.budgetTimer = setTimeout(() => {
       app.budgetLeft = 0;
       renderFooter();
-    }, m.msLeft);
-    renderFooter();
+    }, ms);
   }
+  renderFooter();
 }
 
 // The node to read from: the first candidate that answers. The page's own node is probed
@@ -130,8 +179,16 @@ async function chooseNode() {
 async function useNode() {
   const seq = ++app.nodeSeq;
   const c = await chooseNode();
+  // A connect that finished while this asked is kept: the answer may predate it.
+  const connects = app.connects;
+  const said = c.kind === 'freedom' ? await freedomConnected(window.swarm) : null;
+  const connected = c.kind === 'freedom' && (said === true || app.connects !== connects);
   if (seq !== app.nodeSeq) return false;
-  const { name } = await call('setNode', { node: c });
+  if (c.kind === 'freedom') {
+    app.freedomConnected = connected;
+    app.freedomUnknown = !connected && said === null;
+  }
+  const { name } = await call('setNode', { node: c.kind === 'freedom' ? { ...c, connected } : c });
   if (seq !== app.nodeSeq) return false;
   app.node = { ...c, name };
   // A spent Freedom window is no longer this page's concern on another node.
@@ -171,9 +228,62 @@ function renderFooter() {
     return;
   }
   footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess.`);
-  if (app.budgetLeft > 0) {
-    footer.append(h('div', { class: 'warn' }, `Freedom's read budget for this minute is spent: reads continue in ${Math.ceil(app.budgetLeft / 1000)} s.`));
+  if (app.node.kind === 'freedom') {
+    footer.append(app.freedomConnected
+      ? ` This site is connected in Freedom: ${budgetText(FREEDOM_BUDGET.connected)}.`
+      : app.freedomUnknown
+        ? ` Freedom did not say whether this site is connected: reading on ${budgetText(FREEDOM_BUDGET.unconnected)}.`
+        : ` This site is not connected in Freedom: ${budgetText(FREEDOM_BUDGET.unconnected)}.`);
   }
+  if (app.budgetLeft > 0) {
+    footer.append(h('div', { class: 'warn' }, `Freedom's read budget for this minute is spent: reads continue in ${Math.ceil(app.budgetLeft / 1000)} s.`,
+      ...(app.node.kind === 'freedom' && !app.freedomConnected
+        ? [' ', connectButton()]
+        : [])));
+  }
+}
+
+/**
+ * Freedom gives a page 120 reads and 512 KiB a minute, a connected one 600 and 5 MiB
+ * (*Freedom Browser*). The button asks Freedom to connect this origin; Freedom prompts.
+ */
+function budgetText({ requests, bytes, windowMs }) {
+  const size = bytes >= 1 << 20 ? `${bytes / (1 << 20)} MiB` : `${bytes / 1024} KiB`;
+  return `${requests} reads and ${size} a ${windowMs === 60_000 ? 'minute' : `${windowMs / 1000} s`}`;
+}
+
+let connecting = null; // the connect in flight, shared by every button
+
+// Outcomes go to app state, shown by the footer and the settings page, since a budget
+// event may rebuild the footer (and its button) while Freedom's prompt is open.
+async function connect() {
+  const ok = await connectFreedom(window.swarm);
+  app.freedomDeclined = !ok;
+  try {
+    if (ok) {
+      app.connects++;
+      app.freedomConnected = true;
+      app.freedomUnknown = false;
+      // Sent whatever `app.node` says: a switch to Freedom may have posted its `setNode`
+      // and not been answered yet, and the worker takes them in order (it ignores this
+      // when Freedom is not its source). It answers with the wait left under the larger
+      // budget: `budget` events posted before its reply may be from the smaller one, so
+      // the reply sets the notice.
+      const { msLeft } = await call('setFreedomBudget', { connected: true });
+      showWait(msLeft);
+    }
+  } finally {
+    renderFooter();
+    if (parseRoute(location.hash).page === 'settings') render();
+  }
+}
+
+function connectButton() {
+  const out = h('span', {});
+  // One connect at a time: every button shares the one in flight, prompt and all.
+  out.append(h('button', { onclick: guarded(() => (connecting ??= connect().finally(() => { connecting = null; }))) }, 'Connect this site in Freedom'), ` for ${budgetText(FREEDOM_BUDGET.connected)} instead of ${budgetText(FREEDOM_BUDGET.unconnected)}.`,
+  ...(app.freedomDeclined ? [' (Declined last time: reads keep to the smaller budget.)'] : []));
+  return out;
 }
 
 // ---- Global parameters from a link: shown, never applied silently (*Routes*) ----
@@ -751,7 +861,10 @@ const pages = {
       freedom
         ? h('p', {}, app.freedomOff
           ? `In Freedom Browser a local node is not reachable from its pages. Not reading through Freedom's own node: ${app.freedomOff}.`
-          : "In Freedom Browser the explorer reads through the browser's own node; a local node is not reachable from its pages.")
+          : "In Freedom Browser the explorer reads through the browser's own node; a local node is not reachable from its pages.",
+          app.freedomOff || app.node?.kind !== 'freedom' ? null
+            : app.freedomConnected ? ' This site is connected in Freedom, so it reads on the larger budget.'
+              : h('span', {}, ' ', connectButton()))
         : h('p', {}, h('button', { onclick: () => choose(LOCAL_NODE) }, `Use my local node (${LOCAL_NODE})`),
           ' Your browser may ask whether this page may reach your local network. The node needs ',
           h('code', {}, `--cors-allowed-origins=${location.origin}`), '.'),
@@ -856,7 +969,12 @@ async function start() {
     app.worker.addEventListener('messageerror', onWorkerError);
     if (isFreedom(window.swarm)) serveFreedom(app.worker, window.swarm);
     const node = await chooseNode();
-    const r = await call('init', { config: app.config, node, shared: sharedOrigin(location) });
+    if (node.kind === 'freedom') {
+      const said = await freedomConnected(window.swarm);
+      app.freedomConnected = said === true;
+      app.freedomUnknown = said === null;
+    }
+    const r = await call('init', { config: app.config, node: node.kind === 'freedom' ? { ...node, connected: app.freedomConnected } : node, shared: sharedOrigin(location) });
     app.chain = r.chain;
     app.node = { ...node, name: r.node.name };
     app.persistent = r.persistent;

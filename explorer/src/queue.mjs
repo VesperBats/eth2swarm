@@ -88,14 +88,20 @@ export class ReadQueue {
     this.seq = 0;
     this.window = null; // {start, requests, bytes}
     this.timer = null;
+    this.timerAt = 0; // when the armed wait ends
   }
 
   /**
    * Replaces the budget: on a node change (null for a Bee API) and on Freedom's
    * connection. The window carries on, since Freedom counts per origin, not per choice.
+   * A wait armed under the old budget is dropped: the pump arms a new one (and says so
+   * through `onWait`) if reads still wait under the new budget.
    */
   setBudget(budget) {
+    if (budget === this.budget) return;
     this.budget = budget;
+    clearTimeout(this.timer);
+    this.timer = null;
     this.#pump();
   }
 
@@ -115,6 +121,11 @@ export class ReadQueue {
       this.waiting.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
       this.#pump();
     });
+  }
+
+  /** Milliseconds reads still wait for the budget window to end (0 when none wait for it). */
+  waitLeft() {
+    return this.timer ? Math.max(0, this.timerAt - this.now()) : 0;
   }
 
   /** Milliseconds until the current budget window ends (0 without a budget or a window). */
@@ -177,6 +188,7 @@ export class ReadQueue {
     const left = this.window.start + windowMs - now;
     if (!this.timer) {
       this.onWait(left);
+      this.timerAt = now + left;
       this.timer = setTimeout(() => {
         this.timer = null;
         this.#pump();

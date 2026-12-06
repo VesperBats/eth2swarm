@@ -11,6 +11,51 @@ export function isFreedom(swarm) {
   return swarm?.isFreedomBrowser === true && typeof swarm.request === 'function';
 }
 
+/** The node states `swarm_getCapabilities` gives a connected origin (`checkSwarmPreFlight`). */
+const CONNECTED_REASONS = new Set(['node-stopped', 'node-not-ready', 'ultra-light-mode', 'no-usable-stamps']);
+
+/**
+ * Whether this page's origin is connected in Freedom (`swarm_getCapabilities`, which
+ * prompts for nothing): true or false, or null when it cannot say: no answer within the
+ * timeout, a throw, or an answer that is neither `canPublish: true` nor has a `reason`
+ * of `'not-connected'`, null or a known node state. A connected origin reads on the larger budget
+ * (`FREEDOM_BUDGET.connected`).
+ */
+export async function freedomConnected(swarm, timeoutMs = 3000) {
+  let timer;
+  try {
+    // A provider that never answers (its node still starting) must not hold the start.
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, timeoutMs, undefined)));
+    const r = await Promise.race([swarm.request({ method: 'swarm_getCapabilities' }), late]);
+    // Freedom names 'not-connected' before any other reason, and a connected origin's
+    // `reason` is null or a node state (`handleGetCapabilities` and `checkSwarmPreFlight`,
+    // in its June and December 2026 sources alike). Anything else is unknown: a wrong
+    // "connected" would hide the Connect button, a wrong "unknown" costs a click.
+    if (r === null || typeof r !== 'object') return null;
+    if (r.reason === 'not-connected') return false;
+    // `canPublish` needs the connection, whatever the node state.
+    return r.canPublish === true || r.reason === null || CONNECTED_REASONS.has(r.reason) ? true : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Asks Freedom to connect this page's origin (`swarm_requestAccess`): Freedom shows its
+ * own prompt, once per origin. True once connected; false if the user declined.
+ */
+export async function connectFreedom(swarm) {
+  try {
+    const r = await swarm.request({ method: 'swarm_requestAccess' });
+    return r?.connected === true;
+  } catch (e) {
+    if (e?.code === 4001) return false;
+    throw e;
+  }
+}
+
 function decode64(s) {
   const bin = atob(s);
   const out = new Uint8Array(bin.length);

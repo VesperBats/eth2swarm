@@ -9,7 +9,7 @@ import { parseConfig } from '../src/config.mjs';
 import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, GATEWAY } from '../src/node.mjs';
 import { ReadQueue, readCapped, TooLarge, CAP } from '../src/queue.mjs';
 import { httpSource, freedomSource, NodeError, RateLimited, Unavailable } from '../src/transport.mjs';
-import { freedomCaller, serveFreedom } from '../src/freedom.mjs';
+import { connectFreedom, freedomCaller, freedomConnected, serveFreedom } from '../src/freedom.mjs';
 import { keepCheckpoint, checkKept } from '../src/keep.mjs';
 
 const H = '0x' + 'ab'.repeat(32);
@@ -609,4 +609,54 @@ test('keep: from a fallback, the kept checkpoint itself still not returned: the 
   assert.deepEqual(w.stored, { ...cp, set: 'then' });
   assert.deepEqual(w.anchors.at(-1), [`5:${shipped.root}`, 'fallback']);
   assert.match(r.notice, /This visit goes on from the anchor this release ships/);
+});
+
+test("Freedom's connection: read from its capabilities, asked for with swarm_requestAccess", async () => {
+  const swarm = (answers) => ({
+    calls: [],
+    async request({ method }) {
+      this.calls.push(method);
+      const a = answers[method];
+      if (a instanceof Error) throw a;
+      return a;
+    },
+  });
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: false, reason: 'not-connected' } })), false);
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: false, reason: 'no-usable-stamps' } })), true);
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: new Error('4900') })), null);
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: true, reason: null } })), true);
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: undefined })), null);
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: false } })), null);
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: false, reason: 'not-authorized' } })), null);
+  for (const reason of ['node-stopped', 'node-not-ready', 'ultra-light-mode', 'no-usable-stamps']) {
+    assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: false, reason } })), true, reason);
+  }
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: true, reason: 'node-syncing' } })), true);
+  // 'not-connected' wins over everything else in the answer.
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: true, reason: 'not-connected' } })), false);
+  assert.equal(await freedomConnected({ request: () => new Promise(() => {}) }, 20), null);
+  const s = swarm({ swarm_requestAccess: { connected: true, origin: 'x', capabilities: ['publish'] } });
+  assert.equal(await connectFreedom(s), true);
+  assert.deepEqual(s.calls, ['swarm_requestAccess']);
+  assert.equal(await connectFreedom(swarm({ swarm_requestAccess: Object.assign(new Error('rejected'), { code: 4001 }) })), false);
+  await assert.rejects(connectFreedom(swarm({ swarm_requestAccess: Object.assign(new Error('off'), { code: 4900 }) })));
+});
+
+test('the queue takes a larger budget at once: reads held by the smaller one go on', async () => {
+  let now = 0;
+  const q = new ReadQueue({ budget: { requests: 1, bytes: 1 << 20, windowMs: 50 }, now: () => now });
+  const a = q.run(10, async () => 'a', { budgeted: true });
+  const b = q.run(10, async () => 'b', { budgeted: true });
+  assert.equal(await a, 'a');
+  let done = false;
+  b.then(() => (done = true));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(done, false);
+  assert.equal(q.waitLeft(), 50);
+  now = 20; // the wait ends when its timer does, 30 ms on
+  assert.equal(q.waitLeft(), 30);
+  q.setBudget({ requests: 5, bytes: 1 << 20, windowMs: 50 });
+  assert.equal(q.timer, null);
+  assert.equal(q.waitLeft(), 0);
+  assert.equal(await b, 'b');
 });
