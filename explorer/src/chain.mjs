@@ -10,6 +10,8 @@ import { eip55 } from './format.mjs';
 
 /** How many verified blocks (header, body, receipts) the worker keeps for the pages. */
 export const BLOCK_CACHE = 16;
+// The most head blocks a block page walks down from the head for (`#headBlock`).
+export const TIP_WALK_MAX = 256;
 
 /** A dataset has no owner in this release's config. */
 export class NoDataset extends Error {
@@ -68,6 +70,8 @@ export class Chain {
   /** Frees what this chain holds in the module (a new light client replaces it). */
   dispose() {
     this.disposed = true;
+    this.state1?.close?.();
+    this.state1 = null;
     this.#retireSegments();
     this.#retire(this.head);
     this.head = null;
@@ -378,6 +382,13 @@ export class Chain {
     return this.readers.head(this.e2s, this.src, client, { chainId: this.config.chain, owner: this.config.owners.head, now: this.now() });
   }
 
+  // The newest head block of a walk of the last slot or so, or null.
+  #recentTip() {
+    const w = this.tipWalk;
+    if (!w || !this.headReader || w.reader !== this.headReader || this.now() - w.at >= 15) return null;
+    return w.top.blockNumber;
+  }
+
   #topOut(top) {
     return { slot: top.signatureSlot, attestedSlot: top.attestedSlot, blockNumber: top.blockNumber, participants: top.participants };
   }
@@ -396,7 +407,9 @@ export class Chain {
     // A walk of the last slot or so that holds `n` is taken; else the head is read again.
     if (!(walk && walk.reader === reader && this.now() - walk.at < 15 && walk.headers.some((x) => x.number === n))) {
       const top = await this.#optimistic();
-      if (!top || n > top.blockNumber) return null;
+      if (!top || top.blockNumber === null || n > top.blockNumber) return null;
+      // A walk that long means blocks1 is far behind: the page waits for it instead.
+      if (top.blockNumber - n + 1 > TIP_WALK_MAX) return null;
       const { headers } = await reader.tips(top, top.blockNumber - n + 1, null);
       walk = { reader, top, at: this.now(), headers };
       this.tipWalk = walk;
@@ -478,7 +491,7 @@ export class Chain {
       firstBlock,
       // A head block: signed by the sync committee, not final (its page says so).
       unfinal: b.top ?? null,
-      newest: b.top ? b.top.blockNumber : this.head?.reader === this.blocks1 ? (this.headReader && this.tipWalk?.reader === this.headReader ? this.tipWalk.top.blockNumber : this.head.trusted.number) : null,
+      newest: b.top ? b.top.blockNumber : this.head?.reader === this.blocks1 ? Math.max(this.head.trusted.number, this.#recentTip() ?? 0) : null,
       transactions: body.transactions.map((tx, i) => {
         const r = receipts[i];
         return {
@@ -604,6 +617,8 @@ export class Chain {
         const head = await this.#indexHead(seg, lc, b);
         // `before` in a newer segment: this one from its newest entry.
         const from = before && (seg.last === null || before.block <= seg.last) ? before : null;
+        // Below what this segment's index covers: nothing of it on this page.
+        if (from && from.block < head.firstBlock) continue;
         const r = await seg.reader.entries(address, head, { before: from, limit: limit - found.length });
         found.push(...r.entries);
         indexFirst = r.firstBlock;
@@ -636,9 +651,21 @@ export class Chain {
    * `{nonce, balance}` as bigints, or null: proved absent), `{block, outside: true}` for an
    * address the base does not hold (a part), or null when the release names no state1.
    */
-  async balance(address) {
+  async balance(address, retried = false) {
     const state = this.state1;
     if (!state) return null;
+    try {
+      const r = await this.#balance(state, address);
+      // A new source closed this reader meanwhile: its answer is for the old release.
+      if (state !== this.state1 && !retried) return this.balance(address, true);
+      return r;
+    } catch (e) {
+      if (state !== this.state1 && !retried) return this.balance(address, true);
+      throw e;
+    }
+  }
+
+  async #balance(state, address) {
     // The origin record names the block at once (state1.mjs, `origin()`): its header is read
     // while the rest of the base opens. The header goes in as the reader returned it.
     const base = state.origin ? await state.origin() : await state.base();

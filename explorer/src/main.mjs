@@ -280,7 +280,7 @@ function anchorSettings() {
     if (keep) {
       set = new Date().toISOString();
       localStorage.setItem(anchorKey(), JSON.stringify({ period: p.period, root: p.root, set }));
-    } else if (!sharedOrigin(location)) localStorage.removeItem(anchorKey());
+    }
     await setAnchor({ ...p, set }, keep ? 'remembered' : 'settings');
     location.hash = '#/';
   }, msg);
@@ -396,7 +396,18 @@ function lightClientLine(t) {
 const SLOT_MS = 12_000;
 function headSection() {
   const el = h('section', { class: 'head' }, h('h2', {}, 'Head, not finalized'), h('p', { class: 'todo' }, 'Reading the head…'));
+  let busy = false;
   const fill = async () => {
+    // A slow read is not overtaken by the next tick's: one fill at a time.
+    if (busy) return;
+    busy = true;
+    try {
+      await fillOnce();
+    } finally {
+      busy = false;
+    }
+  };
+  const fillOnce = async () => {
     let r;
     try {
       r = await askx('headBlocks', { count: 10 });
@@ -408,16 +419,17 @@ function headSection() {
     if (r?.error) body.push(h('p', { class: 'warn' }, `The head could not be read: ${r.error.message}`));
     else if (!r?.top) body.push(h('p', { class: 'todo' }, 'No head within the last 8 slots: the head publisher is behind or not running.'));
     else {
+      const which = r.top.blockNumber === null ? `The head of slot ${count(r.top.attestedSlot)}` : `Block ${count(r.top.blockNumber)}`;
       body.push(h('p', { class: 'guess' },
-        `Block ${count(r.top.blockNumber)}, signed by ${r.top.participants} of 512 sync committee members in slot ${count(r.top.slot)}: not finalized, a reorg can still replace these blocks.`));
+        `${which}, signed by ${r.top.participants} of 512 sync committee members in slot ${count(r.top.slot)}: not finalized, a reorg can still replace these blocks.`));
       if (r.headers.length) {
         body.push(table(['Block', 'Hash', 'Age', 'Gas used', 'Base fee', 'Fee recipient'],
           r.headers.map((x) => h('tr', { class: 'unfinal' },
             h('td', {}, blockLink(x.number)), h('td', {}, h('code', {}, short(x.hash))), h('td', {}, age(x.timestamp)),
             h('td', {}, count(x.gasUsed)), h('td', {}, x.baseFeePerGas === null ? '—' : gwei(x.baseFeePerGas)), h('td', {}, addrCell(x.beneficiary)))),
         ));
-        const gap = r.top.blockNumber - r.finalized;
-        if (!r.reaches && r.headers.length < gap) body.push(h('p', { class: 'todo' }, `The newest ${r.headers.length} of the ${count(gap)} blocks above the newest finalized block shown below.`));
+        const gap = r.top.blockNumber === null ? null : r.top.blockNumber - r.finalized;
+        if (!r.reaches && gap !== null && r.headers.length < gap) body.push(h('p', { class: 'todo' }, `The newest ${r.headers.length} of the ${count(gap)} blocks above the newest finalized block shown below.`));
         else if (!r.reaches) body.push(h('p', { class: 'warn' }, 'These do not link down to the newest finalized block shown below: a reorg, or a record not published yet.'));
       }
     }
