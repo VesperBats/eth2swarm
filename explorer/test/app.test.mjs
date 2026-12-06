@@ -600,3 +600,13 @@ test('keep: from a fallback, the fallback comes back unless the kept checkpoint 
   await keepCheckpoint(other, 'now', v.d);
   assert.deepEqual(v.anchors.at(-1), [`5:${shipped.root}`, 'fallback'], 'the kept one is still there: the fallback again');
 });
+
+test('keep: from a fallback, the kept checkpoint itself still not returned: the fallback again', async () => {
+  const shipped = { period: 5, root: `0x${'ef'.repeat(32)}` };
+  const w = keepWorld({ trust: () => Promise.reject(err('Missing', 'lc1 bootstrap:7 is not there')), stored: { ...cp, set: 'then' }, before: { anchor: null, from: 'fallback' } });
+  w.d.shipped = shipped;
+  const r = await keepCheckpoint(cp, 'now', w.d);
+  assert.deepEqual(w.stored, { ...cp, set: 'then' });
+  assert.deepEqual(w.anchors.at(-1), [`5:${shipped.root}`, 'fallback']);
+  assert.match(r.notice, /This visit goes on from the anchor this release ships/);
+});

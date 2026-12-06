@@ -7,7 +7,8 @@
 //   d.newest()           -> generation   the newest anchor change started
 //   d.trust()            -> Promise      the light client's answer for the anchor in use
 //   d.store              {get(), set(v), remove()}   the kept checkpoint (may throw)
-//   d.before             {anchor, from}  the anchor in use before this one
+//   d.before             {anchor, from}  the anchor in use before this one ({null, 'fallback'}
+//                                        while the shipped one stands in for a kept one)
 //   d.shipped            {period, root}  the anchor this release ships
 //
 // A bootstrap record this node did not return may be the node's moment, so a kept
@@ -25,7 +26,8 @@ const same = (a, p) => Boolean(a) && a.period === p.period && a.root === p.root;
 /**
  * Starts from checkpoint `p` and keeps it once that worked. `{outcome, notice}`: `kept`;
  * `refused` (not used: the anchor before comes back, or the shipped one if that was this
- * checkpoint; a kept one leaves the store only when it is broken, never for a record
+ * checkpoint; from a fallback, the fallback, or the shipped anchor as usual once the
+ * kept checkpoint it stood in for is gone; a kept one leaves the store only when it is broken, never for a record
  * this node did not return); `session` (another failure: it holds for this
  * session, nothing stored); `superseded` (another anchor change came meanwhile: nothing
  * done, nothing said).
@@ -76,7 +78,8 @@ export async function keepCheckpoint(p, set, d) {
     if (d.newest() !== back) return superseded;
     let tail = '';
     if (wasInUse) tail += ' The light client started from the anchor this release ships.';
-    if (keptStill && !dropped) tail += broken ? ' It could not be removed from this browser.' : ' It stays kept in this browser, and is tried again on the next visit.';
+    if (fallback && !dropped) tail += ' This visit goes on from the anchor this release ships; the checkpoint kept in this browser is tried again on the next visit.';
+    if (keptStill && !dropped && !fallback) tail += broken ? ' It could not be removed from this browser.' : ' It stays kept in this browser, and is tried again on the next visit.';
     return { outcome: 'refused', notice: `The checkpoint ${cp} was not used${dropped ? ', and is no longer kept in this browser' : ''}: ${why}.${tail}` };
   }
   const back = await d.setAnchor({ ...p, set: null }, 'settings'); // nothing stored for it
