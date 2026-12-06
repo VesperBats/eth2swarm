@@ -382,7 +382,9 @@ export class Chain {
     return this.readers.head(this.e2s, this.src, client, { chainId: this.config.chain, owner: this.config.owners.head, now: this.now() });
   }
 
-  // The newest head block of a walk of the last few minutes, or null.
+  // The newest head block of a walk of the last few minutes, or null. Looser than the 15 s
+  // `#headBlock` reuses a walk for: this only says a block page has a `next`, and following
+  // it reads the head again (a reorg since then: the page says what it finds).
   #recentTip() {
     const w = this.tipWalk;
     if (!w || !this.headReader || w.reader !== this.headReader || this.now() - w.at >= 180) return null;
@@ -410,7 +412,7 @@ export class Chain {
       if (!top || top.blockNumber === null || n > top.blockNumber) return null;
       // A walk that long means blocks1 is far behind: the page waits for it instead.
       if (top.blockNumber - n + 1 > TIP_WALK_MAX) {
-        throw Object.assign(new Error(`block ${n} is more than ${TIP_WALK_MAX} blocks below the head and above the newest finalized block blocks1 has published; it is shown once blocks1 reaches it`), { name: 'Missing' });
+        throw Object.assign(new Error(`block ${n} is above the newest finalized block shown and more than ${TIP_WALK_MAX} blocks below the head; it is shown once it is finalized and published`), { name: 'Missing' });
       }
       const { headers } = await reader.tips(top, top.blockNumber - n + 1, null);
       walk = { reader, top, at: this.now(), headers };
@@ -659,7 +661,7 @@ export class Chain {
     // A replaced chain hands the read on (the worker reads again on the new one); a new
     // source of this chain closed the reader meanwhile: read once more with its new one.
     const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
-    const swapped = () => !retried && this.state1 && state !== this.state1;
+    const swapped = () => !retried && state !== this.state1;
     let r;
     try {
       r = await this.#balance(state, address);

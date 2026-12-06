@@ -293,6 +293,7 @@ function anchorSettings() {
   // A checkpoint kept earlier stays kept under one set for this session: said, with the way out.
   const keptOther = () => {
     const k = app.anchorFrom === 'remembered' ? null : rememberedAnchor();
+    if (k && k.period === a.period && k.root === a.root) return null;
     return k ? h('p', { class: 'muted' }, `A checkpoint of period ${k.period} is still kept in this browser and is used again on the next visit. The button below removes it.`) : null;
   };
   return [
@@ -402,26 +403,31 @@ function lightClientLine(t) {
 const SLOT_MS = 12_000;
 function headSection() {
   const el = h('section', { class: 'head' }, h('h2', {}, 'Head, not finalized'), h('p', { class: 'todo' }, 'Reading the head…'));
+  // One fill at a time, unless one hangs for more than a few slots; then one more at most.
+  // Only the newest fill started draws.
   let busy = 0;
+  let inFlight = 0;
+  let gen = 0;
   const fill = async () => {
-    // A slow read is not overtaken by the next tick's: one fill at a time, unless one hangs
-    // for more than a few slots.
-    if (busy && Date.now() - busy < 4 * SLOT_MS) return;
-    const mine = (busy = Date.now());
+    if (busy && (performance.now() - busy < 4 * SLOT_MS || inFlight >= 2)) return;
+    busy = performance.now();
+    const mine = ++gen;
+    inFlight++;
     try {
-      await fillOnce();
+      await fillOnce(() => mine === gen);
     } finally {
-      if (busy === mine) busy = 0;
+      inFlight--;
+      if (mine === gen) busy = 0;
     }
   };
-  const fillOnce = async () => {
+  const fillOnce = async (newest) => {
     let r;
     try {
       r = await askx('headBlocks', { count: 10 });
     } catch (e) {
       r = { error: e };
     }
-    if (!el.isConnected && fill.started) return;
+    if ((!el.isConnected && fill.started) || !newest()) return;
     const body = [h('h2', {}, 'Head, not finalized')];
     if (r?.error) body.push(h('p', { class: 'warn' }, `The head could not be read: ${r.error.message}`));
     else if (!r?.top) body.push(h('p', { class: 'todo' }, 'No head within the last 8 slots: the head publisher is behind or not running.'));

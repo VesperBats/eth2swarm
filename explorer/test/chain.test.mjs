@@ -694,6 +694,14 @@ test('head blocks: a block above the finalized one has a page from the head, mar
   assert.equal(log.filter((x) => x[0] === 'tips').length, 2, 'a walk that does not hold it is read again');
   await c.block(102);
   assert.equal(log.filter((x) => x[0] === 'tips').length, 2, 'the last walk holds it');
+  // A finalized block page names the head as its newest while the walk is recent.
+  assert.equal((await c.block(99)).newest, 103);
+  // Far below the head: blocks1 shows it once it is there, the walk is not made.
+  top = { ...top, blockNumber: 100 + 300 };
+  c.tipWalk = null;
+  const far = await c.block(102).catch((e) => e);
+  assert.equal(far.name, 'Missing');
+  assert.match(far.message, /more than 256 blocks below the head/);
   // No head within reach (the publisher stalled): the finalized pages only.
   top = null;
   c.tipWalk = null;
@@ -722,4 +730,8 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   assert.equal((await c.balance(addr(0xe))).account, null, 'proved absent');
   assert.deepEqual(await c.balance(addr(0xf)), { block: 90, blockHash: hash(90), outside: true });
   assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).balance(addr(7)), null, 'no state1 named');
+  // A light client replaced during the read: handed on, never answered null.
+  const late = c.balance(addr(7));
+  c.dispose();
+  assert.equal((await late.catch((e) => e)).name, 'Replaced');
 });
