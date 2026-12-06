@@ -92,7 +92,8 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   that upload continues without asking (owner's decision, 2026-12-06), in any
   conversation, on every batch recorded for it. `--from-start` or another batch asks; a
   resume that cannot go on (no record, a recorded batch missing or expired, a refused
-  capacity check) is reported as a failed job. Show the candidates with
+  capacity check) is reported as a failed job and never changed to fit
+  (`--no-capacity-check` only on the owner's word, for a resume they name). Show the candidates with
   their depth, fill, lifetime and current use. Pass the answer as `--batch` and
   `--lower-batch`, never leaving it out: today's tools then fall back to a
   node's "first usable batch".

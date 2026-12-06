@@ -70,7 +70,8 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
    - A top-up is permissionless on chain: anyone holding the batch ID can extend it. So
      record the ID of every batch an index uses, lower batches included, in the PR
      description or issue body of the work item, each with its role (permanent or lower)
-     and the uploads it serves.
+     and the uploads it serves (each named by its export directory, or `addr-import`'s
+     state file, and its node).
    - Do not rely on the tools to record them. `addr-upload`'s progress file keeps the
      permanent batch and, as of its last save, every batch an upload of the directory
      stamped with (earlier `--from-start` runs included, unless the file was unreadable or
@@ -96,11 +97,11 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
      (no record of its batches, a recorded batch the node does not hold or that has
      expired, the permanent one included, a capacity check that refuses) does not start
      and is not changed to fit (no batch left out, none added, no `--no-capacity-check`,
-     whatever the tool's message suggests; its count can be an upper bound, and only the
-     owner overrides it, for a named resume): it is reported to the owner at once as a
-     failed job (`long-jobs.md`), naming the upload and what stopped it (the batch or
-     record that is missing and where it was looked for, or the capacity check's
-     message).
+     whatever the tool's message suggests: the capacity check's count can be an upper
+     bound, and only the owner overrides a refusal, for a resume they name). It is
+     reported to the owner at once as a failed job (`long-jobs.md`), naming the upload and
+     what stopped it (the batch or record that is missing and where it was looked for, or
+     the capacity check's message).
    - Apart from such a resume, it is never inferred from an earlier conversation, a
      standing instruction or a comment on GitHub.
 5. **Immutable batches only, everywhere, bee-factory included.** A mutable batch whose
