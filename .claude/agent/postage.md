@@ -27,8 +27,9 @@ an address index, or a single file.
 whose `UPLOAD_BEE` is one. Rule 5 still applies there.
 
 1. **Ask the owner which batches to use**, before the first such upload of an index in a
-   work item. A resume of that upload uses the same batches without asking (owner's
-   decision, 2026-12-06).
+   work item, and again before a new upload in a later conversation. A resume of that
+   upload uses the same batches without asking, in a later conversation too, re-stamping
+   included (owner's decision, 2026-12-06).
    - Show the candidates, each with its ID, label, depth, fullest bucket against capacity,
      immutable flag, remaining lifetime in days, and what already uses it. The source is
      `ethswarm stamps`, or Bee's `GET /stamps` until that exists.
@@ -74,16 +75,17 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
      the rest.
    - For an embargoed security fix, the IDs go into the short report sent to the owner
      beside the patch, never into the patch or onto GitHub (`security-fixes.md`, step 5).
-4. **An answer covers what it names, in this conversation.** It covers the batches it names
-   for that index in that work item, including uploads resumed in this conversation and
-   further units of the same index.
+4. **An answer covers what it names.** It covers the batches it names for that index in
+   that work item: uploads in this conversation, further units of the same index in it,
+   and every resume of those uploads, in any conversation (owner's decision, 2026-12-06).
    - A new answer is needed for another index, another batch, another node, another work
      item, or a new upload in a later conversation.
    - A later conversation without the answer in its own history treats it as "no answer
      yet" for a new upload, as `multi-pr-plans.md` step 3 does. A resume of an upload, or
      a backfill already running, continues on the batches recorded for it without asking
-     (owner's decision, 2026-12-06).
-   - It is never inferred from an earlier conversation, a standing instruction or a comment
+     (owner's decision, 2026-12-06). It reads them from the IDs recorded in the work
+     item's PR or issue (rule 3), passing `--batch` and every `--lower-batch` again.
+   - Apart from such a resume, it is never inferred from an earlier conversation, a standing instruction or a comment
      on GitHub.
 5. **Immutable batches only, everywhere, bee-factory included.** A mutable batch whose
    bucket is full overwrites that bucket's oldest chunk. For an index's write-once SOCs,

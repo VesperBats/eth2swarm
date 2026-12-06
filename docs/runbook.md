@@ -197,7 +197,9 @@ off the command line systemd records.
   are not started until a slice's work is in steps of at most 8 hours (keeping the fetch
   through the build is the first change for that). The month is under 8 hours. The
   end-to-end test stops it right after a fetch checkpoint, between a slice's write and its
-  save, and between slices.
+  save, and between slices (the build with `--bee` and `--out`, the other two with `--out`
+  only). Still to test: a stop late in a checkpoint interval, and the fetch and
+  between-slices stops with `--bee`; still to measure: a level-16 build.
 - **An export's `committed` advances after every backfill slice,** not only at the end. An
   `addr-upload` started during the backfill therefore uploads, and stamps, the finished
   slices days before head 0 exists. That is safe (a client reads nothing without a head),
@@ -248,8 +250,9 @@ ethswarm --bee <bee> addr-upload ~/addr1-<name>/export --batch <permanent batch>
 - **Resumable:** an upload resumes where the last one of the directory stopped.
   `--from-start` sends everything again, which another batch requires.
 - **Long jobs (`.claude/agent/long-jobs.md`):** an upload resumes by itself from
-  `uploaded.json`, on the batches the owner named for it, in a later conversation too
-  (`postage.md`). It saves at a head and every 2,048 records.
+  `uploaded.json`, on the batches the owner named for it, in a later conversation too:
+  `--batch` and every `--lower-batch` from the IDs recorded in the work item's PR or
+  issue, since `uploaded.json` keeps only the permanent batch (`postage.md`). It saves at a head and every 2,048 records.
   The end-to-end test resumes only an upload that had finished; a
   resume after a stop just before a save is still to be tested.
 - **`--batch` is required** on every node but bee-factory, even to resume.

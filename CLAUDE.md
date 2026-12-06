@@ -88,7 +88,8 @@ every Bee node except the local bee-factory. To tell, ask the node the command
 talks to: `GET /wallet` reports `chainID` 1337 there. Any other value, or no
 answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
 - **Ask the owner which batches to use**, before the first upload of an index in
-  a work item. A resume of that upload uses the same batches without asking (owner's
+  a work item, and again before a new upload in a later conversation. A resume of
+  that upload uses the same batches without asking, in any conversation (owner's
   decision, 2026-12-06). Show the candidates with
   their depth, fill, lifetime and current use. Pass the answer as `--batch` and
   `--lower-batch`, never leaving it out: today's tools then fall back to a
@@ -101,7 +102,9 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   with the immutable flag named. Record every batch ID an index uses in the work
   item's PR or issue.
 - **An answer covers what it names**: those batches for that index in that work
-  item, in this conversation, never inferred from an earlier one.
+  item, in this conversation, and every resume of those uploads in any conversation
+  (from the IDs recorded in the PR or issue); otherwise never inferred from an
+  earlier one.
 
 Mutable batches are refused everywhere, bee-factory included.
 
