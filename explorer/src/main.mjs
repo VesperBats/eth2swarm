@@ -8,8 +8,8 @@ import { parseRoute, parseAnchor, href, classifySearch } from './routes.mjs';
 import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, LOCAL_NODE } from './node.mjs';
 import { isFreedom, serveFreedom } from './freedom.mjs';
 import { h, clear } from './dom.mjs';
-import { keepCheckpoint, brokenWhy } from './keep.mjs';
-import { age, count, eth, gwei, progressText, roleNames, short, TX_ROLES, verdict, MISMATCH, anchorBroken, anchorRefused } from './format.mjs';
+import { keepCheckpoint, checkKept } from './keep.mjs';
+import { age, count, eth, gwei, progressText, roleNames, short, TX_ROLES, verdict, MISMATCH } from './format.mjs';
 
 const app = {
   config: null,
@@ -248,11 +248,6 @@ function rememberedAnchor() {
   }
 }
 
-/** `setAnchor`, answering whether it is still the newest change once it is done. */
-async function changeAnchor(a, from) {
-  return (await setAnchor(a, from)) === app.anchorGen;
-}
-
 /**
  * Starts the light client over from `a` (null: the shipped anchor); `from` as
  * `app.anchorFrom`. Answers this change's generation, bumped at once, before the worker
@@ -275,6 +270,7 @@ function anchorSettings() {
     link: 'from a link, for this session',
     settings: 'set here, for this session',
     remembered: `set here and kept in this browser${app.anchor?.set ? ` since ${app.anchor.set.slice(0, 10)}` : ''}`,
+    fallback: 'shipped with this release, for this visit: the bootstrap of the checkpoint kept in this browser was not returned',
   }[app.anchorFrom] ?? 'shipped with this release';
   const input = h('input', { type: 'text', placeholder: `${app.config.anchor.period}:0x…`, size: 76, spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Checkpoint, period:root' });
   const msg = h('p', { class: 'warn', 'aria-live': 'polite' });
@@ -349,6 +345,7 @@ function anchorSettings() {
           remove: () => storage()?.removeItem(anchorKey()),
         },
         before: { anchor: app.anchor, from: app.anchorFrom },
+        shipped: app.config.anchor,
       });
     } finally {
       if (app.keeping === mine) app.keeping = null;
@@ -866,23 +863,23 @@ async function start() {
     const kept = rememberedAnchor();
     if (kept) {
       const gen = await setAnchor(kept, 'remembered');
-      // A kept checkpoint gone past the bound, or whose bootstrap no longer matches: the
-      // shipped anchor, as on a returning visit whose stored state is too old (the plan,
-      // *The light client*), and the page says so. One whose bootstrap this node did not
-      // return may be the node's moment: it stays in use (the light client tries again
-      // after a minute), and the page says where the way back is. Checked beside the
-      // first render.
-      ask('trust', {}).then(() => null, (e) => e).then(async (e) => {
-        if (!anchorRefused(e) || app.anchorGen !== gen) return; // another anchor set meanwhile
-        if (!anchorBroken(e)) {
-          app.notice = `This node did not return the bootstrap record of the checkpoint kept in this browser (period ${kept.period}). The light client tries again in a minute; the settings lead back to the anchor this release ships.`;
-          return void render();
-        }
-        storage()?.removeItem(anchorKey());
-        if (!(await changeAnchor(null, null))) return;
-        app.notice = `The checkpoint kept in this browser (period ${kept.period}) was removed, because ${brokenWhy(e)}: the light client started from the anchor this release ships.`;
-        render();
-      }).catch((e) => console.error(e));
+      // A kept checkpoint gone past the bound, or whose bootstrap no longer matches, leaves
+      // the store, as a returning visit's stored state too old does (the plan, *The light
+      // client*); one whose bootstrap this node did not return stays kept, and this visit
+      // goes on from the shipped anchor (keep.mjs, `checkKept`). Beside the first render.
+      ask('trust', {}).then(() => null, (e) => e)
+        .then((e) => checkKept(kept, gen, e, {
+          setAnchor,
+          newest: () => app.anchorGen,
+          store: { remove: () => storage()?.removeItem(anchorKey()) },
+          shipped: app.config.anchor,
+        }))
+        .then((r) => {
+          if (!r.notice) return;
+          app.notice = r.notice;
+          render();
+        })
+        .catch((e) => console.error(e));
     }
     app.ready = true;
     // One finality record per epoch (6.4 minutes): the worker reads at most that often. The

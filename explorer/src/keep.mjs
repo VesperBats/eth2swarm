@@ -8,6 +8,12 @@
 //   d.trust()            -> Promise      the light client's answer for the anchor in use
 //   d.store              {get(), set(v), remove()}   the kept checkpoint (may throw)
 //   d.before             {anchor, from}  the anchor in use before this one
+//   d.shipped            {period, root}  the anchor this release ships
+//
+// A bootstrap record this node did not return may be the node's moment, so a kept
+// checkpoint stays kept then; the visit goes on from the shipped anchor as a session one
+// ('fallback'), which stores no state over the kept checkpoint's. A broken one (past the
+// bound, or a bootstrap that does not match) leaves the store.
 
 import { anchorBroken, anchorRefused } from './format.mjs';
 
@@ -40,10 +46,9 @@ export async function keepCheckpoint(p, set, d) {
   }
   const cp = `${p.period}:${p.root}`;
   if (e && anchorRefused(e)) {
-    const why = e.name === 'Missing' ? 'this node did not return its bootstrap record' : brokenWhy(e);
+    const broken = anchorBroken(e);
+    const why = broken ? brokenWhy(e) : 'this node did not return its bootstrap record';
     const wasInUse = same(d.before.anchor, p);
-    // Kept earlier and broken now (not a record this node did not return): it would fail
-    // the next visit too.
     let dropped = false;
     let keptStill = false;
     try {
@@ -51,7 +56,7 @@ export async function keepCheckpoint(p, set, d) {
     } catch {
       // a store that cannot be read keeps nothing
     }
-    if (anchorBroken(e) && keptStill) {
+    if (broken && keptStill) {
       try {
         d.store.remove();
         dropped = true;
@@ -59,17 +64,42 @@ export async function keepCheckpoint(p, set, d) {
         // a store that cannot be written keeps it: said below
       }
     }
-    const back = await d.setAnchor(wasInUse ? null : d.before.anchor, wasInUse ? null : d.before.from);
+    // The anchor before comes back, unless it was this one: then the shipped one, for this
+    // visit only while this one stays kept.
+    const [a, from] = !wasInUse ? [d.before.anchor, d.before.from] : !broken && keptStill ? [d.shipped, 'fallback'] : [null, null];
+    const back = await d.setAnchor(a, from);
     if (d.newest() !== back) return superseded;
-    return {
-      outcome: 'refused',
-      notice: `The checkpoint ${cp} was not used${dropped ? ', and is no longer kept in this browser' : ''}: ${why}.` +
-        (wasInUse ? ' The light client started from the anchor this release ships.' : '') +
-        (!dropped && keptStill ? ' It stays kept in this browser, and is tried again on the next visit.' : ''),
-    };
+    let tail = '';
+    if (wasInUse) tail += ' The light client started from the anchor this release ships.';
+    if (keptStill && !dropped) tail += broken ? ' It could not be removed from this browser.' : ' It stays kept in this browser, and is tried again on the next visit.';
+    return { outcome: 'refused', notice: `The checkpoint ${cp} was not used${dropped ? ', and is no longer kept in this browser' : ''}: ${why}.${tail}` };
   }
   const back = await d.setAnchor({ ...p, set: null }, 'settings'); // nothing stored for it
   if (d.newest() !== back) return superseded;
   const reason = e ? `the light client could not start from it yet (${failed.message || failed.name})` : `the browser refused to store it (${failed.message || failed.name})`;
   return { outcome: 'session', notice: `The checkpoint ${cp} was not kept in this browser: ${reason}. It holds for this session; "Use and keep" can be tried again.` };
+}
+
+/**
+ * At start, the kept checkpoint `kept` in use (`gen`, its change's generation), once the
+ * light client answered `e` (null: it started). `{outcome, notice}`: `ok`; `removed` (broken:
+ * it leaves the store, the shipped anchor is used); `fallback` (its bootstrap not returned:
+ * the shipped anchor for this visit, still kept); `superseded`.
+ */
+export async function checkKept(kept, gen, e, d) {
+  if (!e || !anchorRefused(e)) return { outcome: 'ok', notice: null };
+  if (d.newest() !== gen) return { outcome: 'superseded', notice: null };
+  const broken = anchorBroken(e);
+  if (broken) {
+    try {
+      d.store.remove();
+    } catch {
+      // nothing to remove where nothing can be stored
+    }
+  }
+  const back = await d.setAnchor(broken ? null : d.shipped, broken ? null : 'fallback');
+  if (d.newest() !== back) return { outcome: 'superseded', notice: null };
+  return broken
+    ? { outcome: 'removed', notice: `The checkpoint kept in this browser (period ${kept.period}) was removed, because ${brokenWhy(e)}: the light client started from the anchor this release ships.` }
+    : { outcome: 'fallback', notice: `This node did not return the bootstrap record of the checkpoint kept in this browser (period ${kept.period}), so this visit goes on from the anchor this release ships. The checkpoint stays kept, and is tried again on the next visit.` };
 }

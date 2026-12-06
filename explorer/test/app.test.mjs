@@ -10,7 +10,7 @@ import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, GATEWAY } fro
 import { ReadQueue, readCapped, TooLarge, CAP } from '../src/queue.mjs';
 import { httpSource, freedomSource, NodeError, RateLimited, Unavailable } from '../src/transport.mjs';
 import { freedomCaller, serveFreedom } from '../src/freedom.mjs';
-import { keepCheckpoint } from '../src/keep.mjs';
+import { keepCheckpoint, checkKept } from '../src/keep.mjs';
 
 const H = '0x' + 'ab'.repeat(32);
 const A = '0x' + 'Cd'.repeat(20);
@@ -536,9 +536,53 @@ test('keep: a broken checkpoint kept earlier leaves the store, whatever is in us
   assert.deepEqual(m.stored, { ...cp, set: 'then' });
   // The same, for the checkpoint in use: the shipped anchor for now, still kept.
   const u = keepWorld({ trust: () => Promise.reject(err('Missing', 'lc1 bootstrap:7 is not there')), stored: { ...cp, set: 'then' }, before: { anchor: cp, from: 'remembered' } });
+  u.d.shipped = other;
   const ru = await keepCheckpoint(cp, 'now', u.d);
   assert.deepEqual(u.stored, { ...cp, set: 'then' });
   assert.doesNotMatch(ru.notice, /no longer kept/);
   assert.match(ru.notice, /anchor this release ships.*stays kept/);
-  assert.deepEqual(u.anchors.at(-1), [null, null]);
+  assert.deepEqual(u.anchors.at(-1), [`6:${other.root}`, 'fallback']);
+});
+
+test('keep: a bootstrap not returned for the kept checkpoint in use: the shipped anchor for this visit', async () => {
+  const shipped = { period: 5, root: `0x${'ef'.repeat(32)}` };
+  const w = keepWorld({ trust: () => Promise.reject(err('Missing', 'lc1 bootstrap:7 is not there')), stored: { ...cp, set: 'then' }, before: { anchor: cp, from: 'remembered' } });
+  w.d.shipped = shipped;
+  const r = await keepCheckpoint(cp, 'now', w.d);
+  assert.deepEqual(w.anchors.at(-1), [`5:${shipped.root}`, 'fallback'], 'a session one: no state stored over the kept one');
+  assert.match(r.notice, /stays kept/);
+  // A broken one whose removal fails is not said to be tried again.
+  const b = keepWorld({ trust: () => Promise.reject(err('Stale', 'too old')), stored: { ...cp, set: 'then' }, before: { anchor: cp, from: 'remembered' } });
+  b.d.store.remove = () => {
+    throw new Error('refused');
+  };
+  const rb = await keepCheckpoint(cp, 'now', b.d);
+  assert.match(rb.notice, /could not be removed/);
+  assert.doesNotMatch(rb.notice, /tried again/);
+});
+
+test('start: a kept checkpoint broken leaves the store; one whose bootstrap is not returned stays, for the next visit', async () => {
+  const shipped = { period: 5, root: `0x${'ef'.repeat(32)}` };
+  const world = () => {
+    const w = keepWorld({ stored: { ...cp, set: 'then' } });
+    w.d.shipped = shipped;
+    return w;
+  };
+  const a = world();
+  assert.equal((await checkKept(cp, a.gen, null, a.d)).outcome, 'ok');
+  const b = world();
+  const rb = await checkKept(cp, b.gen, err('Stale', 'too old'), b.d);
+  assert.equal(rb.outcome, 'removed');
+  assert.equal(b.stored, null);
+  assert.deepEqual(b.anchors.at(-1), [null, null]);
+  const c = world();
+  const rc = await checkKept(cp, c.gen, err('Missing', 'lc1 bootstrap:7 is not there'), c.d);
+  assert.equal(rc.outcome, 'fallback');
+  assert.deepEqual(c.stored, { ...cp, set: 'then' });
+  assert.deepEqual(c.anchors.at(-1), [`5:${shipped.root}`, 'fallback']);
+  const d = world();
+  assert.equal((await checkKept(cp, d.gen, err('Unavailable', 'node down'), d.d)).outcome, 'ok', 'another failure: nothing changes');
+  const e = world();
+  assert.equal((await checkKept(cp, e.gen - 1, err('Stale', 'too old'), e.d)).outcome, 'superseded');
+  assert.deepEqual(e.stored, { ...cp, set: 'then' });
 });
