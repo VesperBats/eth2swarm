@@ -227,8 +227,9 @@ function linkPrompts(route) {
 // another period. Not a record not returned or a chunk that does not verify, which may be
 // the node's moment. `anchorRefused`, for a checkpoint about to be kept, also counts a
 // bootstrap not returned: it is not kept then, and the user can try again.
-const anchorBroken = (e) => e?.name === 'Stale' || /the bootstrap is for block|bootstrap of period \d+ is for a block in period/.test(e?.message ?? '');
-const anchorRefused = (e) => anchorBroken(e) || (e?.name === 'Missing' && /bootstrap/.test(e.message ?? ''));
+const MISMATCH = /the bootstrap is for block|the bootstrap of 0x[0-9a-f]+ does not verify|bootstrap of period \d+ is for a block in period/i;
+const anchorBroken = (e) => e?.name === 'Stale' || MISMATCH.test(e?.message ?? '');
+const anchorRefused = (e) => anchorBroken(e) || (e?.name === 'Missing' && /lc1 bootstrap:\d+ is not there/.test(e.message ?? ''));
 // Why, in a few words, for a notice (explain()'s text advises what the notice has done).
 const brokenWhy = (e) => (e?.name === 'Stale' ? 'it is older than the bound the light client starts from' : 'its bootstrap record does not match it');
 
@@ -406,9 +407,10 @@ function explain(e) {
   if (app.anchor && /bootstrap/.test(e.message ?? '')) {
     const p = app.anchor.period;
     // The module's message names the published root: not shown, so it is not pasted back in
-    // in place of one from a source the user trusts.
-    if (e.name === 'VerifyError') return out(`The checkpoint you set does not match the bootstrap published for period ${p}: that record is for another block. Check its root with a source you trust, or go back to the shipped anchor in the settings.`);
-    if (e.name === 'Missing') return out(`No bootstrap is published for period ${p}, the period of the checkpoint you set: ${e.message}. Set one of another period, or go back to the shipped anchor in the settings.`);
+    // in place of one from a source the user trusts. A chunk that does not verify is the
+    // node's, below.
+    if (MISMATCH.test(e.message ?? '')) return out(`The checkpoint you set does not match the bootstrap published for period ${p}: that record is for another block, or does not verify for this root. Check its root and period with a source you trust, or go back to the shipped anchor in the settings.`);
+    if (e.name === 'Missing' && /lc1 bootstrap:\d+ is not there/.test(e.message ?? '')) return out(`No bootstrap is published for period ${p}, the period of the checkpoint you set: ${e.message}. Set one of another period, or go back to the shipped anchor in the settings.`);
   }
   if (app.anchor && e.name === 'Stale') {
     return out(`${e.message}. The checkpoint you set (period ${app.anchor.period}) is too old: set a newer one, or go back to the shipped anchor in the settings.`);
