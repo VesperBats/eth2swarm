@@ -539,7 +539,7 @@ export class Chain {
       } catch (e) {
         if (e?.name !== 'OutOfWindow') throw e;
         // A head block (not final): the transaction at the position, checked against it.
-        const t = this.headReader && this.head?.trusted.number < hint.block ? await this.#headBlock(hint.block).catch((e) => (e?.name === 'BelowHead' ? null : Promise.reject(e))) : null;
+        const t = this.headReader && this.head?.trusted.number < hint.block ? await this.#headBlock(hint.block).catch((err) => (err?.name === 'BelowHead' ? null : Promise.reject(err))) : null;
         const tx = t?.body.transactions[hint.index];
         if (tx && tx.hash === hash) return { tx: this.#txOut(tx, t.receipts[hint.index]), header: this.#headerOut(t.header), hintWrong, unfinal: t.top };
         const firstBlock = await this.#firstBlock();
