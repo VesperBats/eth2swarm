@@ -8,16 +8,47 @@ const ROOT = /^0x[0-9a-fA-F]{64}$/;
 const OWNER = /^0x[0-9a-fA-F]{40}$/;
 
 /** The datasets whose owners the app reads with. */
-export const DATASETS = ['blocks1', 'tx1', 'addr1', 'lc1', 'state1'];
+// `head`: the publisher of the head (docs/explorer-live.md, *Head blocks*): lc1's optimistic
+// records and blocks1's tip records, under the live datasets' owner.
+export const DATASETS = ['blocks1', 'tx1', 'addr1', 'lc1', 'state1', 'head'];
+
+/**
+ * The datasets whose owner may be a list of segments (docs/explorer-live.md, *Datasets as
+ * segments*): an ended dataset, then the live one that continues it under another key.
+ */
+export const SEGMENTED = ['blocks1', 'tx1', 'addr1'];
+
+// `[{owner, first, last?}]`, oldest first: each but the newest ends (`last`), and each starts
+// past the one before it. Only the newest may leave `last` out (open).
+function parseSegments(k, list) {
+  if (!list.length) throw new Error(`config: ${k}: no segments`);
+  const out = [];
+  list.forEach((g, i) => {
+    if (typeof g !== 'object' || g === null || !OWNER.test(g.owner ?? '')) throw new Error(`config: ${k} segment ${i}: an owner address is needed`);
+    if (!Number.isSafeInteger(g.first) || g.first < 0) throw new Error(`config: ${k} segment ${i}: first is not a block number`);
+    const newest = i === list.length - 1;
+    if (g.last !== undefined && g.last !== null && (!Number.isSafeInteger(g.last) || g.last < g.first)) throw new Error(`config: ${k} segment ${i}: last is not a block number at or above first`);
+    if (!newest && (g.last === undefined || g.last === null)) throw new Error(`config: ${k} segment ${i}: only the newest segment may be open`);
+    if (i > 0 && g.first <= out[i - 1].last) throw new Error(`config: ${k} segment ${i}: starts at or below the end of the one before`);
+    out.push({ owner: g.owner.toLowerCase(), first: g.first, last: g.last ?? null });
+  });
+  return out;
+}
 
 /**
  * The config in `text` (the JSON of `<script id="e2s-config">`), checked:
- * `{chain, anchor: {period, root}, owners: {<dataset>: hex | null}, release, node}`.
- * An owner left out or null is a dataset not published yet. `node`, optional, is the data
- * node of a test build (a bee-factory's Bee API, `explorer/configs/`): it comes before the
- * public gateway, which holds none of a test build's data. Throws on anything else.
+ * `{chain, anchor: {period, root}, owners: {<dataset>: hex | null}, segments, release, node}`.
+ * An owner left out or null is a dataset not published yet. blocks1, tx1 and addr1 may name
+ * a list of segments instead (`SEGMENTED`): `segments.<dataset>` is that list, oldest first
+ * (one open segment for a single owner, none for no owner), and `owners.<dataset>` the newest
+ * segment's owner. `node`, optional, is the data
+ * node of a test build (a bee-factory's Bee API, `explorer/configs/`): it comes before
+ * Freedom's node and the public gateway, which hold none of a test build's data. A `node`
+ * that is a path (`/swarm`) is on the page's own origin, resolved against `base` (the
+ * page's URL): a demo behind a proxy that serves the app and the node's reads together.
+ * Throws on anything else.
  */
-export function parseConfig(text) {
+export function parseConfig(text, base = globalThis.location?.href) {
   let c;
   try {
     c = JSON.parse(text);
@@ -31,15 +62,33 @@ export function parseConfig(text) {
     throw new Error('config: the anchor needs a period and a 32-byte root');
   }
   const owners = {};
+  const segments = {};
   for (const [k, v] of Object.entries(c.owners ?? {})) {
     if (!DATASETS.includes(k)) throw new Error(`config: unknown dataset ${k}`);
-    if (v !== null && !OWNER.test(v)) throw new Error(`config: the ${k} owner is not an address: ${v}`);
+    if (k === 'state1' && v && typeof v === 'object' && !Array.isArray(v)) {
+      // `{owner, nibble}`: a base that is a part, holding the keys whose first nibble is `nibble`.
+      if (!OWNER.test(v.owner ?? '')) throw new Error(`config: the state1 owner is not an address: ${v.owner}`);
+      if (v.nibble !== undefined && v.nibble !== null && !(Number.isInteger(v.nibble) && v.nibble >= 0 && v.nibble < 16)) throw new Error(`config: state1 nibble ${v.nibble}: 0 to 15`);
+    } else if (Array.isArray(v)) {
+      if (!SEGMENTED.includes(k)) throw new Error(`config: ${k} takes one owner, not segments`);
+      segments[k] = parseSegments(k, v);
+    } else if (v !== null && v !== undefined) {
+      if (!OWNER.test(v)) throw new Error(`config: the ${k} owner is not an address: ${v}`);
+      if (SEGMENTED.includes(k)) segments[k] = [{ owner: v.toLowerCase(), first: null, last: null }];
+    }
   }
-  for (const d of DATASETS) owners[d] = c.owners?.[d] ? c.owners[d].toLowerCase() : null;
+  // `owners`: the newest segment's owner, the one the head is read from.
+  for (const d of DATASETS) {
+    const v = c.owners?.[d];
+    owners[d] = Array.isArray(v) ? (segments[d].at(-1)?.owner ?? null) : v && typeof v === 'object' ? v.owner.toLowerCase() : v ? v.toLowerCase() : null;
+    if (SEGMENTED.includes(d) && !segments[d]) segments[d] = [];
+  }
   if (c.release !== undefined && typeof c.release !== 'string') throw new Error('config: release is not a string');
   let node = null;
   if (c.node !== undefined && c.node !== null) {
-    const p = parseNodeUrl(c.node);
+    const path = typeof c.node === 'string' && c.node.startsWith('/') && !c.node.startsWith('//');
+    if (path && !base) throw new Error('config: node: a path needs the page\'s URL');
+    const p = parseNodeUrl(path ? new URL(c.node, base).href : c.node);
     if (p.error) throw new Error(`config: node: ${p.error}`);
     node = p.url;
   }
@@ -47,6 +96,9 @@ export function parseConfig(text) {
     chain: c.chain,
     anchor: { period: a.period, root: a.root.toLowerCase() },
     owners,
+    segments,
+    // state1's part (0 to 15), or null for a whole base.
+    state1Nibble: c.owners?.state1 && typeof c.owners.state1 === 'object' ? (c.owners.state1.nibble ?? null) : null,
     release: c.release ?? null,
     node,
   };

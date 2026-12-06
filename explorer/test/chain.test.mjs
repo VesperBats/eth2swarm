@@ -4,8 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { Chain, NoDataset, BLOCK_CACHE } from '../src/chain.mjs';
-import { eip55, units, eth, gwei, short, count, age, progressText, duration } from '../src/format.mjs';
+import { Chain, NoDataset, BLOCK_CACHE, detectRoles } from '../src/chain.mjs';
+import { eip55, units, eth, gwei, short, count, age, progressText, duration, roleNames, verdict } from '../src/format.mjs';
 
 // keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
 // minimal keccak-f[1600] for the test.
@@ -116,15 +116,27 @@ function readers({ stale = 0, log = [], gate = null, ended = false, missing = nu
       return null;
     }
   }
+  class Addr1 {
+    async head(n) { log.push(['addr1 head', n]); return { firstBlock: 40, lastBlock: 127 }; }
+    async entries(address, head, { before, limit }) {
+      log.push(['entries', address, before, limit]);
+      return { entries: [{ block: 120, slot: 1, roles: 1 }, { block: 95, slot: 2, roles: 0x21 }, { block: 80, slot: 0, roles: 0x40 }, { block: 45, slot: 1, roles: 2 }], firstBlock: 40, roles: 0xff, more: true };
+    }
+    verify(address, entry, { header, body, receipts }) {
+      log.push(['verify', entry.block, header.number, body.transactions.length, Array.isArray(receipts.receipts)]);
+      return { roles: entry.roles, verifiedRoles: entry.roles & ~0x20, undecided: 0, txHash: entry.slot ? txHash(entry.block, entry.slot - 1) : undefined, trace: Boolean(entry.roles & 0x20) };
+    }
+  }
   return {
     Blocks1,
     Tx1,
+    Addr1,
     checkSummaries: async () => ({ blockSummaryRoots: ['roots'] }),
   };
 }
 
 const e2s = { keccak256: keccak256, chain: () => ({ genesisTime: 0, secondsPerSlot: 12, slotsPerEpoch: 32, slotsPerPeriod: 8192 }) };
-const config = { chain: 1, owners: { blocks1: addr(0xb1), tx1: addr(0x71), lc1: addr(0x1c) } };
+const config = { chain: 1, owners: { blocks1: addr(0xb1), tx1: addr(0x71), addr1: addr(0xad), lc1: addr(0x1c) } };
 function trust(F = 100) {
   let epoch = 7;
   return {
@@ -466,4 +478,248 @@ test('reads during a progress check share it', async () => {
   open();
   await Promise.all([a, b]);
   assert.equal(log.filter((x) => x[0] === 'published').length, 2, 'the first check and one shared');
+});
+
+test('the address page: claims at once, each checked against its verified block', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log }) });
+  const a = await c.addressEntries(addr(7), { before: { block: 130, slot: 0 }, limit: 4 });
+  assert.deepEqual(a.entries.map((e) => [e.block, e.state]), [[120, 'above'], [95, 'claim'], [80, 'claim'], [45, 'outside']]);
+  assert.deepEqual([a.more, a.indexFirst, a.blocksFirst, a.trustedNumber], [true, 40, 50, 100]);
+  assert.deepEqual(log.find((x) => x[0] === 'addr1 head'), ['addr1 head', 100]);
+  assert.deepEqual(log.find((x) => x[0] === 'entries'), ['entries', addr(7), { block: 130, slot: 0 }, 4]);
+  const v = await c.verifyEntry(addr(7), a.entries[1]);
+  assert.deepEqual(v, { block: 95, slot: 2, roles: 0x21, verifiedRoles: 1, undecided: 0, txHash: txHash(95, 1), trace: true });
+  assert.deepEqual(log.find((x) => x[0] === 'verify'), ['verify', 95, 95, 2, true], 'the verified block with its receipts answer');
+  assert.equal((await c.verifyEntry(addr(7), a.entries[2])).txHash, null);
+  await c.addressEntries(addr(8));
+  assert.equal(log.filter((x) => x[0] === 'addr1 head').length, 1, 'one addr1 head per epoch');
+  const none = new Chain({ e2s, src: {}, config: { chain: 1, owners: { ...config.owners, addr1: null } }, trust: trust(), readers: readers() });
+  await assert.rejects(none.addressEntries(addr(7)), NoDataset);
+});
+
+test('role names and verdicts', () => {
+  assert.equal(roleNames(0x83), 'from, to, authorization');
+  assert.deepEqual(verdict({ roles: 0x01, verifiedRoles: 0x01, undecided: 0 }), { ok: true, text: 'verified' });
+  assert.deepEqual(verdict({ roles: 0x21, verifiedRoles: 0x01, undecided: 0 }), { ok: true, text: "verified; trace: the importer's claim" });
+  assert.equal(verdict({ roles: 0x03, verifiedRoles: 0x01, undecided: 0 }).ok, false);
+  assert.match(verdict({ roles: 0x03, verifiedRoles: 0x01, undecided: 0 }).text, /does not show it as to/);
+  assert.deepEqual(verdict({ roles: 0x05, verifiedRoles: 0x01, undecided: 0x04 }), { ok: true, text: 'verified; log emitter not checked' });
+});
+
+test('roles shown by a verified block, until addr1 verifies them itself', () => {
+  const b = { header: header(80), body: body(80), receipts: receipts(80) };
+  b.receipts[0].logs = [{ address: addr(4), topics: [], data: '0x' }];
+  const d = (a, slot, roles) => detectRoles(a, { block: 80, slot, roles }, b);
+  assert.deepEqual(d(addr(1), 1, 0x01), { roles: 1, verifiedRoles: 1, undecided: 0, txHash: txHash(80, 0), trace: false });
+  assert.equal(d(addr(2), 1, 0x02).verifiedRoles, 2);
+  assert.equal(d(addr(9), 2, 0x22).verifiedRoles, 2, 'a creation: the created contract is its to');
+  assert.equal(d(addr(4), 1, 0x04).verifiedRoles, 4, 'a log emitter');
+  assert.deepEqual([d(addr(4), 1, 0x0c).verifiedRoles, d(addr(4), 1, 0x0c).undecided], [4, 8], 'a topic is left undecided');
+  assert.equal(d(addr(0xfee), 0, 0x40).verifiedRoles, 0x40, 'the fee recipient');
+  assert.equal(d(addr(3), 0, 0x40).verifiedRoles, 0x40, 'a withdrawal');
+  assert.equal(d(addr(5), 1, 0x01).verifiedRoles, 0, 'a wrong claim');
+  assert.equal(d(addr(5), 3, 0x01).txHash, null, 'no such transaction');
+});
+
+// An ended dataset (blocks 50 to 90) and the live one that continues it (91 on), under
+// two owners (docs/explorer-live.md, *Datasets as segments*).
+function segmentReaders(log) {
+  const OLD = addr(0xb0);
+  const ranges = { [OLD]: [50, 90], [addr(0xb1)]: [91, 100] };
+  class Blocks1 {
+    constructor(e2s, src, { owner }) { this.owner = owner; this.range = ranges[owner]; }
+    async trust() {
+      log.push(['trust', this.owner]);
+      if (this.owner === OLD) throw new Error('the ended segment is not searched for a head');
+      return { trusted: { reader: this, number: 100, hash: hash(100), summaries() {}, drop: () => log.push(['drop', this.owner]) }, behind: false, ended: false };
+    }
+    async _ended(summaries) {
+      log.push(['ended', this.owner, summaries]);
+      return { reader: this, number: 90, hash: hash(90), summaries() {}, drop: () => log.push(['drop', this.owner]) };
+    }
+    async origin() { return { firstBlock: this.range[0] }; }
+    async header(n, trusted) {
+      if (trusted.reader !== this) throw new TypeError('a Trusted made by another Blocks1');
+      if (n < this.range[0] || n > trusted.number) throw named('OutOfWindow', `block ${n}`);
+      log.push(['header', this.owner, n]);
+      return header(n);
+    }
+    async body(h) { return body(h.number); }
+    async receipts(h) { return { receipts: receipts(h.number), file: new Uint8Array(1) }; }
+    async recent(count, trusted) { return Array.from({ length: count }, (_, i) => header(trusted.number - i)); }
+  }
+  class Tx1 {
+    constructor(e2s, src, { owner }) { this.owner = owner; }
+    async head(n) { log.push(['tx1 head', this.owner, n]); return this.owner === addr(0x70) ? { firstBlock: 40, lastBlock: 89 } : { firstBlock: 89, lastBlock: 100 }; }
+    async find(hsh, head, blocks1) {
+      // Every candidate below the live blocks1's first block is `outside` for it.
+      const first = (await blocks1.origin()).firstBlock;
+      for (let n = head.firstBlock; n <= head.lastBlock; n++) {
+        for (let i = 0; i < 2; i++) {
+          if (txHash(n, i) !== hsh) continue;
+          if (n < first) return { unverified: [], outside: [{ block: n, position: i }] };
+          return { header: header(n), body: body(n), tx: body(n).transactions[i], position: i };
+        }
+      }
+      return null;
+    }
+  }
+  class Addr1 {
+    constructor(e2s, src, { owner }) { this.owner = owner; }
+    async head(n) { log.push(['addr1 head', this.owner, n]); return { owner: this.owner }; }
+    async entries(address, head, { before, limit }) {
+      log.push(['entries', this.owner, before?.block ?? null, limit]);
+      const all = this.owner === addr(0xa0) ? [{ block: 80, slot: 1, roles: 1 }, { block: 60, slot: 0, roles: 0x40 }, { block: 45, slot: 1, roles: 1 }] : [{ block: 99, slot: 1, roles: 1 }, { block: 95, slot: 2, roles: 2 }];
+      const left = all.filter((e) => !before || e.block < before.block);
+      return { entries: left.slice(0, limit), more: left.length > limit, firstBlock: this.owner === addr(0xa0) ? 40 : 89 };
+    }
+  }
+  return { Blocks1, Tx1, Addr1, checkSummaries: async () => ({ blockSummaryRoots: ['roots'] }) };
+}
+
+const segConfig = {
+  chain: 1,
+  owners: { blocks1: addr(0xb1), tx1: addr(0x71), addr1: addr(0xa1), lc1: addr(0x1c) },
+  segments: {
+    blocks1: [{ owner: addr(0xb0), first: 50, last: 90 }, { owner: addr(0xb1), first: 91, last: null }],
+    tx1: [{ owner: addr(0x70), first: 40, last: 88 }, { owner: addr(0x71), first: 89, last: null }],
+    addr1: [{ owner: addr(0xa0), first: 40, last: 88 }, { owner: addr(0xa1), first: 89, last: null }],
+  },
+};
+
+test('segments: the newest blocks from the live dataset, an older block from the ended one', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: segmentReaders(log) });
+  const home = await c.recent(3);
+  assert.equal(home.headers[0].number, 100);
+  assert.equal(home.ended, false);
+  const old = await c.block(60);
+  assert.equal(old.header.number, 60);
+  assert.equal(old.firstBlock, 50, 'the explorer starts at the oldest segment');
+  assert.equal(old.newest, 100);
+  assert.deepEqual(log.filter((x) => x[0] === 'header').map((x) => x.slice(1)), [[addr(0xb0), 60]]);
+  await c.block(70);
+  assert.equal(log.filter((x) => x[0] === 'ended').length, 1, 'the ended head is found once');
+  assert.equal((await c.block(95)).header.number, 95);
+  assert.deepEqual(log.filter((x) => x[0] === 'header').at(-1), ['header', addr(0xb1), 95]);
+  assert.equal((await c.block(40).catch((e) => e)).name, 'OutOfWindow', 'below the oldest segment');
+  c.setSource({});
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(log.some((x) => x[0] === 'drop' && x[1] === addr(0xb0)), 'the ended head dropped with its reader');
+});
+
+test('segments: a transaction in the live tx1, then one only the old tx1 and blocks1 hold', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: segmentReaders(log) });
+  const live = await c.tx(txHash(95, 1));
+  assert.equal(live.header.number, 95);
+  assert.equal(log.filter((x) => x[0] === 'tx1 head').length, 1, 'the old tx1 not read for a hash the live one has');
+  // In the live tx1 (from 89) but in the old blocks1 (to 90): verified through the old one.
+  assert.equal((await c.tx(txHash(89, 0))).header.number, 89);
+  const old = await c.tx(txHash(60, 1));
+  assert.equal(old.tx.hash, txHash(60, 1));
+  assert.equal(old.header.number, 60);
+  assert.deepEqual(log.find((x) => x[0] === 'tx1 head' && x[1] === addr(0x70)), ['tx1 head', addr(0x70), 88], 'the old index read at its last block');
+  const none = await c.tx(hash(0x5eed));
+  assert.equal(none.missing, true);
+  assert.deepEqual(none.window, { firstBlock: 40, lastBlock: 100 });
+  assert.deepEqual((await c.tx(txHash(45, 0))).outside, [{ block: 45, position: 0 }], 'below blocks1\'s first block');
+});
+
+test('segments: an address\'s history runs from the live index into the old one', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: segmentReaders(log) });
+  const a = await c.addressEntries(addr(7), { limit: 3 });
+  assert.deepEqual(a.entries.map((e) => [e.block, e.state]), [[99, 'claim'], [95, 'claim'], [80, 'claim']]);
+  assert.equal(a.more, true);
+  assert.equal(a.indexFirst, 40);
+  assert.equal(a.blocksFirst, 50);
+  const b = await c.addressEntries(addr(7), { before: { block: 80, slot: 1 }, limit: 3 });
+  assert.deepEqual(b.entries.map((e) => [e.block, e.state]), [[60, 'claim'], [45, 'outside']]);
+  assert.equal(b.more, false);
+  assert.ok(!log.some((x) => x[0] === 'entries' && x[1] === addr(0xa1) && x[2] === 80), 'the live index not read for a page below it');
+  const v = await c.verifyEntry(addr(7), { block: 60, slot: 0, roles: 0x40 });
+  assert.equal(v.block, 60);
+});
+
+test('head blocks: the optimistic head, walked down to the newest finalized block', async () => {
+  const log = [];
+  const r = readers({ log });
+  r.Blocks1.prototype.tips = async function (top, count, stopAt) {
+    log.push(['tips', this.opts.owner, top.blockNumber, count, stopAt.number, stopAt.hash]);
+    return { headers: [header(103), header(102), header(101)], reaches: true };
+  };
+  let client = null;
+  r.head = async (e2s, src, c, { owner }) => {
+    client = c;
+    log.push(['head', owner]);
+    return { signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 };
+  };
+  const t = trust();
+  t.synced.client = { name: 'synced client' };
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r });
+  const out = await c.headBlocks(5);
+  assert.deepEqual(out.top, { slot: 900, attestedSlot: 899, blockNumber: 103, participants: 470 });
+  assert.deepEqual(out.headers.map((x) => x.number), [103, 102, 101]);
+  assert.equal(out.reaches, true);
+  assert.equal(out.finalized, 100);
+  assert.equal(client, t.synced.client, 'checked by the synced light client');
+  assert.deepEqual(log.find((x) => x[0] === 'tips'), ['tips', addr(0xee), 103, 5, 100, hash(100)], 'down to the finalized block shown');
+  r.head = async () => null;
+  assert.deepEqual(await c.headBlocks(5), { top: null, headers: [], reaches: false });
+  assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).headBlocks(), null, 'no head publisher named');
+});
+
+test('head blocks: a block above the finalized one has a page from the head, marked not final', async () => {
+  const log = [];
+  const r = readers({ log });
+  let top = { signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 };
+  r.Blocks1.prototype.tips = async function (t, count) {
+    log.push(['tips', t.blockNumber, count]);
+    return { headers: [103, 102, 101].slice(0, count).map((n) => ({ ...header(n), by: 'tip' })), reaches: true };
+  };
+  r.head = async () => top;
+  const t = trust();
+  t.synced.client = {};
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r });
+  const fin = await c.block(99);
+  assert.equal(fin.unfinal, null);
+  const b = await c.block(102);
+  assert.equal(b.header.number, 102);
+  assert.equal(b.unfinal.participants, 470);
+  assert.equal(b.newest, 103);
+  assert.deepEqual(log.filter((x) => x[0] === 'tips').at(-1), ['tips', 103, 2], 'walked from the head down to it');
+  await c.block(101);
+  assert.equal(log.filter((x) => x[0] === 'tips').length, 2, 'a walk that does not hold it is read again');
+  await c.block(102);
+  assert.equal(log.filter((x) => x[0] === 'tips').length, 2, 'the last walk holds it');
+  // No head within reach (the publisher stalled): the finalized pages only.
+  top = null;
+  c.tipWalk = null;
+  assert.equal((await c.block(102).catch((e) => e)).name, 'OutOfWindow');
+  assert.equal((await c.block(99)).header.number, 99);
+});
+
+test('balance: the account at state1\'s block, against that block\'s verified header', async () => {
+  const log = [];
+  const r = readers({ log });
+  r.State1 = class {
+    constructor(e2s, src, { owner, nibble }) { log.push(['state1', owner, nibble]); }
+    async base() { return { block: 90, blockHash: hash(90), cut: 'test' }; }
+    covers(a) { return a !== addr(0xf); }
+    async account(a, header) {
+      log.push(['account', a, header.number, header.stateRoot]);
+      if (a === addr(0xe)) return { block: 90, blockHash: hash(90), account: null };
+      return { block: 90, blockHash: hash(90), account: { nonce: 3n, balance: 10n ** 18n, storageRoot: hash(0), codeHash: hash(7) } };
+    }
+  };
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Nibble: 4 }, trust: trust(), readers: r });
+  const b = await c.balance(addr(7));
+  assert.deepEqual(b, { block: 90, blockHash: hash(90), account: { nonce: 3n, balance: 10n ** 18n, contract: true } });
+  assert.deepEqual(log.find((x) => x[0] === 'state1'), ['state1', addr(0x51), 4]);
+  assert.deepEqual(log.find((x) => x[0] === 'header'), ['header', 90], 'S\'s header, read through blocks1');
+  assert.equal((await c.balance(addr(0xe))).account, null, 'proved absent');
+  assert.deepEqual(await c.balance(addr(0xf)), { block: 90, blockHash: hash(90), outside: true });
+  assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).balance(addr(7)), null, 'no state1 named');
 });

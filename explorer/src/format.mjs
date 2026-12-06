@@ -94,3 +94,40 @@ export function progressText(p, now = Date.now() / 1000) {
   out.push('This is read from the publisher\'s signed records, not yet verified against the chain; the page checks again every minute.');
   return out;
 }
+
+/** addr1's role bits (docs/wasm-readers.md, *addr1*; `src/addr/detect.rs`), with names for the page. */
+export const ROLES = [
+  [0x01, 'from'],
+  [0x02, 'to'],
+  [0x04, 'log emitter'],
+  [0x08, 'log topic'],
+  [0x10, 'word in data'],
+  [0x20, 'trace'],
+  [0x40, 'block'],
+  [0x80, 'authorization'],
+];
+
+/** The roles `roles=tx` shows (the plan's default): FROM, TO, AUTH. */
+export const TX_ROLES = 0x01 | 0x02 | 0x80;
+
+/** The trace role, which a block cannot show: the importer's claim. */
+export const TRACE = 0x20;
+
+/** "from, log emitter" for role bits. */
+export function roleNames(bits) {
+  return ROLES.filter(([b]) => bits & b).map(([, n]) => n).join(', ');
+}
+
+/**
+ * A verified claim's verdict: `{ok, text}`. Every claimed bit but the trace one must be
+ * shown by the block, or be undecided (no receipts given).
+ */
+export function verdict(v) {
+  const checkable = v.roles & ~TRACE;
+  const missing = checkable & ~v.verifiedRoles & ~v.undecided;
+  if (missing) return { ok: false, text: `the block does not show it as ${roleNames(missing)}: the index's claim is wrong` };
+  const parts = ['verified'];
+  if (v.undecided) parts.push(`${roleNames(v.undecided)} not checked`);
+  if (v.roles & TRACE) parts.push("trace: the importer's claim");
+  return { ok: true, text: parts.join('; ') };
+}

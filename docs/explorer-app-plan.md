@@ -96,10 +96,13 @@ to proxy `/chunks`). The app chooses its data node in this order:
    that serves `/bzz` usually serves `/chunks` and `/bytes` too): one `GET /health` (or a
    known chunk) decides. A `bzz://` page in Freedom serves neither, so this step does not
    apply there.
-4. The build's data node, if its trust config names one (`node`, *Trust configuration in
-   the HTML*): a test build's, such as `explorer/configs/bee-factory.json`. A release
-   names none.
-5. The public gateway, `https://api.gateway.ethswarm.org` (bee-js's `SWARM_GATEWAY_URL`).
+4. The public gateway, `https://api.gateway.ethswarm.org` (bee-js's `SWARM_GATEWAY_URL`).
+
+A test build's trust config may name its data node (`node`, *Trust configuration in the
+HTML*), such as `explorer/configs/bee-factory.json`: it comes right after an explicit
+choice, before Freedom's node, which holds none of a test build's data. A path (`/swarm`)
+names a node on the page's own origin, for a demo behind a proxy that serves both. A
+release names none.
 
 Every page shows which node served it.
 
@@ -501,8 +504,9 @@ One block in `index.html`, the same trust as the code that reads it:
 </script>
 ```
 
-An optional `node` (an `http(s)` URL) names a data node tried before the public gateway
-(*Which Bee API the app reads from*, step 4); test builds set it, a release leaves it out.
+An optional `node` (an `http(s)` URL, or a path on the page's origin) names a test build's
+data node, tried right after an explicit choice (*Which Bee API the app reads from*); a
+release leaves it out.
 
 Chain parameters (genesis time, slot length, fork epochs, Capella's period) come from the
 wasm module's chain table, not from the config. A release with a fresh anchor is a new

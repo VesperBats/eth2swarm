@@ -4,11 +4,11 @@
 // worker verified, but for the upload progress of a page that waits, marked unverified.
 
 import { parseConfig } from './config.mjs';
-import { parseRoute, href, classifySearch } from './routes.mjs';
+import { parseRoute, parseAnchor, href, classifySearch } from './routes.mjs';
 import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, LOCAL_NODE } from './node.mjs';
 import { isFreedom, serveFreedom } from './freedom.mjs';
 import { h, clear } from './dom.mjs';
-import { age, count, eth, gwei, progressText, short } from './format.mjs';
+import { age, count, eth, gwei, progressText, roleNames, short, TX_ROLES, verdict } from './format.mjs';
 
 const app = {
   config: null,
@@ -21,7 +21,8 @@ const app = {
   freedomOff: null, // why Freedom's node refused reads (Identity & Wallet off, node stopped, origin refused)
   fallback: null, // the one switch away from Freedom's node, shared by concurrent pages
   nodeSeq: 0, // the newest node switch: an older one that ends later is not applied
-  anchor: null, // an anchor accepted from a link for this session
+  anchor: null, // an anchor the user accepted (a link or the settings), else the shipped one
+  anchorFrom: null, // where `anchor` came from: 'link', 'settings' (this session) or 'remembered' (this browser)
   dismissed: new Set(), // `node=` / `anchor=` values the user declined this session
   persistent: false,
   shown: null, // shownKey of the light client's answer on the home page
@@ -209,13 +210,128 @@ function linkPrompts(route) {
       h('div', { class: 'prompt' },
         h('p', {}, `This link names a checkpoint for period ${a.period}: `, h('code', {}, a.root), '. The explorer holds ',
           h('code', {}, `${held.period}:${held.root}`), '. Use it only if a source you trust gave you that root.'),
-        h('button', { onclick: guarded(async () => { await call('setAnchor', { anchor: a }); app.anchor = a; render(); }) }, 'Use it for this session'),
+        h('button', { onclick: guarded(async () => { await setAnchor(a, 'link'); render(); }) }, 'Use it for this session'),
         ' ',
         h('button', { onclick: () => { app.dismissed.add(`anchor=${a.period}:${a.root}`); render(); } }, 'Ignore'),
       ),
     );
   }
   return out;
+}
+
+// ---- The trust anchor ----
+
+// A checkpoint the user set in the settings and asked this browser to keep: per chain and
+// lc1 owner. Never on an origin shared with other Swarm sites, which keeps nothing.
+const anchorKey = () => `e2s-anchor:${app.config.chain}:${app.config.owners.lc1}`;
+function rememberedAnchor() {
+  if (sharedOrigin(location)) return null;
+  try {
+    const v = JSON.parse(localStorage.getItem(anchorKey()) ?? 'null');
+    const a = v && parseAnchor(`${v.period}:${v.root}`);
+    return a ? { ...a, set: typeof v.set === 'string' ? v.set : null } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Starts the light client over from `a` (null: the shipped anchor); `from` as `app.anchorFrom`. */
+async function setAnchor(a, from) {
+  await call('setAnchor', { anchor: a ? { period: a.period, root: a.root } : null, remember: from === 'remembered' });
+  app.anchor = a;
+  app.anchorFrom = a ? from : null;
+  app.shown = null;
+}
+
+// The settings' trust anchor section: the checkpoint in use and where it came from, and a
+// form to set another one (docs/explorer-app-plan.md, *Trust configuration in the HTML*).
+function anchorSettings() {
+  const a = app.anchor ?? app.config.anchor;
+  const from = {
+    link: 'from a link, for this session',
+    settings: 'set here, for this session',
+    remembered: `set here and kept in this browser${app.anchor?.set ? ` since ${app.anchor.set.slice(0, 10)}` : ''}`,
+  }[app.anchorFrom] ?? 'shipped with this release';
+  const input = h('input', { type: 'text', placeholder: `${app.config.anchor.period}:0x…`, size: 76, spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Checkpoint, period:root' });
+  const msg = h('p', { class: 'warn', 'aria-live': 'polite' });
+  // The periods with a published bootstrap, read once the section is shown.
+  const list = h('p', { class: 'muted' }, 'Looking up which periods have a starting record…');
+  const avail = call('anchors', {}).catch(() => null);
+  avail.then((r) => {
+    if (!r) return void (list.textContent = 'Which periods have a starting record could not be read from this node.');
+    list.textContent = r.published.length
+      ? `Periods with a published starting record (bootstrap): ${r.published.map(String).join(', ')}. The current period is ${r.current}; a checkpoint more than ${r.bound} periods old is too old to start from.`
+      : `No period of the last ${r.bound} has a published starting record (bootstrap) on this node.`;
+  });
+  const use = (keep) => guarded(async () => {
+    const p = parseAnchor(input.value.trim());
+    if (!p) return void (msg.textContent = 'Not a checkpoint: write <period>:<root>, the period as a number and the root as 0x and 64 hex digits.');
+    if (p.period === a.period && p.root === a.root && !keep) return void (msg.textContent = 'That is the anchor in use.');
+    // A period without a bootstrap cannot be started from: said before the light client tries.
+    const r = await avail;
+    if (r && p.period > r.current) return void (msg.textContent = `Period ${p.period} has not begun yet: the current period is ${r.current}.`);
+    if (r && !r.published.includes(p.period)) {
+      const oldest = r.published.at(-1);
+      return void (msg.textContent = `Period ${p.period} cannot be used: the light client starts from a published starting record (bootstrap) of the checkpoint's period, and there is none for ${p.period}.` +
+        (oldest !== undefined && p.period < oldest ? ` This explorer's publisher began at period ${oldest}, so earlier periods have none.` : '') +
+        (r.published.length ? ` Use one of: ${r.published.map(String).join(', ')}.` : ''));
+    }
+    let set = null;
+    if (keep) {
+      set = new Date().toISOString();
+      localStorage.setItem(anchorKey(), JSON.stringify({ period: p.period, root: p.root, set }));
+    } else if (!sharedOrigin(location)) localStorage.removeItem(anchorKey());
+    await setAnchor({ ...p, set }, keep ? 'remembered' : 'settings');
+    location.hash = '#/';
+  }, msg);
+  const reset = guarded(async () => {
+    if (!sharedOrigin(location)) localStorage.removeItem(anchorKey());
+    await setAnchor(null, null);
+    location.hash = '#/';
+  }, msg);
+  const canKeep = !sharedOrigin(location) && typeof localStorage !== 'undefined';
+  return [
+    h('h2', {}, 'Trust anchor'),
+    h('p', {}, `Period ${a.period}, root `, h('code', {}, a.root), ` (${from}).`),
+    h('p', {}, 'The light client starts from this checkpoint, and every value this explorer verifies follows from it. ',
+      'Another one is a beacon block root and its sync committee period, written ', h('code', {}, '<period>:<root>'),
+      '. The light client accepts it only if it matches the bootstrap record published for that period, but it cannot tell an honest root from one made up by whoever handed it to you: ',
+      h('strong', {}, 'take it only from a source you trust'), ', such as your own beacon node.'),
+    list,
+    h('form', { onsubmit: (e) => { e.preventDefault(); use(false)(); } },
+      input, ' ',
+      h('button', {}, 'Use for this session'), ' ',
+      canKeep ? h('button', { type: 'button', onclick: use(true) }, 'Use and keep in this browser') : null),
+    app.anchor ? h('p', {}, h('button', { onclick: reset }, `Back to the shipped anchor (period ${app.config.anchor.period})`)) : null,
+    msg,
+    canKeep ? null : h('p', {}, 'This page shares its origin with other Swarm sites, so an anchor set here holds for this session only.'),
+  ];
+}
+
+// The address's balance from state1, filled in when it is read (docs/wasm-readers.md,
+// *state1*): at the base's block, proved against that block's verified header.
+function balanceLine(address) {
+  const el = h('p', { class: 'muted' }, 'Reading the balance…');
+  (async () => {
+    let b;
+    try {
+      b = await askx('balance', { address });
+    } catch (e) {
+      // Not uploaded yet, or a record this node did not return: said quietly, the rest of the page stands.
+      if (e.name === 'Missing') return void (el.textContent = 'Balance: the state is not readable from this node yet.');
+      el.textContent = `The balance could not be read: ${e.message}`;
+      el.className = 'warn';
+      return;
+    }
+    clear(el);
+    el.className = '';
+    if (!b) return el.remove();
+    const at = ['as of block ', blockLink(b.block)];
+    if (b.outside) el.append('Balance: not in this demo\'s state, which holds a sixteenth of the accounts (', ...at, ').');
+    else if (!b.account) el.append('No account: the state proves this address empty ', ...at, ', verified.');
+    else el.append('Balance: ', h('strong', {}, eth(b.account.balance)), `, nonce ${count(b.account.nonce)}`, b.account.contract ? ', a contract' : '', ', ', ...at, ', verified.');
+  })();
+  return el;
 }
 
 // ---- Pages ----
@@ -235,8 +351,14 @@ const trusted = () => askx('trust');
 // What the page says for the readers' refusals (docs/wasm-readers.md, *Errors*).
 function explain(e) {
   const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null });
+  // A checkpoint the user set: its bootstrap record is what refuses it, not the node.
+  if (app.anchor && /bootstrap/.test(e.message ?? '')) {
+    const p = app.anchor.period;
+    if (e.name === 'VerifyError') return out(`The checkpoint you set does not match the bootstrap published for period ${p}: ${e.message}. Check its root, or go back to the shipped anchor in the settings.`);
+    if (e.name === 'Missing') return out(`No bootstrap is published for period ${p}, the period of the checkpoint you set: ${e.message}. Set one of another period, or go back to the shipped anchor in the settings.`);
+  }
   if (e.name === 'NotPublished') return out('This release names no lc1 owner yet, so there is no light client to start: the datasets are not published.');
-  if (e.name === 'Stale') return out(`${e.message}. Open a link with anchor=<period>:<root> from a source you trust, or a newer release of the explorer.`);
+  if (e.name === 'Stale') return out(`${e.message}. Set a newer checkpoint from a source you trust in the settings (or open a link with anchor=<period>:<root>), or use a newer release of the explorer.`);
   if (e.name === 'Missing') return out(`Not published on Swarm (yet): ${e.message}. Try again later.`);
   if (e.name === 'OutOfWindow') return out(`Outside this explorer's window: ${e.message}.`);
   if (e.name === 'VerifyError') return out(`The data node served something that does not verify, so nothing is shown: ${e.message}.`);
@@ -244,6 +366,8 @@ function explain(e) {
 }
 
 const addrLink = (a) => (a ? h('a', { href: href({ page: 'address', address: a.toLowerCase(), roles: 'tx', before: null }) }, h('code', {}, a)) : '—');
+// In a table: shortened like the hash column, the whole address in the tooltip.
+const addrCell = (a) => (a ? h('a', { href: href({ page: 'address', address: a.toLowerCase(), roles: 'tx', before: null }), title: a }, h('code', {}, short(a, 4))) : '—');
 const blockLink = (n) => h('a', { href: href({ page: 'block', number: n }) }, count(n));
 
 function lightClientLine(t) {
@@ -254,7 +378,7 @@ function lightClientLine(t) {
       // A Gloas light-client header carries the execution block's hash, not its number.
       s.blockNumber === null ? h('code', {}, short(s.blockHash)) : blockLink(s.blockNumber),
       `, ${age(at)}. `,
-      t.from === 'saved' ? 'Resumed from the state kept in this browser.' : `Synced from the anchor of period ${(app.anchor ?? app.config.anchor).period}.`),
+      t.from === 'saved' ? 'Resumed from the state kept in this browser.' : `Synced from ${app.anchor ? 'your' : 'the'} anchor of period ${(app.anchor ?? app.config.anchor).period}.`),
     t.refreshError
       ? h('p', { class: 'warn' }, `Could not refresh: ${explain(Object.assign(new Error(t.refreshError.message), { name: t.refreshError.name })).message} `,
         `This is the block verified an epoch or more ago; the explorer tries again ${t.refreshError.name === 'Stale' ? 'in the next epoch' : 'within a minute'}.`)
@@ -266,6 +390,52 @@ function lightClientLine(t) {
 }
 
 // What the home page shows: drawn again only when it changes.
+// The head (docs/explorer-live.md, *Head blocks*): blocks newer than the finalized ones,
+// signed by the sync committee but not final. Filled in place, and again every slot while
+// the page is shown and visible.
+const SLOT_MS = 12_000;
+function headSection() {
+  const el = h('section', { class: 'head' }, h('h2', {}, 'Head, not finalized'), h('p', { class: 'todo' }, 'Reading the head…'));
+  const fill = async () => {
+    let r;
+    try {
+      r = await askx('headBlocks', { count: 10 });
+    } catch (e) {
+      r = { error: e };
+    }
+    if (!el.isConnected && fill.started) return;
+    const body = [h('h2', {}, 'Head, not finalized')];
+    if (r?.error) body.push(h('p', { class: 'warn' }, `The head could not be read: ${r.error.message}`));
+    else if (!r?.top) body.push(h('p', { class: 'todo' }, 'No head within the last 8 slots: the head publisher is behind or not running.'));
+    else {
+      body.push(h('p', { class: 'guess' },
+        `Block ${count(r.top.blockNumber)}, signed by ${r.top.participants} of 512 sync committee members in slot ${count(r.top.slot)}: not finalized, a reorg can still replace these blocks.`));
+      if (r.headers.length) {
+        body.push(table(['Block', 'Hash', 'Age', 'Gas used', 'Base fee', 'Fee recipient'],
+          r.headers.map((x) => h('tr', { class: 'unfinal' },
+            h('td', {}, blockLink(x.number)), h('td', {}, h('code', {}, short(x.hash))), h('td', {}, age(x.timestamp)),
+            h('td', {}, count(x.gasUsed)), h('td', {}, x.baseFeePerGas === null ? '—' : gwei(x.baseFeePerGas)), h('td', {}, addrCell(x.beneficiary)))),
+        ));
+        const gap = r.top.blockNumber - r.finalized;
+        if (!r.reaches && r.headers.length < gap) body.push(h('p', { class: 'todo' }, `The newest ${r.headers.length} of the ${count(gap)} blocks above the newest finalized block shown below.`));
+        else if (!r.reaches) body.push(h('p', { class: 'warn' }, 'These do not link down to the newest finalized block shown below: a reorg, or a record not published yet.'));
+      }
+    }
+    clear(el);
+    el.append(...body);
+  };
+  fill.started = false;
+  setTimeout(() => {
+    fill.started = true;
+    fill();
+    const timer = setInterval(() => {
+      if (!el.isConnected) return clearInterval(timer);
+      if (!document.hidden) fill();
+    }, SLOT_MS);
+  }, 0);
+  return el;
+}
+
 const shownKey = (t) => `${t.epoch}:${t.state.finalizedSlot}:${t.refreshError?.message ?? ''}`;
 
 function table(head, rows) {
@@ -274,6 +444,31 @@ function table(head, rows) {
 
 function fields(pairs) {
   return h('dl', {}, pairs.filter(Boolean).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+}
+
+/** Checks the address page's rows against their blocks, at most 4 at a time, newest first. */
+function verifyRows(address, rows) {
+  let next = 0;
+  const one = async () => {
+    while (next < rows.length) {
+      const x = rows[next++];
+      if (!x.tr.isConnected) return; // the page was left
+      try {
+        const v = await askx('verifyEntry', { address, entry: x.e });
+        const { ok, text } = verdict(v);
+        x.status.replaceChildren(ok ? text : h('span', { class: 'warn' }, text));
+        if (v.txHash) {
+          x.item.replaceChildren(h('a', { href: href({ page: 'tx', hash: v.txHash, hint: { block: x.e.block, index: x.e.slot - 1 } }) }, h('code', {}, short(v.txHash))));
+        }
+      } catch (e) {
+        x.status.replaceChildren(h('span', { class: 'warn' }, `not checked: ${e.message}`));
+      }
+    }
+  };
+  // Started once the page is drawn (its rows are in the document by then).
+  setTimeout(() => {
+    for (let i = 0; i < 4; i++) one();
+  }, 0);
 }
 
 const pages = {
@@ -292,12 +487,14 @@ const pages = {
       app.shown = null;
       return [...out, h('p', { class: 'warn' }, e.message), ...progressText(e.progress).map((s) => h('p', { class: 'guess' }, s))];
     }
+    if (app.config.owners.head) out.push(headSection());
+    if (app.config.owners.head) out.push(h('h2', {}, 'Finalized'));
     if (r.behind && !r.ended) out.push(h('p', { class: 'warn' }, 'blocks1 is behind the light client: these are the newest blocks it has published.'));
     if (r.ended) out.push(h('p', { class: 'warn' }, "This explorer's window has ended: the last block is its final one."));
     out.push(table(['Block', 'Hash', 'Age', 'Gas used', 'Base fee', 'Fee recipient'],
       r.headers.map((x) => h('tr', {},
         h('td', {}, blockLink(x.number)), h('td', {}, h('code', {}, short(x.hash))), h('td', {}, age(x.timestamp)),
-        h('td', {}, count(x.gasUsed)), h('td', {}, x.baseFeePerGas === null ? '—' : gwei(x.baseFeePerGas)), h('td', {}, addrLink(x.beneficiary)))),
+        h('td', {}, count(x.gasUsed)), h('td', {}, x.baseFeePerGas === null ? '—' : gwei(x.baseFeePerGas)), h('td', {}, addrCell(x.beneficiary)))),
     ));
     return out;
   },
@@ -308,9 +505,10 @@ const pages = {
     const nav = h('p', {},
       x.number > b.firstBlock ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, '← previous') : "the window's first block", ' ',
       // `newest` is null when no head is held (a node change): next is offered.
-      b.newest === null || x.number < b.newest ? h('a', { href: href({ page: 'block', number: x.number + 1 }) }, 'next →') : 'the newest verified block');
+      b.newest === null || x.number < b.newest ? h('a', { href: href({ page: 'block', number: x.number + 1 }) }, 'next →') : b.unfinal ? 'the head' : 'the newest verified block');
     return [
       h('h1', {}, `Block ${count(x.number)}`),
+      b.unfinal ? h('p', { class: 'warn' }, `Head block, not finalized: signed by ${b.unfinal.participants} of 512 sync committee members.`) : null,
       nav,
       fields([
         ['Hash', h('code', {}, x.hash)],
@@ -323,7 +521,9 @@ const pages = {
         ['Transactions', count(b.transactions.length)],
         ['Withdrawals', count(b.withdrawals.length)],
         ['State root', h('code', {}, x.stateRoot)],
-        ['Verified', x.by === 'period' ? "through its period's record and the light client's historical summaries" : 'by its parent hashes down from the finalized block'],
+        ['Verified', b.unfinal
+          ? h('span', { class: 'warn' }, `Not finalized: by its parent hashes down from block ${count(b.unfinal.blockNumber)}, signed by ${b.unfinal.participants} of 512 sync committee members. A reorg can still replace it.`)
+          : x.by === 'period' ? "through its period's record and the light client's historical summaries" : 'by its parent hashes down from the finalized block'],
       ]),
       h('h2', {}, 'Transactions'),
       b.transactions.length
@@ -331,8 +531,8 @@ const pages = {
           b.transactions.map((t) => h('tr', {},
             h('td', {}, String(t.index)),
             h('td', {}, h('a', { href: href({ page: 'tx', hash: t.hash, hint: { block: x.number, index: t.index } }) }, h('code', {}, short(t.hash)))),
-            h('td', {}, addrLink(t.from)),
-            h('td', {}, t.to ? addrLink(t.to) : ['created ', addrLink(t.contractAddress)]),
+            h('td', {}, addrCell(t.from)),
+            h('td', {}, t.to ? addrCell(t.to) : ['created ', addrCell(t.contractAddress)]),
             h('td', {}, eth(t.value)),
             h('td', { class: t.status ? null : 'warn' }, t.status ? 'success' : 'failed'))))
         : h('p', {}, 'None.'),
@@ -343,6 +543,7 @@ const pages = {
     const a = await askx('tx', { hash: r.hash, hint: r.hint });
     const out = [h('h1', {}, 'Transaction'), h('p', {}, h('code', {}, r.hash))];
     if (a.hintWrong) out.push(h('p', { class: 'warn' }, 'The link named a block and position that do not hold this transaction; it was looked up by its hash instead.'));
+    if (a.unfinal) out.push(h('p', { class: 'warn' }, `In a head block, not finalized: signed by ${a.unfinal.participants} of 512 sync committee members. A reorg can still replace it.`));
     const window = a.window ? `blocks ${count(a.window.firstBlock)} to ${count(a.window.lastBlock)}` : '';
     if (a.missing) {
       out.push(h('p', {}, `Not in this explorer's window (${window}). The index cannot prove a transaction is absent, and it lags the newest blocks by up to about 13 minutes.`));
@@ -376,7 +577,7 @@ const pages = {
     if (t.authorizations?.length) {
       out.push(h('h2', {}, 'Authorizations (EIP-7702)'),
         table(['Authority', 'Delegates to', 'Nonce'], t.authorizations.map((u) => h('tr', {},
-          h('td', {}, u.authority ? addrLink(u.authority) : 'invalid signature (skipped by the chain)'), h('td', {}, addrLink(u.address)), h('td', {}, String(u.nonce))))));
+          h('td', {}, u.authority ? addrCell(u.authority) : 'invalid signature (skipped by the chain)'), h('td', {}, addrCell(u.address)), h('td', {}, String(u.nonce))))));
     }
     out.push(h('h2', {}, `Logs (${t.logs.length})`));
     for (const l of t.logs) {
@@ -388,8 +589,42 @@ const pages = {
     return out;
   },
 
-  address(r) {
-    return [h('h1', {}, 'Address'), h('p', {}, h('code', {}, r.address)), h('p', { class: 'todo' }, 'The address page comes with the addr1 reader.')];
+  async address(r) {
+    const out = [h('h1', {}, 'Address'), h('p', {}, h('code', {}, r.address))];
+    if (app.config.owners.state1) out.push(balanceLine(r.address));
+    let a;
+    try {
+      a = await askx('addressEntries', { address: r.address, before: r.before, limit: 25 });
+    } catch (e) {
+      if (e.name === 'NoDataset') return [...out, h('p', { class: 'todo' }, e.message)];
+      throw e;
+    }
+    const all = r.roles === 'all';
+    out.push(h('p', {},
+      all ? 'Every appearance. ' : 'Transactions from or to this address, and its authorizations. ',
+      h('a', { href: href({ ...r, roles: all ? 'tx' : 'all', before: null }) }, all ? 'Only transactions' : 'Every appearance (logs, words in data, traces, blocks)')));
+    const shown = a.entries.filter((e) => all || e.roles & TX_ROLES);
+    if (!shown.length) {
+      out.push(h('p', {}, a.entries.length ? 'No transaction on this page of its appearances; see every appearance, or older ones.' : r.before ? 'No older appearance.' : 'No appearance in this explorer\'s window.'));
+    } else {
+      // Step 2 of the plan: the index's claims at once; step 3: checked against their
+      // blocks in the background, newest first, at most 4 blocks at a time.
+      const rows = shown.map((e) => {
+        const item = h('td', {}, e.slot === 0 ? 'the block' : `transaction ${e.slot - 1}`);
+        const status = h('td', {},
+          e.state === 'above' ? "the index's claim: newer than the light client's verified block"
+            : e.state === 'outside' ? `the index's claim: before this explorer's blocks start (${count(a.blocksFirst)})`
+              : 'checking…');
+        return { e, item, status, tr: h('tr', {}, h('td', {}, blockLink(e.block)), item, h('td', {}, roleNames(e.roles)), status) };
+      });
+      out.push(table(['Block', 'Where', 'Roles', 'Checked'], rows.map((x) => x.tr)));
+      verifyRows(r.address, rows.filter((x) => x.e.state === 'claim'));
+    }
+    const last = a.entries.at(-1);
+    if (a.more && last) out.push(h('p', {}, h('a', { href: href({ ...r, before: { block: last.block, slot: last.slot } }) }, 'older →')));
+    if (r.before) out.push(h('p', {}, h('a', { href: href({ ...r, before: null }) }, '← newest')));
+    out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block.`));
+    return out;
   },
   settings() {
     const freedom = isFreedom(window.swarm);
@@ -419,9 +654,7 @@ const pages = {
       app.chosen ? h('p', {}, h('button', { onclick: guarded(async () => { app.chosen = null; await useNode(); render(); }, msg) }, 'Back to the default node')) : null,
       msg,
       h('p', {}, 'A choice made here holds for this session.'),
-      h('h2', {}, 'Trust anchor'),
-      h('p', {}, `Period ${(app.anchor ?? app.config.anchor).period}, root `, h('code', {}, (app.anchor ?? app.config.anchor).root),
-        app.anchor ? ' (from a link, this session only).' : ' (shipped with this release).'),
+      ...anchorSettings(),
       sharedOrigin(location)
         ? h('p', {}, 'This page shares its origin with other Swarm sites on its node, so it keeps nothing in the browser.')
         : app.persistent && navigator.storage?.persist
@@ -477,7 +710,7 @@ async function render() {
     // Built after the wait, so they name the node in use now.
     prompts = safePrompts(route);
   } catch (e) {
-    content = [h('h1', {}, 'Something went wrong'), h('p', { class: 'warn' }, String(e?.message ?? e))];
+    content = [h('h1', {}, e?.name === 'VerifyError' ? 'Verification failed' : 'Something went wrong'), h('p', { class: 'warn' }, String(e?.message ?? e))];
     // A link's `node=` is the way off a node that fails: its prompt stays.
     if (app.ready && !app.error) prompts = safePrompts(route);
   }
@@ -521,6 +754,9 @@ async function start() {
     app.chain = r.chain;
     app.node = { ...node, name: r.node.name };
     app.persistent = r.persistent;
+    // A checkpoint set in the settings and kept in this browser.
+    const kept = rememberedAnchor();
+    if (kept) await setAnchor(kept, 'remembered');
     app.ready = true;
     // One finality record per epoch (6.4 minutes): the worker reads at most that often. The
     // page is drawn again only when the block changed, so a prompt or a message stays put;

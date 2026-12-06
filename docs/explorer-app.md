@@ -3,8 +3,9 @@
 Status: **M8a parts 1 to 3 built** (2026-12-05): the shell, hash routes, the worker with
 its read queue, the data-node choice, the light client, the newest blocks on the home page
 and the block page, on blocks1. The transaction page reads a transaction from a link that
-names its block (tx1 is not wired to a release yet); the address page shows no chain data
-yet. The design is
+names its block (tx1 is not wired to a release yet). The address page (part 5, ahead of
+part 4 at the owner's request, 2026-12-05) lists an address's appearances from addr1 and
+checks each against its verified block, once a build has `addr1.mjs`. The design is
 [explorer-app-plan.md](explorer-app-plan.md); the wasm module it runs is
 [wasm-verifier.md](wasm-verifier.md).
 
@@ -23,9 +24,37 @@ Five part PRs into `feature/explorer-week`:
    setting for a bee-factory node to try it on.
 4. **Transaction page and settings** on tx1: the saved node, Freedom's connection prompt
    and the paste-a-checkpoint dialog.
-5. **Address page** on addr1, its rows verified in the background.
+5. **Address page** on addr1, its rows verified in the background: `#/address/<a>` lists
+   addr1's claims at once (25 a page, `before=` pages back, `roles=all` adds logs, words,
+   traces and block appearances), each marked `above` (newer than the trusted block),
+   `outside` (before blocks1's first block: the indexes start 61 blocks earlier on the
+   bee-factory window) or checked: `Chain.verifyEntry` reads the block with its receipts
+   (shared with the block page's cache) and addr1's `verify` compares the claimed roles,
+   at most 4 blocks at a time, newest first. A claimed role the block does not show is
+   shown as the index's wrong claim; `TRACE` stays the importer's claim.
 
 Uploading the site and the ENS contenthash (M8c) come with M9.
+
+Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
+
+- **Datasets as segments** ([explorer-live.md](explorer-live.md), *Datasets as segments*):
+  `owners.blocks1`, `tx1` and `addr1` may be lists `[{owner, first, last}, …]`, oldest
+  first, the newest open. The head and the home page read the newest; a block of an older,
+  ended segment is read through that segment's end record (found once per reader); a hash
+  is looked up in the newest tx1 first, a candidate below the live blocks1 verified through
+  the older one; an address's history runs from the newest addr1 into the older ones.
+- **Head blocks** (*Head blocks* there): with `owners.head`, the home page shows the newest
+  optimistic update the light client verifies and the blocks from it down by parent hash,
+  every slot while visible, marked not finalized with the signers; a head block has a
+  block page (body and receipts checked against its tip header) and its transactions open
+  from it. Without a head within 8 slots the finalized pages are unchanged.
+- **Trust anchor in the settings:** the checkpoint in use and its source; another
+  `<period>:<root>` for the session or kept in this browser (not under `/bzz/`), a way
+  back to the shipped one; the periods whose bootstrap lc1 holds are listed, and another
+  period is refused with the reason before the light client tries.
+- **Balance** from state1 (`owners.state1`, an address or `{owner, nibble}` for a part):
+  the account at the base's block, proved against that block's verified header; an
+  address outside the part, or a state not readable yet, is said so.
 
 ## Files
 

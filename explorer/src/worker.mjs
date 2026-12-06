@@ -9,7 +9,7 @@
 // `{type: 'freedom', …}` (freedom.mjs).
 
 import { load } from '../wasm/e2s.mjs';
-import { clock, checkSummaries } from '../wasm/lc1.mjs';
+import { clock, checkSummaries, head, readObject, KIND, Missing } from '../wasm/lc1.mjs';
 import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
 import { httpSource, freedomSource } from './transport.mjs';
 import { freedomCaller } from './freedom.mjs';
@@ -23,20 +23,37 @@ import { Blocks1 } from '../wasm/blocks1.mjs';
 const queue = new ReadQueue({ onWait: (ms) => event('budget', { msLeft: ms }) });
 const state = { e2s: null, spec: null, config: null, source: null, store: null, trust: null, readers: null, chain: null };
 
-// M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs is
-// optional until M7b ships it, and a load failure other than its absence is reported.
+// M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs and
+// addr1.mjs are optional until a build has them, and a load failure other than their
+// absence is reported.
 async function loadReaders() {
   // Browsers word a failed import differently: the file's presence is asked first.
+  const there = (url) => fetch(url, { method: 'HEAD' }).then((r) => r.ok, () => false);
   let Tx1 = null;
-  const there = await fetch(new URL('../wasm/tx1.mjs', import.meta.url), { method: 'HEAD' }).then((r) => r.ok, () => false);
-  if (there) {
+  if (await there(new URL('../wasm/tx1.mjs', import.meta.url))) {
     try {
       Tx1 = (await import('../wasm/tx1.mjs')).Tx1;
     } catch (e) {
       console.warn('tx1.mjs did not load:', e);
     }
   }
-  return { Blocks1, Tx1, checkSummaries };
+  let Addr1 = null;
+  if (await there(new URL('../wasm/addr1.mjs', import.meta.url))) {
+    try {
+      Addr1 = (await import('../wasm/addr1.mjs')).Addr1;
+    } catch (e) {
+      console.warn('addr1.mjs did not load:', e);
+    }
+  }
+  let State1 = null;
+  if (await there(new URL('../wasm/state1.mjs', import.meta.url))) {
+    try {
+      State1 = (await import('../wasm/state1.mjs')).State1;
+    } catch (e) {
+      console.warn('state1.mjs did not load:', e);
+    }
+  }
+  return { Blocks1, Tx1, Addr1, State1, checkSummaries, head };
 }
 
 // A read whose chain was replaced meanwhile (a checkpoint accepted) runs on the new one.
@@ -101,16 +118,25 @@ const ops = {
     return { chain: state.spec, node: info, persistent: state.store.persistent };
   },
 
-  /** Starts over from a checkpoint the user accepted for this session (never stored). */
-  setAnchor({ anchor }) {
+  /**
+   * Starts over from a checkpoint the user accepted: for this session (the light client's
+   * state never stored), or remembered in this browser (`remember`: stored as for the
+   * shipped anchor, under its own anchor). No anchor: back to the shipped one.
+   */
+  setAnchor({ anchor, remember = false }) {
     ready();
-    newTrust(anchor ?? state.config.anchor, Boolean(anchor));
+    newTrust(anchor ?? state.config.anchor, Boolean(anchor) && !remember);
     return true;
   },
 
   /** The home page's newest headers: `{headers, behind, ended, lcBehind}`. */
   recent({ count }) {
     return onChain((c) => c.recent(count));
+  },
+
+  /** The home page's head blocks, not finalized (chain.mjs, `Chain.headBlocks`). */
+  headBlocks({ count }) {
+    return onChain((c) => c.headBlocks(count));
   },
 
   /** The block page: `{header, newest, transactions, withdrawals, ommers}`. */
@@ -121,6 +147,21 @@ const ops = {
   /** The transaction page (chain.mjs, `Chain.tx`). */
   tx({ hash, hint }) {
     return onChain((c) => c.tx(hash, hint));
+  },
+
+  /** The address page: addr1's claims at once (chain.mjs, `Chain.addressEntries`). */
+  addressEntries({ address, before, limit }) {
+    return onChain((c) => c.addressEntries(address, { before, limit }));
+  },
+
+  /** The address page's balance from state1 (`Chain.balance`). */
+  balance({ address }) {
+    return onChain((c) => c.balance(address));
+  },
+
+  /** One claim of the address page checked against its block (`Chain.verifyEntry`). */
+  verifyEntry({ address, entry }) {
+    return onChain((c) => c.verifyEntry(address, entry));
   },
 
   /**
@@ -138,6 +179,24 @@ const ops = {
         if (!(e instanceof Replaced) || state.trust === t) throw e;
       }
     }
+  },
+
+  /**
+   * The periods a checkpoint can be set for: those within the weak-subjectivity bound whose
+   * bootstrap record lc1 holds (the light client starts from nothing else).
+   * `{current, bound, published: [period, …]}`, newest first.
+   */
+  async anchors() {
+    ready();
+    const current = clock(state.spec, Date.now() / 1000).period;
+    const bound = state.spec.weakSubjectivityPeriods ?? 0;
+    const ctx = { chainId: state.config.chain, owner: state.config.owners.lc1 };
+    const periods = Array.from({ length: bound + 1 }, (_, i) => current - i).filter((p) => p >= 0);
+    const there = await Promise.all(periods.map((p) => readObject(state.e2s, state.source, ctx, KIND.bootstrap, p).then(() => true, (e) => {
+      if (e instanceof Missing || e?.name === 'Missing') return false;
+      throw e;
+    })));
+    return { current, bound, published: periods.filter((_, i) => there[i]) };
   },
 
   setNode({ node }) {

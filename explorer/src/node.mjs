@@ -63,8 +63,8 @@ export function mixedContent(pageProtocol, nodeUrl) {
 
 /**
  * The data nodes to try, in order: an explicit choice (saved, or a `node=` the user
- * accepted for this session), Freedom's `window.swarm`, the page's own node, the build's
- * data node (the config's `node`), the public gateway. Each is `{kind: 'http', url, why, probe}` or `{kind: 'freedom', why}`; `probe`
+ * accepted for this session), the build's data node (the config's `node`, test builds
+ * only), Freedom's `window.swarm`, the page's own node, the public gateway. Each is `{kind: 'http', url, why, probe}` or `{kind: 'freedom', why}`; `probe`
  * says whether one `GET /health` decides if it is used (only the page's own node, which
  * may be a server that serves `/bzz` but not `/chunks`). An explicit choice is used as
  * given, and in Freedom it may name a remote node or the gateway, not a local one.
@@ -75,10 +75,12 @@ export function nodeCandidates({ chosen = null, freedom = false, location, confi
     const local = isLoopback(chosen);
     if (!(freedom && local)) out.push({ kind: 'http', url: chosen, why: 'chosen for this session', probe: false });
   }
+  // A test build's data is on its own node only, so it comes before Freedom's (a release
+  // names none).
+  if (configNode) out.push({ kind: 'http', url: configNode, why: "this build's data node", probe: false });
   if (freedom) out.push({ kind: 'freedom', why: "Freedom Browser's own node" });
   const own = pageNode(location);
   if (own) out.push({ kind: 'http', url: own, why: 'the node this page was loaded from', probe: true });
-  if (configNode) out.push({ kind: 'http', url: configNode, why: "this build's data node", probe: false });
   out.push({ kind: 'http', url: GATEWAY, why: 'the public gateway', probe: false });
   return out;
 }
