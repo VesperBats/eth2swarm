@@ -19,13 +19,15 @@ export function absentStatus(status) {
 }
 
 /**
- * Asks with `HEAD`, past the cache, for at most 5 s: true if the site says `url` is not
+ * Asks with `GET`, past the cache, for at most 5 s: true if the site says `url` is not
  * there, false if it is, null if it did not say (a network error, no answer, another
- * status such as a refused `HEAD`).
+ * status). `GET`, not `HEAD`, so the answer does not rest on how a node or Freedom's
+ * `bzz://` handler treats `HEAD`; it runs on failure paths only, for small files.
  */
 export async function absent(url, fetchFn = fetch) {
   try {
-    const r = await fetchFn(url, { method: 'HEAD', cache: 'no-store', signal: timeoutSignal(5000) });
+    const r = await fetchFn(url, { cache: 'no-store', signal: timeoutSignal(5000) });
+    r.body?.cancel?.().catch?.(() => {});
     if (r.ok) return false;
     return absentStatus(r.status) ? true : null;
   } catch {

@@ -686,7 +686,7 @@ test('a release is gone only when the site says its file is not there', async ()
   assert.ok(absentStatus(404) && absentStatus(410) && !absentStatus(500));
   const seen = [];
   await absent('u', async (url, init) => (seen.push(init), { ok: true, status: 200 }));
-  assert.equal(seen[0].method, 'HEAD');
+  assert.equal(seen[0].method, undefined); // GET
   assert.equal(seen[0].cache, 'no-store');
   assert.ok(seen[0].signal instanceof AbortSignal);
   const t = AbortSignal.timeout;
