@@ -8,6 +8,7 @@ import { parseRoute, parseAnchor, href, classifySearch } from './routes.mjs';
 import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, LOCAL_NODE } from './node.mjs';
 import { connectFreedom, freedomConnected, isFreedom, serveFreedom } from './freedom.mjs';
 import { FREEDOM_BUDGET } from './queue.mjs';
+import { absent } from './release.mjs';
 import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, TX_ROLES, verdict, MISMATCH } from './format.mjs';
@@ -75,19 +76,6 @@ function releaseGone() {
   return true;
 }
 
-/**
- * Whether the site says `url` is not there (404 or 410). A network error, no answer within
- * 5 s or a refused HEAD says nothing: the page then shows the worker's error, which names
- * the real cause.
- */
-async function missing(url) {
-  try {
-    const r = await fetch(url, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout?.(5000) });
-    return r.status === 404 || r.status === 410;
-  } catch {
-    return false;
-  }
-}
 
 // Before `init` answered, an error means the worker did not load (a module missing or
 // served with the wrong type, no module workers): every call fails, and the page says
@@ -97,7 +85,7 @@ async function onWorkerError(event) {
   event.preventDefault?.();
   // Decided on the state when the error came, not after the check below.
   const early = !app.ready;
-  if (early && event.type === 'error' && !reloaded && app.workerUrl && (await missing(app.workerUrl)) && releaseGone()) return;
+  if (early && event.type === 'error' && !reloaded && app.workerUrl && (await absent(app.workerUrl)) === true && releaseGone()) return;
   if (!early) {
     console.error("The explorer's worker:", event.message || event);
     return;

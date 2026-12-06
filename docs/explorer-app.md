@@ -83,6 +83,7 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/src/keep.mjs` | "Use and keep" in the settings: starts from a checkpoint and keeps it in this browser only once the light client started from it; a refused one is not used, another failure leaves it for the session. At start, `checkKept` removes a kept checkpoint that is broken (past the bound, or a bootstrap that does not match); one whose bootstrap this node did not return stays kept, and the visit goes on from the shipped anchor as a session one (`fallback`, no state stored). Its outside world comes in as arguments, tested with fakes. |
 | `explorer/configs/` | Trust configs of test builds (`E2S_CONFIG`). |
 | `explorer/src/dom.mjs` | A DOM builder that only ever adds text as text. |
+| `explorer/src/release.mjs` | Tells a release gone from the site (404 or 410 for its own file) from a node that is slow or refuses a request; a timeout signal where `AbortSignal.timeout` is missing. |
 | `explorer/build.sh` | Assembles the site, with `crates/wasm/js` and the module, into one directory: `index.html` at the top, every other file under `v/<version>/`, the version a hash of those files, so a release's modules never share a URL with another release's (a feed or ENS name serves them without cache headers). An `index.html` kept from an earlier release fails to load its entry and loads itself once more under `?e2s-reload=…`, which `main.mjs` takes off the address again. |
 
 No bundler and no npm packages: the site is the modules as written, loaded with relative

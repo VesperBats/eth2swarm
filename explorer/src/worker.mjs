@@ -10,6 +10,7 @@
 
 import { load } from '../wasm/e2s.mjs';
 import { clock, checkSummaries, head, readObject, KIND, Missing } from '../wasm/lc1.mjs';
+import { absent, absentStatus } from './release.mjs';
 import { readSoc } from '../wasm/swarm.mjs';
 import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
 import { httpSource, freedomSource } from './transport.mjs';
@@ -48,15 +49,11 @@ const state = { e2s: null, spec: null, config: null, source: null, store: null, 
 // addr1.mjs are optional until a build has them, and a load failure other than their
 // absence is reported.
 // Browsers word a failed import differently: a file's presence is asked first.
-const there = (url) => fetch(url, { method: 'HEAD' }).then((r) => r.ok, () => false);
+const there = async (url) => (await absent(url)) === false;
 
-// A page kept from an earlier release (explorer/build.sh, versioned URLs) runs modules the
-// site may no longer have: the site saying this worker's own file is not there (404 or
-// 410, as main.mjs's `missing`) tells; a network error, a slow answer or a refused HEAD
-// does not.
-const gone = () =>
-  fetch(import.meta.url, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout?.(5000) })
-    .then((r) => r.status === 404 || r.status === 410, () => false);
+// A page kept from an earlier release runs modules the site may no longer have: the site
+// saying this worker's own file is not there tells (release.mjs).
+const gone = async () => (await absent(import.meta.url)) === true;
 const releaseGone = () => Object.assign(new Error('this release of the explorer is no longer on the site'), { name: 'ReleaseGone' });
 
 async function loadReaders() {
@@ -145,7 +142,7 @@ const ops = {
   async init({ config, node, shared }) {
     const wasm = await fetch(new URL('../wasm/ethswarm_wasm.wasm', import.meta.url));
     if (!wasm.ok) {
-      if (await gone()) throw releaseGone();
+      if (absentStatus(wasm.status) && (await gone())) throw releaseGone();
       throw new Error(`the wasm module did not load: HTTP ${wasm.status}`);
     }
     state.e2s = await load(new Uint8Array(await wasm.arrayBuffer()));

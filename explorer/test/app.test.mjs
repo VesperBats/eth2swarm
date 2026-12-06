@@ -11,6 +11,7 @@ import { ReadQueue, readCapped, TooLarge, CAP } from '../src/queue.mjs';
 import { httpSource, freedomSource, NodeError, RateLimited, Unavailable } from '../src/transport.mjs';
 import { connectFreedom, freedomCaller, freedomConnected, serveFreedom } from '../src/freedom.mjs';
 import { keepCheckpoint, checkKept } from '../src/keep.mjs';
+import { absent, absentStatus, timeoutSignal } from '../src/release.mjs';
 
 const H = '0x' + 'ab'.repeat(32);
 const A = '0x' + 'Cd'.repeat(20);
@@ -669,4 +670,28 @@ test('the queue takes a larger budget at once: reads held by the smaller one go 
   assert.equal(q.timer, null);
   assert.equal(q.waitLeft(), 0);
   assert.equal(await b, 'b');
+});
+
+test('a release is gone only when the site says its file is not there', async () => {
+  const answer = (status) => async () => ({ ok: status >= 200 && status < 300, status });
+  assert.equal(await absent('u', answer(200)), false);
+  assert.equal(await absent('u', answer(404)), true);
+  assert.equal(await absent('u', answer(410)), true);
+  for (const s of [405, 429, 500, 503]) assert.equal(await absent('u', answer(s)), null, String(s));
+  assert.equal(await absent('u', async () => { throw new TypeError('network'); }), null);
+  assert.ok(absentStatus(404) && absentStatus(410) && !absentStatus(500));
+  const seen = [];
+  await absent('u', async (url, init) => (seen.push(init), { ok: true, status: 200 }));
+  assert.equal(seen[0].method, 'HEAD');
+  assert.equal(seen[0].cache, 'no-store');
+  assert.ok(seen[0].signal instanceof AbortSignal);
+  const t = AbortSignal.timeout;
+  try {
+    delete AbortSignal.timeout;
+    const sig = timeoutSignal(10);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(sig.aborted);
+  } finally {
+    AbortSignal.timeout = t;
+  }
 });
