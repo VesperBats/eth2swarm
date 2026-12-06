@@ -112,7 +112,9 @@ function onWorkerMessage(event) {
     showWait(m.msLeft);
     // Waiting on the larger budget: the site may have been disconnected in Freedom's own
     // settings, which then allows only the smaller one.
-    if (app.freedomConnected && app.node?.kind === 'freedom') recheckFreedom().catch((e) => console.warn('Freedom connection check:', e));
+    // Unknown (Freedom did not say at start, its node perhaps still starting): ask again,
+    // and a connected site moves to the larger budget without a click.
+    if ((app.freedomConnected || app.freedomUnknown) && app.node?.kind === 'freedom') recheckFreedom().catch((e) => console.warn('Freedom connection check:', e));
   }
 }
 
@@ -122,12 +124,22 @@ async function recheckFreedom() {
   rechecking = true;
   try {
     const connects = app.connects;
-    // Only a plain 'not-connected' lowers the budget, and not past a connect made meanwhile.
-    if ((await freedomConnected(window.swarm)) !== false || app.connects !== connects) return;
-    app.freedomConnected = false;
+    const said = await freedomConnected(window.swarm);
+    // Not past a connect made meanwhile; only a plain answer changes the budget.
+    if (app.connects !== connects || said === null) return;
+    if (said === app.freedomConnected) {
+      // An unknown that turned out not connected: the footer says so now.
+      if (app.freedomUnknown) {
+        app.freedomUnknown = false;
+        renderFooter();
+      }
+      return;
+    }
+    app.freedomConnected = said;
+    app.freedomUnknown = false;
     app.freedomDeclined = false;
     try {
-      showWait((await call('setFreedomBudget', { connected: false })).msLeft);
+      showWait((await call('setFreedomBudget', { connected: said })).msLeft);
     } finally {
       renderFooter();
       if (parseRoute(location.hash).page === 'settings') render();

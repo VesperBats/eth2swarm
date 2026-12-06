@@ -100,7 +100,10 @@ failed` (Bee 2.8.3), the gateway with `404`; the HTTP source takes both as "not 
 ### What the Freedom source relies on
 
 From Freedom Browser's `docs/swarm-provider-api.md`, read on 2026-12-05 on its default
-branch. **Not yet run in Freedom Browser**: only a fake provider tests it.
+branch. The reads have run in Freedom Browser, on mainnet, on 2026-12-06 (where the
+smaller read budget stalled the app). Only a fake provider tests so far the
+`swarm_getCapabilities` check, the `swarm_requestAccess` prompt and the move to the
+larger budget (PR 110's headless smoke).
 
 - `window.swarm.request({method, params})`; `window.swarm.isFreedomBrowser === true`.
 - `swarm_readSingleOwnerChunk {address}` (the SOC address, 64 hex digits) →
@@ -118,9 +121,10 @@ branch. **Not yet run in Freedom Browser**: only a fake provider tests it.
   read on 2026-12-06).
 - `swarm_getCapabilities {}` → `{canPublish, reason, …}`, no prompt: an unconnected origin
   gets `reason: 'not-connected'`, named before any node state; a connected one `null` or a
-  node state (`handleGetCapabilities`, same file, read on 2026-12-06 and in its June 2026
-  version). The app takes only an answer with a `reason` other than `'not-connected'` as
-  connected; no answer within 3 s, or one without `reason`, as unknown (the smaller budget).
+  node state, `node-stopped`, `node-not-ready`, `ultra-light-mode` or `no-usable-stamps`
+  (`handleGetCapabilities` and `checkSwarmPreFlight`, same file, read on 2026-12-06 and in
+  its June 2026 version). The app takes only those as connected; any other answer, or none
+  within 3 s, is unknown: the smaller budget, the button kept, and asked again on a wait.
 - `swarm_requestAccess {}` → `{connected: true, origin, capabilities}` once the user
   approves Freedom's prompt (once per origin); rejected with `4001` on a decline
   (`handleRequestAccess` in `src/renderer/lib/swarm-provider.js`, read on 2026-12-06).

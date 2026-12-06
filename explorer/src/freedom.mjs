@@ -17,6 +17,9 @@ export function isFreedom(swarm) {
  * or its answer has no `reason`). A connected origin reads on the larger budget
  * (`FREEDOM_BUDGET.connected`).
  */
+/** The node states `swarm_getCapabilities` gives a connected origin (`checkSwarmPreFlight`). */
+const CONNECTED_REASONS = new Set(['node-stopped', 'node-not-ready', 'ultra-light-mode', 'no-usable-stamps']);
+
 export async function freedomConnected(swarm, timeoutMs = 3000) {
   let timer;
   try {
@@ -24,10 +27,12 @@ export async function freedomConnected(swarm, timeoutMs = 3000) {
     const late = new Promise((resolve) => (timer = setTimeout(resolve, timeoutMs, undefined)));
     const r = await Promise.race([swarm.request({ method: 'swarm_getCapabilities' }), late]);
     // Freedom names 'not-connected' before any other reason, and a connected origin's
-    // `reason` is null or a node state (`handleGetCapabilities`, in its June and December
-    // 2026 sources alike).
-    if (r === null || typeof r !== 'object' || !('reason' in r)) return null;
-    return r.reason !== 'not-connected';
+    // `reason` is null or a node state (`handleGetCapabilities` and `checkSwarmPreFlight`,
+    // in its June and December 2026 sources alike). Anything else is unknown: a wrong
+    // "connected" would hide the Connect button, a wrong "unknown" costs a click.
+    if (r === null || typeof r !== 'object') return null;
+    if (r.reason === 'not-connected') return false;
+    return r.reason === null || CONNECTED_REASONS.has(r.reason) ? true : null;
   } catch {
     return null;
   } finally {
