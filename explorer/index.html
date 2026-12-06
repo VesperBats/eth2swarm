@@ -16,7 +16,10 @@
   "release": "development"
 }
 </script>
-<script type="module" src="./src/main.mjs"></script>
+<!-- A build loads its modules from versioned URLs (explorer/build.sh). A page kept from an
+     earlier release names a version the site no longer has: its entry fails to load, and
+     the page loads itself once more under another URL, which no cache holds. -->
+<script type="module" src="./src/main.mjs" onerror="if (!/[?&amp;]e2s-reload=/.test(location.search)) location.replace(location.pathname + '?e2s-reload=' + Date.now() + location.hash)"></script>
 </head>
 <body>
 <header>

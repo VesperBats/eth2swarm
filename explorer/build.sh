@@ -3,7 +3,15 @@
 # every URL relative, so the same files work under eth.limo, `/bzz/<ref>/` and a dev
 # server:
 #
-#   index.html  style.css  src/*.mjs  wasm/*.mjs (crates/wasm/js)  wasm/ethswarm_wasm.wasm
+#   index.html
+#   v/<version>/style.css  v/<version>/src/*.mjs
+#   v/<version>/wasm/*.mjs (crates/wasm/js)  v/<version>/wasm/ethswarm_wasm.wasm
+#
+# <version> is the first 16 hex digits of the SHA-256 over every file under it, so each
+# release's modules have URLs of their own. A Swarm feed or ENS name serves a release's
+# files without cache headers, and a browser that kept an earlier `worker.mjs` beside a
+# new `main.mjs` (same URL, different content) hung at "Connecting…" (2026-12-06): with
+# versioned URLs a new index.html loads only the files of its own release.
 #
 # Usage: explorer/build.sh [out-dir]   (default target/explorer)
 # E2S_CONFIG=<file.json> puts that trust config into index.html in place of the shipped
@@ -25,9 +33,11 @@ if [ -e "$out" ] && [ ! -f "$out/$marker" ] && [ -n "$(ls -A -- "$out" 2>/dev/nu
   exit 1
 fi
 rm -rf -- "$out"
-mkdir -p -- "$out/src" "$out/wasm"
+stage="$out/v/.staging"
+mkdir -p -- "$stage/src" "$stage/wasm"
 touch -- "$out/$marker"
-cp "$repo/explorer/index.html" "$repo/explorer/style.css" "$out/"
+cp "$repo/explorer/index.html" "$out/"
+cp "$repo/explorer/style.css" "$stage/"
 if [ -n "${E2S_CONFIG:-}" ]; then
   python3 - "$E2S_CONFIG" "$out/index.html" <<'PY'
 import json, re, sys
@@ -39,7 +49,19 @@ assert len(pat.findall(page)) == 1, "index.html holds no single e2s-config"
 open(sys.argv[2], "w").write(pat.sub(lambda m: m.group(1) + "\n" + config + "\n" + m.group(3), page))
 PY
 fi
-cp "$repo"/explorer/src/*.mjs "$out/src/"
-cp "$repo"/crates/wasm/js/*.mjs "$out/wasm/"
-cp "$wasm" "$out/wasm/ethswarm_wasm.wasm"
-echo "explorer site in $out ($(du -sk "$out" | cut -f1) KiB)"
+cp "$repo"/explorer/src/*.mjs "$stage/src/"
+cp "$repo"/crates/wasm/js/*.mjs "$stage/wasm/"
+cp "$wasm" "$stage/wasm/ethswarm_wasm.wasm"
+# The version: names and contents of every file of the release, in a fixed order.
+version=$(cd "$stage" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
+mv -- "$stage" "$out/v/$version"
+python3 - "$out/index.html" "$version" <<'PY'
+import sys
+path, version = sys.argv[1], sys.argv[2]
+page = open(path).read()
+for ref in ('./style.css', './src/main.mjs'):
+    assert page.count(f'"{ref}"') == 1, f"index.html names {ref} not once"
+    page = page.replace(f'"{ref}"', f'"./v/{version}/{ref[2:]}"')
+open(path, "w").write(page)
+PY
+echo "explorer site in $out, version $version ($(du -sk "$out" | cut -f1) KiB)"

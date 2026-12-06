@@ -953,6 +953,13 @@ function onSearch(e) {
 }
 
 async function start() {
+  // index.html's fallback for a page kept from an earlier release added `e2s-reload`; the
+  // page loaded, so the address goes back to what the user opened.
+  if (/[?&]e2s-reload=/.test(location.search)) {
+    const q = new URLSearchParams(location.search);
+    q.delete('e2s-reload');
+    history.replaceState(null, '', `${location.pathname}${q.size ? `?${q}` : ''}${location.hash}`);
+  }
   try {
     app.config = parseConfig(document.getElementById('e2s-config').textContent);
   } catch (e) {

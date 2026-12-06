@@ -426,6 +426,16 @@ test('the bee-factory test config parses, and a build embeds it', async () => {
     const page = readFileSync(`${out}/site/index.html`, 'utf8');
     const m = page.match(/<script type="application\/json" id="e2s-config">([\s\S]*?)<\/script>/);
     assert.deepEqual(parseConfig(m[1]), c);
+    // Every file of the release under v/<version>/, named by index.html; nothing at the
+    // old unversioned paths, and the version follows the contents.
+    const [, version] = page.match(/src="\.\/v\/([0-9a-f]{16})\/src\/main\.mjs"/);
+    assert.ok(page.includes(`href="./v/${version}/style.css"`));
+    for (const f of ['src/main.mjs', 'src/worker.mjs', 'wasm/lc1.mjs', 'wasm/ethswarm_wasm.wasm', 'style.css']) {
+      assert.ok(existsSync(`${out}/site/v/${version}/${f}`), f);
+    }
+    assert.ok(!existsSync(`${out}/site/src`) && !existsSync(`${out}/site/style.css`));
+    execFileSync('bash', [`${repo}explorer/build.sh`, `${out}/again`], { env: { ...process.env, E2S_CONFIG: file, E2S_WASM: wasm } });
+    assert.ok(existsSync(`${out}/again/v/${version}`), 'the same files give the same version');
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
