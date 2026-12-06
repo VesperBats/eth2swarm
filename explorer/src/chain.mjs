@@ -10,6 +10,8 @@ import { eip55 } from './format.mjs';
 
 /** How many verified blocks (header, body, receipts) the worker keeps for the pages. */
 export const BLOCK_CACHE = 16;
+/** The most head blocks a block page walks down from the head for (`#headBlock`). */
+export const TIP_WALK_MAX = 256;
 
 /** A dataset has no owner in this release's config. */
 export class NoDataset extends Error {
@@ -31,10 +33,10 @@ export class Chain {
     this.readers = readers;
     this.now = now;
     this.blocks = new Map(); // number -> {header, body, receipts}, newest use last
+    this.blockReads = new Map(); // number -> the read of it in flight, shared
     this.head = null; // {epoch, trusted, behind, ended}
     this.pendingHead = null;
     this.summaries = null;
-    this.tx1Head = null; // {epoch, head}
     this.progress = null; // the last `#progress` check: {reader, number, at, since, stalledSince, target, out}
     this.progressRun = null; // a `#progress` check in flight, shared by the reads that arrive meanwhile: {reader, target, promise}
     this.failed = null; // {reader, epoch, until, error}: blocks1's head was not there, not searched again until then
@@ -45,19 +47,33 @@ export class Chain {
   setSource(src) {
     this.src = src;
     const { chain, owners } = this.config;
-    this.blocks1 = owners.blocks1 ? new this.readers.Blocks1(this.e2s, src, { chainId: chain, owner: owners.blocks1 }) : null;
-    this.tx1 = owners.tx1 && this.readers.Tx1 ? new this.readers.Tx1(this.e2s, src, { chainId: chain, owner: owners.tx1 }) : null;
+    // Each dataset as its segments, oldest first (config.mjs, `segments`); the newest one is
+    // the head's. A config without `segments` names one open segment per owner.
+    const segs = (d, Reader) => {
+      const list = this.config.segments?.[d] ?? (owners[d] ? [{ owner: owners[d], first: null, last: null }] : []);
+      return Reader ? list.map((g) => ({ ...g, reader: new Reader(this.e2s, src, { chainId: chain, owner: g.owner }), head: null, index: null })) : [];
+    };
+    this.#retireSegments();
+    this.segs = { blocks1: segs('blocks1', this.readers.Blocks1), tx1: segs('tx1', this.readers.Tx1), addr1: segs('addr1', this.readers.Addr1) };
+    this.blocks1 = this.segs.blocks1.at(-1)?.reader ?? null;
+    this.tx1 = this.segs.tx1.at(-1)?.reader ?? null;
+    this.addr1 = this.segs.addr1.at(-1)?.reader ?? null;
+    this.state1?.close?.();
+    this.state1 = owners.state1 && this.readers.State1 ? new this.readers.State1(this.e2s, src, { chainId: chain, owner: owners.state1, nibble: this.config.state1Nibble ?? null }) : null;
+    this.headReader = owners.head && this.readers.head ? keepTips(new this.readers.Blocks1(this.e2s, src, { chainId: chain, owner: owners.head })) : null;
     this.#retire(this.head);
     this.head = null;
     // A head still being found belongs to the old reader: it is retired when it ends.
     this.pendingHead = null;
-    this.tx1Head = null;
     this.failed = null;
   }
 
   /** Frees what this chain holds in the module (a new light client replaces it). */
   dispose() {
     this.disposed = true;
+    this.state1?.close?.();
+    this.state1 = null;
+    this.#retireSegments();
     this.#retire(this.head);
     this.head = null;
     this.pendingHead = null;
@@ -70,6 +86,61 @@ export class Chain {
     if (!head) return;
     head.retired = true;
     if (head.uses === 0) head.trusted.drop();
+  }
+
+  // The ended segments' heads (`#useSegment`) go with their readers.
+  #retireSegments() {
+    for (const seg of this.segs?.blocks1 ?? []) seg.head?.then((h) => this.#retire(h), () => {});
+  }
+
+  // blocks1's segment for block `n` when it is an older, ended one (blocks below the oldest
+  // segment go to it, which says they are outside); null for the newest, read through the head.
+  #segmentFor(n) {
+    const list = this.segs.blocks1;
+    if (list.length < 2) return null;
+    const seg = list.findLast((g) => g.first === null || g.first <= n) ?? list[0];
+    return seg === list.at(-1) ? null : seg;
+  }
+
+  // The first block of the oldest blocks1 segment: the explorer's first block.
+  async #firstBlock() {
+    const s0 = this.segs.blocks1[0];
+    return s0.first ?? (await s0.reader.origin()).firstBlock;
+  }
+
+  // Runs `fn(head)` with an ended segment's head held: its end record's last block, verified
+  // through its period record and the summaries (blocks1.mjs, `_ended`), found once for the
+  // reader's life, as an ended head can never change.
+  async #useSegment(seg, fn) {
+    if (!seg.head) {
+      const p = this.#endedHead(seg);
+      seg.head = p;
+      p.catch(() => {
+        if (seg.head === p) seg.head = null;
+      });
+    }
+    const head = await seg.head;
+    head.uses++;
+    try {
+      return await fn(head);
+    } finally {
+      head.uses--;
+      if (head.retired && head.uses === 0) head.trusted.drop();
+    }
+  }
+
+  async #endedHead(seg) {
+    const lc = await this.trust.refresh(this.now());
+    const spec = this.e2s.chain(this.config.chain);
+    const q = Math.floor(lc.state.finalizedSlot / spec.slotsPerPeriod);
+    let trusted;
+    try {
+      trusted = await seg.reader._ended(this.summaries ?? (await this.#refreshSummaries()), q);
+    } catch (e) {
+      if (e?.name !== 'StaleSummaries') throw e;
+      trusted = await seg.reader._ended(await this.#refreshSummaries(), q);
+    }
+    return { epoch: lc.epoch, trusted, reader: seg.reader, behind: true, ended: true, uses: 0, retired: false };
   }
 
   // Runs `fn({lc, head})` with the head held, so it is not dropped under the read: the use
@@ -280,6 +351,88 @@ export class Chain {
     });
   }
 
+  /**
+   * The home page's head (docs/explorer-live.md, *Head blocks*): the newest optimistic
+   * update the light client verifies (signed by the sync committee, not final), and up to
+   * `count` blocks from it down by parent hash, stopping above the newest finalized block
+   * shown. `{top: {slot, blockNumber, participants}, headers, reaches}`; `top` null when no
+   * head is within reach; null when the release names no head publisher.
+   */
+  async headBlocks(count = 10) {
+    const reader = this.headReader;
+    if (!reader) return null;
+    return this.#use(async ({ head: b }) => {
+      const top = await this.#optimistic();
+      if (!top) return { top: null, headers: [], reaches: false };
+      const { headers, reaches } = await reader.tips(top, count, { number: b.trusted.number, hash: b.trusted.hash });
+      this.tipWalk = { reader, top, at: this.now(), headers };
+      return {
+        top: this.#topOut(top),
+        headers: headers.map((h) => this.#headerOut(h)),
+        reaches,
+        finalized: b.trusted.number,
+      };
+    });
+  }
+
+  // The newest optimistic update the synced light client verifies, or null (none within
+  // reach: the head publisher is behind or stopped).
+  async #optimistic() {
+    for (let i = 0; ; i++) {
+      const client = this.trust.synced?.client;
+      if (!client) return null;
+      const top = await this.readers.head(this.e2s, this.src, client, { chainId: this.config.chain, owner: this.config.owners.head, now: this.now() });
+      if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
+      // A light client replaced during the read (a new epoch's sync) fails its checks as
+      // if no record verified: read once more with the new one.
+      if (top || i > 0 || this.trust.synced?.client === client) return top;
+    }
+  }
+
+  // The newest head block of a walk of the last few minutes, or null. Looser than the 15 s
+  // `#headBlock` reuses a walk for: this only says a block page has a `next`, and following
+  // it reads the head again (a reorg since then: the page says what it finds).
+  #recentTip() {
+    const w = this.tipWalk;
+    if (!w || !this.headReader || w.reader !== this.headReader || this.now() - w.at >= 180) return null;
+    return w.top.blockNumber;
+  }
+
+  #topOut(top) {
+    return { slot: top.signatureSlot, attestedSlot: top.attestedSlot, blockNumber: top.blockNumber, participants: top.participants };
+  }
+
+  /**
+   * A block above the newest finalized one, from the head (`headBlocks`): its tip header,
+   * reached by parent hash from the newest optimistic update, and its body and receipts
+   * checked against it. Not final: `{header, body, receipts, receiptsAnswer, top}`, never
+   * cached. Null when there is no head, or the walk does not reach `n` (a reorg, a record
+   * not there).
+   */
+  async #headBlock(n) {
+    const reader = this.headReader;
+    if (!reader) return null;
+    let walk = this.tipWalk;
+    // A walk of the last slot or so that holds `n` is taken; else the head is read again.
+    if (!(walk && walk.reader === reader && this.now() - walk.at < 15 && walk.headers.some((x) => x.number === n))) {
+      const top = await this.#optimistic();
+      if (!top || top.blockNumber === null || n > top.blockNumber) return null;
+      // More than TIP_WALK_MAX below the head: blocks1 (or the light client) is that far
+      // behind; the page waits for it to be published as finalized.
+      if (top.blockNumber - n + 1 > TIP_WALK_MAX) {
+        throw Object.assign(new Error(`block ${n} is above the newest finalized block shown and more than ${TIP_WALK_MAX} blocks below the head; it is shown once it is finalized and published`), { name: 'BelowHead' });
+      }
+      const { headers } = await reader.tips(top, top.blockNumber - n + 1, null);
+      walk = { reader, top, at: this.now(), headers };
+      this.tipWalk = walk;
+    }
+    const header = walk.headers.find((x) => x.number === n);
+    if (!header) return null;
+    const body = await reader.body(header);
+    const receiptsAnswer = await reader.receipts(header, body);
+    return { header, body, receipts: receiptsAnswer.receipts, receiptsAnswer, top: this.#topOut(walk.top) };
+  }
+
   // A block's verified header, body and receipts, from the cache or the readers.
   async #block(n) {
     const hit = this.blocks.get(n);
@@ -288,15 +441,31 @@ export class Chain {
       this.blocks.set(n, hit);
       return hit;
     }
-    const b = await this.#use(async ({ head }) => {
+    // Rows of one block on the address page ask for it at once: one read.
+    const pending = this.blockReads.get(n);
+    if (pending) return pending;
+    const p = this.#readBlock(n);
+    this.blockReads.set(n, p);
+    try {
+      return await p;
+    } finally {
+      if (this.blockReads.get(n) === p) this.blockReads.delete(n);
+    }
+  }
+
+  async #readBlock(n) {
+    const read = async (head) => {
       const header = await this.#withSummaries(head, () => head.reader.header(n, head.trusted));
       const body = await head.reader.body(header);
-      // `receipts()` answers `{receipts, file}` (docs/wasm-readers.md, `Receipts`).
-      const { receipts } = await head.reader.receipts(header, body);
-      // The window's first block, for the page's links: read once by the reader (trust()).
-      const { firstBlock } = await head.reader.origin();
-      return { header, body, receipts, firstBlock };
-    });
+      // `receipts()` answers `{receipts, file}` (docs/wasm-readers.md, `Receipts`); addr1's
+      // `verify` takes the whole answer.
+      const receiptsAnswer = await head.reader.receipts(header, body);
+      // The explorer's first block, for the page's links: the oldest segment's.
+      const firstBlock = await this.#firstBlock();
+      return { header, body, receipts: receiptsAnswer.receipts, receiptsAnswer, firstBlock };
+    };
+    const seg = this.#segmentFor(n);
+    const b = seg ? await this.#useSegment(seg, read) : await this.#use(({ head }) => read(head));
     this.blocks.set(n, b);
     while (this.blocks.size > BLOCK_CACHE) this.blocks.delete(this.blocks.keys().next().value);
     return b;
@@ -331,11 +500,23 @@ export class Chain {
    * newest verified block now (`null` when no head is held, e.g. after a node change).
    */
   async block(n) {
-    const { header, body, receipts, firstBlock } = await this.#block(n);
+    let b;
+    try {
+      b = await this.#block(n);
+    } catch (e) {
+      // Above the newest finalized block: from the head, if one is within reach.
+      if (e?.name !== 'OutOfWindow' || !this.headReader || !(this.head?.trusted.number < n)) throw e;
+      const t = await this.#headBlock(n);
+      if (!t) throw e;
+      b = { ...t, firstBlock: await this.#firstBlock() };
+    }
+    const { header, body, receipts, firstBlock } = b;
     return {
       header: this.#headerOut(header),
       firstBlock,
-      newest: this.head?.reader === this.blocks1 ? this.head.trusted.number : null,
+      // A head block: signed by the sync committee, not final (its page says so).
+      unfinal: b.top ?? null,
+      newest: b.top ? b.top.blockNumber : this.head?.reader === this.blocks1 ? Math.max(this.head.trusted.number, this.#recentTip() ?? 0) : null,
       transactions: body.transactions.map((tx, i) => {
         const r = receipts[i];
         return {
@@ -377,7 +558,11 @@ export class Chain {
         hintWrong = true;
       } catch (e) {
         if (e?.name !== 'OutOfWindow') throw e;
-        const { firstBlock } = await this.blocks1.origin();
+        // A head block (not final): the transaction at the position, checked against it.
+        const t = this.headReader && this.head?.trusted.number < hint.block ? await this.#headBlock(hint.block).catch((err) => (err?.name === 'BelowHead' ? null : Promise.reject(err))) : null;
+        const tx = t?.body.transactions[hint.index];
+        if (tx && tx.hash === hash) return { tx: this.#txOut(tx, t.receipts[hint.index]), header: this.#headerOut(t.header), hintWrong, unfinal: t.top };
+        const firstBlock = await this.#firstBlock();
         if (hint.block < firstBlock || this.head?.ended) hintWrong = true;
         else notYet = Object.assign(new Error(`Block ${hint.block} is newer than the newest block verified yet: try again in a few minutes`), { name: 'NotYet' });
       }
@@ -387,27 +572,236 @@ export class Chain {
       if (hintWrong) throw new NoDataset('The link named a block and position that do not hold this transaction, and tx1 is not published for this release yet, so it cannot be looked up by its hash');
       throw new NoDataset('tx1 is not published for this release yet, so a transaction is found only from a link that names its block');
     }
-    const tx1 = this.tx1;
+    const segs = [...this.segs.tx1].reverse(); // newest first
     return this.#use(async ({ lc, head: b }) => {
-      // docs/wasm-readers.md, `head(n)`: the trusted block for an ended window, and after
-      // Gloas (no block number in the light client's state); else the finalized block F.
-      const F = lc.state.blockNumber;
-      const n = b.ended || F === null ? b.trusted.number : F;
-      let head = this.tx1Head?.tx1 === tx1 && this.tx1Head.epoch === b.epoch ? this.tx1Head.head : null;
-      if (!head) {
-        head = await tx1.head(n);
-        if (tx1 === this.tx1) this.tx1Head = { tx1, epoch: b.epoch, head };
+      const unverified = [];
+      const outside = [];
+      let window = null;
+      const first = await this.#firstBlock();
+      for (const seg of segs) {
+        const head = await this.#indexHead(seg, lc, b);
+        window = { firstBlock: head.firstBlock, lastBlock: window?.lastBlock ?? head.lastBlock };
+        const r = await this.#withSummaries(b, () => seg.reader.find(hash, head, b.reader, b.trusted));
+        if (r?.tx) {
+          const { receipts } = await b.reader.receipts(r.header, r.body);
+          if (hint && r.header.number !== hint.block) hintWrong = true; // found elsewhere
+          return { tx: this.#txOut(r.tx, receipts[r.position]), header: this.#headerOut(r.header), hintWrong };
+        }
+        unverified.push(...(r?.unverified ?? []));
+        // Below the newest blocks1 segment: an older segment verifies it (`#block`).
+        for (const c of r?.outside ?? []) {
+          if (c.block < first) {
+            outside.push(c);
+            continue;
+          }
+          const blk = await this.#block(c.block);
+          const t = blk.body.transactions[c.position];
+          if (t?.hash !== hash) continue;
+          if (hint && c.block !== hint.block) hintWrong = true;
+          return { tx: this.#txOut(t, blk.receipts[c.position]), header: this.#headerOut(blk.header), hintWrong };
+        }
       }
-      const r = await this.#withSummaries(b, () => tx1.find(hash, head, b.reader, b.trusted));
-      const window = { firstBlock: head.firstBlock, lastBlock: head.lastBlock };
-      if (r === null || (!r.tx && !r.unverified?.length && !r.outside?.length)) {
-        if (notYet) throw notYet;
-        return { missing: true, window, hintWrong };
-      }
-      if (r.unverified?.length || r.outside?.length) return { unverified: r.unverified ?? [], outside: r.outside ?? [], window, hintWrong };
-      const { receipts } = await b.reader.receipts(r.header, r.body);
-      if (hint && r.header.number !== hint.block) hintWrong = true; // found elsewhere
-      return { tx: this.#txOut(r.tx, receipts[r.position]), header: this.#headerOut(r.header), hintWrong };
+      if (unverified.length || outside.length) return { unverified, outside, window, hintWrong };
+      if (notYet) throw notYet;
+      return { missing: true, window, hintWrong };
     });
   }
+
+  // A tx1 or addr1 segment's head (docs/wasm-readers.md, `head(n)`): for the newest, the
+  // trusted block of an ended window and after Gloas, else the light client's finalized
+  // block, once per epoch; for an older segment, its last block, once for the reader's life.
+  async #indexHead(seg, lc, b) {
+    const list = this.segs.tx1.includes(seg) ? this.segs.tx1 : this.segs.addr1;
+    const newest = seg === list.at(-1);
+    if (seg.index && (!newest || seg.index.epoch === b.epoch)) return seg.index.head;
+    const F = lc.state.blockNumber;
+    const n = !newest && seg.last !== null ? seg.last : b.ended || F === null ? b.trusted.number : F;
+    const head = await seg.reader.head(n);
+    seg.index = { epoch: b.epoch, head };
+    return head;
+  }
+
+  /**
+   * The address page, step 1 (docs/explorer-app-plan.md, *Address*): the address's
+   * appearances, newest first, as addr1's claims, at once. Each is marked against what
+   * blocks1 can verify: `claim` (`verifyEntry` checks it), `above` (newer than the trusted
+   * block: a later visit verifies it) or `outside` (before blocks1's first block: never
+   * verified here). `{entries, more, indexFirst, blocksFirst, trustedNumber}`.
+   */
+  async addressEntries(address, { before = null, limit = 25 } = {}) {
+    if (!this.addr1) throw new NoDataset('addr1 is not published for this release yet, so addresses cannot be looked up');
+    const segs = [...this.segs.addr1].reverse(); // newest first: the history runs back through them
+    return this.#use(async ({ lc, head: b }) => {
+      const found = [];
+      let more = false;
+      let indexFirst = null;
+      for (let i = 0; i < segs.length && found.length < limit; i++) {
+        const seg = segs[i];
+        // A page that starts below this segment: none of its entries.
+        if (before && seg.first !== null && before.block < seg.first) continue;
+        const head = await this.#indexHead(seg, lc, b);
+        // `before` in a newer segment: this one from its newest entry.
+        const from = before && (seg.last === null || before.block <= seg.last) ? before : null;
+        // Below what this segment's index covers: nothing of it on this page.
+        if (from && from.block < head.firstBlock) {
+          indexFirst = head.firstBlock;
+          continue;
+        }
+        const r = await seg.reader.entries(address, head, { before: from, limit: limit - found.length });
+        found.push(...r.entries);
+        indexFirst = r.firstBlock;
+        if (r.more) more = true;
+        else if (found.length >= limit && i < segs.length - 1) more = true;
+        if (r.more) break;
+      }
+      indexFirst = this.segs.addr1[0].first ?? indexFirst;
+      const firstBlock = await this.#firstBlock();
+      const top = b.trusted.number;
+      const r = { entries: found, more };
+      return {
+        entries: r.entries.map((e) => ({
+          block: e.block,
+          slot: e.slot,
+          roles: e.roles,
+          state: e.block > top ? 'above' : e.block < firstBlock ? 'outside' : 'claim',
+        })),
+        more: r.more,
+        indexFirst,
+        blocksFirst: firstBlock,
+        trustedNumber: top,
+      };
+    });
+  }
+
+  /**
+   * The address page's account from state1 (docs/wasm-readers.md, *state1*): at the base's
+   * block S, proved against S's verified header. `{block, blockHash, account}` (`account`
+   * `{nonce, balance}` as bigints, or null: proved absent), `{block, outside: true}` for an
+   * address the base does not hold (a part), or null when the release names no state1.
+   */
+  async balance(address, retried = false) {
+    const state = this.state1;
+    if (!state) return null;
+    // A replaced chain hands the read on (the worker reads again on the new one); a new
+    // source of this chain closed the reader meanwhile: read once more with its new one.
+    const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
+    const swapped = () => !retried && state !== this.state1;
+    let r;
+    try {
+      r = await this.#balance(state, address);
+    } catch (e) {
+      if (this.disposed) throw replaced();
+      if (swapped()) return this.balance(address, true);
+      throw e;
+    }
+    if (this.disposed) throw replaced();
+    if (swapped()) return this.balance(address, true);
+    return r;
+  }
+
+  async #balance(state, address) {
+    // The origin record names the block at once (state1.mjs, `origin()`): its header is read
+    // while the rest of the base opens. The header goes in as the reader returned it.
+    const base = state.origin ? await state.origin() : await state.base();
+    if (!state.covers(address)) return { block: base.block, blockHash: base.blockHash, outside: true };
+    const header = await this.#header(base.block);
+    const r = await state.account(address, header);
+    if (r.outside) return { block: r.block, blockHash: r.blockHash, outside: true };
+    return { block: r.block, blockHash: r.blockHash, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE } };
+  }
+
+  // A verified header alone, from the block cache or the segment that holds it.
+  async #header(n) {
+    const hit = this.blocks.get(n);
+    if (hit) return hit.header;
+    const read = (head) => this.#withSummaries(head, () => head.reader.header(n, head.trusted));
+    const seg = this.#segmentFor(n);
+    return seg ? this.#useSegment(seg, read) : this.#use(({ head }) => read(head));
+  }
+
+  /**
+   * The address page, step 3: one claim checked against its verified block (header, body
+   * and receipts, which the block page shares). `{block, slot, roles, verifiedRoles,
+   * undecided, txHash, trace}` as addr1's `verify`; `undecided` is 0 here, as the receipts
+   * are always given.
+   */
+  async verifyEntry(address, entry) {
+    if (!this.addr1) throw new NoDataset('addr1 is not published for this release yet');
+    const addr1 = this.addr1;
+    const { header, body, receiptsAnswer } = await this.#block(entry.block);
+    const claim = { block: entry.block, slot: entry.slot, roles: entry.roles };
+    const v = addr1.verify
+      ? await addr1.verify(address, claim, { header, body, receipts: receiptsAnswer })
+      : detectRoles(address, claim, { header, body, receipts: receiptsAnswer.receipts });
+    return { block: entry.block, slot: entry.slot, roles: v.roles, verifiedRoles: v.verifiedRoles, undecided: v.undecided, txHash: v.txHash ?? null, trace: v.trace, noTx: Boolean(v.noTx) };
+  }
+
+}
+
+/**
+ * `reader` with its verified tip headers kept by hash (docs/explorer-live.md, *What the app
+ * reads and verifies*: "the app keeps the walk between refreshes"): a refresh reads the
+ * new tips only, and a block page reuses what the home page walked. A hash names one
+ * header, so a reorg needs no care: a replaced block's hash is not asked for again.
+ */
+export function keepTips(reader, max = TIP_WALK_MAX * 2) {
+  if (typeof reader.tip !== 'function') return reader;
+  const tipOf = reader.tip.bind(reader);
+  const kept = new Map();
+  // The read itself is kept, so two walks at once read a record once; a failed one is not.
+  reader.tip = (hash) => {
+    if (typeof hash !== 'string') return tipOf(hash);
+    const k = hash.toLowerCase();
+    const hit = kept.get(k);
+    if (hit) return hit;
+    const p = tipOf(hash);
+    kept.set(k, p);
+    p.catch(() => {
+      if (kept.get(k) === p) kept.delete(k);
+    });
+    while (kept.size > max) kept.delete(kept.keys().next().value);
+    return p;
+  };
+  return reader;
+}
+
+// keccak256 of empty code: an account with no contract code.
+const EMPTY_CODE = '0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470';
+
+const ROLE = { FROM: 0x01, TO: 0x02, EMITTER: 0x04, TOPIC: 0x08, WORD: 0x10, TRACE: 0x20, BLOCK: 0x40, AUTH: 0x80 };
+
+/**
+ * addr1's `verify` until M7's part 4b ships it (docs/wasm-readers.md, *addr1*): the claimed
+ * roles the verified block shows, by `src/addr/detect.rs`'s rules, for the roles that
+ * follow from the block's fields alone: `FROM`, `TO` (the created contract for a creation),
+ * `EMITTER`, `AUTH` and `BLOCK` (fee recipient, withdrawals). `TOPIC` and `WORD`, whose
+ * rules read event signatures and data words, are left undecided, and so are `BLOCK` claims
+ * in a block with ommers. Every field compared was verified by the readers; this only
+ * compares addresses.
+ */
+export function detectRoles(address, claim, { header, body, receipts }) {
+  const a = address.toLowerCase();
+  const is = (x) => typeof x === 'string' && x.toLowerCase() === a;
+  let shown = 0;
+  let undecided = claim.roles & (ROLE.TOPIC | ROLE.WORD);
+  let txHash = null;
+  if (claim.slot === 0) {
+    if (is(header.beneficiary) || body.withdrawals.some((w) => is(w.address))) shown |= ROLE.BLOCK;
+    const ommers = Array.isArray(body.ommers) ? body.ommers.length : Number(body.ommers ?? 0);
+    if (!(shown & ROLE.BLOCK) && ommers) undecided |= claim.roles & ROLE.BLOCK;
+  } else {
+    const i = claim.slot - 1;
+    const tx = body.transactions[i];
+    const r = receipts[i];
+    if (!tx) return { roles: claim.roles, verifiedRoles: 0, undecided: 0, txHash: null, trace: Boolean(claim.roles & ROLE.TRACE), noTx: true };
+    {
+      txHash = tx.hash;
+      if (is(tx.from)) shown |= ROLE.FROM;
+      if (is(tx.to ?? r?.contractAddress)) shown |= ROLE.TO;
+      if (tx.authorizations?.some((x) => is(x.authority))) shown |= ROLE.AUTH;
+      if (r?.logs.some((l) => is(l.address))) shown |= ROLE.EMITTER;
+    }
+  }
+  undecided &= ~shown;
+  return { roles: claim.roles, verifiedRoles: claim.roles & shown, undecided, txHash, trace: Boolean(claim.roles & ROLE.TRACE) };
 }

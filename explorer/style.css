@@ -36,3 +36,5 @@ dd { margin: 0; min-width: 0; }
 code.data { display: block; max-height: 10rem; overflow: auto; white-space: pre-wrap; word-break: break-all; }
 .log { border-left: 3px solid var(--line); padding-left: 0.8rem; margin: 0.6rem 0; }
 .log ol { margin: 0.2rem 0; padding-left: 1.6rem; }
+td code { white-space: nowrap; }
+tr.unfinal td { color: var(--muted); }

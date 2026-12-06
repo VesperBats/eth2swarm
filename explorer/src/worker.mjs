@@ -9,7 +9,8 @@
 // `{type: 'freedom', …}` (freedom.mjs).
 
 import { load } from '../wasm/e2s.mjs';
-import { clock, checkSummaries } from '../wasm/lc1.mjs';
+import { clock, checkSummaries, head, readObject, KIND, Missing } from '../wasm/lc1.mjs';
+import { readSoc } from '../wasm/swarm.mjs';
 import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
 import { httpSource, freedomSource } from './transport.mjs';
 import { freedomCaller } from './freedom.mjs';
@@ -21,22 +22,59 @@ import { Blocks1 } from '../wasm/blocks1.mjs';
 // One queue for the worker's life: its limits hold over every node, and Freedom's window
 // is remembered across node changes (setBudget).
 const queue = new ReadQueue({ onWait: (ms) => event('budget', { msLeft: ms }) });
+// `anchors()`'s last answer, for the node it was read from.
+let anchorsSeen = null;
+
+// The slot of a LightClientBootstrap's header (SSZ), or null. The header is its first
+// field and opens with the beacon block header, whose first field is the slot. From
+// Capella to Electra the header is variable-size, so the bootstrap opens with its offset;
+// in the Gloas shape it is fixed-size and the slot comes first. The one that falls in
+// `period` is taken.
+function bootstrapSlot(ssz, period, slotsPerPeriod) {
+  const v = new DataView(ssz.buffer, ssz.byteOffset, ssz.byteLength);
+  const inPeriod = (s) => Math.floor(s / slotsPerPeriod) === period;
+  const at = ssz.length >= 4 ? v.getUint32(0, true) : -1;
+  const shapes = [at, 0].filter((o) => o >= 0 && o + 8 <= ssz.length);
+  for (const o of shapes) {
+    const s = Number(v.getBigUint64(o, true));
+    if (inPeriod(s)) return s;
+  }
+  return null;
+}
+
 const state = { e2s: null, spec: null, config: null, source: null, store: null, trust: null, readers: null, chain: null };
 
-// M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs is
-// optional until M7b ships it, and a load failure other than its absence is reported.
+// M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs and
+// addr1.mjs are optional until a build has them, and a load failure other than their
+// absence is reported.
 async function loadReaders() {
   // Browsers word a failed import differently: the file's presence is asked first.
+  const there = (url) => fetch(url, { method: 'HEAD' }).then((r) => r.ok, () => false);
   let Tx1 = null;
-  const there = await fetch(new URL('../wasm/tx1.mjs', import.meta.url), { method: 'HEAD' }).then((r) => r.ok, () => false);
-  if (there) {
+  if (await there(new URL('../wasm/tx1.mjs', import.meta.url))) {
     try {
       Tx1 = (await import('../wasm/tx1.mjs')).Tx1;
     } catch (e) {
       console.warn('tx1.mjs did not load:', e);
     }
   }
-  return { Blocks1, Tx1, checkSummaries };
+  let Addr1 = null;
+  if (await there(new URL('../wasm/addr1.mjs', import.meta.url))) {
+    try {
+      Addr1 = (await import('../wasm/addr1.mjs')).Addr1;
+    } catch (e) {
+      console.warn('addr1.mjs did not load:', e);
+    }
+  }
+  let State1 = null;
+  if (await there(new URL('../wasm/state1.mjs', import.meta.url))) {
+    try {
+      State1 = (await import('../wasm/state1.mjs')).State1;
+    } catch (e) {
+      console.warn('state1.mjs did not load:', e);
+    }
+  }
+  return { Blocks1, Tx1, Addr1, State1, checkSummaries, head };
 }
 
 // A read whose chain was replaced meanwhile (a checkpoint accepted) runs on the new one.
@@ -101,16 +139,25 @@ const ops = {
     return { chain: state.spec, node: info, persistent: state.store.persistent };
   },
 
-  /** Starts over from a checkpoint the user accepted for this session (never stored). */
-  setAnchor({ anchor }) {
+  /**
+   * Starts over from a checkpoint the user accepted: for this session (the light client's
+   * state never stored), or remembered in this browser (`remember`: stored as for the
+   * shipped anchor, under its own anchor). No anchor: back to the shipped one.
+   */
+  setAnchor({ anchor, remember = false }) {
     ready();
-    newTrust(anchor ?? state.config.anchor, Boolean(anchor));
+    newTrust(anchor ?? state.config.anchor, Boolean(anchor) && !remember);
     return true;
   },
 
   /** The home page's newest headers: `{headers, behind, ended, lcBehind}`. */
   recent({ count }) {
     return onChain((c) => c.recent(count));
+  },
+
+  /** The home page's head blocks, not finalized (chain.mjs, `Chain.headBlocks`). */
+  headBlocks({ count }) {
+    return onChain((c) => c.headBlocks(count));
   },
 
   /** The block page: `{header, newest, transactions, withdrawals, ommers}`. */
@@ -121,6 +168,21 @@ const ops = {
   /** The transaction page (chain.mjs, `Chain.tx`). */
   tx({ hash, hint }) {
     return onChain((c) => c.tx(hash, hint));
+  },
+
+  /** The address page: addr1's claims at once (chain.mjs, `Chain.addressEntries`). */
+  addressEntries({ address, before, limit }) {
+    return onChain((c) => c.addressEntries(address, { before, limit }));
+  },
+
+  /** The address page's balance from state1 (`Chain.balance`). */
+  balance({ address }) {
+    return onChain((c) => c.balance(address));
+  },
+
+  /** One claim of the address page checked against its block (`Chain.verifyEntry`). */
+  verifyEntry({ address, entry }) {
+    return onChain((c) => c.verifyEntry(address, entry));
   },
 
   /**
@@ -138,6 +200,51 @@ const ops = {
         if (!(e instanceof Replaced) || state.trust === t) throw e;
       }
     }
+  },
+
+  /**
+   * The periods a checkpoint can be set for: those within the weak-subjectivity bound whose
+   * bootstrap record lc1 holds (the light client starts from nothing else).
+   * `{current, bound, published: [period, …]}`, newest first.
+   */
+  async anchors({ fresh = false } = {}) {
+    ready();
+    const current = clock(state.spec, Date.now() / 1000).period;
+    // Asked again at most every few minutes, per node (a period's bootstrap appears once),
+    // unless asked `fresh`.
+    const seen = anchorsSeen;
+    if (!fresh && seen && seen.period === current && seen.source === state.source && Date.now() - seen.at < 300_000) return seen.value;
+    const bound = state.spec.weakSubjectivityPeriods ?? 0;
+    const { chain: chainId, owners: { lc1: owner } } = state.config;
+    const ctx = { chainId, owner };
+    const periods = Array.from({ length: bound + 1 }, (_, i) => current - i).filter((p) => p >= 0);
+    const missing = (e) => {
+      if (e instanceof Missing || e?.name === 'Missing') return false;
+      throw e;
+    };
+    // That a record is there: its signed chunk alone (the bootstrap's file, about 25 KB of
+    // committee keys, is not read for it).
+    const there = await Promise.all(periods.map((p) => {
+      const name = `lc1 bootstrap:${p}`;
+      return readSoc(state.e2s, state.source, state.e2s.lc1Identifier(chainId, KIND.bootstrap, p), owner, name)
+        .then((payload) => (state.e2s.lc1Record(payload, KIND.bootstrap, p), true), missing);
+    }));
+    const published = periods.filter((_, i) => there[i]);
+    // The newest one's block slot, for the user to ask a source they trust for that
+    // block's root (the plan, *Routes*, "Which checkpoint"). Read from the record, not
+    // verified: the light client verifies it once started from it.
+    // Best effort: a failure here (a chunk that does not verify may be the node's moment)
+    // costs the hint, not the list.
+    let newest = null;
+    if (published.length) {
+      const p = published[0];
+      const ssz = await readObject(state.e2s, state.source, ctx, KIND.bootstrap, p).catch(() => null);
+      const slot = ssz ? bootstrapSlot(ssz, p, state.spec.slotsPerPeriod) : null;
+      if (slot !== null) newest = { period: p, slot };
+    }
+    const value = { current, bound, published, newest };
+    anchorsSeen = { period: current, source: state.source, at: Date.now(), value };
+    return value;
   },
 
   setNode({ node }) {

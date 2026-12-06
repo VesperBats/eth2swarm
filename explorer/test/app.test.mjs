@@ -83,6 +83,22 @@ test('config', () => {
   assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: '0x1' } })), /anchor/);
   assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { x: A } })), /unknown/);
   assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { lc1: '0x1' } })), /owner/);
+  assert.deepEqual(c.segments.blocks1, []);
+  const st = parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { state1: { owner: A, nibble: 3 } } }));
+  assert.deepEqual([st.owners.state1, st.state1Nibble], [A.toLowerCase(), 3]);
+  assert.equal(c.state1Nibble, null);
+  assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { state1: { owner: A, nibble: 16 } } })), /nibble/);
+  // Segments: an ended dataset, then the live one (docs/explorer-live.md).
+  const B = '0x' + 'b'.repeat(40);
+  const cfg = (blocks1) => JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { blocks1, tx1: A } });
+  const s = parseConfig(cfg([{ owner: A, first: 10, last: 20 }, { owner: B, first: 21 }]));
+  assert.equal(s.owners.blocks1, B, 'the newest segment\'s owner reads the head');
+  assert.deepEqual(s.segments.blocks1, [{ owner: A.toLowerCase(), first: 10, last: 20 }, { owner: B, first: 21, last: null }]);
+  assert.deepEqual(s.segments.tx1, [{ owner: A.toLowerCase(), first: null, last: null }]);
+  assert.throws(() => parseConfig(cfg([{ owner: A, first: 10 }, { owner: B, first: 21 }])), /only the newest/);
+  assert.throws(() => parseConfig(cfg([{ owner: A, first: 10, last: 20 }, { owner: B, first: 20 }])), /starts at or below/);
+  assert.throws(() => parseConfig(cfg([])), /no segments/);
+  assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { lc1: [{ owner: A, first: 1 }] } })), /one owner/);
 });
 
 test('which node the app reads from', () => {
@@ -123,9 +139,15 @@ test('a test build names its data node, before the gateway', () => {
   assert.equal(c.node, 'http://localhost:1733');
   const eth = { protocol: 'https:', pathname: '/', origin: 'https://eth2swarm.eth.limo' };
   assert.deepEqual(nodeCandidates({ location: eth, configNode: c.node }).map((x) => x.url), ['http://localhost:1733', GATEWAY]);
+  assert.deepEqual(nodeCandidates({ freedom: true, location: eth, configNode: c.node }).map((x) => x.kind), ['http', 'freedom', 'http'], 'a test build reads its own node before Freedom\'s');
   assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: '0x' + '11'.repeat(32) }, node: 'ftp://x' })), /node/);
   // The shipped config names none.
   assert.equal(parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: '0x' + '11'.repeat(32) } })).node, null);
+  const rel = (node, base) => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: '0x' + '11'.repeat(32) }, node }), base).node;
+  assert.equal(rel('/swarm', 'https://demo.example/explorer/#/block/5'), 'https://demo.example/swarm', 'a path is on the page\'s origin');
+  assert.equal(rel('/swarm/', 'https://demo.example/'), 'https://demo.example/swarm');
+  assert.throws(() => rel('/swarm', undefined), /page's URL/);
+  assert.throws(() => rel('//evil.example/x', 'https://demo.example/'), /node/);
 });
 
 function streamResponse(chunks, { status = 200, length } = {}) {

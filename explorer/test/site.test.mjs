@@ -13,7 +13,7 @@ const src = `${repo}explorer/src/`;
 const modules = readdirSync(src).filter((f) => f.endsWith('.mjs'));
 
 // Imports a build may lack: the worker loads them only when present.
-const OPTIONAL = new Set(['wasm/tx1.mjs']);
+const OPTIONAL = new Set(['wasm/tx1.mjs', 'wasm/addr1.mjs', 'wasm/state1.mjs']);
 
 // Where a site path comes from in the repository (build.sh).
 function origin(sitePath) {
