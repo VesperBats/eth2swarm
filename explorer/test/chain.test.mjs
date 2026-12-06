@@ -700,7 +700,7 @@ test('head blocks: a block above the finalized one has a page from the head, mar
   top = { ...top, blockNumber: 100 + 300 };
   c.tipWalk = null;
   const far = await c.block(102).catch((e) => e);
-  assert.equal(far.name, 'Missing');
+  assert.equal(far.name, 'BelowHead');
   assert.match(far.message, /more than 256 blocks below the head/);
   // No head within reach (the publisher stalled): the finalized pages only.
   top = null;
@@ -730,6 +730,13 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   assert.equal((await c.balance(addr(0xe))).account, null, 'proved absent');
   assert.deepEqual(await c.balance(addr(0xf)), { block: 90, blockHash: hash(90), outside: true });
   assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).balance(addr(7)), null, 'no state1 named');
+  // A new source during the read: read again once, with the new reader.
+  const before = log.filter((x) => x[0] === 'state1').length;
+  const swap = c.balance(addr(7));
+  c.setSource({ n: 2 });
+  assert.equal(log.filter((x) => x[0] === 'state1').length, before + 1, 'a new reader');
+  assert.equal((await swap).account.nonce, 3n);
+  assert.equal(log.filter((x) => x[0] === 'account').length, 2 + 2, 'the old read and one more');
   // A light client replaced during the read: handed on, never answered null.
   const late = c.balance(addr(7));
   c.dispose();

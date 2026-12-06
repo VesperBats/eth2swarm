@@ -410,9 +410,9 @@ export class Chain {
     if (!(walk && walk.reader === reader && this.now() - walk.at < 15 && walk.headers.some((x) => x.number === n))) {
       const top = await this.#optimistic();
       if (!top || top.blockNumber === null || n > top.blockNumber) return null;
-      // A walk that long means blocks1 is far behind: the page waits for it instead.
+      // More than TIP_WALK_MAX below the head: the page waits for it to be finalized and published.
       if (top.blockNumber - n + 1 > TIP_WALK_MAX) {
-        throw Object.assign(new Error(`block ${n} is above the newest finalized block shown and more than ${TIP_WALK_MAX} blocks below the head; it is shown once it is finalized and published`), { name: 'Missing' });
+        throw Object.assign(new Error(`block ${n} is above the newest finalized block shown and more than ${TIP_WALK_MAX} blocks below the head; it is shown once it is finalized and published`), { name: 'BelowHead' });
       }
       const { headers } = await reader.tips(top, top.blockNumber - n + 1, null);
       walk = { reader, top, at: this.now(), headers };
