@@ -51,8 +51,9 @@ const state = { e2s: null, spec: null, config: null, source: null, store: null, 
 const there = (url) => fetch(url, { method: 'HEAD' }).then((r) => r.ok, () => false);
 
 // A page kept from an earlier release (explorer/build.sh, versioned URLs) runs modules the
-// site may no longer have: whether this worker's own file is still there tells.
-const here = () => there(import.meta.url);
+// site may no longer have: a 404 for this worker's own file tells (a network error or a
+// node that refuses HEAD does not).
+const gone = () => fetch(import.meta.url, { method: 'HEAD', cache: 'no-store' }).then((r) => r.status === 404, () => false);
 const releaseGone = () => Object.assign(new Error('this release of the explorer is no longer on the site'), { name: 'ReleaseGone' });
 
 async function loadReaders() {
@@ -81,7 +82,7 @@ async function loadReaders() {
     }
   }
   // A missing reader of a release that is gone says nothing about the release's readers.
-  if ((!Tx1 || !Addr1 || !State1) && !(await here())) throw releaseGone();
+  if ((!Tx1 || !Addr1 || !State1) && (await gone())) throw releaseGone();
   return { Blocks1, Tx1, Addr1, State1, checkSummaries, head };
 }
 
@@ -141,7 +142,7 @@ const ops = {
   async init({ config, node, shared }) {
     const wasm = await fetch(new URL('../wasm/ethswarm_wasm.wasm', import.meta.url));
     if (!wasm.ok) {
-      if (wasm.status === 404 && !(await here())) throw releaseGone();
+      if (wasm.status === 404 && (await gone())) throw releaseGone();
       throw new Error(`the wasm module did not load: HTTP ${wasm.status}`);
     }
     state.e2s = await load(new Uint8Array(await wasm.arrayBuffer()));

@@ -54,26 +54,39 @@ function call(op, args) {
   });
 }
 
-// Before `init` answered, an error means the worker did not load (a module missing or
-// served with the wrong type, no module workers): every call fails, and the page says
-// why. Later it is an uncaught exception in the worker, which stays usable: logged only.
+// This load is index.html's or releaseGone's one more try: read before `start()` takes the
+// parameter off the address, so a release that is really incomplete is not retried again.
+const reloaded = /[?&]e2s-reload=/.test(location.search);
+
 /**
  * The page's own release is no longer on the site (explorer/build.sh: every release has
  * URLs of its own): load the page once more under a URL no cache holds, as index.html's
  * fallback does. False if this load already is that one.
  */
 function releaseGone() {
+  if (reloaded) return false;
   const u = new URL(location.href);
-  if (u.searchParams.has('e2s-reload')) return false;
   u.searchParams.set('e2s-reload', String(Date.now()));
   location.replace(u.href);
   return true;
 }
 
-function onWorkerError(event) {
+/** Whether the site answers 404 for `url` (a network error or another status: no). */
+async function missing(url) {
+  try {
+    return (await fetch(url, { method: 'HEAD', cache: 'no-store' })).status === 404;
+  } catch {
+    return false;
+  }
+}
+
+// Before `init` answered, an error means the worker did not load (a module missing or
+// served with the wrong type, no module workers): every call fails, and the page says
+// why; if the worker's own file is gone from the site, the release is, and the page loads
+// once more. Later it is an uncaught exception in the worker, which stays usable: logged only.
+async function onWorkerError(event) {
   event.preventDefault?.();
-  // The worker's script did not load before it started: most likely a release gone.
-  if (!app.ready && releaseGone()) return;
+  if (!app.ready && event.type === 'error' && app.workerUrl && (await missing(app.workerUrl)) && releaseGone()) return;
   if (app.ready) {
     console.error("The explorer's worker:", event.message || event);
     return;
@@ -970,13 +983,16 @@ function onSearch(e) {
 async function start() {
   // index.html's fallback for a page kept from an earlier release added `e2s-reload`; the
   // page loaded, so the address goes back to what the user opened.
-  // The address the user opened still has the earlier release's index.html in the cache:
-  // it is read again, so the next visit gets this one.
-  if (/[?&]e2s-reload=/.test(location.search)) {
+  // The browser's cache may still hold the earlier release's index.html under the address
+  // the user opened: it is read again past that cache, so the next visit likely gets this
+  // one (a proxy in between may still answer with its own copy).
+  if (reloaded) {
     const u = new URL(location.href);
     u.searchParams.delete('e2s-reload');
     history.replaceState(null, '', u.href);
-    fetch(u.pathname + u.search, { cache: 'reload' }).catch(() => {});
+    fetch(u.pathname + u.search, { cache: 'reload' })
+      .then((r) => r.ok || console.warn(`index.html read again: HTTP ${r.status}`))
+      .catch((e) => console.warn('index.html read again:', e));
   }
   try {
     app.config = parseConfig(document.getElementById('e2s-config').textContent);
@@ -988,7 +1004,8 @@ async function start() {
   document.getElementById('search').addEventListener('submit', onSearch);
   window.addEventListener('hashchange', render);
   try {
-    app.worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
+    app.workerUrl = new URL('./worker.mjs', import.meta.url);
+    app.worker = new Worker(app.workerUrl, { type: 'module' });
     app.worker.addEventListener('message', onWorkerMessage);
     app.worker.addEventListener('error', onWorkerError);
     app.worker.addEventListener('messageerror', onWorkerError);
