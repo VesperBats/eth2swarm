@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { Chain, NoDataset, BLOCK_CACHE, detectRoles } from '../src/chain.mjs';
+import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips } from '../src/chain.mjs';
 import { eip55, units, eth, gwei, short, count, age, progressText, duration, roleNames, verdict } from '../src/format.mjs';
 
 // keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
@@ -749,4 +749,58 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   const late = c.balance(addr(7));
   c.dispose();
   assert.equal((await late.catch((e) => e)).name, 'Replaced');
+});
+
+test('rows of one block share its read', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log }) });
+  const [a, b] = await Promise.all([c.block(95), c.block(95), c.block(95)]);
+  assert.equal(a.header.number, 95);
+  assert.equal(b.header.number, 95);
+  assert.equal(log.filter((x) => x[0] === 'header' && x[1] === 95).length, 1, 'one read');
+});
+
+test('head blocks: a light client replaced during the read is asked once more', async () => {
+  const r = readers({});
+  const top = { signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 };
+  r.Blocks1.prototype.tips = async () => ({ headers: [header(103)], reaches: true });
+  const t = trust();
+  const first = {};
+  const second = {};
+  t.synced.client = first;
+  const asked = [];
+  r.head = async (e2s, src, client) => {
+    asked.push(client);
+    if (client === first) {
+      t.synced.client = second; // dropped under the read: its checks fail, no head
+      return null;
+    }
+    return top;
+  };
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r });
+  const out = await c.headBlocks(1);
+  assert.equal(out.top.blockNumber, 103);
+  assert.deepEqual(asked, [first, second]);
+});
+
+test('tip headers are kept by hash between walks', async () => {
+  const asked = [];
+  const reader = {
+    async tip(h) {
+      asked.push(h);
+      return { hash: h, number: 1 };
+    },
+    async tips(top, count) {
+      const out = [];
+      for (let i = 0; i < count; i++) out.push(await this.tip(`0x${(top + i).toString(16)}`));
+      return out;
+    },
+  };
+  keepTips(reader, 3);
+  await reader.tips(1, 2);
+  await reader.tips(1, 3);
+  assert.deepEqual(asked, ['0x1', '0x2', '0x3'], 'a refresh reads the new ones only');
+  await reader.tips(5, 1);
+  await reader.tips(1, 1);
+  assert.deepEqual(asked.slice(3), ['0x5', '0x1'], 'the oldest dropped past the bound');
 });

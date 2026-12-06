@@ -23,6 +23,7 @@ const app = {
   nodeSeq: 0, // the newest node switch: an older one that ends later is not applied
   anchor: null, // an anchor the user accepted (a link or the settings), else the shipped one
   anchorFrom: null, // where `anchor` came from: 'link', 'settings' (this session) or 'remembered' (this browser)
+  notice: null, // a line about the anchor shown above every page (a kept one dropped or not kept)
   dismissed: new Set(), // `node=` / `anchor=` values the user declined this session
   persistent: false,
   shown: null, // shownKey of the light client's answer on the home page
@@ -221,13 +222,22 @@ function linkPrompts(route) {
 
 // ---- The trust anchor ----
 
+// localStorage, or null where the browser refuses site data (its getter throws then).
+const storage = () => {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+};
+
 // A checkpoint the user set in the settings and asked this browser to keep: per chain and
 // lc1 owner. Never on an origin shared with other Swarm sites, which keeps nothing.
 const anchorKey = () => `e2s-anchor:${app.config.chain}:${app.config.owners.lc1}`;
 function rememberedAnchor() {
   if (sharedOrigin(location)) return null;
   try {
-    const v = JSON.parse(localStorage.getItem(anchorKey()) ?? 'null');
+    const v = JSON.parse(storage()?.getItem(anchorKey()) ?? 'null');
     const a = v && parseAnchor(`${v.period}:${v.root}`);
     return a ? { ...a, set: typeof v.set === 'string' ? v.set : null } : null;
   } catch {
@@ -262,6 +272,9 @@ function anchorSettings() {
     list.textContent = r.published.length
       ? `Periods with a published starting record (bootstrap): ${r.published.map(String).join(', ')}. The current period is ${r.current}; a checkpoint more than ${r.bound} periods old is too old to start from.`
       : `No period of the last ${r.bound} has a published starting record (bootstrap) on this node.`;
+    if (r.newest) {
+      list.append(' ', `The record for period ${r.newest.period} is for the block of slot ${count(r.newest.slot)}: ask a source you trust for that block's root (on a beacon node of your own, GET /eth/v1/beacon/headers/${r.newest.slot}), and write it here as ${r.newest.period}:<root>.`);
+    }
   });
   const use = (keep) => guarded(async () => {
     const p = parseAnchor(input.value.trim());
@@ -270,26 +283,41 @@ function anchorSettings() {
     // A period without a bootstrap cannot be started from: said before the light client tries.
     const r = await avail;
     if (r && p.period > r.current) return void (msg.textContent = `Period ${p.period} has not begun yet: the current period is ${r.current}.`);
+    const use = r?.published.length ? ` Use one of: ${r.published.map(String).join(', ')}.` : '';
+    if (r && p.period < r.current - r.bound) {
+      return void (msg.textContent = `Period ${p.period} is too old: a checkpoint more than ${r.bound} periods before the current one (${r.current}) cannot be started from.${use}`);
+    }
     if (r && !r.published.includes(p.period)) {
+      // The oldest bootstrap in the window is the publisher's first only when the window
+      // reaches below it.
       const oldest = r.published.at(-1);
-      return void (msg.textContent = `Period ${p.period} cannot be used: the light client starts from a published starting record (bootstrap) of the checkpoint's period, and there is none for ${p.period}.` +
-        (oldest !== undefined && p.period < oldest ? ` This explorer's publisher began at period ${oldest}, so earlier periods have none.` : '') +
-        (r.published.length ? ` Use one of: ${r.published.map(String).join(', ')}.` : ''));
+      const began = oldest !== undefined && p.period < oldest && oldest > r.current - r.bound;
+      return void (msg.textContent = `Period ${p.period} cannot be used: the light client starts from a published starting record (bootstrap) of the checkpoint's period, and this node returned none for ${p.period}.` +
+        (began ? ` This explorer's publisher began at period ${oldest}, so earlier periods have none.` : '') + use);
     }
-    let set = null;
-    if (keep) {
-      set = new Date().toISOString();
-      localStorage.setItem(anchorKey(), JSON.stringify({ period: p.period, root: p.root, set }));
-    }
+    const set = keep ? new Date().toISOString() : null;
+    app.notice = null;
     await setAnchor({ ...p, set }, keep ? 'remembered' : 'settings');
+    if (keep) {
+      // Kept only once the light client has started from it: a root that does not match is
+      // not kept to fail every later visit.
+      try {
+        await trusted();
+        storage()?.setItem(anchorKey(), JSON.stringify({ period: p.period, root: p.root, set }));
+      } catch (e) {
+        app.anchorFrom = 'settings';
+        app.notice = `The checkpoint was not kept in this browser: the light client did not start from it. ${e.message}`;
+      }
+    }
     location.hash = '#/';
   }, msg);
   const reset = guarded(async () => {
-    if (!sharedOrigin(location)) localStorage.removeItem(anchorKey());
+    if (!sharedOrigin(location)) storage()?.removeItem(anchorKey());
+    app.notice = null;
     await setAnchor(null, null);
     location.hash = '#/';
   }, msg);
-  const canKeep = !sharedOrigin(location) && typeof localStorage !== 'undefined';
+  const canKeep = !sharedOrigin(location) && storage() !== null;
   // A checkpoint kept earlier stays kept under one set for this session: said, with the way out.
   const keptOther = () => {
     const k = app.anchorFrom === 'remembered' ? null : rememberedAnchor();
@@ -334,7 +362,7 @@ function balanceLine(address) {
     el.className = '';
     if (!b) return el.remove();
     const at = ['as of block ', blockLink(b.block)];
-    if (b.outside) el.append('Balance: not in this demo\'s state, which holds a sixteenth of the accounts (', ...at, ').');
+    if (b.outside) el.append('Balance: not in the state data this explorer reads, which holds one sixteenth of the accounts (', ...at, ').');
     else if (!b.account) el.append('No account: the state proves this address empty ', ...at, ', verified.');
     else el.append('Balance: ', h('strong', {}, eth(b.account.balance)), `, nonce ${count(b.account.nonce)}`, b.account.contract ? ', a contract' : '', ', ', ...at, ', verified.');
   })();
@@ -361,8 +389,13 @@ function explain(e) {
   // A checkpoint the user set: its bootstrap record is what refuses it, not the node.
   if (app.anchor && /bootstrap/.test(e.message ?? '')) {
     const p = app.anchor.period;
-    if (e.name === 'VerifyError') return out(`The checkpoint you set does not match the bootstrap published for period ${p}: ${e.message}. Check its root, or go back to the shipped anchor in the settings.`);
+    // The module's message names the published root: not shown, so it is not pasted back in
+    // in place of one from a source the user trusts.
+    if (e.name === 'VerifyError') return out(`The checkpoint you set does not match the bootstrap published for period ${p}: that record is for another block. Check its root with a source you trust, or go back to the shipped anchor in the settings.`);
     if (e.name === 'Missing') return out(`No bootstrap is published for period ${p}, the period of the checkpoint you set: ${e.message}. Set one of another period, or go back to the shipped anchor in the settings.`);
+  }
+  if (app.anchor && e.name === 'Stale') {
+    return out(`${e.message}. The checkpoint you set (period ${app.anchor.period}) is too old: set a newer one, or go back to the shipped anchor in the settings.`);
   }
   if (e.name === 'NotPublished') return out('This release names no lc1 owner yet, so there is no light client to start: the datasets are not published.');
   if (e.name === 'Stale') return out(`${e.message}. Set a newer checkpoint from a source you trust in the settings (or open a link with anchor=<period>:<root>), or use a newer release of the explorer.`);
@@ -427,7 +460,7 @@ function headSection() {
     } catch (e) {
       r = { error: e };
     }
-    if ((!el.isConnected && fill.started) || !newest()) return;
+    if (!el.isConnected || !newest()) return;
     const body = [h('h2', {}, 'Head, not finalized')];
     if (r?.error) body.push(h('p', { class: 'warn' }, `The head could not be read: ${r.error.message}`));
     else if (!r?.top) body.push(h('p', { class: 'todo' }, 'No head within the last 8 slots: the head publisher is behind or not running.'));
@@ -449,9 +482,7 @@ function headSection() {
     clear(el);
     el.append(...body);
   };
-  fill.started = false;
   setTimeout(() => {
-    fill.started = true;
     fill();
     const timer = setInterval(() => {
       if (!el.isConnected) return clearInterval(timer);
@@ -742,7 +773,7 @@ async function render() {
   if (seq !== renderSeq) return; // a newer navigation won
   app.drawn = location.hash;
   clear(view);
-  view.append(...prompts, ...content.filter(Boolean));
+  view.append(...(app.notice ? [h('p', { class: 'warn' }, app.notice)] : []), ...prompts, ...content.filter(Boolean));
 }
 
 function onSearch(e) {
@@ -781,7 +812,17 @@ async function start() {
     app.persistent = r.persistent;
     // A checkpoint set in the settings and kept in this browser.
     const kept = rememberedAnchor();
-    if (kept) await setAnchor(kept, 'remembered');
+    if (kept) {
+      await setAnchor(kept, 'remembered');
+      // A kept checkpoint gone past the bound: the shipped anchor, as on a returning visit
+      // whose stored state is too old (the plan, *The light client*), and the page says so.
+      const t = await trusted().catch((e) => e);
+      if (t?.name === 'Stale') {
+        storage()?.removeItem(anchorKey());
+        await setAnchor(null, null);
+        app.notice = `The checkpoint kept in this browser (period ${kept.period}) is too old to start from, so it was removed and the light client started from the anchor this release ships.`;
+      }
+    }
     app.ready = true;
     // One finality record per epoch (6.4 minutes): the worker reads at most that often. The
     // page is drawn again only when the block changed, so a prompt or a message stays put;

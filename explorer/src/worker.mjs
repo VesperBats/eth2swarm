@@ -10,6 +10,7 @@
 
 import { load } from '../wasm/e2s.mjs';
 import { clock, checkSummaries, head, readObject, KIND, Missing } from '../wasm/lc1.mjs';
+import { readSoc } from '../wasm/swarm.mjs';
 import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
 import { httpSource, freedomSource } from './transport.mjs';
 import { freedomCaller } from './freedom.mjs';
@@ -21,6 +22,18 @@ import { Blocks1 } from '../wasm/blocks1.mjs';
 // One queue for the worker's life: its limits hold over every node, and Freedom's window
 // is remembered across node changes (setBudget).
 const queue = new ReadQueue({ onWait: (ms) => event('budget', { msLeft: ms }) });
+// `anchors()`'s last answer, for the node it was read from.
+let anchorsSeen = null;
+
+// The slot of a LightClientBootstrap's header (SSZ): the header is its first field, a
+// variable-size container from Capella on, so the bootstrap opens with its offset; the
+// header opens with the beacon block header, whose first field is the slot.
+function bootstrapSlot(ssz) {
+  const v = new DataView(ssz.buffer, ssz.byteOffset, ssz.byteLength);
+  const at = v.getUint32(0, true);
+  return Number(v.getBigUint64(at, true));
+}
+
 const state = { e2s: null, spec: null, config: null, source: null, store: null, trust: null, readers: null, chain: null };
 
 // M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs and
@@ -189,14 +202,37 @@ const ops = {
   async anchors() {
     ready();
     const current = clock(state.spec, Date.now() / 1000).period;
+    // Asked again at most every few minutes, per node: a period's bootstrap appears once.
+    const seen = anchorsSeen;
+    if (seen && seen.period === current && seen.source === state.source && Date.now() - seen.at < 300_000) return seen.value;
     const bound = state.spec.weakSubjectivityPeriods ?? 0;
-    const ctx = { chainId: state.config.chain, owner: state.config.owners.lc1 };
+    const { chain: chainId, owners: { lc1: owner } } = state.config;
+    const ctx = { chainId, owner };
     const periods = Array.from({ length: bound + 1 }, (_, i) => current - i).filter((p) => p >= 0);
-    const there = await Promise.all(periods.map((p) => readObject(state.e2s, state.source, ctx, KIND.bootstrap, p).then(() => true, (e) => {
+    const missing = (e) => {
       if (e instanceof Missing || e?.name === 'Missing') return false;
       throw e;
-    })));
-    return { current, bound, published: periods.filter((_, i) => there[i]) };
+    };
+    // That a record is there: its signed chunk alone (the bootstrap's file, about 25 KB of
+    // committee keys, is not read for it).
+    const there = await Promise.all(periods.map((p) => {
+      const name = `lc1 bootstrap:${p}`;
+      return readSoc(state.e2s, state.source, state.e2s.lc1Identifier(chainId, KIND.bootstrap, p), owner, name)
+        .then((payload) => (state.e2s.lc1Record(payload, KIND.bootstrap, p), true), missing);
+    }));
+    const published = periods.filter((_, i) => there[i]);
+    // The newest one's block slot, for the user to ask a source they trust for that
+    // block's root (the plan, *Routes*, "Which checkpoint"). Read from the record, not
+    // verified: the light client verifies it once started from it.
+    let newest = null;
+    if (published.length) {
+      const p = published[0];
+      const ssz = await readObject(state.e2s, state.source, ctx, KIND.bootstrap, p).catch(missing);
+      if (ssz) newest = { period: p, slot: bootstrapSlot(ssz) };
+    }
+    const value = { current, bound, published, newest };
+    anchorsSeen = { period: current, source: state.source, at: Date.now(), value };
+    return value;
   },
 
   setNode({ node }) {

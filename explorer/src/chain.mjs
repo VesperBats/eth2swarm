@@ -33,6 +33,7 @@ export class Chain {
     this.readers = readers;
     this.now = now;
     this.blocks = new Map(); // number -> {header, body, receipts}, newest use last
+    this.blockReads = new Map(); // number -> the read of it in flight, shared
     this.head = null; // {epoch, trusted, behind, ended}
     this.pendingHead = null;
     this.summaries = null;
@@ -59,7 +60,7 @@ export class Chain {
     this.addr1 = this.segs.addr1.at(-1)?.reader ?? null;
     this.state1?.close?.();
     this.state1 = owners.state1 && this.readers.State1 ? new this.readers.State1(this.e2s, src, { chainId: chain, owner: owners.state1, nibble: this.config.state1Nibble ?? null }) : null;
-    this.headReader = owners.head && this.readers.head ? new this.readers.Blocks1(this.e2s, src, { chainId: chain, owner: owners.head }) : null;
+    this.headReader = owners.head && this.readers.head ? keepTips(new this.readers.Blocks1(this.e2s, src, { chainId: chain, owner: owners.head })) : null;
     this.#retire(this.head);
     this.head = null;
     // A head still being found belongs to the old reader: it is retired when it ends.
@@ -377,9 +378,15 @@ export class Chain {
   // The newest optimistic update the synced light client verifies, or null (none within
   // reach: the head publisher is behind or stopped).
   async #optimistic() {
-    const client = this.trust.synced?.client;
-    if (!client) return null;
-    return this.readers.head(this.e2s, this.src, client, { chainId: this.config.chain, owner: this.config.owners.head, now: this.now() });
+    for (let i = 0; ; i++) {
+      const client = this.trust.synced?.client;
+      if (!client) return null;
+      const top = await this.readers.head(this.e2s, this.src, client, { chainId: this.config.chain, owner: this.config.owners.head, now: this.now() });
+      if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
+      // A light client replaced during the read (a new epoch's sync) fails its checks as
+      // if no record verified: read once more with the new one.
+      if (top || i > 0 || this.trust.synced?.client === client) return top;
+    }
   }
 
   // The newest head block of a walk of the last few minutes, or null. Looser than the 15 s
@@ -434,6 +441,19 @@ export class Chain {
       this.blocks.set(n, hit);
       return hit;
     }
+    // Rows of one block on the address page ask for it at once: one read.
+    const pending = this.blockReads.get(n);
+    if (pending) return pending;
+    const p = this.#readBlock(n);
+    this.blockReads.set(n, p);
+    try {
+      return await p;
+    } finally {
+      if (this.blockReads.get(n) === p) this.blockReads.delete(n);
+    }
+  }
+
+  async #readBlock(n) {
     const read = async (head) => {
       const header = await this.#withSummaries(head, () => head.reader.header(n, head.trusted));
       const body = await head.reader.body(header);
@@ -623,7 +643,10 @@ export class Chain {
         // `before` in a newer segment: this one from its newest entry.
         const from = before && (seg.last === null || before.block <= seg.last) ? before : null;
         // Below what this segment's index covers: nothing of it on this page.
-        if (from && from.block < head.firstBlock) continue;
+        if (from && from.block < head.firstBlock) {
+          indexFirst = head.firstBlock;
+          continue;
+        }
         const r = await seg.reader.entries(address, head, { before: from, limit: limit - found.length });
         found.push(...r.entries);
         indexFirst = r.firstBlock;
@@ -713,6 +736,29 @@ export class Chain {
     return { block: entry.block, slot: entry.slot, roles: v.roles, verifiedRoles: v.verifiedRoles, undecided: v.undecided, txHash: v.txHash ?? null, trace: v.trace, noTx: Boolean(v.noTx) };
   }
 
+}
+
+/**
+ * `reader` with its verified tip headers kept by hash (docs/explorer-live.md, *What the app
+ * reads and verifies*: "the app keeps the walk between refreshes"): a refresh reads the
+ * new tips only, and a block page reuses what the home page walked. A hash names one
+ * header, so a reorg needs no care: a replaced block's hash is not asked for again.
+ */
+export function keepTips(reader, max = TIP_WALK_MAX * 2) {
+  if (typeof reader.tip !== 'function') return reader;
+  const tipOf = reader.tip.bind(reader);
+  const kept = new Map();
+  reader.tip = async (hash) => {
+    if (typeof hash !== 'string') return tipOf(hash);
+    const k = hash.toLowerCase();
+    const hit = kept.get(k);
+    if (hit) return hit;
+    const h = await tipOf(hash);
+    kept.set(k, h);
+    while (kept.size > max) kept.delete(kept.keys().next().value);
+    return h;
+  };
+  return reader;
 }
 
 // keccak256 of empty code: an account with no contract code.
