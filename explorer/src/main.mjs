@@ -330,14 +330,17 @@ function anchorSettings() {
       if (failed) {
         const cp = `${p.period}:${p.root}`;
         if (anchorRefused(failed)) {
-          app.notice = `The checkpoint ${cp} was not used: ${failed.name === 'Missing' ? 'this node did not return its bootstrap record' : brokenWhy(failed)}.`;
           // Not used either: the anchor in use before comes back, unless it was this one.
           const same = before.anchor && before.anchor.period === p.period && before.anchor.root === p.root;
           if (same) {
             const k = rememberedAnchor();
             if (k && k.period === p.period && k.root === p.root) storage()?.removeItem(anchorKey());
-            await setAnchor(null, null);
-          } else await setAnchor(before.anchor, before.from);
+          }
+          const back = setAnchor(same ? null : before.anchor, same ? null : before.from);
+          const backGen = app.anchorGen;
+          await back;
+          if (app.anchorGen !== backGen) return void (msg.textContent = ''); // another change since
+          app.notice = `The checkpoint ${cp} was not used: ${failed.name === 'Missing' ? 'this node did not return its bootstrap record' : brokenWhy(failed)}.`;
         } else {
           await setAnchor({ ...p, set: null }, 'settings'); // nothing stored for it
           app.notice = `The checkpoint ${cp} was not kept in this browser: ${e ? `the light client could not start from it yet (${failed.message || failed.name})` : `the browser refused to store it (${failed.message || failed.name})`}. It holds for this session; "Use and keep" can be tried again.`;
@@ -854,12 +857,14 @@ async function start() {
     // A checkpoint set in the settings and kept in this browser.
     const kept = rememberedAnchor();
     if (kept) {
-      await setAnchor(kept, 'remembered');
+      const started = setAnchor(kept, 'remembered');
+      const gen = app.anchorGen;
+      await started;
       // A kept checkpoint gone past the bound, or whose bootstrap no longer matches: the
       // shipped anchor, as on a returning visit whose stored state is too old (the plan,
       // *The light client*), and the page says so. Checked beside the first render.
       ask('trust', {}).then(() => null, (e) => e).then(async (e) => {
-        if (!anchorBroken(e) || app.anchor !== kept) return; // another anchor set meanwhile
+        if (!anchorBroken(e) || app.anchorGen !== gen) return; // another anchor set meanwhile
         storage()?.removeItem(anchorKey());
         await setAnchor(null, null);
         app.notice = `The checkpoint kept in this browser (period ${kept.period}) was removed, because ${brokenWhy(e)}: the light client started from the anchor this release ships.`;
