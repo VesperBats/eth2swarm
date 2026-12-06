@@ -76,7 +76,6 @@ function releaseGone() {
   return true;
 }
 
-
 // Before `init` answered, an error means the worker did not load (a module missing or
 // served with the wrong type, no module workers): every call fails, and the page says
 // why; if the worker's own file is gone from the site, the release is, and the page loads
