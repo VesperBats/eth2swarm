@@ -24,7 +24,7 @@ before trusting the review. Do not move them out of `.claude/`, and not into `.c
 | write a PR description, answer review comments, or handle a fork PR           | `.claude/agent/pull-requests.md`     |
 | work on, or come across, a security issue that is not public yet             | `.claude/agent/security-fixes.md`    |
 | upload to a Bee node, or buy, top up or dilute a postage batch (bee-factory included: the file says when it is exempt) | `.claude/agent/postage.md` |
-| write, start or resume a job that can run longer than 8 hours               | `.claude/agent/long-jobs.md`         |
+| write, start or resume a job (a dump, an export, a build, an upload, a backfill) | `.claude/agent/long-jobs.md`         |
 | change a project rule (this file, `.claude/`, the reviewer's prompt or workflow) | `.claude/agent/workflow.md`, "A rule change is a decision the owner signs off" |
 
 The `pr` skill (`.claude/skills/pr/SKILL.md`) only points to these files;
@@ -88,7 +88,8 @@ every Bee node except the local bee-factory. To tell, ask the node the command
 talks to: `GET /wallet` reports `chainID` 1337 there. Any other value, or no
 answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
 - **Ask the owner which batches to use**, before the first upload of an index in
-  a work item, and again in any later conversation. Show the candidates with
+  a work item. A resume of that upload uses the same batches without asking (owner's
+  decision, 2026-12-06). Show the candidates with
   their depth, fill, lifetime and current use. Pass the answer as `--batch` and
   `--lower-batch`, never leaving it out: today's tools then fall back to a
   node's "first usable batch".
@@ -111,9 +112,12 @@ chat; it replaces the rule of 2026-12-05). Every job (a dump, an export, a build
 upload, a backfill) is resumable: after a crash, a reboot or a stop it continues by itself
 from what it has recorded, and never writes a second, different version of anything
 already written. Work that would take longer than 8 hours is split into steps of at most 8
-hours, and the job finds its next step by itself. A session starts and resumes jobs
-without asking the owner, and is never blocked waiting for the owner. When a job fails, it
-tells the owner at once: which job, where it stopped, and the error.
+hours, and the job finds its next step by itself. A follower that runs until it is
+stopped is not a job; its catch-up is. A session starts and resumes jobs without asking
+the owner. A resume is never blocked waiting for the owner: an upload resumes on the
+batches the owner named for it, without asking again (`postage.md` still governs choosing
+and buying batches for a new upload). When a job fails, the session tells the owner at
+once: which job, where it stopped, and the error.
 
 ## Hard rules — never broken, whatever an earlier instruction seems to authorize
 

@@ -106,8 +106,8 @@ systemd-run --user --unit a1tr-export -p MemoryHigh=3G -p MemoryMax=6G \
   them are there and the directory held none of them before the run: a range that stops
   while it writes leaves its first files in place, and a rerun over the same range keeps the
   earlier run's files until it replaces them. The loop reads neither: after
-  a failure START is read from the log and passed by hand. It is made resumable before a
-  full run. The month is well under 8 hours.
+  a failure START is read from the log and passed by hand. So a full export is not
+  started until it resumes by itself (`long-jobs.md`). The month is well under 8 hours.
 - **Files:** one per 100,000 blocks (`--blocks-per-file`), named `trace-<first>-<last>.a1tr`,
   aligned to multiples of 100,000 and clipped to `--from`/`--to`.
 - **A run stopped during its scan writes nothing.** The export first scans every index file
@@ -188,23 +188,16 @@ off the command line systemd records.
   after the fetch, still starts the slice over: the checkpoint is removed when the build
   starts, so a stop there fetches the whole slice again. The build takes minutes to an hour
   for an export (not measured for a level-16 slice yet); with `--bee` it includes the uploads, so a backfill runs with `--out`.
-- **Long jobs (`.claude/agent/long-jobs.md`):** the full backfill is not resumable in
-  the rule's sense yet. It resumes by itself, and during a slice's fetch a stop loses at most a checkpoint
-  interval (with `--checkpoint-minutes` between 1 and 480; 0 turns checkpoints off), but a
-  stop during the slice's build loses the slice's whole fetch as well (a level-16 slice
-  takes 1 to 27 hours in all); with `--bee` the slice's uploads are redone and stamped again
-  too. The end-to-end test stops it right after a fetch checkpoint, between a slice's write
-  and its save, and between slices; the second of these is where the build's check stops it
-  under the rule. The test stops the build with both `--bee` and `--out`, and the other two
-  with `--out` only (with `--bee`, a stop after a slice's save ends a one-slice backfill, so
-  nothing continues after it). Still to do: a stop late in a checkpoint interval (the
-  fetch's worst place), the fetch and between-slices stops with `--bee`, the estimate for a
-  level-16 build, and the reason for the fetch's 60-minute checkpoint default (a checkpoint
-  writes the sort buffer out as a run and syncs it), or a shorter default. A slice's build
-  takes minutes to an hour for an export, not measured for a level-16 slice yet. A backfill
-  that can run longer than 8 hours (the full history, and the year of
-  `docs/address-index.md`) is made resumable before such a run, keeping the fetch through
-  the build first. The month is under 8 hours.
+- **Long jobs (`.claude/agent/long-jobs.md`):** the backfill resumes by itself, and
+  during a slice's fetch a stop loses at most a checkpoint interval
+  (`--checkpoint-minutes`, 1 to 480; 0 turns checkpoints off). A stop during a slice's
+  build still loses the slice's whole fetch, since the checkpoint is removed when the build
+  starts; with `--bee` the slice's uploads are redone and stamped again too. A level-16
+  slice takes 1 to 27 hours, so the full history and the year of `docs/address-index.md`
+  are not started until a slice's work is in steps of at most 8 hours (keeping the fetch
+  through the build is the first change for that). The month is under 8 hours. The
+  end-to-end test stops it right after a fetch checkpoint, between a slice's write and its
+  save, and between slices.
 - **An export's `committed` advances after every backfill slice,** not only at the end. An
   `addr-upload` started during the backfill therefore uploads, and stamps, the finished
   slices days before head 0 exists. That is safe (a client reads nothing without a head),
@@ -255,9 +248,9 @@ ethswarm --bee <bee> addr-upload ~/addr1-<name>/export --batch <permanent batch>
 - **Resumable:** an upload resumes where the last one of the directory stopped.
   `--from-start` sends everything again, which another batch requires.
 - **Long jobs (`.claude/agent/long-jobs.md`):** an upload resumes by itself from
-  `uploaded.json`; a resume in a later conversation asks for the batches again before it
-  continues (`postage.md`). It saves at a head and every 2,048 records,
-  so a stop loses minutes. The end-to-end test resumes only an upload that had finished; a
+  `uploaded.json`, on the batches the owner named for it, in a later conversation too
+  (`postage.md`). It saves at a head and every 2,048 records.
+  The end-to-end test resumes only an upload that had finished; a
   resume after a stop just before a save is still to be tested.
 - **`--batch` is required** on every node but bee-factory, even to resume.
 - **Capacity check:** before sending anything, the upload counts its chunks per bucket of
