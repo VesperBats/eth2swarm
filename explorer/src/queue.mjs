@@ -124,7 +124,7 @@ export class ReadQueue {
 
   /** Milliseconds reads still wait for the budget window to end (0 when none wait for it). */
   waitLeft() {
-    return this.timer ? this.windowLeft() : 0;
+    return this.timer ? Math.max(0, this.timerAt - this.now()) : 0;
   }
 
   /** Milliseconds until the current budget window ends (0 without a budget or a window). */
@@ -187,6 +187,7 @@ export class ReadQueue {
     const left = this.window.start + windowMs - now;
     if (!this.timer) {
       this.onWait(left);
+      this.timerAt = now + left;
       this.timer = setTimeout(() => {
         this.timer = null;
         this.#pump();

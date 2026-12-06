@@ -123,8 +123,8 @@ async function recheckFreedom() {
     if ((await freedomConnected(window.swarm)) !== false || app.connects !== connects) return;
     app.freedomConnected = false;
     app.freedomDeclined = false;
-    if (app.node?.kind === 'freedom') await call('setFreedomBudget', { connected: false });
-    renderFooter();
+    const { msLeft } = await call('setFreedomBudget', { connected: false });
+    showWait(msLeft);
     if (parseRoute(location.hash).page === 'settings') render();
   } finally {
     rechecking = false;
@@ -240,19 +240,23 @@ let connecting = null; // the connect in flight, shared by every button
 async function connect() {
   const ok = await connectFreedom(window.swarm);
   app.freedomDeclined = !ok;
-  if (ok) {
-    app.connects++;
-    app.freedomConnected = true;
-    app.freedomUnknown = false;
-    if (app.node?.kind === 'freedom') {
-      // The worker answers with the wait left under the larger budget: `budget` events
-      // posted before its reply may be from the smaller one, so the reply sets the notice.
+  try {
+    if (ok) {
+      app.connects++;
+      app.freedomConnected = true;
+      app.freedomUnknown = false;
+      // Sent whatever `app.node` says: a switch to Freedom may have posted its `setNode`
+      // and not been answered yet, and the worker takes them in order (it ignores this
+      // when Freedom is not its source). It answers with the wait left under the larger
+      // budget: `budget` events posted before its reply may be from the smaller one, so
+      // the reply sets the notice.
       const { msLeft } = await call('setFreedomBudget', { connected: true });
       showWait(msLeft);
-    } else showWait(0);
+    }
+  } finally {
+    renderFooter();
+    if (parseRoute(location.hash).page === 'settings') render();
   }
-  renderFooter();
-  if (parseRoute(location.hash).page === 'settings') render();
 }
 
 function connectButton() {

@@ -251,8 +251,10 @@ const ops = {
     return value;
   },
 
-  /** Freedom's connection changed: its budget follows, if Freedom is the source. */
-  /** Returns how long reads still wait under the new budget (0: none wait). */
+  /**
+   * Freedom's connection changed: its budget follows, if Freedom is the source. Returns
+   * how long reads still wait under the new budget (0: none wait).
+   */
   setFreedomBudget({ connected }) {
     if (state.source?.kind !== 'freedom') return { msLeft: 0 };
     queue.setBudget(freedomBudget(connected));
