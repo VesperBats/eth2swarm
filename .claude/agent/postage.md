@@ -87,15 +87,18 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
      yet" for a new upload, as `multi-pr-plans.md` step 3 does.
    - A resume of an upload, or of a backfill already running, continues without asking
      (owner's decision, 2026-12-06) on the batches recorded for it under rule 3: in the
-     work item's PR description or issue body, or in a comment there by the owner or under
-     the account sessions post with (for an embargoed fix, the report to the owner). It may
-     stamp again chunks it had stamped before. It passes `--batch` and every recorded
-     `--lower-batch` the node still holds; a recorded lower batch that has expired is left
-     out without asking, and its records go to a lower batch that outlives them or to the
-     permanent one. A run with `--from-start`, on a batch outside that record (a batch
-     that replaces an expired one included), or with fewer batches for any other reason
-     is a new upload and asks. A resume with no record of its batches does not start: it
-     is reported to the owner as a failed job (`long-jobs.md`).
+     work item's PR description or issue body, or in a comment there by the owner or one
+     that quotes the owner's answer naming them (for an embargoed fix, the report to the
+     owner). It may stamp again chunks it had stamped before. It passes `--batch` and every
+     recorded `--lower-batch` the node still holds. A recorded lower batch that has expired
+     is left out without asking: its records go to a lower batch that outlives them or to
+     the permanent one, and the upload's capacity check runs on what is left.
+   - A run with `--from-start`, or on a batch outside that record (a batch that replaces an
+     expired one included), is a new upload and asks. A resume that cannot go on as above
+     (no record of its batches, a recorded batch the node does not hold that has not
+     expired, a capacity check that refuses) does not start: it is reported to the owner at
+     once as a failed job (`long-jobs.md`), naming the upload, the batch or record that is
+     missing and where it was looked for.
    - Apart from such a resume, it is never inferred from an earlier conversation, a
      standing instruction or a comment on GitHub.
 5. **Immutable batches only, everywhere, bee-factory included.** A mutable batch whose
