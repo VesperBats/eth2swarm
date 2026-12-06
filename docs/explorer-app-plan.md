@@ -76,7 +76,8 @@ app's alone; `http://localhost:1633`, or a gateway's host, serves every Swarm si
 
 So the app persists only on an origin of its own. When its path starts with `/bzz/`, the
 same test the data-node choice uses, it keeps everything in memory: every visit is a first
-visit from the HTML anchor, nothing is written to IndexedDB, and nothing is read from it.
+visit from the HTML anchor, nothing is written to IndexedDB or `localStorage`, and nothing
+is read from them.
 That costs the first-visit sync (up to 13 period updates) on every load, and the cache of
 verified data lasts one page session.
 
@@ -104,7 +105,7 @@ choice, before Freedom's node, which holds none of a test build's data. A path (
 names a node on the page's own origin, for a demo behind a proxy that serves both. Such a
 proxy forwards `/chunks` and `/bytes` only (both answered as octet streams, so no page
 runs from the origin); one that forwards `/bzz` makes the origin a shared one (*Shared
-origins*), whatever the page's own path. A release names none. *(Owner's decision,
+origins*), whatever the page's own path, which the app cannot tell. A release names none. *(Owner's decision,
 2026-12-06, PR 106.)*
 
 Every page shows which node served it.
@@ -420,12 +421,14 @@ As the follower plan's *Trust anchor in the browser*, with lc1's record names:
 - **Returning visit** (an origin of its own only, *Shared origins*): first check the stored state's age against the chain's
   weak-subjectivity bound (from the wasm module's chain table: 13 periods on mainnet, much
   shorter on Gnosis). State older than that is not used: the app starts over from the
-  shipped anchor, if that is within the bound, or asks for a checkpoint. A checkpoint the
-  user kept in this browser takes the shipped anchor's place; one gone past the bound, or
-  whose bootstrap no longer matches, is removed, the app starts from the shipped anchor
-  and the page says so *(owner's decision, 2026-12-06, PR 106)*. Otherwise it
+  shipped anchor, if that is within the bound, or asks for a checkpoint. Otherwise it
   starts from the stored committee and finalized header, applies the updates since, then the
   finality record. Same period: one chunk.
+- **A kept checkpoint** (the settings, *Routes*) takes the shipped anchor's place on a
+  returning visit. One gone past the bound, or whose bootstrap no longer matches, is
+  removed, and the page says so; the app then goes on as above from the shipped anchor, if
+  that is within the bound, or asks for a checkpoint. *(Owner's decision, 2026-12-06,
+  PR 106.)*
 - **Every page:** the finality record of the newest epoch, at most once per epoch (6.4
   minutes); between those `F` is cached.
 

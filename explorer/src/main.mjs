@@ -306,14 +306,15 @@ function anchorSettings() {
     app.notice = null;
     await setAnchor({ ...p, set }, keep ? 'remembered' : 'settings');
     if (keep) {
-      // Kept only once its bootstrap matched: a root that does not is not kept to fail
-      // every later visit, nor one whose bootstrap record (its signed chunk) this node did
-      // not return. Another failure (a chunk of its file, the network) keeps it.
+      // Kept only once the light client has started from it (the plan, *Routes*): a root
+      // that does not match is not kept to fail every later visit, and after another
+      // failure (the node, the network) it holds for this session, to be kept on a retry.
       msg.textContent = 'Starting the light client from it…';
       const e = await ask('trust', {}).then(() => null, (x) => x);
-      if (e && anchorRefused(e)) {
+      if (e) {
         await setAnchor({ ...p, set: null }, 'settings'); // nothing stored for it
-        app.notice = `The checkpoint was not kept in this browser: ${e.name === 'Missing' ? 'this node did not return its bootstrap record' : brokenWhy(e)}.`;
+        const why = anchorRefused(e) ? (e.name === 'Missing' ? 'this node did not return its bootstrap record' : brokenWhy(e)) : `the light client could not start from it yet (${e.message}); it holds for this session, and "Use and keep" can be tried again`;
+        app.notice = `The checkpoint was not kept in this browser: ${why}.`;
       } else storage()?.setItem(anchorKey(), JSON.stringify({ period: p.period, root: p.root, set }));
       msg.textContent = '';
       if (parseRoute(location.hash).page !== 'settings') return void render(); // the user moved on
