@@ -22,8 +22,8 @@ Five part PRs into `feature/explorer-week`:
 3. **Block list and block page** (PR 95) on M7b's blocks1 reader: the newest blocks of the dataset
    on the home page, each opening its block (the owner's priority, 2026-12-05), with a
    setting for a bee-factory node to try it on.
-4. **Transaction page and settings** on tx1: the saved node, Freedom's connection prompt
-   and the paste-a-checkpoint dialog.
+4. **Transaction page and settings** on tx1: the saved node and the paste-a-checkpoint
+   dialog (Freedom's connection prompt came ahead of the parts, below).
 5. **Address page** on addr1, its rows verified in the background: `#/address/<a>` lists
    addr1's claims at once (25 a page, `before=` pages back, `roles=all` adds logs, words,
    traces and block appearances), each marked `above` (newer than the trusted block),
@@ -55,6 +55,12 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 - **Balance** from state1 (`owners.state1`, an address or `{owner, nibble}` for a part):
   the account at the base's block, proved against that block's verified header; an
   address outside the part, or a state not readable yet, is said so.
+- **Freedom's connection** (2026-12-06, PR 110, after the read budget stalled the app on
+  mainnet): the app reads whether the origin is connected (`swarm_getCapabilities`) and
+  paces to that budget; when the budget is spent, and in the settings, a button asks
+  Freedom to connect the site (`swarm_requestAccess`). The footer says which budget is in
+  force. Still to come: the plan's offer to read a page through the gateway while the
+  budget is spent.
 
 ## Files
 
@@ -107,7 +113,16 @@ branch. **Not yet run in Freedom Browser**: only a fake provider tests it.
   `data_too_large`; `4900` when the node is not available or Identity & Wallet is off;
   `4100` ("Origin not permitted") on Android for a page neither `https` nor `http` on loopback.
 - The budget: 120 requests and 512 KiB per fixed 60 s window from the origin's first read,
-  600 and 5 MiB once connected (`swarm_requestAccess`).
+  600 and 5 MiB once connected (`READ_BUDGETS` in `src/main/swarm/swarm-provider-ipc.js`,
+  read on 2026-12-06).
+- `swarm_getCapabilities {}` → `{canPublish, reason, …}`, no prompt: an unconnected origin
+  gets `reason: 'not-connected'`, named before any node state; a connected one `null` or a
+  node state (`handleGetCapabilities`, same file, read on 2026-12-06 and in its June 2026
+  version). The app takes only an answer with a `reason` other than `'not-connected'` as
+  connected; no answer within 3 s, or one without `reason`, as unknown (the smaller budget).
+- `swarm_requestAccess {}` → `{connected: true, origin, capabilities}` once the user
+  approves Freedom's prompt (once per origin); rejected with `4001` on a decline
+  (`handleRequestAccess` in `src/renderer/lib/swarm-provider.js`, read on 2026-12-06).
 
 A rate-limited read waits in the queue for the next window, up to three times; a read ends
 after 300 s (the shim's own limit for `swarm_readData`). A chunk read tries the SOC method

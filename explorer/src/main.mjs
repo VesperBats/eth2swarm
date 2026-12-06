@@ -226,20 +226,25 @@ function budgetText({ requests, bytes, windowMs }) {
   return `${requests} reads and ${size} a ${windowMs === 60_000 ? 'minute' : `${windowMs / 1000} s`}`;
 }
 
+let connecting = null; // the `swarm_requestAccess` in flight, shared by every button
+
 function connectButton() {
   const out = h('span', {});
   out.append(h('button', { onclick: guarded(async () => {
     // Outcomes go to app state, shown by the footer and the settings page, since a budget
     // event may rebuild the footer (and this button) while Freedom's prompt is open.
-    const ok = await connectFreedom(window.swarm);
+    // One prompt at a time: every button shares the request in flight.
+    const ok = await (connecting ??= connectFreedom(window.swarm).finally(() => { connecting = null; }));
     app.freedomDeclined = !ok;
     if (ok) {
       app.connects++;
       app.freedomConnected = true;
       app.freedomUnknown = false;
-      if (app.node?.kind === 'freedom') await call('setFreedomBudget', { connected: true });
+      // Cleared before the call: a wait the worker still reports under the larger budget
+      // arrives as a `budget` event ahead of the reply, and stays shown.
       app.budgetLeft = 0;
       clearTimeout(app.budgetTimer);
+      if (app.node?.kind === 'freedom') await call('setFreedomBudget', { connected: true });
     }
     renderFooter();
     if (parseRoute(location.hash).page === 'settings') render();
