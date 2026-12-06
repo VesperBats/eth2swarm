@@ -15,7 +15,8 @@
 > upload's rate, the design's reason for a longer unit, the note on how a resume went, a
 > split job's check per kind of step), and the node an upload's estimate is measured
 > against: the owner's written yes of 2026-12-05 in the project chat, to the text of
-> a088497 and the node, asked on PR 97.
+> a088497 and the node, asked on PR 97. No start or resume is put to the owner first: the
+> owner's decision of 2026-12-06, in the project chat.
 > `CLAUDE.md` (the always-loaded core) keeps a summary and points here.
 
 **Scope.** A job that ends, and can run longer than 8 hours on the machine it will run on,
@@ -71,9 +72,9 @@ checkpoint loses the fetch too). The 8-hour limit applies to that loss, phase by
   under `postage.md`.
 - **Uploads follow `postage.md`** on resume like on start: a later conversation asks for
   the batches again before it continues.
-- **A job that does not meet this** is split into steps that are each short enough to run
-  again (under 8 hours), or put to the owner before each start or resume; the owner's
-  answer covers that run, in that conversation, like a batch answer under `postage.md`. A
+- **A job that does not meet this** is made to meet it, or split into steps that are each
+  short enough to run again (under 8 hours), before its long run. A session starts and
+  resumes a job without asking the owner first (owner's decision, 2026-12-06). A
   split job is a resumable job whose units are its steps: it finds its next step from the
   record by itself, every bullet above applies to it (its check interrupts each phase of
   each kind of step), and a change saying it meets this is put to the owner, as below. A
