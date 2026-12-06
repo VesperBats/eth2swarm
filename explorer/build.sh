@@ -59,9 +59,10 @@ python3 - "$out/index.html" "$version" <<'PY'
 import sys
 path, version = sys.argv[1], sys.argv[2]
 page = open(path).read()
-for ref in ('./style.css', './src/main.mjs'):
-    assert page.count(f'"{ref}"') == 1, f"index.html names {ref} not once"
-    page = page.replace(f'"{ref}"', f'"./v/{version}/{ref[2:]}"')
+for attr, ref in (('href', './style.css'), ('src', './src/main.mjs')):
+    old = f'{attr}="{ref}"'
+    assert page.count(old) == 1, f"index.html names {old} not once"
+    page = page.replace(old, f'{attr}="./v/{version}/{ref[2:]}"')
 open(path, "w").write(page)
 PY
 echo "explorer site in $out, version $version ($(du -sk "$out" | cut -f1) KiB)"

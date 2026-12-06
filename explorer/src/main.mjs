@@ -57,8 +57,23 @@ function call(op, args) {
 // Before `init` answered, an error means the worker did not load (a module missing or
 // served with the wrong type, no module workers): every call fails, and the page says
 // why. Later it is an uncaught exception in the worker, which stays usable: logged only.
+/**
+ * The page's own release is no longer on the site (explorer/build.sh: every release has
+ * URLs of its own): load the page once more under a URL no cache holds, as index.html's
+ * fallback does. False if this load already is that one.
+ */
+function releaseGone() {
+  const u = new URL(location.href);
+  if (u.searchParams.has('e2s-reload')) return false;
+  u.searchParams.set('e2s-reload', String(Date.now()));
+  location.replace(u.href);
+  return true;
+}
+
 function onWorkerError(event) {
   event.preventDefault?.();
+  // The worker's script did not load before it started: most likely a release gone.
+  if (!app.ready && releaseGone()) return;
   if (app.ready) {
     console.error("The explorer's worker:", event.message || event);
     return;
@@ -955,10 +970,13 @@ function onSearch(e) {
 async function start() {
   // index.html's fallback for a page kept from an earlier release added `e2s-reload`; the
   // page loaded, so the address goes back to what the user opened.
+  // The address the user opened still has the earlier release's index.html in the cache:
+  // it is read again, so the next visit gets this one.
   if (/[?&]e2s-reload=/.test(location.search)) {
-    const q = new URLSearchParams(location.search);
-    q.delete('e2s-reload');
-    history.replaceState(null, '', `${location.pathname}${q.size ? `?${q}` : ''}${location.hash}`);
+    const u = new URL(location.href);
+    u.searchParams.delete('e2s-reload');
+    history.replaceState(null, '', u.href);
+    fetch(u.pathname + u.search, { cache: 'reload' }).catch(() => {});
   }
   try {
     app.config = parseConfig(document.getElementById('e2s-config').textContent);
@@ -1019,6 +1037,7 @@ async function start() {
       if (t && shownKey(t) !== app.shown) render();
     }, 60_000);
   } catch (e) {
+    if (e?.name === 'ReleaseGone' && releaseGone()) return;
     app.error = e;
   }
   renderFooter();

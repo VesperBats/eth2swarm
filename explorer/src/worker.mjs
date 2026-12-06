@@ -47,9 +47,15 @@ const state = { e2s: null, spec: null, config: null, source: null, store: null, 
 // M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs and
 // addr1.mjs are optional until a build has them, and a load failure other than their
 // absence is reported.
+// Browsers word a failed import differently: a file's presence is asked first.
+const there = (url) => fetch(url, { method: 'HEAD' }).then((r) => r.ok, () => false);
+
+// A page kept from an earlier release (explorer/build.sh, versioned URLs) runs modules the
+// site may no longer have: whether this worker's own file is still there tells.
+const here = () => there(import.meta.url);
+const releaseGone = () => Object.assign(new Error('this release of the explorer is no longer on the site'), { name: 'ReleaseGone' });
+
 async function loadReaders() {
-  // Browsers word a failed import differently: the file's presence is asked first.
-  const there = (url) => fetch(url, { method: 'HEAD' }).then((r) => r.ok, () => false);
   let Tx1 = null;
   if (await there(new URL('../wasm/tx1.mjs', import.meta.url))) {
     try {
@@ -74,6 +80,8 @@ async function loadReaders() {
       console.warn('state1.mjs did not load:', e);
     }
   }
+  // A missing reader of a release that is gone says nothing about the release's readers.
+  if ((!Tx1 || !Addr1 || !State1) && !(await here())) throw releaseGone();
   return { Blocks1, Tx1, Addr1, State1, checkSummaries, head };
 }
 
@@ -132,7 +140,10 @@ function newTrust(anchor, sessionAnchor) {
 const ops = {
   async init({ config, node, shared }) {
     const wasm = await fetch(new URL('../wasm/ethswarm_wasm.wasm', import.meta.url));
-    if (!wasm.ok) throw new Error(`the wasm module did not load: HTTP ${wasm.status}`);
+    if (!wasm.ok) {
+      if (wasm.status === 404 && !(await here())) throw releaseGone();
+      throw new Error(`the wasm module did not load: HTTP ${wasm.status}`);
+    }
     state.e2s = await load(new Uint8Array(await wasm.arrayBuffer()));
     state.spec = state.e2s.chain(config.chain);
     state.config = config;
