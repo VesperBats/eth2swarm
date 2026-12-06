@@ -19,7 +19,8 @@ const same = (a, p) => Boolean(a) && a.period === p.period && a.root === p.root;
 /**
  * Starts from checkpoint `p` and keeps it once that worked. `{outcome, notice}`: `kept`;
  * `refused` (not used: the anchor before comes back, or the shipped one if that was this
- * checkpoint, which then leaves the store); `session` (another failure: it holds for this
+ * checkpoint; a kept one leaves the store only when it is broken, never for a record
+ * this node did not return); `session` (another failure: it holds for this
  * session, nothing stored); `superseded` (another anchor change came meanwhile: nothing
  * done, nothing said).
  */

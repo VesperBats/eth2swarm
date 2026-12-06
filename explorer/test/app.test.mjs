@@ -534,4 +534,11 @@ test('keep: a broken checkpoint kept earlier leaves the store, whatever is in us
   const m = keepWorld({ trust: () => Promise.reject(err('Missing', 'lc1 bootstrap:7 is not there')), stored: { ...cp, set: 'then' }, before: { anchor: other, from: 'link' } });
   await keepCheckpoint(cp, 'now', m.d);
   assert.deepEqual(m.stored, { ...cp, set: 'then' });
+  // The same, for the checkpoint in use: the shipped anchor for now, still kept.
+  const u = keepWorld({ trust: () => Promise.reject(err('Missing', 'lc1 bootstrap:7 is not there')), stored: { ...cp, set: 'then' }, before: { anchor: cp, from: 'remembered' } });
+  const ru = await keepCheckpoint(cp, 'now', u.d);
+  assert.deepEqual(u.stored, { ...cp, set: 'then' });
+  assert.doesNotMatch(ru.notice, /no longer kept/);
+  assert.match(ru.notice, /anchor this release ships/);
+  assert.deepEqual(u.anchors.at(-1), [null, null]);
 });
