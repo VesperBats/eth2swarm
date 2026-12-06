@@ -148,5 +148,5 @@ export function verdict(v) {
 export const MISMATCH = /the bootstrap is for block|the bootstrap of 0x[0-9a-f]+ does not verify|bootstrap of period \d+ is for a block in period/i;
 export const anchorBroken = (e) => e?.name === 'Stale' || MISMATCH.test(e?.message ?? '');
 
-/** `anchorBroken`, or, for a checkpoint about to be kept, its bootstrap record not there. */
+/** `anchorBroken`, or its bootstrap record not there (this node's answer, maybe for now). */
 export const anchorRefused = (e) => anchorBroken(e) || (e?.name === 'Missing' && /^lc1 bootstrap:\d+ is not there/.test(e.message ?? ''));
