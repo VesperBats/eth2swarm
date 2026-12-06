@@ -869,16 +869,18 @@ async function start() {
       // A kept checkpoint gone past the bound, or whose bootstrap no longer matches: the
       // shipped anchor, as on a returning visit whose stored state is too old (the plan,
       // *The light client*), and the page says so. One whose bootstrap this node did not
-      // return: the shipped anchor for this visit, the checkpoint still kept. Checked beside
-      // the first render.
+      // return may be the node's moment: it stays in use (the light client tries again
+      // after a minute), and the page says where the way back is. Checked beside the
+      // first render.
       ask('trust', {}).then(() => null, (e) => e).then(async (e) => {
         if (!anchorRefused(e) || app.anchorGen !== gen) return; // another anchor set meanwhile
-        const broken = anchorBroken(e);
-        if (broken) storage()?.removeItem(anchorKey());
+        if (!anchorBroken(e)) {
+          app.notice = `This node did not return the bootstrap record of the checkpoint kept in this browser (period ${kept.period}). The light client tries again in a minute; the settings lead back to the anchor this release ships.`;
+          return void render();
+        }
+        storage()?.removeItem(anchorKey());
         if (!(await changeAnchor(null, null))) return;
-        app.notice = broken
-          ? `The checkpoint kept in this browser (period ${kept.period}) was removed, because ${brokenWhy(e)}: the light client started from the anchor this release ships.`
-          : `This node did not return the bootstrap record of the checkpoint kept in this browser (period ${kept.period}), so the light client started from the anchor this release ships for this visit. The checkpoint stays kept, and is tried again on the next visit.`;
+        app.notice = `The checkpoint kept in this browser (period ${kept.period}) was removed, because ${brokenWhy(e)}: the light client started from the anchor this release ships.`;
         render();
       }).catch((e) => console.error(e));
     }

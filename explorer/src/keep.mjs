@@ -45,14 +45,18 @@ export async function keepCheckpoint(p, set, d) {
     // Kept earlier and broken now (not a record this node did not return): it would fail
     // the next visit too.
     let dropped = false;
-    if (anchorBroken(e)) {
+    let keptStill = false;
+    try {
+      keptStill = same(d.store.get(), p);
+    } catch {
+      // a store that cannot be read keeps nothing
+    }
+    if (anchorBroken(e) && keptStill) {
       try {
-        if (same(d.store.get(), p)) {
-          d.store.remove();
-          dropped = true;
-        }
+        d.store.remove();
+        dropped = true;
       } catch {
-        // a store that cannot be read holds nothing to remove
+        // a store that cannot be written keeps it: said below
       }
     }
     const back = await d.setAnchor(wasInUse ? null : d.before.anchor, wasInUse ? null : d.before.from);
@@ -60,7 +64,8 @@ export async function keepCheckpoint(p, set, d) {
     return {
       outcome: 'refused',
       notice: `The checkpoint ${cp} was not used${dropped ? ', and is no longer kept in this browser' : ''}: ${why}.` +
-        (wasInUse ? ' The light client started from the anchor this release ships.' : ''),
+        (wasInUse ? ' The light client started from the anchor this release ships.' : '') +
+        (!dropped && keptStill ? ' It stays kept in this browser, and is tried again on the next visit.' : ''),
     };
   }
   const back = await d.setAnchor({ ...p, set: null }, 'settings'); // nothing stored for it

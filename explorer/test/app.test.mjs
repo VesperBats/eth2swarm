@@ -539,6 +539,6 @@ test('keep: a broken checkpoint kept earlier leaves the store, whatever is in us
   const ru = await keepCheckpoint(cp, 'now', u.d);
   assert.deepEqual(u.stored, { ...cp, set: 'then' });
   assert.doesNotMatch(ru.notice, /no longer kept/);
-  assert.match(ru.notice, /anchor this release ships/);
+  assert.match(ru.notice, /anchor this release ships.*stays kept/);
   assert.deepEqual(u.anchors.at(-1), [null, null]);
 });
