@@ -249,6 +249,14 @@ function rememberedAnchor() {
   }
 }
 
+/** `setAnchor`, answering whether it is still the newest change once it is done. */
+async function changeAnchor(a, from) {
+  const started = setAnchor(a, from);
+  const gen = app.anchorGen;
+  await started;
+  return app.anchorGen === gen;
+}
+
 /** Starts the light client over from `a` (null: the shipped anchor); `from` as `app.anchorFrom`. */
 async function setAnchor(a, from) {
   app.anchorGen++; // at once, before the worker answers: a pending keep sees it
@@ -336,13 +344,10 @@ function anchorSettings() {
             const k = rememberedAnchor();
             if (k && k.period === p.period && k.root === p.root) storage()?.removeItem(anchorKey());
           }
-          const back = setAnchor(same ? null : before.anchor, same ? null : before.from);
-          const backGen = app.anchorGen;
-          await back;
-          if (app.anchorGen !== backGen) return void (msg.textContent = ''); // another change since
+          if (!(await changeAnchor(same ? null : before.anchor, same ? null : before.from))) return void (msg.textContent = ''); // another change since
           app.notice = `The checkpoint ${cp} was not used: ${failed.name === 'Missing' ? 'this node did not return its bootstrap record' : brokenWhy(failed)}.`;
         } else {
-          await setAnchor({ ...p, set: null }, 'settings'); // nothing stored for it
+          if (!(await changeAnchor({ ...p, set: null }, 'settings'))) return void (msg.textContent = ''); // nothing stored for it
           app.notice = `The checkpoint ${cp} was not kept in this browser: ${e ? `the light client could not start from it yet (${failed.message || failed.name})` : `the browser refused to store it (${failed.message || failed.name})`}. It holds for this session; "Use and keep" can be tried again.`;
         }
       }
@@ -866,7 +871,7 @@ async function start() {
       ask('trust', {}).then(() => null, (e) => e).then(async (e) => {
         if (!anchorBroken(e) || app.anchorGen !== gen) return; // another anchor set meanwhile
         storage()?.removeItem(anchorKey());
-        await setAnchor(null, null);
+        if (!(await changeAnchor(null, null))) return;
         app.notice = `The checkpoint kept in this browser (period ${kept.period}) was removed, because ${brokenWhy(e)}: the light client started from the anchor this release ships.`;
         render();
       }).catch((e) => console.error(e));
