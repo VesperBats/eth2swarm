@@ -1,7 +1,7 @@
 # Explorer web app: links, reads and verification without a server (plan)
 
 Status: **plan, nothing built** (2026-12-03); the owner took its six decisions on
-2026-12-04 (*Owner decisions*). Part of the
+2026-12-04 and a seventh on 2026-12-06 (*Owner decisions*). Part of the
 [explorer plan](explorer-follower-plan.md), milestones M7 (wasm verifier) and M8 (web
 app). Figures are estimates unless marked *measured*.
 
@@ -76,7 +76,8 @@ app's alone; `http://localhost:1633`, or a gateway's host, serves every Swarm si
 
 So the app persists only on an origin of its own. When its path starts with `/bzz/`, the
 same test the data-node choice uses, it keeps everything in memory: every visit is a first
-visit from the HTML anchor, nothing is written to IndexedDB, and nothing is read from it.
+visit from the HTML anchor, nothing is written to IndexedDB or `localStorage`, and nothing
+is read from them.
 That costs the first-visit sync (up to 13 period updates) on every load, and the cache of
 verified data lasts one page session.
 
@@ -101,8 +102,11 @@ to proxy `/chunks`). The app chooses its data node in this order:
 A test build's trust config may name its data node (`node`, *Trust configuration in the
 HTML*), such as `explorer/configs/bee-factory.json`: it comes right after an explicit
 choice, before Freedom's node, which holds none of a test build's data. A path (`/swarm`)
-names a node on the page's own origin, for a demo behind a proxy that serves both. A
-release names none.
+names a node on the page's own origin, for a demo behind a proxy that serves both. Such a
+proxy forwards `/chunks` and `/bytes` only (both answered as octet streams, so no page
+runs from the origin); one that forwards `/bzz` makes the origin a shared one (*Shared
+origins*), whatever the page's own path, which the app cannot tell. A release names none. *(Owner's decision,
+2026-12-06, PR 106.)*
 
 Every page shows which node served it.
 
@@ -234,7 +238,12 @@ from absence; once accepted it holds for that session only and is never saved.
 `summaries:<p>` (lc1, *Identifiers*), so only that block's root resolves. The dialog reads
 `bootstrap:<p>` for the newest period, shows its slot, and asks the user for the root at
 that slot from a source they trust; the slot is unverified at that point, the root is what
-they compare.
+they compare. The settings list the periods within the bound that have a bootstrap (read
+from each record's signed chunk alone), name the newest one's slot, and refuse a period
+without one, or older than the bound, saying why. A checkpoint set there holds for the
+session, or, on an origin of its own, is kept in this browser (*Caching in IndexedDB*);
+it is kept only once the light client has started from it. *(Owner's decision,
+2026-12-06, PR 106.)*
 
 **Range check before any read.** A block number above the newest published block or below
 the window's start (`b` of a hint, or a typed `#/block/<n>`) names a header that does not
@@ -415,6 +424,11 @@ As the follower plan's *Trust anchor in the browser*, with lc1's record names:
   shipped anchor, if that is within the bound, or asks for a checkpoint. Otherwise it
   starts from the stored committee and finalized header, applies the updates since, then the
   finality record. Same period: one chunk.
+- **A kept checkpoint** (the settings, *Routes*) takes the shipped anchor's place on a
+  returning visit. One gone past the bound, or whose bootstrap no longer matches, is
+  removed, and the page says so; the app then goes on as above from the shipped anchor, if
+  that is within the bound, or asks for a checkpoint. *(Owner's decision, 2026-12-06,
+  PR 106.)*
 - **Every page:** the finality record of the newest epoch, at most once per epoch (6.4
   minutes); between those `F` is cached.
 
@@ -531,6 +545,10 @@ nothing unverified is cached, and no miss is cached beyond the page view.
 | `index` | SOC address | tx1 and addr1 descriptors, origins, buckets, verified by SOC signature | descriptors and origins forever, buckets LRU (they are immutable, so a cached bucket is never wrong) |
 | `heads` | (chain, dataset, owner) | the newest head read | replaced as it moves; a release with another owner or chain never sees another index's head |
 | `settings` | key | data node chosen in the settings panel (never one from a link), role filter | always |
+
+A checkpoint the user keeps (the settings, *Routes*) is in `localStorage`, under
+`e2s-anchor:<chain>:<lc1 owner>`, `{period, root, set}`: the stored trust state then
+descends from it. *(Owner's decision, 2026-12-06, PR 106.)*
 
 The main thread asks for persistent storage (`navigator.storage.persist()`, a window API), so the browser keeps
 the trust state; if it is evicted the next visit is a first visit again. Block and
@@ -726,6 +744,11 @@ exists, and a clock slot more than 8 epochs past the newest finality record driv
    the app polls one finality record per epoch, through the gateway or Freedom's
    `window.swarm`, and users are not expected to install Bee. Reconsidered only if head
    following (M10) needs it.
+7. **A test build's data node, a path `node`, a kept checkpoint:** a test build's `node`
+   comes before Freedom's node and may be a path on the page's origin, whose proxy
+   forwards `/chunks` and `/bytes` only (*Which Bee API the app reads from*); a checkpoint
+   set in the settings may be kept in the browser (*Routes*, *The light client*,
+   *Caching in IndexedDB*). *Decided 2026-12-06 (owner), PR 106.*
 
 ## Sources
 
