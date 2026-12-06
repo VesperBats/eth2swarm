@@ -410,7 +410,8 @@ export class Chain {
     if (!(walk && walk.reader === reader && this.now() - walk.at < 15 && walk.headers.some((x) => x.number === n))) {
       const top = await this.#optimistic();
       if (!top || top.blockNumber === null || n > top.blockNumber) return null;
-      // More than TIP_WALK_MAX below the head: the page waits for it to be finalized and published.
+      // More than TIP_WALK_MAX below the head: blocks1 (or the light client) is that far
+      // behind; the page waits for it to be published as finalized.
       if (top.blockNumber - n + 1 > TIP_WALK_MAX) {
         throw Object.assign(new Error(`block ${n} is above the newest finalized block shown and more than ${TIP_WALK_MAX} blocks below the head; it is shown once it is finalized and published`), { name: 'BelowHead' });
       }
@@ -538,7 +539,7 @@ export class Chain {
       } catch (e) {
         if (e?.name !== 'OutOfWindow') throw e;
         // A head block (not final): the transaction at the position, checked against it.
-        const t = this.headReader && this.head?.trusted.number < hint.block ? await this.#headBlock(hint.block) : null;
+        const t = this.headReader && this.head?.trusted.number < hint.block ? await this.#headBlock(hint.block).catch((e) => (e?.name === 'BelowHead' ? null : Promise.reject(e))) : null;
         const tx = t?.body.transactions[hint.index];
         if (tx && tx.hash === hash) return { tx: this.#txOut(tx, t.receipts[hint.index]), header: this.#headerOut(t.header), hintWrong, unfinal: t.top };
         const firstBlock = await this.#firstBlock();

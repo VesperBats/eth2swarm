@@ -714,10 +714,13 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   const r = readers({ log });
   r.State1 = class {
     constructor(e2s, src, { owner, nibble }) { log.push(['state1', owner, nibble]); }
+    close() { this.closed = true; }
     async base() { return { block: 90, blockHash: hash(90), cut: 'test' }; }
     covers(a) { return a !== addr(0xf); }
     async account(a, header) {
       log.push(['account', a, header.number, header.stateRoot]);
+      await null;
+      if (this.closed) throw new Error('reader closed');
       if (a === addr(0xe)) return { block: 90, blockHash: hash(90), account: null };
       return { block: 90, blockHash: hash(90), account: { nonce: 3n, balance: 10n ** 18n, storageRoot: hash(0), codeHash: hash(7) } };
     }

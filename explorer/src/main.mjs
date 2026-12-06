@@ -368,7 +368,7 @@ function explain(e) {
   if (e.name === 'Stale') return out(`${e.message}. Set a newer checkpoint from a source you trust in the settings (or open a link with anchor=<period>:<root>), or use a newer release of the explorer.`);
   if (e.name === 'Missing') return out(`Not published on Swarm (yet): ${e.message}. Try again later.`);
   if (e.name === 'OutOfWindow') return out(`Outside this explorer's window: ${e.message}.`);
-  if (e.name === 'BelowHead') return out(`Not finalized yet and too far below the head to reach from it: ${e.message}.`);
+  if (e.name === 'BelowHead') return out(`Not published as a finalized block yet, and too far below the head to reach from it: ${e.message}.`);
   if (e.name === 'VerifyError') return out(`The data node served something that does not verify, so nothing is shown: ${e.message}.`);
   return e;
 }
@@ -406,19 +406,18 @@ function headSection() {
   const el = h('section', { class: 'head' }, h('h2', {}, 'Head, not finalized'), h('p', { class: 'todo' }, 'Reading the head…'));
   // One fill at a time, unless one hangs for more than a few slots; then one more at most.
   // A fill draws unless a fill started after it has drawn already.
-  let lastStart = 0;
-  let inFlight = 0;
+  const running = new Map(); // fill → when it started
   let started = 0;
   let drawn = 0;
   const fill = async () => {
-    if (inFlight && (performance.now() - lastStart < 4 * SLOT_MS || inFlight >= 2)) return;
-    lastStart = performance.now();
+    const oldest = Math.min(...running.values());
+    if (running.size && (performance.now() - oldest < 4 * SLOT_MS || running.size >= 2)) return;
     const mine = ++started;
-    inFlight++;
+    running.set(mine, performance.now());
     try {
       await fillOnce(() => mine > drawn && (drawn = mine) > 0);
     } finally {
-      inFlight--;
+      running.delete(mine);
     }
   };
   const fillOnce = async (newest) => {
