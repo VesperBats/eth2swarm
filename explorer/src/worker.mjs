@@ -50,7 +50,7 @@ const state = { e2s: null, spec: null, config: null, source: null, store: null, 
 const gone = async () => (await absent(import.meta.url)) === true;
 const releaseGone = () => Object.assign(new Error('this release of the explorer is no longer on the site'), { name: 'ReleaseGone' });
 
-// M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs and
+// M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs, state1.mjs and
 // addr1.mjs are optional until a build has them, and a load failure other than their
 // absence is reported.
 async function loadReaders() {
