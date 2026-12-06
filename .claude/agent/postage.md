@@ -73,8 +73,9 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
    - Do not rely on the tools to record them. `addr-upload`'s progress file keeps the
      permanent batch and, as of its last save, every batch an upload of the directory
      stamped with (earlier `--from-start` runs included, unless the file was unreadable or
-     removed; empty in an older file), but not which of them is lower; `addr-import`
-     without `--out` keeps none. Part 14 adds the rest.
+     removed; empty in an older file). `addr-import` without `--out` keeps every batch its
+     records were stamped with in its state (empty in an older state). Neither says which
+     of them is lower. `ethswarm stamps --export` and `--state` list them.
    - For an embargoed security fix, the IDs go into the short report sent to the owner
      beside the patch, never into the patch or onto GitHub (`security-fixes.md`, step 5).
 4. **An answer covers what it names.** It covers the batches it names for that index in
@@ -85,12 +86,16 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
    - A later conversation without the answer in its own history treats it as "no answer
      yet" for a new upload, as `multi-pr-plans.md` step 3 does.
    - A resume of an upload, or of a backfill already running, continues without asking
-     (owner's decision, 2026-12-06) on the batches recorded for it under rule 3 (the PR or
-     issue, or for an embargoed fix the report to the owner), and may stamp again chunks
-     it had stamped before. It passes `--batch` and every recorded `--lower-batch`. A run
-     with `--from-start`, with fewer batches, on a batch outside that record (a batch that
-     replaces an expired one included), or with no record of its batches is a new upload
-     and asks.
+     (owner's decision, 2026-12-06) on the batches recorded for it under rule 3: in the
+     work item's PR description or issue body, or in a comment there by the owner or under
+     the account sessions post with (for an embargoed fix, the report to the owner). It may
+     stamp again chunks it had stamped before. It passes `--batch` and every recorded
+     `--lower-batch` the node still holds; a recorded lower batch that has expired is left
+     out without asking, and its records go to a lower batch that outlives them or to the
+     permanent one. A run with `--from-start`, on a batch outside that record (a batch
+     that replaces an expired one included), or with fewer batches for any other reason
+     is a new upload and asks. A resume with no record of its batches does not start: it
+     is reported to the owner as a failed job (`long-jobs.md`).
    - Apart from such a resume, it is never inferred from an earlier conversation, a
      standing instruction or a comment on GitHub.
 5. **Immutable batches only, everywhere, bee-factory included.** A mutable batch whose

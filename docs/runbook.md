@@ -106,8 +106,9 @@ systemd-run --user --unit a1tr-export -p MemoryHigh=3G -p MemoryMax=6G \
   them are there and the directory held none of them before the run: a range that stops
   while it writes leaves its first files in place, and a rerun over the same range keeps the
   earlier run's files until it replaces them. The loop reads neither: after
-  a failure START is read from the log and passed by hand. So a full export is not
-  started until it resumes by itself (`long-jobs.md`). The month is well under 8 hours.
+  a failure START is read from the log and passed by hand. Every job must resume by
+  itself (`long-jobs.md`), whatever its length, so no export, the month included, is
+  started until it does.
 - **Files:** one per 100,000 blocks (`--blocks-per-file`), named `trace-<first>-<last>.a1tr`,
   aligned to multiples of 100,000 and clipped to `--from`/`--to`.
 - **A run stopped during its scan writes nothing.** The export first scans every index file
@@ -346,6 +347,10 @@ systemd-run --user --scope -q -p MemoryHigh=3G -p MemoryMax=6G \
 ```
 
 Progress goes to the log every 30 s. A window before Byzantium needs `--receipts-rpc`.
+
+**Long jobs (`.claude/agent/long-jobs.md`):** `addr-stats` keeps no state. It prints each
+window's table when that window ends, but a rerun fetches every window again unless the
+finished `--at` are left out by hand. It is not started until it resumes by itself.
 
 ## 8. The checkpoint table for Myotis
 
