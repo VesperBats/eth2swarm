@@ -89,8 +89,9 @@ talks to: `GET /wallet` reports `chainID` 1337 there. Any other value, or no
 answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
 - **Ask the owner which batches to use**, before the first upload of an index in
   a work item, and again before a new upload in a later conversation. A resume of
-  that upload continues on the batches recorded for it, without asking, in any
-  conversation (owner's decision, 2026-12-06); a run on another batch asks. Show the candidates with
+  that upload continues without asking (owner's decision, 2026-12-06), in any
+  conversation, on the batches recorded for it; `--from-start`, another batch or no
+  record asks. Show the candidates with
   their depth, fill, lifetime and current use. Pass the answer as `--batch` and
   `--lower-batch`, never leaving it out: today's tools then fall back to a
   node's "first usable batch".
@@ -103,8 +104,8 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   item's PR or issue.
 - **An answer covers what it names**: those batches for that index in that work
   item, in this conversation (further units of the index included), and every resume
-  of those uploads in any conversation, on the batches recorded in the PR or issue
-  (`postage.md`, rule 4); otherwise never inferred from an earlier one.
+  of those uploads in any conversation, on the batches recorded in the PR or issue (for
+  an embargoed fix, the report to the owner; `postage.md`, rule 4); otherwise never inferred from an earlier one.
 
 Mutable batches are refused everywhere, bee-factory included.
 
