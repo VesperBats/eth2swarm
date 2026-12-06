@@ -55,6 +55,19 @@ cp "$wasm" "$stage/wasm/ethswarm_wasm.wasm"
 # The version: names and contents of every file of the release, in a fixed order.
 version=$(cd "$stage" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
 mv -- "$stage" "$out/v/$version"
+# The entry of an index.html from before v/<version>/ (releases up to 2026-12-06), which
+# has no fallback of its own: it loads the page once more, past the cache. Kept until no
+# page of those releases can still be cached.
+mkdir -p -- "$out/src"
+cat > "$out/src/main.mjs" <<'JS'
+// Entry of an index.html from before versioned URLs (explorer/build.sh): load the page
+// once more under a URL no cache holds, so the current index.html is read.
+const u = new URL(location.href);
+if (!u.searchParams.has('e2s-reload')) {
+  u.searchParams.set('e2s-reload', String(Date.now()));
+  location.replace(u.href);
+}
+JS
 python3 - "$out/index.html" "$version" <<'PY'
 import sys
 path, version = sys.argv[1], sys.argv[2]

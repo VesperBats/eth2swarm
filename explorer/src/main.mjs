@@ -1053,7 +1053,11 @@ async function start() {
     }, 60_000);
   } catch (e) {
     if (e?.name === 'ReleaseGone' && releaseGone()) return;
-    app.error = e;
+    // Past the one reload the page names the current release, so a file missing there means
+    // the node does not serve it in full, not that it is gone.
+    app.error = e?.name === 'ReleaseGone'
+      ? new Error('The explorer could not load all of its files. Reload the page; if it stays, this release may be incomplete on the node that serves it.')
+      : e;
   }
   renderFooter();
   render();

@@ -409,7 +409,7 @@ test('every test config in explorer/configs parses', async () => {
 });
 
 test('the bee-factory test config parses, and a build embeds it', async () => {
-  const { readFileSync, mkdtempSync, rmSync, existsSync } = await import('node:fs');
+  const { readFileSync, readdirSync, mkdtempSync, rmSync, existsSync } = await import('node:fs');
   const { execFileSync } = await import('node:child_process');
   const { tmpdir } = await import('node:os');
   const repo = new URL('../../', import.meta.url).pathname;
@@ -434,7 +434,11 @@ test('the bee-factory test config parses, and a build embeds it', async () => {
     for (const f of ['src/main.mjs', 'src/worker.mjs', 'wasm/lc1.mjs', 'wasm/ethswarm_wasm.wasm', 'style.css']) {
       assert.ok(existsSync(`${out}/site/v/${version}/${f}`), f);
     }
-    assert.ok(!existsSync(`${out}/site/src`) && !existsSync(`${out}/site/style.css`));
+    assert.ok(!existsSync(`${out}/site/style.css`));
+    // At the old entry only the shim for a page from before versioned URLs: it reloads.
+    const shim = readFileSync(`${out}/site/src/main.mjs`, 'utf8');
+    assert.ok(shim.includes('e2s-reload') && !shim.includes('import'));
+    assert.deepEqual(readdirSync(`${out}/site/src`), ['main.mjs']);
     execFileSync('bash', [`${repo}explorer/build.sh`, `${out}/again`], { env: { ...process.env, E2S_CONFIG: file, E2S_WASM: wasm } });
     assert.ok(existsSync(`${out}/again/v/${version}`), 'the same files give the same version');
   } finally {

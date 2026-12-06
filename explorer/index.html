@@ -18,8 +18,9 @@
 </script>
 <!-- A build loads its modules from versioned URLs (explorer/build.sh). A page kept from an
      earlier release names a version the site no longer has: its entry fails to load, and
-     the page loads itself once more under another URL, which no cache holds. -->
-<script type="module" src="./src/main.mjs" onerror="var u = new URL(location.href); if (!u.searchParams.has('e2s-reload')) { u.searchParams.set('e2s-reload', Date.now()); location.replace(u.href); }"></script>
+     the page loads itself once more under another URL, which no cache holds. In an inline
+     handler `URL` and `location` would be the document's own, hence `window.`. -->
+<script type="module" src="./src/main.mjs" onerror="var u = new window.URL(window.location.href); if (!u.searchParams.has('e2s-reload')) { u.searchParams.set('e2s-reload', Date.now()); window.location.replace(u.href); } else { document.getElementById('view').textContent = 'This page could not load its code. Reload it; if that does not help, this release may be incomplete on the node that serves it.'; }"></script>
 </head>
 <body>
 <header>
