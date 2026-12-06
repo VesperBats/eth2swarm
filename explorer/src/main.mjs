@@ -223,10 +223,11 @@ function linkPrompts(route) {
 // ---- The trust anchor ----
 
 // A user's checkpoint the light client cannot start from, `e` as the worker gave it: past
-// the bound, its bootstrap does not match, or is of a block in another period. Not a
-// record not there, which may be the node's moment: `notThere` counts that too, for a
-// checkpoint about to be kept (a later try can keep it).
-const anchorBroken = (e) => e?.name === 'Stale' || (e?.name === 'VerifyError' && /bootstrap/.test(e.message ?? '')) || /bootstrap of period \d+ is for a block in period/.test(e?.message ?? '');
+// the bound, or the bootstrap (verified as the publisher's) is for another block or of
+// another period. Not a record not returned or a chunk that does not verify, which may be
+// the node's moment. `anchorRefused`, for a checkpoint about to be kept, also counts a
+// bootstrap not returned: it is not kept then, and the user can try again.
+const anchorBroken = (e) => e?.name === 'Stale' || /the bootstrap is for block|bootstrap of period \d+ is for a block in period/.test(e?.message ?? '');
 const anchorRefused = (e) => anchorBroken(e) || (e?.name === 'Missing' && /bootstrap/.test(e.message ?? ''));
 // Why, in a few words, for a notice (explain()'s text advises what the notice has done).
 const brokenWhy = (e) => (e?.name === 'Stale' ? 'it is older than the bound the light client starts from' : 'its bootstrap record does not match it');
@@ -313,9 +314,10 @@ function anchorSettings() {
     await setAnchor({ ...p, set }, keep ? 'remembered' : 'settings');
     if (keep) {
       // Kept only once its bootstrap matched: a root that does not is not kept to fail
-      // every later visit. Another failure (the node, the network) keeps it.
+      // every later visit, nor one whose bootstrap this node did not return. Another
+      // failure (the node, the network) keeps it.
       msg.textContent = 'Starting the light client from it…';
-      const e = await call('trust', {}).then(() => null, (x) => x);
+      const e = await ask('trust', {}).then(() => null, (x) => x);
       if (e && anchorRefused(e)) {
         await setAnchor({ ...p, set: null }, 'settings'); // nothing stored for it
         app.notice = `The checkpoint was not kept in this browser: ${e.name === 'Missing' ? 'this node did not return its bootstrap record' : brokenWhy(e)}.`;
@@ -833,7 +835,7 @@ async function start() {
       // A kept checkpoint gone past the bound, or whose bootstrap no longer matches: the
       // shipped anchor, as on a returning visit whose stored state is too old (the plan,
       // *The light client*), and the page says so. Checked beside the first render.
-      call('trust', {}).then(() => null, (e) => e).then(async (e) => {
+      ask('trust', {}).then(() => null, (e) => e).then(async (e) => {
         if (!anchorBroken(e) || app.anchor !== kept) return; // another anchor set meanwhile
         storage()?.removeItem(anchorKey());
         await setAnchor(null, null);

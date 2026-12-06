@@ -233,15 +233,12 @@ const ops = {
     // The newest one's block slot, for the user to ask a source they trust for that
     // block's root (the plan, *Routes*, "Which checkpoint"). Read from the record, not
     // verified: the light client verifies it once started from it.
-    // Best effort: a failure here costs the hint, not the list; a record that does not
-    // verify leaves the list.
+    // Best effort: a failure here (a chunk that does not verify may be the node's moment)
+    // costs the hint, not the list.
     let newest = null;
     if (published.length) {
       const p = published[0];
-      const ssz = await readObject(state.e2s, state.source, ctx, KIND.bootstrap, p).catch((e) => {
-        if (e?.name === 'VerifyError') published.shift();
-        return null;
-      });
+      const ssz = await readObject(state.e2s, state.source, ctx, KIND.bootstrap, p).catch(() => null);
       const slot = ssz ? bootstrapSlot(ssz, p, state.spec.slotsPerPeriod) : null;
       if (slot !== null) newest = { period: p, slot };
     }
