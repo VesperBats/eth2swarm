@@ -102,7 +102,8 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   only.
 - **Never buy, top up or dilute a batch yourself**: give the owner the command,
   with the immutable flag named. Record every batch ID an index uses, with its role
-  (permanent or lower), in the work item's PR description or issue body.
+  (permanent or lower) and the uploads it serves, in the work item's PR description or
+  issue body.
 - **An answer covers what it names**: those batches for that index in that work
   item, in this conversation (further units of the index included), and every resume
   of those uploads in any conversation, on the batches recorded in the PR description
