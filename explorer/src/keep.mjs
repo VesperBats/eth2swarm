@@ -41,12 +41,11 @@ export async function keepCheckpoint(p, set, d) {
   if (e && anchorRefused(e)) {
     const why = e.name === 'Missing' ? 'this node did not return its bootstrap record' : brokenWhy(e);
     const wasInUse = same(d.before.anchor, p);
-    if (wasInUse) {
-      try {
-        if (same(d.store.get(), p)) d.store.remove();
-      } catch {
-        // a store that cannot be read holds nothing to remove
-      }
+    // Kept earlier and refused now: it would fail the next visit too.
+    try {
+      if (same(d.store.get(), p)) d.store.remove();
+    } catch {
+      // a store that cannot be read holds nothing to remove
     }
     const back = await d.setAnchor(wasInUse ? null : d.before.anchor, wasInUse ? null : d.before.from);
     if (d.newest() !== back) return superseded;

@@ -25,7 +25,7 @@ const app = {
   anchor: null, // an anchor the user accepted (a link or the settings), else the shipped one
   anchorFrom: null, // where `anchor` came from: 'link', 'settings' (this session) or 'remembered' (this browser)
   anchorGen: 0, // bumped by every anchor change, when it starts
-  keeping: false, // a "Use and keep" is waiting for the light client
+  keeping: 0, // the generation of a "Use and keep" waiting for the light client, else 0
   notice: null, // a line about the anchor shown above every page (a kept one dropped or not kept)
   dismissed: new Set(), // `node=` / `anchor=` values the user declined this session
   persistent: false,
@@ -225,7 +225,6 @@ function linkPrompts(route) {
 
 // ---- The trust anchor ----
 
-// Why, in a few words, for a notice (explain()'s text advises what the notice has done).
 
 // localStorage, or null where the browser refuses site data (its getter throws then).
 const storage = () => {
@@ -315,6 +314,9 @@ function anchorSettings() {
       return void (msg.textContent = `Period ${p.period} cannot be used: the light client starts from a published starting record (bootstrap) of the checkpoint's period, and this node returned none for ${p.period}.` +
         (began ? ` This explorer's publisher began at period ${oldest}, so earlier periods have none.` : '') + useHint);
     }
+    // One keep at a time: a second one while one waits would take it for the anchor in use.
+    // One that another anchor change has overtaken no longer counts.
+    if (keep && app.keeping && app.keeping === app.anchorGen) return void (msg.textContent = 'A checkpoint is still being started: wait for it.');
     const set = keep ? new Date().toISOString() : null;
     app.notice = null;
     if (!keep) {
@@ -322,26 +324,34 @@ function anchorSettings() {
       location.hash = '#/';
       return;
     }
-    // One at a time: a second keep while one waits would take it for the anchor in use.
-    if (app.keeping) return void (msg.textContent = 'A checkpoint is still being started: wait for it.');
-    app.keeping = true;
-    msg.textContent = 'Starting the light client from it…';
+    const starting = 'Starting the light client from it…';
+    msg.textContent = starting;
     let kept;
+    let mine = 0;
     try {
       kept = await keepCheckpoint(p, set, {
-        setAnchor,
+        // Its first change's generation marks the keep as waiting.
+        setAnchor: async (x, from) => {
+          const started = setAnchor(x, from);
+          mine ||= app.keeping = app.anchorGen;
+          return started;
+        },
         newest: () => app.anchorGen,
         trust: () => ask('trust', {}),
         store: {
           get: rememberedAnchor,
-          set: (v) => storage().setItem(anchorKey(), JSON.stringify(v)),
+          set: (v) => {
+            const s = storage();
+            if (!s) throw new Error('site data is off in this browser');
+            s.setItem(anchorKey(), JSON.stringify(v));
+          },
           remove: () => storage()?.removeItem(anchorKey()),
         },
         before: { anchor: app.anchor, from: app.anchorFrom },
       });
     } finally {
-      app.keeping = false;
-      msg.textContent = '';
+      if (app.keeping === mine) app.keeping = 0;
+      if (msg.textContent === starting) msg.textContent = '';
     }
     if (kept.outcome === 'superseded') return;
     app.notice = kept.notice;

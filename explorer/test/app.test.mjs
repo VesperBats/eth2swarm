@@ -512,3 +512,18 @@ test('keep: another anchor change meanwhile: nothing stored, nothing said', asyn
   };
   assert.equal((await keepCheckpoint(cp, 'now', v.d)).outcome, 'superseded');
 });
+
+test('keep: a bootstrap not returned is refused; the store keeps another checkpoint', async () => {
+  const w = keepWorld({ trust: () => Promise.reject(err('Missing', 'lc1 bootstrap:7 is not there')), stored: { ...other, set: 'then' }, before: { anchor: cp, from: 'settings' } });
+  const r = await keepCheckpoint(cp, 'now', w.d);
+  assert.equal(r.outcome, 'refused');
+  assert.match(r.notice, /this node did not return its bootstrap record/);
+  assert.deepEqual(w.stored, { ...other, set: 'then' }, 'another checkpoint stays kept');
+});
+
+test('keep: a refused checkpoint kept earlier leaves the store, whatever is in use', async () => {
+  const w = keepWorld({ trust: () => Promise.reject(err('Stale', 'too old')), stored: { ...cp, set: 'then' }, before: { anchor: other, from: 'link' } });
+  assert.equal((await keepCheckpoint(cp, 'now', w.d)).outcome, 'refused');
+  assert.equal(w.stored, null);
+  assert.deepEqual(w.anchors.at(-1), [`6:${other.root}`, 'link']);
+});
