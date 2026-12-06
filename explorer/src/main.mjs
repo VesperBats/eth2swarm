@@ -6,7 +6,7 @@
 import { parseConfig } from './config.mjs';
 import { parseRoute, parseAnchor, href, classifySearch } from './routes.mjs';
 import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, LOCAL_NODE } from './node.mjs';
-import { isFreedom, serveFreedom } from './freedom.mjs';
+import { connectFreedom, freedomConnected, isFreedom, serveFreedom } from './freedom.mjs';
 import { h, clear } from './dom.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, TX_ROLES, verdict, MISMATCH, anchorBroken, anchorRefused } from './format.mjs';
 
@@ -29,6 +29,7 @@ const app = {
   shown: null, // shownKey of the light client's answer on the home page
   drawn: null, // the route the view shows (a redraw of it keeps it up while it reads)
   budgetLeft: 0,
+  freedomConnected: false, // this origin is connected in Freedom: the larger read budget
   budgetTimer: null,
   ready: false,
   error: null,
@@ -127,8 +128,9 @@ async function chooseNode() {
 async function useNode() {
   const seq = ++app.nodeSeq;
   const c = await chooseNode();
+  if (c.kind === 'freedom') app.freedomConnected = await freedomConnected(window.swarm);
   if (seq !== app.nodeSeq) return false;
-  const { name } = await call('setNode', { node: c });
+  const { name } = await call('setNode', { node: c.kind === 'freedom' ? { ...c, connected: app.freedomConnected } : c });
   if (seq !== app.nodeSeq) return false;
   app.node = { ...c, name };
   // A spent Freedom window is no longer this page's concern on another node.
@@ -169,8 +171,27 @@ function renderFooter() {
   }
   footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess.`);
   if (app.budgetLeft > 0) {
-    footer.append(h('div', { class: 'warn' }, `Freedom's read budget for this minute is spent: reads continue in ${Math.ceil(app.budgetLeft / 1000)} s.`));
+    footer.append(h('div', { class: 'warn' }, `Freedom's read budget for this minute is spent: reads continue in ${Math.ceil(app.budgetLeft / 1000)} s.`,
+      ...(app.node.kind === 'freedom' && !app.freedomConnected ? [' ', connectButton()] : [])));
   }
+}
+
+/**
+ * Freedom gives a page 120 reads and 512 KiB a minute, a connected one 600 and 5 MiB
+ * (*Freedom Browser*). The button asks Freedom to connect this origin; Freedom prompts.
+ */
+function connectButton(rerender) {
+  const out = h('span', {});
+  out.append(h('button', { onclick: guarded(async () => {
+    if (!(await connectFreedom(window.swarm))) return void (out.textContent = 'Not connected: reads keep to the smaller budget.');
+    app.freedomConnected = true;
+    await call('setFreedomBudget', { connected: true });
+    app.budgetLeft = 0;
+    clearTimeout(app.budgetTimer);
+    renderFooter();
+    if (rerender) render();
+  }, out) }, 'Connect this site in Freedom'), ' for 600 reads and 5 MiB a minute instead of 120 and 512 KiB.');
+  return out;
 }
 
 // ---- Global parameters from a link: shown, never applied silently (*Routes*) ----
@@ -713,7 +734,10 @@ const pages = {
       freedom
         ? h('p', {}, app.freedomOff
           ? `In Freedom Browser a local node is not reachable from its pages. Not reading through Freedom's own node: ${app.freedomOff}.`
-          : "In Freedom Browser the explorer reads through the browser's own node; a local node is not reachable from its pages.")
+          : "In Freedom Browser the explorer reads through the browser's own node; a local node is not reachable from its pages.",
+          app.freedomOff || app.node?.kind !== 'freedom' ? null
+            : app.freedomConnected ? ' This site is connected in Freedom, so it reads on the larger budget.'
+              : h('span', {}, ' ', connectButton(true)))
         : h('p', {}, h('button', { onclick: () => choose(LOCAL_NODE) }, `Use my local node (${LOCAL_NODE})`),
           ' Your browser may ask whether this page may reach your local network. The node needs ',
           h('code', {}, `--cors-allowed-origins=${location.origin}`), '.'),

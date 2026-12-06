@@ -11,6 +11,34 @@ export function isFreedom(swarm) {
   return swarm?.isFreedomBrowser === true && typeof swarm.request === 'function';
 }
 
+/**
+ * Whether this page's origin is connected in Freedom (`swarm_getCapabilities` answers
+ * `reason: 'not-connected'` otherwise; it prompts for nothing). A connected origin reads
+ * on the larger budget (`FREEDOM_BUDGET.connected`). False when the provider cannot say.
+ */
+export async function freedomConnected(swarm) {
+  try {
+    const r = await swarm.request({ method: 'swarm_getCapabilities' });
+    return r?.reason !== 'not-connected';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Asks Freedom to connect this page's origin (`swarm_requestAccess`): Freedom shows its
+ * own prompt, once per origin. True once connected; false if the user declined.
+ */
+export async function connectFreedom(swarm) {
+  try {
+    const r = await swarm.request({ method: 'swarm_requestAccess' });
+    return r?.connected === true;
+  } catch (e) {
+    if (e?.code === 4001) return false;
+    throw e;
+  }
+}
+
 function decode64(s) {
   const bin = atob(s);
   const out = new Uint8Array(bin.length);
