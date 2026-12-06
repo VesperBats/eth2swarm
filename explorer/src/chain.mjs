@@ -10,7 +10,7 @@ import { eip55 } from './format.mjs';
 
 /** How many verified blocks (header, body, receipts) the worker keeps for the pages. */
 export const BLOCK_CACHE = 16;
-// The most head blocks a block page walks down from the head for (`#headBlock`).
+/** The most head blocks a block page walks down from the head for (`#headBlock`). */
 export const TIP_WALK_MAX = 256;
 
 /** A dataset has no owner in this release's config. */
@@ -382,10 +382,10 @@ export class Chain {
     return this.readers.head(this.e2s, this.src, client, { chainId: this.config.chain, owner: this.config.owners.head, now: this.now() });
   }
 
-  // The newest head block of a walk of the last slot or so, or null.
+  // The newest head block of a walk of the last few minutes, or null.
   #recentTip() {
     const w = this.tipWalk;
-    if (!w || !this.headReader || w.reader !== this.headReader || this.now() - w.at >= 15) return null;
+    if (!w || !this.headReader || w.reader !== this.headReader || this.now() - w.at >= 180) return null;
     return w.top.blockNumber;
   }
 
@@ -409,7 +409,9 @@ export class Chain {
       const top = await this.#optimistic();
       if (!top || top.blockNumber === null || n > top.blockNumber) return null;
       // A walk that long means blocks1 is far behind: the page waits for it instead.
-      if (top.blockNumber - n + 1 > TIP_WALK_MAX) return null;
+      if (top.blockNumber - n + 1 > TIP_WALK_MAX) {
+        throw Object.assign(new Error(`block ${n} is more than ${TIP_WALK_MAX} blocks below the head and above the newest finalized block blocks1 has published; it is shown once blocks1 reaches it`), { name: 'Missing' });
+      }
       const { headers } = await reader.tips(top, top.blockNumber - n + 1, null);
       walk = { reader, top, at: this.now(), headers };
       this.tipWalk = walk;
@@ -654,15 +656,21 @@ export class Chain {
   async balance(address, retried = false) {
     const state = this.state1;
     if (!state) return null;
+    // A replaced chain hands the read on (the worker reads again on the new one); a new
+    // source of this chain closed the reader meanwhile: read once more with its new one.
+    const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
+    const swapped = () => !retried && this.state1 && state !== this.state1;
+    let r;
     try {
-      const r = await this.#balance(state, address);
-      // A new source closed this reader meanwhile: its answer is for the old release.
-      if (state !== this.state1 && !retried) return this.balance(address, true);
-      return r;
+      r = await this.#balance(state, address);
     } catch (e) {
-      if (state !== this.state1 && !retried) return this.balance(address, true);
+      if (this.disposed) throw replaced();
+      if (swapped()) return this.balance(address, true);
       throw e;
     }
+    if (this.disposed) throw replaced();
+    if (swapped()) return this.balance(address, true);
+    return r;
   }
 
   async #balance(state, address) {

@@ -290,6 +290,11 @@ function anchorSettings() {
     location.hash = '#/';
   }, msg);
   const canKeep = !sharedOrigin(location) && typeof localStorage !== 'undefined';
+  // A checkpoint kept earlier stays kept under one set for this session: said, with the way out.
+  const keptOther = () => {
+    const k = app.anchorFrom === 'remembered' ? null : rememberedAnchor();
+    return k ? h('p', { class: 'muted' }, `A checkpoint of period ${k.period} is still kept in this browser and is used again on the next visit. The button below removes it.`) : null;
+  };
   return [
     h('h2', {}, 'Trust anchor'),
     h('p', {}, `Period ${a.period}, root `, h('code', {}, a.root), ` (${from}).`),
@@ -302,7 +307,8 @@ function anchorSettings() {
       input, ' ',
       h('button', {}, 'Use for this session'), ' ',
       canKeep ? h('button', { type: 'button', onclick: use(true) }, 'Use and keep in this browser') : null),
-    app.anchor ? h('p', {}, h('button', { onclick: reset }, `Back to the shipped anchor (period ${app.config.anchor.period})`)) : null,
+    keptOther(),
+    app.anchor || rememberedAnchor() ? h('p', {}, h('button', { onclick: reset }, `Back to the shipped anchor (period ${app.config.anchor.period})`)) : null,
     msg,
     canKeep ? null : h('p', {}, 'This page shares its origin with other Swarm sites, so an anchor set here holds for this session only.'),
   ];
@@ -396,15 +402,16 @@ function lightClientLine(t) {
 const SLOT_MS = 12_000;
 function headSection() {
   const el = h('section', { class: 'head' }, h('h2', {}, 'Head, not finalized'), h('p', { class: 'todo' }, 'Reading the head…'));
-  let busy = false;
+  let busy = 0;
   const fill = async () => {
-    // A slow read is not overtaken by the next tick's: one fill at a time.
-    if (busy) return;
-    busy = true;
+    // A slow read is not overtaken by the next tick's: one fill at a time, unless one hangs
+    // for more than a few slots.
+    if (busy && Date.now() - busy < 4 * SLOT_MS) return;
+    const mine = (busy = Date.now());
     try {
       await fillOnce();
     } finally {
-      busy = false;
+      if (busy === mine) busy = 0;
     }
   };
   const fillOnce = async () => {
