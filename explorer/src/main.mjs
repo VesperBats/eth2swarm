@@ -110,10 +110,9 @@ function onWorkerMessage(event) {
     else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name, progress: m.error.progress ?? null }));
   } else if (m?.type === 'event' && m.name === 'budget') {
     showWait(m.msLeft);
-    // Waiting on the larger budget: the site may have been disconnected in Freedom's own
-    // settings, which then allows only the smaller one.
-    // Unknown (Freedom did not say at start, its node perhaps still starting): ask again,
-    // and a connected site moves to the larger budget without a click.
+    // A wait while the site counts as connected (it may have been disconnected in
+    // Freedom's own settings, which then allows only the smaller budget) or while Freedom
+    // has not said (its node perhaps still starting): ask again, and follow a plain answer.
     if ((app.freedomConnected || app.freedomUnknown) && app.node?.kind === 'freedom') recheckFreedom().catch((e) => console.warn('Freedom connection check:', e));
   }
 }
@@ -124,9 +123,11 @@ async function recheckFreedom() {
   rechecking = true;
   try {
     const connects = app.connects;
+    const seq = app.nodeSeq;
     const said = await freedomConnected(window.swarm);
-    // Not past a connect made meanwhile; only a plain answer changes the budget.
-    if (app.connects !== connects || said === null) return;
+    // Not past a connect or a node switch made meanwhile (useNode asked afresh); only a
+    // plain answer changes the budget.
+    if (app.connects !== connects || app.nodeSeq !== seq || app.node?.kind !== 'freedom' || said === null) return;
     if (said === app.freedomConnected) {
       // An unknown that turned out not connected: the footer says so now.
       if (app.freedomUnknown) {

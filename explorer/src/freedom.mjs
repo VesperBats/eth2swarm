@@ -11,15 +11,16 @@ export function isFreedom(swarm) {
   return swarm?.isFreedomBrowser === true && typeof swarm.request === 'function';
 }
 
-/**
- * Whether this page's origin is connected in Freedom (`swarm_getCapabilities`, which
- * prompts for nothing): true or false, or null when the provider cannot say (it threw,
- * or its answer has no `reason`). A connected origin reads on the larger budget
- * (`FREEDOM_BUDGET.connected`).
- */
 /** The node states `swarm_getCapabilities` gives a connected origin (`checkSwarmPreFlight`). */
 const CONNECTED_REASONS = new Set(['node-stopped', 'node-not-ready', 'ultra-light-mode', 'no-usable-stamps']);
 
+/**
+ * Whether this page's origin is connected in Freedom (`swarm_getCapabilities`, which
+ * prompts for nothing): true or false, or null when it cannot say: no answer within the
+ * timeout, a throw, or an answer that is neither `canPublish: true` nor has a `reason`
+ * of `'not-connected'`, null or a known node state. A connected origin reads on the larger budget
+ * (`FREEDOM_BUDGET.connected`).
+ */
 export async function freedomConnected(swarm, timeoutMs = 3000) {
   let timer;
   try {
@@ -32,7 +33,8 @@ export async function freedomConnected(swarm, timeoutMs = 3000) {
     // "connected" would hide the Connect button, a wrong "unknown" costs a click.
     if (r === null || typeof r !== 'object') return null;
     if (r.reason === 'not-connected') return false;
-    return r.reason === null || CONNECTED_REASONS.has(r.reason) ? true : null;
+    // `canPublish` needs the connection, whatever the node state.
+    return r.canPublish === true || r.reason === null || CONNECTED_REASONS.has(r.reason) ? true : null;
   } catch {
     return null;
   } finally {
