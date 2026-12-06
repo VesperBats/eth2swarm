@@ -9,7 +9,8 @@ import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, L
 import { connectFreedom, freedomConnected, isFreedom, serveFreedom } from './freedom.mjs';
 import { FREEDOM_BUDGET } from './queue.mjs';
 import { h, clear } from './dom.mjs';
-import { age, count, eth, gwei, progressText, roleNames, short, TX_ROLES, verdict, MISMATCH, anchorBroken, anchorRefused } from './format.mjs';
+import { keepCheckpoint, checkKept } from './keep.mjs';
+import { age, count, eth, gwei, progressText, roleNames, short, TX_ROLES, verdict, MISMATCH } from './format.mjs';
 
 const app = {
   config: null,
@@ -23,7 +24,9 @@ const app = {
   fallback: null, // the one switch away from Freedom's node, shared by concurrent pages
   nodeSeq: 0, // the newest node switch: an older one that ends later is not applied
   anchor: null, // an anchor the user accepted (a link or the settings), else the shipped one
-  anchorFrom: null, // where `anchor` came from: 'link', 'settings' (this session) or 'remembered' (this browser)
+  anchorFrom: null, // where `anchor` came from: 'link', 'settings' (this session) or 'remembered' (this browser); 'fallback': the shipped anchor for this visit, a kept checkpoint's bootstrap not returned
+  anchorGen: 0, // bumped by every anchor change, when it starts
+  keeping: null, // a waiting "Use and keep": the generations of its own anchor changes
   notice: null, // a line about the anchor shown above every page (a kept one dropped or not kept)
   dismissed: new Set(), // `node=` / `anchor=` values the user declined this session
   persistent: false,
@@ -319,9 +322,6 @@ function linkPrompts(route) {
 
 // ---- The trust anchor ----
 
-// Why, in a few words, for a notice (explain()'s text advises what the notice has done).
-const brokenWhy = (e) => (e?.name === 'Stale' ? 'it is older than the bound the light client starts from' : 'its bootstrap record does not match it');
-
 // localStorage, or null where the browser refuses site data (its getter throws then).
 const storage = () => {
   try {
@@ -345,12 +345,19 @@ function rememberedAnchor() {
   }
 }
 
-/** Starts the light client over from `a` (null: the shipped anchor); `from` as `app.anchorFrom`. */
+/**
+ * Starts the light client over from `a` (null: the shipped anchor); `from` as
+ * `app.anchorFrom`. Answers this change's generation, bumped at once, before the worker
+ * answers: a pending keep or check compares it with `app.anchorGen`.
+ */
 async function setAnchor(a, from) {
+  const gen = ++app.anchorGen;
   await call('setAnchor', { anchor: a ? { period: a.period, root: a.root } : null, remember: from === 'remembered' });
-  app.anchor = a;
+  // 'fallback' is the shipped anchor as a session one: not the user's, so `app.anchor` null.
+  app.anchor = from === 'fallback' ? null : a;
   app.anchorFrom = a ? from : null;
   app.shown = null;
+  return gen;
 }
 
 // The settings' trust anchor section: the checkpoint in use and where it came from, and a
@@ -361,6 +368,7 @@ function anchorSettings() {
     link: 'from a link, for this session',
     settings: 'set here, for this session',
     remembered: `set here and kept in this browser${app.anchor?.set ? ` since ${app.anchor.set.slice(0, 10)}` : ''}`,
+    fallback: 'shipped with this release, for this visit: the bootstrap of the checkpoint kept in this browser was not returned',
   }[app.anchorFrom] ?? 'shipped with this release';
   const input = h('input', { type: 'text', placeholder: `${app.config.anchor.period}:0x…`, size: 76, spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Checkpoint, period:root' });
   const msg = h('p', { class: 'warn', 'aria-live': 'polite' });
@@ -399,25 +407,55 @@ function anchorSettings() {
       return void (msg.textContent = `Period ${p.period} cannot be used: the light client starts from a published starting record (bootstrap) of the checkpoint's period, and this node returned none for ${p.period}.` +
         (began ? ` This explorer's publisher began at period ${oldest}, so earlier periods have none.` : '') + useHint);
     }
+    // One keep at a time: a second one while one waits would take it for the anchor in use.
+    // One that another anchor change has overtaken no longer counts.
+    const busy = 'A checkpoint is still being started: wait for it.';
+    if (keep && app.keeping?.has(app.anchorGen)) return void (msg.textContent = busy);
     const set = keep ? new Date().toISOString() : null;
     app.notice = null;
-    await setAnchor({ ...p, set }, keep ? 'remembered' : 'settings');
-    if (keep) {
-      // Kept only once its bootstrap matched: a root that does not is not kept to fail
-      // every later visit, nor one whose bootstrap record (its signed chunk) this node did
-      // not return. Another failure (a chunk of its file, the network) keeps it.
-      msg.textContent = 'Starting the light client from it…';
-      const e = await ask('trust', {}).then(() => null, (x) => x);
-      if (e && anchorRefused(e)) {
-        await setAnchor({ ...p, set: null }, 'settings'); // nothing stored for it
-        app.notice = `The checkpoint was not kept in this browser: ${e.name === 'Missing' ? 'this node did not return its bootstrap record' : brokenWhy(e)}.`;
-      } else storage()?.setItem(anchorKey(), JSON.stringify({ period: p.period, root: p.root, set }));
-      msg.textContent = '';
-      if (parseRoute(location.hash).page !== 'settings') return void render(); // the user moved on
+    if (!keep) {
+      await setAnchor({ ...p, set }, 'settings');
+      location.hash = '#/';
+      return;
     }
+    const starting = 'Starting the light client from it…';
+    msg.textContent = starting;
+    let kept;
+    // The generations of this keep's own changes: while the newest is one of them, it waits.
+    const mine = new Set();
+    app.keeping = mine;
+    try {
+      kept = await keepCheckpoint(p, set, {
+        setAnchor: (x, from) => {
+          const started = setAnchor(x, from); // bumps app.anchorGen before its first await
+          mine.add(app.anchorGen);
+          return started;
+        },
+        newest: () => app.anchorGen,
+        trust: () => ask('trust', {}),
+        store: {
+          get: rememberedAnchor,
+          set: (v) => {
+            const s = storage();
+            if (!s) throw new Error('site data is off in this browser');
+            s.setItem(anchorKey(), JSON.stringify(v));
+          },
+          remove: () => storage()?.removeItem(anchorKey()),
+        },
+        before: { anchor: app.anchor, from: app.anchorFrom },
+        shipped: app.config.anchor,
+      });
+    } finally {
+      if (app.keeping === mine) app.keeping = null;
+      if (msg.textContent === starting || msg.textContent === busy) msg.textContent = '';
+    }
+    if (kept.outcome === 'superseded') return;
+    app.notice = kept.notice;
+    if (parseRoute(location.hash).page !== 'settings') return void render(); // the user moved on
     location.hash = '#/';
   }, msg);
   const reset = guarded(async () => {
+    // setAnchor bumps the generation in this same tick: a pending keep stores nothing after.
     if (!sharedOrigin(location)) storage()?.removeItem(anchorKey());
     app.notice = null;
     await setAnchor(null, null);
@@ -930,17 +968,24 @@ async function start() {
     // A checkpoint set in the settings and kept in this browser.
     const kept = rememberedAnchor();
     if (kept) {
-      await setAnchor(kept, 'remembered');
-      // A kept checkpoint gone past the bound, or whose bootstrap no longer matches: the
-      // shipped anchor, as on a returning visit whose stored state is too old (the plan,
-      // *The light client*), and the page says so. Checked beside the first render.
-      ask('trust', {}).then(() => null, (e) => e).then(async (e) => {
-        if (!anchorBroken(e) || app.anchor !== kept) return; // another anchor set meanwhile
-        storage()?.removeItem(anchorKey());
-        await setAnchor(null, null);
-        app.notice = `The checkpoint kept in this browser (period ${kept.period}) was removed, because ${brokenWhy(e)}: the light client started from the anchor this release ships.`;
-        render();
-      }).catch((e) => console.error(e));
+      const gen = await setAnchor(kept, 'remembered');
+      // A kept checkpoint gone past the bound, or whose bootstrap no longer matches, leaves
+      // the store, as a returning visit's stored state too old does (the plan, *The light
+      // client*); one whose bootstrap this node did not return stays kept, and this visit
+      // goes on from the shipped anchor (keep.mjs, `checkKept`). Beside the first render.
+      ask('trust', {}).then(() => null, (e) => e)
+        .then((e) => checkKept(kept, gen, e, {
+          setAnchor,
+          newest: () => app.anchorGen,
+          store: { remove: () => storage()?.removeItem(anchorKey()) },
+          shipped: app.config.anchor,
+        }))
+        .then((r) => {
+          if (!r.notice) return;
+          app.notice = r.notice;
+          render();
+        })
+        .catch((e) => console.error(e));
     }
     app.ready = true;
     // One finality record per epoch (6.4 minutes): the worker reads at most that often. The
