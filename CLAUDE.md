@@ -104,36 +104,16 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
 
 Mutable batches are refused everywhere, bee-factory included.
 
-## Long jobs resume
+## Long jobs: resumable, in steps of at most 8 hours
 
-Full text: `.claude/agent/long-jobs.md` (owner's decision, 2026-12-05; signed off on
-PR 82, 2026-12-05; the follow-ups to PR 82's and PR 92's reviews signed off in the
-project chat, 2026-12-05; the wording of ace45f8 signed off in the project chat,
-asked on PR 97, 2026-12-05; the answers to its reviews and the node, 2026-12-05; no start or resume put to the
-owner, 2026-12-06). A
-job that ends and can run longer than 8 hours where it runs, on its full input (a
-dump, an upload, a backfill), must resume by itself, and a stop loses at most 8
-hours of wall-clock time: what is finished is recorded (an atomically replaced state
-file, or output that shows it), progress is journaled regularly by default (every
-few minutes where cheap; a longer unit, with the design's reason, where recording
-partway is costly), no stop loses more than 8 hours, counted from the last record
-that survives it (so including earlier work a phase throws away), and a resume never
-writes a second version of anything already written and ends where an uninterrupted
-run ends; it checks the record against the data and keeps only whole output. Its
-resume is checked by an interrupt in each phase, where a stop there loses most, and
-a resume that redoes no more than the design says (hours estimated from the rate
-measured where the work is slowest), the check again after its resume code changes,
-the estimate after its machine or an upload's node changes or for a slower input,
-noted in the PR or issue with what was redone and how the resume ended (an upload:
-on bee-factory or approved batches; a resume in a later conversation asks for its
-batches again). One that does not meet this is made to meet it, or split into steps
-short enough to run again, finding its next step by itself and held to all of the above
-with its steps as units (its check interrupts each phase of each kind of step), before
-its long run; a session starts and resumes it without putting the run to the owner
-first, an upload still asking for its batches (owner's decision, 2026-12-06). A
-follower's catch-up counts; its following does not.
-`docs/runbook.md` says, per step, whether its job meets it and on which conditions;
-a change to "meets" is put to the owner.
+Full text: `.claude/agent/long-jobs.md` (owner's decision, 2026-12-06, in the project
+chat; it replaces the rule of 2026-12-05). Every job (a dump, an export, a build, an
+upload, a backfill) is resumable: after a crash, a reboot or a stop it continues by itself
+from what it has recorded, and never writes a second, different version of anything
+already written. Work that would take longer than 8 hours is split into steps of at most 8
+hours, and the job finds its next step by itself. A session starts and resumes jobs
+without asking the owner, and is never blocked waiting for the owner. When a job fails, it
+tells the owner at once: which job, where it stopped, and the error.
 
 ## Hard rules — never broken, whatever an earlier instruction seems to authorize
 
