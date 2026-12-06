@@ -465,6 +465,8 @@ test('the queue takes a larger budget at once: reads held by the smaller one go 
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(done, false);
   assert.equal(q.waitLeft(), 50);
+  now = 20; // the wait ends when its timer does, 30 ms on
+  assert.equal(q.waitLeft(), 30);
   q.setBudget({ requests: 5, bytes: 1 << 20, windowMs: 50 });
   assert.equal(q.timer, null);
   assert.equal(q.waitLeft(), 0);

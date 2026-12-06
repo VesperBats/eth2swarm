@@ -123,9 +123,12 @@ async function recheckFreedom() {
     if ((await freedomConnected(window.swarm)) !== false || app.connects !== connects) return;
     app.freedomConnected = false;
     app.freedomDeclined = false;
-    const { msLeft } = await call('setFreedomBudget', { connected: false });
-    showWait(msLeft);
-    if (parseRoute(location.hash).page === 'settings') render();
+    try {
+      showWait((await call('setFreedomBudget', { connected: false })).msLeft);
+    } finally {
+      renderFooter();
+      if (parseRoute(location.hash).page === 'settings') render();
+    }
   } finally {
     rechecking = false;
   }

@@ -88,6 +88,7 @@ export class ReadQueue {
     this.seq = 0;
     this.window = null; // {start, requests, bytes}
     this.timer = null;
+    this.timerAt = 0; // when the armed wait ends
   }
 
   /**
