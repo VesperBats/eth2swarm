@@ -489,7 +489,7 @@ test('the address page: claims at once, each checked against its verified block'
   assert.deepEqual(log.find((x) => x[0] === 'addr1 head'), ['addr1 head', 100]);
   assert.deepEqual(log.find((x) => x[0] === 'entries'), ['entries', addr(7), { block: 130, slot: 0 }, 4]);
   const v = await c.verifyEntry(addr(7), a.entries[1]);
-  assert.deepEqual(v, { block: 95, slot: 2, roles: 0x21, verifiedRoles: 1, undecided: 0, txHash: txHash(95, 1), trace: true });
+  assert.deepEqual(v, { block: 95, slot: 2, roles: 0x21, verifiedRoles: 1, undecided: 0, txHash: txHash(95, 1), trace: true, noTx: false });
   assert.deepEqual(log.find((x) => x[0] === 'verify'), ['verify', 95, 95, 2, true], 'the verified block with its receipts answer');
   assert.equal((await c.verifyEntry(addr(7), a.entries[2])).txHash, null);
   await c.addressEntries(addr(8));
@@ -504,7 +504,11 @@ test('role names and verdicts', () => {
   assert.deepEqual(verdict({ roles: 0x21, verifiedRoles: 0x01, undecided: 0 }), { ok: true, text: "verified; trace: the importer's claim" });
   assert.equal(verdict({ roles: 0x03, verifiedRoles: 0x01, undecided: 0 }).ok, false);
   assert.match(verdict({ roles: 0x03, verifiedRoles: 0x01, undecided: 0 }).text, /does not show it as to/);
-  assert.deepEqual(verdict({ roles: 0x05, verifiedRoles: 0x01, undecided: 0x04 }), { ok: true, text: 'verified; log emitter not checked' });
+  assert.deepEqual(verdict({ roles: 0x05, verifiedRoles: 0x01, undecided: 0x04 }), { ok: true, text: 'verified as from; log emitter not checked' });
+  // Nothing the block showed: not called verified.
+  assert.deepEqual(verdict({ roles: 0x20, verifiedRoles: 0, undecided: 0 }), { ok: true, text: "trace: the importer's claim" });
+  assert.deepEqual(verdict({ roles: 0x08, verifiedRoles: 0, undecided: 0x08 }), { ok: true, text: 'log topic not checked' });
+  assert.equal(verdict({ roles: 0x08, verifiedRoles: 0, undecided: 0, noTx: true }).ok, false);
 });
 
 test('roles shown by a verified block, until addr1 verifies them itself', () => {
@@ -520,6 +524,7 @@ test('roles shown by a verified block, until addr1 verifies them itself', () => 
   assert.equal(d(addr(3), 0, 0x40).verifiedRoles, 0x40, 'a withdrawal');
   assert.equal(d(addr(5), 1, 0x01).verifiedRoles, 0, 'a wrong claim');
   assert.equal(d(addr(5), 3, 0x01).txHash, null, 'no such transaction');
+  assert.equal(d(addr(5), 3, 0x08).noTx, true, 'a slot past the block\'s transactions is a wrong claim, whatever the roles');
 });
 
 // An ended dataset (blocks 50 to 90) and the live one that continues it (91 on), under

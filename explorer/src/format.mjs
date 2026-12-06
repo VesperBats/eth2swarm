@@ -119,14 +119,20 @@ export function roleNames(bits) {
 }
 
 /**
- * A verified claim's verdict: `{ok, text}`. Every claimed bit but the trace one must be
- * shown by the block, or be undecided (no receipts given).
+ * A checked claim's verdict: `{ok, text}`. Every claimed bit but the trace one must be
+ * shown by the block, or be undecided (not checked). "verified" names only what the block
+ * showed: all the claimed roles, or `verified as …` for some; a claim none of whose roles
+ * was checked is not called verified.
  */
 export function verdict(v) {
+  if (v.noTx) return { ok: false, text: "the block has no transaction at this position: the index's claim is wrong" };
   const checkable = v.roles & ~TRACE;
   const missing = checkable & ~v.verifiedRoles & ~v.undecided;
   if (missing) return { ok: false, text: `the block does not show it as ${roleNames(missing)}: the index's claim is wrong` };
-  const parts = ['verified'];
+  const shown = v.verifiedRoles & checkable;
+  const parts = [];
+  if (shown && shown === checkable) parts.push('verified');
+  else if (shown) parts.push(`verified as ${roleNames(shown)}`);
   if (v.undecided) parts.push(`${roleNames(v.undecided)} not checked`);
   if (v.roles & TRACE) parts.push("trace: the importer's claim");
   return { ok: true, text: parts.join('; ') };

@@ -710,7 +710,7 @@ export class Chain {
     const v = addr1.verify
       ? await addr1.verify(address, claim, { header, body, receipts: receiptsAnswer })
       : detectRoles(address, claim, { header, body, receipts: receiptsAnswer.receipts });
-    return { block: entry.block, slot: entry.slot, roles: v.roles, verifiedRoles: v.verifiedRoles, undecided: v.undecided, txHash: v.txHash ?? null, trace: v.trace };
+    return { block: entry.block, slot: entry.slot, roles: v.roles, verifiedRoles: v.verifiedRoles, undecided: v.undecided, txHash: v.txHash ?? null, trace: v.trace, noTx: Boolean(v.noTx) };
   }
 
 }
@@ -743,7 +743,8 @@ export function detectRoles(address, claim, { header, body, receipts }) {
     const i = claim.slot - 1;
     const tx = body.transactions[i];
     const r = receipts[i];
-    if (tx) {
+    if (!tx) return { roles: claim.roles, verifiedRoles: 0, undecided: 0, txHash: null, trace: Boolean(claim.roles & ROLE.TRACE), noTx: true };
+    {
       txHash = tx.hash;
       if (is(tx.from)) shown |= ROLE.FROM;
       if (is(tx.to ?? r?.contractAddress)) shown |= ROLE.TO;
