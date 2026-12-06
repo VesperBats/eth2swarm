@@ -6,6 +6,7 @@
 #   index.html
 #   v/<version>/style.css  v/<version>/src/*.mjs
 #   v/<version>/wasm/*.mjs (crates/wasm/js)  v/<version>/wasm/ethswarm_wasm.wasm
+#   src/main.mjs: a shim for an index.html from before versioned URLs (below)
 #
 # <version> is the first 16 hex digits of the SHA-256 over every file under it, so each
 # release's modules have URLs of their own. A Swarm feed or ENS name serves a release's
@@ -66,6 +67,9 @@ const u = new URL(location.href);
 if (!u.searchParams.has('e2s-reload')) {
   u.searchParams.set('e2s-reload', String(Date.now()));
   location.replace(u.href);
+} else {
+  document.getElementById('view').textContent = 'This page could not load its code. Reload it; if that does not help, this release may be incomplete on the node that serves it.';
+  document.getElementById('node').textContent = '';
 }
 JS
 python3 - "$out/index.html" "$version" <<'PY'
