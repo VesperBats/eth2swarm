@@ -87,18 +87,18 @@ Full text: `.claude/agent/postage.md` (owner's request, 2026-11-20). It applies 
 every Bee node except the local bee-factory. To tell, ask the node the command
 talks to: `GET /wallet` reports `chainID` 1337 there. Any other value, or no
 answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
-- **Ask the owner which batches to use**, before the first upload of an index in
-  a work item, and again before a new upload in a later conversation. A resume of
-  that upload continues without asking (owner's decision, 2026-12-06), in any
-  conversation, on every batch recorded for it. `--from-start` or another batch asks; a
-  resume that cannot go on (no record, a recorded batch missing or expired, a refused
-  capacity check) is reported as a failed job and never changed to fit
-  (it goes on only as the owner says after that report, in the conversation, for that
-  resume; never on a GitHub comment or a standing instruction). `import` does not
-  resume: each run is a new upload. Show the candidates with
-  their depth, fill, lifetime and current use. Pass the answer as `--batch` and
-  `--lower-batch`, never leaving it out: today's tools then fall back to a
-  node's "first usable batch".
+- **Ask the owner which batches to use**, before the first upload of an index in a
+  work item, and again before a new upload in a later conversation. A resume of that
+  upload continues without asking (owner's decision, 2026-12-06), in any
+  conversation, on every batch recorded for it. `--from-start` or another batch
+  asks; a resume that cannot go on (no record, a recorded batch missing or expired,
+  a refused capacity check) is reported as a failed job and never changed to fit (it
+  goes on only as the owner says after that report, in the conversation where it is
+  to go on, for that resume; never on a GitHub comment or a standing instruction).
+  `import` does not resume: each run is a new upload. Show the candidates with their
+  depth, fill, lifetime and current use. Pass the answer as `--batch` and
+  `--lower-batch`, never leaving it out: today's tools then fall back to a node's
+  "first usable batch".
 - **A new batch is proposed, never bought.** Propose its depth (`ethswarm stamps
   plan` once it exists, until then max(21, ⌈log₂(stamped chunks)⌉ + 2)), its
   lifetime and why, its cost and its label. Immutable, and serving one index
@@ -106,7 +106,8 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
 - **Never buy, top up or dilute a batch yourself**: give the owner the command,
   with the immutable flag named. Record every batch ID an index uses, with its role
   (permanent or lower) and the uploads it serves (export or `--state` directory, or
-  `import`'s owner address and epochs, and node; never a key), in the work item's PR
+  `import`'s imported chain ID, SOC owner address, `--epoch-size` and `--epochs`,
+  and node; never a key or a URL with credentials), in the work item's PR
   description or issue body.
 - **An answer covers what it names**: those batches for that index in that work
   item, in this conversation (further units of the index included), and every resume

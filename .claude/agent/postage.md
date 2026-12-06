@@ -69,17 +69,17 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
      the `immutable: true` header on Bee's API, or `swarm-cli`'s matching option.
    - A top-up is permissionless on chain: anyone holding the batch ID can extend it. So
      record the ID of every batch an index uses, lower batches included, in the PR
-     description or issue body of the work item, each with its role (permanent or lower)
-     and the uploads it serves (each named by its export or `--state` directory, or for
-     `import` by its SOC owner address, `--epoch-size` and `--epochs`, and its node; never
-     a key or a URL with credentials).
+     description or issue body of the work item, each with its role (permanent or lower) and
+     the uploads it serves (each named by its export or `--state` directory, or for `import`
+     by the imported chain's ID (not Bee's), SOC owner address, `--epoch-size` and
+     `--epochs`, and its node; never a key or a URL with credentials).
    - Do not rely on the tools to record them. `addr-upload`'s progress file keeps the
      permanent batch and, as of its last save, every batch an upload of the directory
      stamped with (earlier `--from-start` runs included, unless the file was unreadable or
      removed; empty in an older file). `addr-import` without `--out` keeps every batch its
      records were stamped with in its state (empty in an older state). Neither says which
      of them is lower. `ethswarm stamps --export` and `--state` list them. `import` keeps
-     its batch nowhere.
+     its batch in no file (only its `importing` log line on stderr shows it).
    - For an embargoed security fix, the IDs go into the short report sent to the owner
      beside the patch, never into the patch or onto GitHub (`security-fixes.md`, step 5).
 4. **An answer covers what it names.** It covers the batches it names for that index in
