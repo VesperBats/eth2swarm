@@ -252,10 +252,10 @@ ethswarm --bee <bee> addr-upload ~/addr1-<name>/export --batch <permanent batch>
 - **Long jobs (`.claude/agent/long-jobs.md`):** an upload resumes by itself from
   `uploaded.json`, on the batches the owner named for it, in a later conversation too:
   `--batch` and every `--lower-batch` as recorded in the work item's PR or issue (for an
-  embargoed fix, the report to the owner). `--from-start`, another batch, or no record of
-  the batches makes it a new upload that asks the owner first (`postage.md`, rule 4). It saves at a head and every 2,048 records.
-  The end-to-end test resumes only an upload that had finished; a
-  resume after a stop just before a save is still to be tested.
+  embargoed fix, the report to the owner). When a resume becomes a new upload that asks
+  the owner first is rule 4 of `postage.md`. It saves at a head and every 2,048 records.
+  The end-to-end test resumes only an upload that had finished; a resume after a stop just
+  before a save is still to be tested.
 - **`--batch` is required** on every node but bee-factory, even to resume.
 - **Capacity check:** before sending anything, the upload counts its chunks per bucket of
   each batch and refuses a batch that cannot take them. `stamps plan` sizes one that can.

@@ -87,9 +87,10 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
    - A resume of an upload, or of a backfill already running, continues without asking
      (owner's decision, 2026-12-06) on the batches recorded for it under rule 3 (the PR or
      issue, or for an embargoed fix the report to the owner), and may stamp again chunks
-     it had stamped before. A run with `--from-start`, on a batch outside that record (a
-     batch that replaces an expired one included), or with no record of its batches is a
-     new upload and asks.
+     it had stamped before. It passes `--batch` and every recorded `--lower-batch`. A run
+     with `--from-start`, with fewer batches, on a batch outside that record (a batch that
+     replaces an expired one included), or with no record of its batches is a new upload
+     and asks.
    - Apart from such a resume, it is never inferred from an earlier conversation, a
      standing instruction or a comment on GitHub.
 5. **Immutable batches only, everywhere, bee-factory included.** A mutable batch whose
