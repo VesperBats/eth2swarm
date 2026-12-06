@@ -93,7 +93,7 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   conversation, on every batch recorded for it. `--from-start` or another batch asks; a
   resume that cannot go on (no record, a recorded batch missing or expired, a refused
   capacity check) is reported as a failed job and never changed to fit
-  (the owner may say how a stopped resume goes on, for a resume they name). Show the candidates with
+  (it goes on only as the owner then says in the conversation, for that resume). Show the candidates with
   their depth, fill, lifetime and current use. Pass the answer as `--batch` and
   `--lower-batch`, never leaving it out: today's tools then fall back to a
   node's "first usable batch".
@@ -103,8 +103,8 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   only.
 - **Never buy, top up or dilute a batch yourself**: give the owner the command,
   with the immutable flag named. Record every batch ID an index uses, with its role
-  (permanent or lower) and the uploads it serves (export or `--state` directory, and
-  node), in the work item's PR description or issue body.
+  (permanent or lower) and the uploads it serves (export or `--state` directory, or
+  `import`'s command line, and node), in the work item's PR description or issue body.
 - **An answer covers what it names**: those batches for that index in that work
   item, in this conversation (further units of the index included), and every resume
   of those uploads in any conversation, on the batches recorded in the PR description
