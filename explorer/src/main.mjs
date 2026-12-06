@@ -196,6 +196,11 @@ function renderFooter() {
     return;
   }
   footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess.`);
+  if (app.node.kind === 'freedom') {
+    footer.append(app.freedomConnected
+      ? ' This site is connected in Freedom: 600 reads and 5 MiB a minute.'
+      : ' This site is not connected in Freedom: 120 reads and 512 KiB a minute.');
+  }
   if (app.budgetLeft > 0) {
     footer.append(h('div', { class: 'warn' }, `Freedom's read budget for this minute is spent: reads continue in ${Math.ceil(app.budgetLeft / 1000)} s.`,
       ...(app.node.kind === 'freedom' && !app.freedomConnected
@@ -225,7 +230,7 @@ function connectButton() {
     renderFooter();
     if (parseRoute(location.hash).page === 'settings') render();
   }) }, 'Connect this site in Freedom'), ' for 600 reads and 5 MiB a minute instead of 120 and 512 KiB.',
-  app.freedomDeclined ? ' (Declined last time: reads keep to the smaller budget.)' : null);
+  ...(app.freedomDeclined ? [' (Declined last time: reads keep to the smaller budget.)'] : []));
   return out;
 }
 
@@ -876,7 +881,11 @@ async function start() {
     app.worker.addEventListener('error', onWorkerError);
     app.worker.addEventListener('messageerror', onWorkerError);
     if (isFreedom(window.swarm)) serveFreedom(app.worker, window.swarm);
-    const node = await chooseNode();
+    let node = await chooseNode();
+    if (node.kind === 'freedom') {
+      app.freedomConnected = (await freedomConnected(window.swarm)) === true;
+      node = { ...node, connected: app.freedomConnected };
+    }
     const r = await call('init', { config: app.config, node, shared: sharedOrigin(location) });
     app.chain = r.chain;
     app.node = { ...node, name: r.node.name };
