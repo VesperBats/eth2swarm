@@ -254,8 +254,8 @@ ethswarm --bee <bee> addr-upload ~/addr1-<name>/export --batch <permanent batch>
   `uploaded.json`, on the batches the owner named for it, in a later conversation too.
   Where that record lives, which recorded batches a resume passes, and when a resume asks
   or is reported as failed instead, is rule 4 of `postage.md`. It saves at a head and
-  every 2,048 records. The end-to-end test resumes only an upload that had finished; a resume after a stop just
-  before a save is still to be tested.
+  every 2,048 records. The end-to-end test resumes only an upload that had finished; a
+  resume after a stop just before a save is still to be tested.
 - **`--batch` is required** on every node but bee-factory, even to resume.
 - **Capacity check:** before sending anything, the upload counts its chunks per bucket of
   each batch and refuses a batch that cannot take them. `stamps plan` sizes one that can.
