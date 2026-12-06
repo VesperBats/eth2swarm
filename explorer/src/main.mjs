@@ -23,6 +23,7 @@ const app = {
   nodeSeq: 0, // the newest node switch: an older one that ends later is not applied
   anchor: null, // an anchor the user accepted (a link or the settings), else the shipped one
   anchorFrom: null, // where `anchor` came from: 'link', 'settings' (this session) or 'remembered' (this browser)
+  anchorGen: 0, // bumped by every anchor change, when it starts
   notice: null, // a line about the anchor shown above every page (a kept one dropped or not kept)
   dismissed: new Set(), // `node=` / `anchor=` values the user declined this session
   persistent: false,
@@ -250,6 +251,7 @@ function rememberedAnchor() {
 
 /** Starts the light client over from `a` (null: the shipped anchor); `from` as `app.anchorFrom`. */
 async function setAnchor(a, from) {
+  app.anchorGen++; // at once, before the worker answers: a pending keep sees it
   await call('setAnchor', { anchor: a ? { period: a.period, root: a.root } : null, remember: from === 'remembered' });
   app.anchor = a;
   app.anchorFrom = a ? from : null;
@@ -306,7 +308,9 @@ function anchorSettings() {
     app.notice = null;
     const before = { anchor: app.anchor, from: app.anchorFrom };
     const mine = { ...p, set };
-    await setAnchor(mine, keep ? 'remembered' : 'settings');
+    const started = setAnchor(mine, keep ? 'remembered' : 'settings');
+    const gen = app.anchorGen; // this change's, taken before anything else can bump it
+    await started;
     if (keep) {
       // Kept only once the light client has started from it (the plan, *Routes*): a root
       // that does not match is not kept to fail every later visit, and after another
@@ -314,7 +318,7 @@ function anchorSettings() {
       msg.textContent = 'Starting the light client from it…';
       const e = await ask('trust', {}).then(() => null, (x) => x);
       // Another anchor set meanwhile (a reset, a link): the answer is not about this one.
-      if (app.anchor !== mine) return;
+      if (app.anchorGen !== gen) return void (msg.textContent = '');
       let failed = e;
       if (!e) {
         try {
@@ -326,9 +330,14 @@ function anchorSettings() {
       if (failed) {
         const cp = `${p.period}:${p.root}`;
         if (anchorRefused(failed)) {
-          // Not used either: the anchor in use before comes back.
-          await setAnchor(before.anchor, before.from);
           app.notice = `The checkpoint ${cp} was not used: ${failed.name === 'Missing' ? 'this node did not return its bootstrap record' : brokenWhy(failed)}.`;
+          // Not used either: the anchor in use before comes back, unless it was this one.
+          const same = before.anchor && before.anchor.period === p.period && before.anchor.root === p.root;
+          if (same) {
+            const k = rememberedAnchor();
+            if (k && k.period === p.period && k.root === p.root) storage()?.removeItem(anchorKey());
+            await setAnchor(null, null);
+          } else await setAnchor(before.anchor, before.from);
         } else {
           await setAnchor({ ...p, set: null }, 'settings'); // nothing stored for it
           app.notice = `The checkpoint ${cp} was not kept in this browser: ${e ? `the light client could not start from it yet (${failed.message || failed.name})` : `the browser refused to store it (${failed.message || failed.name})`}. It holds for this session; "Use and keep" can be tried again.`;
@@ -340,6 +349,7 @@ function anchorSettings() {
     location.hash = '#/';
   }, msg);
   const reset = guarded(async () => {
+    app.anchorGen++; // a pending keep stores nothing after this
     if (!sharedOrigin(location)) storage()?.removeItem(anchorKey());
     app.notice = null;
     await setAnchor(null, null);
