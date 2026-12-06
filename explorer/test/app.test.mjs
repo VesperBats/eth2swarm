@@ -10,6 +10,7 @@ import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, GATEWAY } fro
 import { ReadQueue, readCapped, TooLarge, CAP } from '../src/queue.mjs';
 import { httpSource, freedomSource, NodeError, RateLimited, Unavailable } from '../src/transport.mjs';
 import { freedomCaller, serveFreedom } from '../src/freedom.mjs';
+import { keepCheckpoint } from '../src/keep.mjs';
 
 const H = '0x' + 'ab'.repeat(32);
 const A = '0x' + 'Cd'.repeat(20);
@@ -428,4 +429,86 @@ test('the bee-factory test config parses, and a build embeds it', async () => {
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
+});
+
+// "Use and keep" (keep.mjs) with fakes for the worker, the light client and the store.
+function keepWorld({ trust = () => Promise.resolve(), stored = null, setThrows = false, before = { anchor: null, from: null } } = {}) {
+  const w = { gen: 0, anchors: [], stored, before };
+  w.d = {
+    setAnchor: async (a, from) => {
+      const g = ++w.gen;
+      await null;
+      w.anchors.push([a && `${a.period}:${a.root}`, from]);
+      return g;
+    },
+    newest: () => w.gen,
+    trust: () => trust(w),
+    store: {
+      get: () => w.stored,
+      set: (v) => {
+        if (setThrows) throw Object.assign(new Error('quota'), { name: 'QuotaExceededError' });
+        w.stored = v;
+      },
+      remove: () => {
+        w.stored = null;
+      },
+    },
+    before,
+  };
+  return w;
+}
+const cp = { period: 7, root: `0x${'ab'.repeat(32)}` };
+const other = { period: 6, root: `0x${'cd'.repeat(32)}` };
+const err = (name, message) => Object.assign(new Error(message), { name });
+
+test('keep: stored once the light client started from it', async () => {
+  const w = keepWorld();
+  const r = await keepCheckpoint(cp, 'now', w.d);
+  assert.equal(r.outcome, 'kept');
+  assert.deepEqual(w.stored, { period: 7, root: cp.root, set: 'now' });
+});
+
+test('keep: a refused checkpoint is not used, the anchor before comes back', async () => {
+  const w = keepWorld({ trust: () => Promise.reject(err('VerifyError', `the bootstrap is for block ${other.root}, not ${cp.root}`)), before: { anchor: other, from: 'link' } });
+  const r = await keepCheckpoint(cp, 'now', w.d);
+  assert.equal(r.outcome, 'refused');
+  assert.match(r.notice, /was not used: its bootstrap record does not match it/);
+  assert.equal(w.stored, null);
+  assert.deepEqual(w.anchors.at(-1), [`6:${other.root}`, 'link']);
+});
+
+test('keep: the refused checkpoint was the one in use: the shipped anchor, and it leaves the store', async () => {
+  const w = keepWorld({ trust: () => Promise.reject(err('Stale', 'too old')), stored: { ...cp, set: 'then' }, before: { anchor: cp, from: 'remembered' } });
+  const r = await keepCheckpoint(cp, 'now', w.d);
+  assert.equal(r.outcome, 'refused');
+  assert.match(r.notice, /no longer kept.*older than the bound.*anchor this release ships/);
+  assert.equal(w.stored, null);
+  assert.deepEqual(w.anchors.at(-1), [null, null]);
+});
+
+test('keep: another failure, or a store that refuses: for this session only', async () => {
+  for (const opts of [{ trust: () => Promise.reject(err('Unavailable', 'node down')) }, { setThrows: true }]) {
+    const w = keepWorld(opts);
+    const r = await keepCheckpoint(cp, 'now', w.d);
+    assert.equal(r.outcome, 'session');
+    assert.match(r.notice, /holds for this session/);
+    assert.equal(w.stored, null);
+    assert.deepEqual(w.anchors.at(-1), [`7:${cp.root}`, 'settings']);
+  }
+});
+
+test('keep: another anchor change meanwhile: nothing stored, nothing said', async () => {
+  // During the light client's answer (a reset), and during the roll-back.
+  const w = keepWorld({ trust: async (x) => void (x.gen += 1) });
+  assert.deepEqual(await keepCheckpoint(cp, 'now', w.d), { outcome: 'superseded', notice: null });
+  assert.equal(w.stored, null);
+  const v = keepWorld({ trust: () => Promise.reject(err('Stale', 'too old')) });
+  const setAnchor = v.d.setAnchor;
+  let n = 0;
+  v.d.setAnchor = async (a, from) => {
+    const g = await setAnchor(a, from);
+    if (++n === 2) v.gen += 1; // a link accepted while it rolled back
+    return g;
+  };
+  assert.equal((await keepCheckpoint(cp, 'now', v.d)).outcome, 'superseded');
 });

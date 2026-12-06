@@ -1,7 +1,7 @@
 # Explorer web app: links, reads and verification without a server (plan)
 
 Status: **plan, nothing built** (2026-12-03); the owner took its six decisions on
-2026-12-04 (*Owner decisions*). Part of the
+2026-12-04 and a seventh on 2026-12-06 (*Owner decisions*). Part of the
 [explorer plan](explorer-follower-plan.md), milestones M7 (wasm verifier) and M8 (web
 app). Figures are estimates unless marked *measured*.
 

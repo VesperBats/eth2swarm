@@ -73,7 +73,8 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/wasm` | A link to `crates/wasm/js`, so the modules import `../wasm/…` in the repository as on the site. |
 | `explorer/src/config.mjs` | Checks the trust config's shape. |
 | `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept, a read in flight shared), across dataset segments; the head blocks above the newest finalized one (tip headers kept by hash); the address page's claims and their checks; an account's balance from state1. |
-| `explorer/src/format.mjs` | EIP-55 addresses, ETH and gwei amounts, counts, ages. |
+| `explorer/src/format.mjs` | EIP-55 addresses, ETH and gwei amounts, counts, ages; role names and the address page's verdicts; which failures are a user checkpoint's own. |
+| `explorer/src/keep.mjs` | "Use and keep" in the settings: starts from a checkpoint and keeps it in this browser only once the light client started from it; a refused one is not used, another failure leaves it for the session. Its outside world comes in as arguments, tested with fakes. |
 | `explorer/configs/` | Trust configs of test builds (`E2S_CONFIG`). |
 | `explorer/src/dom.mjs` | A DOM builder that only ever adds text as text. |
 | `explorer/build.sh` | Assembles the site, with `crates/wasm/js` and the module, into one directory. |
