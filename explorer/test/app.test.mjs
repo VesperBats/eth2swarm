@@ -586,3 +586,17 @@ test('start: a kept checkpoint broken leaves the store; one whose bootstrap is n
   assert.equal((await checkKept(cp, e.gen - 1, err('Stale', 'too old'), e.d)).outcome, 'superseded');
   assert.deepEqual(e.stored, { ...cp, set: 'then' });
 });
+
+test('keep: from a fallback, the fallback comes back unless the kept checkpoint is gone', async () => {
+  const shipped = { period: 5, root: `0x${'ef'.repeat(32)}` };
+  const w = keepWorld({ trust: () => Promise.reject(err('Stale', 'too old')), stored: { ...cp, set: 'then' }, before: { anchor: null, from: 'fallback' } });
+  w.d.shipped = shipped;
+  const r = await keepCheckpoint(cp, 'now', w.d);
+  assert.equal(w.stored, null);
+  assert.deepEqual(w.anchors.at(-1), [null, null], 'nothing kept any more: the shipped anchor as usual');
+  assert.doesNotMatch(r.notice, /started from the anchor this release ships/);
+  const v = keepWorld({ trust: () => Promise.reject(err('VerifyError', `the bootstrap is for block ${cp.root}, not ${other.root}`)), stored: { ...cp, set: 'then' }, before: { anchor: null, from: 'fallback' } });
+  v.d.shipped = shipped;
+  await keepCheckpoint(other, 'now', v.d);
+  assert.deepEqual(v.anchors.at(-1), [`5:${shipped.root}`, 'fallback'], 'the kept one is still there: the fallback again');
+});

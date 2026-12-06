@@ -48,7 +48,8 @@ export async function keepCheckpoint(p, set, d) {
   if (e && anchorRefused(e)) {
     const broken = anchorBroken(e);
     const why = broken ? brokenWhy(e) : 'this node did not return its bootstrap record';
-    const wasInUse = same(d.before.anchor, p);
+    const fallback = d.before.from === 'fallback';
+    const wasInUse = !fallback && same(d.before.anchor, p);
     let dropped = false;
     let keptStill = false;
     try {
@@ -66,7 +67,11 @@ export async function keepCheckpoint(p, set, d) {
     }
     // The anchor before comes back, unless it was this one: then the shipped one, for this
     // visit only while this one stays kept.
-    const [a, from] = !wasInUse ? [d.before.anchor, d.before.from] : !broken && keptStill ? [d.shipped, 'fallback'] : [null, null];
+    // (From a fallback: it again, unless the kept checkpoint it stood in for was this one
+    // and is gone.)
+    const [a, from] = fallback ? (dropped ? [null, null] : [d.shipped, 'fallback'])
+      : !wasInUse ? [d.before.anchor, d.before.from]
+        : !broken && keptStill ? [d.shipped, 'fallback'] : [null, null];
     const back = await d.setAnchor(a, from);
     if (d.newest() !== back) return superseded;
     let tail = '';

@@ -23,7 +23,7 @@ const app = {
   fallback: null, // the one switch away from Freedom's node, shared by concurrent pages
   nodeSeq: 0, // the newest node switch: an older one that ends later is not applied
   anchor: null, // an anchor the user accepted (a link or the settings), else the shipped one
-  anchorFrom: null, // where `anchor` came from: 'link', 'settings' (this session) or 'remembered' (this browser)
+  anchorFrom: null, // where `anchor` came from: 'link', 'settings' (this session) or 'remembered' (this browser); 'fallback': the shipped anchor for this visit, a kept checkpoint's bootstrap not returned
   anchorGen: 0, // bumped by every anchor change, when it starts
   keeping: null, // a waiting "Use and keep": the generations of its own anchor changes
   notice: null, // a line about the anchor shown above every page (a kept one dropped or not kept)
@@ -256,7 +256,8 @@ function rememberedAnchor() {
 async function setAnchor(a, from) {
   const gen = ++app.anchorGen;
   await call('setAnchor', { anchor: a ? { period: a.period, root: a.root } : null, remember: from === 'remembered' });
-  app.anchor = a;
+  // 'fallback' is the shipped anchor as a session one: not the user's, so `app.anchor` null.
+  app.anchor = from === 'fallback' ? null : a;
   app.anchorFrom = a ? from : null;
   app.shown = null;
   return gen;
