@@ -222,9 +222,14 @@ function linkPrompts(route) {
 
 // ---- The trust anchor ----
 
-// A user's checkpoint the light client cannot start from: its bootstrap is not there or
-// does not match, or it is past the bound.
-const anchorRefused = (e) => e?.name === 'Stale' || ((e?.name === 'VerifyError' || e?.name === 'Missing') && /bootstrap/.test(e.message ?? ''));
+// A user's checkpoint the light client cannot start from, `e` as the worker gave it: past
+// the bound, its bootstrap does not match, or is of a block in another period. Not a
+// record not there, which may be the node's moment: `notThere` counts that too, for a
+// checkpoint about to be kept (a later try can keep it).
+const anchorBroken = (e) => e?.name === 'Stale' || (e?.name === 'VerifyError' && /bootstrap/.test(e.message ?? '')) || /bootstrap of period \d+ is for a block in period/.test(e?.message ?? '');
+const anchorRefused = (e) => anchorBroken(e) || (e?.name === 'Missing' && /bootstrap/.test(e.message ?? ''));
+// Why, in a few words, for a notice (explain()'s text advises what the notice has done).
+const brokenWhy = (e) => (e?.name === 'Stale' ? 'it is older than the bound the light client starts from' : 'its bootstrap record does not match it');
 
 // localStorage, or null where the browser refuses site data (its getter throws then).
 const storage = () => {
@@ -287,7 +292,9 @@ function anchorSettings() {
     // A period without a bootstrap cannot be started from: said before the light client tries.
     let r = await avail;
     // A record published since the list was read: asked again before it is refused.
-    if (r && !r.published.includes(p.period)) r = await call('anchors', { fresh: true }).catch(() => r);
+    if (r && !r.published.includes(p.period) && p.period <= r.current && p.period >= r.current - r.bound) {
+      r = await call('anchors', { fresh: true }).catch(() => r);
+    }
     if (r && p.period > r.current) return void (msg.textContent = `Period ${p.period} has not begun yet: the current period is ${r.current}.`);
     const useHint = r?.published.length ? ` Use one of: ${r.published.map(String).join(', ')}.` : '';
     if (r && p.period < r.current - r.bound) {
@@ -308,10 +315,10 @@ function anchorSettings() {
       // Kept only once its bootstrap matched: a root that does not is not kept to fail
       // every later visit. Another failure (the node, the network) keeps it.
       msg.textContent = 'Starting the light client from it…';
-      const e = await trusted().then(() => null, (x) => x);
+      const e = await call('trust', {}).then(() => null, (x) => x);
       if (e && anchorRefused(e)) {
         await setAnchor({ ...p, set: null }, 'settings'); // nothing stored for it
-        app.notice = `The checkpoint was not kept in this browser: the light client did not start from it. ${e.message}`;
+        app.notice = `The checkpoint was not kept in this browser: ${e.name === 'Missing' ? 'this node did not return its bootstrap record' : brokenWhy(e)}.`;
       } else storage()?.setItem(anchorKey(), JSON.stringify({ period: p.period, root: p.root, set }));
       msg.textContent = '';
       if (parseRoute(location.hash).page !== 'settings') return void render(); // the user moved on
@@ -826,13 +833,13 @@ async function start() {
       // A kept checkpoint gone past the bound, or whose bootstrap no longer matches: the
       // shipped anchor, as on a returning visit whose stored state is too old (the plan,
       // *The light client*), and the page says so. Checked beside the first render.
-      trusted().then(() => null, (e) => e).then(async (e) => {
-        if (!anchorRefused(e) || app.anchor !== kept) return; // another anchor set meanwhile
+      call('trust', {}).then(() => null, (e) => e).then(async (e) => {
+        if (!anchorBroken(e) || app.anchor !== kept) return; // another anchor set meanwhile
         storage()?.removeItem(anchorKey());
         await setAnchor(null, null);
-        app.notice = `The checkpoint kept in this browser (period ${kept.period}) cannot be started from any more, so it was removed and the light client started from the anchor this release ships: ${e.message}`;
+        app.notice = `The checkpoint kept in this browser (period ${kept.period}) was removed, because ${brokenWhy(e)}: the light client started from the anchor this release ships.`;
         render();
-      });
+      }).catch((e) => console.error(e));
     }
     app.ready = true;
     // One finality record per epoch (6.4 minutes): the worker reads at most that often. The
