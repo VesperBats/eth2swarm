@@ -12,19 +12,21 @@ export function isFreedom(swarm) {
 }
 
 /**
- * Whether this page's origin is connected in Freedom (`swarm_getCapabilities` answers
- * `reason: 'not-connected'` otherwise; it prompts for nothing). A connected origin reads
- * on the larger budget (`FREEDOM_BUDGET.connected`). False when the provider cannot say.
+ * Whether this page's origin is connected in Freedom (`swarm_getCapabilities`, which
+ * prompts for nothing): true or false, or null when the provider cannot say (it threw,
+ * or its answer has no `reason`). A connected origin reads on the larger budget
+ * (`FREEDOM_BUDGET.connected`).
  */
 export async function freedomConnected(swarm) {
   try {
     const r = await swarm.request({ method: 'swarm_getCapabilities' });
-    // Freedom names 'not-connected' before any other reason (`handleGetCapabilities`), and
-    // a connected origin's `reason` is null or a node state: only an answer that has the
-    // field, and not that value, says connected.
-    return r !== null && typeof r === 'object' && 'reason' in r && r.reason !== 'not-connected';
+    // Freedom names 'not-connected' before any other reason, and a connected origin's
+    // `reason` is null or a node state (`handleGetCapabilities`, in its June and December
+    // 2026 sources alike).
+    if (r === null || typeof r !== 'object' || !('reason' in r)) return null;
+    return r.reason !== 'not-connected';
   } catch {
-    return false;
+    return null;
   }
 }
 

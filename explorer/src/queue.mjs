@@ -97,6 +97,7 @@ export class ReadQueue {
    * through `onWait`) if reads still wait under the new budget.
    */
   setBudget(budget) {
+    if (budget === this.budget) return;
     this.budget = budget;
     clearTimeout(this.timer);
     this.timer = null;

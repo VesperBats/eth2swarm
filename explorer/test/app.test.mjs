@@ -442,10 +442,10 @@ test("Freedom's connection: read from its capabilities, asked for with swarm_req
   });
   assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: false, reason: 'not-connected' } })), false);
   assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: false, reason: 'no-usable-stamps' } })), true);
-  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: new Error('4900') })), false);
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: new Error('4900') })), null);
   assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: true, reason: null } })), true);
-  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: undefined })), false);
-  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: false } })), false);
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: undefined })), null);
+  assert.equal(await freedomConnected(swarm({ swarm_getCapabilities: { canPublish: false } })), null);
   const s = swarm({ swarm_requestAccess: { connected: true, origin: 'x', capabilities: ['publish'] } });
   assert.equal(await connectFreedom(s), true);
   assert.deepEqual(s.calls, ['swarm_requestAccess']);

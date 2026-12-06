@@ -31,6 +31,7 @@ const app = {
   budgetLeft: 0,
   freedomConnected: false, // this origin is connected in Freedom: the larger read budget
   freedomDeclined: false, // the user declined Freedom's connection prompt
+  connects: 0, // counts connects, so an answer asked for before one does not undo it
   budgetTimer: null,
   ready: false,
   error: null,
@@ -112,7 +113,7 @@ function onWorkerMessage(event) {
     renderFooter();
     // Waiting on the larger budget: the site may have been disconnected in Freedom's own
     // settings, which then allows only the smaller one.
-    if (app.freedomConnected && app.node?.kind === 'freedom') recheckFreedom();
+    if (app.freedomConnected && app.node?.kind === 'freedom') recheckFreedom().catch((e) => console.warn('Freedom connection check:', e));
   }
 }
 
@@ -121,10 +122,14 @@ async function recheckFreedom() {
   if (rechecking) return;
   rechecking = true;
   try {
-    if (await freedomConnected(window.swarm)) return;
+    const connects = app.connects;
+    // Only a plain 'not-connected' lowers the budget, and not past a connect made meanwhile.
+    if ((await freedomConnected(window.swarm)) !== false || app.connects !== connects) return;
     app.freedomConnected = false;
+    app.freedomDeclined = false;
     if (app.node?.kind === 'freedom') await call('setFreedomBudget', { connected: false });
     renderFooter();
+    if (parseRoute(location.hash).page === 'settings') render();
   } finally {
     rechecking = false;
   }
@@ -147,7 +152,8 @@ async function useNode() {
   const seq = ++app.nodeSeq;
   const c = await chooseNode();
   // A connect that finished while this asked is kept: the answer may predate it.
-  const connected = c.kind === 'freedom' && ((await freedomConnected(window.swarm)) || app.freedomConnected);
+  const connects = app.connects;
+  const connected = c.kind === 'freedom' && ((await freedomConnected(window.swarm)) === true || app.connects !== connects);
   if (seq !== app.nodeSeq) return false;
   if (c.kind === 'freedom') app.freedomConnected = connected;
   const { name } = await call('setNode', { node: c.kind === 'freedom' ? { ...c, connected } : c });
@@ -193,7 +199,7 @@ function renderFooter() {
   if (app.budgetLeft > 0) {
     footer.append(h('div', { class: 'warn' }, `Freedom's read budget for this minute is spent: reads continue in ${Math.ceil(app.budgetLeft / 1000)} s.`,
       ...(app.node.kind === 'freedom' && !app.freedomConnected
-        ? [' ', app.freedomDeclined ? 'Not connected in Freedom: reads keep to the smaller budget.' : connectButton()]
+        ? [' ', connectButton()]
         : [])));
   }
 }
@@ -210,6 +216,7 @@ function connectButton() {
     const ok = await connectFreedom(window.swarm);
     app.freedomDeclined = !ok;
     if (ok) {
+      app.connects++;
       app.freedomConnected = true;
       if (app.node?.kind === 'freedom') await call('setFreedomBudget', { connected: true });
       app.budgetLeft = 0;
@@ -217,7 +224,8 @@ function connectButton() {
     }
     renderFooter();
     if (parseRoute(location.hash).page === 'settings') render();
-  }) }, 'Connect this site in Freedom'), ' for 600 reads and 5 MiB a minute instead of 120 and 512 KiB.');
+  }) }, 'Connect this site in Freedom'), ' for 600 reads and 5 MiB a minute instead of 120 and 512 KiB.',
+  app.freedomDeclined ? ' (Declined last time: reads keep to the smaller budget.)' : null);
   return out;
 }
 
