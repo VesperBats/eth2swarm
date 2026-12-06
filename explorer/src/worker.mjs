@@ -50,28 +50,40 @@ const state = { e2s: null, spec: null, config: null, source: null, store: null, 
 const gone = async () => (await absent(import.meta.url)) === true;
 const releaseGone = () => Object.assign(new Error('this release of the explorer is no longer on the site'), { name: 'ReleaseGone' });
 
-// M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs,
-// addr1.mjs and state1.mjs are optional until a build has them, and a load failure other
-// than their absence is reported. Browsers word a failed import differently, so whether
-// each file is there is asked first, all three at once: only a site that says it is not
-// there (404 or 410) skips the import; a slow or refused answer tries it.
+// M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs and
+// addr1.mjs are optional until a build has them, and a load failure other than their
+// absence is reported.
 async function loadReaders() {
-  const names = { Tx1: 'tx1', Addr1: 'addr1', State1: 'state1' };
-  const said = await Promise.all(Object.values(names).map((n) => absent(new URL(`../wasm/${n}.mjs`, import.meta.url))));
-  const readers = {};
-  await Promise.all(Object.entries(names).map(async ([cls, n], i) => {
-    readers[cls] = null;
-    if (said[i] === true) return;
+  // Browsers word a failed import differently: the file's presence is asked first.
+  const there = (url) => fetch(url, { method: 'HEAD' }).then((r) => r.ok, () => false);
+  let Tx1 = null;
+  if (await there(new URL('../wasm/tx1.mjs', import.meta.url))) {
     try {
-      readers[cls] = (await import(`../wasm/${n}.mjs`))[cls];
+      Tx1 = (await import('../wasm/tx1.mjs')).Tx1;
     } catch (e) {
-      console.warn(`${n}.mjs did not load:`, e);
+      console.warn('tx1.mjs did not load:', e);
     }
-  }));
-  // A reader the site says is not there, while this worker's own file is not there either:
-  // the release is gone, which says nothing about its readers.
-  if (said.includes(true) && (await gone())) throw releaseGone();
-  return { Blocks1, ...readers, checkSummaries, head };
+  }
+  let Addr1 = null;
+  if (await there(new URL('../wasm/addr1.mjs', import.meta.url))) {
+    try {
+      Addr1 = (await import('../wasm/addr1.mjs')).Addr1;
+    } catch (e) {
+      console.warn('addr1.mjs did not load:', e);
+    }
+  }
+  let State1 = null;
+  if (await there(new URL('../wasm/state1.mjs', import.meta.url))) {
+    try {
+      State1 = (await import('../wasm/state1.mjs')).State1;
+    } catch (e) {
+      console.warn('state1.mjs did not load:', e);
+    }
+  }
+  // A reader missing while the site says this worker's own file is not there either: the
+  // release is gone (a page kept from an earlier one), which says nothing about its readers.
+  if ((!Tx1 || !Addr1 || !State1) && (await gone())) throw releaseGone();
+  return { Blocks1, Tx1, Addr1, State1, checkSummaries, head };
 }
 
 // A read whose chain was replaced meanwhile (a checkpoint accepted) runs on the new one.
@@ -131,8 +143,9 @@ const ops = {
     const wasm = await fetch(new URL('../wasm/ethswarm_wasm.wasm', import.meta.url));
     if (!wasm.ok) {
       if (absentStatus(wasm.status)) {
-        if (await gone()) throw releaseGone();
-        throw new Error(`the wasm module is not on this node (HTTP ${wasm.status}): this release looks incomplete there; another node may have it`);
+        const own = await absent(import.meta.url);
+        if (own === true) throw releaseGone();
+        if (own === false) throw new Error(`the wasm module is not on this node (HTTP ${wasm.status}): this release looks incomplete there; another node may have it`);
       }
       throw new Error(`the wasm module did not load: HTTP ${wasm.status}`);
     }
