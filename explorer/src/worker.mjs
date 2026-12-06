@@ -51,9 +51,11 @@ const state = { e2s: null, spec: null, config: null, source: null, store: null, 
 const there = (url) => fetch(url, { method: 'HEAD' }).then((r) => r.ok, () => false);
 
 // A page kept from an earlier release (explorer/build.sh, versioned URLs) runs modules the
-// site may no longer have: a 404 for this worker's own file tells (a network error or a
-// node that refuses HEAD does not).
-const gone = () => fetch(import.meta.url, { method: 'HEAD', cache: 'no-store' }).then((r) => r.status === 404, () => false);
+// site may no longer have: this worker's own file not being there tells. Any answer but a
+// success counts, as in main.mjs's `missing`, since a node or Freedom may answer a removed
+// release with another status than 404; the page reloads at most once.
+const gone = () =>
+  fetch(import.meta.url, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(5000) }).then((r) => !r.ok, () => true);
 const releaseGone = () => Object.assign(new Error('this release of the explorer is no longer on the site'), { name: 'ReleaseGone' });
 
 async function loadReaders() {

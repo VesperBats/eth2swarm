@@ -15,6 +15,8 @@ import { age, count, eth, gwei, progressText, roleNames, short, TX_ROLES, verdic
 const app = {
   config: null,
   worker: null,
+  workerUrl: null, // the worker's module, asked again when the worker did not load
+  reloading: false, // releaseGone is loading the page once more
   calls: new Map(),
   nextCall: 1,
   chain: null,
@@ -56,7 +58,7 @@ function call(op, args) {
 
 // This load is index.html's or releaseGone's one more try: read before `start()` takes the
 // parameter off the address, so a release that is really incomplete is not retried again.
-const reloaded = /[?&]e2s-reload=/.test(location.search);
+const reloaded = new URL(location.href).searchParams.has('e2s-reload');
 
 /**
  * The page's own release is no longer on the site (explorer/build.sh: every release has
@@ -65,18 +67,25 @@ const reloaded = /[?&]e2s-reload=/.test(location.search);
  */
 function releaseGone() {
   if (reloaded) return false;
+  if (app.reloading) return true;
+  app.reloading = true;
   const u = new URL(location.href);
   u.searchParams.set('e2s-reload', String(Date.now()));
   location.replace(u.href);
   return true;
 }
 
-/** Whether the site answers 404 for `url` (a network error or another status: no). */
+/**
+ * Whether `url` is not there: any answer but a success, a network error, or no answer
+ * within 5 s. Taken broadly, since a node or Freedom may answer a removed release with
+ * another status than 404; a release that is in fact there costs one reload (`reloaded`
+ * stops a second).
+ */
 async function missing(url) {
   try {
-    return (await fetch(url, { method: 'HEAD', cache: 'no-store' })).status === 404;
+    return !(await fetch(url, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(5000) })).ok;
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -86,8 +95,10 @@ async function missing(url) {
 // once more. Later it is an uncaught exception in the worker, which stays usable: logged only.
 async function onWorkerError(event) {
   event.preventDefault?.();
-  if (!app.ready && event.type === 'error' && app.workerUrl && (await missing(app.workerUrl)) && releaseGone()) return;
-  if (app.ready) {
+  // Decided on the state when the error came, not after the check below.
+  const early = !app.ready;
+  if (early && event.type === 'error' && !reloaded && app.workerUrl && (await missing(app.workerUrl)) && releaseGone()) return;
+  if (!early) {
     console.error("The explorer's worker:", event.message || event);
     return;
   }
