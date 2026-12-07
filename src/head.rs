@@ -21,7 +21,9 @@
 //! Records are written once. The state file names the last slot published, and keeps an
 //! optimistic record saved but not yet put (`pending`), which is put again unchanged, so a
 //! restarted run never writes a second record for a slot; a tip record is
-//! content-determined, and writing one again stores the same SOC.
+//! content-determined for a given codec (`--blocks1-codec`), and writing one again stores the
+//! same SOC: each tip is saved with its codec before its put (`putting`), so a restart builds a
+//! tip that may be out with the codec it was put with.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -37,7 +39,9 @@ use alloy::signers::local::PrivateKeySigner;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::blocks1::codec::FileRef;
 use crate::blocks1::layout::{TipRecord, tip_id};
+use crate::blocks1::pack::{Compression, pack};
 use crate::blocks1::receipts;
 use crate::lc1::publish::Publication;
 use crate::lc1::record::Kind;
@@ -85,6 +89,9 @@ pub struct HeadArgs {
     pub max_fill: f64,
     pub grace_days: u64,
     pub slot_secs: u64,
+    /// `--blocks1-codec`: how tip records' files are stored from now on; `None` keeps the
+    /// state's.
+    pub codec: Option<Compression>,
 }
 
 /// What the publisher keeps between runs.
@@ -104,9 +111,32 @@ pub struct State {
     /// Every batch the records were stamped with (`.claude/agent/postage.md`, rule 3).
     #[serde(default)]
     pub batches: Vec<B256>,
+    /// How tip records' files are stored (`--blocks1-codec`, kept from the run that set it;
+    /// a state from before codecs has none).
+    #[serde(default)]
+    pub codec: Compression,
+    /// Tips whose put may have reached Bee unrecorded, with the codec they were built with:
+    /// each saved before its put and dropped once it is in `tips`, so that a restart, after a
+    /// reorg away and back too, builds such a block's record again with the same codec,
+    /// whatever `--blocks1-codec` says (a second version of a write-once SOC otherwise).
+    #[serde(default)]
+    pub putting: Vec<(B256, Compression)>,
+    /// The state was saved by a build that keeps `putting`. One from before it may have put
+    /// a tip it never recorded, with no codec saved: a codec switch waits for a run of this
+    /// build first.
+    #[serde(default)]
+    pub writes_ahead: bool,
 }
 
 impl State {
+    /// How the tip of `hash` is stored: as when it was being put, if it was, else `codec`.
+    fn codec_for(&self, hash: &B256) -> Compression {
+        self.putting
+            .iter()
+            .find(|(h, _)| h == hash)
+            .map_or(self.codec, |&(_, c)| c)
+    }
+
     fn has(&self, hash: &B256) -> bool {
         self.tips.iter().any(|(_, h)| h == hash)
     }
@@ -199,6 +229,8 @@ struct Tip {
     record: TipRecord,
     body: Vec<u8>,
     receipts: Vec<u8>,
+    /// What its files were stored with.
+    codec: Compression,
 }
 
 /// Where a step reads blocks: the execution node (tests: a made-up chain).
@@ -209,7 +241,8 @@ trait Blocks {
     /// Block `n` with its receipts, checked, if the node's block of that number has hash
     /// `hash` (else `None`: the node is behind, or on another branch, and the next update
     /// tells).
-    async fn tip(&self, n: u64, hash: B256) -> Result<Option<Tip>>;
+    /// Its files stored with `codec`.
+    async fn tip(&self, n: u64, hash: B256, codec: Compression) -> Result<Option<Tip>>;
 }
 
 /// Where a step puts what it publishes: a Bee node (tests: memory).
@@ -231,7 +264,7 @@ impl<P: Provider> Blocks for Node<'_, P> {
             .map(|b| (b.header.hash, b.header.parent_hash)))
     }
 
-    async fn tip(&self, number: u64, hash: B256) -> Result<Option<Tip>> {
+    async fn tip(&self, number: u64, hash: B256, codec: Compression) -> Result<Option<Tip>> {
         let provider = self.0;
         // A block the node no longer has (it rewound since the walk): not yet, no error.
         if self.hash_at(number).await?.is_none_or(|(h, _)| h != hash) {
@@ -253,18 +286,25 @@ impl<P: Provider> Blocks for Node<'_, P> {
             .collect();
         // The root check, as blocks1's publisher does for a final block.
         receipts::check(&b.header, &rs)?;
-        let body = alloy::rlp::encode(&b.body);
-        let receipts = receipts::encode(&rs);
+        let (body, body_codec) = pack(codec, alloy::rlp::encode(&b.body))?;
+        let (receipts, receipts_codec) = pack(codec, receipts::encode(&rs))?;
         Ok(Some(Tip {
             number,
             hash,
             record: TipRecord {
                 header: b.header,
-                body_ref: file_reference(&body),
-                receipts_ref: file_reference(&receipts),
+                body: FileRef {
+                    reference: file_reference(&body),
+                    codec: body_codec,
+                },
+                receipts: FileRef {
+                    reference: file_reference(&receipts),
+                    codec: receipts_codec,
+                },
             },
             body,
             receipts,
+            codec,
         }))
     }
 }
@@ -273,12 +313,12 @@ impl Out for Sink {
     async fn put_tip(&self, chain_id: u64, t: Tip) -> Result<()> {
         let mut w = self.writer(self.stamp(None).await?);
         w.put(Object::File {
-            reference: t.record.body_ref,
+            reference: t.record.body.reference,
             data: t.body,
         })
         .await?;
         w.put(Object::File {
-            reference: t.record.receipts_ref,
+            reference: t.record.receipts.reference,
             data: t.receipts,
         })
         .await?;
@@ -340,9 +380,11 @@ pub async fn cli<P: Provider + Clone + 'static>(
             );
             s
         }
+        // A new state: no build from before codecs put anything for it.
         None => State {
             chain_id,
             owner: owner.clone(),
+            writes_ahead: true,
             ..Default::default()
         },
     };
@@ -373,6 +415,18 @@ pub async fn cli<P: Provider + Clone + 'static>(
         args.max_fill,
     );
     crate::addr::stamps::record_batches(&mut state.batches, [batch]);
+    if let Some(c) = args.codec
+        && c != state.codec
+    {
+        ensure!(
+            state.writes_ahead,
+            "{} was last run by a build from before codecs, which may have put a tip it did \
+             not record: let head publish a block without --blocks1-codec first, then switch",
+            args.state.display()
+        );
+        tracing::info!(from = %state.codec, to = %c, "head: tip records' files change codec");
+        state.codec = c;
+    }
     save(&args.state, &state)?;
     let mut client = Client::start(&beacon, &spec).await?;
     tracing::info!(%owner, chain_id, %batch, last_slot = ?state.last_slot, "head: following");
@@ -629,7 +683,7 @@ async fn publish_tips(
         if *stop.borrow() {
             return Ok(Reached::NotYet);
         }
-        let Some(t) = blocks.tip(n, h).await? else {
+        let Some(t) = blocks.tip(n, h, state.codec_for(&h)).await? else {
             return Ok(Reached::NotYet);
         };
         put_tip(out, dir, state, t).await?;
@@ -640,8 +694,23 @@ async fn publish_tips(
 /// Puts a block's tip record, remembers it and saves: a restart does not put again what is
 /// published.
 async fn put_tip(out: &impl Out, dir: &Path, state: &mut State, t: Tip) -> Result<()> {
-    let (number, hash) = (t.number, t.hash);
+    let (number, hash, codec) = (t.number, t.hash, t.codec);
+    if !state.putting.contains(&(hash, codec)) {
+        let was = (state.putting.clone(), state.writes_ahead);
+        state.putting.push((hash, codec));
+        let excess = state.putting.len().saturating_sub(REMEMBER);
+        state.putting.drain(..excess);
+        // From this save on, every tip this build puts is written ahead: one an earlier
+        // build left unrecorded is the first it walks to, and is in `putting` now.
+        state.writes_ahead = true;
+        if let Err(e) = save(dir, state) {
+            // Not on disk: a retry must save it before it puts.
+            (state.putting, state.writes_ahead) = was;
+            return Err(e);
+        }
+    }
     out.put_tip(state.chain_id, t).await?;
+    state.putting.retain(|(h, _)| *h != hash);
     state.tips.push_back((number, hash));
     while state.tips.len() > REMEMBER {
         state.tips.pop_front();
@@ -671,7 +740,7 @@ async fn catch_up(
         let Some((h, _)) = blocks.hash_at(n).await? else {
             break;
         };
-        let Some(t) = blocks.tip(n, h).await? else {
+        let Some(t) = blocks.tip(n, h, state.codec_for(&h)).await? else {
             break;
         };
         // The verified header's parent hash, not the lookup's.
@@ -717,6 +786,7 @@ async fn catch_up(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blocks1::codec::Codec;
     use alloy::consensus::Header;
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -758,7 +828,7 @@ mod tests {
                 .get(&n)
                 .map(|h| (h.hash_slow(), h.parent_hash)))
         }
-        async fn tip(&self, n: u64, hash: B256) -> Result<Option<Tip>> {
+        async fn tip(&self, n: u64, hash: B256, codec: Compression) -> Result<Option<Tip>> {
             let Some(header) = self.0.lock().unwrap().get(&n).cloned() else {
                 return Ok(None);
             };
@@ -770,11 +840,18 @@ mod tests {
                 hash,
                 record: TipRecord {
                     header,
-                    body_ref: B256::ZERO,
-                    receipts_ref: B256::ZERO,
+                    body: FileRef {
+                        reference: B256::ZERO,
+                        codec: match codec {
+                            Compression::None => Codec::None,
+                            Compression::Zstd => Codec::Zstd { length: 0 },
+                        },
+                    },
+                    receipts: FileRef::plain(B256::ZERO),
                 },
                 body: Vec::new(),
                 receipts: Vec::new(),
+                codec,
             }))
         }
     }
@@ -785,6 +862,8 @@ mod tests {
         tips: Mutex<Vec<u64>>,
         records: Mutex<Vec<(B256, Vec<u8>)>>,
         fail_from: Mutex<Option<usize>>,
+        /// Every tip tried, put or not, with its body's codec.
+        tried: Mutex<Vec<(u64, Codec)>>,
     }
 
     impl Puts {
@@ -799,6 +878,10 @@ mod tests {
 
     impl Out for Puts {
         async fn put_tip(&self, _chain_id: u64, t: Tip) -> Result<()> {
+            self.tried
+                .lock()
+                .unwrap()
+                .push((t.number, t.record.body.codec));
             ensure!(!self.fails(), "Bee is down");
             self.tips.lock().unwrap().push(t.number);
             Ok(())
@@ -932,6 +1015,75 @@ mod tests {
         let r = publish_tips(&chain, &out, &d, &mut state, 5, 10, chain.hash(10), &stop);
         assert_eq!(r.await.unwrap(), Reached::Head);
         assert_eq!(out.tips(), vec![8, 9, 10]);
+    }
+
+    /// A tip whose put may have reached Bee before the state was saved is built again with
+    /// the codec it was put with, whatever codec the restart asks for.
+    #[tokio::test]
+    async fn a_codec_switch_does_not_change_a_tip_that_may_be_out() {
+        let (chain, out, d) = (Made::default(), Puts::default(), dir("codec"));
+        let (_tx, stop) = watch::channel(false);
+        let mut state = State {
+            codec: Compression::Zstd,
+            ..State::default()
+        };
+        chain.extend(1, 10, 0);
+        *out.fail_from.lock().unwrap() = Some(2);
+        let r = publish_tips(&chain, &out, &d, &mut state, 5, 10, chain.hash(10), &stop);
+        assert!(r.await.is_err());
+        let mut state = load(&d).unwrap().unwrap();
+        assert_eq!(state.putting, vec![(chain.hash(8), Compression::Zstd)]);
+        // Restarted with --blocks1-codec none: block 8 stays zstd, 9 and 10 switch.
+        state.codec = Compression::None;
+        *out.fail_from.lock().unwrap() = None;
+        let r = publish_tips(&chain, &out, &d, &mut state, 5, 10, chain.hash(10), &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        let zstd = Codec::Zstd { length: 0 };
+        assert_eq!(
+            *out.tried.lock().unwrap(),
+            vec![
+                (6, zstd),
+                (7, zstd),
+                (8, zstd),
+                (8, zstd),
+                (9, Codec::None),
+                (10, Codec::None)
+            ]
+        );
+        assert!(load(&d).unwrap().unwrap().putting.is_empty());
+    }
+
+    /// A write-ahead that could not be saved is not kept in memory: the retry saves it
+    /// before its put, and the put never runs with nothing on disk.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_write_ahead_is_saved_again_before_the_put() {
+        use std::os::unix::fs::PermissionsExt;
+        let (chain, out, d) = (Made::default(), Puts::default(), dir("ahead"));
+        let (_tx, stop) = watch::channel(false);
+        let mut state = State::default();
+        chain.extend(1, 10, 0);
+        let r = publish_tips(&chain, &out, &d, &mut state, 5, 6, chain.hash(6), &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        /// Makes the directory writable again however the test ends.
+        struct Writable<'a>(&'a Path);
+        impl Drop for Writable<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        let writable = Writable(&d);
+        std::fs::set_permissions(&*d, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let r = publish_tips(&chain, &out, &d, &mut state, 5, 7, chain.hash(7), &stop).await;
+        drop(writable);
+        if r.is_ok() {
+            return; // Running as root: the directory stayed writable.
+        }
+        assert!(state.putting.is_empty());
+        assert_eq!(out.tried.lock().unwrap().len(), 1, "block 7 was never put");
+        let r = publish_tips(&chain, &out, &d, &mut state, 5, 7, chain.hash(7), &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        assert_eq!(numbers(&load(&d).unwrap().unwrap()), vec![6, 7]);
     }
 
     #[tokio::test]

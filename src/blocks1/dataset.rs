@@ -20,6 +20,7 @@ use tracing::{debug, info, warn};
 
 use super::beacon::{BeaconEras, Fork, SLOTS_PER_PERIOD};
 use super::layout::{OriginRecord, origin_id};
+use super::pack::Compression;
 use super::period::{self, BeaconBlocks};
 use super::publish::{File, Planned, Publisher, Record, State};
 use crate::addr::fetch::{with_retry, with_retry_of};
@@ -63,12 +64,14 @@ struct Beacon {
 impl<P: Provider + Clone + 'static> Blocks1<P> {
     /// Opens blocks1 for the follower: a new dataset from the window's first block, or the
     /// one its saved state describes. It needs `--beacon`, whose chain must be the one
-    /// [`BeaconEras`] describes.
-    pub async fn open(o: OpenDataset<'_, P>) -> Result<Self> {
-        let state: State = match o.saved {
+    /// [`BeaconEras`] describes. `codec` (`--blocks1-codec`) is how the files of the blocks
+    /// it publishes from now on are stored; `None` keeps the state's.
+    pub async fn open(o: OpenDataset<'_, P>, codec: Option<Compression>) -> Result<Self> {
+        let mut state: State = match o.saved {
             None | Some(serde_json::Value::Null) => State::default(),
             Some(v) => serde_json::from_value(v).context("reading blocks1's saved state")?,
         };
+        switch_codec(&mut state, codec);
         if let Some((first, _)) = state.origin {
             ensure!(
                 first == o.from,
@@ -730,6 +733,27 @@ impl<P: Provider + Clone + 'static> Dataset for Blocks1<P> {
     }
 }
 
+/// `--blocks1-codec`, from the next block on. No record of that block is out yet: the
+/// follower saves a block's state with its records before it puts them, so the block after
+/// the saved one was never published, and its records can take the new codec. An ended
+/// dataset publishes nothing more: the flag is only warned about.
+fn switch_codec(state: &mut State, codec: Option<Compression>) {
+    let Some(c) = codec.filter(|&c| c != state.codec) else {
+        return;
+    };
+    if state.ended {
+        warn!(codec = %c, "blocks1 has ended: --blocks1-codec changes nothing");
+        return;
+    }
+    info!(
+        from = %state.codec,
+        to = %c,
+        next = state.last.map(|l| l.number + 1),
+        "blocks1: body and receipts files change codec"
+    );
+    state.codec = c;
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::publish::Last;
@@ -947,5 +971,19 @@ mod tests {
             eras.forks.iter().filter(|(f, _)| *f == Fork::Gloas).count(),
             1
         );
+    }
+
+    #[test]
+    fn a_codec_is_kept_unless_asked_for_and_an_ended_dataset_keeps_its_own() {
+        let mut s = State::default();
+        switch_codec(&mut s, None);
+        assert_eq!(s.codec, Compression::None);
+        switch_codec(&mut s, Some(Compression::Zstd));
+        assert_eq!(s.codec, Compression::Zstd);
+        switch_codec(&mut s, None);
+        assert_eq!(s.codec, Compression::Zstd);
+        s.ended = true;
+        switch_codec(&mut s, Some(Compression::None));
+        assert_eq!(s.codec, Compression::Zstd);
     }
 }

@@ -323,6 +323,102 @@ test('a mainnet body and its receipts', async () => {
 });
 
 
+// The same block's files as a zstd dataset stores them (crates/wasm/tests/blocks1-mainnet-zstd.bin,
+// `the_node_zstd_fixture_is_current` in src/blocks1/pack.rs): each part its length (u32 LE)
+// first, the body's zstd file, the receipts' zstd file, and the root chunk of each.
+const zParts = [];
+const zMain = new Uint8Array(readFileSync(`${repo}crates/wasm/tests/blocks1-mainnet-zstd.bin`));
+for (let i = 0; i < zMain.length; ) {
+  const len = new DataView(zMain.buffer, zMain.byteOffset + i, 4).getUint32(0, true);
+  zParts.push(zMain.slice(i + 4, i + 4 + len));
+  i += 4 + len;
+}
+const [zBody, zReceipts, zBodyRoot, zReceiptsRoot] = zParts;
+
+test('zstd body and receipts files are unpacked to exactly their length, then checked', async () => {
+  const files = new Map([
+    [hex(e2s.fileReference(zBody)), zBody],
+    [hex(e2s.fileReference(zReceipts)), zReceipts],
+  ]);
+  const header = {
+    number: 26_547_105,
+    rlp: hex(mainRlp),
+    bodyRef: hex(e2s.fileReference(zBody)),
+    bodyCodec: 1,
+    bodyLength: mainBody.length,
+    receiptsRef: hex(e2s.fileReference(zReceipts)),
+    receiptsCodec: 1,
+    receiptsLength: mainReceipts.length,
+  };
+  assert.ok(zBody.length < mainBody.length / 2 && zReceipts.length < mainReceipts.length);
+  const roots = new Map([
+    [header.bodyRef, zBodyRoot],
+    [header.receiptsRef, zReceiptsRoot],
+  ]);
+  const b = new Blocks1(e2s, source(roots, { files }), { chainId: 1, owner });
+  const body = await b.body(header);
+  assert.equal(body.transactions.length, 139);
+  // The body kept is the unpacked one, as for a file stored as it is.
+  assert.deepEqual(body.file, mainBody);
+  const { receipts, file } = await b.receipts(header, body);
+  assert.equal(receipts.length, 139);
+  assert.deepEqual(file, mainReceipts);
+  // A length other than the record's, either way, or a codec the module does not know.
+  for (const h of [
+    { ...header, bodyLength: mainBody.length - 1 },
+    { ...header, bodyLength: mainBody.length + 1 },
+    { ...header, bodyCodec: 2 },
+    { ...header, bodyCodec: 0 },
+  ]) {
+    await assert.rejects(b.body(h), VerifyError, JSON.stringify(h.bodyCodec) + ' ' + h.bodyLength);
+  }
+  await assert.rejects(b.receipts({ ...header, receiptsLength: 5 }, body), VerifyError);
+});
+
+test('a packed tip record goes through the module to body() and receipts()', async () => {
+  // Kind 29 by hand: the header RLP, then for the body and the receipts their reference,
+  // codec 1 and decoded length (docs/blocks1.md, *Compression*).
+  const be = (n, len) => {
+    const out = new Uint8Array(len);
+    for (let i = len - 1; i >= 0; i--, n = Math.floor(n / 256)) out[i] = n % 256;
+    return out;
+  };
+  const file = (data, length) => [e2s.fileReference(data), Uint8Array.of(1), be(length, 4)];
+  const parts = [
+    new TextEncoder().encode('E2S'),
+    Uint8Array.of(1, 29),
+    be(mainRlp.length, 2),
+    mainRlp,
+    ...file(zBody, mainBody.length),
+    ...file(zReceipts, mainReceipts.length),
+  ];
+  const payload = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  parts.reduce((at, p) => (payload.set(p, at), at + p.length), 0);
+  const hash = e2s.keccak256(mainRlp);
+  const header = e2s._json(e2s._call([hash, payload], (hp, _, p, n) => e2s.x.blocks1_tip(hp, p, n)));
+  assert.deepEqual(
+    [header.bodyCodec, header.bodyLength, header.receiptsCodec, header.receiptsLength],
+    [1, mainBody.length, 1, mainReceipts.length],
+  );
+  const files = new Map([
+    [hex(e2s.fileReference(zBody)), zBody],
+    [hex(e2s.fileReference(zReceipts)), zReceipts],
+  ]);
+  const roots = new Map([
+    [header.bodyRef, zBodyRoot],
+    [header.receiptsRef, zReceiptsRoot],
+  ]);
+  const b = new Blocks1(e2s, source(roots, { files }), { chainId: 1, owner });
+  const body = await b.body({ ...header, number: 26_547_105 });
+  assert.equal(body.transactions.length, 139);
+  const { receipts } = await b.receipts({ ...header, number: 26_547_105 }, body);
+  assert.equal(receipts.length, 139);
+  // The same record as kind 27 is refused: its files are not stored as they are.
+  payload[4] = 27;
+  assert.throws(() => e2s._call([hash, payload], (hp, _, p, n) => e2s.x.blocks1_tip(hp, p, n)), VerifyError);
+});
+
+
 test('a file is read at the size its root chunk proves, and refused above the cap of its kind', async () => {
   const data = new Uint8Array(200).map((_, i) => i);
   const ref = e2s.fileReference(data);

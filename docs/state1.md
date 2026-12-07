@@ -76,7 +76,7 @@ Reserved for later sections, not written by the base: `eth:<chain>:state1:slice:
 `eth:<chain>:state1:<S>:storage:…` and `eth:<chain>:state1:code:…`.
 
 Record kinds 21 to 26 belong to state1 (block store 1–3, addr1 4–8, tx1 9–10, blocks1
-11–15 and 27, `lc1` 16–20).
+11–15 and 27–29, `lc1` 16–20).
 
 As with the other datasets, one owner key publishes one state1 dataset per chain. A new
 dataset takes a new key.

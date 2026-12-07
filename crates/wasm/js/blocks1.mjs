@@ -441,7 +441,8 @@ export class Blocks1 {
 
   /** The body of a verified header, checked against it; senders recovered. */
   async body(header) {
-    const file = await readFile(this.e2s, this.src, bytes(header.bodyRef, 32), { max: MAX_FILE }, `the body of block ${header.number}`);
+    const stored = await readFile(this.e2s, this.src, bytes(header.bodyRef, 32), { max: MAX_FILE }, `the body of block ${header.number}`);
+    const file = unpack(this.e2s, header, 'body', stored);
     const body = bodyOut(this.#json([bytes(header.rlp), file], (a, an, b, bn) => this.e2s.x.blocks1_body(a, an, b, bn)));
     body.file = own(file);
     return body;
@@ -453,12 +454,28 @@ export class Blocks1 {
    */
   async receipts(header, body) {
     if (!(body?.file instanceof Uint8Array)) throw new TypeError('receipts() takes a body body() returned');
-    const file = await readFile(this.e2s, this.src, bytes(header.receiptsRef, 32), { max: MAX_FILE }, `the receipts of block ${header.number}`);
+    const stored = await readFile(this.e2s, this.src, bytes(header.receiptsRef, 32), { max: MAX_FILE }, `the receipts of block ${header.number}`);
+    const file = unpack(this.e2s, header, 'receipts', stored);
     const receipts = this.#json([bytes(header.rlp), body.file, file], (a, an, b, bn, c, cn) =>
       this.e2s.x.blocks1_receipts(a, an, b, bn, c, cn),
     ).map(receiptOut);
     return { receipts, file: own(file) };
   }
+}
+
+/**
+ * A body or receipts file as the header's record stores it, unpacked (docs/blocks1.md,
+ * *Compression*): `<name>Codec` 0 is the file itself, 1 zstd frames that the module decodes to
+ * exactly `<name>Length` bytes (at most 64 MiB) or refuses. A header without a codec (one held
+ * from before codecs) is stored as it is. What comes out is checked against the header next.
+ */
+function unpack(e2s, header, name, file) {
+  const codec = header[`${name}Codec`] ?? 0;
+  if (codec === 0) return file;
+  const length = header[`${name}Length`];
+  // At most 64 MiB, as the module refuses above: never a value a u32 parameter would wrap.
+  if (!Number.isInteger(length) || length < 0 || length > MAX_FILE) throw new TypeError(`${name}Length ${length} with codec ${codec}`);
+  return e2s._call([file], (p, n) => e2s.x.blocks1_unpack(codec, length, p, n));
 }
 
 /** Runs `f` on a new `Trusted`, freeing it in the module if `f` throws. */

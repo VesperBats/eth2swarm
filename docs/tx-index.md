@@ -89,7 +89,7 @@ unless they are varints, and a varint is unsigned LEB128 in its shortest form, a
 byte-identical records and pages files, so two importers' slices are equal byte for byte.
 
 Record kinds: 1–3 the block store, 4–6 addr1, 7 and 8 addr1's tip index (designed, M10),
-**9 and 10 tx1**, 11–15 and 27 blocks1 (M2; 27 its tip record), 16–20 `lc1` (M6), 21–26
+**9 and 10 tx1**, 11–15 and 27–29 blocks1 (M2; 27 its tip record, 28 and 29 its header and tip records with codecs), 16–20 `lc1` (M6), 21–26
 state1.
 
 ### `TxSliceRecord` (kind 9), 106 bytes

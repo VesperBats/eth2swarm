@@ -1,7 +1,7 @@
 # blocks1: blocks and receipts on Swarm (spec)
 
 Status: **built** (2026-12-04): records, lean receipts, beacon branch checks, the publisher,
-the reader, the period builder and blocks1 as a dataset of `ethswarm follow`. Milestone M2 of the
+the reader, the period builder and blocks1 as a dataset of `ethswarm follow`; zstd files (*Compression*) 2026-12-07. Milestone M2 of the
 [explorer plan](explorer-follower-plan.md). Figures are estimates unless marked *measured*.
 
 blocks1 stores every block's header, body and receipts on Swarm, so that a client finds a
@@ -34,6 +34,10 @@ reader's chain table; nothing in the format changes.
 | Period proofs file, one per 8,192 slots | about 0.25 chunks | 8 MiB per period |
 | **Total** | **about 72.5 chunks** | the plan's 72, plus the group and period files |
 
+With zstd (*Compression*, below) a body file is about 42 % of its size and a lean receipts
+file about 26 %, *measured* over five days of mainnet blocks (2026-12-05): about 30 chunks per
+block instead of 82 at that time's sizes, the header record, group and period files unchanged.
+
 ## Identifiers
 
 As in the block store and addr1, a SOC identifier is the keccak256 of an ASCII string,
@@ -43,18 +47,18 @@ was given.
 
 | Object | Identifier | Payload |
 |---|---|---|
-| Header of block `n` | `keccak256("eth:<chain>:blocks1:hdr:<n>")` | `HeaderRecord` (kind 11) |
+| Header of block `n` | `keccak256("eth:<chain>:blocks1:hdr:<n>")` | `HeaderRecord` (kind 11, or 28 with codecs) |
 | Origin | `keccak256("eth:<chain>:blocks1:origin")` | `OriginRecord` (kind 12) |
 | Group `g` (blocks `64g` to `64g + 63`) | `keccak256("eth:<chain>:blocks1:group:<g>")` | `GroupRecord` (kind 13) |
 | Period `p` (slots `8192p` to `8192p + 8191`) | `keccak256("eth:<chain>:blocks1:period:<p>")` | `PeriodRecord` (kind 14) |
 | End | `keccak256("eth:<chain>:blocks1:end")` | `EndRecord` (kind 15) |
-| Tip of the block with hash `h` | `keccak256("eth:<chain>:blocks1:tip:<h>")`, `<h>` as `0x` and 64 lower-case hex digits | `TipRecord` (kind 27): a block not final yet, verified by its hash (docs/explorer-live.md, *Head blocks*) |
-| Body | Swarm file (`/bytes`), referenced from the header record | RLP body, as in the block store |
-| Lean receipts | Swarm file, referenced from the header record | *Lean receipts*, below |
+| Tip of the block with hash `h` | `keccak256("eth:<chain>:blocks1:tip:<h>")`, `<h>` as `0x` and 64 lower-case hex digits | `TipRecord` (kind 27, or 29 with codecs): a block not final yet, verified by its hash (docs/explorer-live.md, *Head blocks*) |
+| Body | Swarm file (`/bytes`), referenced from the header record | RLP body, as in the block store, stored as the record's codec says (*Compression*) |
+| Lean receipts | Swarm file, referenced from the header record | *Lean receipts*, below, stored likewise |
 | Group headers | Swarm file, referenced from the group record | the 64 header RLPs, concatenated |
 | Period proofs | Swarm file, referenced from the period record | 8,192 entries of 1,024 bytes |
 
-Record kinds 11 to 15 and 27 belong to blocks1 (the byte after `"E2S" ‖ 0x01` is shared by
+Record kinds 11 to 15 and 27 to 29 belong to blocks1 (the byte after `"E2S" ‖ 0x01` is shared by
 every dataset: block store 1–3, addr1 4–6 and 7–8 for its tip index, tx1 9–10, `lc1` 16–20,
 state1 21–26).
 
@@ -93,6 +97,20 @@ the bytes. Decoders refuse trailing bytes, unknown anchor kinds and non-zero pad
 | `body_ref` | 32 bytes | Swarm reference of the body file |
 | `receipts_ref` | 32 bytes | Swarm reference of the lean receipts file |
 | `accumulator_proof` | only for anchor 1 | *Before the Merge*, below |
+
+**Kind 28** is the same record with a codec for each file (*Compression*): `anchor` and
+`header_rlp` as above, then for the body and then for the receipts
+
+| Field | Type | Meaning |
+|---|---|---|
+| `ref` | 32 bytes | Swarm reference of the file as stored |
+| `codec` | u8 | 0 stored as it is, 1 zstd |
+| `length` | u32, only for codec 1 | length of the decoded file, at most 64 MiB |
+
+A record whose two files are both stored as they are is always kind 11, so a dataset that
+compresses nothing writes the bytes it wrote before codecs, and a reader refuses a kind 28
+without a codec other than 0. A reader that does not know kind 28 refuses the record (its
+kind is not 11), so a dataset that compresses needs readers from this version on.
 
 The anchor kind follows from the block number and the chain's fork schedule. The reader
 computes it itself and refuses a record that names another, so a record cannot choose a
@@ -201,6 +219,10 @@ under `tip:<hash>`, named by its hash so that a reorg overwrites nothing.
 | `body_ref` | 32 bytes | Swarm reference of the body file |
 | `receipts_ref` | 32 bytes | Swarm reference of the lean receipts file |
 
+**Kind 29** is the tip record with a codec for each file, as kind 28 is the header record's:
+`header_rlp`, then `ref`, `codec` and (codec 1) `length` for the body and then the receipts;
+a tip record with neither file compressed is kind 27.
+
 No anchor and no proof: a tip record is verified by its hash alone. **The reader** reads
 `tip:<h>` only for a hash it already trusts (the block named by a verified optimistic update,
 or the `parent_hash` of a tip it verified), refuses a record whose header RLP is not
@@ -239,6 +261,34 @@ type the block's fork did not have yet fails the receipts root.
 
 Out of scope: chains whose receipts carry more fields (OP stack deposit receipts). Gnosis
 Chain's receipts are Ethereum's.
+
+## Compression
+
+A body or lean receipts file is stored as it is (codec 0) or as zstd frames (codec 1, RFC 8878).
+The header or tip record says which, and for zstd the length of the decoded file
+(*`HeaderRecord`*, kind 28). The header record itself stays uncompressed: it is what the beacon
+chain anchors, one chunk either way. So are the group headers and period proofs files.
+
+**Writing.** A dataset compresses with zstd level 3 (level 19 saved 3 % more at 70 times
+the time; a trained dictionary was not worth it, measurement of 2026-12-05). The publisher's
+zstd (the `zstd` crate, libzstd 1.6.0) is pinned, so that a rerun and a resumed run write the
+same chunks; a test fixes the output for one mainnet body, so that a bump that changes it is
+a format decision. The publisher decodes each file again with the readers' decoder before it
+stores it. `--blocks1-codec none|zstd` of `ethswarm follow` and `ethswarm head` chooses, kept in
+their state; without it a run keeps the state's, and a new state has none. A switch takes
+effect from the next block: no record of it is out yet (*Resume*). Readers handle either
+codec record by record, so a dataset may switch; it never rewrites what it published.
+
+**Reading.** The reader verifies the stored file against its Swarm reference as before (the
+chunk tree proves the stored bytes), then decodes it: refused unless it decodes to exactly
+`length` bytes and no frame declares a window above `length` rounded up to a power of two
+(at least 1 KiB, so at most 64 MiB). A frame of that size needs no larger window, and libzstd
+writes none when it knows the input's size (the publisher's own decode check holds it to
+this); the bound keeps a reader's memory at about twice `length`. The length
+is known before the file is read, for a read budget, and bounds a decompression bomb. What it
+decodes is then checked against the header as before (`transactions_root`, `ommers_hash`,
+`withdrawals_root`, the receipts root and logs bloom): the codec moves no trust. The
+browser's module decodes with ruzstd, a pure-Rust decoder.
 
 ## Anchors
 
@@ -380,9 +430,9 @@ kind 3, a verified `historical_summaries` and a verified finalized execution hea
 
 Then, as the page needs them:
 
-- **Body:** read the body file and check it against `transactions_root`, `ommers_hash` and
+- **Body:** read the body file, decode it as its record says (*Compression*), and check it against `transactions_root`, `ommers_hash` and
   `withdrawals_root` (`chain::check_body`).
-- **Receipts:** read the lean receipts and check them as under *Lean receipts*.
+- **Receipts:** read the lean receipts, decode them likewise, and check them as under *Lean receipts*.
 
 A verified header, and with it its hash, can be cached for good: blocks1 holds finalized
 blocks only.
@@ -393,7 +443,8 @@ For each new finalized block `n`, in the follower's order (plan, *One follower, 
 
 1. Fetch the block and its receipts from Erigon and check them against the header (the
    follower does this once for every dataset).
-2. Upload the body file and the lean receipts file (objects, in any order).
+2. Upload the body file and the lean receipts file (objects, in any order), each stored
+   with the dataset's codec (*Compression*).
 3. Upload header record `n` (`put_record`), after both.
 4. For the dataset's first block: upload the origin record (`put_record`), right after its
    header record.
@@ -476,7 +527,7 @@ already; an export is checked the same way by `addr-upload` before its first upl
 **Resume.** The state file keeps the origin; the last block published, with its hash and
 period; the headers of the open group; the first block and the slots of the blocks the
 dataset holds in the last block's period (where its proofs file has entries); the last period
-whose record is out; and whether the dataset has ended. Whether it is ending is not kept: it
+whose record is out; whether the dataset has ended; and its codec. Whether it is ending is not kept: it
 is the run's stop for good, asked for again by a resumed run (the follower's `--to` and
 `--end`). The
 state after a block is saved only once all of its objects are stored. Everything is

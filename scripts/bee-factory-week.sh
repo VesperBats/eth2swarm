@@ -39,6 +39,8 @@
 #              of beacon period 1928, so blocks1 ends the window with --end)
 #   ANCHOR     lc1's anchor: the root of period 1924's first slot (15761408), the window's
 #              first period
+#   BLOCKS1_CODEC  how blocks1 stores bodies and receipts (docs/blocks1.md, *Compression*):
+#              none or zstd; unset keeps the state's (none for a new window)
 #   NOSYNC     1 (default) runs the export under eatmydata, so its fsyncs return at once:
 #              under zbox's IO load each fsync takes 0.1-1 s, and the follower makes many per
 #              block (0.08 blocks/s, 5 days of export). A stopped or crashed run still resumes
@@ -177,13 +179,14 @@ do_export() {
   # anything can fail, and writes follow.json only once every dataset has opened.
   [ -e "$DIR/state/follow.json" ] || first=(--from "$FROM" --lc1-anchor "$ANCHOR")
   log "export ${DATASETS[*]} $FROM..=$TO into $DIR/export"
-  local wrap=()
+  local wrap=() codec=()
+  [ -n "${BLOCKS1_CODEC:-}" ] && codec=(--blocks1-codec "$BLOCKS1_CODEC")
   # Under eatmydata the writes sit in the page cache: put them on disk however the run
   # ends (Ctrl-C, a failure), before a resume or `lc1` builds on them.
   [ "${NOSYNC:-1}" = 1 ] && { wrap=(eatmydata); trap sync EXIT; }
   ETH2SWARM_KEY=$(key) "${wrap[@]}" "$ETHSWARM" --rpc "$RPC" follow \
     --state "$DIR/state" --out "$DIR/export" \
-    --datasets "$(IFS=,; echo "${DATASETS[*]}")" "${first[@]}" --to "$TO" --end \
+    --datasets "$(IFS=,; echo "${DATASETS[*]}")" "${first[@]}" "${codec[@]}" --to "$TO" --end \
     --beacon "http://127.0.0.1:$PROXY_PORT" 2>&1 | tee -a "$DIR/export.log"
   log "export finished"
 }

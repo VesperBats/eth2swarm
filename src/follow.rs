@@ -687,6 +687,9 @@ pub struct FollowArgs {
     pub beacon: Option<alloy::transports::http::reqwest::Url>,
     /// lc1, first run: the trusted finalized block its light-client store starts from.
     pub lc1_anchor: Option<alloy::primitives::B256>,
+    /// blocks1, `--blocks1-codec`: how its files are stored from the next block on; `None`
+    /// keeps its state's.
+    pub blocks1_codec: Option<crate::blocks1::pack::Compression>,
 }
 
 /// What a dataset is opened with: its saved state (none for a new index), its own work
@@ -767,7 +770,9 @@ async fn open_dataset<P: Provider + Clone + 'static>(
     args: &FollowArgs,
 ) -> Result<Box<dyn Dataset>> {
     match name {
-        "blocks1" => Ok(Box::new(crate::blocks1::dataset::Blocks1::open(o).await?)),
+        "blocks1" => Ok(Box::new(
+            crate::blocks1::dataset::Blocks1::open(o, args.blocks1_codec).await?,
+        )),
         "addr1" => Ok(Box::new(
             crate::addr::dataset::Addr1::open(o, sink, args.traces).await?,
         )),

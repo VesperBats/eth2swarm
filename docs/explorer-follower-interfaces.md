@@ -160,4 +160,5 @@ or for a per-unit dataset (tx1, addr1) the objects of the unit it stopped in.
 Agreed between the sessions, 2026-12-03, for the one-byte kind each dataset's records
 carry: block store 1–3, addr1 4–8, tx1 9–10, blocks1 11–15, lc1 16–20, state1 21–26
 (added 2026-12-05, [state1.md](state1.md)), and blocks1's tip record 27 (added 2026-12-05,
-[explorer-live.md](explorer-live.md)).
+[explorer-live.md](explorer-live.md)), and blocks1's header and tip records with codecs, 28
+and 29 (added 2026-12-07, [blocks1.md](blocks1.md), *Compression*).
