@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips } from '../src/chain.mjs';
+import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips, needsReceipts } from '../src/chain.mjs';
 import { eip55, units, eth, gwei, short, count, age, progressText, duration, roleNames, verdict, anchorBroken, anchorRefused } from '../src/format.mjs';
 
 // keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
@@ -749,6 +749,39 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   const late = c.balance(addr(7));
   c.dispose();
   assert.equal((await late.catch((e) => e)).name, 'Replaced');
+});
+
+test('an address row reads its block\'s receipts only when its roles need them', async () => {
+  const log = [];
+  const r = readers({ log });
+  delete r.Addr1.prototype.verify; // detectRoles: the roles a block's fields show
+  const receipts0 = r.Blocks1.prototype.receipts;
+  r.Blocks1.prototype.receipts = async function (h, b) {
+    log.push(['receipts', h.number]);
+    return receipts0.call(this, h, b);
+  };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: r });
+  const got = (n) => log.filter((x) => x[0] === 'receipts' && x[1] === n).length;
+  // A sender's row: the body shows it.
+  const v = await c.verifyEntry(addr(1), { block: 70, slot: 1, roles: 0x01 });
+  assert.equal(v.verifiedRoles, 0x01);
+  assert.equal(v.txHash, txHash(70, 0));
+  assert.equal(got(70), 0);
+  // A block's fee recipient: the header shows it.
+  assert.equal((await c.verifyEntry(addr(0xfee), { block: 71, slot: 0, roles: 0x40 })).verifiedRoles, 0x40);
+  assert.equal(got(71), 0);
+  // The created contract (`TO` of a creation) is in the receipt; so are the logs.
+  assert.equal((await c.verifyEntry(addr(9), { block: 70, slot: 2, roles: 0x02 })).verifiedRoles, 0x02);
+  assert.equal(got(70), 1);
+  await c.verifyEntry(addr(2), { block: 72, slot: 1, roles: 0x04 });
+  assert.equal(got(72), 1);
+  // The block page needs them; read once for a block that has them.
+  await c.block(70);
+  await c.block(71);
+  assert.equal(got(70), 1);
+  assert.equal(got(71), 1);
+  assert.equal((await c.block(71)).transactions[0].status, true);
+  assert.equal(needsReceipts({ slot: 3, roles: 0x04 }, body(1)), false, 'no such transaction: nothing to read');
 });
 
 test('rows of one block share its read', async () => {

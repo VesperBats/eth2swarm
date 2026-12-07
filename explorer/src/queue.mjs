@@ -108,16 +108,18 @@ export class ReadQueue {
   /**
    * Runs `fn()` once a slot is free, with `cap` bytes reserved for its answer; resolves to
    * what it returns. `priority`: lower runs first (the page in front is 0). `budgeted`:
-   * the read counts against the budget.
+   * the read counts against the budget. `used(value)`: the bytes the node counted for the
+   * answer, when it counts fewer than `cap` (Freedom counts a chunk's payload, and nothing
+   * for a chunk it did not find): the rest goes back to the window it was taken from.
    */
-  run(cap, fn, { priority = 0, budgeted = false } = {}) {
+  run(cap, fn, { priority = 0, budgeted = false, used = null } = {}) {
     if (!(cap > 0)) return Promise.reject(new TypeError(`a read needs a cap: ${cap}`));
     if (cap > this.maxBytes) {
       return Promise.reject(new TooLarge(`a read of up to ${cap} bytes is over the ${this.maxBytes} bytes in flight at most`));
     }
     if (budgeted && this.budget && cap > this.budget.bytes) return Promise.reject(this.#overBudget(cap));
     return new Promise((resolve, reject) => {
-      this.waiting.push({ cap, fn, priority, budgeted, seq: this.seq++, resolve, reject });
+      this.waiting.push({ cap, fn, priority, budgeted, used, seq: this.seq++, resolve, reject });
       this.waiting.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
       this.#pump();
     });
@@ -160,8 +162,13 @@ export class ReadQueue {
       this.waiting.shift();
       this.inFlight++;
       this.bytesInFlight += next.cap;
+      const charged = next.budgeted && this.budget ? this.window : null;
       Promise.resolve()
         .then(next.fn)
+        .then((value) => {
+          if (charged && next.used) this.#refund(charged, next.cap, next.used(value));
+          return value;
+        })
         .then(next.resolve, next.reject)
         .finally(() => {
           this.inFlight--;
@@ -169,6 +176,15 @@ export class ReadQueue {
           this.#pump();
         });
     }
+  }
+
+  // Gives back what a read reserved beyond what the node counted, to the window it was
+  // charged in (a later window owes nothing). Never below what the window spent.
+  #refund(window, cap, used) {
+    const back = cap - Math.max(0, Number(used) || 0);
+    if (!(back > 0) || window !== this.window) return;
+    window.bytes = Math.max(0, window.bytes - back);
+    this.#pump();
   }
 
   #overBudget(cap) {

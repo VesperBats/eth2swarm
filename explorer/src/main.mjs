@@ -236,7 +236,9 @@ function renderFooter() {
         : ` This site is not connected in Freedom: ${budgetText(FREEDOM_BUDGET.unconnected)}.`);
   }
   if (app.budgetLeft > 0) {
-    footer.append(h('div', { class: 'warn' }, `Freedom's read budget for this minute is spent: reads continue in ${Math.ceil(app.budgetLeft / 1000)} s.`,
+    // Freedom's own limit per site, not a Swarm one: the reads wait for its next minute
+    // (RATE_LIMIT_RETRIES). What was read is kept (cache.mjs) and not read again.
+    footer.append(h('div', { class: 'warn' }, `Freedom Browser limits how much a site may read per minute, and this minute's share is used: the next reads go out in ${Math.ceil(app.budgetLeft / 1000)} s. The page waits for them, and nothing already read is read again.`,
       ...(app.node.kind === 'freedom' && !app.freedomConnected
         ? [' ', connectButton()]
         : [])));

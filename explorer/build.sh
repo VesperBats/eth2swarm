@@ -5,6 +5,9 @@
 #
 #   index.html  style.css  src/*.mjs  wasm/*.mjs (crates/wasm/js)  wasm/ethswarm_wasm.wasm
 #
+# Every module URL carries the build's hash as `?v=` (below), so a release never runs with
+# an earlier one's files kept by the browser.
+#
 # Usage: explorer/build.sh [out-dir]   (default target/explorer)
 # E2S_CONFIG=<file.json> puts that trust config into index.html in place of the shipped
 # one: a test build, such as explorer/configs/bee-factory.json (docs/explorer-app.md).
@@ -42,4 +45,35 @@ fi
 cp "$repo"/explorer/src/*.mjs "$out/src/"
 cp "$repo"/crates/wasm/js/*.mjs "$out/wasm/"
 cp "$wasm" "$out/wasm/ethswarm_wasm.wasm"
+# Cache busting: every URL the page and its modules load carries `?v=<build>`, a hash of
+# the whole site, so a browser that kept an earlier release's files (Bee serves them with
+# no cache headers, and a feed's URL stays the same) never mixes them with this one's. The
+# path is unchanged: Bee, the gateway and a dev server ignore the query.
+python3 - "$out" <<'PY'
+import hashlib, os, re, sys
+out = sys.argv[1]
+files = sorted(os.path.relpath(os.path.join(d, f), out) for d, _, fs in os.walk(out) for f in fs if f != ".e2s-explorer-build")
+h = hashlib.sha256()
+for f in files:
+    h.update(f.encode() + b"\0" + open(os.path.join(out, f), "rb").read() + b"\0")
+build = h.hexdigest()[:16]
+# A relative URL of a module, the wasm file or the style sheet, in quotes.
+pat = re.compile(r"""(['"])(\.\.?/[A-Za-z0-9_./-]+\.(?:mjs|wasm|css))\1""")
+for f in files:
+    if not f.endswith((".mjs", ".html")):
+        continue
+    p = os.path.join(out, f)
+    text = open(p).read()
+    stamped, n = pat.subn(lambda m: f"{m.group(1)}{m.group(2)}?v={build}{m.group(1)}", text)
+    if f == "index.html":
+        assert n == 2, f"index.html: {n} URLs stamped, expected the style sheet and main.mjs"
+    open(p, "w").write(stamped)
+# Every relative import left without the stamp would load an older release's file.
+left = re.compile(r"""(?:from|import)\s*\(?\s*['"]\.\.?/[^'"?]+['"]""")
+for f in files:
+    if f.endswith(".mjs"):
+        bad = left.findall(open(os.path.join(out, f)).read())
+        assert not bad, f"{f}: imports without the build stamp: {bad}"
+print(f"build {build}")
+PY
 echo "explorer site in $out ($(du -sk "$out" | cut -f1) KiB)"

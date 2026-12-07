@@ -247,6 +247,28 @@ test('the queue keeps to a budget window', async () => {
   assert.deepEqual(late, [now]);
 });
 
+test('a budgeted read gives back what the node did not count', async () => {
+  let now = 1000;
+  const q = new ReadQueue({ budget: { requests: 100, bytes: 1000, windowMs: 50 }, now: () => now });
+  // Reserved at its cap, counted at what the node counted: two reads of 600 fit one after
+  // the other once the first counted 100.
+  await q.run(600, async () => 'a', { budgeted: true, used: () => 100 });
+  const ran = [];
+  await q.run(600, async () => ran.push('b'), { budgeted: true, used: () => 600 });
+  assert.deepEqual(ran, ['b']);
+  assert.equal(q.window.bytes, 700);
+  // A read charged in an earlier window gives nothing back to the current one.
+  const slow = q.run(200, () => new Promise((r) => setTimeout(r, 5)), { budgeted: true, used: () => 0 });
+  await tick();
+  now += 50;
+  await q.run(10, async () => {}, { budgeted: true });
+  await slow;
+  assert.equal(q.window.bytes, 10);
+  // A failed read keeps its charge.
+  await assert.rejects(q.run(100, async () => { throw new Error('x'); }, { budgeted: true, used: () => 0 }), /x/);
+  assert.equal(q.window.bytes, 110);
+});
+
 test('http source', async () => {
   const seen = [];
   const answers = {
@@ -335,6 +357,16 @@ test('Freedom source through the bridge', async () => {
   const m = calls.length;
   assert.deepEqual([...(await src.chunk('0x' + '15'.repeat(32), 'cac'))], [3, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3]);
   assert.deepEqual(calls.slice(m).map((c) => c[0]), ['swarm_readChunk']);
+
+  // The window counts what Freedom counts: a chunk's payload, nothing for a chunk not
+  // found, a file's size; and a request for each.
+  const q2 = new ReadQueue({ budget: { requests: 100, bytes: 1 << 20, windowMs: 60_000 } });
+  const src2 = freedomSource(freedomCaller(workerSide), q2);
+  await src2.chunk('0x' + '12'.repeat(32));
+  assert.equal(q2.window.bytes, 3);
+  assert.equal(await src2.chunk('0x' + '00'.repeat(32)), null);
+  await src2.bytes('0x' + '14'.repeat(32), 3);
+  assert.deepEqual([q2.window.requests, q2.window.bytes], [3, 6]);
 });
 
 test('Freedom unavailable and refused methods', async () => {

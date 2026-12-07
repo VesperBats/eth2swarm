@@ -169,12 +169,23 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
       call(method, params, { signal: ac.signal }).then(resolve, reject);
     }).finally(() => clearTimeout(timer));
   }
+  // Freedom counts a chunk's payload against the budget, and no bytes for one it did not
+  // find (swarm-provider-ipc.js, `consumePermissionFreeReadBudget`): the queue is told, so
+  // the cap it reserved beyond that goes back to the window.
+  const NOT_FOUND = Symbol('not found');
   async function read(cap, method, params, tries = 0) {
     try {
-      return await queue.run(cap, () => timed(method, params), { priority: priority(), budgeted: true });
+      const r = await queue.run(
+        cap,
+        () => timed(method, params).catch((e) => {
+          if (e?.data?.reason === 'chunk_not_found') return NOT_FOUND;
+          throw e;
+        }),
+        { priority: priority(), budgeted: true, used: (v) => (v === NOT_FOUND ? 0 : v?.data?.length ?? cap) },
+      );
+      return r === NOT_FOUND ? null : r;
     } catch (e) {
       const reason = e?.data?.reason;
-      if (reason === 'chunk_not_found') return null;
       if (reason === 'rate_limited') {
         // Freedom's window is spent, whatever our count said: the read waits in the queue
         // for the next one, behind the reads already waiting.
