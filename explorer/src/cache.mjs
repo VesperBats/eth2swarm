@@ -326,15 +326,15 @@ export function cachedSource(src, { e2s, cache, owners }) {
     inFlight.set(key, q);
     return q;
   };
-  // 'ok', 'bad' (the check failed, or the module trapped on it) or 'unknown' (the module
-  // could not run it: out of memory, or trapped earlier on something else), for a hit and
-  // for an answer alike.
+  // 'ok', 'bad' (the check failed: `VerifyError`) or 'unknown' (anything else: the module
+  // out of memory or trapped, which the module reports alike), for a hit and an answer
+  // alike. Only 'bad' drops a hit. IndexedDB is kept only on an origin of the app's own, so
+  // only the app writes it; an entry that traps the module would trap it from the node too.
   const judge = (check) => {
-    const before = e2s.trapped;
     try {
       return check() !== false ? 'ok' : 'bad';
     } catch (e) {
-      return e instanceof RangeError || before ? 'unknown' : 'bad';
+      return e?.name === 'VerifyError' ? 'bad' : 'unknown';
     }
   };
   // Kept only once it checks; a put that fails costs the next visit a read, not this one.
