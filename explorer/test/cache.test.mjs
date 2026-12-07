@@ -273,3 +273,15 @@ test('IndexedDB cache: kept across opens, least recently used out, room made whe
 
   await assert.rejects(indexedDbCache(fakeIdb({ blocked: true })), /held by another tab/);
 });
+
+test('IndexedDB cache: puts made together evict once, down to the mark, not below it', async () => {
+  const { indexedDbCache } = await import('../src/cache.mjs');
+  let t = 0;
+  const idb = fakeIdb();
+  const c = await indexedDbCache(idb, { max: 100, now: () => t++ });
+  await Promise.all(Array.from({ length: 10 }, (_, i) => c.put(`k${i}`, new Uint8Array(20))));
+  const held = [...idb.stores.get('data').values()].reduce((n, v) => n + v.length, 0);
+  assert.ok(held <= 100, `held ${held}`);
+  assert.ok(held >= 80, `evicted more than asked: ${held}`);
+  assert.ok(await c.get('k9'), 'the newest stays');
+});

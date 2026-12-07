@@ -62,8 +62,22 @@ function request(r) {
 function done(tx) {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error ?? new Error('aborted'));
+    // A request's error reaches the transaction before its abort sets `tx.error`.
+    tx.onerror = (e) => reject(e?.target?.error ?? tx.error ?? new Error('failed'));
+    tx.onabort = (e) => reject(tx.error ?? e?.target?.error ?? new Error('aborted'));
+  });
+}
+
+// Calls `each(cursor)` for every entry of a cursor request; resolves at its end.
+function walk(r, each) {
+  return new Promise((resolve, reject) => {
+    r.onsuccess = () => {
+      const cur = r.result;
+      if (!cur) return resolve();
+      if (each(cur) === false) return resolve();
+      cur.continue();
+    };
+    r.onerror = () => reject(r.error);
   });
 }
 
@@ -89,56 +103,51 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
     };
   });
   db.onversionchange = () => db.close();
-  // The size of what is kept, from the LRU's small records; other tabs add to it too, so
-  // it is an estimate, and eviction counts what it frees.
+  // The size of what is kept, from the LRU's small records: this tab's estimate (other
+  // tabs write too), which decides when to evict; each eviction pass counts it afresh.
   let total = 0;
-  await new Promise((resolve, reject) => {
-    const c = db.transaction(META, 'readonly').objectStore(META).openCursor();
-    c.onsuccess = () => {
-      const cur = c.result;
-      if (!cur) return resolve();
-      total += cur.value.size;
-      cur.continue();
-    };
-    c.onerror = () => reject(c.error);
+  await walk(db.transaction(META, 'readonly').objectStore(META).openCursor(), (cur) => {
+    total += cur.value.size;
   });
-  // Eviction, least recently used first: `want` is the most any caller asked to free; a
-  // call made while one runs is served by a further pass once it ends.
-  let want = 0;
-  let evicting = null;
-  const pass = async (need) => {
+  // One eviction pass: counts what the database holds now, then deletes the least recently
+  // used until it holds at most `keep(held)` bytes. Passes run one after another; a call
+  // made while one waits to start joins it (the smallest `keep` wins), so no request is
+  // dropped, and none frees what an earlier pass freed already.
+  let chain = Promise.resolve();
+  let waiting = null;
+  const pass = async (keep) => {
     const tx = db.transaction([DATA, META], 'readwrite');
     const data = tx.objectStore(DATA);
-    const c = tx.objectStore(META).index('at').openCursor();
-    let freed = 0;
-    c.onsuccess = () => {
-      const cur = c.result;
-      if (!cur || freed >= need) return;
-      data.delete(cur.primaryKey);
-      cur.delete();
-      freed += cur.value.size;
-      cur.continue();
-    };
-    await done(tx);
-    // Counted once the deletes are committed: an aborted pass freed nothing.
-    total = Math.max(0, total - freed);
-  };
-  const evict = (need) => {
-    want = Math.max(want, need);
-    evicting ??= (async () => {
-      while (want > 0) {
-        const need = want;
-        want = 0;
-        await pass(need);
-      }
-    })()
-      .catch(() => {
-        want = 0;
-      })
-      .finally(() => {
-        evicting = null;
+    const meta = tx.objectStore(META);
+    let held = 0;
+    await walk(meta.openCursor(), (cur) => {
+      held += cur.value.size;
+    });
+    const limit = keep(held);
+    let left = held;
+    if (left > limit) {
+      await walk(meta.index('at').openCursor(), (cur) => {
+        data.delete(cur.primaryKey);
+        cur.delete();
+        left -= cur.value.size;
+        return left > limit;
       });
-    return evicting;
+    }
+    await done(tx);
+    total = left;
+  };
+  const evict = (keep) => {
+    if (waiting) {
+      waiting.keeps.push(keep);
+      return waiting.run;
+    }
+    const w = { keeps: [keep] };
+    waiting = w;
+    w.run = chain = chain.then(() => {
+      waiting = null;
+      return pass((held) => Math.min(...w.keeps.map((k) => k(held))));
+    }).catch(() => {});
+    return w.run;
   };
   return {
     persistent: true,
@@ -169,12 +178,12 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
         meta.put({ size: value.length, at: now() }, key);
         await done(tx);
         total += value.length;
-        if (total > max) await evict(total - max * 0.9);
+        if (total > max) await evict(() => max * 0.9);
       } catch (e) {
         // Refused for space (a quota below `max`, or other tabs' writes this tab did not
         // count): not kept, and a tenth of `max` is freed for the next ones. Any other
         // failure (a closed connection, an abort) only loses this entry.
-        if (e?.name === 'QuotaExceededError') await evict(max / 10);
+        if (e?.name === 'QuotaExceededError') await evict((held) => held - max / 10);
       }
     },
   };
