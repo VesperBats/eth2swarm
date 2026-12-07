@@ -10,7 +10,7 @@ import { connectFreedom, freedomConnected, isFreedom, serveFreedom } from './fre
 import { FREEDOM_BUDGET } from './queue.mjs';
 import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
-import { age, count, eth, gwei, progressText, roleNames, short, TX_ROLES, verdict, MISMATCH } from './format.mjs';
+import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH } from './format.mjs';
 
 const app = {
   config: null,
@@ -35,6 +35,7 @@ const app = {
   budgetLeft: 0,
   usage: null, // {requests, bytes, budget, until}: what reads used of Freedom's window
   usageTimer: null,
+  shownOffer: false, // whether the footer drew the Connect offer (`usageOffer`)
   freedomConnected: false, // this origin is connected in Freedom: the larger read budget
   freedomUnknown: false, // Freedom did not say whether it is (no answer, or none we read)
   freedomDeclined: false, // the user declined Freedom's connection prompt
@@ -158,7 +159,8 @@ async function recheckFreedom() {
 function showUsage({ requests, bytes, budget, msLeft }) {
   clearTimeout(app.usageTimer);
   const had = Boolean(app.usage);
-  app.usage = msLeft > 0 ? { requests, bytes, budget } : null;
+  // A count from before a smaller budget (a site disconnected) counts as the whole of it.
+  app.usage = msLeft > 0 ? { requests: Math.min(requests, budget.requests), bytes: Math.min(bytes, budget.bytes), budget } : null;
   if (app.usage) {
     app.usageTimer = setTimeout(() => {
       app.usage = null;
@@ -173,20 +175,10 @@ function showUsage({ requests, bytes, budget, msLeft }) {
 
 const usageLine = h('div', {});
 
-// Bytes as the footer writes them: B, KiB, or MiB with one decimal where it has one.
-function size(b) {
-  if (b >= 1023.5 * 1024) return `${Number((b / (1 << 20)).toFixed(1))} MiB`;
-  if (b >= 1024) return `${Math.round(b / 1024)} KiB`;
-  return `${b} B`;
-}
-
 function usageText() {
   const u = app.usage;
-  // The app's own count of Freedom's (queue.mjs): reads in flight count at their cap. A
-  // count from before a smaller budget (a site disconnected) is shown as the whole of it.
-  const r = Math.min(u.requests, u.budget.requests);
-  const b = Math.min(u.bytes, u.budget.bytes);
-  return `This minute: ${r} of ${u.budget.requests} reads and about ${size(b)} of ${size(u.budget.bytes)} used.`;
+  // The app's own count of Freedom's (queue.mjs): reads in flight count at their cap.
+  return `This minute: ${u.requests} of ${u.budget.requests} reads and about ${size(u.bytes)} of ${size(u.budget.bytes)} used.`;
 }
 
 // While unconnected, once half of a minute's share is used and no wait is shown (it has its
