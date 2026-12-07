@@ -78,8 +78,16 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
     open.result.createObjectStore(DATA);
     open.result.createObjectStore(META).createIndex('at', 'at');
   };
-  open.onblocked = () => {};
-  const db = await request(open);
+  const db = await new Promise((resolve, reject) => {
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+    // An open held up by another connection that does not close (a delete pending
+    // elsewhere): memory then, as store.mjs does, and a connection that opens later is closed.
+    open.onblocked = () => {
+      open.onsuccess = () => open.result.close();
+      reject(new Error('the cache database is held by another tab'));
+    };
+  });
   db.onversionchange = () => db.close();
   // The size of what is kept, from the LRU's small records; other tabs add to it too, so
   // it is an estimate, and eviction counts what it frees.
@@ -95,17 +103,20 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
     c.onerror = () => reject(c.error);
   });
   let evicting = null;
-  const evict = () => {
+  // Frees at least `need` bytes, least recently used first.
+  const evict = (need) => {
     evicting ??= (async () => {
       const tx = db.transaction([DATA, META], 'readwrite');
       const data = tx.objectStore(DATA);
       const c = tx.objectStore(META).index('at').openCursor();
+      let freed = 0;
       c.onsuccess = () => {
         const cur = c.result;
-        if (!cur || total <= max * 0.9) return;
+        if (!cur || freed >= need) return;
         data.delete(cur.primaryKey);
         cur.delete();
-        total -= cur.value.size;
+        freed += cur.value.size;
+        total = Math.max(0, total - cur.value.size);
         cur.continue();
       };
       await done(tx);
@@ -143,9 +154,11 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
         meta.put({ size: value.length, at: now() }, key);
         await done(tx);
         total += value.length;
-        if (total > max) await evict();
+        if (total > max) await evict(total - max * 0.9);
       } catch {
-        // full, or refused: not kept
+        // Refused, most likely full (a quota below `max`, or other tabs' writes this tab
+        // did not count): not kept, and a tenth of `max` is freed for the next ones.
+        await evict(max / 10);
       }
     },
   };
