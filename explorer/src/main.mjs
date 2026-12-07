@@ -50,7 +50,7 @@ const app = {
   activity: { reads: 0, net: 0, bytes: 0, last: null }, // the worker's newest read counters (loading.mjs)
   watchers: new Set(), // the loading steps shown, told of each new `activity`
   synced: null, // where the light client's newest sync started (the worker's `sync` event)
-  syncing: false, // a light client sync is running
+  syncing: false, // a light client sync is running: the newest one started (`synced.id`) has not ended
   boot: null, // the start's loading steps, which the first page's steps carry on
 };
 
@@ -147,10 +147,12 @@ function onWorkerMessage(event) {
     app.activity = { reads: m.reads, net: m.net, bytes: m.bytes, last: m.last };
     for (const fn of app.watchers) fn(app.activity);
   } else if (m?.type === 'event' && m.name === 'sync') {
-    if (m.end) app.syncing = false;
-    else {
+    // The end of an older sync (one replaced by a checkpoint) leaves a newer one running.
+    if (m.end) {
+      if (m.id === app.synced?.id) app.syncing = false;
+    } else {
       app.syncing = true;
-      app.synced = { from: m.from, period: m.period };
+      app.synced = { id: m.id, from: m.from, period: m.period };
     }
     for (const fn of app.watchers) fn(app.activity);
   } else if (m?.type === 'event' && m.name === 'usage') {
@@ -1063,8 +1065,9 @@ const PLAN = {
   address: () => ['Appearances', "addr1's index, read at once; each row is then checked against its block"],
 };
 
-// The light client's step: where the sync running started, once the worker says (a sync
-// started before the step, by the start or the head's refresh, counts too).
+// The light client's step: where the sync running started, once the worker says. A sync
+// started before the step (by the start, or the head's refresh) counts too: the light
+// client's answer waits for the sync of its epoch that is running.
 function lightClientStep(loader) {
   const step = loader.add('Light client', 'checking the sync committee signatures up to the newest finalized block');
   let ran = false; // a sync ran while this step was up

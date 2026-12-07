@@ -49,7 +49,9 @@ export function steps({ activity = () => ZERO, watch = () => () => {}, now = () 
   const say = (text) => {
     status.textContent = text;
   };
-  const el = h('section', { class: 'loading', 'aria-busy': 'true' },
+  // `aria-busy` on the list only: a live region inside a busy element may be held back.
+  list.setAttribute('aria-busy', 'true');
+  const el = h('section', { class: 'loading' },
     h('p', { class: 'steps-head' }, 'Reading from Swarm, verifying in this browser'),
     list, status);
   const all = [];
@@ -80,13 +82,15 @@ export function steps({ activity = () => ZERO, watch = () => () => {}, now = () 
     const step = {
       start() {
         if (frozen) return step;
+        const handed = active;
         active?.done();
         active = step;
         from = { ...activity() };
         started = now();
         li.className = 'step active';
         li.setAttribute('aria-current', 'step');
-        say(`${title}…`);
+        // One message where a step hands over (a polite region reads the newest text only).
+        say(handed ? `${status.textContent}. ${title}…` : `${title}…`);
         step.showMeter();
         timer ??= setInterval(tick, 100);
         return step;
@@ -145,7 +149,7 @@ export function steps({ activity = () => ZERO, watch = () => () => {}, now = () 
       clearInterval(timer);
       timer = null;
       unwatch();
-      el.setAttribute('aria-busy', 'false');
+      list.setAttribute('aria-busy', 'false');
     },
     get steps() {
       return all;

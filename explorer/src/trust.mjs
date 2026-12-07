@@ -30,6 +30,10 @@ export { Stale };
 // may pass); a Stale anchor, which cannot change within the epoch, for the whole epoch.
 export const RETRY_AFTER_S = 60;
 
+// Numbers the syncs of every light client in this worker, so a sync's end is told apart
+// from a newer one's start (`onSync`).
+let syncIds = 0;
+
 // The anchor a stored state descends from: a state synced from another one (an earlier
 // release's) is not used, so a release that moves off a checkpoint does move off it.
 const anchorId = (a) => `${a.period}:${a.root}`;
@@ -55,7 +59,7 @@ export class Trust {
     this.pending = null;
     this.failed = null; // {epoch, error, until}: a failed sync, not tried again in its epoch until `until`
     this.disposed = false;
-    this.onSync = onSync; // told where each sync starts, `{from: 'held' | 'saved' | 'anchor', period}`, and `{end: true}` when it ends
+    this.onSync = onSync; // told where each sync starts, `{id, from: 'held' | 'saved' | 'anchor', period}`, and `{id, end: true}` when it ends
   }
 
   /** Drops the light client; a sync still running drops its own result. */
@@ -143,9 +147,10 @@ export class Trust {
     if (this.disposed) return;
     // Where the sync starts, as lc1's `sync` picks it (a stored state past the bound starts
     // from the anchor): only a loading line, so a listener's failure is not the sync's.
+    const id = ++syncIds;
     const tell = (x) => {
       try {
-        this.onSync?.(x);
+        this.onSync?.({ id, ...x });
       } catch {
         // only a loading line
       }
