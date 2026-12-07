@@ -103,6 +103,20 @@ test('kept once checked, read once, misses never kept', async () => {
   assert.deepEqual(s.stats.hits > 0, true);
 });
 
+test('a kept entry that no longer checks is dropped and read again', async () => {
+  const src = source();
+  const cache = memoryCache();
+  const s = cachedSource(src, { e2s, cache, owners: [OWNER] });
+  const soc = hx(0x11);
+  src.held.set(soc, new Uint8Array([0x0a, 0x11, 1]));
+  await cache.put(`s:${soc}`, new Uint8Array([0x0b, 0x11, 9])); // damaged, or put there by another script
+  assert.deepEqual([...(await s.chunk(soc))], [0x0a, 0x11, 1]);
+  assert.equal(src.reads.length, 1);
+  await settle();
+  assert.deepEqual([...(await s.chunk(soc))], [0x0a, 0x11, 1]);
+  assert.equal(src.reads.length, 1, 'the node\'s answer replaced it');
+});
+
 test('a source that fails is not kept, and its failure reaches the reader', async () => {
   const src = source();
   src.chunk = async () => {
@@ -192,6 +206,7 @@ function fakeIdb({ quota = Infinity, blocked = false } = {}) {
         const m = stores.get(name);
         return {
           get: (k) => req(() => (tx.writes.length ? undefined : m.get(k))),
+          getKey: (k) => req(() => (m.has(k) ? k : undefined)),
           put: (v, k) => {
             tx.writes.push(() => m.set(k, v));
             settle();

@@ -238,7 +238,7 @@ function renderFooter() {
   if (app.budgetLeft > 0) {
     // Freedom's own limit per site, not a Swarm one: the reads wait for its next minute
     // (RATE_LIMIT_RETRIES). What was read is kept (cache.mjs) and not read again.
-    footer.append(h('div', { class: 'warn' }, `Freedom Browser limits how much a site may read per minute, and this minute's share is used: the next reads go out in ${Math.ceil(app.budgetLeft / 1000)} s. The page waits for them, and nothing already read is read again.`,
+    footer.append(h('div', { class: 'warn' }, `Freedom Browser limits how much a site may read per minute, and this minute's share is used: the next reads go out in ${Math.ceil(app.budgetLeft / 1000)} s. The page waits for them, and what was read is kept as far as this browser allows.`,
       ...(app.node.kind === 'freedom' && !app.freedomConnected
         ? [' ', connectButton()]
         : [])));

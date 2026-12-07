@@ -7,8 +7,9 @@
 // owners), a file-tree chunk, a file whose Swarm reference is the one asked for. Every
 // dataset record is written once under its identifier, and a content address names one
 // content, so a kept answer is never stale. Misses are never kept: a record not there yet
-// may be there on the next read. The readers check every answer again, from the cache too,
-// so a cache that was tampered with (a shared origin) costs a read, never a wrong value.
+// may be there on the next read. A hit is checked again before it is handed on (one that
+// fails is dropped and read from the node), and the readers check every answer as well, so
+// a cache that was tampered with costs a read, never a wrong value.
 //
 // Reads of one address made together share one request.
 
@@ -38,6 +39,13 @@ export function memoryCache(max = MEMORY_BYTES) {
         m.set(key, v);
       }
       return v;
+    },
+    async delete(key) {
+      const v = m.get(key);
+      if (v) {
+        m.delete(key);
+        total -= v.length;
+      }
     },
     async put(key, value) {
       if (m.has(key) || value.length > max) return;
@@ -111,10 +119,11 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
   // eviction pass, and grown by this tab's puts in between. Other tabs write too, so it
   // only decides when a pass runs: once this count passes `max`, and every `recountPuts`
   // puts, so other tabs' writes are found as well.
+  // The count at open runs alongside the first reads, not ahead of them.
   let total = 0;
-  await walk(db.transaction(META, 'readonly').objectStore(META).openCursor(), (cur) => {
+  walk(db.transaction(META, 'readonly').objectStore(META).openCursor(), (cur) => {
     total += cur.value.size;
-  });
+  }).catch(() => {});
   let puts = 0;
   // One eviction pass: a read-only walk of the LRU's small records counts what the
   // database holds; if that is over `keep(held)`, one read-write transaction counts again
@@ -195,13 +204,28 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
         const [value, meta] = await Promise.all([request(tx.objectStore(DATA).get(key)), request(tx.objectStore(META).get(key))]);
         if (!(value instanceof Uint8Array)) return undefined;
         if (meta && now() - meta.at > TOUCH_MS) {
+          // Only an entry still there (an eviction may have run since) is moved up.
           const w = db.transaction(META, 'readwrite');
-          w.objectStore(META).put({ size: meta.size, at: now() }, key);
+          const m = w.objectStore(META);
+          const r = m.get(key);
+          r.onsuccess = () => {
+            if (r.result) m.put({ size: r.result.size, at: now() }, key);
+          };
           done(w).catch(() => {});
         }
         return value;
       } catch {
         return undefined;
+      }
+    },
+    async delete(key) {
+      try {
+        const tx = db.transaction([DATA, META], 'readwrite');
+        tx.objectStore(DATA).delete(key);
+        tx.objectStore(META).delete(key);
+        await done(tx);
+      } catch {
+        // gone with the database
       }
     },
     async put(key, value) {
@@ -212,9 +236,9 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
         const meta = tx.objectStore(META);
         // Written from the lookup's callback: the transaction stays active in any engine.
         let wrote = false;
-        const had = meta.get(key);
+        const had = tx.objectStore(DATA).getKey(key);
         had.onsuccess = () => {
-          if (had.result) return;
+          if (had.result !== undefined) return;
           tx.objectStore(DATA).put(value, key);
           meta.put({ size: value.length, at: now() }, key);
           wrote = true;
@@ -254,6 +278,10 @@ export function tiered(front, back) {
     async put(key, value) {
       await front.put(key, value);
       await back.put(key, value);
+    },
+    async delete(key) {
+      await front.delete(key);
+      await back.delete(key);
     },
   };
 }
@@ -302,13 +330,27 @@ export function cachedSource(src, { e2s, cache, owners }) {
   const keep = (key, value, check) => {
     if (passes(check)) cache.put(key, value).catch(() => {});
   };
-  const fromCache = async (key) => {
+  // A hit is checked as an answer is before it is kept: one that fails (an entry damaged,
+  // or written by something else on the origin) is dropped and read from the node, so a
+  // bad entry costs one read, never a page that cannot load.
+  const fromCache = async (key, check) => {
+    let hit;
     try {
-      return await cache.get(key);
+      hit = await cache.get(key);
     } catch {
       return undefined;
     }
+    if (hit && !passes(() => check(hit))) {
+      try {
+        await cache.delete?.(key);
+      } catch {
+        // a put of the node's answer then finds it there, and the next read tries again
+      }
+      return undefined;
+    }
+    return hit;
   };
+  const socCheck = (a) => (raw) => signers.some((o) => passes(() => e2s.verifySoc(raw, a, o)));
   return {
     kind: src.kind,
     name: src.name,
@@ -317,32 +359,32 @@ export function cachedSource(src, { e2s, cache, owners }) {
       const a = hex32(address);
       const cac = kind === 'cac';
       const key = `${cac ? 'c' : 's'}:${a}`;
+      const check = cac ? (raw) => e2s.checkedFileChunk(raw, a) : socCheck(a);
       return once(key, async () => {
-        const hit = await fromCache(key);
+        const hit = await fromCache(key, check);
         if (hit) {
           stats.hits++;
           return hit;
         }
         stats.reads++;
         const raw = await src.chunk(address, kind);
-        if (raw) {
-          keep(key, raw, () => (cac ? e2s.checkedFileChunk(raw, a) : signers.some((o) => passes(() => e2s.verifySoc(raw, a, o)))));
-        }
+        if (raw) keep(key, raw, () => check(raw));
         return raw;
       });
     },
     bytes(reference, length) {
       const r = hex32(reference);
       const key = `f:${r}`;
+      const check = (data) => hex32(e2s.fileReference(data)) === r;
       return once(`${key}:${length}`, async () => {
-        const hit = await fromCache(key);
+        const hit = await fromCache(key, check);
         if (hit && hit.length === length) {
           stats.hits++;
           return hit;
         }
         stats.reads++;
         const data = await src.bytes(reference, length);
-        if (data) keep(key, data, () => data.length === length && hex32(e2s.fileReference(data)) === r);
+        if (data) keep(key, data, () => data.length === length && check(data));
         return data;
       });
     },

@@ -63,16 +63,16 @@ for f in files:
     if not f.endswith((".mjs", ".html")):
         continue
     p = os.path.join(out, f)
-    text = open(p).read()
+    text = open(p, encoding="utf-8").read()
     stamped, n = pat.subn(lambda m: f"{m.group(1)}{m.group(2)}?v={build}{m.group(1)}", text)
     if f == "index.html":
         assert n == 2, f"index.html: {n} URLs stamped, expected the style sheet and main.mjs"
-    open(p, "w").write(stamped)
+    open(p, "w", encoding="utf-8").write(stamped)
 # Every relative import left without the stamp would load an older release's file.
 left = re.compile(r"""(?:from|import)\s*\(?\s*['"]\.\.?/[^'"?]+['"]""")
 for f in files:
     if f.endswith(".mjs"):
-        bad = left.findall(open(os.path.join(out, f)).read())
+        bad = left.findall(open(os.path.join(out, f), encoding="utf-8").read())
         assert not bad, f"{f}: imports without the build stamp: {bad}"
 print(f"build {build}")
 PY
