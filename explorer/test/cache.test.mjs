@@ -176,7 +176,7 @@ test('memory cache: least recently used out first, within its bytes', async () =
 });
 
 // Just enough of IndexedDB for indexedDbCache: one database, object stores with an `at`
-// index, transactions that commit after their requests settle, a quota on committed bytes,
+// index read whole (getAll, getAllKeys in the same order), transactions that commit after their requests settle, a quota on committed bytes,
 // and an open that can be blocked.
 function fakeIdb({ quota = Infinity, blocked = false } = {}) {
   const stores = new Map(); // name -> Map(key -> value)
@@ -228,44 +228,15 @@ function fakeIdb({ quota = Infinity, blocked = false } = {}) {
             settle();
           },
           delete: (k) => tx.writes.push(() => m.delete(k)),
-          openCursor: () => cursor(m, [...m.keys()]),
           getAll: () => req(() => [...m.values()]),
           index: () => {
             const order = () => [...m.keys()].sort((a, b) => m.get(a).at - m.get(b).at);
             return {
-              openCursor: () => cursor(m, order()),
               getAll: () => req(() => order().map((k) => m.get(k))),
               getAllKeys: () => req(() => order()),
             };
           },
         };
-      };
-      const cursor = (m, keys) => {
-        const r = {};
-        let i = 0;
-        tx.pending++;
-        const step = () => queueMicrotask(() => {
-          if (i >= keys.length) {
-            r.result = null;
-            r.onsuccess?.();
-            tx.pending--;
-            return settle();
-          }
-          const k = keys[i++];
-          r.result = { primaryKey: k, value: m.get(k), continue: step, delete: () => tx.writes.push(() => m.delete(k)) };
-          let moved = false;
-          r.result.continue = () => {
-            moved = true;
-            step();
-          };
-          r.onsuccess?.();
-          if (!moved) {
-            tx.pending--;
-            settle();
-          }
-        });
-        step();
-        return r;
       };
       settle();
       return tx;

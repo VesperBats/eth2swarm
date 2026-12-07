@@ -106,11 +106,13 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
   // eviction pass, and grown by this tab's puts in between. Other tabs write too, so it
   // only decides when a pass runs: once this count passes `max`, and every `recountPuts`
   // puts, so other tabs' writes are found as well.
-  // Every count is one `getAll` of the small records, not a cursor stepped record by
-  // record: a transaction is held (and the writes queued behind it wait) for one request.
-  // The count at open runs alongside the first reads, not ahead of them.
+  // Every count is one `getAll` of the small records rather than a cursor stepped record
+  // by record: one request and one round trip to the worker (this runs there, not on the
+  // page's thread), where a cursor holds the transaction, and the writes queued behind it,
+  // for a callback per record. Not measured on a full cache: nothing has run in a browser
+  // yet (docs/explorer-app.md). The count at open runs alongside the first reads.
   let total = 0;
-  const sum = (records) => records.reduce((n, r) => n + r.size, 0);
+  const sum = (records) => records.reduce((n, r) => n + (Number(r?.size) || 0), 0);
   request(db.transaction(META, 'readonly').objectStore(META).getAll())
     .then((all) => {
       total += sum(all);
@@ -147,7 +149,7 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
           for (let i = 0; i < keys.result.length && held - freed > limit; i++) {
             data.delete(keys.result[i]);
             meta.delete(keys.result[i]);
-            freed += records.result[i].size;
+            freed += Number(records.result[i]?.size) || 0;
           }
         };
       };
