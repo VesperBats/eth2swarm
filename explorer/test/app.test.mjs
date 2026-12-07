@@ -11,6 +11,7 @@ import { ReadQueue, readCapped, TooLarge, CAP } from '../src/queue.mjs';
 import { httpSource, freedomSource, NodeError, RateLimited, Unavailable } from '../src/transport.mjs';
 import { connectFreedom, freedomCaller, freedomConnected, serveFreedom } from '../src/freedom.mjs';
 import { keepCheckpoint, checkKept } from '../src/keep.mjs';
+import { absent, absentStatus, timeoutSignal } from '../src/release.mjs';
 
 const H = '0x' + 'ab'.repeat(32);
 const A = '0x' + 'Cd'.repeat(20);
@@ -408,7 +409,7 @@ test('every test config in explorer/configs parses', async () => {
 });
 
 test('the bee-factory test config parses, and a build embeds it', async () => {
-  const { readFileSync, mkdtempSync, rmSync, existsSync } = await import('node:fs');
+  const { readFileSync, readdirSync, mkdtempSync, rmSync, existsSync } = await import('node:fs');
   const { execFileSync } = await import('node:child_process');
   const { tmpdir } = await import('node:os');
   const repo = new URL('../../', import.meta.url).pathname;
@@ -426,6 +427,42 @@ test('the bee-factory test config parses, and a build embeds it', async () => {
     const page = readFileSync(`${out}/site/index.html`, 'utf8');
     const m = page.match(/<script type="application\/json" id="e2s-config">([\s\S]*?)<\/script>/);
     assert.deepEqual(parseConfig(m[1]), c);
+    // Every file of the release under v/<version>/, named by index.html; nothing at the
+    // old unversioned paths, and the version follows the contents.
+    const [, version] = page.match(/src="\.\/v\/([0-9a-f]{16})\/src\/main\.mjs"/);
+    assert.ok(page.includes(`href="./v/${version}/style.css"`));
+    for (const f of ['src/main.mjs', 'src/worker.mjs', 'wasm/lc1.mjs', 'wasm/ethswarm_wasm.wasm', 'style.css']) {
+      assert.ok(existsSync(`${out}/site/v/${version}/${f}`), f);
+    }
+    assert.ok(!existsSync(`${out}/site/style.css`));
+    // At the old entry only the shim for a page from before versioned URLs: it reloads.
+    const shim = readFileSync(`${out}/site/src/main.mjs`, 'utf8');
+    const { runInNewContext } = await import('node:vm');
+    const runShim = (href) => {
+      const seen = { replaced: [], text: {}, address: null };
+      const el = (id) => (id === 'view' || id === 'node' ? { set textContent(t) { seen.text[id] = t; } } : null);
+      runInNewContext(shim, {
+        URL,
+        location: { href, replace: (u) => seen.replaced.push(u) },
+        history: { replaceState: (_s, _t, u) => (seen.address = u) },
+        fetch: (u, init) => ((seen.fetched = [u, init.cache]), Promise.resolve()),
+        document: { getElementById: el },
+      });
+      return seen;
+    };
+    const first = runShim('https://x/?a=1#/block/5');
+    assert.equal(first.replaced.length, 1);
+    assert.match(first.replaced[0], /^https:\/\/x\/\?a=1&e2s-reload=\d+#\/block\/5$/);
+    const again = runShim('https://x/?a=1&e2s-reload=1#/');
+    assert.deepEqual(again.replaced, []);
+    assert.match(again.text.view, /old copy of the explorer/);
+    assert.equal(again.text.node, '');
+    assert.equal(again.address, 'https://x/?a=1#/'); // the next reload tries once more
+    assert.equal(runShim('https://x/?e2s-reload=1#/').address, 'https://x/#/');
+    assert.deepEqual(again.fetched, ['/?a=1', 'reload']); // the address read again past the cache
+    assert.deepEqual(readdirSync(`${out}/site/src`), ['main.mjs']);
+    execFileSync('bash', [`${repo}explorer/build.sh`, `${out}/again`], { env: { ...process.env, E2S_CONFIG: file, E2S_WASM: wasm } });
+    assert.ok(existsSync(`${out}/again/v/${version}`), 'the same files give the same version');
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
@@ -659,4 +696,28 @@ test('the queue takes a larger budget at once: reads held by the smaller one go 
   assert.equal(q.timer, null);
   assert.equal(q.waitLeft(), 0);
   assert.equal(await b, 'b');
+});
+
+test('a release is gone only when the site says its file is not there', async () => {
+  const answer = (status) => async () => ({ ok: status >= 200 && status < 300, status });
+  assert.equal(await absent('u', answer(200)), false);
+  assert.equal(await absent('u', answer(404)), true);
+  assert.equal(await absent('u', answer(410)), true);
+  for (const s of [405, 429, 500, 503]) assert.equal(await absent('u', answer(s)), null, String(s));
+  assert.equal(await absent('u', async () => { throw new TypeError('network'); }), null);
+  assert.ok(absentStatus(404) && absentStatus(410) && !absentStatus(500));
+  const seen = [];
+  await absent('u', async (url, init) => (seen.push(init), { ok: true, status: 200 }));
+  assert.equal(seen[0].method, undefined); // GET
+  assert.equal(seen[0].cache, 'no-store');
+  assert.ok(seen[0].signal instanceof AbortSignal);
+  const t = AbortSignal.timeout;
+  try {
+    delete AbortSignal.timeout;
+    const sig = timeoutSignal(10);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(sig.aborted);
+  } finally {
+    AbortSignal.timeout = t;
+  }
 });

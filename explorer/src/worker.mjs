@@ -10,6 +10,7 @@
 
 import { load } from '../wasm/e2s.mjs';
 import { clock, checkSummaries, head, readObject, KIND, Missing } from '../wasm/lc1.mjs';
+import { absent, absentStatus } from './release.mjs';
 import { readSoc } from '../wasm/swarm.mjs';
 import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
 import { httpSource, freedomSource } from './transport.mjs';
@@ -44,7 +45,12 @@ function bootstrapSlot(ssz, period, slotsPerPeriod) {
 
 const state = { e2s: null, spec: null, config: null, source: null, store: null, trust: null, readers: null, chain: null };
 
-// M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs and
+// A page kept from an earlier release runs modules the site may no longer have: the site
+// saying this worker's own file is not there tells (release.mjs).
+const gone = async () => (await absent(import.meta.url)) === true;
+const releaseGone = () => Object.assign(new Error('this release of the explorer is no longer on the site'), { name: 'ReleaseGone' });
+
+// M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs, state1.mjs and
 // addr1.mjs are optional until a build has them, and a load failure other than their
 // absence is reported.
 async function loadReaders() {
@@ -74,6 +80,9 @@ async function loadReaders() {
       console.warn('state1.mjs did not load:', e);
     }
   }
+  // A reader missing while the site says this worker's own file is not there either: the
+  // release is gone (a page kept from an earlier one), which says nothing about its readers.
+  if ((!Tx1 || !Addr1 || !State1) && (await gone())) throw releaseGone();
   return { Blocks1, Tx1, Addr1, State1, checkSummaries, head };
 }
 
@@ -132,7 +141,14 @@ function newTrust(anchor, sessionAnchor) {
 const ops = {
   async init({ config, node, shared }) {
     const wasm = await fetch(new URL('../wasm/ethswarm_wasm.wasm', import.meta.url));
-    if (!wasm.ok) throw new Error(`the wasm module did not load: HTTP ${wasm.status}`);
+    if (!wasm.ok) {
+      if (absentStatus(wasm.status)) {
+        const own = await absent(import.meta.url);
+        if (own === true) throw releaseGone();
+        if (own === false) throw new Error(`the wasm module is not on this node (HTTP ${wasm.status}): this release looks incomplete there; another node may have it`);
+      }
+      throw new Error(`the wasm module did not load: HTTP ${wasm.status}`);
+    }
     state.e2s = await load(new Uint8Array(await wasm.arrayBuffer()));
     state.spec = state.e2s.chain(config.chain);
     state.config = config;
