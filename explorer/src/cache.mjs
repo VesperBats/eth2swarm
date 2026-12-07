@@ -227,12 +227,13 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
       } catch (e) {
         // Refused for space (a quota below `max`, or other tabs' writes): not kept, and room
         // for twice this entry (a hundredth of `max` at least) is made for the next ones, at
-        // most every few seconds and never below a quarter of `max`: a quota used up by
-        // something else on the origin, which freeing cannot cure, leaves the cache that
-        // much. Any other failure (a closed connection, an abort) only loses this entry.
+        // most every few seconds, so the oldest answers make way for new ones under any
+        // quota, and a quota used up by something else on the origin, which freeing cannot
+        // cure, wears the cache down over minutes, not at once. Any other failure (a closed
+        // connection, an abort) only loses this entry.
         if (e?.name === 'QuotaExceededError' && now() - quotaAt > QUOTA_PASS_MS) {
           quotaAt = now();
-          await evict((held) => Math.max(held - Math.max(2 * value.length, max / 100), Math.min(held, max / 4)));
+          await evict((held) => held - Math.max(2 * value.length, max / 100));
         }
       }
     },

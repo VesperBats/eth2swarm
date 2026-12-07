@@ -271,18 +271,20 @@ test('IndexedDB cache: kept across opens, least recently used out, room made whe
   assert.equal(await c.get('d'), undefined);
   assert.equal(await c.get('a'), undefined);
   assert.equal(await c.get('b'), undefined);
-  assert.ok(await c.get('c'), 'only the room asked for');
+  assert.ok(await c.get('c'), 'twice the refused entry is freed, not more');
   await c.put('d', new Uint8Array(30));
   assert.ok(await c.get('d'));
   // Within a few seconds of the last pass a refusal frees nothing.
   await c.put('e', new Uint8Array(50));
   assert.ok(await c.get('c'));
   assert.ok(await c.get('d'));
-  // Later, never below a quarter of `max` (50): with 60 held, the oldest goes, not both.
+  // Later, room for twice the entry again: 100 asked of the 60 held, so both go.
   clock += 10_000;
   await c.put('e', new Uint8Array(50));
   assert.equal(await c.get('c'), undefined);
-  assert.ok(await c.get('d'));
+  assert.equal(await c.get('d'), undefined);
+  await c.put('e', new Uint8Array(50));
+  assert.ok(await c.get('e'));
 
   await assert.rejects(indexedDbCache(fakeIdb({ blocked: true })), /held by another tab/);
 });
