@@ -181,6 +181,24 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
       });
     return w.run;
   };
+  // Deletes an entry and takes its size off the count.
+  async function remove(key) {
+    try {
+      const tx = db.transaction([DATA, META], 'readwrite');
+      const meta = tx.objectStore(META);
+      let size = 0;
+      const r = meta.get(key);
+      r.onsuccess = () => {
+        size = r.result?.size ?? 0;
+      };
+      tx.objectStore(DATA).delete(key);
+      meta.delete(key);
+      await done(tx);
+      total = Math.max(0, total - size);
+    } catch {
+      // gone with the database
+    }
+  }
   let quotaAt = -Infinity;
   // Down to 90% of `max` once over it; nothing while under it.
   const overMax = (held) => (held > max ? max * 0.9 : held);
@@ -194,7 +212,7 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
         // Something that is no answer (damaged, or written by something else on the
         // origin): dropped, so the node's answer is kept in its place on this read.
         if (!(value instanceof Uint8Array)) {
-          await this.delete(key);
+          await remove(key);
           return undefined;
         }
         if (meta && now() - meta.at > TOUCH_MS) {
@@ -215,7 +233,9 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
     /** Moves an entry still there up the LRU (a hit served from memory in front). */
     touch(key) {
       // Read-only first: an entry moved up less than `TOUCH_MS` ago is not written again.
-      request(db.transaction(META, 'readonly').objectStore(META).get(key))
+      // From a promise, so a closed connection's throw is a miss here too.
+      Promise.resolve()
+        .then(() => request(db.transaction(META, 'readonly').objectStore(META).get(key)))
         .then((meta) => {
           if (!meta || now() - meta.at <= TOUCH_MS) return;
           const w = db.transaction(META, 'readwrite');
@@ -230,23 +250,7 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
           // gone with the database
         });
     },
-    async delete(key) {
-      try {
-        const tx = db.transaction([DATA, META], 'readwrite');
-        const meta = tx.objectStore(META);
-        let size = 0;
-        const r = meta.get(key);
-        r.onsuccess = () => {
-          size = r.result?.size ?? 0;
-        };
-        tx.objectStore(DATA).delete(key);
-        meta.delete(key);
-        await done(tx);
-        total = Math.max(0, total - size);
-      } catch {
-        // gone with the database
-      }
-    },
+    delete: (key) => remove(key),
     async put(key, value) {
       // One answer that would push out nearly everything else is not kept.
       if (value.length > max * 0.5) return;
