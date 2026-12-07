@@ -88,7 +88,7 @@ function walk(r, each) {
  * it), at most `max` bytes, least recently used out first. Every failure is a miss: the
  * cache never fails a read.
  */
-export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_BYTES, now = () => Date.now() } = {}) {
+export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_BYTES, now = () => Date.now(), recountPuts = RECOUNT_PUTS } = {}) {
   const open = idb.open(DB, 1);
   open.onupgradeneeded = () => {
     open.result.createObjectStore(DATA);
@@ -107,53 +107,47 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
   db.onversionchange = () => db.close();
   // The size of what is kept: counted from the LRU's small records at open and by every
   // eviction pass, and grown by this tab's puts in between. Other tabs write too, so it
-  // only decides when a pass runs: once this count passes `max`, and every `RECOUNT_PUTS`
+  // only decides when a pass runs: once this count passes `max`, and every `recountPuts`
   // puts, so other tabs' writes are found as well.
   let total = 0;
   await walk(db.transaction(META, 'readonly').objectStore(META).openCursor(), (cur) => {
     total += cur.value.size;
   });
   let puts = 0;
-  // One eviction pass: counts what the database holds, then deletes the least recently
-  // used until it holds at most `keep(held)` bytes. Every request is made from the
-  // previous one's callback, so the transaction stays active in any engine. Passes run one
-  // after another; a call made while one waits to start joins it (the smallest `keep`
-  // wins), so no request is dropped, and each pass counts afresh, so none frees again what
-  // an earlier one freed.
+  // One eviction pass: counts what the database holds (a read-only walk of the LRU's small
+  // records), then, if that is over `keep(held)`, deletes the least recently used down to
+  // it. Every request of the deleting transaction is made from the previous one's callback,
+  // so it stays active in any engine. Passes run one after another; a call made while one
+  // waits to start joins it (the smallest `keep` wins), so no request is dropped, and each
+  // pass counts afresh, so none frees again what an earlier one freed.
   let chain = Promise.resolve();
   let waiting = null;
   let warnedAt = -Infinity;
-  const pass = (keep) => {
+  const pass = async (keep) => {
+    let held = 0;
+    await walk(db.transaction(META, 'readonly').objectStore(META).openCursor(), (cur) => {
+      held += cur.value.size;
+    });
+    const limit = keep(held);
+    if (held <= limit) {
+      total = held;
+      return;
+    }
     const tx = db.transaction([DATA, META], 'readwrite');
     const data = tx.objectStore(DATA);
-    const meta = tx.objectStore(META);
-    let left = 0;
-    let held = 0;
-    const counter = meta.openCursor();
-    counter.onsuccess = () => {
-      const cur = counter.result;
-      if (cur) {
-        held += cur.value.size;
-        return cur.continue();
-      }
-      const limit = keep(held);
-      left = held;
-      if (left <= limit) return;
-      const c = meta.index('at').openCursor();
-      c.onsuccess = () => {
-        const old = c.result;
-        if (!old || left <= limit) return;
-        data.delete(old.primaryKey);
-        old.delete();
-        left -= old.value.size;
-        old.continue();
-      };
+    let freed = 0;
+    const c = tx.objectStore(META).index('at').openCursor();
+    c.onsuccess = () => {
+      const old = c.result;
+      if (!old || held - freed <= limit) return;
+      data.delete(old.primaryKey);
+      old.delete();
+      freed += old.value.size;
+      old.continue();
     };
-    // Puts that commit while the pass runs may or may not be in its count: the next pass
-    // counts again.
-    return done(tx).then(() => {
-      total = left;
-    });
+    await done(tx);
+    // Puts that committed meanwhile may or may not be in the count: the next pass counts again.
+    total = held - freed;
   };
   const evict = (keep) => {
     if (waiting) {
@@ -170,14 +164,15 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
       .catch((e) => {
         // At most once a minute (a closed connection fails every pass): the next put over
         // the mark tries again.
-        if (now() - warnedAt > 60_000) console.warn('explorer cache: eviction failed:', e);
-        warnedAt = now();
+        if (now() - warnedAt > 60_000) {
+          console.warn('explorer cache: eviction failed:', e);
+          warnedAt = now();
+        }
       });
     return w.run;
   };
-  // A refusal for space frees room at most once a minute, a tenth of what is held: a quota
-  // used up by something else on the origin costs this cache a tenth a minute, not all of it.
-  let quotaAt = -Infinity;
+  // Down to 90% of `max` once over it; nothing while under it.
+  const overMax = (held) => (held > max ? max * 0.9 : held);
   return {
     persistent: true,
     async get(key) {
@@ -214,15 +209,14 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
         if (!wrote) return;
         total += value.length;
         puts++;
-        if (total > max || puts % RECOUNT_PUTS === 0) await evict(() => max * 0.9);
+        if (total > max || puts % recountPuts === 0) await evict(overMax);
       } catch (e) {
         // Refused for space (a quota below `max`, or other tabs' writes): not kept, and room
-        // is made for the next ones. Any other failure (a closed connection, an abort) only
-        // loses this entry.
-        if (e?.name === 'QuotaExceededError' && now() - quotaAt > 60_000) {
-          quotaAt = now();
-          await evict((held) => held * 0.9);
-        }
+        // for twice this entry (1 MB at least) is made for the next ones. That is bounded by
+        // what is read: a quota used up by something else on the origin wears the cache down
+        // only as fast as answers arrive. Any other failure (a closed connection, an abort)
+        // only loses this entry.
+        if (e?.name === 'QuotaExceededError') await evict((held) => held - Math.max(2 * value.length, 1 << 20));
       }
     },
   };

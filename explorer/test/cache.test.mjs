@@ -263,18 +263,13 @@ test('IndexedDB cache: kept across opens, least recently used out, room made whe
 
   // A quota below `max`: the refused put makes room, and the next one is kept.
   const q = fakeIdb({ quota: 70 });
-  let clock = 0;
-  const c = await indexedDbCache(q, { max: 1000, now: () => clock++ });
+  const c = await indexedDbCache(q, { max: 1000, now: () => t++ });
   await c.put('x', new Uint8Array(40));
   await c.put('y', new Uint8Array(40));
   assert.equal(await c.get('y'), undefined);
   await c.put('y', new Uint8Array(40));
   assert.ok(await c.get('y'));
   assert.equal(await c.get('x'), undefined);
-  // Refused again within the minute: nothing more is freed.
-  await c.put('z', new Uint8Array(40));
-  assert.equal(await c.get('z'), undefined);
-  assert.ok(await c.get('y'), 'a second refusal within a minute frees nothing');
 
   await assert.rejects(indexedDbCache(fakeIdb({ blocked: true })), /held by another tab/);
 });
@@ -289,4 +284,21 @@ test('IndexedDB cache: puts made together are evicted down to the mark, not belo
   assert.ok(held <= 100, `held ${held}`);
   assert.ok(held >= 80, `evicted more than asked: ${held}`);
   assert.ok(await c.get('k9'), 'the newest stays');
+});
+
+test('IndexedDB cache: a recount finds other tabs\' writes, and leaves a cache under its size alone', async () => {
+  const { indexedDbCache } = await import('../src/cache.mjs');
+  let t = 0;
+  const idb = fakeIdb();
+  const one = await indexedDbCache(idb, { max: 100, now: () => t++, recountPuts: 4 });
+  const two = await indexedDbCache(idb, { max: 100, now: () => t++, recountPuts: 4 });
+  const held = () => [...idb.stores.get('data').values()].reduce((n, v) => n + v.length, 0);
+  for (let i = 0; i < 3; i++) await one.put(`a${i}`, new Uint8Array(20));
+  for (let i = 0; i < 3; i++) await two.put(`b${i}`, new Uint8Array(10));
+  assert.equal(held(), 90);
+  await two.put('b3', new Uint8Array(5)); // the 4th put: counts 95, under 100: nothing goes
+  assert.equal(held(), 95);
+  await one.put('a3', new Uint8Array(20)); // the 4th put: counts 115, over 100: down to 90
+  assert.ok(held() <= 90, `held ${held()}`);
+  assert.equal(await one.get('a0'), undefined, 'the oldest went first');
 });
