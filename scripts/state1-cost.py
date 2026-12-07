@@ -212,6 +212,7 @@ class Rates:
 
 
 SHORT_TOP = 13  # levels 0 to 13 (up to 8,192 blocks, needed about two days) share streams
+MID_TOP = 16  # three_streams: levels SHORT_TOP + 1 to 16 are its second stream
 
 
 def scenario(name, gen_bits, storage, base_chunks, min_fill_days, price, nodes=1):
@@ -253,15 +254,15 @@ def scenario(name, gen_bits, storage, base_chunks, min_fill_days, price, nodes=1
 
 
 def three_streams(gen_bits, storage, base_chunks, min_fill_days, price, nodes=1):
-    """Fewer purchases: every slice on one of three streams of batches (levels 0 to 13,
-    14 to 16, 17 up with the top slice), each batch living its fill time plus the longest
+    """Fewer purchases: every slice on one of three streams of batches (levels 0 to
+    SHORT_TOP, to MID_TOP, and above with the top slice), each batch living its fill time plus the longest
     need of its stream. Returns (xBZZ per 14 days, purchases per 14 days)."""
     gen_days = 2**gen_bits / BLOCKS_PER_DAY
     rt = Rates(gen_bits, storage, base_chunks, nodes)
     groups = [[FINAL_LAG_BLOCKS / BLOCKS_PER_DAY + READ_GRACE_DAYS,
                PER_BLOCK_FIXED * BLOCKS_PER_DAY], [0, 0.0], [0, 0.0]]
     for k in range(gen_bits + 1):
-        g = groups[0] if k <= SHORT_TOP else groups[1] if k <= 16 else groups[2]
+        g = groups[0] if k <= SHORT_TOP else groups[1] if k <= MID_TOP else groups[2]
         if k == gen_bits:
             g = groups[2]
             g[1] += slice_chunks(k, storage) / gen_days

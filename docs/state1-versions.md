@@ -33,7 +33,7 @@ it, and prices storage tries and code alongside.
   expire when its data is stale. Nothing is deleted.
 - **Cost, accounts only** (what state1 covers today): about **187 to 211 xBZZ per 14 days,
   400 to 452 a month**, with about 22 batch purchases per 14 days; with 4 purchases per 14
-  days, about **285** (615 a month). The base is about 90 to 100 of it.
+  days, about **287** (615 a month). The base is about 90 to 100 of it.
 - **Cost, full state** (accounts, storage, code): about **645 to 1,030 xBZZ per 14 days,
   1,380 to 2,210 a month**. The spread is the base (45 to 55 M chunks), which falls either
   side of a batch depth; a sink that stamps one base on two batches would bring the upper
@@ -208,7 +208,7 @@ a batch that expires when the chunk is no longer needed, and by never extending 
 |---|---|---|
 | Base of generation `S` | from its upload, after the top slice's, until the next base is stored a generation later, plus a day | its own, sized from its staged chunks, bought before its upload |
 | Version records, crowns, slices of levels 0 to 13 (up to 8,192 blocks) | until merged and the finalized lag, plus a day for readers: at most 2.2 days | a stream: each batch takes writes until its fullest bucket is 90 % full (the sink's `--max-fill`), then the next; each lives its fill time plus 2.2 days |
-| Each slice of level 14 and up | its own upload, `2^k` blocks until its successor is complete, the merge cascade's upload (every lower merge at that boundary first; below the top, the top slice's upload in the base's queue), the finalized lag, and a day: 3.4 to 75 days | its own, sized from its staged chunks, like the base |
+| Each slice of level 14 and up | its own upload, `2^k` blocks until its successor is complete, the merge cascade's upload (every lower merge at that boundary first; for the level just below the top, 19 at 2^20, the top slice's upload in the base's queue), the finalized lag, and a day: 3.4 to 75 days for accounts, up to 77.5 for full state | its own, sized from its staged chunks, like the base |
 | The top slice | from its upload until the next base is stored, plus a day: about 5.6 days for accounts | its own; uploaded before the next base |
 
 - **What a version keeps:** a version stays readable while every slice of its cover lives:
@@ -226,7 +226,7 @@ a batch that expires when the chunk is no longer needed, and by never extending 
 This costs about 22 batch purchases per 14 days. Under `.claude/agent/postage.md` the
 owner buys every batch. With **three streams** instead (levels 0 to 13, 14 to 16, 17 and
 up with the top slice, each batch living its fill time plus the longest need of its
-stream) and a new batch at most weekly, it is 4 purchases per 14 days at about 75 xBZZ
+stream) and a new batch at most weekly, it is 4 purchases per 14 days (5 for full state) at about 75 xBZZ
 more for accounts, about 215 for full state (*Cost*). Whether a publisher may buy within a budget the owner sets is a rule change,
 the owner's call.
 
