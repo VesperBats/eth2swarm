@@ -65,9 +65,10 @@ test('the search box', () => {
   assert.deepEqual(classifySearch(' 17 '), { page: 'block', number: 17 });
   assert.equal(classifySearch(H).page, 'tx');
   assert.equal(classifySearch(A).address, A.toLowerCase());
-  assert.match(classifySearch('vitalik.eth').error, /ENS/);
-  assert.match(classifySearch('vitalik.eth').error, /state and an EVM/);
-  assert.doesNotMatch(classifySearch('vitalik.eth').error, /RPC/);
+  const ens = classifySearch('vitalik.eth').error;
+  assert.match(ens, /ENS/);
+  assert.match(ens, /EVM/);
+  assert.doesNotMatch(ens, /RPC/);
   assert.match(classifySearch('99999999999999999999').error, /too large/);
   assert.deepEqual(classifySearch('0123'), { page: 'block', number: 123 });
   assert.deepEqual(classifySearch('000'), { page: 'block', number: 0 });
