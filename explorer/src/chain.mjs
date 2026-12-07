@@ -748,11 +748,24 @@ export class Chain {
     const addr1 = this.addr1;
     const claim = { block: entry.block, slot: entry.slot, roles: entry.roles };
     let b = await this.#block(entry.block, { receipts: false });
-    if (addr1.verify || needsReceipts(claim, b.body)) b = await this.#block(entry.block);
-    const { header, body, receiptsAnswer } = b;
-    const v = addr1.verify
-      ? await addr1.verify(address, claim, { header, body, receipts: receiptsAnswer })
-      : detectRoles(address, claim, { header, body, receipts: receiptsAnswer?.receipts ?? [] });
+    let v;
+    if (addr1.verify) {
+      // Its contract (docs/wasm-readers.md, *addr1*): receipts are optional, given when the
+      // claim has `EMITTER` or `TOPIC`, and given on a second call when it could not decide
+      // without them (`undecided`).
+      const withReceipts = async () => {
+        b = await this.#block(entry.block);
+        return addr1.verify(address, claim, { header: b.header, body: b.body, receipts: b.receiptsAnswer });
+      };
+      if (claim.roles & (ROLE.EMITTER | ROLE.TOPIC)) v = await withReceipts();
+      else {
+        v = await addr1.verify(address, claim, { header: b.header, body: b.body, receipts: b.receiptsAnswer ?? undefined });
+        if (v.undecided && !b.receiptsAnswer) v = await withReceipts();
+      }
+    } else {
+      if (needsReceipts(claim, b.body)) b = await this.#block(entry.block);
+      v = detectRoles(address, claim, { header: b.header, body: b.body, receipts: b.receiptsAnswer?.receipts ?? [] });
+    }
     return { block: entry.block, slot: entry.slot, roles: v.roles, verifiedRoles: v.verifiedRoles, undecided: v.undecided, txHash: v.txHash ?? null, trace: v.trace, noTx: Boolean(v.noTx) };
   }
 

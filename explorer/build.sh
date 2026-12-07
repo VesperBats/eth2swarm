@@ -68,12 +68,24 @@ for f in files:
     if f == "index.html":
         assert n == 2, f"index.html: {n} URLs stamped, expected the style sheet and main.mjs"
     open(p, "w", encoding="utf-8").write(stamped)
-# Every relative import left without the stamp would load an older release's file.
-left = re.compile(r"""(?:from|import)\s*\(?\s*['"]\.\.?/[^'"?]+['"]""")
+# Every relative import or `new URL` left without the stamp would load an older release's
+# file, or one module under two URLs; every stamped one must name a file of the site.
+left = re.compile(r"""(?:from|import|new\s+URL)\s*\(?\s*[`'"]\.\.?/[^`'"?]+[`'"]""")
+stamp = re.compile(r"""['"](\.\.?/[^'"?]+)\?v=""" + build + r"""['"]""")
 for f in files:
+    if not f.endswith((".mjs", ".html")):
+        continue
+    text = open(os.path.join(out, f), encoding="utf-8").read()
     if f.endswith(".mjs"):
-        bad = left.findall(open(os.path.join(out, f), encoding="utf-8").read())
-        assert not bad, f"{f}: imports without the build stamp: {bad}"
+        bad = left.findall(text)
+        assert not bad, f"{f}: URLs without the build stamp: {bad}"
+    for spec in stamp.findall(text):
+        target = os.path.normpath(os.path.join(out, os.path.dirname(f), spec))
+        assert os.path.isfile(target), f"{f}: {spec} names no file of the site"
 print(f"build {build}")
 PY
+# Every built module parses (where Node is installed, as in CI).
+if command -v node >/dev/null; then
+  for m in "$out"/src/*.mjs "$out"/wasm/*.mjs; do node --check "$m"; done
+fi
 echo "explorer site in $out ($(du -sk "$out" | cut -f1) KiB)"

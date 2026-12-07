@@ -124,8 +124,9 @@ function readers({ stale = 0, log = [], gate = null, ended = false, missing = nu
       return { entries: [{ block: 120, slot: 1, roles: 1 }, { block: 95, slot: 2, roles: 0x21 }, { block: 80, slot: 0, roles: 0x40 }, { block: 45, slot: 1, roles: 2 }], firstBlock: 40, roles: 0xff, more: true };
     }
     verify(address, entry, { header, body, receipts }) {
-      log.push(['verify', entry.block, header.number, body.transactions.length, Array.isArray(receipts.receipts)]);
-      return { roles: entry.roles, verifiedRoles: entry.roles & ~0x20, undecided: 0, txHash: entry.slot ? txHash(entry.block, entry.slot - 1) : undefined, trace: Boolean(entry.roles & 0x20) };
+      log.push(['verify', entry.block, header.number, body.transactions.length, Array.isArray(receipts?.receipts)]);
+      // As the module: `EMITTER`, `TOPIC` and `WORD` stay undecided without the receipts.
+      return { roles: entry.roles, verifiedRoles: receipts ? entry.roles & ~0x20 : entry.roles & ~0x20 & ~0x1c, undecided: receipts ? 0 : entry.roles & 0x1c, txHash: entry.slot ? txHash(entry.block, entry.slot - 1) : undefined, trace: Boolean(entry.roles & 0x20) };
     }
   }
   return {
@@ -491,7 +492,7 @@ test('the address page: claims at once, each checked against its verified block'
   assert.deepEqual(log.find((x) => x[0] === 'entries'), ['entries', addr(7), { block: 130, slot: 0 }, 4]);
   const v = await c.verifyEntry(addr(7), a.entries[1]);
   assert.deepEqual(v, { block: 95, slot: 2, roles: 0x21, verifiedRoles: 1, undecided: 0, txHash: txHash(95, 1), trace: true, noTx: false });
-  assert.deepEqual(log.find((x) => x[0] === 'verify'), ['verify', 95, 95, 2, true], 'the verified block with its receipts answer');
+  assert.deepEqual(log.find((x) => x[0] === 'verify'), ['verify', 95, 95, 2, false], 'a sender\'s row: the verified block, no receipts');
   assert.equal((await c.verifyEntry(addr(7), a.entries[2])).txHash, null);
   await c.addressEntries(addr(8));
   assert.equal(log.filter((x) => x[0] === 'addr1 head').length, 1, 'one addr1 head per epoch');
@@ -783,6 +784,26 @@ test('an address row reads its block\'s receipts only when its roles need them',
   assert.equal(got(71), 1);
   assert.equal((await c.block(71)).transactions[0].status, true);
   assert.equal(needsReceipts({ slot: 3, roles: 0x04 }, body(1)), false, 'no such transaction: nothing to read');
+});
+
+test('with addr1\'s verify: receipts only for EMITTER or TOPIC, or when it could not decide', async () => {
+  const log = [];
+  const r = readers({ log });
+  const receipts0 = r.Blocks1.prototype.receipts;
+  r.Blocks1.prototype.receipts = async function (h, b) {
+    log.push(['receipts', h.number]);
+    return receipts0.call(this, h, b);
+  };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: r });
+  const got = (n) => log.filter((x) => x[0] === 'receipts' && x[1] === n).length;
+  assert.equal((await c.verifyEntry(addr(1), { block: 70, slot: 1, roles: 0x01 })).verifiedRoles, 0x01);
+  assert.equal(got(70), 0, 'a sender\'s row reads no receipts');
+  await c.verifyEntry(addr(1), { block: 71, slot: 1, roles: 0x04 });
+  assert.equal(got(71), 1, 'EMITTER: given at once');
+  const v = await c.verifyEntry(addr(1), { block: 72, slot: 1, roles: 0x11 });
+  assert.equal(got(72), 1, 'WORD undecided without them: asked again with them');
+  assert.equal(v.undecided, 0);
+  assert.equal(log.filter((x) => x[0] === 'verify' && x[1] === 72).length, 2);
 });
 
 test('rows of one block share its read', async () => {

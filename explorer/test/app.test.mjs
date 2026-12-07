@@ -268,6 +268,22 @@ test('the queue tells what a window used', async () => {
   assert.equal(q.usage().requests, 20);
 });
 
+test('a refund that lets the waiting reads go says the wait is over', async () => {
+  const waits = [];
+  const q = new ReadQueue({ budget: { requests: 100, bytes: 1000, windowMs: 60_000 }, onWait: (ms) => waits.push(ms) });
+  let release;
+  const first = q.run(800, () => new Promise((r) => { release = r; }), { budgeted: true, used: () => 100 });
+  const second = q.run(500, async () => 'b', { budgeted: true });
+  await tick();
+  assert.equal(waits.length, 1, 'the second waits for the window');
+  assert.ok(q.waitLeft() > 0);
+  release('a');
+  assert.equal(await second, 'b');
+  await first;
+  assert.deepEqual(waits.slice(1), [0], 'and the page is told it no longer waits');
+  assert.equal(q.waitLeft(), 0);
+});
+
 test('a budgeted read gives back what the node did not count', async () => {
   let now = 1000;
   const q = new ReadQueue({ budget: { requests: 100, bytes: 1000, windowMs: 50 }, now: () => now });

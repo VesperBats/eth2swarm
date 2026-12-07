@@ -1,6 +1,7 @@
 // The read cache (explorer/src/cache.mjs) over a fake module and source: it keeps only what
 // checks against its address, never a miss, and reads made together share one request.
-// IndexedDB is not in Node: its cache is tried in a browser (docs/explorer-app.md).
+// IndexedDB is not in Node: its cache is tested over a small fake below, and has not run
+// in a browser yet (docs/explorer-app.md).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -154,11 +155,22 @@ test('memory cache: least recently used out first, within its bytes', async () =
   assert.equal(await m.get('big'), undefined, 'larger than the whole cache: not kept');
 
   const back = memoryCache();
+  const touches = [];
+  back.touch = (k) => touches.push(k);
   await back.put('x', new Uint8Array(2));
-  const t = tiered(memoryCache(), back);
+  let clock = 0;
+  const t = tiered(memoryCache(), back, { now: () => clock });
   assert.ok(await t.get('x'));
   await t.put('y', new Uint8Array(1));
   assert.ok(await back.get('y'));
+  // Hits in memory move the entry up the slower cache, at most every ten minutes.
+  await t.get('x');
+  await t.get('x');
+  assert.deepEqual(touches, []);
+  clock += 11 * 60_000;
+  await t.get('x');
+  await t.get('x');
+  assert.deepEqual(touches, ['x']);
 });
 
 // Just enough of IndexedDB for indexedDbCache: one database, object stores with an `at`

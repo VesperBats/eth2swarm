@@ -218,6 +218,20 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
         return undefined;
       }
     },
+    /** Moves an entry still there up the LRU (a hit served from memory in front). */
+    touch(key) {
+      try {
+        const w = db.transaction(META, 'readwrite');
+        const m = w.objectStore(META);
+        const r = m.get(key);
+        r.onsuccess = () => {
+          if (r.result) m.put({ size: r.result.size, at: now() }, key);
+        };
+        done(w).catch(() => {});
+      } catch {
+        // gone with the database
+      }
+    },
     async delete(key) {
       try {
         const tx = db.transaction([DATA, META], 'readwrite');
@@ -271,13 +285,26 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
   };
 }
 
-/** Memory in front of a slower cache: a hit there is kept in memory too. */
-export function tiered(front, back) {
+/**
+ * Memory in front of a slower cache: a hit there is kept in memory too, and a hit in memory
+ * moves the entry up the slower cache's LRU, at most every `TOUCH_MS` per key, so what a
+ * session reads again and again is not what the slower cache lets go first.
+ */
+export function tiered(front, back, { now = () => Date.now() } = {}) {
+  const touched = new Map(); // key -> when the back was last told
   return {
     persistent: back.persistent,
     async get(key) {
       const m = await front.get(key);
-      if (m) return m;
+      if (m) {
+        const at = touched.get(key);
+        if (back.touch && (at === undefined || now() - at > TOUCH_MS)) {
+          if (at !== undefined) back.touch(key);
+          touched.set(key, now());
+          if (touched.size > 4096) touched.delete(touched.keys().next().value);
+        }
+        return m;
+      }
       const v = await back.get(key);
       if (v) await front.put(key, v);
       return v;

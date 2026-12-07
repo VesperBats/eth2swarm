@@ -75,7 +75,13 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   in the PR.
 - **Cache busting** (same day): `build.sh` stamps every module, wasm and style URL with the
   build's hash (`?v=`), so a browser that kept an earlier release's files (a feed serves
-  every release at one URL, without cache headers) never mixes them with a new one's.
+  every release at one URL, without cache headers) never mixes them with a new one's. The
+  build fails on a relative import or `new URL` left unstamped, or a stamped one that names
+  no file of the site, and `node --check`s every built module.
+- **What ran where** (2026-12-07): the IndexedDB cache is tested over a small IndexedDB fake
+  in Node (`explorer/test/cache.test.mjs`), and the read counts were measured in Node with
+  the worker's code over a Bee node; neither the cache nor the stamped URLs have run in a
+  browser yet, nor in Freedom.
 
 ## Files
 
@@ -136,7 +142,14 @@ with a fake `window.swarm` for PR 110, whose description says what it showed.
   `4100` ("Origin not permitted") on Android for a page neither `https` nor `http` on loopback.
 - The budget: 120 requests and 512 KiB per fixed 60 s window from the origin's first read,
   600 and 5 MiB once connected (`READ_BUDGETS` in `src/main/swarm/swarm-provider-ipc.js`,
-  read on 2026-12-06).
+  read on 2026-12-06). Each read counts one request; `swarm_readChunk` and
+  `swarm_readSingleOwnerChunk` count the payload's bytes once read (none for a chunk not
+  found), `swarm_readData` the file's size, its root chunk first (`consumePermissionFreeReadBudget`,
+  `handleReadChunk`, `handleReadData`, same file, read on 2026-12-07): the queue gives back
+  what it reserved beyond that.
+- `bzz://` passes a URL's query on to the node as it is (`parsed.search` in
+  `src/main/swarm/bzz-protocol.js`, read on 2026-12-07), which ignores it: the `?v=` of the
+  stamped URLs.
 - `swarm_getCapabilities {}` → `{canPublish, reason, …}`, no prompt: an unconnected origin
   gets `reason: 'not-connected'`, named before any node state; a connected one `null` or a
   node state, `node-stopped`, `node-not-ready`, `ultra-light-mode` or `no-usable-stamps`
