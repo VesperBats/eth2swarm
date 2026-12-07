@@ -9,7 +9,8 @@ BEE=${BEE:-http://127.0.0.1:1633}
 B=$(tr -d '\n' < "$DIR/batch-webapp")
 "$HERE/scripts/mainnet/check-batch.sh" "$BEE" "$B"
 # Resolved before anything is uploaded, so a missing bee-js costs no stamps.
-node -e "require(process.env.BEE_JS || '@ethersphere/bee-js')" 2>/dev/null ||
+# The same lookup as feed-update.cjs: from scripts/mainnet/, not the caller's directory.
+node -e "require(require.resolve(process.env.BEE_JS || '@ethersphere/bee-js', {paths: ['$HERE/scripts/mainnet']}))" 2>/dev/null ||
   { echo "bee-js not found: set BEE_JS to its package directory" >&2; exit 1; }
 cd "$HERE"
 nice -n 19 cargo build --locked -j 3 -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm

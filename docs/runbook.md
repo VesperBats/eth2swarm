@@ -404,8 +404,9 @@ curl -s localhost:1735/wallet | python3 -c 'import json,sys; print(json.load(sys
 ## 10. The explorer on Swarm mainnet
 
 What runs, the key, the feed and the batches: [mainnet-run.md](mainnet-run.md). Against
-`.claude/agent/long-jobs.md`, none of its jobs is checked yet, so each is put to the owner
-before a start or resume that can run longer than 8 hours:
+`.claude/agent/long-jobs.md`, none of its jobs is checked yet. Their user units restart them
+by themselves (`Restart=always` or `on-failure`), so whether that is acceptable for each is
+put to the owner in the PR that adds this step:
 
 - **The follower's catch-up** (`scripts/mainnet-week.sh export`): resumes from its state
   directory; on this window a catch-up was minutes (3,096 blocks in about 22 minutes on the

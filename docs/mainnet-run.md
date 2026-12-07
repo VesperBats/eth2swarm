@@ -49,7 +49,8 @@ and receipts once more, about 0.53 M chunks a day.
 - A release: `scripts/mainnet/publish-webapp.sh` builds the wasm module and the app with
   `explorer/configs/mainnet.json`, uploads it on the webapp batch and updates the feed
   (`feed-update.cjs`, bee-js from `BEE_JS`). Every script that stamps checks first that the
-  node reports chain 100 and the batch is usable and immutable (`check-batch.sh`).
+  node reports chain 100 and the batch is usable and immutable: `check-batch.sh` in
+  `scripts/mainnet/`, `chain_of` and `batch_state` in `mainnet-week.sh upload`.
 
 Bee (`bee-mainnet`) reads Gnosis from the nuc's Gnosis Erigon since 2026-12-07, when zbox
 was offline. Everything above depends on zbox's Nimbus for beacon data; after that outage

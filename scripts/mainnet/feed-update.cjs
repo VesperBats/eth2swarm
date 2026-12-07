@@ -1,7 +1,7 @@
 // Points the webapp feed (owner: ETH2SWARM_KEY, topic "eth2swarm-webapp") at a build and
 // prints the feed manifest, which ENS names (docs/mainnet-run.md).
 // Usage: ETH2SWARM_KEY=… [BEE_JS=<bee-js package dir>] node feed-update.cjs <bee url> <batch> <reference>
-const { Bee, Topic, PrivateKey } = require(process.env.BEE_JS || '@ethersphere/bee-js');
+const { Bee, Topic, PrivateKey } = require(require.resolve(process.env.BEE_JS || '@ethersphere/bee-js', { paths: [__dirname] }));
 (async () => {
   const [url, batch, ref] = process.argv.slice(2);
   if (!ref) throw new Error('usage: feed-update.cjs <bee url> <batch> <reference>');

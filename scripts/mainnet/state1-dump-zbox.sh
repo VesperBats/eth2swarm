@@ -30,7 +30,7 @@ NOTE
 # geth comes back however the dump ends. A dump that failed forgets S: once geth has run
 # again, S may have left its last 128 blocks, so the next run picks a new one.
 done=0
-trap 'systemctl start geth-mainnet; rm -f "$NOTE"; [ "$done" = 1 ] || rm -f "$OUT/S"' EXIT
+trap 'systemctl start geth-mainnet; rm -f "$NOTE"; [ "$done" = 1 ] || rm -f "$OUT/S" "$OUT/dump-$S.bin" "$OUT/dump-$S.bin.state.json"' EXIT
 systemctl stop geth-mainnet
 sudo -u geth "$BIN" state1-dump --geth /usr/local/bin/geth-myotis --datadir /data/geth-mainnet \
   --block "$S" --out "$OUT/dump-$S.bin" --state-root "$ROOT" 2>&1 | tee -a "$OUT/dump.log"
