@@ -157,7 +157,6 @@ async function recheckFreedom() {
 /** Shows what reads used of Freedom's window, until the window ends. */
 function showUsage({ requests, bytes, budget, msLeft }) {
   clearTimeout(app.usageTimer);
-  const before = usageOffer();
   const had = Boolean(app.usage);
   app.usage = msLeft > 0 ? { requests, bytes, budget } : null;
   if (app.usage) {
@@ -168,17 +167,26 @@ function showUsage({ requests, bytes, budget, msLeft }) {
   }
   // The line changes in place; the footer (and a Connect button in it) is rebuilt only
   // when what it shows besides changes, so a button being pressed is not replaced.
-  if (had === Boolean(app.usage) && before === usageOffer() && usageLine.isConnected) usageLine.textContent = usageText();
+  if (had === Boolean(app.usage) && app.shownOffer === usageOffer() && usageLine.isConnected) usageLine.textContent = usageText();
   else renderFooter();
 }
 
 const usageLine = h('div', {});
 
+// Bytes as the footer writes them: B, KiB, or MiB with one decimal where it has one.
+function size(b) {
+  if (b >= 1023.5 * 1024) return `${Number((b / (1 << 20)).toFixed(1))} MiB`;
+  if (b >= 1024) return `${Math.round(b / 1024)} KiB`;
+  return `${b} B`;
+}
+
 function usageText() {
   const u = app.usage;
-  const size = (b) => (b >= 1 << 20 ? `${(b / (1 << 20)).toFixed(1)} MiB` : b >= 1024 ? `${Math.round(b / 1024)} KiB` : `${b} B`);
-  // The app's own count of Freedom's (queue.mjs): reads in flight count at their cap.
-  return `This minute: ${u.requests} of ${u.budget.requests} reads and about ${size(u.bytes)} of ${size(u.budget.bytes)} used.`;
+  // The app's own count of Freedom's (queue.mjs): reads in flight count at their cap. A
+  // count from before a smaller budget (a site disconnected) is shown as the whole of it.
+  const r = Math.min(u.requests, u.budget.requests);
+  const b = Math.min(u.bytes, u.budget.bytes);
+  return `This minute: ${r} of ${u.budget.requests} reads and about ${size(b)} of ${size(u.budget.bytes)} used.`;
 }
 
 // While unconnected, once half of a minute's share is used and no wait is shown (it has its
@@ -280,7 +288,8 @@ function renderFooter() {
     usageLine.textContent = usageText();
     footer.append(usageLine);
   }
-  if (usageOffer()) {
+  app.shownOffer = usageOffer();
+  if (app.shownOffer) {
     const { connected: c, unconnected: n } = FREEDOM_BUDGET;
     footer.append(h('div', {}, `Pages load faster when this site is connected in Freedom: ${c.requests / n.requests} times the reads and ${c.bytes / n.bytes} times the data a minute. `, connectButton()));
   }
@@ -299,8 +308,7 @@ function renderFooter() {
  * (*Freedom Browser*). The button asks Freedom to connect this origin; Freedom prompts.
  */
 function budgetText({ requests, bytes, windowMs }) {
-  const size = bytes >= 1 << 20 ? `${bytes / (1 << 20)} MiB` : `${bytes / 1024} KiB`;
-  return `${requests} reads and ${size} a ${windowMs === 60_000 ? 'minute' : `${windowMs / 1000} s`}`;
+  return `${requests} reads and ${size(bytes)} a ${windowMs === 60_000 ? 'minute' : `${windowMs / 1000} s`}`;
 }
 
 let connecting = null; // the connect in flight, shared by every button

@@ -260,6 +260,12 @@ test('the queue tells what a window used', async () => {
   now += 50;
   assert.equal(q.usage().requests, 0, 'nothing once the window ended');
   assert.equal(new ReadQueue().usage(), null);
+  // A new budget, and a window the node says is spent, are told at once.
+  const n = told;
+  q.setBudget({ requests: 20, bytes: 2000, windowMs: 50 });
+  q.spent();
+  assert.equal(told, n + 2);
+  assert.equal(q.usage().requests, 20);
 });
 
 test('a budgeted read gives back what the node did not count', async () => {
