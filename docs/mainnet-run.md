@@ -1,0 +1,63 @@
+# The explorer on Swarm mainnet (M9)
+
+Started 2026-12-06 on the owner's go-ahead, from the nuc. This records what runs, what it
+publishes and which batches it stamps with (`.claude/agent/postage.md`, rule 3).
+
+## What is published
+
+| | |
+|---|---|
+| Owner key | `0xf234bf24d08b794704a2ef11d60ffe967a904d16` (`~/eth2swarm-mainnet/key` on the nuc, mode 600) |
+| Window | from block 26,570,380, the first block of beacon period 1930; follows the finalized chain, no end set (owner: follow as long as the batches are funded) |
+| lc1 | anchored at period 1929's first slot (root `0x5bd86b4d…69a9`), so it writes period 1930's bootstrap; the app's anchor is period 1930, root `0x53b26278…2c18` |
+| Head | `ethswarm head`, optimistic and tip records under the same key |
+| state1 | the base at block 26,573,507 (state root `0xe88861ad…6cfd`), nibble 0 only (`state1-select --nibble 0`), 593,463 records |
+| App | ENS `ethOnSwarm.eth` → the feed manifest `8a7201176f051d2cbb84ab7eccf4d940c9d4b13949fe7fba9f14dd0360e0b251` (topic `eth2swarm-webapp`, the owner key); each release updates the feed |
+
+Contenthash: `0xe40101fa011b20` followed by the feed manifest (EIP-1577: Swarm, manifest, keccak-256).
+
+## Batches (all immutable, bought by the owner)
+
+| Index | Batch | Depth | Lifetime at purchase |
+|---|---|---|---|
+| webapp and its feed | `e011be99da6843a86b1d3d3d7ba568ed600fd1781c020b91b92df2ab986cd759` | 18 | 14 days |
+| lc1 | `f372e245cd3f8bcb62273a97e6bdaadf8cb380c86af585c7cfe520708c43e094` | 19 | 14 days |
+| blocks1 | `fcf80226297f34c919f464a7908ae3ab4a3c265e57bd2ed787e463bd0b078871` | 23 | 14 days |
+| tx1 | `39afb52bb1fb00fdca9a947699e10d0ea082967346e3f0941e450df0ef903e1a` | 20 | 14 days |
+| addr1 | `2bdaae500511be0f9208fe39d7660ae96c1f974941c7cf5713de68eb10866844` | 21 | 14 days |
+| head | `63e65b3af48109b10d94409463101f76c21bac0c4455bdc54c0f232a78026402` | 22 | 5 days |
+| state1 nibble 0 | `e738451d4dfea6eada462bc9d2bdf63b94e91ea6c749dc8b7bdfeb9cdd5da301` | 22 | 14 days |
+
+Depths from `ethswarm stamps plan` on the export of the first 3,096 blocks (blocks1:
+242,086 chunks, fullest bucket 46), with room for the window to grow; blocks1's batch is
+expected to fill in about ten days of following. The head batch takes each block's body
+and receipts once more, about 0.53 M chunks a day.
+
+## What runs (user units on the nuc, `scripts/mainnet/systemd/`)
+
+- `e2s-mainnet-follow`: `scripts/mainnet-week.sh export`, `follow --out` from the nuc's
+  Erigon (addr1 with `--traces`) and zbox's Nimbus; resumes from its state directory.
+- `e2s-mainnet-lc1-upload`, `e2s-mainnet-upload`: `scripts/mainnet/upload-loop.sh`, which
+  runs `addr-upload` every 30 s (resuming from each export's `uploaded.json`) and logs each
+  batch's fill and remaining days, with `WARN` above 70 % or under 3 days.
+- `e2s-mainnet-head`: `scripts/mainnet/run-head.sh`, blocks from zbox's geth (the nuc's
+  Erigon stalled under IO load), beacon updates from zbox's Nimbus; `e2s-mainnet-head-watch`
+  restarts it after 3 minutes without a published slot.
+- `e2s-mainnet-state1` (one-shot, finished 2026-12-07): `state1-upload` of the nibble.
+- The state1 dump ran on zbox through `scripts/mainnet/state1-dump-zbox.sh` (sudo, geth
+  stopped for about 40 minutes).
+- A release: `scripts/mainnet/publish-webapp.sh` builds with `explorer/configs/mainnet.json`,
+  uploads on the webapp batch and updates the feed.
+
+Bee (`bee-mainnet`) reads Gnosis from the nuc's Gnosis Erigon since 2026-12-07, when zbox
+was offline. Everything above depends on zbox's Nimbus for beacon data; after that outage
+the follower and the head publisher recovered by themselves once zbox's Nimbus and geth had
+caught up.
+
+## Known issues
+
+- Feed-resolved files carry no cache headers: after a release, a browser that loaded the
+  previous one may combine an old `worker.mjs` with the new `main.mjs` and hang at
+  "Connecting…" until a hard reload. The app needs versioned module URLs.
+- Whether these jobs meet `.claude/agent/long-jobs.md` is not checked here; each resumes
+  from its own record (the follower's state, `uploaded.json`, `head.json`, `upload.json`).

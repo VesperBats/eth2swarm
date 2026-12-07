@@ -1,0 +1,9 @@
+[Unit]
+Description=eth2swarm explorer on Swarm mainnet: blocks1, tx1, addr1 uploads every 30 seconds
+[Service]
+ExecStart=/home/biafra/eth2swarm-mainnet/upload-loop.sh blocks1 tx1 addr1
+Restart=always
+RestartSec=60
+Nice=5
+[Install]
+WantedBy=default.target
