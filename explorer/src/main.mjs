@@ -157,6 +157,8 @@ async function recheckFreedom() {
 /** Shows what reads used of Freedom's window, until the window ends. */
 function showUsage({ requests, bytes, budget, msLeft }) {
   clearTimeout(app.usageTimer);
+  const before = usageOffer();
+  const had = Boolean(app.usage);
   app.usage = msLeft > 0 ? { requests, bytes, budget } : null;
   if (app.usage) {
     app.usageTimer = setTimeout(() => {
@@ -164,7 +166,27 @@ function showUsage({ requests, bytes, budget, msLeft }) {
       renderFooter();
     }, msLeft);
   }
-  renderFooter();
+  // The line changes in place; the footer (and a Connect button in it) is rebuilt only
+  // when what it shows besides changes, so a button being pressed is not replaced.
+  if (had === Boolean(app.usage) && before === usageOffer() && usageLine.isConnected) usageLine.textContent = usageText();
+  else renderFooter();
+}
+
+const usageLine = h('div', {});
+
+function usageText() {
+  const u = app.usage;
+  const size = (b) => (b >= 1 << 20 ? `${(b / (1 << 20)).toFixed(1)} MiB` : b >= 1024 ? `${Math.round(b / 1024)} KiB` : `${b} B`);
+  // The app's own count of Freedom's (queue.mjs): reads in flight count at their cap.
+  return `This minute: ${u.requests} of ${u.budget.requests} reads and about ${size(u.bytes)} of ${size(u.budget.bytes)} used.`;
+}
+
+// While unconnected, once half of a minute's share is used and no wait is shown (it has its
+// own button): the larger budget is a click away (Freedom asks the user).
+function usageOffer() {
+  const u = app.node?.kind === 'freedom' ? app.usage : null;
+  const busy = u && (u.requests >= u.budget.requests / 2 || u.bytes >= u.budget.bytes / 2);
+  return Boolean(busy && app.budgetLeft <= 0 && !app.freedomConnected && !app.freedomDeclined);
 }
 
 /** Shows reads waiting `ms` for Freedom's budget window (0: none waiting). */
@@ -254,18 +276,13 @@ function renderFooter() {
         ? ` Freedom did not say whether this site is connected: reading on ${budgetText(FREEDOM_BUDGET.unconnected)}.`
         : ` This site is not connected in Freedom: ${budgetText(FREEDOM_BUDGET.unconnected)}.`);
   }
-  const u = app.node.kind === 'freedom' ? app.usage : null;
-  if (u) {
-    // Freedom counts per site and minute; this is the app's own count of it (queue.mjs).
-    const size = (b) => (b >= 1 << 20 ? `${(b / (1 << 20)).toFixed(1)} MiB` : `${Math.round(b / 1024)} KiB`);
-    footer.append(h('div', {}, `This minute: ${u.requests} of ${u.budget.requests} reads and ${size(u.bytes)} of ${size(u.budget.bytes)} used.`));
+  if (app.node.kind === 'freedom' && app.usage) {
+    usageLine.textContent = usageText();
+    footer.append(usageLine);
   }
-  // While unconnected, once half of a minute's share is used: the larger budget is a click
-  // away (Freedom asks the user). Shown with the wait below otherwise.
-  const busy = u && (u.requests >= u.budget.requests / 2 || u.bytes >= u.budget.bytes / 2);
-  if (busy && app.budgetLeft <= 0 && !app.freedomConnected && !app.freedomDeclined) {
-    const more = Math.round(FREEDOM_BUDGET.connected.bytes / FREEDOM_BUDGET.unconnected.bytes);
-    footer.append(h('div', {}, `Pages load faster when this site is connected in Freedom: ${more} times as much a minute. `, connectButton()));
+  if (usageOffer()) {
+    const { connected: c, unconnected: n } = FREEDOM_BUDGET;
+    footer.append(h('div', {}, `Pages load faster when this site is connected in Freedom: ${c.requests / n.requests} times the reads and ${c.bytes / n.bytes} times the data a minute. `, connectButton()));
   }
   if (app.budgetLeft > 0) {
     // Freedom's own limit per site, not a Swarm one: the reads wait for its next minute

@@ -105,6 +105,7 @@ export class ReadQueue {
     this.budget = budget;
     clearTimeout(this.timer);
     this.timer = null;
+    this.onUse();
     this.#pump();
   }
 
@@ -158,6 +159,7 @@ export class ReadQueue {
     // node's is the one that is spent, so a fresh window starts now, full.
     if (!this.window || now >= this.window.start + this.budget.windowMs) this.window = { start: now, requests: 0, bytes: 0 };
     this.window.requests = this.budget.requests;
+    this.onUse();
     this.#pump();
   }
 
