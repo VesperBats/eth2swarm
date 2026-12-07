@@ -22,7 +22,17 @@ import { Blocks1 } from '../wasm/blocks1.mjs';
 
 // One queue for the worker's life: its limits hold over every node, and Freedom's window
 // is remembered across node changes (setBudget).
-const queue = new ReadQueue({ onWait: (ms) => event('budget', { msLeft: ms }) });
+const queue = new ReadQueue({ onWait: (ms) => event('budget', { msLeft: ms }), onUse: () => usageSoon() });
+
+// What the reads used of Freedom's window, for the footer: at most once a second.
+let usageTimer = null;
+function usageSoon() {
+  usageTimer ??= setTimeout(() => {
+    usageTimer = null;
+    const u = queue.usage();
+    if (u) event('usage', u);
+  }, 1000);
+}
 // `anchors()`'s last answer, for the node it was read from.
 let anchorsSeen = null;
 

@@ -247,6 +247,21 @@ test('the queue keeps to a budget window', async () => {
   assert.deepEqual(late, [now]);
 });
 
+test('the queue tells what a window used', async () => {
+  let now = 1000;
+  let told = 0;
+  const q = new ReadQueue({ budget: { requests: 10, bytes: 1000, windowMs: 50 }, now: () => now, onUse: () => told++ });
+  assert.deepEqual(q.usage(), { requests: 0, bytes: 0, budget: q.budget, msLeft: 0 });
+  await q.run(300, async () => 'x', { budgeted: true, used: () => 100 });
+  assert.deepEqual(q.usage(), { requests: 1, bytes: 100, budget: q.budget, msLeft: 50 });
+  assert.equal(told, 2, 'charged, then given back');
+  await q.run(10, async () => 'bee');
+  assert.equal(told, 2, 'a read outside the budget is not counted');
+  now += 50;
+  assert.equal(q.usage().requests, 0, 'nothing once the window ended');
+  assert.equal(new ReadQueue().usage(), null);
+});
+
 test('a budgeted read gives back what the node did not count', async () => {
   let now = 1000;
   const q = new ReadQueue({ budget: { requests: 100, bytes: 1000, windowMs: 50 }, now: () => now });

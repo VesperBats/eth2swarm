@@ -69,7 +69,9 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   creation: `needsReceipts`), so a sender's or recipient's history reads bodies alone. The
   queue counts what Freedom counts (a chunk's payload, nothing for a chunk not found) and
   gives back the rest of what it reserved; the footer says a wait is Freedom's limit per
-  site and that the page waits for it. Measured on mainnet, read the way Freedom counts:
+  site and that the page waits for it, shows what this minute used of it, and, while the
+  site is not connected and half a minute's share is used, offers Freedom's Connect for
+  the larger budget (the owner's request, same day). Measured on mainnet, read the way Freedom counts:
   in the PR.
 - **Cache busting** (same day): `build.sh` stamps every module, wasm and style URL with the
   build's hash (`?v=`), so a browser that kept an earlier release's files (a feed serves

@@ -67,7 +67,8 @@ export async function readCapped(response, cap) {
  * never puts a Bee read under Freedom's budget. A budgeted read that would cross it waits
  * for the next window; one whose cap alone is over it is refused with `TooLarge`, when it
  * joins or, if the budget changed meanwhile, when it reaches the head of the queue. `onWait(ms)` is told when reads wait for a
- * window, with the milliseconds left in it.
+ * window, with the milliseconds left in it; `onUse()` when what the window used changes
+ * (`usage()`).
  */
 export class ReadQueue {
   constructor({
@@ -76,12 +77,14 @@ export class ReadQueue {
     budget = null,
     now = () => Date.now(),
     onWait = () => {},
+    onUse = () => {},
   } = {}) {
     this.maxInFlight = maxInFlight;
     this.maxBytes = maxBytes;
     this.budget = budget;
     this.now = now;
     this.onWait = onWait;
+    this.onUse = onUse;
     this.waiting = [];
     this.inFlight = 0;
     this.bytesInFlight = 0;
@@ -128,6 +131,17 @@ export class ReadQueue {
   /** Milliseconds reads still wait for the budget window to end (0 when none wait for it). */
   waitLeft() {
     return this.timer ? Math.max(0, this.timerAt - this.now()) : 0;
+  }
+
+  /**
+   * What the budgeted reads used of the current window: `{requests, bytes, budget, msLeft}`
+   * (nothing used once the window has ended), or null without a budget.
+   */
+  usage() {
+    if (!this.budget) return null;
+    const msLeft = this.windowLeft();
+    const w = msLeft > 0 ? this.window : null;
+    return { requests: w?.requests ?? 0, bytes: w?.bytes ?? 0, budget: this.budget, msLeft };
   }
 
   /** Milliseconds until the current budget window ends (0 without a budget or a window). */
@@ -184,6 +198,7 @@ export class ReadQueue {
     const back = cap - Math.max(0, Number(used) || 0);
     if (!(back > 0) || window !== this.window) return;
     window.bytes = Math.max(0, window.bytes - back);
+    this.onUse();
     this.#pump();
   }
 
@@ -199,6 +214,7 @@ export class ReadQueue {
     if (this.window.requests + 1 <= requests && this.window.bytes + cap <= bytes) {
       this.window.requests++;
       this.window.bytes += cap;
+      this.onUse();
       return true;
     }
     const left = this.window.start + windowMs - now;
