@@ -404,11 +404,20 @@ export function cachedSource(src, { e2s, cache, owners }) {
     }
     return hit;
   };
-  // Signed by one of the owners. Every owner is tried; the module failing for one (other
-  // than a failed check) is thrown only if no owner verified it.
+  // Signed by one of the owners. The owner whose address for the SOC's identifier is `a`
+  // is tried (one signature recovery); the module failing (other than a failed check) is
+  // thrown only if none verified it.
   const socCheck = (a) => (raw) => {
     let failure = null;
-    for (const o of signers) {
+    const id = raw.length >= 32 ? raw.subarray(0, 32) : null;
+    const mine = id ? signers.filter((o) => {
+      try {
+        return hex32(e2s.socAddress(id, o)) === a;
+      } catch {
+        return true;
+      }
+    }) : signers;
+    for (const o of mine) {
       try {
         e2s.verifySoc(raw, a, o);
         return true;

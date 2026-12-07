@@ -16,6 +16,8 @@ const verifyError = () => Object.assign(new Error('does not check'), { name: 'Ve
 // A "module" whose checks are: a SOC's first byte names its owner's first byte, a chunk's
 // and a file's first byte its address's.
 const e2s = {
+  // An owner's address for any identifier is the owner's first byte, repeated.
+  socAddress: (id, owner) => new Uint8Array(32).fill(parseInt(owner.slice(2, 4), 16)),
   verifySoc(raw, address, owner) {
     if (raw[0] !== parseInt(owner.slice(2, 4), 16) || raw[1] !== parseInt(address.slice(0, 2), 16)) throw verifyError();
     return raw.slice(2);
