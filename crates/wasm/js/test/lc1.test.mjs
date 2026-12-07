@@ -109,7 +109,9 @@ test('a Bee reference, and a chunk checked under it', () => {
 });
 
 test('a first visit walks from the anchor to the newest finality record', async () => {
-  const r = await sync(e2s, source(), opts);
+  const starts = [];
+  const r = await sync(e2s, source(), { ...opts, onStart: (...a) => starts.push(a) });
+  assert.deepEqual(starts, [['anchor', 1925]], 'onStart hears the start once, before the reads');
   assert.equal(r.from, 'anchor');
   assert.equal(r.behind, false);
   assert.equal(r.finality.epoch, finalityEpoch);
@@ -129,7 +131,9 @@ test('a returning visit starts from its saved state and reads only what is new',
   first.client.drop();
   // Without the bootstrap and the period updates: the saved state does not need them.
   const drop = [address(KIND.bootstrap, 1925), address(KIND.update, 1925), address(KIND.update, 1926)];
-  const r = await sync(e2s, source({ drop }), { ...opts, saved });
+  const starts = [];
+  const r = await sync(e2s, source({ drop }), { ...opts, saved, onStart: (...a) => starts.push(a) });
+  assert.deepEqual(starts, [['saved', 1927]]);
   assert.equal(r.from, 'saved');
   assert.equal(r.state.finalizedRoot, ROOT_1927);
   r.client.drop();

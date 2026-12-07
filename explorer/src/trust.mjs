@@ -30,6 +30,10 @@ export { Stale };
 // may pass); a Stale anchor, which cannot change within the epoch, for the whole epoch.
 export const RETRY_AFTER_S = 60;
 
+// Numbers the syncs of every light client in this worker, so a sync's end is told apart
+// from a newer one's start (`onSync`).
+let syncIds = 0;
+
 // The anchor a stored state descends from: a state synced from another one (an earlier
 // release's) is not used, so a release that moves off a checkpoint does move off it.
 const anchorId = (a) => `${a.period}:${a.root}`;
@@ -40,7 +44,7 @@ const anchorId = (a) => `${a.period}:${a.root}`;
  * synced from a session anchor is not stored.
  */
 export class Trust {
-  constructor(e2s, src, { chainId, owner, anchor, store, sessionAnchor = false }) {
+  constructor(e2s, src, { chainId, owner, anchor, store, sessionAnchor = false, onSync = null }) {
     this.e2s = e2s;
     this.src = src;
     this.chainId = chainId;
@@ -55,6 +59,7 @@ export class Trust {
     this.pending = null;
     this.failed = null; // {epoch, error, until}: a failed sync, not tried again in its epoch until `until`
     this.disposed = false;
+    this.onSync = onSync; // told where each sync starts, `{id, from: 'held' | 'saved' | 'anchor', period}`, and `{id, end: true}` when it ends
   }
 
   /** Drops the light client; a sync still running drops its own result. */
@@ -140,7 +145,23 @@ export class Trust {
       }
     }
     if (this.disposed) return;
-    const r = await sync(this.e2s, this.#guarded(src), { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now });
+    // Where the sync starts, as lc1's `sync` picks it (a stored state past the bound starts
+    // from the anchor): only a loading line, so a listener's failure is not the sync's.
+    const id = ++syncIds;
+    const tell = (x) => {
+      try {
+        this.onSync?.({ id, ...x });
+      } catch {
+        // only a loading line
+      }
+    };
+    const onStart = (from, period) => tell({ from: from === 'saved' && before ? 'held' : from, period });
+    let r;
+    try {
+      r = await sync(this.e2s, this.#guarded(src), { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now, onStart });
+    } finally {
+      tell({ end: true });
+    }
     if (this.disposed) {
       r.client.drop();
       return;

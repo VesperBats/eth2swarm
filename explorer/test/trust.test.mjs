@@ -71,8 +71,12 @@ const anchor = { period: 1925, root: ROOT_1925 };
 test('a first visit syncs from the anchor and stores the state; the same epoch reads nothing', async () => {
   const store = memoryStore();
   const reads = [];
-  const t = new Trust(e2s, source(reads), { chainId: 1, owner, anchor, store });
+  const told = [];
+  const t = new Trust(e2s, source(reads), { chainId: 1, owner, anchor, store, onSync: (x) => told.push(x) });
   const a = await t.refresh(now);
+  assert.equal(told.length, 2);
+  assert.deepEqual(told.map(({ id, ...x }) => x), [{ from: 'anchor', period: 1925 }, { end: true }]);
+  assert.equal(told[0].id, told[1].id, 'a start and its end share an id');
   assert.equal(a.from, 'anchor');
   assert.equal(a.behind, false);
   assert.equal(a.state.finalizedRoot, ROOT_1927);
@@ -87,6 +91,8 @@ test('a first visit syncs from the anchor and stores the state; the same epoch r
 
   // The next epoch carries on from the client in memory and still says where it started.
   const d = await t.refresh(now + 32 * 12);
+  assert.deepEqual(told.slice(2).map(({ id, ...x }) => x), [{ from: 'held', period: 1927 }, { end: true }], 'the next epoch is told as carried on');
+  assert.ok(told[2].id > told[0].id);
   assert.equal(d.from, 'anchor');
   assert.equal(d.epoch, a.epoch + 1);
   t.dispose();

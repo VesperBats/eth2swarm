@@ -87,7 +87,8 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 |---|---|
 | `explorer/index.html`, `style.css` | The page and the trust config (`<script id="e2s-config">`). |
 | `explorer/src/main.mjs` | Main thread: routing, rendering, settings, the data-node choice, Freedom's `window.swarm` bridge. |
-| `explorer/src/worker.mjs` | The worker: the wasm module, the read queue, every read. The page gets verified values only, but for the upload progress of a page that waits, which it marks as a guess. |
+| `explorer/src/worker.mjs` | The worker: the wasm module, the read queue, every read. The page gets verified values only, but for the upload progress of a page that waits, which it marks as a guess. It also sends the page `activity` events (counts of the chunks read, from the node or this browser, for the loading steps) and `sync` events (where a light client sync starts, and that it ended). |
+| `explorer/src/loading.mjs` | The loading steps a reading page shows in place of a bare line: the data node and the verifier on the first load, then the light client and the page's own reads, each with its time, its reads and the newest chunk address. A page that fails keeps the steps it showed, ending at the one that stopped. |
 | `explorer/src/routes.mjs` | Parses and builds hash routes, classifies the search box. |
 | `explorer/src/node.mjs` | Which data node to try, in the plan's order; URL and mixed-content checks. |
 | `explorer/src/queue.mjs` | The read queue: 16 in flight, answers capped while they stream, 64 MiB reserved at most, Freedom's per-minute budget (a read reserves its cap and gives back what Freedom did not count). |

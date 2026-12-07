@@ -11,6 +11,7 @@ import { FREEDOM_BUDGET } from './queue.mjs';
 import { absent } from './release.mjs';
 import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
+import { steps } from './loading.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH } from './format.mjs';
 
 const app = {
@@ -46,6 +47,11 @@ const app = {
   budgetTimer: null,
   ready: false,
   error: null,
+  activity: { reads: 0, net: 0, bytes: 0, last: null }, // the worker's newest read counters (loading.mjs)
+  watchers: new Set(), // the loading steps shown, told of each new `activity`
+  synced: null, // where the light client's newest sync started (the worker's `sync` event)
+  syncing: false, // a light client sync is running: the newest one started (`synced.id`) has not ended
+  boot: null, // the start's loading steps, which the first page's steps carry on
 };
 
 const view = document.getElementById('view');
@@ -137,6 +143,18 @@ function onWorkerMessage(event) {
     app.calls.delete(m.id);
     if (m.ok) c.resolve(m.value);
     else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name, progress: m.error.progress ?? null }));
+  } else if (m?.type === 'event' && m.name === 'activity') {
+    app.activity = { reads: m.reads, net: m.net, bytes: m.bytes, last: m.last };
+    for (const fn of app.watchers) fn(app.activity);
+  } else if (m?.type === 'event' && m.name === 'sync') {
+    // The end of an older sync (one replaced by a checkpoint) leaves a newer one running.
+    if (m.end) {
+      if (m.id === app.synced?.id) app.syncing = false;
+    } else {
+      app.syncing = true;
+      app.synced = { id: m.id, from: m.from, period: m.period };
+    }
+    for (const fn of app.watchers) fn(app.activity);
   } else if (m?.type === 'event' && m.name === 'usage') {
     showUsage(m);
   } else if (m?.type === 'event' && m.name === 'budget') {
@@ -580,7 +598,7 @@ function anchorSettings() {
 // The address's balance from state1, filled in when it is read (docs/wasm-readers.md,
 // *state1*): at the base's block, proved against that block's verified header.
 function balanceLine(address) {
-  const el = h('p', { class: 'muted' }, 'Reading the balance…');
+  const el = h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the balance from state1 and proving it against the block\'s state root…');
   (async () => {
     let b;
     try {
@@ -671,7 +689,9 @@ function lightClientLine(t) {
 // the page is shown and visible.
 const SLOT_MS = 12_000;
 function headSection() {
-  const el = h('section', { class: 'head' }, h('h2', {}, 'Head, not finalized'), h('p', { class: 'todo' }, 'Reading the head…'));
+  const el = h('section', { class: 'head' }, h('h2', {}, 'Head, not finalized'),
+    h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the head blocks the sync committee signed…'),
+    skeletonTable(6, 4));
   // One fill at a time, unless one hangs for more than a few slots; then one more at most.
   // A fill draws unless a fill started after it has drawn already.
   const running = new Map(); // fill → when it started
@@ -727,6 +747,12 @@ function headSection() {
   return el;
 }
 
+// Grey bars where a table's rows will be, while they are read.
+function skeletonTable(columns, rows) {
+  return h('table', { class: 'skeleton', 'aria-hidden': 'true' }, h('tbody', {},
+    Array.from({ length: rows }, () => h('tr', {}, Array.from({ length: columns }, () => h('td', {}, h('span', { class: 'bar' })))))));
+}
+
 const shownKey = (t) => `${t.epoch}:${t.state.finalizedSlot}:${t.refreshError?.message ?? ''}`;
 
 function table(head, rows) {
@@ -775,7 +801,7 @@ function verifyRows(address, rows, mine) {
   const want = (x) => {
     if (done.has(x)) return;
     done.add(x);
-    x.status.textContent = 'checking…';
+    x.status.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }), 'checking…');
     due.push(x);
     due.sort((a, b) => rows.indexOf(a) - rows.indexOf(b));
     pump();
@@ -1019,26 +1045,121 @@ function safePrompts(route) {
   }
 }
 
+// ---- Loading steps (loading.mjs) ----
+
+function newSteps() {
+  return steps({
+    activity: () => app.activity,
+    watch: (fn) => {
+      app.watchers.add(fn);
+      return () => app.watchers.delete(fn);
+    },
+  });
+}
+
+// What each reading page waits for after the light client: its own reads.
+const PLAN = {
+  home: () => ['Newest blocks', 'blocks1 headers, each linked by its parent hash down from the finalized block'],
+  block: (r) => [`Block ${count(r.number)}`, "its header and body from blocks1, checked against the light client's block and the header's roots"],
+  tx: (r) => ['Transaction', r.hint
+    ? "its block and position from the link (tx1's index if they do not hold it); the block and its receipt are checked against the light client"
+    : "tx1's index names its block; the block and its receipt are checked against the light client"],
+  address: () => ['Appearances', "addr1's index, read at once; each row is then checked against its block"],
+};
+
+// The light client's step: where the sync running started, once the worker says. A sync
+// started before the step (by the start, or the head's refresh) counts too: the light
+// client's answer waits for the sync of its epoch that is running.
+function lightClientStep(loader) {
+  const step = loader.add('Light client', 'checking the sync committee signatures up to the newest finalized block');
+  let ran = false; // a sync ran while this step was up
+  const say = () => {
+    const s = app.synced;
+    if (!app.syncing || !s) return;
+    ran = true;
+    step.detail(s.from === 'anchor' ? `from the anchor of period ${s.period}: its bootstrap, then the committee updates and the newest finality record`
+      : s.from === 'saved' ? `resuming from the state kept in this browser${s.period === null ? '' : ` (period ${s.period})`}, up to the newest finality record`
+        : 'bringing it forward to the newest finality record');
+  };
+  say();
+  app.watchers.add(say);
+  return { step, stop: () => app.watchers.delete(say), fresh: () => ran };
+}
+
+/**
+ * Runs a reading page as steps in `loader`: the light client, then the page's own read.
+ * Both start at once, as before these steps: concurrent callers share one sync, so nothing
+ * is read twice, and a page the worker answers from memory does not wait for the light
+ * client. The light client's step ends with its answer; its failure is the page's to
+ * explain, so the page reads on. The page's reads made meanwhile count on the light
+ * client's meter (the counts are approximate, worker.mjs `counted`).
+ */
+async function readSteps(loader, route, seq) {
+  const lc = lightClientStep(loader);
+  const [what, how] = PLAN[route.page](route);
+  const page = loader.add(what, how);
+  lc.step.start();
+  const read = pages[route.page](route, seq);
+  read.catch(() => {}); // awaited below; not an unhandled rejection meanwhile
+  try {
+    const t = await trusted();
+    const s = t.state;
+    const at = s.blockNumber === null ? 'in sync' : `block ${count(s.blockNumber)} finalized`;
+    if (t.refreshError) {
+      // Usable, but older: said as the home page says it (`lightClientLine`).
+      const why = explain(Object.assign(new Error(t.refreshError.message), { name: t.refreshError.name })).message;
+      lc.step.detail(`could not refresh: ${why.replace(/\.?$/, '.')} This is the block verified an epoch or more ago.`);
+      lc.step.done(`${at}, an earlier epoch's`);
+    } else {
+      if (!lc.fresh()) lc.step.detail('verified earlier in this epoch: nothing newer to check before the next finality record');
+      lc.step.done(at);
+    }
+  } catch {
+    lc.step.fail('not in sync');
+  } finally {
+    lc.stop();
+  }
+  page.start();
+  const content = await read;
+  page.done();
+  return content;
+}
+
 let renderSeq = 0;
 async function render() {
   const seq = ++renderSeq;
   const route = parseRoute(location.hash);
   let content;
   let prompts = [];
+  // The steps of the start, carried on by the first page that reads; else a page's own.
+  // (Taken once the start is over: a render before that draws nothing.)
+  // While the start's error stands, its steps stay for every render that shows it.
+  let loader = app.ready || app.error ? app.boot : null;
+  if (loader && !app.error) app.boot = null;
+  // A frozen list (an error's, kept) takes no new steps: a page that reads gets its own.
+  if (loader?.frozen && !app.error) loader = null;
   try {
     if (app.error) throw app.error;
     if (!app.ready) return; // start() renders once the worker is up
     if (route.error) content = pages.notfound(route);
+    else if (!PLAN[route.page]) content = await pages[route.page](route, seq);
     else {
       // A page that reads (the light client first) may take a while: after a moment the
-      // link prompts and a line saying so are shown, unless this redraws the same page.
-      const wait = app.drawn === location.hash ? null : setTimeout(() => {
-        if (seq !== renderSeq) return;
+      // link prompts and its loading steps are shown, unless this redraws the same page.
+      // The start's steps are on the page already and carry on.
+      loader ??= app.drawn === location.hash ? null : newSteps();
+      const show = () => {
+        if (seq !== renderSeq || !loader) return;
+        // The start's steps are up already: the link prompts go above them.
+        if (loader.el.isConnected) return void view.prepend(...safePrompts(route));
         clear(view);
-        view.append(...safePrompts(route), h('p', { class: 'muted' }, 'Reading and verifying…'));
-      }, 150);
+        // The page drawn is gone: going back to it while this reads shows its own steps.
+        app.drawn = null;
+        view.append(...safePrompts(route), loader.el);
+      };
+      const wait = setTimeout(show, 150);
       try {
-        content = await pages[route.page](route, seq);
+        content = loader ? await readSteps(loader, route, seq) : await pages[route.page](route, seq);
       } finally {
         clearTimeout(wait);
       }
@@ -1047,8 +1168,17 @@ async function render() {
     prompts = safePrompts(route);
   } catch (e) {
     content = [h('h1', {}, e?.name === 'VerifyError' ? 'Verification failed' : 'Something went wrong'), h('p', { class: 'warn' }, String(e?.message ?? e))];
+    // Steps that were shown stay below the message, ending at the one that failed.
+    // A superseded render's list is marked too, but not drawn: the view is the newer page's.
+    if (loader?.el.isConnected) {
+      loader.failActive(e?.name === 'VerifyError' ? 'did not verify' : 'stopped');
+      loader.el.classList.add('stopped');
+      if (seq === renderSeq) content.push(loader.el);
+    }
     // A link's `node=` is the way off a node that fails: its prompt stays.
     if (app.ready && !app.error) prompts = safePrompts(route);
+  } finally {
+    loader?.freeze();
   }
   if (seq !== renderSeq) return; // a newer navigation won
   // Every page drawn lets go of the last address page's row observer; an address page
@@ -1098,6 +1228,15 @@ async function start() {
   }
   document.getElementById('search').addEventListener('submit', onSearch);
   window.addEventListener('hashchange', render);
+  // The start's own steps, shown at once in place of index.html's line; the first page
+  // that reads carries them on (`render`).
+  const boot = newSteps();
+  const nodeStep = boot.add('Data node', 'choosing the Swarm node to read from');
+  const verifier = boot.add('Verifier', 'the wasm module that checks every chunk, and this browser\'s stores');
+  app.boot = boot;
+  clear(view);
+  view.append(boot.el);
+  nodeStep.start();
   try {
     app.workerUrl = new URL('./worker.mjs', import.meta.url);
     app.worker = new Worker(app.workerUrl, { type: 'module' });
@@ -1111,9 +1250,12 @@ async function start() {
       app.freedomConnected = said === true;
       app.freedomUnknown = said === null;
     }
+    nodeStep.done(node.kind === 'freedom' ? 'Freedom Browser' : node.url);
+    verifier.start();
     const r = await call('init', { config: app.config, node: node.kind === 'freedom' ? { ...node, connected: app.freedomConnected } : node, shared: sharedOrigin(location) });
     app.chain = r.chain;
     app.node = { ...node, name: r.node.name };
+    verifier.done();
     app.persistent = r.persistent;
     // A checkpoint set in the settings and kept in this browser.
     const kept = rememberedAnchor();
