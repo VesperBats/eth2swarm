@@ -6,15 +6,19 @@ docs/state-on-swarm.md and docs/explorer-state-options.md; the inputs are the co
 below, so a later measurement replaces one line. Prints, per scenario, the chunks written a
 day, the chunks stored at steady state, and xBZZ per 14 days and per 30 days.
 
+Uploads: as the address index, every block's own level-0 slice and, at a boundary, only
+the one merged slice the cover gains (a block is uploaded in about half of the levels).
+
 Batches: the base and every slice of level 14 and up on a batch of its own, sized from its
 staged chunks (one whole depth, or two batches with --two-batches); the version records,
-crowns and slices of levels 0 to 13 on a stream of batches that fill to 90 % and then
-live as long as their longest-lived chunk. Each scenario is shown with a new stream batch
-at most daily and at most weekly (the owner buys each one), and with three streams for
-everything instead (fewer purchases). Full state is modelled on two uploading nodes: its
-writes alone exceed one.
+crowns and slices of levels 0 to 13 on a stream of batches that fill until the sink's
+--max-fill 0.9 stops them (which keeps at least 16 chunks free in a bucket) and then live
+as long as their longest-lived chunk. Each scenario is shown with a new stream batch at
+most daily and at most weekly (the owner buys each one), and with three streams for
+everything instead (fewer purchases). Every batch lives its modelled need plus
+--grace-days, the only slack for a stopped publisher, a late purchase or a price rise.
 
-Usage: scripts/state1-cost.py [--price PLUR_PER_CHUNK_PER_GNOSIS_BLOCK] [--two-batches]
+Usage: scripts/state1-cost.py [--price PLUR] [--grace-days D] [--upload-rate R] [--two-batches]
 """
 
 import argparse
@@ -34,7 +38,7 @@ SLOT_X = 0.85
 ACCOUNTS_TOTAL = 440e6
 SLOTS_TOTAL = 1.69e9
 # Entry sizes in a slice, bytes
-LEAF_ACCT = 50  # key 32, length 1, slim account about 16
+LEAF_ACCT = 60  # key 32, length 1, slim account about 27 (changed accounts are often contracts)
 LEAF_SLOT = 50  # key 32, length 1, value about 17
 HASH_ENTRY = 35  # position 3, hash 32
 STORAGE_HASH_PER_SLOT = 1.6  # very rough (state-on-swarm.md: about 1,500 for 913 slots)
@@ -43,16 +47,19 @@ CHUNK_PAYLOAD = 4096 - 16  # a slice chunk's room for entries, after its header
 BASE_ACCOUNTS = 9.4e6
 BASE_STORAGE = (31e6, 38e6)  # buckets 29-35 M, storage path chunks 2-3 M
 BASE_CODE = 7e6
-# Per block outside the slices: the version record and the crown (3 chunks)
-PER_BLOCK_FIXED = 4
+# Per block outside the slices: version record, crown (3 chunks), the slot's ready record
+PER_BLOCK_FIXED = 5
 # Postage (Gnosis Chain)
 GNOSIS_BLOCK_SECS = 5
 PRICE_PLUR = 213_041  # PLUR per chunk per Gnosis block, Bee /chainstate 2026-12-07
 PLUR_PER_BZZ = 1e16
 BUCKETS = 65536  # a batch's buckets (bucket depth 16)
-UPLOAD_PER_SEC = 45  # chunks a second, M0's measured rate on one node
+# chunks a second into the nuc's mainnet Bee: the state1 nibble-0 upload stored 589,362
+# chunks from 23:31:19 to 01:01:56 (2026-12-06/07), beside the explorer's other uploads.
+# One run; the explorer plan assumed 45 (--upload-rate 45).
+UPLOAD_PER_SEC = 108
 FINAL_LAG_BLOCKS = 100  # finalized trails the head by 64-96 blocks
-READ_GRACE_DAYS = 1.0  # a version stays readable this long after it was the head
+READ_GRACE_DAYS = 1.0  # --grace-days: slack on every batch beyond its modelled need
 TWO_BATCHES = False  # --two-batches: a staged set may span two batches (a sink feature not built)
 
 
@@ -113,13 +120,19 @@ def slice_chunks(level, storage):
     return c
 
 
+def sink_limit(cap, max_fill=0.9):
+    """The fullest bucket at which the sink stops (src/sink.rs, FillCheck): it keeps
+    max(ceil(cap * (1 - max_fill)), min(16, cap / 2)) chunks free."""
+    return cap - max(math.ceil(cap * (1 - max_fill)), min(16, cap // 2))
+
+
 def efficiency(max_fill, depth):
-    """Share of a batch's slots in use when its fullest bucket reaches max_fill."""
+    """Share of a stream batch's slots in use when the sink stops filling it."""
     cap = 2 ** (depth - 16)
     lo, hi = 0.0, float(cap)
     for _ in range(40):
         m = (lo + hi) / 2
-        if fullest(m, BUCKETS) <= max_fill * cap:
+        if fullest(m, BUCKETS) <= sink_limit(cap, max_fill):
             lo = m
         else:
             hi = m
@@ -161,48 +174,68 @@ def stream(per_day, life_days, min_fill_days):
     return best
 
 
+def per_day_uploaded(level, gen_bits):
+    """Slices of a level uploaded a day: every block's level-0 slice, and at a boundary
+    the one merged slice the cover gains, so level k >= 1 once in 2^(k + 1) blocks; the
+    top slice once a generation."""
+    if level == 0:
+        return BLOCKS_PER_DAY
+    if level == gen_bits:
+        return BLOCKS_PER_DAY / 2**gen_bits
+    return BLOCKS_PER_DAY / 2 ** (level + 1)
+
+
 class Rates:
     """The upload queue of one scenario (state1-versions.md, *Reading, and never
-    probing*): a block's own chunks first, then merges, then the top slice and the base.
-    Rates in chunks a second, over `nodes` uploading nodes."""
+    probing*): a block's own chunks first, then merges, lowest level first, then the top
+    slice and the base. Rates in chunks a second."""
 
-    def __init__(self, gen_bits, storage, base_chunks, nodes):
-        self.gen_bits, self.storage, self.nodes = gen_bits, storage, nodes
-        total = UPLOAD_PER_SEC * nodes
-        block = (PER_BLOCK_FIXED + slice_chunks(0, storage)) * BLOCKS_PER_DAY / 86400
-        merges = sum(BLOCKS_PER_DAY / 2**k * slice_chunks(k, storage)
-                     for k in range(1, gen_bits)) / 86400
-        self.merge = total - block  # what a merge gets
-        self.base = total - block - merges  # what the top slice and the base get
+    def __init__(self, gen_bits, storage, base_chunks):
+        self.gen_bits, self.storage = gen_bits, storage
+        self.total = UPLOAD_PER_SEC
+        self.block = (PER_BLOCK_FIXED + slice_chunks(0, storage)) * BLOCKS_PER_DAY / 86400
+        self.merges = sum(per_day_uploaded(k, gen_bits) * slice_chunks(k, storage)
+                          for k in range(1, gen_bits)) / 86400
+        self.base = self.total - self.block - self.merges  # left for the top slice and base
+        gen_days = 2**gen_bits / BLOCKS_PER_DAY
         if self.base <= 0:
-            raise ValueError("the writes alone exceed %d node(s)" % nodes)
+            raise ValueError("the block chunks and merges alone exceed %.0f chunks a second"
+                             % self.total)
         self.top_days = slice_chunks(gen_bits, storage) / self.base / 86400
         self.base_days = base_chunks / self.base / 86400
+        if self.top_days + self.base_days >= gen_days:
+            raise ValueError("the top slice and the base take %.0f days at %.0f chunks a "
+                             "second, more than a generation"
+                             % (self.top_days + self.base_days, self.total))
 
-    def cascade_days(self, level):
-        """A level + 1 merge is stored after every lower merge at that boundary."""
-        if level + 1 < self.gen_bits:
-            return sum(slice_chunks(j, self.storage)
-                       for j in range(1, level + 2)) / self.merge / 86400
-        # the top slice goes in the queue with the base, after the lower merges
-        return (sum(slice_chunks(j, self.storage) for j in range(1, self.gen_bits))
-                / self.merge / 86400 + self.top_days)
-
-    def life_of(self, level):
-        """Days a slice of this level is needed after it is stored: in the head's cover
-        until its successor of the same level is complete and the merge cascade is stored,
-        then the finalized lag, then READ_GRACE_DAYS for readers of the last version that
-        names it."""
-        return ((2**level + FINAL_LAG_BLOCKS) / BLOCKS_PER_DAY + self.cascade_days(level)
-                + READ_GRACE_DAYS)
+    def merge_rate(self, level):
+        """What a merge of this level gets: the node, less the block chunks and the lower
+        merges, which go first."""
+        lower = sum(per_day_uploaded(j, self.gen_bits) * slice_chunks(j, self.storage)
+                    for j in range(1, level)) / 86400
+        return self.total - self.block - lower
 
     def upload_days(self, level):
         """A slice's own upload, during which its batch already runs."""
-        return slice_chunks(level, self.storage) / self.merge / 86400
+        if level == self.gen_bits:
+            return self.top_days
+        return slice_chunks(level, self.storage) / self.merge_rate(level) / 86400
+
+    def replaced_days(self, level):
+        """The longest a slice of this level waits, once its range is covered by a merge,
+        for that merge to be stored: the merge can be of any level above it, the top slice
+        included (which waits in the base's queue)."""
+        return max(self.upload_days(m) for m in range(level + 1, self.gen_bits + 1))
+
+    def life_of(self, level):
+        """Days a slice of this level is needed after it is stored: in the head's cover for
+        2^level blocks, until the merge that replaces it is stored, then the finalized lag,
+        then the grace."""
+        return ((2**level + FINAL_LAG_BLOCKS) / BLOCKS_PER_DAY + self.replaced_days(level)
+                + READ_GRACE_DAYS)
 
     def top_need(self):
-        """The top slice is read from when it is stored until the next base is: it is
-        uploaded before the base."""
+        """The top slice: bought before its upload, read until the next base is stored."""
         return self.top_days + self.base_days + READ_GRACE_DAYS
 
     def base_life(self, gen_days):
@@ -215,19 +248,19 @@ SHORT_TOP = 13  # levels 0 to 13 (up to 8,192 blocks, needed about two days) sha
 MID_TOP = 16  # three_streams: levels SHORT_TOP + 1 to 16 are its second stream
 
 
-def scenario(name, gen_bits, storage, base_chunks, min_fill_days, price, nodes=1):
+def scenario(name, gen_bits, storage, base_chunks, min_fill_days, price):
     """Steady state of one choice: the short class as a stream of batches; every slice
     of a higher level, and the top slice read during the handover, on batches of its own
     sized from its staged chunks, living as long as it is needed; the base likewise."""
     per_slot_day = bzz_per_slot_day(price)
     gen_days = 2**gen_bits / BLOCKS_PER_DAY
-    rt = Rates(gen_bits, storage, base_chunks, nodes)
+    rt = Rates(gen_bits, storage, base_chunks)
     rows = []
     # short class: version records and crowns, slices of levels 0 to SHORT_TOP
     per_day = PER_BLOCK_FIXED * BLOCKS_PER_DAY
     life = FINAL_LAG_BLOCKS / BLOCKS_PER_DAY + READ_GRACE_DAYS
     for k in range(min(SHORT_TOP, gen_bits - 1) + 1):
-        per_day += BLOCKS_PER_DAY / 2**k * slice_chunks(k, storage)
+        per_day += per_day_uploaded(k, gen_bits) * slice_chunks(k, storage)
         life = max(life, rt.life_of(k))
     d, fill, slots = stream(per_day, life, min_fill_days)
     rows.append(("0-%d" % min(SHORT_TOP, gen_bits - 1), per_day, life, (d,), fill))
@@ -236,7 +269,7 @@ def scenario(name, gen_bits, storage, base_chunks, min_fill_days, price, nodes=1
     for k in range(SHORT_TOP + 1, gen_bits + 1):
         chunks = slice_chunks(k, storage)
         need = rt.top_need() if k == gen_bits else rt.life_of(k) + rt.upload_days(k)
-        every = 2**k / BLOCKS_PER_DAY if k < gen_bits else gen_days
+        every = 1 / per_day_uploaded(k, gen_bits)
         bslots, depths = base_batches(chunks)
         written += chunks / every
         stream_slots += bslots * need / every
@@ -253,12 +286,12 @@ def scenario(name, gen_bits, storage, base_chunks, min_fill_days, price, nodes=1
     }
 
 
-def three_streams(gen_bits, storage, base_chunks, min_fill_days, price, nodes=1):
+def three_streams(gen_bits, storage, base_chunks, min_fill_days, price):
     """Fewer purchases: every slice on one of three streams of batches (levels 0 to
     SHORT_TOP, to MID_TOP, and above with the top slice), each batch living its fill time plus the longest
     need of its stream. Returns (xBZZ per 14 days, purchases per 14 days)."""
     gen_days = 2**gen_bits / BLOCKS_PER_DAY
-    rt = Rates(gen_bits, storage, base_chunks, nodes)
+    rt = Rates(gen_bits, storage, base_chunks)
     groups = [[FINAL_LAG_BLOCKS / BLOCKS_PER_DAY + READ_GRACE_DAYS,
                PER_BLOCK_FIXED * BLOCKS_PER_DAY], [0, 0.0], [0, 0.0]]
     for k in range(gen_bits + 1):
@@ -268,7 +301,7 @@ def three_streams(gen_bits, storage, base_chunks, min_fill_days, price, nodes=1)
             g[1] += slice_chunks(k, storage) / gen_days
             g[0] = max(g[0], rt.top_need())
             continue
-        g[1] += BLOCKS_PER_DAY / 2**k * slice_chunks(k, storage)
+        g[1] += per_day_uploaded(k, gen_bits) * slice_chunks(k, storage)
         g[0] = max(g[0], rt.life_of(k) + (rt.upload_days(k) if k > SHORT_TOP else 0))
     slots, buys = 0.0, 0.0
     for life, per_day in groups:
@@ -283,37 +316,47 @@ def three_streams(gen_bits, storage, base_chunks, min_fill_days, price, nodes=1)
 
 
 def main():
+    global TWO_BATCHES, READ_GRACE_DAYS, UPLOAD_PER_SEC
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--price", type=float, default=PRICE_PLUR)
+    ap.add_argument("--grace-days", type=float, default=READ_GRACE_DAYS,
+                    help="slack on every batch beyond its modelled need")
+    ap.add_argument("--upload-rate", type=float, default=UPLOAD_PER_SEC,
+                    help="chunks a second the publisher's node stores")
     ap.add_argument("--two-batches", action="store_true",
                     help="let a base or large slice span two batches (the sink stamping "
                     "each chunk on the first with room in its bucket; not built)")
     args = ap.parse_args()
-    global TWO_BATCHES
-    TWO_BATCHES = args.two_batches
+    TWO_BATCHES, READ_GRACE_DAYS, UPLOAD_PER_SEC = (args.two_batches, args.grace_days,
+                                                    args.upload_rate)
     p = args.price
     print(f"price {p:.0f} PLUR/chunk/block: {bzz_per_slot_day(p) * 14 * 2**22:.1f} xBZZ "
-          f"for depth 22 over 14 days (the nibble-0 batch cost 21.6)")
-    print()
-    acct = Rates(20, False, BASE_ACCOUNTS, 1)
-    print("level  blocks   chunks/slice (accounts / full)   needed for (days, accounts, 2^20)")
-    for k in (0, 1, 2, 3, 5, 8, 10, 13, 16, 19):
-        print(f"{k:5}  {2**k:7}  {slice_chunks(k, False):9.0f} / {slice_chunks(k, True):9.0f}"
-              f"   {acct.life_of(k) + (acct.upload_days(k) if k > SHORT_TOP else 0):8.2f}")
-    print(f"   20  {2**20:7}  {slice_chunks(20, False):9.0f} / {slice_chunks(20, True):9.0f}"
-          f"   {acct.top_need():8.2f} (top slice, through the handover)")
+          f"for depth 22 over 14 days (the nibble-0 batch cost 21.6); grace "
+          f"{READ_GRACE_DAYS:g} d; {UPLOAD_PER_SEC:g} chunks/s")
     print()
     full_lo = BASE_ACCOUNTS + BASE_STORAGE[0] + BASE_CODE
     full_hi = BASE_ACCOUNTS + BASE_STORAGE[1] + BASE_CODE
+    acct = Rates(20, False, BASE_ACCOUNTS)
+    print("level  blocks   chunks/slice (accounts / full)  uploaded/day  needed (days, accounts, 2^20)")
+    for k in (0, 1, 2, 3, 5, 8, 10, 13, 16, 19):
+        need = acct.life_of(k) + (acct.upload_days(k) if k > SHORT_TOP else 0)
+        print(f"{k:5}  {2**k:7}  {slice_chunks(k, False):9.0f} / {slice_chunks(k, True):9.0f}"
+              f"  {per_day_uploaded(k, 20):12.4g}  {need:8.2f}")
+    print(f"   20  {2**20:7}  {slice_chunks(20, False):9.0f} / {slice_chunks(20, True):9.0f}"
+          f"  {per_day_uploaded(20, 20):12.4g}  {acct.top_need():8.2f} (top slice)")
+    print()
     cases = []
     for gen in (20, 18, 16):
         for mf in (1, 7):
             cases.append(scenario(f"accounts, 2^{gen}, new batch >= {mf} d", gen, False,
                                   BASE_ACCOUNTS, mf, p))
     for mf in (1, 7):
-        for lab, b in (("45 M", full_lo), ("55 M", full_hi)):
-            cases.append(scenario(f"full {lab}, 2^20, new batch >= {mf} d", 20, True, b, mf, p,
-                                  nodes=2))
+        for lab, b in ((f"{full_lo / 1e6:.0f} M", full_lo), (f"{full_hi / 1e6:.0f} M", full_hi)):
+            try:
+                cases.append(scenario(f"full {lab}, 2^20, new batch >= {mf} d", 20, True, b,
+                                      mf, p))
+            except ValueError as e:
+                print(f"full {lab}, 2^20: {e}")
     print(f"{'scenario':34} {'base depths':>11} {'written/d':>10} {'slices':>8} "
           f"{'base':>8} {'base/14d':>9} {'xBZZ/14d':>9} {'xBZZ/30d':>9}")
     for c in cases:
@@ -329,35 +372,44 @@ def main():
                   f"depth {'+'.join(map(str, depths))}, a new batch every {every:5.1f} d")
     print()
     print("Three streams instead of a batch per large slice (2^20 blocks):")
-    for lab, b, storage in (("accounts", BASE_ACCOUNTS, False), ("full 45 M", full_lo, True),
-                            ("full 55 M", full_hi, True)):
+    for lab, b, storage in (("accounts", BASE_ACCOUNTS, False),
+                            (f"full {full_lo / 1e6:.0f} M", full_lo, True),
+                            (f"full {full_hi / 1e6:.0f} M", full_hi, True)):
         for mf in (1, 7):
-            bzz, buys = three_streams(20, storage, b, mf, p, nodes=2 if storage else 1)
+            try:
+                bzz, buys = three_streams(20, storage, b, mf, p)
+            except ValueError as e:
+                print(f"  {lab:9}: {e}")
+                break
             print(f"  {lab:9} new batch >= {mf} d: {bzz:5.0f} xBZZ/14d, "
                   f"{buys:4.1f} purchases/14d")
     print()
-    print("Merge fanout (accounts, 2^20 blocks): slice chunks written a day, slices in a cover")
+    print("Merge fanout (accounts, 2^20 blocks): slice chunks uploaded a day, slices in a cover")
     for f in (2, 4, 16):
-        levels = [f**j for j in range(64) if f**j < 2**20]
-        w = sum(BLOCKS_PER_DAY / n * slice_chunks(int(math.log2(n)), False) for n in levels)
+        levels = [j for j in range(64) if f**j < 2**20]
+        w = sum(BLOCKS_PER_DAY * slice_chunks(0, False) if j == 0 else
+                BLOCKS_PER_DAY / f**j * (f - 1) / f * slice_chunks(int(math.log2(f**j)), False)
+                for j in levels)
         print(f"  fanout {f:2}: {w / 1e6:.2f} M a day, cover up to {(f - 1) * len(levels)},"
               f" about {(f - 1) * len(levels) / 2:.0f} on average")
     print()
-    for lab, rt in (("accounts, one node", Rates(20, False, BASE_ACCOUNTS, 1)),
-                    ("accounts 2^18, one node", Rates(18, False, BASE_ACCOUNTS, 1)),
-                    ("full 45 M, two nodes", Rates(20, True, full_lo, 2)),
-                    ("full 55 M, two nodes", Rates(20, True, full_hi, 2))):
-        print(f"Upload queue, {lab}: merges get {rt.merge:.1f}/s, the top slice and base "
-              f"{rt.base:.1f}/s: top slice {rt.top_days:.1f} d, then base {rt.base_days:.1f} d")
-    try:
-        Rates(20, True, full_lo, 1)
-    except ValueError as e:
-        print(f"Full state on one node: {e}")
+    for lab, gen, storage, b in (("accounts 2^20", 20, False, BASE_ACCOUNTS),
+                                 ("accounts 2^18", 18, False, BASE_ACCOUNTS),
+                                 (f"full {full_lo / 1e6:.0f} M", 20, True, full_lo),
+                                 (f"full {full_hi / 1e6:.0f} M", 20, True, full_hi)):
+        try:
+            rt = Rates(gen, storage, b)
+        except ValueError as e:
+            print(f"Upload queue, {lab}: {e}")
+            continue
+        print(f"Upload queue, {lab}: block chunks {rt.block:.1f}/s, merges {rt.merges:.1f}/s, "
+              f"left for the top slice and base {rt.base:.1f}/s: top slice "
+              f"{rt.top_days:.1f} d, then base {rt.base_days:.1f} d")
     print()
     print("One batch for 14 days holding the base and 14 days of writes:")
     for lab, base, storage in (("accounts", BASE_ACCOUNTS, False), ("full", full_hi, True)):
-        per_day = (scenario("", 20, storage, base, 1, p, nodes=2 if storage else 1)["written"]
-                   - base / (2**20 / BLOCKS_PER_DAY))
+        per_day = (PER_BLOCK_FIXED * BLOCKS_PER_DAY
+                   + sum(per_day_uploaded(k, 20) * slice_chunks(k, storage) for k in range(20)))
         chunks = base + 14 * per_day
         for mf in (0.5, 0.9):
             need = fullest(chunks / BUCKETS, BUCKETS) / mf
