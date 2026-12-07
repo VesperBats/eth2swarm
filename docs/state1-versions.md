@@ -30,18 +30,18 @@ it, and prices storage tries and code alongside.
 - **Versions ride on what every block writes anyway.** Swarm cannot overwrite or delete,
   so a version stays readable as long as the chunks it names live. Head−3 to head and the
   finalized version need nothing beyond the per-block writes and a **slack** on every
-  batch (*Purging*): one day of slack is about 15 to 20 xBZZ per 14 days for accounts, and
+  batch (*Purging*): one day of slack is about 17 xBZZ per 14 days for accounts, and
   it is also what a stopped publisher or a late purchase eats into.
 - **Purging is batch expiry** (*Purging*). The base, the small slices and each large slice
   go on immutable batches whose lifetime matches how long readers need them, and a batch
   is left to expire when its data is stale. Nothing is deleted.
-- **Cost, accounts only** (what state1 covers today), one day of slack: about **156 to 171
-  xBZZ per 14 days, 335 to 366 a month**, with about 14 batch purchases per 14 days; with
+- **Cost, accounts only** (what state1 covers today), one day of slack: about **169 to 189
+  xBZZ per 14 days, 362 to 405 a month**, with about 14 batch purchases per 14 days; with
   3 to 4 purchases, about **277**. The base is about 90 of it.
-- **Cost, full state** (accounts, storage, code): about **547 to 917 xBZZ per 14 days,
-  1,170 to 1,960 a month**. The spread is the base (47 to 54 M chunks), which falls either
+- **Cost, full state** (accounts, storage, code): about **567 to 937 xBZZ per 14 days,
+  1,220 to 2,010 a month**. The spread is the base (47 to 54 M chunks), which falls either
   side of a batch depth; a sink that stamps one base on two batches would bring the upper
-  end to about 560. It writes about 2.6 M chunks a day, 30 a second, which one node holds at
+  end to about 590. It writes about 2.6 M chunks a day, 30 a second, which one node holds at
   the measured 108 a second.
 - **One batch for everything, 14 days** (the coordinator's model, with a new base every
   14 days): at 90 % fill accounts 173 xBZZ (depth 25), full state 692 (depth 27), as the
@@ -231,7 +231,7 @@ only once the origin exists.
 version and ready record) first, then merges, lowest level first, then the top slice and
 the next base. At the measured 108 chunks a second, accounts leave about 97 a second for
 the top slice and the base: 0.2 days, then 1.1 days. Full state leaves about 82: 1.1 days,
-then 7 to 8. At the explorer plan's assumed 45, full state's base would take 28 to 32 days
+then 6.7 to 7.6. At the explorer plan's assumed 45, full state's base would take 28 to 32 days
 (`--upload-rate 45`).
 
 ## Purging
@@ -270,15 +270,15 @@ that batch.
 
 | Slack (days) | 0 | 1 | 3 | 7 |
 |---|---|---|---|---|
-| Accounts, 2^18, xBZZ / 14 days | 139 | 156 | 190 | 247 |
-| Accounts, 2^20 | 156 | 171 | 201 | 251 |
-| Full, base 47 M, 2^20 | 522 | 547 | 598 | 698 |
+| Accounts, 2^18, xBZZ / 14 days | 151 | 169 | 206 | 269 |
+| Accounts, 2^20 | 172 | 189 | 222 | 279 |
+| Full, base 47 M, 2^20 | 539 | 567 | 623 | 736 |
 
 This takes about 14 batch purchases per 14 days. Under `.claude/agent/postage.md` the owner
 buys every batch. With **three streams** instead (levels 0 to 13, 14 to 16, 17 and up with
 the top slice, each batch living its fill time plus the longest need of its stream) and a
-new batch at most weekly, it is 3 to 4 purchases per 14 days at about 105 xBZZ more for
-accounts, about 225 for full state (*Cost*). Whether a publisher may buy within a budget
+new batch at most weekly, it is 3 to 4 purchases per 14 days at about 90 xBZZ more for
+accounts, about 205 for full state (*Cost*). Whether a publisher may buy within a budget
 the owner sets is a rule change, the owner's call.
 
 ## Cost
@@ -288,16 +288,16 @@ steady state.
 
 | Scenario | Base | Written a day | xBZZ / 14 days | xBZZ / month | Purchases / 14 days |
 |---|---|---|---|---|---|
-| Accounts, generation 2^18 (36 d), batches by lifetime | depth 24 | 1.2 M | **156** (base 92) | 335 | 14 |
-| Accounts, generation 2^20 (146 d), batches by lifetime | depth 24 | 1.0 M | 171 (base 88) | 366 | 14 |
-| Accounts, 2^18, stream batch at most weekly | depth 24 | 1.2 M | 210 | 450 | 8 |
+| Accounts, generation 2^18 (36 d), batches by lifetime | depth 24 | 1.2 M | **169** (base 92) | 362 | 14 |
+| Accounts, generation 2^20 (146 d), batches by lifetime | depth 24 | 1.0 M | 189 (base 88) | 405 | 14 |
+| Accounts, 2^18, stream batch at most weekly | depth 24 | 1.2 M | 223 | 477 | 8 |
 | Accounts, 2^20, three streams, at most weekly | depth 24 | 1.0 M | 277 | 594 | 3.5 |
-| Accounts, 2^16 (9 d), batches by lifetime | depth 24 | 2.0 M | 162 (base 107) | 348 | 15 |
-| Full, base 47 M, 2^20, batches by lifetime | depth 26 | 2.6 M | **547** (base 364) | 1,173 | 12 |
-| Full, base 54 M, 2^20, batches by lifetime | depth 27 | 2.6 M | 917 (base 733) | 1,964 | 12 |
-| Full, base 54 M, `--two-batches` (26 + 22) | | 2.6 M | 558 | 1,196 | 13 |
+| Accounts, 2^16 (9 d), batches by lifetime | depth 24 | 2.0 M | 167 (base 107) | 358 | 15 |
+| Full, base 47 M, 2^20, batches by lifetime | depth 26 | 2.6 M | **567** (base 364) | 1,216 | 12 |
+| Full, base 54 M, 2^20, batches by lifetime | depth 27 | 2.6 M | 937 (base 733) | 2,007 | 12 |
+| Full, base 54 M, `--two-batches` (26 + 22) | | 2.6 M | 587 | 1,258 | 13 |
 | Full, 2^20, three streams, at most weekly | | 2.6 M | 772 to 1,140 | 1,650 to 2,440 | 3 |
-| Accounts 2^18 / full 47 M at the plan's 45 chunks a second | | | 164 / 693 | | |
+| Accounts 2^18 / full 47 M at the plan's 45 chunks a second | | | 177 / 724 | | |
 | One batch for 14 days, accounts (90 % / half full) | depth 25 / 26 | | 173 / 346 | | 1 |
 | One batch for 14 days, full (90 % / half full) | depth 27 / 28 | | 692 / 1,383 | | 1 |
 
@@ -318,7 +318,8 @@ distinct accounts grow as about `494 · n^0.84`:
 As in the address index, every block's level-0 slice is uploaded, and at a boundary only
 the one merged slice the cover gains, so a level `k ≥ 1` is uploaded once in `2^(k + 1)`
 blocks and a block's changes are written in about half of the levels. The merges then add
-about 3.4 times the level-0 slices, as state-on-swarm.md estimated (3.3): 0.92 M chunks a
+about 3.4 times the level-0 slices for accounts (4.1 for full state), as state-on-swarm.md
+estimated (3.3): 0.92 M chunks a
 day for the account slices, plus 36,000 for version, crown and ready records and the
 base's share (65,000 a day at 2^20, 260,000 at 2^18). An account entry is taken at 60
 bytes, since changed accounts are more often contracts with a storage root and a code
@@ -327,15 +328,16 @@ at each of depths 3 to 6, 35 bytes each.
 
 ### Where the cost sits
 
-- **The base is half of it or more**: about 55 % for accounts, 65 to 80 % for full state.
+- **The base is half of it or more**: about 50 % for accounts, 65 to 80 % for full state.
   Accounts: depth 24 (16.8 M slots for 9.4 M chunks, sized from the staged base at 90 %
   fill), about 90 xBZZ per 14 days. Full state: storage is 65 to 70 % of the base, storage
   and code together four fifths.
 - **The small slices** (levels 0 to 13, 0.88 M chunks a day) are most of the writes but
   are needed at most about 2.4 days: about 50 xBZZ per 14 days on a stream of depth-22
   batches.
-- **The large slices** are few but each takes a whole-depth batch 4 to 14 times its size
-  (level 19: 1.08 M chunks on depth 22, 4.2 M slots, for 74 days): about 35 xBZZ per 14
+- **The large slices** are few but each takes a whole-depth batch 4 to 14 times its size,
+  sized so that the sink, which keeps at least 16 chunks free in a bucket, takes it all
+  (level 19: 1.08 M chunks on depth 22, 4.2 M slots, for 74 days): about 50 xBZZ per 14
   days for under a tenth of the writes. That is the case for `--two-batches`, or for one
   shared long-lived stream.
 - **The generation length matters little** from 2^18 up; at 2^16 the base is rewritten
@@ -346,8 +348,9 @@ at each of depths 3 to 6, 35 bytes each.
 Already in the figures above:
 
 1. **Batches by lifetime** instead of one batch held for 14 days: the slices expire within
-   days, and for accounts the cost is about that of one 14-day batch at 90 % fill (156 to
-   171 against 173), with a base that lasts a generation instead of 14 days.
+   days, and for accounts the cost is about that of one 14-day batch at 90 % fill (169 to
+   189 against 173), with a base that lasts a generation instead of being rebuilt every
+   14 days.
 2. **The base sized from its staged chunks** at 90 % fill (`ethswarm stamps plan
    --max-fill 0.9`) instead of the half-full default: depth 24 instead of 25 for accounts,
    half the base's cost. Its chunks are known before the batch is bought, so the margin is
@@ -363,8 +366,8 @@ Further, each with its trade:
 6. **A base or large slice on two batches** (`--two-batches`): the sink would stamp each
    chunk on the first batch with room in its bucket, which it cannot today (lower batches
    are chosen by lifetime, and a full batch stops the upload). A 54 M full base then takes
-   depths 26 and 22 instead of 27, about 360 xBZZ per 14 days less; for accounts about 4
-   to 9 less, on the large slices.
+   depths 26 and 22 instead of 27, about 350 xBZZ per 14 days less; for accounts about 8
+   less, on the large slices.
 7. **Accounts first.** Storage and code are about four fifths of a full base and more than
    half of the writes. The explorer needs balances, nonces and code hashes only
    (explorer-state-options.md, *Storage*).
@@ -374,8 +377,8 @@ Further, each with its trade:
 9. **Merge fanout 4** instead of 2: the slices write 0.70 M chunks a day instead of 0.92 M,
    and a cover has up to 30 slices instead of 20 (about 15 on average): a cold read of
    about 80 chunks. Not worth it at these figures.
-10. **Less slack:** each day is about 15 to 20 xBZZ per 14 days for accounts, about 25
-    for full state, against the risk in *Purging*.
+10. **Less slack:** each day is about 17 xBZZ per 14 days for accounts, about 28 for full
+    state, against the risk in *Purging*.
 
 Small, and against the ask: a version per epoch instead of per block drops the level-0 to
 level-4 uploads, about half of the slice chunks, but those live a day or two on the cheap
@@ -387,7 +390,7 @@ stream, so it saves roughly 20 xBZZ per 14 days, and loses the head versions.
   explorer's other uploads). A second measurement, and the rate while blocks1, tx1, addr1
   and the head all upload at once, should come before a plan. At 45 chunks a second full
   state still fits one node, but its base takes 28 to 32 days.
-- **Long jobs:** the base's upload each generation (about a day for accounts, 7 to 8 for
+- **Long jobs:** the base's upload each generation (about a day for accounts, 6.7 to 7.6 for
   full state), the top slice's, and a catch-up after a stop are jobs under
   `.claude/agent/long-jobs.md`; their resume is designed with the publisher, and a stop
   that redoes up to 8 hours comes out of the slack.
@@ -410,13 +413,13 @@ stream, so it saves roughly 20 xBZZ per 14 days, and loses the head versions.
 
 ## Owner decisions
 
-1. **Scope:** accounts only (recommended: about 156 to 277 xBZZ per 14 days, by how often
-   batches are bought) or full state (547 to 1,140).
+1. **Scope:** accounts only (recommended: about 169 to 277 xBZZ per 14 days, by how often
+   batches are bought) or full state (567 to 1,140).
 2. **Generation length:** 2^18 blocks, about 36 days (recommended, the cheapest), or 2^20.
-3. **Slack:** one day (recommended for the head versions: 156 for accounts at 2^18), three
-   (190) or seven, as the address index (247).
+3. **Slack:** one day (recommended for the head versions: 169 for accounts at 2^18), three
+   (206) or seven, as the address index (269).
 4. **Batches:** by lifetime (about 14 purchases per 14 days), a weekly stream (8), or
-   three streams at most weekly (3 to 4, about 105 xBZZ per 14 days more for accounts);
+   three streams at most weekly (3 to 4, about 90 xBZZ per 14 days more for accounts);
    and whether a publisher may buy within a budget the owner sets (a rule change to
    `.claude/agent/postage.md`).
 5. **Head:** the `ready` record per slot (recommended: the head view never waits for

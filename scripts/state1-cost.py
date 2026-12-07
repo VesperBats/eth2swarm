@@ -143,12 +143,14 @@ def base_batches(chunks, max_fill=0.9):
     """The cheapest batch for a staged set of chunks, or with --two-batches the cheapest
     one or two (the sink stamping each chunk on the first with room in its bucket, which it
     cannot today): (slots, depths)."""
-    need = fullest(chunks / BUCKETS, BUCKETS) / max_fill
+    need = fullest(chunks / BUCKETS, BUCKETS)
     best = None
     for d1 in range(17, 36):
         for d2 in [None] + (list(range(17, d1 + 1)) if TWO_BATCHES else []):
-            cap = 2 ** (d1 - 16) + (2 ** (d2 - 16) if d2 else 0)
-            if cap >= need:
+            room = sink_limit(2 ** (d1 - 16), max_fill)
+            if d2:
+                room += sink_limit(2 ** (d2 - 16), max_fill)
+            if room >= need:
                 slots = 2**d1 + (2**d2 if d2 else 0)
                 if best is None or (slots, d2 is not None) < (best[0], len(best[1]) > 1):
                     best = (slots, (d1,) if d2 is None else (d1, d2))
@@ -327,6 +329,8 @@ def main():
                     help="let a base or large slice span two batches (the sink stamping "
                     "each chunk on the first with room in its bucket; not built)")
     args = ap.parse_args()
+    if args.grace_days < 0 or args.upload_rate <= 0 or args.price <= 0:
+        ap.error("--grace-days must be 0 or more, --upload-rate and --price above 0")
     TWO_BATCHES, READ_GRACE_DAYS, UPLOAD_PER_SEC = (args.two_batches, args.grace_days,
                                                     args.upload_rate)
     p = args.price
@@ -406,10 +410,11 @@ def main():
               f"left for the top slice and base {rt.base:.1f}/s: top slice "
               f"{rt.top_days:.1f} d, then base {rt.base_days:.1f} d")
     print()
-    print("One batch for 14 days holding the base and 14 days of writes:")
+    print("One batch for 14 days holding a base and 14 days of writes (a new base every 14 days,"
+          " so no slice above 2^16 blocks and no top slice):")
     for lab, base, storage in (("accounts", BASE_ACCOUNTS, False), ("full", full_hi, True)):
         per_day = (PER_BLOCK_FIXED * BLOCKS_PER_DAY
-                   + sum(per_day_uploaded(k, 20) * slice_chunks(k, storage) for k in range(20)))
+                   + sum(per_day_uploaded(k, 17) * slice_chunks(k, storage) for k in range(17)))
         chunks = base + 14 * per_day
         for mf in (0.5, 0.9):
             need = fullest(chunks / BUCKETS, BUCKETS) / mf
