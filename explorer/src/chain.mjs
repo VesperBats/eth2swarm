@@ -757,7 +757,9 @@ export class Chain {
         b = await this.#block(entry.block);
         return addr1.verify(address, claim, { header: b.header, body: b.body, receipts: b.receiptsAnswer });
       };
-      if (claim.roles & (ROLE.EMITTER | ROLE.TOPIC)) v = await withReceipts();
+      // A creation's `TO` is the receipt's created address (`needsReceipts`), which the
+      // contract does not list as undecided: given at once as well.
+      if (claim.roles & (ROLE.EMITTER | ROLE.TOPIC) || needsReceipts(claim, b.body)) v = await withReceipts();
       else {
         v = await addr1.verify(address, claim, { header: b.header, body: b.body, receipts: b.receiptsAnswer ?? undefined });
         if (v.undecided && !b.receiptsAnswer) v = await withReceipts();

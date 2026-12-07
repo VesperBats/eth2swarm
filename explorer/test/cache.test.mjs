@@ -166,7 +166,7 @@ test('memory cache: least recently used out first, within its bytes', async () =
   // Hits in memory move the entry up the slower cache, at most every ten minutes.
   await t.get('x');
   await t.get('x');
-  assert.deepEqual(touches, []);
+  assert.deepEqual(touches, [], 'the back moved it up when it was read from it');
   clock += 11 * 60_000;
   await t.get('x');
   await t.get('x');
@@ -395,4 +395,22 @@ test('IndexedDB cache: a bad entry is dropped from memory and the database', asy
   await cachedSource(src, { e2s: module(), cache: back, owners: [OWNER] }).chunk(soc);
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(idb.stores.get('data').get(`s:${soc}`), undefined);
+});
+
+test('IndexedDB cache: touch moves an entry up the LRU, and leaves a gone one gone', async () => {
+  const { indexedDbCache } = await import('../src/cache.mjs');
+  let t = 0;
+  const idb = fakeIdb();
+  const c = await indexedDbCache(idb, { max: 100, now: () => t++ });
+  await c.put('a', new Uint8Array(30));
+  await c.put('b', new Uint8Array(30));
+  await c.put('c', new Uint8Array(30));
+  c.touch('a');
+  c.touch('gone');
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(idb.stores.get('meta').has('gone'), false);
+  assert.equal(idb.stores.get('meta').get('a').size, 30);
+  await c.put('d', new Uint8Array(30)); // over 100: the least recently used goes, now b
+  assert.ok(await c.get('a'));
+  assert.equal(await c.get('b'), undefined);
 });

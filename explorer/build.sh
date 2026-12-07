@@ -69,7 +69,9 @@ for f in files:
         assert n == 2, f"index.html: {n} URLs stamped, expected the style sheet and main.mjs"
     open(p, "w", encoding="utf-8").write(stamped)
 # Every relative import or `new URL` left without the stamp would load an older release's
-# file, or one module under two URLs; every stamped one must name a file of the site.
+# file, or one module under two URLs; every stamped one must name a file of the site. The
+# text is read whole, comments too: a quoted relative path in a comment must name a file
+# of the site as well.
 left = re.compile(r"""(?:from|import|new\s+URL)\s*\(?\s*[`'"]\.\.?/[^`'"?]+[`'"]""")
 stamp = re.compile(r"""['"](\.\.?/[^'"?]+)\?v=""" + build + r"""['"]""")
 for f in files:

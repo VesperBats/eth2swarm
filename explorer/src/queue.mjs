@@ -164,7 +164,6 @@ export class ReadQueue {
   }
 
   #pump() {
-    this.blocked = false; // whether a budgeted read waits for the window (`#charge`)
     while (this.waiting.length && this.inFlight < this.maxInFlight) {
       const next = this.waiting[0];
       if (this.inFlight > 0 && this.bytesInFlight + next.cap > this.maxBytes) return;
@@ -174,10 +173,7 @@ export class ReadQueue {
           next.reject(this.#overBudget(next.cap));
           continue;
         }
-        if (!this.#charge(next.cap)) {
-          this.blocked = true;
-          return;
-        }
+        if (!this.#charge(next.cap)) return;
       }
       this.waiting.shift();
       this.inFlight++;
@@ -206,12 +202,22 @@ export class ReadQueue {
     window.bytes = Math.max(0, window.bytes - back);
     this.onUse();
     this.#pump();
-    // The bytes given back let the reads a wait was announced for go out: no wait now.
-    if (this.timer && !this.blocked) {
+    // The bytes given back let the reads a wait was announced for go out (no budgeted read
+    // waits, or the first one fits the window now): no wait now.
+    if (this.timer && this.#fitsOrNone()) {
       clearTimeout(this.timer);
       this.timer = null;
       this.onWait(0);
     }
+  }
+
+  // No budgeted read waits, or the first one would fit the current window.
+  #fitsOrNone() {
+    const next = this.waiting.find((r) => r.budgeted);
+    if (!next || !this.budget) return true;
+    const w = this.window;
+    if (!w || this.now() >= w.start + this.budget.windowMs) return true;
+    return w.requests + 1 <= this.budget.requests && w.bytes + next.cap <= this.budget.bytes;
   }
 
   #overBudget(cap) {

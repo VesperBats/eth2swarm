@@ -291,7 +291,12 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
  * session reads again and again is not what the slower cache lets go first.
  */
 export function tiered(front, back, { now = () => Date.now() } = {}) {
-  const touched = new Map(); // key -> when the back was last told
+  const touched = new Map(); // key -> when the back last moved it up, most recent last
+  const seen = (key) => {
+    touched.delete(key);
+    touched.set(key, now());
+    if (touched.size > 4096) touched.delete(touched.keys().next().value);
+  };
   return {
     persistent: back.persistent,
     async get(key) {
@@ -299,19 +304,22 @@ export function tiered(front, back, { now = () => Date.now() } = {}) {
       if (m) {
         const at = touched.get(key);
         if (back.touch && (at === undefined || now() - at > TOUCH_MS)) {
-          if (at !== undefined) back.touch(key);
-          touched.set(key, now());
-          if (touched.size > 4096) touched.delete(touched.keys().next().value);
+          back.touch(key);
+          seen(key);
         }
         return m;
       }
       const v = await back.get(key);
-      if (v) await front.put(key, v);
+      if (v) {
+        await front.put(key, v);
+        seen(key); // the back's own get moved it up
+      }
       return v;
     },
     async put(key, value) {
       await front.put(key, value);
       await back.put(key, value);
+      seen(key);
     },
     async delete(key) {
       await front.delete(key);

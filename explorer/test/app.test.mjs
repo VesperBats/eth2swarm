@@ -282,6 +282,22 @@ test('a refund that lets the waiting reads go says the wait is over', async () =
   await first;
   assert.deepEqual(waits.slice(1), [0], 'and the page is told it no longer waits');
   assert.equal(q.waitLeft(), 0);
+
+  // One slot: a refund while the read holding it still runs, and the waiting read does not
+  // fit yet, keeps the wait.
+  const w2 = [];
+  const q2 = new ReadQueue({ maxInFlight: 1, budget: { requests: 100, bytes: 1000, windowMs: 60_000 }, onWait: (ms) => w2.push(ms) });
+  let rel;
+  const a = q2.run(800, () => new Promise((r) => { rel = r; }), { budgeted: true, used: () => 700 });
+  const b = q2.run(500, async () => 'b', { budgeted: true });
+  await tick();
+  rel('a');
+  await a;
+  await tick();
+  assert.ok(!w2.includes(0), 'no false end of the wait');
+  assert.ok(q2.waitLeft() > 0);
+  q2.setBudget(null); // let it go: no timer left behind
+  assert.equal(await b, 'b');
 });
 
 test('a budgeted read gives back what the node did not count', async () => {
