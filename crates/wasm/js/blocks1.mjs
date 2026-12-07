@@ -473,7 +473,8 @@ function unpack(e2s, header, name, file) {
   const codec = header[`${name}Codec`] ?? 0;
   if (codec === 0) return file;
   const length = header[`${name}Length`];
-  if (!Number.isInteger(length) || length < 0) throw new TypeError(`${name}Length ${length} with codec ${codec}`);
+  // At most 64 MiB, as the module refuses above: never a value a u32 parameter would wrap.
+  if (!Number.isInteger(length) || length < 0 || length > MAX_FILE) throw new TypeError(`${name}Length ${length} with codec ${codec}`);
   return e2s._call([file], (p, n) => e2s.x.blocks1_unpack(codec, length, p, n));
 }
 

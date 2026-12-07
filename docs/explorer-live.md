@@ -106,7 +106,7 @@ about 16 slots old.
 | Object | Identifier | Payload | When |
 |---|---|---|---|
 | `lc1` optimistic update | `eth:<chain>:lc1:optimistic:<s>` (kind 18, reserved in `lc1.md`) | the `LightClientOptimisticUpdate` with `signature_slot = s` | each slot the source serves a newer one |
-| blocks1 tip header | `eth:<chain>:blocks1:tip:<block hash>`, the hash as `0x` and 64 lower-case hex digits (`TipRecord`, kind 27, after state1's 21 to 26) | the header RLP and the references of its body and lean receipts, as `HeaderRecord` without an anchor proof | before the optimistic record that names the block or a descendant |
+| blocks1 tip header | `eth:<chain>:blocks1:tip:<block hash>`, the hash as `0x` and 64 lower-case hex digits (`TipRecord`, kind 27, after state1's 21 to 26, or kind 29 when its files are compressed) | the header RLP and the references of its body and lean receipts, with each file's codec in kind 29 (blocks1.md, *Compression*), as `HeaderRecord` without an anchor proof | before the optimistic record that names the block or a descendant |
 
 - **Named by hash:** a reorg leaves the replaced block's tip record in place, and nothing
   reaches it, since every read starts from the verified head and walks parent hashes.
@@ -148,6 +148,10 @@ about 16 slots old.
 - **Stops and restarts:** one `head` per state directory (`head.lock`); Ctrl-C is seen
   between blocks; a failed step waits a poll before the next. The walk down from the head
   reads hashes only, then fetches and puts one block at a time, oldest first.
+- **Codec:** `--blocks1-codec none|zstd` says how the bodies and receipts of tip records are
+  stored from that run on, kept in `head.json` (none for a new state). The tip being put is
+  saved with its codec before the put, so a restart with another codec builds that block's
+  record again as it was put.
 
 ### What the app reads and verifies
 
