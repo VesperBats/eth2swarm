@@ -783,7 +783,9 @@ function verifyRows(address, rows) {
   setTimeout(() => {
     // A render superseded meanwhile drew nothing: its rows are not in the page, and the
     // observer of the page that is shown stays.
-    if (!rows[0]?.tr.isConnected) return;
+    if (rows.length && !rows[0].tr.isConnected) return;
+    rowObserver?.disconnect();
+    rowObserver = null;
     if (typeof IntersectionObserver !== 'function') return rows.forEach(want);
     const byTr = new Map(rows.map((x) => [x.tr, x]));
     const seen = new IntersectionObserver((entries) => {
@@ -792,13 +794,12 @@ function verifyRows(address, rows) {
         seen.unobserve(en.target);
         want(byTr.get(en.target));
       }
-      // Every row wanted: nothing more to watch. (A page left keeps its observer, with its
-      // detached rows, until the next address page replaces it.)
-      if (done.size === rows.length) seen.disconnect();
+      // Every row wanted, or the page left (a target taken out of the page gets one more
+      // entry): nothing more to watch.
+      if (done.size === rows.length || !rows[0]?.tr.isConnected) seen.disconnect();
     }, { rootMargin: '200px 0px' }); // a little ahead of the scroll
     for (const x of rows) seen.observe(x.tr);
-    // One address page at a time: the last one's observer goes with it.
-    rowObserver?.disconnect();
+    // One address page at a time: the last one's observer went above.
     rowObserver = seen;
   }, 0);
 }
