@@ -73,8 +73,8 @@ impl Codec {
     }
 
     /// The bytes a file stored with this codec holds: the file itself, or its zstd frames
-    /// decoded, refused unless they decode to exactly the length named. The decoder holds at
-    /// most a window of about that length besides the output, whatever the frames say.
+    /// decoded, refused unless they decode to exactly the length named. The decoder's window
+    /// is at most [`MAX_DECODED`] bytes besides the output, whatever the frames say.
     pub fn decode(self, file: Vec<u8>) -> Result<Vec<u8>> {
         let Self::Zstd { length } = self else {
             return Ok(file);
@@ -82,9 +82,9 @@ impl Codec {
         self.validate()?;
         let mut out = vec![0; length as usize];
         let mut d = FrameDecoder::new();
-        // No frame of `length` bytes needs a window larger than that (rounded up to a power of
-        // two, at least zstd's 1 KiB): the decoder holds at most about twice `length`.
-        d.set_max_window_size(u64::from(length).next_power_of_two().max(1 << 10));
+        // Any frame the format allows for a file this size: an encoder need not shrink its
+        // window to the input.
+        d.set_max_window_size(u64::from(MAX_DECODED));
         let n = match d.decode_all(&file, &mut out) {
             Ok(n) => n,
             Err(ruzstd::decoding::errors::FrameDecoderError::TargetTooSmall) => {

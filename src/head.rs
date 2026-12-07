@@ -37,7 +37,7 @@ use alloy::signers::local::PrivateKeySigner;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::blocks1::codec::{Codec, FileRef};
+use crate::blocks1::codec::FileRef;
 use crate::blocks1::layout::{TipRecord, tip_id};
 use crate::blocks1::pack::{Compression, pack};
 use crate::blocks1::receipts;
@@ -113,20 +113,26 @@ pub struct State {
     /// a state from before codecs has none).
     #[serde(default)]
     pub codec: Compression,
-    /// The tip being put, and its codec: saved before the put, so that a restart that stops
-    /// between the put and the save below builds that block's record again with the same
-    /// codec, whatever `--blocks1-codec` it was given (a second version of a write-once SOC
-    /// otherwise).
+    /// Tips whose put may have reached Bee unrecorded, with the codec they were built with:
+    /// each saved before its put and dropped once it is in `tips`, so that a restart, after a
+    /// reorg away and back too, builds such a block's record again with the same codec,
+    /// whatever `--blocks1-codec` says (a second version of a write-once SOC otherwise).
     #[serde(default)]
-    pub putting: Option<(B256, Compression)>,
+    pub putting: Vec<(B256, Compression)>,
+    /// The state was saved by a build that keeps `putting`. One from before it may have put
+    /// a tip it never recorded, with no codec saved: a codec switch waits for a run of this
+    /// build first.
+    #[serde(default)]
+    pub writes_ahead: bool,
 }
 
 impl State {
     /// How the tip of `hash` is stored: as when it was being put, if it was, else `codec`.
     fn codec_for(&self, hash: &B256) -> Compression {
         self.putting
-            .filter(|(h, _)| h == hash)
-            .map_or(self.codec, |(_, c)| c)
+            .iter()
+            .find(|(h, _)| h == hash)
+            .map_or(self.codec, |&(_, c)| c)
     }
 
     fn has(&self, hash: &B256) -> bool {
@@ -221,6 +227,8 @@ struct Tip {
     record: TipRecord,
     body: Vec<u8>,
     receipts: Vec<u8>,
+    /// What its files were stored with.
+    codec: Compression,
 }
 
 /// Where a step reads blocks: the execution node (tests: a made-up chain).
@@ -294,6 +302,7 @@ impl<P: Provider> Blocks for Node<'_, P> {
             },
             body,
             receipts,
+            codec,
         }))
     }
 }
@@ -405,9 +414,16 @@ pub async fn cli<P: Provider + Clone + 'static>(
     if let Some(c) = args.codec
         && c != state.codec
     {
+        ensure!(
+            state.writes_ahead || state.tips.is_empty(),
+            "{} was last run by a build from before codecs, which may have put a tip it did \
+             not record: run head once without --blocks1-codec, then switch",
+            args.state.display()
+        );
         tracing::info!(from = %state.codec, to = %c, "head: tip records' files change codec");
         state.codec = c;
     }
+    state.writes_ahead = true;
     save(&args.state, &state)?;
     let mut client = Client::start(&beacon, &spec).await?;
     tracing::info!(%owner, chain_id, %batch, last_slot = ?state.last_slot, "head: following");
@@ -675,17 +691,15 @@ async fn publish_tips(
 /// Puts a block's tip record, remembers it and saves: a restart does not put again what is
 /// published.
 async fn put_tip(out: &impl Out, dir: &Path, state: &mut State, t: Tip) -> Result<()> {
-    let (number, hash) = (t.number, t.hash);
-    let codec = match t.record.body.codec {
-        Codec::None => Compression::None,
-        Codec::Zstd { .. } => Compression::Zstd,
-    };
-    if state.putting != Some((hash, codec)) {
-        state.putting = Some((hash, codec));
+    let (number, hash, codec) = (t.number, t.hash, t.codec);
+    if !state.putting.contains(&(hash, codec)) {
+        state.putting.push((hash, codec));
+        let excess = state.putting.len().saturating_sub(REMEMBER);
+        state.putting.drain(..excess);
         save(dir, state)?;
     }
     out.put_tip(state.chain_id, t).await?;
-    state.putting = None;
+    state.putting.retain(|(h, _)| *h != hash);
     state.tips.push_back((number, hash));
     while state.tips.len() > REMEMBER {
         state.tips.pop_front();
@@ -761,6 +775,7 @@ async fn catch_up(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blocks1::codec::Codec;
     use alloy::consensus::Header;
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -825,6 +840,7 @@ mod tests {
                 },
                 body: Vec::new(),
                 receipts: Vec::new(),
+                codec,
             }))
         }
     }
@@ -1005,7 +1021,7 @@ mod tests {
         let r = publish_tips(&chain, &out, &d, &mut state, 5, 10, chain.hash(10), &stop);
         assert!(r.await.is_err());
         let mut state = load(&d).unwrap().unwrap();
-        assert_eq!(state.putting, Some((chain.hash(8), Compression::Zstd)));
+        assert_eq!(state.putting, vec![(chain.hash(8), Compression::Zstd)]);
         // Restarted with --blocks1-codec none: block 8 stays zstd, 9 and 10 switch.
         state.codec = Compression::None;
         *out.fail_from.lock().unwrap() = None;
@@ -1023,7 +1039,7 @@ mod tests {
                 (10, Codec::None)
             ]
         );
-        assert_eq!(load(&d).unwrap().unwrap().putting, None);
+        assert!(load(&d).unwrap().unwrap().putting.is_empty());
     }
 
     #[tokio::test]

@@ -149,9 +149,11 @@ about 16 slots old.
   between blocks; a failed step waits a poll before the next. The walk down from the head
   reads hashes only, then fetches and puts one block at a time, oldest first.
 - **Codec:** `--blocks1-codec none|zstd` says how the bodies and receipts of tip records are
-  stored from that run on, kept in `head.json` (none for a new state). The tip being put is
-  saved with its codec before the put, so a restart with another codec builds that block's
-  record again as it was put.
+  stored from that run on, kept in `head.json` (none for a new state). Each tip is saved
+  with its codec before its put and recorded after it, so a restart with another codec
+  builds a tip that may be out again as it was put. A state last saved by a build from
+  before codecs keeps no such record: a switch on it is refused until head has run once
+  without the flag.
 
 ### What the app reads and verifies
 
