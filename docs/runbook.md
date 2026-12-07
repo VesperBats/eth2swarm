@@ -272,8 +272,9 @@ ethswarm --bee <bee> addr-upload ~/addr1-<name>/export --batch <permanent batch>
 - **Origin check:** the upload checks the index's origin first, and refuses an export whose
   key already published another index.
 - **Mainnet Swarm** takes the same command, with `--bee` pointed at a Bee node on Swarm
-  mainnet: Gnosis Chain, a funded wallet, and batches the owner bought. No such node is set up
-  yet; see [sepolia-notes.md](sepolia-notes.md) for running one. A month is about 1.7 GB of
+  mainnet: Gnosis Chain, a funded wallet, and batches the owner bought. Since 2026-12-06 the nuc's
+  `bee-mainnet` is one, funded, and publishes the explorer (step 10); see
+  [sepolia-notes.md](sepolia-notes.md) for running another. A month is about 1.7 GB of
   export and half an hour of upload on bee-factory (2.3 GB once it has followed the tip for
   two more days). Following grows it in steps, not at a rate: the log keeps every merged
   copy, and a high-level merge can add the whole index again.
@@ -401,8 +402,29 @@ curl -s localhost:1735/wallet | python3 -c 'import json,sys; print(json.load(sys
 4. Read the queen's peer id again (`curl localhost:1733/addresses`) for anything that dials
    it, such as Myotis's Swarm node.
 
+## 10. The explorer on Swarm mainnet
+
+What runs, the key, the feed and the batches: [mainnet-run.md](mainnet-run.md). Against
+`.claude/agent/long-jobs.md`, none of its jobs is checked yet. Their user units restart them
+by themselves (`Restart=always` or `on-failure`), so whether that is acceptable for each is
+put to the owner in the PR that adds this step (PR 112); the answer and its date go here:
+
+- **The follower's catch-up** (`scripts/mainnet-week.sh export`): resumes from its state
+  directory; on this window a catch-up was minutes (3,096 blocks in about 22 minutes on the
+  nuc). Not checked: an interrupt just before a save.
+- **The upload rounds** (`scripts/mainnet/upload-loop.sh`): each resumes from the export's
+  `uploaded.json`; the first blocks1 round (980 MB) took about 18 minutes. Not checked as
+  above.
+- **The state1 upload** (`state1-upload` of nibble 0, 593,463 records): resumes from
+  `upload.json` (docs/state1.md). The end-to-end test stops it once in each phase and resumes
+  it on the flat cut (state1.md, *Running it*); not covered is the mainnet cut's step from one
+  staged file to the next. Estimate from this run on the nuc's Bee: 593,463 records in about
+  8 hours (2026-12-06/07, with an RPC outage in between), so one saved group of 4,096
+  records is about 3 minutes, and a stop loses about that.
+
 ## Open, as of 2026-11-22
 
 - **`--follow` with a frame index** (an export that keeps up, and an import that re-reads
   its files).
-- **A Bee node on Swarm mainnet,** and its funding, for publishing the full index.
+- **A Bee node on Swarm mainnet,** and its funding, for publishing the full index: the
+  nuc's `bee-mainnet` since 2026-12-06 (step 10).

@@ -33,7 +33,8 @@ Five part PRs into `feature/explorer-week`:
    at most 4 blocks at a time, newest first. A claimed role the block does not show is
    shown as the index's wrong claim; `TRACE` stays the importer's claim.
 
-Uploading the site and the ENS contenthash (M8c) come with M9.
+Uploading the site and the ENS contenthash (M8c) came with M9 on 2026-12-06: ENS names a
+feed manifest, and each release updates the feed ([mainnet-run.md](mainnet-run.md)).
 
 Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 

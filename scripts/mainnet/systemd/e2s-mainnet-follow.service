@@ -1,0 +1,9 @@
+[Unit]
+Description=eth2swarm explorer on Swarm mainnet: follower (export from block 26570380, live)
+[Service]
+ExecStart=/home/biafra/eth2swarm/scripts/mainnet-week.sh export
+Restart=always
+RestartSec=60
+Nice=10
+[Install]
+WantedBy=default.target

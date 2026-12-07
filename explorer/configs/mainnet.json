@@ -1,0 +1,19 @@
+{
+  "chain": 1,
+  "release": "Swarm mainnet: blocks from 26570380 (beacon period 1930 on), head blocks, state1 nibble 0 at block 26573507",
+  "anchor": {
+    "period": 1930,
+    "root": "0x53b26278f12031cf2d995f9b55dfea60d5ea191a6f4d4f240aee4d6963852c18"
+  },
+  "owners": {
+    "blocks1": "0xf234bf24d08b794704a2ef11d60ffe967a904d16",
+    "tx1": "0xf234bf24d08b794704a2ef11d60ffe967a904d16",
+    "addr1": "0xf234bf24d08b794704a2ef11d60ffe967a904d16",
+    "lc1": "0xf234bf24d08b794704a2ef11d60ffe967a904d16",
+    "state1": {
+      "owner": "0xf234bf24d08b794704a2ef11d60ffe967a904d16",
+      "nibble": 0
+    },
+    "head": "0xf234bf24d08b794704a2ef11d60ffe967a904d16"
+  }
+}
