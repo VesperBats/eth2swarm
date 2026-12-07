@@ -80,19 +80,6 @@ function done(tx) {
   });
 }
 
-// Calls `each(cursor)` for every entry of a cursor request; resolves at its end.
-function walk(r, each) {
-  return new Promise((resolve, reject) => {
-    r.onsuccess = () => {
-      const cur = r.result;
-      if (!cur) return resolve();
-      if (each(cur) === false) return resolve();
-      cur.continue();
-    };
-    r.onerror = () => reject(r.error);
-  });
-}
-
 /**
  * A cache in IndexedDB (a database of its own, so the light client's store never waits on
  * it), at most `max` bytes, least recently used out first. Every failure is a miss: the
@@ -119,13 +106,18 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
   // eviction pass, and grown by this tab's puts in between. Other tabs write too, so it
   // only decides when a pass runs: once this count passes `max`, and every `recountPuts`
   // puts, so other tabs' writes are found as well.
+  // Every count is one `getAll` of the small records, not a cursor stepped record by
+  // record: a transaction is held (and the writes queued behind it wait) for one request.
   // The count at open runs alongside the first reads, not ahead of them.
   let total = 0;
-  walk(db.transaction(META, 'readonly').objectStore(META).openCursor(), (cur) => {
-    total += cur.value.size;
-  }).catch((e) => console.warn('explorer cache: the count at open failed (the next recount counts again):', e));
+  const sum = (records) => records.reduce((n, r) => n + r.size, 0);
+  request(db.transaction(META, 'readonly').objectStore(META).getAll())
+    .then((all) => {
+      total += sum(all);
+    })
+    .catch((e) => console.warn('explorer cache: the count at open failed (the next recount counts again):', e));
   let puts = 0;
-  // One eviction pass: a read-only walk of the LRU's small records counts what the
+  // One eviction pass: a read-only count of the LRU's small records says what the
   // database holds; if that is over `keep(held)`, one read-write transaction counts again
   // and deletes the least recently used down to it. Read-write transactions on a store run
   // one at a time, across tabs too, so two tabs never free the same room twice. Every
@@ -137,32 +129,26 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
   let warnedAt = -Infinity;
   const pass = async (keep) => {
     const start = total;
-    let held = 0;
-    await walk(db.transaction(META, 'readonly').objectStore(META).openCursor(), (cur) => {
-      held += cur.value.size;
-    });
+    let held = sum(await request(db.transaction(META, 'readonly').objectStore(META).getAll()));
     let freed = 0;
     if (held > keep(held)) {
       const tx = db.transaction([DATA, META], 'readwrite');
       const data = tx.objectStore(DATA);
       const meta = tx.objectStore(META);
-      held = 0;
-      const counter = meta.openCursor();
-      counter.onsuccess = () => {
-        const cur = counter.result;
-        if (cur) {
-          held += cur.value.size;
-          return cur.continue();
-        }
-        const limit = keep(held);
-        const c = meta.index('at').openCursor();
-        c.onsuccess = () => {
-          const old = c.result;
-          if (!old || held - freed <= limit) return;
-          data.delete(old.primaryKey);
-          old.delete();
-          freed += old.value.size;
-          old.continue();
+      // The records and their keys, least recently used first: two requests, then the
+      // deletes, all from callbacks.
+      const at = meta.index('at');
+      const records = at.getAll();
+      records.onsuccess = () => {
+        const keys = at.getAllKeys();
+        keys.onsuccess = () => {
+          held = sum(records.result);
+          const limit = keep(held);
+          for (let i = 0; i < keys.result.length && held - freed > limit; i++) {
+            data.delete(keys.result[i]);
+            meta.delete(keys.result[i]);
+            freed += records.result[i].size;
+          }
         };
       };
       await done(tx);

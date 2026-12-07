@@ -229,7 +229,15 @@ function fakeIdb({ quota = Infinity, blocked = false } = {}) {
           },
           delete: (k) => tx.writes.push(() => m.delete(k)),
           openCursor: () => cursor(m, [...m.keys()]),
-          index: () => ({ openCursor: () => cursor(m, [...m.keys()].sort((a, b) => m.get(a).at - m.get(b).at)) }),
+          getAll: () => req(() => [...m.values()]),
+          index: () => {
+            const order = () => [...m.keys()].sort((a, b) => m.get(a).at - m.get(b).at);
+            return {
+              openCursor: () => cursor(m, order()),
+              getAll: () => req(() => order().map((k) => m.get(k))),
+              getAllKeys: () => req(() => order()),
+            };
+          },
         };
       };
       const cursor = (m, keys) => {
