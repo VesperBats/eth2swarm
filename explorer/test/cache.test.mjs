@@ -354,6 +354,17 @@ test('IndexedDB cache: a bad entry is dropped from memory and the database', asy
   // A module that fails otherwise (no memory) is a miss: the entry stays.
   const flaky = { ...e2s, verifySoc: () => { throw new RangeError('memory'); } };
   const s2 = cachedSource(src, { e2s: flaky, cache: back, owners: [OWNER] });
-  await s2.chunk(soc);
+  const n = src.reads.length;
+  assert.deepEqual([...(await s2.chunk(soc))], [0x0a, 0x11]);
+  assert.equal(src.reads.length, n + 1, 'the hit was not taken unchecked');
+  assert.deepEqual([...idb.stores.get('data').get(`s:${soc}`)], [0x0a, 0x11]);
+  // A trap (not a memory failure) on a hit drops it, as a failed check does.
+  const trapping = { ...e2s, verifySoc: () => { throw new TypeError('unreachable'); } };
+  // A module that trapped earlier, on something else, fails every call: that drops nothing.
+  await cachedSource(src, { e2s: { ...trapping, trapped: 'earlier' }, cache: back, owners: [OWNER] }).chunk(soc);
+  await new Promise((r) => setTimeout(r, 5));
   assert.ok(idb.stores.get('data').get(`s:${soc}`));
+  await cachedSource(src, { e2s: trapping, cache: back, owners: [OWNER] }).chunk(soc);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(idb.stores.get('data').get(`s:${soc}`), undefined);
 });

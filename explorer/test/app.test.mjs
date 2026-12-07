@@ -353,7 +353,7 @@ test('Freedom source through the bridge', async () => {
   assert.equal(calls.length - n, 4);
   // The first retry waits for the rest of the window in force (any time up to 30 ms); each
   // later one for a whole new window.
-  assert.ok(Date.now() - t0 >= 2 * 25, 'each retry waited for a new window');
+  assert.ok(Date.now() - t0 >= 2 * 30 - 5, 'each retry waited for a new window');
 
   // A content-addressed chunk asked for as such costs one request.
   const m = calls.length;

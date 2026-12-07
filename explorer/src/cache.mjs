@@ -225,11 +225,10 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
         let size = 0;
         const r = meta.get(key);
         r.onsuccess = () => {
-          if (!r.result) return;
-          size = r.result.size;
-          tx.objectStore(DATA).delete(key);
-          meta.delete(key);
+          size = r.result?.size ?? 0;
         };
+        tx.objectStore(DATA).delete(key);
+        meta.delete(key);
         await done(tx);
         total = Math.max(0, total - size);
       } catch {
@@ -327,16 +326,20 @@ export function cachedSource(src, { e2s, cache, owners }) {
     inFlight.set(key, q);
     return q;
   };
-  const passes = (check) => {
+  // 'ok', 'bad' (the check failed, or the module trapped on it) or 'unknown' (the module
+  // could not run it: out of memory, or trapped earlier on something else), for a hit and
+  // for an answer alike.
+  const judge = (check) => {
+    const before = e2s.trapped;
     try {
-      return check() !== false;
-    } catch {
-      return false;
+      return check() !== false ? 'ok' : 'bad';
+    } catch (e) {
+      return e instanceof RangeError || before ? 'unknown' : 'bad';
     }
   };
   // Kept only once it checks; a put that fails costs the next visit a read, not this one.
   const keep = (key, value, check) => {
-    if (passes(check)) cache.put(key, value).catch(() => {});
+    if (judge(check) === 'ok') cache.put(key, value).catch(() => {});
   };
   // A hit is checked as an answer is before it is kept: one that fails (an entry damaged,
   // or written by something else on the origin) is dropped and read from the node, so a
@@ -349,15 +352,10 @@ export function cachedSource(src, { e2s, cache, owners }) {
       return undefined;
     }
     if (!hit) return undefined;
-    let ok;
-    try {
-      ok = check(hit) !== false;
-    } catch (e) {
-      // Only a failed check drops the entry; the module failing otherwise (memory) is a miss.
-      if (e?.name !== 'VerifyError') return undefined;
-      ok = false;
-    }
-    if (!ok) {
+    const v = judge(() => check(hit));
+    // A module that could not run the check (memory) is a miss, and the entry stays.
+    if (v === 'unknown') return undefined;
+    if (v === 'bad') {
       try {
         await cache.delete?.(key);
       } catch {
@@ -367,16 +365,21 @@ export function cachedSource(src, { e2s, cache, owners }) {
     }
     return hit;
   };
-  // Signed by one of the owners; a failure of the module other than a failed check is thrown.
-  const socCheck = (a) => (raw) => signers.some((o) => {
-    try {
-      e2s.verifySoc(raw, a, o);
-      return true;
-    } catch (e) {
-      if (e?.name === 'VerifyError') return false;
-      throw e;
+  // Signed by one of the owners. Every owner is tried; the module failing for one (other
+  // than a failed check) is thrown only if no owner verified it.
+  const socCheck = (a) => (raw) => {
+    let failure = null;
+    for (const o of signers) {
+      try {
+        e2s.verifySoc(raw, a, o);
+        return true;
+      } catch (e) {
+        if (e?.name !== 'VerifyError') failure ??= e;
+      }
     }
-  });
+    if (failure) throw failure;
+    return false;
+  };
   return {
     kind: src.kind,
     name: src.name,
