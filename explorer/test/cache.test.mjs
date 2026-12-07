@@ -374,9 +374,11 @@ test('IndexedDB cache: a bad entry is dropped from memory and the database', asy
   // Trapped earlier on something else: nothing is dropped.
   const old = module();
   old.trapped = 'earlier';
+  const m = src.reads.length;
   await cachedSource(src, { e2s: old, cache: back, owners: [OWNER] }).chunk(soc);
   await new Promise((r) => setTimeout(r, 5));
-  assert.ok(idb.stores.get('data').get(`s:${soc}`));
+  assert.equal(src.reads.length, m + 1);
+  assert.deepEqual([...idb.stores.get('data').get(`s:${soc}`)], [0x0a, 0x11], 'kept as it was');
   // The hit traps a sound module: it is dropped, so a reload reads the node's copy.
   await cachedSource(src, { e2s: module(), cache: back, owners: [OWNER] }).chunk(soc);
   await new Promise((r) => setTimeout(r, 5));
