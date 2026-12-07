@@ -1028,6 +1028,7 @@ async function render() {
   const route = parseRoute(location.hash);
   let content;
   let prompts = [];
+  let failed = false;
   try {
     if (app.error) throw app.error;
     if (!app.ready) return; // start() renders once the worker is up
@@ -1049,13 +1050,14 @@ async function render() {
     // Built after the wait, so they name the node in use now.
     prompts = safePrompts(route);
   } catch (e) {
+    failed = true;
     content = [h('h1', {}, e?.name === 'VerifyError' ? 'Verification failed' : 'Something went wrong'), h('p', { class: 'warn' }, String(e?.message ?? e))];
     // A link's `node=` is the way off a node that fails: its prompt stays.
     if (app.ready && !app.error) prompts = safePrompts(route);
   }
   if (seq !== renderSeq) return; // a newer navigation won
-  // Another page than an address's: the last address page's row observer goes.
-  if (route.page !== 'address') {
+  // Anything but an address page drawn whole: the last address page's row observer goes.
+  if (route.page !== 'address' || route.error || failed) {
     rowObserver?.disconnect();
     rowObserver = null;
   }
