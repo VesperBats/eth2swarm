@@ -326,15 +326,19 @@ export function cachedSource(src, { e2s, cache, owners }) {
     inFlight.set(key, q);
     return q;
   };
-  // 'ok', 'bad' (the check failed: `VerifyError`) or 'unknown' (anything else: the module
-  // out of memory or trapped, which the module reports alike), for a hit and an answer
-  // alike. Only 'bad' drops a hit. IndexedDB is kept only on an origin of the app's own, so
-  // only the app writes it; an entry that traps the module would trap it from the node too.
+  // 'ok', 'bad' or 'unknown', for a hit and an answer alike. 'bad': the check failed
+  // (`VerifyError`), or anything else went wrong in a module that was sound before it, a
+  // trap included: an entry was kept only once it checked, so one that now traps the
+  // module has changed since, and is dropped so that a reload recovers (a trap for want
+  // of memory costs a valid entry one more read). 'unknown': a module that had trapped
+  // earlier, on something else, fails every call, and a JS `RangeError` (memory, the
+  // stack): a miss, the entry stays.
   const judge = (check) => {
+    const before = e2s.trapped;
     try {
       return check() !== false ? 'ok' : 'bad';
     } catch (e) {
-      return e?.name === 'VerifyError' ? 'bad' : 'unknown';
+      return before || e instanceof RangeError ? 'unknown' : 'bad';
     }
   };
   // Kept only once it checks; a put that fails costs the next visit a read, not this one.
@@ -353,7 +357,7 @@ export function cachedSource(src, { e2s, cache, owners }) {
     }
     if (!hit) return undefined;
     const v = judge(() => check(hit));
-    // A module that could not run the check (memory) is a miss, and the entry stays.
+    // A module that could not run the check is a miss, and the entry stays (`judge`).
     if (v === 'unknown') return undefined;
     if (v === 'bad') {
       try {

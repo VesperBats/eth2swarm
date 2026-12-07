@@ -351,13 +351,34 @@ test('IndexedDB cache: a bad entry is dropped from memory and the database', asy
   assert.deepEqual([...idb.stores.get('data').get(`s:${soc}`)], [0x0a, 0x11], 'replaced by the node\'s answer');
   assert.equal(idb.stores.get('meta').size, 1);
 
-  // A module that fails otherwise (a trap, as running out of memory is in the module) is
-  // a miss: the entry stays, and the node's answer is not kept either.
-  const trap = () => { throw new WebAssembly.RuntimeError('unreachable'); };
-  const s2 = cachedSource(src, { e2s: { ...e2s, verifySoc: trap }, cache: back, owners: [OWNER] });
+  // A module that runs out of memory on the JS side (RangeError) is a miss: the entry stays,
+  // and a different answer from the node is not kept over it.
+  src.held.set(soc, new Uint8Array([0x0a, 0x11, 5]));
+  const oom = { ...e2s, verifySoc: () => { throw new RangeError('memory'); } };
   const n = src.reads.length;
-  assert.deepEqual([...(await s2.chunk(soc))], [0x0a, 0x11]);
+  assert.deepEqual([...(await cachedSource(src, { e2s: oom, cache: back, owners: [OWNER] }).chunk(soc))], [0x0a, 0x11, 5]);
   assert.equal(src.reads.length, n + 1, 'the hit was not taken unchecked');
   await new Promise((r) => setTimeout(r, 5));
   assert.deepEqual([...idb.stores.get('data').get(`s:${soc}`)], [0x0a, 0x11]);
+
+  // A module as E2S is: a trap sets `trapped`, and every later call throws a plain Error.
+  const module = () => {
+    const m = { ...e2s, trapped: null };
+    m.verifySoc = () => {
+      if (m.trapped) throw new Error('the module trapped earlier');
+      m.trapped = 'unreachable';
+      throw new WebAssembly.RuntimeError('unreachable');
+    };
+    return m;
+  };
+  // Trapped earlier on something else: nothing is dropped.
+  const old = module();
+  old.trapped = 'earlier';
+  await cachedSource(src, { e2s: old, cache: back, owners: [OWNER] }).chunk(soc);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.ok(idb.stores.get('data').get(`s:${soc}`));
+  // The hit traps a sound module: it is dropped, so a reload reads the node's copy.
+  await cachedSource(src, { e2s: module(), cache: back, owners: [OWNER] }).chunk(soc);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(idb.stores.get('data').get(`s:${soc}`), undefined);
 });
