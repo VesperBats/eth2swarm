@@ -13,7 +13,7 @@ import { clock, checkSummaries, head, readObject, KIND, Missing } from '../wasm/
 import { absent, absentStatus } from './release.mjs';
 import { readSoc } from '../wasm/swarm.mjs';
 import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
-import { httpSource, freedomSource } from './transport.mjs';
+import { httpSource, freedomSource, hex32 } from './transport.mjs';
 import { freedomCaller } from './freedom.mjs';
 import { openStore } from './store.mjs';
 import { openCache, cachedSource } from './cache.mjs';
@@ -34,6 +34,36 @@ function usageSoon() {
     if (u) event('usage', u);
   }, 1000);
 }
+// What the reads did, for the page's loading steps (loading.mjs): every chunk or file a
+// reader got (`reads`), how many of them came from the data node (`net`, the rest from
+// this browser's cache), the bytes those carried, and the newest address. Sent as an
+// `activity` event at most every 150 ms while reads happen.
+const activity = { reads: 0, net: 0, bytes: 0, last: null };
+let activityTimer = null;
+function activitySoon() {
+  activityTimer ??= setTimeout(() => {
+    activityTimer = null;
+    event('activity', { ...activity });
+  }, 150);
+}
+
+// `src` with `onRead(address, length)` called for each chunk or file it returns.
+function counted(src, onRead) {
+  return {
+    ...src,
+    async chunk(address, kind) {
+      const raw = await src.chunk(address, kind);
+      if (raw) onRead(address, raw.length);
+      return raw;
+    },
+    async bytes(reference, length) {
+      const data = await src.bytes(reference, length);
+      if (data) onRead(reference, data.length);
+      return data;
+    },
+  };
+}
+
 // `anchors()`'s last answer, for the node it was read from.
 let anchorsSeen = null;
 
@@ -136,10 +166,17 @@ function setNode(node) {
   // thread says whether it is (`node.connected`), and `setFreedomBudget` when that changes.
   // Reads already waiting in the queue keep the source they were made for.
   queue.setBudget(node.kind === 'freedom' ? freedomBudget(node.connected) : null);
-  const base = node.kind === 'freedom' ? freedomSource(callFreedom, queue) : httpSource(node.url, queue);
+  const base = counted(node.kind === 'freedom' ? freedomSource(callFreedom, queue) : httpSource(node.url, queue), (_, length) => {
+    activity.net++;
+    activity.bytes += length;
+  });
   // What was read and verified is kept across nodes: it checked against its address, not
   // against the node that served it.
-  state.source = cachedSource(base, { e2s: state.e2s, cache: state.cache, owners: owners(state.config) });
+  state.source = counted(cachedSource(base, { e2s: state.e2s, cache: state.cache, owners: owners(state.config) }), (address) => {
+    activity.reads++;
+    activity.last = hex32(address);
+    activitySoon();
+  });
   state.trust?.setSource(state.source);
   state.chain?.setSource(state.source);
   return { kind: state.source.kind, name: state.source.name };
@@ -153,7 +190,10 @@ function newTrust(anchor, sessionAnchor) {
   state.trust?.dispose();
   state.chain?.dispose();
   const { chain: chainId, owners } = state.config;
-  state.trust = new Trust(state.e2s, state.source, { chainId, owner: owners.lc1, anchor, store: state.store, sessionAnchor });
+  state.trust = new Trust(state.e2s, state.source, {
+    chainId, owner: owners.lc1, anchor, store: state.store, sessionAnchor,
+    onSync: (s) => event('sync', s),
+  });
   state.chain = state.readers
     ? new Chain({ e2s: state.e2s, src: state.source, config: state.config, trust: state.trust, readers: state.readers })
     : null;

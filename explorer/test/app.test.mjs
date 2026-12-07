@@ -812,3 +812,18 @@ test('a release is gone only when the site says its file is not there', async ()
     AbortSignal.timeout = t;
   }
 });
+
+test('loading steps: elapsed time, reads and chunk tags', async () => {
+  const { elapsed, readsText, chunkTag } = await import('../src/loading.mjs');
+  assert.equal(elapsed(420), '0.4 s');
+  assert.equal(elapsed(12_300), '12 s');
+  assert.equal(elapsed(65_000), '1 min 5 s');
+  assert.equal(elapsed(-5), '0.0 s');
+  const z = { reads: 10, net: 4, bytes: 4096 };
+  assert.equal(readsText(z, z), '');
+  assert.equal(readsText(z, { reads: 11, net: 4, bytes: 4096 }), '1 chunk, from this browser');
+  assert.equal(readsText(z, { reads: 33, net: 27, bytes: 4096 + 420 * 1024 }), '23 chunks, 420 KiB from Swarm');
+  assert.equal(readsText(z, { reads: 33, net: 18, bytes: 4096 + 2048 }), '23 chunks, 2 KiB from Swarm, 9 from this browser');
+  assert.equal(chunkTag('0x3fa9c1e2' + '0'.repeat(56)), '3fa9c1e20000…');
+  assert.equal(chunkTag(null), '');
+});

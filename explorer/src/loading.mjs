@@ -1,0 +1,146 @@
+// The loading steps a page shows while it reads: what is being read and checked, one step
+// after the other, with the reads each step made as they happen (the worker's `activity`
+// events). The page shows nothing it has not verified, so these steps are what a visitor
+// waits for: they name them instead of a bare "Loading…".
+
+import { h } from './dom.mjs';
+import { size } from './format.mjs';
+
+/** How long a step has run: `0.4 s`, `12 s`, `1 min 5 s`. */
+export function elapsed(ms) {
+  const s = Math.max(0, ms) / 1000;
+  if (s < 10) return `${s.toFixed(1)} s`;
+  if (s < 60) return `${Math.floor(s)} s`;
+  return `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s`;
+}
+
+/**
+ * What a step's reads were, from the activity counters at its start (`from`) and now
+ * (`to`), both `{reads, net, bytes}`: `''` for none, else e.g. `23 chunks, 410 KiB from
+ * Swarm` or `9 chunks, from this browser`.
+ */
+export function readsText(from, to) {
+  const reads = to.reads - from.reads;
+  const net = to.net - from.net;
+  const bytes = to.bytes - from.bytes;
+  if (reads <= 0) return '';
+  const what = `${reads} ${reads === 1 ? 'chunk' : 'chunks'}`;
+  if (net <= 0) return `${what}, from this browser`;
+  if (net < reads) return `${what}, ${size(bytes)} from Swarm, ${reads - net} from this browser`;
+  return `${what}, ${size(bytes)} from Swarm`;
+}
+
+/** The short form of a chunk address for the ticker: `3fa9c1e2…`. */
+export const chunkTag = (hex) => (hex ? `${hex.replace(/^0x/, '').slice(0, 12)}…` : '');
+
+const ZERO = { reads: 0, net: 0, bytes: 0, last: null };
+
+/**
+ * A list of steps. `activity()` gives the worker's newest counters; `watch(fn)` calls
+ * `fn` on each new one and returns a function that stops it.
+ * Returns `{el, add(title, detail), failActive(note), freeze()}`; `add` returns a step
+ * `{start(), done(note), fail(note), detail(text)}`.
+ */
+export function steps({ activity = () => ZERO, watch = () => () => {}, now = () => performance.now() } = {}) {
+  const list = h('ol', { class: 'steps' });
+  const el = h('section', { class: 'loading', 'aria-live': 'polite', 'aria-busy': 'true' },
+    h('p', { class: 'steps-head' }, 'Reading from Swarm, verifying in this browser'),
+    list);
+  const all = [];
+  let active = null;
+  let timer = null;
+  let frozen = false;
+
+  const tick = () => {
+    if (!active || !el.isConnected) return;
+    active.showMeter();
+  };
+  const unwatch = watch((a) => {
+    if (!active || !el.isConnected) return;
+    active.showMeter(a);
+  });
+
+  function add(title, detail = '') {
+    const dot = h('span', { class: 'dot', 'aria-hidden': 'true' });
+    const detailEl = h('span', { class: 'detail' }, detail);
+    const meter = h('span', { class: 'meter' });
+    const chunk = h('code', { class: 'chunk', 'aria-hidden': 'true' });
+    const li = h('li', { class: 'step pending' }, dot,
+      h('div', { class: 'body' }, h('span', { class: 'title' }, title), detailEl, h('span', { class: 'live' }, meter, chunk)));
+    list.append(li);
+    let from = null;
+    let started = 0;
+    let lastShown = null;
+    const step = {
+      start() {
+        if (frozen) return step;
+        active?.done();
+        active = step;
+        from = { ...activity() };
+        started = now();
+        li.className = 'step active';
+        li.setAttribute('aria-current', 'step');
+        step.showMeter();
+        timer ??= setInterval(tick, 100);
+        return step;
+      },
+      showMeter(a = activity()) {
+        const reads = readsText(from, a);
+        meter.textContent = [elapsed(now() - started), reads].filter(Boolean).join(' · ');
+        if (a.last && a.last !== lastShown && a.reads > from.reads) {
+          lastShown = a.last;
+          chunk.textContent = chunkTag(a.last);
+          // The tag flashes on each new chunk: the animation restarts.
+          chunk.classList.remove('flash');
+          void chunk.offsetWidth;
+          chunk.classList.add('flash');
+        }
+      },
+      detail(text) {
+        detailEl.textContent = text;
+        return step;
+      },
+      done(note) {
+        if (from === null || !li.classList.contains('active')) return step;
+        step.showMeter();
+        finish('done', note);
+        return step;
+      },
+      fail(note) {
+        if (from === null) started = now();
+        from ??= { ...activity() };
+        finish('failed', note);
+        return step;
+      },
+    };
+    function finish(state, note) {
+      li.className = `step ${state}`;
+      li.removeAttribute('aria-current');
+      chunk.textContent = '';
+      if (note) meter.textContent = [note, meter.textContent].filter(Boolean).join(' · ');
+      if (active === step) active = null;
+    }
+    all.push(step);
+    return step;
+  }
+
+  return {
+    el,
+    add,
+    /** Marks the step running now failed (a read threw), with `note`. */
+    failActive(note) {
+      active?.fail(note);
+    },
+    /** Stops the counters and the clock; steps not started stay as they are. */
+    freeze() {
+      frozen = true;
+      clearInterval(timer);
+      timer = null;
+      unwatch();
+      el.setAttribute('aria-busy', 'false');
+    },
+    get steps() {
+      return all;
+    },
+  };
+}

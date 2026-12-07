@@ -38,3 +38,71 @@ code.data { display: block; max-height: 10rem; overflow: auto; white-space: pre-
 .log ol { margin: 0.2rem 0; padding-left: 1.6rem; }
 td code { white-space: nowrap; }
 tr.unfinal td { color: var(--muted); }
+
+/* Loading steps (src/loading.mjs): what is being read and checked, one step after the other. */
+.loading { margin: 1.5rem 0; max-width: 44rem; }
+.steps-head { margin: 0 0 0.9rem; color: var(--muted); font-size: 0.8em; letter-spacing: 0.08em; text-transform: uppercase; }
+.steps { list-style: none; margin: 0; padding: 0; }
+.step { position: relative; display: grid; grid-template-columns: 1.4rem 1fr; column-gap: 0.8rem; padding-bottom: 1.1rem; }
+.step:last-child { padding-bottom: 0; }
+/* The line from each step's dot down to the next one's. */
+.step:not(:last-child)::before {
+  content: ""; position: absolute; left: calc(0.7rem - 1px); top: 1.35rem; bottom: 0.1rem; width: 2px;
+  background: var(--line); border-radius: 1px;
+}
+.step.done:not(:last-child)::before { background: var(--accent); }
+/* While a step reads, chunks run down its line. */
+.step.active:not(:last-child)::before {
+  background: repeating-linear-gradient(to bottom, var(--accent) 0 6px, transparent 6px 12px);
+  background-size: 2px 12px; animation: e2s-flow 0.6s linear infinite; opacity: 0.7;
+}
+.dot {
+  box-sizing: border-box; width: 1.4rem; height: 1.4rem; border-radius: 50%; margin-top: 0.05rem;
+  border: 2px solid var(--line); background: var(--bg); position: relative; z-index: 1;
+  display: grid; place-items: center; font-size: 0.75rem; font-weight: 700; line-height: 1;
+}
+.step.active .dot { border-color: var(--accent); animation: e2s-pulse 1.6s ease-out infinite; }
+.step.active .dot::after { content: ""; width: 0.45rem; height: 0.45rem; border-radius: 50%; background: var(--accent); }
+.step.done .dot { border-color: var(--accent); background: var(--accent); color: var(--bg); }
+.step.done .dot::after { content: "✓"; }
+.step.failed .dot { border-color: var(--warn); color: var(--warn); }
+.step.failed .dot::after { content: "✕"; }
+.step .body { display: flex; flex-direction: column; min-width: 0; }
+.step .title { font-weight: 600; }
+.step.pending .title, .step.pending .detail { color: var(--muted); }
+.step.pending { opacity: 0.6; }
+.step .detail { color: var(--muted); font-size: 0.9em; }
+.step .live { display: flex; gap: 0.8rem; align-items: baseline; flex-wrap: wrap; font: 0.82em ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); font-variant-numeric: tabular-nums; }
+.step .live:empty, .step .meter:empty { display: none; }
+.step.done .meter { color: var(--accent); }
+.step.failed .meter { color: var(--warn); }
+.chunk { color: var(--accent); }
+.chunk.flash { animation: e2s-flash 0.6s ease-out; }
+.loading.stopped .steps-head { color: var(--warn); }
+
+/* A small ring that turns, before a line that waits. */
+.spin {
+  display: inline-block; box-sizing: border-box; width: 0.9em; height: 0.9em; margin-right: 0.45em; vertical-align: -0.1em;
+  border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: e2s-turn 0.8s linear infinite;
+}
+/* Grey bars where a table's rows will be. */
+table.skeleton td { border-bottom-color: transparent; }
+table.skeleton .bar {
+  display: block; height: 0.8em; border-radius: 3px; width: 70%;
+  background: linear-gradient(90deg, var(--line) 0%, color-mix(in srgb, var(--line) 40%, var(--bg)) 50%, var(--line) 100%);
+  background-size: 200% 100%; animation: e2s-shimmer 1.4s ease-in-out infinite;
+}
+table.skeleton tr:nth-child(2n) .bar { width: 55%; }
+
+@keyframes e2s-turn { to { transform: rotate(360deg); } }
+@keyframes e2s-flow { to { background-position: 0 12px; } }
+@keyframes e2s-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+  100% { box-shadow: 0 0 0 0.55rem transparent; }
+}
+@keyframes e2s-flash { from { color: var(--fg); background: color-mix(in srgb, var(--accent) 25%, transparent); } }
+@keyframes e2s-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .step.active .dot, .step.active:not(:last-child)::before, .chunk.flash, table.skeleton .bar { animation: none; }
+  .spin { animation-duration: 2.4s; }
+}
