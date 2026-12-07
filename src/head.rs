@@ -1065,9 +1065,17 @@ mod tests {
         chain.extend(1, 10, 0);
         let r = publish_tips(&chain, &out, &d, &mut state, 5, 6, chain.hash(6), &stop);
         assert_eq!(r.await.unwrap(), Reached::Head);
+        /// Makes the directory writable again however the test ends.
+        struct Writable<'a>(&'a Path);
+        impl Drop for Writable<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        let writable = Writable(&d);
         std::fs::set_permissions(&*d, std::fs::Permissions::from_mode(0o500)).unwrap();
         let r = publish_tips(&chain, &out, &d, &mut state, 5, 7, chain.hash(7), &stop).await;
-        std::fs::set_permissions(&*d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        drop(writable);
         if r.is_ok() {
             return; // Running as root: the directory stayed writable.
         }

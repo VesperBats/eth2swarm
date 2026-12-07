@@ -73,8 +73,8 @@ impl Codec {
     }
 
     /// The bytes a file stored with this codec holds: the file itself, or its zstd frames
-    /// decoded, refused unless they decode to exactly the length named. The decoder's window
-    /// is at most [`MAX_DECODED`] bytes besides the output, whatever the frames say.
+    /// decoded, refused unless they decode to exactly the length named and declare no window
+    /// above [`max_window`] of it, whatever the frames say.
     pub fn decode(self, file: Vec<u8>) -> Result<Vec<u8>> {
         let Self::Zstd { length } = self else {
             return Ok(file);
@@ -82,9 +82,7 @@ impl Codec {
         self.validate()?;
         let mut out = vec![0; length as usize];
         let mut d = FrameDecoder::new();
-        // Any frame the format allows for a file this size: an encoder need not shrink its
-        // window to the input.
-        d.set_max_window_size(u64::from(MAX_DECODED));
+        d.set_max_window_size(max_window(length));
         let n = match d.decode_all(&file, &mut out) {
             Ok(n) => n,
             Err(ruzstd::decoding::errors::FrameDecoderError::TargetTooSmall) => {
@@ -98,6 +96,15 @@ impl Codec {
         );
         Ok(out)
     }
+}
+
+/// The largest window a zstd file of `length` decoded bytes may declare (`docs/blocks1.md`,
+/// "Compression"): `length` rounded up to a power of two, at least zstd's 1 KiB. No frame of
+/// that size needs more, libzstd shrinks its window to the input when it knows the size, and
+/// ruzstd reserves the whole declared window before it decodes: the bound keeps a reader's
+/// memory at about twice `length`, a small file's small.
+pub fn max_window(length: u32) -> u64 {
+    u64::from(length).next_power_of_two().max(1 << 10)
 }
 
 /// Where a body or lean receipts file is and how it is stored.
@@ -168,13 +175,16 @@ mod tests {
     }
 
     #[test]
-    fn a_window_over_64_mib_is_refused_whatever_the_length() {
+    fn a_window_over_the_length_rounded_up_is_refused() {
         let c = Codec::Zstd { length: 1000 };
-        // 64 MiB (2^26): the largest accepted, as docs/blocks1.md says.
-        assert_eq!(c.decode(windowed(16)).unwrap(), vec![0xab; 1000]);
-        assert_eq!(c.decode(windowed(10)).unwrap(), vec![0xab; 1000]);
-        // 128 MiB (2^27).
+        // 1 KiB: the largest for 1,000 bytes.
+        assert_eq!(c.decode(windowed(0)).unwrap(), vec![0xab; 1000]);
+        // 2 KiB, and 128 MiB, over any length's bound.
+        assert!(c.decode(windowed(1)).is_err());
         assert!(c.decode(windowed(17)).is_err());
+        assert_eq!(max_window(0), 1024);
+        assert_eq!(max_window(1025), 2048);
+        assert_eq!(max_window(MAX_DECODED), 64 << 20);
     }
 
     #[test]

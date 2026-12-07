@@ -281,7 +281,10 @@ codec record by record, so a dataset may switch; it never rewrites what it publi
 
 **Reading.** The reader verifies the stored file against its Swarm reference as before (the
 chunk tree proves the stored bytes), then decodes it: refused unless it decodes to exactly
-`length` bytes, with no more than 64 MiB of window, whatever the frames declare. The length
+`length` bytes and no frame declares a window above `length` rounded up to a power of two
+(at least 1 KiB, so at most 64 MiB). A frame of that size needs no larger window, and libzstd
+writes none when it knows the input's size (the publisher's own decode check holds it to
+this); the bound keeps a reader's memory at about twice `length`. The length
 is known before the file is read, for a read budget, and bounds a decompression bomb. What it
 decodes is then checked against the header as before (`transactions_root`, `ommers_hash`,
 `withdrawals_root`, the receipts root and logs bloom): the codec moves no trust. The

@@ -152,8 +152,10 @@ about 16 slots old.
   stored from that run on, kept in `head.json` (none for a new state). Each tip is saved
   with its codec before its put and recorded after it, so a restart with another codec
   builds a tip that may be out again as it was put. A state last saved by a build from
-  before codecs keeps no such record: a switch on it is refused until head has run once
-  without the flag.
+  before codecs keeps no such record: a switch on it is refused until this build has
+  published a block with the state's codec. That covers the tip an older build may have put
+  unrecorded when the walk reaches it first; after a reorg away from that tip it does not,
+  so a state from an older build is switched after a clean stop (Ctrl-C) of it.
 
 ### What the app reads and verifies
 
