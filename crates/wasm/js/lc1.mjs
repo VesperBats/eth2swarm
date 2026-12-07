@@ -57,6 +57,8 @@ export function clock(spec, now) {
  *   usable `saved` state.
  * - `saved`: bytes from an earlier `LightClient.save()` (IndexedDB), or nothing.
  * - `now`: unix seconds.
+ * - `onStart(from, period)`: optional, told the start picked (`saved` or `anchor`, and its
+ *   period) before the first read; a loading line, nothing depends on it.
  *
  * Returns `{client, state, from, finality, behind, walked}`: `from` says which start was
  * used (`saved` or `anchor`), `finality` the finality record applied (or null), `behind`
@@ -65,7 +67,7 @@ export function clock(spec, now) {
  * the state after the period walk, before the finality record: what `checkSummaries`
  * checks with.
  */
-export async function sync(e2s, src, { chainId, owner, anchor, saved, now }) {
+export async function sync(e2s, src, { chainId, owner, anchor, saved, now, onStart = null }) {
   const spec = e2s.chain(chainId);
   const bound = spec.weakSubjectivityPeriods;
   if (bound === null) throw new Error(`no weak-subjectivity bound for chain ${chainId}`);
@@ -90,8 +92,18 @@ export async function sync(e2s, src, { chainId, owner, anchor, saved, now }) {
       client = null;
     }
   }
+  // `onStart(from, period)`, if given, hears which start was picked, before any read.
+  const started = (p) => {
+    try {
+      onStart?.(from, p);
+    } catch {
+      // a listener's failure is not the sync's
+    }
+  };
+  if (client) started(client.state().period);
   if (!client) {
     from = 'anchor';
+    started(anchor?.period ?? null);
     if (!anchor) throw new Error('no stored state and no anchor');
     if (t.period - anchor.period > bound) {
       throw new Stale(

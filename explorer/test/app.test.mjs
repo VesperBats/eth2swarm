@@ -819,6 +819,7 @@ test('loading steps: elapsed time, reads and chunk tags', async () => {
   assert.equal(elapsed(12_300), '12 s');
   assert.equal(elapsed(65_000), '1 min 5 s');
   assert.equal(elapsed(-5), '0.0 s');
+  assert.equal(elapsed(9_960), '9.9 s');
   const z = { reads: 10, net: 4, bytes: 4096 };
   assert.equal(readsText(z, z), '');
   assert.equal(readsText(z, { reads: 11, net: 4, bytes: 4096 }), '1 chunk, from this browser');

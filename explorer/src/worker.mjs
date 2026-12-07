@@ -47,7 +47,10 @@ function activitySoon() {
   }, 150);
 }
 
-// `src` with `onRead(address, length)` called for each chunk or file it returns.
+// `src` with `onRead(address, length)` called for each chunk or file it returns. The counts
+// are approximate, for a loading line: readers sharing one read in flight each count it (the
+// later ones as from this browser), and reads of the head's refresh or of rows checked meanwhile
+// count in whichever step is running.
 function counted(src, onRead) {
   return {
     ...src,

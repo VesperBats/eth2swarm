@@ -49,7 +49,8 @@ const app = {
   error: null,
   activity: { reads: 0, net: 0, bytes: 0, last: null }, // the worker's newest read counters (loading.mjs)
   watchers: new Set(), // the loading steps shown, told of each new `activity`
-  synced: null, // where the light client's sync now running started (the worker's `sync` event)
+  synced: null, // where the light client's newest sync started (the worker's `sync` event)
+  syncing: false, // a light client sync is running
   boot: null, // the start's loading steps, which the first page's steps carry on
 };
 
@@ -146,7 +147,11 @@ function onWorkerMessage(event) {
     app.activity = { reads: m.reads, net: m.net, bytes: m.bytes, last: m.last };
     for (const fn of app.watchers) fn(app.activity);
   } else if (m?.type === 'event' && m.name === 'sync') {
-    app.synced = { from: m.from, period: m.period };
+    if (m.end) app.syncing = false;
+    else {
+      app.syncing = true;
+      app.synced = { from: m.from, period: m.period };
+    }
     for (const fn of app.watchers) fn(app.activity);
   } else if (m?.type === 'event' && m.name === 'usage') {
     showUsage(m);
@@ -1058,23 +1063,22 @@ const PLAN = {
   address: () => ['Appearances', "addr1's index, read at once; each row is then checked against its block"],
 };
 
-// The light client's step: where its sync started, once the worker says.
+// The light client's step: where the sync running started, once the worker says (a sync
+// started before the step, by the start or the head's refresh, counts too).
 function lightClientStep(loader) {
   const step = loader.add('Light client', 'checking the sync committee signatures up to the newest finalized block');
-  const shown = app.synced;
+  let ran = false; // a sync ran while this step was up
   const say = () => {
     const s = app.synced;
-    if (!s || s === shown) return;
+    if (!app.syncing || !s) return;
+    ran = true;
     step.detail(s.from === 'anchor' ? `from the anchor of period ${s.period}: its bootstrap, then the committee updates and the newest finality record`
       : s.from === 'saved' ? `resuming from the state kept in this browser${s.period === null ? '' : ` (period ${s.period})`}, up to the newest finality record`
         : 'bringing it forward to the newest finality record');
   };
-  const stop = (() => {
-    const fn = () => say();
-    app.watchers.add(fn);
-    return () => app.watchers.delete(fn);
-  })();
-  return { step, stop, fresh: () => app.synced !== shown };
+  say();
+  app.watchers.add(say);
+  return { step, stop: () => app.watchers.delete(say), fresh: () => ran };
 }
 
 /**
@@ -1124,7 +1128,9 @@ async function render() {
       // The start's steps are on the page already and carry on.
       loader ??= app.drawn === location.hash ? null : newSteps();
       const show = () => {
-        if (seq !== renderSeq || !loader || loader.el.isConnected) return;
+        if (seq !== renderSeq || !loader) return;
+        // The start's steps are up already: the link prompts go above them.
+        if (loader.el.isConnected) return void view.prepend(...safePrompts(route));
         clear(view);
         view.append(...safePrompts(route), loader.el);
       };

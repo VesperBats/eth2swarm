@@ -8,7 +8,7 @@ import { size } from './format.mjs';
 
 /** How long a step has run: `0.4 s`, `12 s`, `1 min 5 s`. */
 export function elapsed(ms) {
-  const s = Math.max(0, ms) / 1000;
+  const s = Math.floor(Math.max(0, ms) / 100) / 10;
   if (s < 10) return `${s.toFixed(1)} s`;
   if (s < 60) return `${Math.floor(s)} s`;
   return `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s`;
@@ -30,7 +30,7 @@ export function readsText(from, to) {
   return `${what}, ${size(bytes)} from Swarm`;
 }
 
-/** The short form of a chunk address for the ticker: `3fa9c1e2…`. */
+/** The short form of a chunk address for the ticker, its first 12 hex digits: `3fa9c1e20a4b…`. */
 export const chunkTag = (hex) => (hex ? `${hex.replace(/^0x/, '').slice(0, 12)}…` : '');
 
 const ZERO = { reads: 0, net: 0, bytes: 0, last: null };
@@ -43,9 +43,15 @@ const ZERO = { reads: 0, net: 0, bytes: 0, last: null };
  */
 export function steps({ activity = () => ZERO, watch = () => () => {}, now = () => performance.now() } = {}) {
   const list = h('ol', { class: 'steps' });
-  const el = h('section', { class: 'loading', 'aria-live': 'polite', 'aria-busy': 'true' },
+  // Read aloud: a step's start and end only (`say`), not the counters, which change ten
+  // times a second and are hidden from screen readers.
+  const status = h('p', { class: 'sr-only', 'aria-live': 'polite' });
+  const say = (text) => {
+    status.textContent = text;
+  };
+  const el = h('section', { class: 'loading', 'aria-busy': 'true' },
     h('p', { class: 'steps-head' }, 'Reading from Swarm, verifying in this browser'),
-    list);
+    list, status);
   const all = [];
   let active = null;
   let timer = null;
@@ -66,7 +72,7 @@ export function steps({ activity = () => ZERO, watch = () => () => {}, now = () 
     const meter = h('span', { class: 'meter' });
     const chunk = h('code', { class: 'chunk', 'aria-hidden': 'true' });
     const li = h('li', { class: 'step pending' }, dot,
-      h('div', { class: 'body' }, h('span', { class: 'title' }, title), detailEl, h('span', { class: 'live' }, meter, chunk)));
+      h('div', { class: 'body' }, h('span', { class: 'title' }, title), detailEl, h('span', { class: 'live', 'aria-hidden': 'true' }, meter, chunk)));
     list.append(li);
     let from = null;
     let started = 0;
@@ -80,6 +86,7 @@ export function steps({ activity = () => ZERO, watch = () => () => {}, now = () 
         started = now();
         li.className = 'step active';
         li.setAttribute('aria-current', 'step');
+        say(`${title}…`);
         step.showMeter();
         timer ??= setInterval(tick, 100);
         return step;
@@ -118,6 +125,7 @@ export function steps({ activity = () => ZERO, watch = () => () => {}, now = () 
       li.removeAttribute('aria-current');
       chunk.textContent = '';
       if (note) meter.textContent = [note, meter.textContent].filter(Boolean).join(' · ');
+      say(`${title}: ${state === 'done' ? 'done' : 'failed'}${note ? `, ${note}` : ''}`);
       if (active === step) active = null;
     }
     all.push(step);

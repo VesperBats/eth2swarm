@@ -55,7 +55,7 @@ export class Trust {
     this.pending = null;
     this.failed = null; // {epoch, error, until}: a failed sync, not tried again in its epoch until `until`
     this.disposed = false;
-    this.onSync = onSync; // told where each sync starts: `{from: 'held' | 'saved' | 'anchor', period}`
+    this.onSync = onSync; // told where each sync starts, `{from: 'held' | 'saved' | 'anchor', period}`, and `{end: true}` when it ends
   }
 
   /** Drops the light client; a sync still running drops its own result. */
@@ -132,23 +132,31 @@ export class Trust {
     // asked to start from that checkpoint, so nothing stored is used or written.
     const before = this.synced;
     let saved = before ? before.client.save() : null;
-    let from = saved ? { from: 'held', period: before.state.period } : null;
     if (!saved && !this.sessionAnchor) {
       try {
         const kept = await this.store.get(key);
         if (kept?.anchor === anchorId(this.anchor)) saved = kept.saved ?? null;
-        if (saved) from = { from: 'saved', period: kept.period ?? null };
       } catch {
         // An unreadable store costs the head start: the sync starts from the anchor.
       }
     }
     if (this.disposed) return;
+    // Where the sync starts, as lc1's `sync` picks it (a stored state past the bound starts
+    // from the anchor): only a loading line, so a listener's failure is not the sync's.
+    const tell = (x) => {
+      try {
+        this.onSync?.(x);
+      } catch {
+        // only a loading line
+      }
+    };
+    const onStart = (from, period) => tell({ from: from === 'saved' && before ? 'held' : from, period });
+    let r;
     try {
-      this.onSync?.(from ?? { from: 'anchor', period: this.anchor.period });
-    } catch {
-      // only a loading line
+      r = await sync(this.e2s, this.#guarded(src), { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now, onStart });
+    } finally {
+      tell({ end: true });
     }
-    const r = await sync(this.e2s, this.#guarded(src), { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now });
     if (this.disposed) {
       r.client.drop();
       return;

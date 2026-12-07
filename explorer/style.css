@@ -79,6 +79,7 @@ tr.unfinal td { color: var(--muted); }
 .chunk { color: var(--accent); }
 .chunk.flash { animation: e2s-flash 0.6s ease-out; }
 .loading.stopped .steps-head { color: var(--warn); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* A small ring that turns, before a line that waits. */
 .spin {
