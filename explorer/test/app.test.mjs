@@ -67,6 +67,7 @@ test('the search box', () => {
   assert.equal(classifySearch(A).address, A.toLowerCase());
   const ens = classifySearch('vitalik.eth').error;
   assert.match(ens, /ENS/);
+  assert.match(ens, /state/);
   assert.match(ens, /EVM/);
   assert.doesNotMatch(ens, /RPC/);
   assert.match(classifySearch('99999999999999999999').error, /too large/);
