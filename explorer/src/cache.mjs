@@ -103,50 +103,79 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
     };
   });
   db.onversionchange = () => db.close();
-  // The size of what is kept, from the LRU's small records: this tab's estimate (other
-  // tabs write too), which decides when to evict; each eviction pass counts it afresh.
+  // The size of what is kept, from the LRU's small records: this tab's count (other tabs
+  // write too), which decides when to evict.
   let total = 0;
   await walk(db.transaction(META, 'readonly').objectStore(META).openCursor(), (cur) => {
     total += cur.value.size;
   });
-  // One eviction pass: counts what the database holds now, then deletes the least recently
-  // used until it holds at most `keep(held)` bytes. Passes run one after another; a call
-  // made while one waits to start joins it (the smallest `keep` wins), so no request is
-  // dropped, and none frees what an earlier pass freed already.
+  // One eviction pass: deletes the least recently used until the database holds at most
+  // `keep(held)` bytes, `held` being this tab's count, or with `recount` what a walk of the
+  // LRU finds (after a refusal for space: other tabs' writes are in it). Every request is
+  // made from the previous one's callback, so the transaction stays active in any engine.
+  // Passes run one after another, each from the count its start finds; a call made while
+  // one waits to start joins it (the smallest `keep` wins), so no request is dropped and
+  // none frees again what an earlier pass freed.
   let chain = Promise.resolve();
   let waiting = null;
-  const pass = async (keep) => {
+  let warned = false;
+  const pass = ({ keep, recount }) => {
     const tx = db.transaction([DATA, META], 'readwrite');
     const data = tx.objectStore(DATA);
     const meta = tx.objectStore(META);
-    let held = 0;
-    await walk(meta.openCursor(), (cur) => {
-      held += cur.value.size;
-    });
-    const limit = keep(held);
-    let left = held;
-    if (left > limit) {
-      await walk(meta.index('at').openCursor(), (cur) => {
+    const start = total;
+    let held = total;
+    let left = total;
+    const evictFrom = (counted) => {
+      held = counted;
+      const limit = keep(held);
+      left = held;
+      if (left <= limit) return;
+      const c = meta.index('at').openCursor();
+      c.onsuccess = () => {
+        const cur = c.result;
+        if (!cur || left <= limit) return;
         data.delete(cur.primaryKey);
         cur.delete();
         left -= cur.value.size;
-        return left > limit;
-      });
+        cur.continue();
+      };
+    };
+    if (recount) {
+      let n = 0;
+      const c = meta.openCursor();
+      c.onsuccess = () => {
+        const cur = c.result;
+        if (!cur) return evictFrom(n);
+        n += cur.value.size;
+        cur.continue();
+      };
+    } else {
+      evictFrom(total);
     }
-    await done(tx);
-    total = left;
+    // What this tab put meanwhile stays counted.
+    return done(tx).then(() => {
+      total = Math.max(0, left + (total - start));
+    });
   };
-  const evict = (keep) => {
+  const evict = (keep, recount = false) => {
     if (waiting) {
       waiting.keeps.push(keep);
+      waiting.recount ||= recount;
       return waiting.run;
     }
-    const w = { keeps: [keep] };
+    const w = { keeps: [keep], recount };
     waiting = w;
-    w.run = chain = chain.then(() => {
-      waiting = null;
-      return pass((held) => Math.min(...w.keeps.map((k) => k(held))));
-    }).catch(() => {});
+    w.run = chain = chain
+      .then(() => {
+        waiting = null;
+        return pass({ keep: (held) => Math.min(...w.keeps.map((k) => k(held))), recount: w.recount });
+      })
+      .catch((e) => {
+        // Said once; the next put over the mark tries again.
+        if (!warned) console.warn('explorer cache: eviction failed:', e);
+        warned = true;
+      });
     return w.run;
   };
   return {
@@ -172,18 +201,25 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
       try {
         const tx = db.transaction([DATA, META], 'readwrite');
         const meta = tx.objectStore(META);
-        const had = await request(meta.get(key));
-        if (had) return;
-        tx.objectStore(DATA).put(value, key);
-        meta.put({ size: value.length, at: now() }, key);
+        // Written from the lookup's callback: the transaction stays active in any engine.
+        let wrote = false;
+        const had = meta.get(key);
+        had.onsuccess = () => {
+          if (had.result) return;
+          tx.objectStore(DATA).put(value, key);
+          meta.put({ size: value.length, at: now() }, key);
+          wrote = true;
+        };
         await done(tx);
+        if (!wrote) return;
         total += value.length;
         if (total > max) await evict(() => max * 0.9);
       } catch (e) {
         // Refused for space (a quota below `max`, or other tabs' writes this tab did not
-        // count): not kept, and a tenth of `max` is freed for the next ones. Any other
+        // count): not kept, and a tenth of `max` (at most half of what is held) is freed for
+        // the next ones. Any other
         // failure (a closed connection, an abort) only loses this entry.
-        if (e?.name === 'QuotaExceededError') await evict((held) => held - max / 10);
+        if (e?.name === 'QuotaExceededError') await evict((held) => Math.max(held - max / 10, held / 2), true);
       }
     },
   };

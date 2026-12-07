@@ -274,7 +274,7 @@ test('IndexedDB cache: kept across opens, least recently used out, room made whe
   await assert.rejects(indexedDbCache(fakeIdb({ blocked: true })), /held by another tab/);
 });
 
-test('IndexedDB cache: puts made together evict once, down to the mark, not below it', async () => {
+test('IndexedDB cache: puts made together are evicted down to the mark, not below it', async () => {
   const { indexedDbCache } = await import('../src/cache.mjs');
   let t = 0;
   const idb = fakeIdb();
