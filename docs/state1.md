@@ -283,7 +283,9 @@ origin's identifier names no block.
 decision 6 of the [explorer plan](explorer-follower-plan.md), 2026-12-05). blocks1
 ends a window only on the last block of a beacon period (blocks1.md, *Ending a window*),
 which is a multiple of `2^16` about once in 65,536 periods, so a base on state1's grid
-cannot sit at the window's end.
+cannot sit at the window's end. The mainnet run of 2026-12-06 has a window with no end, on the
+owner's instruction, and publishes nibble 0 of a base inside it ([mainnet-run.md](mainnet-run.md),
+*Departures from the plan*).
 
 **Running it.** Each step keeps its own record of what is finished, and a run after a stop
 continues from it. Whether each meets `.claude/agent/long-jobs.md` is the owner's to sign

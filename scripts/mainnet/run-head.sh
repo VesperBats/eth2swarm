@@ -8,6 +8,7 @@ BEE=${BEE:-http://127.0.0.1:1633}
 cd "$DIR"
 batch=$(tr -d '\n' < batch-head)
 "$HERE/scripts/mainnet/check-batch.sh" "$BEE" "$batch"
-exec env ETH2SWARM_KEY="$(tr -d '\n' < key)" "$HERE/target/release/ethswarm" \
+# A shell assignment, so the key is never on a command line (/proc/<pid>/cmdline).
+ETH2SWARM_KEY="$(tr -d '\n' < key)" exec "$HERE/target/release/ethswarm" \
   --rpc "${HEAD_RPC:-http://zbox.tail2ab6c8.ts.net:8561}" --bee "$BEE" head --state head \
   --beacon "${BEACON:-http://zbox.tail2ab6c8.ts.net:5054}" --batch "$batch"

@@ -11,10 +11,24 @@ publishes and which batches it stamps with (`.claude/agent/postage.md`, rule 3).
 | Window | from block 26,570,380, the first block of beacon period 1930; follows the finalized chain, no end set (owner: follow as long as the batches are funded) |
 | lc1 | anchored at period 1929's first slot (root `0x5bd86b4d…69a9`), so it writes period 1930's bootstrap; the app's anchor is period 1930, root `0x53b26278…2c18` |
 | Head | `ethswarm head`, optimistic and tip records under the same key |
-| state1 | the base at block 26,573,507 (state root `0xe88861ad…6cfd`), nibble 0 only (`state1-select --nibble 0`), 593,463 records |
+| state1 | the base at block 26,573,507 (state root `0xe88861ad…6cfd`), nibble 0 only (`state1-select --nibble 0`), 593,463 records; see *Departures from the plan* |
 | App | ENS `ethOnSwarm.eth` → the feed manifest `8a7201176f051d2cbb84ab7eccf4d940c9d4b13949fe7fba9f14dd0360e0b251` (topic `eth2swarm-webapp`, the owner key); each release updates the feed |
 
 Contenthash: `0xe40101fa011b20` followed by the feed manifest (EIP-1577: Swarm, manifest, keccak-256).
+
+## Departures from the plan
+
+Both from the owner's instructions in the project thread on 2026-12-06:
+
+- **A window with no end.** The owner asked for the window to start at the last beacon
+  period ("Start at the last period: 1930", no five days of backfill) and to follow "as long
+  as it is funded". blocks1 therefore has no last block, and state1's base cannot sit there
+  as decision 6 of [explorer-follower-plan.md](explorer-follower-plan.md) and
+  [state1.md](state1.md), *Publishing*, assume: it is the block zbox's geth had finalized
+  when the dump ran (26,573,507), inside the window, and balances are as of that block.
+- **One nibble, not the whole base.** The owner asked to "upload the state1 nibble last":
+  a sixteenth of the base (state1.md, *A part of the base*), about 0.6 M chunks at depth 22
+  instead of 9.4 M at depth 25. The app shows a balance for addresses in nibble 0 only.
 
 ## Batches (all immutable, bought by the owner)
 
@@ -43,6 +57,8 @@ and receipts once more, about 0.53 M chunks a day.
 - `e2s-mainnet-head`: `scripts/mainnet/run-head.sh`, blocks from zbox's geth (the nuc's
   Erigon stalled under IO load), beacon updates from zbox's Nimbus; `e2s-mainnet-head-watch`
   restarts it after 3 minutes without a published slot.
+- `e2s-mainnet-batch-watch`: `scripts/mainnet/batch-watch.sh`, every 10 minutes the fill and
+  remaining days of all seven batches (`journalctl --user -u e2s-mainnet-batch-watch | grep WARN`).
 - `e2s-mainnet-state1` (one-shot, finished 2026-12-07): `state1-upload` of the nibble.
 - The state1 dump ran on zbox through `scripts/mainnet/state1-dump-zbox.sh` (sudo, geth
   stopped for about 40 minutes).

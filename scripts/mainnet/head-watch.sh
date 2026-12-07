@@ -8,7 +8,8 @@ while true; do
   start=$(systemctl --user show e2s-mainnet-head -p ActiveEnterTimestampMonotonic --value)
   now=$(python3 -c 'import time; print(int(time.monotonic() * 1e6))')  # the same clock
   [ -n "$start" ] && [ "$start" -gt 0 ] && [ $((now - start)) -ge 180000000 ] || continue
-  if ! journalctl --user -u e2s-mainnet-head --no-pager --since "-3min" | grep -q "published slot"; then
+  # -a and the escape filter: a line the formatter colours still counts.
+  if ! journalctl --user -u e2s-mainnet-head --no-pager -a --since "-3min" | sed 's/\x1b\[[0-9;]*m//g' | grep -q "head: published"; then
     echo "$(date -u +%FT%TZ) no head published in 3 min: restarting"
     systemctl --user restart e2s-mainnet-head
   fi

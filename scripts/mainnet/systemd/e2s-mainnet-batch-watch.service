@@ -1,0 +1,8 @@
+[Unit]
+Description=eth2swarm explorer on Swarm mainnet: fill and lifetime of every batch, every 10 minutes
+[Service]
+ExecStart=/home/biafra/eth2swarm/scripts/mainnet/batch-watch.sh
+Restart=always
+RestartSec=60
+[Install]
+WantedBy=default.target
