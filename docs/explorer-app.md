@@ -28,9 +28,10 @@ Five part PRs into `feature/explorer-week`:
    addr1's claims at once (25 a page, `before=` pages back, `roles=all` adds logs, words,
    traces and block appearances), each marked `above` (newer than the trusted block),
    `outside` (before blocks1's first block: the indexes start 61 blocks earlier on the
-   bee-factory window) or checked: `Chain.verifyEntry` reads the block with its receipts
-   (shared with the block page's cache) and addr1's `verify` compares the claimed roles,
-   at most 4 blocks at a time, newest first. A claimed role the block does not show is
+   bee-factory window) or checked: `Chain.verifyEntry` reads the block, with its receipts
+   when the claimed roles need them (shared with the block page's cache), and addr1's `verify` compares the claimed roles,
+   at most 4 blocks at a time, in page order, each row once it scrolls into view (the
+   owner's request, 2026-12-07: a row never looked at reads no block). A claimed role the block does not show is
    shown as the index's wrong claim; `TRACE` stays the importer's claim.
 
 Uploading the site and the ENS contenthash (M8c) came with M9 on 2026-12-06: ENS names a
@@ -62,6 +63,23 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   Freedom to connect the site (`swarm_requestAccess`). The footer says which budget is in
   force. Still to come: the plan's offer to read a page through the gateway while the
   budget is spent.
+- **Fewer reads** (2026-12-07, at the owner's request, ahead of asking Freedom for a larger
+  allowance): everything read and verified is kept (`cache.mjs`, below) and reads of one
+  address made together share one request, so a page seen before, and the block and
+  transaction pages of one block, read nothing again; an address row reads its block's
+  receipts only when its claimed roles need them (`EMITTER`, or `TO` of a contract
+  creation: `needsReceipts`), so a sender's or recipient's history reads bodies alone. The
+  queue counts what Freedom counts (a chunk's payload, nothing for a chunk not found) and
+  gives back the rest of what it reserved; the footer says a wait is Freedom's limit per
+  site and that the page waits for it, shows what this minute used of it, and, while the
+  site is not connected and half a minute's share is used, offers Freedom's Connect for
+  the larger budget (the owner's request, same day). Measured on mainnet, read the way Freedom counts:
+  in the PR.
+- **What ran where** (2026-12-07): the IndexedDB cache is tested over a small IndexedDB fake
+  in Node (`explorer/test/cache.test.mjs`), and the read counts were measured in Node with
+  the worker's code over a Bee node. A bee-factory build ran in headless Chromium
+  (Playwright): a new tab over the kept IndexedDB read nothing for a block or an address
+  page seen before. Not run in Freedom yet.
 
 ## Files
 
@@ -72,11 +90,12 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/src/worker.mjs` | The worker: the wasm module, the read queue, every read. The page gets verified values only, but for the upload progress of a page that waits, which it marks as a guess. |
 | `explorer/src/routes.mjs` | Parses and builds hash routes, classifies the search box. |
 | `explorer/src/node.mjs` | Which data node to try, in the plan's order; URL and mixed-content checks. |
-| `explorer/src/queue.mjs` | The read queue: 16 in flight, answers capped while they stream, 64 MiB reserved at most, Freedom's per-minute budget. |
+| `explorer/src/queue.mjs` | The read queue: 16 in flight, answers capped while they stream, 64 MiB reserved at most, Freedom's per-minute budget (a read reserves its cap and gives back what Freedom did not count). |
 | `explorer/src/transport.mjs` | Sources over a Bee API (`/chunks`, `/bytes`) and over Freedom's read methods, both shaped as `lc1.mjs` reads. |
 | `explorer/src/freedom.mjs` | Passes the worker's Freedom reads to the main thread, which alone has `window.swarm`; tells whether the origin is connected (`swarm_getCapabilities`) and asks Freedom to connect it (`swarm_requestAccess`), for the larger read budget. |
 | `explorer/src/trust.mjs` | The light client: `lc1.mjs`'s `sync` from the stored state or the anchor, at most once per clock epoch, its state stored per chain and lc1 owner and used only if it descends from the anchor in use: the one this release ships, or a checkpoint the user kept in this browser in the settings (an unreadable store means starting from the anchor). While a kept checkpoint's bootstrap is not returned, the shipped anchor runs for that visit as a session one, whose state is not stored. A sync that failed is tried again after a minute (a `Stale` anchor: the next epoch) or on another data node; meanwhile the block verified in an earlier epoch is shown with the reason it is not newer. A superseded sync stops at its next read. A checkpoint accepted from a link (`anchor=`) or set in the settings for this session starts over from it and is never stored. |
 | `explorer/src/store.mjs` | IndexedDB on an origin of its own, memory under `/bzz/` (*Shared origins*) or where IndexedDB is refused. |
+| `explorer/src/cache.mjs` | What the worker read, kept between the readers and the source: a SOC one of the release's owners signed, a file-tree chunk or a file that checks against its address, never a miss. 100 MB in IndexedDB (a database of its own, least recently used out first) with 24 MB in memory in front; memory alone under `/bzz/`. The readers check every answer again, so a kept one costs no trust (the plan's *Caching in IndexedDB*: one LRU in place of its earlier `headers`, `summaries`, `files`, `index` and `heads` stores, owner's decision, 2026-12-07, PR 113). Reads of one address made together share one request. |
 | `explorer/wasm` | A link to `crates/wasm/js`, so the modules import `../wasm/…` in the repository as on the site. |
 | `explorer/src/config.mjs` | Checks the trust config's shape. |
 | `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept, a read in flight shared), across dataset segments; the head blocks above the newest finalized one (tip headers kept by hash); the address page's claims and their checks; an account's balance from state1. |
@@ -122,7 +141,11 @@ with a fake `window.swarm` for PR 110, whose description says what it showed.
   `4100` ("Origin not permitted") on Android for a page neither `https` nor `http` on loopback.
 - The budget: 120 requests and 512 KiB per fixed 60 s window from the origin's first read,
   600 and 5 MiB once connected (`READ_BUDGETS` in `src/main/swarm/swarm-provider-ipc.js`,
-  read on 2026-12-06).
+  read on 2026-12-06). Each read counts one request; `swarm_readChunk` and
+  `swarm_readSingleOwnerChunk` count the payload's bytes once read (none for a chunk not
+  found), `swarm_readData` the file's size, its root chunk first (`consumePermissionFreeReadBudget`,
+  `handleReadChunk`, `handleReadData`, same file, read on 2026-12-07): the queue gives back
+  what it reserved beyond that.
 - `swarm_getCapabilities {}` → `{canPublish, reason, …}`, no prompt: an unconnected origin
   gets `reason: 'not-connected'`, named before any node state; a connected one `null` or a
   node state, `node-stopped`, `node-not-ready`, `ultra-light-mode` or `no-usable-stamps`

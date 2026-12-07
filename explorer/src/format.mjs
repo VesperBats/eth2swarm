@@ -150,3 +150,10 @@ export const anchorBroken = (e) => e?.name === 'Stale' || MISMATCH.test(e?.messa
 
 /** `anchorBroken`, or its bootstrap record not there (this node's answer, maybe for now). */
 export const anchorRefused = (e) => anchorBroken(e) || (e?.name === 'Missing' && /^lc1 bootstrap:\d+ is not there/.test(e.message ?? ''));
+
+/** Bytes as the footer writes them: B, KiB, or MiB with one decimal where it has one. */
+export function size(b) {
+  if (b >= 1023.5 * 1024) return `${Number((b / (1 << 20)).toFixed(1))} MiB`;
+  if (b >= 1024) return `${Math.round(b / 1024)} KiB`;
+  return `${b} B`;
+}

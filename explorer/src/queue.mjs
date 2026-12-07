@@ -67,7 +67,8 @@ export async function readCapped(response, cap) {
  * never puts a Bee read under Freedom's budget. A budgeted read that would cross it waits
  * for the next window; one whose cap alone is over it is refused with `TooLarge`, when it
  * joins or, if the budget changed meanwhile, when it reaches the head of the queue. `onWait(ms)` is told when reads wait for a
- * window, with the milliseconds left in it.
+ * window, with the milliseconds left in it; `onUse()` when what the window used changes
+ * (`usage()`).
  */
 export class ReadQueue {
   constructor({
@@ -76,12 +77,14 @@ export class ReadQueue {
     budget = null,
     now = () => Date.now(),
     onWait = () => {},
+    onUse = () => {},
   } = {}) {
     this.maxInFlight = maxInFlight;
     this.maxBytes = maxBytes;
     this.budget = budget;
     this.now = now;
     this.onWait = onWait;
+    this.onUse = onUse;
     this.waiting = [];
     this.inFlight = 0;
     this.bytesInFlight = 0;
@@ -102,22 +105,25 @@ export class ReadQueue {
     this.budget = budget;
     clearTimeout(this.timer);
     this.timer = null;
+    this.onUse();
     this.#pump();
   }
 
   /**
    * Runs `fn()` once a slot is free, with `cap` bytes reserved for its answer; resolves to
    * what it returns. `priority`: lower runs first (the page in front is 0). `budgeted`:
-   * the read counts against the budget.
+   * the read counts against the budget. `used(value)`: the bytes the node counted for the
+   * answer, when it counts fewer than `cap` (Freedom counts a chunk's payload, and nothing
+   * for a chunk it did not find): the rest goes back to the window it was taken from.
    */
-  run(cap, fn, { priority = 0, budgeted = false } = {}) {
+  run(cap, fn, { priority = 0, budgeted = false, used = null } = {}) {
     if (!(cap > 0)) return Promise.reject(new TypeError(`a read needs a cap: ${cap}`));
     if (cap > this.maxBytes) {
       return Promise.reject(new TooLarge(`a read of up to ${cap} bytes is over the ${this.maxBytes} bytes in flight at most`));
     }
     if (budgeted && this.budget && cap > this.budget.bytes) return Promise.reject(this.#overBudget(cap));
     return new Promise((resolve, reject) => {
-      this.waiting.push({ cap, fn, priority, budgeted, seq: this.seq++, resolve, reject });
+      this.waiting.push({ cap, fn, priority, budgeted, used, seq: this.seq++, resolve, reject });
       this.waiting.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
       this.#pump();
     });
@@ -126,6 +132,17 @@ export class ReadQueue {
   /** Milliseconds reads still wait for the budget window to end (0 when none wait for it). */
   waitLeft() {
     return this.timer ? Math.max(0, this.timerAt - this.now()) : 0;
+  }
+
+  /**
+   * What the budgeted reads used of the current window: `{requests, bytes, budget, msLeft}`
+   * (nothing used once the window has ended), or null without a budget.
+   */
+  usage() {
+    if (!this.budget) return null;
+    const msLeft = this.windowLeft();
+    const w = msLeft > 0 ? this.window : null;
+    return { requests: w?.requests ?? 0, bytes: w?.bytes ?? 0, budget: this.budget, msLeft };
   }
 
   /** Milliseconds until the current budget window ends (0 without a budget or a window). */
@@ -142,6 +159,7 @@ export class ReadQueue {
     // node's is the one that is spent, so a fresh window starts now, full.
     if (!this.window || now >= this.window.start + this.budget.windowMs) this.window = { start: now, requests: 0, bytes: 0 };
     this.window.requests = this.budget.requests;
+    this.onUse();
     this.#pump();
   }
 
@@ -160,8 +178,13 @@ export class ReadQueue {
       this.waiting.shift();
       this.inFlight++;
       this.bytesInFlight += next.cap;
+      const charged = next.budgeted && this.budget ? this.window : null;
       Promise.resolve()
         .then(next.fn)
+        .then((value) => {
+          if (charged && next.used) this.#refund(charged, next.cap, next.used(value));
+          return value;
+        })
         .then(next.resolve, next.reject)
         .finally(() => {
           this.inFlight--;
@@ -169,6 +192,32 @@ export class ReadQueue {
           this.#pump();
         });
     }
+  }
+
+  // Gives back what a read reserved beyond what the node counted, to the window it was
+  // charged in (a later window owes nothing). Never below what the window spent.
+  #refund(window, cap, used) {
+    const back = cap - Math.max(0, Number(used) || 0);
+    if (!(back > 0) || window !== this.window) return;
+    window.bytes = Math.max(0, window.bytes - back);
+    this.onUse();
+    this.#pump();
+    // The bytes given back let the reads a wait was announced for go out (no budgeted read
+    // waits, or the first one fits the window now): no wait now.
+    if (this.timer && this.#fitsOrNone()) {
+      clearTimeout(this.timer);
+      this.timer = null;
+      this.onWait(0);
+    }
+  }
+
+  // No budgeted read waits, or the first one would fit the current window.
+  #fitsOrNone() {
+    const next = this.waiting.find((r) => r.budgeted);
+    if (!next || !this.budget) return true;
+    const w = this.window;
+    if (!w || this.now() >= w.start + this.budget.windowMs) return true;
+    return w.requests + 1 <= this.budget.requests && w.bytes + next.cap <= this.budget.bytes;
   }
 
   #overBudget(cap) {
@@ -183,6 +232,7 @@ export class ReadQueue {
     if (this.window.requests + 1 <= requests && this.window.bytes + cap <= bytes) {
       this.window.requests++;
       this.window.bytes += cap;
+      this.onUse();
       return true;
     }
     const left = this.window.start + windowMs - now;

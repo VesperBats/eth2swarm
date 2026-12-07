@@ -11,7 +11,7 @@ import { FREEDOM_BUDGET } from './queue.mjs';
 import { absent } from './release.mjs';
 import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
-import { age, count, eth, gwei, progressText, roleNames, short, TX_ROLES, verdict, MISMATCH } from './format.mjs';
+import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH } from './format.mjs';
 
 const app = {
   config: null,
@@ -36,6 +36,9 @@ const app = {
   shown: null, // shownKey of the light client's answer on the home page
   drawn: null, // the route the view shows (a redraw of it keeps it up while it reads)
   budgetLeft: 0,
+  usage: null, // {requests, bytes, budget}: what reads used of Freedom's window
+  usageTimer: null,
+  shownOffer: false, // whether the footer drew the Connect offer (`usageOffer`)
   freedomConnected: false, // this origin is connected in Freedom: the larger read budget
   freedomUnknown: false, // Freedom did not say whether it is (no answer, or none we read)
   freedomDeclined: false, // the user declined Freedom's connection prompt
@@ -134,12 +137,14 @@ function onWorkerMessage(event) {
     app.calls.delete(m.id);
     if (m.ok) c.resolve(m.value);
     else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name, progress: m.error.progress ?? null }));
+  } else if (m?.type === 'event' && m.name === 'usage') {
+    showUsage(m);
   } else if (m?.type === 'event' && m.name === 'budget') {
     showWait(m.msLeft);
     // A wait while the site counts as connected (it may have been disconnected in
     // Freedom's own settings, which then allows only the smaller budget) or while Freedom
     // has not said (its node perhaps still starting): ask again, and follow a plain answer.
-    if ((app.freedomConnected || app.freedomUnknown) && app.node?.kind === 'freedom') recheckFreedom().catch((e) => console.warn('Freedom connection check:', e));
+    if (m.msLeft > 0 && (app.freedomConnected || app.freedomUnknown) && app.node?.kind === 'freedom') recheckFreedom().catch((e) => console.warn('Freedom connection check:', e));
   }
 }
 
@@ -174,6 +179,40 @@ async function recheckFreedom() {
   } finally {
     rechecking = false;
   }
+}
+
+/** Shows what reads used of Freedom's window, until the window ends. */
+function showUsage({ requests, bytes, budget, msLeft }) {
+  clearTimeout(app.usageTimer);
+  const had = Boolean(app.usage);
+  // A count from before a smaller budget (a site disconnected) counts as the whole of it.
+  app.usage = msLeft > 0 ? { requests: Math.min(requests, budget.requests), bytes: Math.min(bytes, budget.bytes), budget } : null;
+  if (app.usage) {
+    app.usageTimer = setTimeout(() => {
+      app.usage = null;
+      renderFooter();
+    }, msLeft);
+  }
+  // The line changes in place; the footer (and a Connect button in it) is rebuilt only
+  // when what it shows besides changes, so a button being pressed is not replaced.
+  if (had === Boolean(app.usage) && app.shownOffer === usageOffer() && usageLine.isConnected) usageLine.textContent = usageText();
+  else renderFooter();
+}
+
+const usageLine = h('div', {});
+
+function usageText() {
+  const u = app.usage;
+  // The app's own count of Freedom's (queue.mjs): reads in flight count at their cap.
+  return `This minute: ${u.requests} of ${u.budget.requests} reads and about ${size(u.bytes)} of ${size(u.budget.bytes)} used.`;
+}
+
+// While unconnected, once half of a minute's share is used and no wait is shown (it has its
+// own button): the larger budget is a click away (Freedom asks the user).
+function usageOffer() {
+  const u = app.node?.kind === 'freedom' ? app.usage : null;
+  const busy = u && (u.requests >= u.budget.requests / 2 || u.bytes >= u.budget.bytes / 2);
+  return Boolean(busy && app.budgetLeft <= 0 && !app.freedomConnected && !app.freedomDeclined);
 }
 
 /** Shows reads waiting `ms` for Freedom's budget window (0: none waiting). */
@@ -219,6 +258,8 @@ async function useNode() {
   app.node = { ...c, name };
   // A spent Freedom window is no longer this page's concern on another node.
   app.budgetLeft = 0;
+  app.usage = null;
+  clearTimeout(app.usageTimer);
   clearTimeout(app.budgetTimer);
   renderFooter();
   return true;
@@ -261,8 +302,19 @@ function renderFooter() {
         ? ` Freedom did not say whether this site is connected: reading on ${budgetText(FREEDOM_BUDGET.unconnected)}.`
         : ` This site is not connected in Freedom: ${budgetText(FREEDOM_BUDGET.unconnected)}.`);
   }
+  if (app.node.kind === 'freedom' && app.usage) {
+    usageLine.textContent = usageText();
+    footer.append(usageLine);
+  }
+  app.shownOffer = usageOffer();
+  if (app.shownOffer) {
+    const { connected: c, unconnected: n } = FREEDOM_BUDGET;
+    footer.append(h('div', {}, `Pages load faster when this site is connected in Freedom: ${c.requests / n.requests} times the reads and ${c.bytes / n.bytes} times the data a minute. `, connectButton()));
+  }
   if (app.budgetLeft > 0) {
-    footer.append(h('div', { class: 'warn' }, `Freedom's read budget for this minute is spent: reads continue in ${Math.ceil(app.budgetLeft / 1000)} s.`,
+    // Freedom's own limit per site, not a Swarm one: the reads wait for its next minute
+    // (RATE_LIMIT_RETRIES). What was read is kept (cache.mjs) and not read again.
+    footer.append(h('div', { class: 'warn' }, `Freedom Browser limits how much a site may read per minute, and this minute's share is used: the next reads go out in ${Math.ceil(app.budgetLeft / 1000)} s. The page waits for them, and what was read is kept as far as this browser allows.`,
       ...(app.node.kind === 'freedom' && !app.freedomConnected
         ? [' ', connectButton()]
         : [])));
@@ -274,8 +326,7 @@ function renderFooter() {
  * (*Freedom Browser*). The button asks Freedom to connect this origin; Freedom prompts.
  */
 function budgetText({ requests, bytes, windowMs }) {
-  const size = bytes >= 1 << 20 ? `${bytes / (1 << 20)} MiB` : `${bytes / 1024} KiB`;
-  return `${requests} reads and ${size} a ${windowMs === 60_000 ? 'minute' : `${windowMs / 1000} s`}`;
+  return `${requests} reads and ${size(bytes)} a ${windowMs === 60_000 ? 'minute' : `${windowMs / 1000} s`}`;
 }
 
 let connecting = null; // the connect in flight, shared by every button
@@ -686,28 +737,68 @@ function fields(pairs) {
   return h('dl', {}, pairs.filter(Boolean).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
 }
 
-/** Checks the address page's rows against their blocks, at most 4 at a time, newest first. */
-function verifyRows(address, rows) {
-  let next = 0;
-  const one = async () => {
-    while (next < rows.length) {
-      const x = rows[next++];
-      if (!x.tr.isConnected) return; // the page was left
-      try {
-        const v = await askx('verifyEntry', { address, entry: x.e });
-        const { ok, text } = verdict(v);
-        x.status.replaceChildren(ok ? text : h('span', { class: 'warn' }, text));
-        if (v.txHash) {
-          x.item.replaceChildren(h('a', { href: href({ page: 'tx', hash: v.txHash, hint: { block: x.e.block, index: x.e.slot - 1 } }) }, h('code', {}, short(v.txHash))));
-        }
-      } catch (e) {
-        x.status.replaceChildren(h('span', { class: 'warn' }, `not checked: ${e.message}`));
+/**
+ * Checks the address page's rows against their blocks, at most 4 at a time, in page order,
+ * each once it scrolls into view (the owner's request, 2026-12-07: a row never looked at
+ * costs no block read). Without IntersectionObserver every row is checked.
+ */
+let rowObserver = null; // the address page's IntersectionObserver (`verifyRows`)
+
+function verifyRows(address, rows, mine) {
+  // `mine`: the render that draws these rows (`render`'s `seq`).
+  const due = []; // rows in view, not checked yet, in page order
+  const done = new Set();
+  let running = 0;
+  const check = async (x) => {
+    try {
+      const v = await askx('verifyEntry', { address, entry: x.e });
+      const { ok, text } = verdict(v);
+      x.status.replaceChildren(ok ? text : h('span', { class: 'warn' }, text));
+      if (v.txHash) {
+        x.item.replaceChildren(h('a', { href: href({ page: 'tx', hash: v.txHash, hint: { block: x.e.block, index: x.e.slot - 1 } }) }, h('code', {}, short(v.txHash))));
       }
+    } catch (e) {
+      x.status.replaceChildren(h('span', { class: 'warn' }, `not checked: ${e.message}`));
     }
+  };
+  const pump = () => {
+    while (running < 4 && due.length) {
+      const x = due.shift();
+      if (!x.tr.isConnected) continue; // the page was left
+      running++;
+      check(x).finally(() => {
+        running--;
+        pump();
+      });
+    }
+  };
+  const want = (x) => {
+    if (done.has(x)) return;
+    done.add(x);
+    x.status.textContent = 'checking…';
+    due.push(x);
+    due.sort((a, b) => rows.indexOf(a) - rows.indexOf(b));
+    pump();
   };
   // Started once the page is drawn (its rows are in the document by then).
   setTimeout(() => {
-    for (let i = 0; i < 4; i++) one();
+    // A render superseded meanwhile (a newer navigation), or one that failed after this
+    // call, drew none of these rows. `render` let go of the last observer when it drew
+    // (before this timeout: `pages.address` awaits nothing after calling this).
+    if (mine !== renderSeq || !rows.length || !rows[0].tr.isConnected) return;
+    if (typeof IntersectionObserver !== 'function') return rows.forEach(want);
+    const byTr = new Map(rows.map((x) => [x.tr, x]));
+    const seen = new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        seen.unobserve(en.target);
+        want(byTr.get(en.target));
+      }
+      // Every row wanted: nothing more to watch. (A page left: `render` lets go of it.)
+      if (done.size === rows.length) seen.disconnect();
+    }, { rootMargin: '200px 0px' }); // a little ahead of the scroll
+    for (const x of rows) seen.observe(x.tr);
+    rowObserver = seen;
   }, 0);
 }
 
@@ -829,7 +920,7 @@ const pages = {
     return out;
   },
 
-  async address(r) {
+  async address(r, seq) {
     const out = [h('h1', {}, 'Address'), h('p', {}, h('code', {}, r.address))];
     if (app.config.owners.state1) out.push(balanceLine(r.address));
     let a;
@@ -848,17 +939,19 @@ const pages = {
       out.push(h('p', {}, a.entries.length ? 'No transaction on this page of its appearances; see every appearance, or older ones.' : r.before ? 'No older appearance.' : 'No appearance in this explorer\'s window.'));
     } else {
       // Step 2 of the plan: the index's claims at once; step 3: checked against their
-      // blocks in the background, newest first, at most 4 blocks at a time.
+      // blocks in the background, in page order as each scrolls into view, at most 4
+      // blocks at a time (`verifyRows`).
       const rows = shown.map((e) => {
         const item = h('td', {}, e.slot === 0 ? 'the block' : `transaction ${e.slot - 1}`);
         const status = h('td', {},
           e.state === 'above' ? "the index's claim: newer than the light client's verified block"
             : e.state === 'outside' ? `the index's claim: before this explorer's blocks start (${count(a.blocksFirst)})`
-              : 'checking…');
+              : typeof IntersectionObserver === 'function' ? 'checked once shown' : 'checking…');
         return { e, item, status, tr: h('tr', {}, h('td', {}, blockLink(e.block)), item, h('td', {}, roleNames(e.roles)), status) };
       });
       out.push(table(['Block', 'Where', 'Roles', 'Checked'], rows.map((x) => x.tr)));
-      verifyRows(r.address, rows.filter((x) => x.e.state === 'claim'));
+      // Nothing is awaited after this: `render` draws before verifyRows' timeout runs.
+      verifyRows(r.address, rows.filter((x) => x.e.state === 'claim'), seq);
     }
     const last = a.entries.at(-1);
     if (a.more && last) out.push(h('p', {}, h('a', { href: href({ ...r, before: { block: last.block, slot: last.slot } }) }, 'older →')));
@@ -945,7 +1038,7 @@ async function render() {
         view.append(...safePrompts(route), h('p', { class: 'muted' }, 'Reading and verifying…'));
       }, 150);
       try {
-        content = await pages[route.page](route);
+        content = await pages[route.page](route, seq);
       } finally {
         clearTimeout(wait);
       }
@@ -958,6 +1051,10 @@ async function render() {
     if (app.ready && !app.error) prompts = safePrompts(route);
   }
   if (seq !== renderSeq) return; // a newer navigation won
+  // Every page drawn lets go of the last address page's row observer; an address page
+  // with rows to check installs its own right after (`verifyRows`, from a timeout).
+  rowObserver?.disconnect();
+  rowObserver = null;
   app.drawn = location.hash;
   clear(view);
   const notice = app.notice && h('p', { class: 'warn' }, app.notice, ' ',

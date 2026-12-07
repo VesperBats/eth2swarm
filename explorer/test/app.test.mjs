@@ -252,6 +252,81 @@ test('the queue keeps to a budget window', async () => {
   assert.deepEqual(late, [now]);
 });
 
+test('the queue tells what a window used', async () => {
+  let now = 1000;
+  let told = 0;
+  const q = new ReadQueue({ budget: { requests: 10, bytes: 1000, windowMs: 50 }, now: () => now, onUse: () => told++ });
+  assert.deepEqual(q.usage(), { requests: 0, bytes: 0, budget: q.budget, msLeft: 0 });
+  await q.run(300, async () => 'x', { budgeted: true, used: () => 100 });
+  assert.deepEqual(q.usage(), { requests: 1, bytes: 100, budget: q.budget, msLeft: 50 });
+  assert.equal(told, 2, 'charged, then given back');
+  await q.run(10, async () => 'bee');
+  assert.equal(told, 2, 'a read outside the budget is not counted');
+  now += 50;
+  assert.equal(q.usage().requests, 0, 'nothing once the window ended');
+  assert.equal(new ReadQueue().usage(), null);
+  // A new budget, and a window the node says is spent, are told at once.
+  const n = told;
+  q.setBudget({ requests: 20, bytes: 2000, windowMs: 50 });
+  q.spent();
+  assert.equal(told, n + 2);
+  assert.equal(q.usage().requests, 20);
+});
+
+test('a refund that lets the waiting reads go says the wait is over', async () => {
+  const waits = [];
+  const q = new ReadQueue({ budget: { requests: 100, bytes: 1000, windowMs: 60_000 }, onWait: (ms) => waits.push(ms) });
+  let release;
+  const first = q.run(800, () => new Promise((r) => { release = r; }), { budgeted: true, used: () => 100 });
+  const second = q.run(500, async () => 'b', { budgeted: true });
+  await tick();
+  assert.equal(waits.length, 1, 'the second waits for the window');
+  assert.ok(q.waitLeft() > 0);
+  release('a');
+  assert.equal(await second, 'b');
+  await first;
+  assert.deepEqual(waits.slice(1), [0], 'and the page is told it no longer waits');
+  assert.equal(q.waitLeft(), 0);
+
+  // A refund that does not make room for the waiting read keeps the wait.
+  const w2 = [];
+  const q2 = new ReadQueue({ budget: { requests: 100, bytes: 1000, windowMs: 60_000 }, onWait: (ms) => w2.push(ms) });
+  let rel;
+  const a = q2.run(800, () => new Promise((r) => { rel = r; }), { budgeted: true, used: () => 700 });
+  const b = q2.run(500, async () => 'b', { budgeted: true });
+  await tick();
+  assert.equal(w2.length, 1, 'the wait is announced before the refund');
+  rel('a');
+  await a;
+  await tick();
+  assert.ok(!w2.includes(0), 'no false end of the wait');
+  assert.ok(q2.waitLeft() > 0);
+  q2.setBudget(null); // let it go: no timer left behind
+  assert.equal(await b, 'b');
+});
+
+test('a budgeted read gives back what the node did not count', async () => {
+  let now = 1000;
+  const q = new ReadQueue({ budget: { requests: 100, bytes: 1000, windowMs: 50 }, now: () => now });
+  // Reserved at its cap, counted at what the node counted: two reads of 600 fit one after
+  // the other once the first counted 100.
+  await q.run(600, async () => 'a', { budgeted: true, used: () => 100 });
+  const ran = [];
+  await q.run(600, async () => ran.push('b'), { budgeted: true, used: () => 600 });
+  assert.deepEqual(ran, ['b']);
+  assert.equal(q.window.bytes, 700);
+  // A read charged in an earlier window gives nothing back to the current one.
+  const slow = q.run(200, () => new Promise((r) => setTimeout(r, 5)), { budgeted: true, used: () => 0 });
+  await tick();
+  now += 50;
+  await q.run(10, async () => {}, { budgeted: true });
+  await slow;
+  assert.equal(q.window.bytes, 10);
+  // A failed read keeps its charge.
+  await assert.rejects(q.run(100, async () => { throw new Error('x'); }, { budgeted: true, used: () => 0 }), /x/);
+  assert.equal(q.window.bytes, 110);
+});
+
 test('http source', async () => {
   const seen = [];
   const answers = {
@@ -334,12 +409,24 @@ test('Freedom source through the bridge', async () => {
   const t0 = Date.now();
   await assert.rejects(src.chunk('0x' + '99'.repeat(32)), RateLimited);
   assert.equal(calls.length - n, 4);
-  assert.ok(Date.now() - t0 >= 3 * 25, 'each retry waited for a new window');
+  // The first retry waits for the rest of the window in force (any time up to 30 ms); each
+  // later one for a whole new window.
+  assert.ok(Date.now() - t0 >= 2 * 30 - 5, 'each retry waited for a new window');
 
   // A content-addressed chunk asked for as such costs one request.
   const m = calls.length;
   assert.deepEqual([...(await src.chunk('0x' + '15'.repeat(32), 'cac'))], [3, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3]);
   assert.deepEqual(calls.slice(m).map((c) => c[0]), ['swarm_readChunk']);
+
+  // The window counts what Freedom counts: a chunk's payload, nothing for a chunk not
+  // found, a file's size; and a request for each.
+  const q2 = new ReadQueue({ budget: { requests: 100, bytes: 1 << 20, windowMs: 60_000 } });
+  const src2 = freedomSource(freedomCaller(workerSide), q2);
+  await src2.chunk('0x' + '12'.repeat(32));
+  assert.equal(q2.window.bytes, 3);
+  assert.equal(await src2.chunk('0x' + '00'.repeat(32)), null);
+  await src2.bytes('0x' + '14'.repeat(32), 3);
+  assert.deepEqual([q2.window.requests, q2.window.bytes], [3, 6]);
 });
 
 test('Freedom unavailable and refused methods', async () => {

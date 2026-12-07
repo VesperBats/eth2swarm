@@ -16,13 +16,24 @@ import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
 import { httpSource, freedomSource } from './transport.mjs';
 import { freedomCaller } from './freedom.mjs';
 import { openStore } from './store.mjs';
+import { openCache, cachedSource } from './cache.mjs';
 import { Trust, Replaced } from './trust.mjs';
 import { Chain } from './chain.mjs';
 import { Blocks1 } from '../wasm/blocks1.mjs';
 
 // One queue for the worker's life: its limits hold over every node, and Freedom's window
 // is remembered across node changes (setBudget).
-const queue = new ReadQueue({ onWait: (ms) => event('budget', { msLeft: ms }) });
+const queue = new ReadQueue({ onWait: (ms) => event('budget', { msLeft: ms }), onUse: () => usageSoon() });
+
+// What the reads used of Freedom's window, for the footer: at most once a second.
+let usageTimer = null;
+function usageSoon() {
+  usageTimer ??= setTimeout(() => {
+    usageTimer = null;
+    const u = queue.usage();
+    if (u) event('usage', u);
+  }, 1000);
+}
 // `anchors()`'s last answer, for the node it was read from.
 let anchorsSeen = null;
 
@@ -43,7 +54,14 @@ function bootstrapSlot(ssz, period, slotsPerPeriod) {
   return null;
 }
 
-const state = { e2s: null, spec: null, config: null, source: null, store: null, trust: null, readers: null, chain: null };
+const state = { e2s: null, spec: null, config: null, source: null, store: null, cache: null, trust: null, readers: null, chain: null };
+
+// Every owner the release names, whose SOCs the cache keeps (cache.mjs).
+function owners(config) {
+  const out = Object.values(config.owners);
+  for (const list of Object.values(config.segments ?? {})) out.push(...list.map((g) => g.owner));
+  return out.filter(Boolean);
+}
 
 // A page kept from an earlier release runs modules the site may no longer have: the site
 // saying this worker's own file is not there tells (release.mjs).
@@ -118,7 +136,10 @@ function setNode(node) {
   // thread says whether it is (`node.connected`), and `setFreedomBudget` when that changes.
   // Reads already waiting in the queue keep the source they were made for.
   queue.setBudget(node.kind === 'freedom' ? freedomBudget(node.connected) : null);
-  state.source = node.kind === 'freedom' ? freedomSource(callFreedom, queue) : httpSource(node.url, queue);
+  const base = node.kind === 'freedom' ? freedomSource(callFreedom, queue) : httpSource(node.url, queue);
+  // What was read and verified is kept across nodes: it checked against its address, not
+  // against the node that served it.
+  state.source = cachedSource(base, { e2s: state.e2s, cache: state.cache, owners: owners(state.config) });
   state.trust?.setSource(state.source);
   state.chain?.setSource(state.source);
   return { kind: state.source.kind, name: state.source.name };
@@ -153,6 +174,7 @@ const ops = {
     state.spec = state.e2s.chain(config.chain);
     state.config = config;
     state.store = await openStore({ shared });
+    state.cache = await openCache({ shared });
     state.readers = await loadReaders();
     const info = setNode(node);
     newTrust(config.anchor, false);

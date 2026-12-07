@@ -4,8 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips } from '../src/chain.mjs';
-import { eip55, units, eth, gwei, short, count, age, progressText, duration, roleNames, verdict, anchorBroken, anchorRefused } from '../src/format.mjs';
+import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips, needsReceipts } from '../src/chain.mjs';
+import { eip55, units, eth, gwei, short, count, age, size, progressText, duration, roleNames, verdict, anchorBroken, anchorRefused } from '../src/format.mjs';
 
 // keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
 // minimal keccak-f[1600] for the test.
@@ -56,6 +56,7 @@ test('formats', () => {
   assert.equal(short('0x' + 'ab'.repeat(32)), '0xababab…ababab');
   assert.equal(age(100, 160), '60 s ago');
   assert.equal(age(0, 7200), '2 h ago');
+  assert.deepEqual([300, 512 * 1024, 1023.6 * 1024, 5 << 20, 1.25 * (1 << 20)].map(size), ['300 B', '512 KiB', '1 MiB', '5 MiB', '1.3 MiB']);
 });
 
 const hash = (n) => '0x' + n.toString(16).padStart(64, '0');
@@ -123,8 +124,9 @@ function readers({ stale = 0, log = [], gate = null, ended = false, missing = nu
       return { entries: [{ block: 120, slot: 1, roles: 1 }, { block: 95, slot: 2, roles: 0x21 }, { block: 80, slot: 0, roles: 0x40 }, { block: 45, slot: 1, roles: 2 }], firstBlock: 40, roles: 0xff, more: true };
     }
     verify(address, entry, { header, body, receipts }) {
-      log.push(['verify', entry.block, header.number, body.transactions.length, Array.isArray(receipts.receipts)]);
-      return { roles: entry.roles, verifiedRoles: entry.roles & ~0x20, undecided: 0, txHash: entry.slot ? txHash(entry.block, entry.slot - 1) : undefined, trace: Boolean(entry.roles & 0x20) };
+      log.push(['verify', entry.block, header.number, body.transactions.length, Array.isArray(receipts?.receipts)]);
+      // As the module: `EMITTER`, `TOPIC` and `WORD` stay undecided without the receipts.
+      return { roles: entry.roles, verifiedRoles: receipts ? entry.roles & ~0x20 : entry.roles & ~0x20 & ~0x1c, undecided: receipts ? 0 : entry.roles & 0x1c, txHash: entry.slot ? txHash(entry.block, entry.slot - 1) : undefined, trace: Boolean(entry.roles & 0x20) };
     }
   }
   return {
@@ -490,7 +492,7 @@ test('the address page: claims at once, each checked against its verified block'
   assert.deepEqual(log.find((x) => x[0] === 'entries'), ['entries', addr(7), { block: 130, slot: 0 }, 4]);
   const v = await c.verifyEntry(addr(7), a.entries[1]);
   assert.deepEqual(v, { block: 95, slot: 2, roles: 0x21, verifiedRoles: 1, undecided: 0, txHash: txHash(95, 1), trace: true, noTx: false });
-  assert.deepEqual(log.find((x) => x[0] === 'verify'), ['verify', 95, 95, 2, true], 'the verified block with its receipts answer');
+  assert.deepEqual(log.find((x) => x[0] === 'verify'), ['verify', 95, 95, 2, false], 'a sender\'s row: the verified block, no receipts');
   assert.equal((await c.verifyEntry(addr(7), a.entries[2])).txHash, null);
   await c.addressEntries(addr(8));
   assert.equal(log.filter((x) => x[0] === 'addr1 head').length, 1, 'one addr1 head per epoch');
@@ -749,6 +751,62 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   const late = c.balance(addr(7));
   c.dispose();
   assert.equal((await late.catch((e) => e)).name, 'Replaced');
+});
+
+test('an address row reads its block\'s receipts only when its roles need them', async () => {
+  const log = [];
+  const r = readers({ log });
+  delete r.Addr1.prototype.verify; // detectRoles: the roles a block's fields show
+  const receipts0 = r.Blocks1.prototype.receipts;
+  r.Blocks1.prototype.receipts = async function (h, b) {
+    log.push(['receipts', h.number]);
+    return receipts0.call(this, h, b);
+  };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: r });
+  const got = (n) => log.filter((x) => x[0] === 'receipts' && x[1] === n).length;
+  // A sender's row: the body shows it.
+  const v = await c.verifyEntry(addr(1), { block: 70, slot: 1, roles: 0x01 });
+  assert.equal(v.verifiedRoles, 0x01);
+  assert.equal(v.txHash, txHash(70, 0));
+  assert.equal(got(70), 0);
+  // A block's fee recipient: the header shows it.
+  assert.equal((await c.verifyEntry(addr(0xfee), { block: 71, slot: 0, roles: 0x40 })).verifiedRoles, 0x40);
+  assert.equal(got(71), 0);
+  // The created contract (`TO` of a creation) is in the receipt; so are the logs.
+  assert.equal((await c.verifyEntry(addr(9), { block: 70, slot: 2, roles: 0x02 })).verifiedRoles, 0x02);
+  assert.equal(got(70), 1);
+  await c.verifyEntry(addr(2), { block: 72, slot: 1, roles: 0x04 });
+  assert.equal(got(72), 1);
+  // The block page needs them; read once for a block that has them.
+  await c.block(70);
+  await c.block(71);
+  assert.equal(got(70), 1);
+  assert.equal(got(71), 1);
+  assert.equal((await c.block(71)).transactions[0].status, true);
+  assert.equal(needsReceipts({ slot: 3, roles: 0x04 }, body(1)), false, 'no such transaction: nothing to read');
+});
+
+test('with addr1\'s verify: receipts only for EMITTER or TOPIC, or when it could not decide', async () => {
+  const log = [];
+  const r = readers({ log });
+  const receipts0 = r.Blocks1.prototype.receipts;
+  r.Blocks1.prototype.receipts = async function (h, b) {
+    log.push(['receipts', h.number]);
+    return receipts0.call(this, h, b);
+  };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: r });
+  const got = (n) => log.filter((x) => x[0] === 'receipts' && x[1] === n).length;
+  assert.equal((await c.verifyEntry(addr(1), { block: 70, slot: 1, roles: 0x01 })).verifiedRoles, 0x01);
+  assert.equal(got(70), 0, 'a sender\'s row reads no receipts');
+  await c.verifyEntry(addr(1), { block: 71, slot: 1, roles: 0x04 });
+  assert.equal(got(71), 1, 'EMITTER: given at once');
+  assert.equal(log.filter((x) => x[0] === 'verify' && x[1] === 71).length, 1, 'in one call');
+  await c.verifyEntry(addr(9), { block: 73, slot: 2, roles: 0x02 });
+  assert.equal(got(73), 1, 'TO of a creation: given at once');
+  const v = await c.verifyEntry(addr(1), { block: 72, slot: 1, roles: 0x11 });
+  assert.equal(got(72), 1, 'WORD undecided without them: asked again with them');
+  assert.equal(v.undecided, 0);
+  assert.equal(log.filter((x) => x[0] === 'verify' && x[1] === 72).length, 2);
 });
 
 test('rows of one block share its read', async () => {

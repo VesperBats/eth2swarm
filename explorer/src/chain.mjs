@@ -32,7 +32,7 @@ export class Chain {
     this.trust = trust;
     this.readers = readers;
     this.now = now;
-    this.blocks = new Map(); // number -> {header, body, receipts}, newest use last
+    this.blocks = new Map(); // number -> {header, body, receipts (once read)}, newest use last
     this.blockReads = new Map(); // number -> the read of it in flight, shared
     this.head = null; // {epoch, trusted, behind, ended}
     this.pendingHead = null;
@@ -433,36 +433,54 @@ export class Chain {
     return { header, body, receipts: receiptsAnswer.receipts, receiptsAnswer, top: this.#topOut(walk.top) };
   }
 
-  // A block's verified header, body and receipts, from the cache or the readers.
-  async #block(n) {
-    const hit = this.blocks.get(n);
-    if (hit) {
+  // A block's verified header and body, and its receipts unless `receipts` is false, from
+  // the cache or the readers. Receipts are often the larger file, and an address page's row
+  // needs them only for some roles (`verifyEntry`): they are read when first asked for.
+  async #block(n, { receipts = true } = {}) {
+    let b = this.blocks.get(n);
+    if (b) {
       this.blocks.delete(n);
-      this.blocks.set(n, hit);
-      return hit;
+      this.blocks.set(n, b);
+    } else {
+      // Rows of one block on the address page ask for it at once: one read.
+      let pending = this.blockReads.get(n);
+      if (!pending) {
+        pending = this.#readBlock(n);
+        this.blockReads.set(n, pending);
+        pending.then(
+          () => this.blockReads.get(n) === pending && this.blockReads.delete(n),
+          () => this.blockReads.get(n) === pending && this.blockReads.delete(n),
+        );
+      }
+      b = await pending;
     }
-    // Rows of one block on the address page ask for it at once: one read.
-    const pending = this.blockReads.get(n);
-    if (pending) return pending;
-    const p = this.#readBlock(n);
-    this.blockReads.set(n, p);
-    try {
-      return await p;
-    } finally {
-      if (this.blockReads.get(n) === p) this.blockReads.delete(n);
+    if (receipts && !b.receiptsAnswer) {
+      b.receiptsRead ??= (this.blocks1 ?? b.reader).receipts(b.header, b.body).then(
+        (r) => {
+          b.receiptsAnswer = r;
+          b.receipts = r.receipts;
+        },
+        (e) => {
+          b.receiptsRead = null;
+          throw e;
+        },
+      );
+      await b.receiptsRead;
     }
+    return b;
   }
 
   async #readBlock(n) {
     const read = async (head) => {
       const header = await this.#withSummaries(head, () => head.reader.header(n, head.trusted));
       const body = await head.reader.body(header);
-      // `receipts()` answers `{receipts, file}` (docs/wasm-readers.md, `Receipts`); addr1's
-      // `verify` takes the whole answer.
-      const receiptsAnswer = await head.reader.receipts(header, body);
       // The explorer's first block, for the page's links: the oldest segment's.
       const firstBlock = await this.#firstBlock();
-      return { header, body, receipts: receiptsAnswer.receipts, receiptsAnswer, firstBlock };
+      // `receipts`, `receiptsAnswer`: read by `#block` when asked for. `receipts()` answers
+      // `{receipts, file}` (docs/wasm-readers.md, `Receipts`); addr1's `verify` takes the
+      // whole answer. Any blocks1 reader reads them (the newest, on the source in use):
+      // they are checked against the header.
+      return { header, body, receipts: null, receiptsAnswer: null, receiptsRead: null, firstBlock, reader: head.reader };
     };
     const seg = this.#segmentFor(n);
     const b = seg ? await this.#useSegment(seg, read) : await this.#use(({ head }) => read(head));
@@ -720,19 +738,38 @@ export class Chain {
   }
 
   /**
-   * The address page, step 3: one claim checked against its verified block (header, body
-   * and receipts, which the block page shares). `{block, slot, roles, verifiedRoles,
-   * undecided, txHash, trace}` as addr1's `verify`; `undecided` is 0 here, as the receipts
-   * are always given.
+   * The address page, step 3: one claim checked against its verified block (header and
+   * body, which the block page shares, and the receipts when the claimed roles need them:
+   * `needsReceipts`). `{block, slot, roles, verifiedRoles, undecided, txHash, trace}` as
+   * addr1's `verify`.
    */
   async verifyEntry(address, entry) {
     if (!this.addr1) throw new NoDataset('addr1 is not published for this release yet');
     const addr1 = this.addr1;
-    const { header, body, receiptsAnswer } = await this.#block(entry.block);
     const claim = { block: entry.block, slot: entry.slot, roles: entry.roles };
-    const v = addr1.verify
-      ? await addr1.verify(address, claim, { header, body, receipts: receiptsAnswer })
-      : detectRoles(address, claim, { header, body, receipts: receiptsAnswer.receipts });
+    let b = await this.#block(entry.block, { receipts: false });
+    let v;
+    if (addr1.verify) {
+      // Its contract (docs/wasm-readers.md, *addr1*): receipts are optional, given when the
+      // claim has `EMITTER` or `TOPIC`, and given on a second call when it could not decide
+      // without them (`undecided`).
+      const withReceipts = async () => {
+        b = await this.#block(entry.block);
+        return addr1.verify(address, claim, { header: b.header, body: b.body, receipts: b.receiptsAnswer });
+      };
+      // A creation's `TO` is the receipt's created address (`needsReceipts`), which the
+      // contract does not list as undecided: given at once as well.
+      if (claim.roles & (ROLE.EMITTER | ROLE.TOPIC) || needsReceipts(claim, b.body)) v = await withReceipts();
+      else {
+        // Decided on what this call was given: another row may read the receipts meanwhile.
+        const given = b.receiptsAnswer ?? undefined;
+        v = await addr1.verify(address, claim, { header: b.header, body: b.body, receipts: given });
+        if (v.undecided && !given) v = await withReceipts();
+      }
+    } else {
+      if (needsReceipts(claim, b.body)) b = await this.#block(entry.block);
+      v = detectRoles(address, claim, { header: b.header, body: b.body, receipts: b.receiptsAnswer?.receipts ?? [] });
+    }
     return { block: entry.block, slot: entry.slot, roles: v.roles, verifiedRoles: v.verifiedRoles, undecided: v.undecided, txHash: v.txHash ?? null, trace: v.trace, noTx: Boolean(v.noTx) };
   }
 
@@ -769,6 +806,19 @@ export function keepTips(reader, max = TIP_WALK_MAX * 2) {
 const EMPTY_CODE = '0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470';
 
 const ROLE = { FROM: 0x01, TO: 0x02, EMITTER: 0x04, TOPIC: 0x08, WORD: 0x10, TRACE: 0x20, BLOCK: 0x40, AUTH: 0x80 };
+
+/**
+ * Whether `detectRoles` needs the block's receipts to decide `claim`: for `EMITTER` (the
+ * logs) and for `TO` on a contract creation (the created address). `FROM`, `TO`, `AUTH` and
+ * `BLOCK` follow from the header and body alone, and `TOPIC` and `WORD` stay undecided
+ * either way, so a row of a sender or recipient checks without them.
+ */
+export function needsReceipts(claim, body) {
+  if (claim.slot === 0) return false;
+  const tx = body.transactions[claim.slot - 1];
+  if (!tx) return false;
+  return Boolean(claim.roles & ROLE.EMITTER) || (Boolean(claim.roles & ROLE.TO) && (tx.to === null || tx.to === undefined));
+}
 
 /**
  * addr1's `verify` until M7's part 4b ships it (docs/wasm-readers.md, *addr1*): the claimed
