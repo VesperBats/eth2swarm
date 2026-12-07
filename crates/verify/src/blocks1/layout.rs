@@ -12,6 +12,7 @@ use alloy_primitives::{B256, keccak256};
 use alloy_rlp::{Decodable, Encodable};
 use anyhow::{Context, Result, bail, ensure};
 
+use super::codec::{Codec, FileRef};
 use crate::format::{Reader, Writer};
 
 const KIND_HEADER: u8 = 11;
@@ -21,6 +22,55 @@ const KIND_PERIOD: u8 = 14;
 const KIND_END: u8 = 15;
 /// After state1's 21 to 26 (docs/explorer-live.md, *Head blocks*).
 const KIND_TIP: u8 = 27;
+/// Kinds 11 and 27 with a codec for each file (`docs/blocks1.md`, "Compression"). A record
+/// whose files are both stored as they are is written as kind 11 or 27, as before, so a
+/// dataset that compresses nothing writes the same bytes as one from before codecs.
+const KIND_HEADER_PACKED: u8 = 28;
+const KIND_TIP_PACKED: u8 = 29;
+
+/// The body and receipts files of a header or tip record: kind `plain`, or `packed` when
+/// either file has a codec.
+fn write_files(plain: u8, packed: u8, body: &FileRef, receipts: &FileRef) -> Result<Writer> {
+    body.codec.validate()?;
+    receipts.codec.validate()?;
+    let is_packed = body.codec != Codec::None || receipts.codec != Codec::None;
+    Ok(Writer::new(if is_packed { packed } else { plain }))
+}
+
+fn put_files(w: &mut Writer, packed: bool, body: &FileRef, receipts: &FileRef) {
+    for f in [body, receipts] {
+        w.hash(&f.reference);
+        if packed {
+            f.codec.write(w);
+        }
+    }
+}
+
+/// A reader of a record of kind `plain` or `packed`, and which it is.
+fn open_files(buf: &[u8], plain: u8, packed: u8) -> Result<(Reader<'_>, bool)> {
+    let is_packed = buf.get(4) == Some(&packed);
+    Ok((
+        Reader::new(buf, if is_packed { packed } else { plain })?,
+        is_packed,
+    ))
+}
+
+fn read_files(r: &mut Reader, packed: bool) -> Result<(FileRef, FileRef)> {
+    let mut one = || -> Result<FileRef> {
+        Ok(FileRef {
+            reference: r.hash()?,
+            codec: if packed { Codec::read(r)? } else { Codec::None },
+        })
+    };
+    let body = one()?;
+    let receipts = one()?;
+    // One encoding per record: a record with neither file packed has the plain kind.
+    ensure!(
+        !packed || body.codec != Codec::None || receipts.codec != Codec::None,
+        "a packed record whose files are both stored as they are"
+    );
+    Ok((body, receipts))
+}
 
 /// Blocks per group file.
 pub const GROUP_BLOCKS: u64 = 64;
@@ -94,8 +144,8 @@ impl Anchor {
 pub struct HeaderRecord {
     pub anchor: Anchor,
     pub header: Header,
-    pub body_ref: B256,
-    pub receipts_ref: B256,
+    pub body: FileRef,
+    pub receipts: FileRef,
 }
 
 impl HeaderRecord {
@@ -108,25 +158,27 @@ impl HeaderRecord {
             "header RLP of {} bytes",
             rlp.len()
         );
-        let mut w = Writer::new(KIND_HEADER);
+        let mut w = write_files(KIND_HEADER, KIND_HEADER_PACKED, &self.body, &self.receipts)?;
+        let packed = w.0[4] == KIND_HEADER_PACKED;
         w.u8(self.anchor as u8);
         w.bytes(&rlp);
-        w.hash(&self.body_ref);
-        w.hash(&self.receipts_ref);
+        put_files(&mut w, packed, &self.body, &self.receipts);
         Ok(w.0)
     }
 
     /// The record fetched under `hdr:<n>`: refused unless its header RLP is canonical and the
     /// header's own number is `n`. Nothing else ties the record to `n`.
     pub fn decode(buf: &[u8], n: u64) -> Result<Self> {
-        let mut r = Reader::new(buf, KIND_HEADER)?;
+        let (mut r, packed) = open_files(buf, KIND_HEADER, KIND_HEADER_PACKED)?;
         let anchor = Anchor::decode(r.u8()?)?;
         let rlp = r.bytes()?;
+        let header = Header::decode(&mut rlp.as_slice()).context("decoding header")?;
+        let (body, receipts) = read_files(&mut r, packed)?;
         let rec = Self {
             anchor,
-            header: Header::decode(&mut rlp.as_slice()).context("decoding header")?,
-            body_ref: r.hash()?,
-            receipts_ref: r.hash()?,
+            header,
+            body,
+            receipts,
         };
         r.finish()?;
         let mut canonical = Vec::with_capacity(rlp.len());
@@ -178,8 +230,8 @@ impl OriginRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TipRecord {
     pub header: Header,
-    pub body_ref: B256,
-    pub receipts_ref: B256,
+    pub body: FileRef,
+    pub receipts: FileRef,
 }
 
 impl TipRecord {
@@ -191,22 +243,24 @@ impl TipRecord {
             "header RLP of {} bytes",
             rlp.len()
         );
-        let mut w = Writer::new(KIND_TIP);
+        let mut w = write_files(KIND_TIP, KIND_TIP_PACKED, &self.body, &self.receipts)?;
+        let packed = w.0[4] == KIND_TIP_PACKED;
         w.bytes(&rlp);
-        w.hash(&self.body_ref);
-        w.hash(&self.receipts_ref);
+        put_files(&mut w, packed, &self.body, &self.receipts);
         Ok(w.0)
     }
 
     /// The record fetched under `tip:<hash>`: refused unless its header RLP is canonical
     /// and hashes to `hash`.
     pub fn decode(buf: &[u8], hash: &B256) -> Result<Self> {
-        let mut r = Reader::new(buf, KIND_TIP)?;
+        let (mut r, packed) = open_files(buf, KIND_TIP, KIND_TIP_PACKED)?;
         let rlp = r.bytes()?;
+        let header = Header::decode(&mut rlp.as_slice()).context("decoding header")?;
+        let (body, receipts) = read_files(&mut r, packed)?;
         let rec = Self {
-            header: Header::decode(&mut rlp.as_slice()).context("decoding header")?,
-            body_ref: r.hash()?,
-            receipts_ref: r.hash()?,
+            header,
+            body,
+            receipts,
         };
         r.finish()?;
         let mut canonical = Vec::with_capacity(rlp.len());
@@ -387,6 +441,7 @@ impl EndRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blocks1::codec::MAX_DECODED;
 
     fn header(number: u64) -> Header {
         Header {
@@ -399,8 +454,8 @@ mod tests {
         HeaderRecord {
             anchor,
             header: header(number),
-            body_ref: keccak256(b"body"),
-            receipts_ref: keccak256(b"receipts"),
+            body: FileRef::plain(keccak256(b"body")),
+            receipts: FileRef::plain(keccak256(b"receipts")),
         }
     }
 
@@ -463,8 +518,8 @@ mod tests {
     fn a_tip_record_holds_the_block_of_its_hash() {
         let rec = TipRecord {
             header: header(7),
-            body_ref: keccak256(b"body"),
-            receipts_ref: keccak256(b"receipts"),
+            body: FileRef::plain(keccak256(b"body")),
+            receipts: FileRef::plain(keccak256(b"receipts")),
         };
         let hash = rec.header.hash_slow();
         let buf = rec.encode().unwrap();
@@ -506,6 +561,83 @@ mod tests {
         w.hash(&B256::ZERO);
         w.hash(&B256::ZERO);
         assert!(HeaderRecord::decode(&w.0, 24_000_000).is_err());
+    }
+
+    fn packed(name: &[u8], length: u32) -> FileRef {
+        FileRef {
+            reference: keccak256(name),
+            codec: Codec::Zstd { length },
+        }
+    }
+
+    #[test]
+    fn packed_records_name_their_codecs_and_plain_ones_stay_as_before() {
+        // Without a codec, the bytes of a record from before codecs: kind 11, two references.
+        let plain = header_record(Anchor::HistoricalSummaries, 9)
+            .encode()
+            .unwrap();
+        assert_eq!(plain[4], KIND_HEADER);
+        let mut rlp = Vec::new();
+        header(9).encode(&mut rlp);
+        assert_eq!(plain.len(), 5 + 1 + 2 + rlp.len() + 64);
+
+        for (body, receipts) in [
+            (packed(b"body", 164_000), packed(b"receipts", 1)),
+            (packed(b"body", 0), FileRef::plain(keccak256(b"receipts"))),
+            (FileRef::plain(keccak256(b"body")), packed(b"receipts", 7)),
+        ] {
+            let h = HeaderRecord {
+                body,
+                receipts,
+                ..header_record(Anchor::HistoricalSummaries, 9)
+            };
+            let enc = h.encode().unwrap();
+            assert_eq!(&enc[..5], b"E2S\x01\x1c");
+            assert_eq!(HeaderRecord::decode(&enc, 9).unwrap(), h);
+            assert!(TipRecord::decode(&enc, &h.hash()).is_err());
+
+            let t = TipRecord {
+                header: header(9),
+                body,
+                receipts,
+            };
+            let enc = t.encode().unwrap();
+            assert_eq!(&enc[..5], b"E2S\x01\x1d");
+            assert_eq!(TipRecord::decode(&enc, &t.header.hash_slow()).unwrap(), t);
+            assert!(HeaderRecord::decode(&enc, 9).is_err());
+        }
+    }
+
+    #[test]
+    fn a_packed_record_without_a_codec_or_over_the_bound_is_refused() {
+        let mut rlp = Vec::new();
+        header(9).encode(&mut rlp);
+        let enc = |codecs: [u8; 2], length: u32| {
+            let mut w = Writer::new(KIND_HEADER_PACKED);
+            w.u8(Anchor::HistoricalSummaries as u8);
+            w.bytes(&rlp);
+            for c in codecs {
+                w.hash(&B256::ZERO);
+                w.u8(c);
+                if c == Codec::ID_ZSTD {
+                    w.u32(length);
+                }
+            }
+            w.0
+        };
+        assert!(HeaderRecord::decode(&enc([1, 0], 5), 9).is_ok());
+        let e = HeaderRecord::decode(&enc([0, 0], 5), 9).unwrap_err();
+        assert!(
+            format!("{e:#}").contains("both stored as they are"),
+            "{e:#}"
+        );
+        assert!(HeaderRecord::decode(&enc([2, 0], 5), 9).is_err());
+        assert!(HeaderRecord::decode(&enc([1, 1], MAX_DECODED + 1), 9).is_err());
+        let h = HeaderRecord {
+            body: packed(b"body", MAX_DECODED + 1),
+            ..header_record(Anchor::HistoricalSummaries, 9)
+        };
+        assert!(h.encode().is_err());
     }
 
     #[test]

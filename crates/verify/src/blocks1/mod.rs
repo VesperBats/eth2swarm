@@ -4,6 +4,7 @@
 
 pub mod beacon;
 pub mod body;
+pub mod codec;
 pub mod layout;
 pub mod read;
 pub mod receipts;

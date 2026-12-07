@@ -20,6 +20,7 @@ use tracing::{debug, info, warn};
 
 use super::beacon::{BeaconEras, Fork, SLOTS_PER_PERIOD};
 use super::layout::{OriginRecord, origin_id};
+use super::pack::Compression;
 use super::period::{self, BeaconBlocks};
 use super::publish::{File, Planned, Publisher, Record, State};
 use crate::addr::fetch::{with_retry, with_retry_of};
@@ -63,12 +64,28 @@ struct Beacon {
 impl<P: Provider + Clone + 'static> Blocks1<P> {
     /// Opens blocks1 for the follower: a new dataset from the window's first block, or the
     /// one its saved state describes. It needs `--beacon`, whose chain must be the one
-    /// [`BeaconEras`] describes.
-    pub async fn open(o: OpenDataset<'_, P>) -> Result<Self> {
-        let state: State = match o.saved {
+    /// [`BeaconEras`] describes. `codec` (`--blocks1-codec`) is how the files of the blocks
+    /// it publishes from now on are stored; `None` keeps the state's.
+    pub async fn open(o: OpenDataset<'_, P>, codec: Option<Compression>) -> Result<Self> {
+        let mut state: State = match o.saved {
             None | Some(serde_json::Value::Null) => State::default(),
             Some(v) => serde_json::from_value(v).context("reading blocks1's saved state")?,
         };
+        // From the next block on. No record of that block is out yet: the follower saves a
+        // block's state with its records before it puts them, so the block after the saved
+        // one was never published, and its records can take the new codec.
+        if let Some(c) = codec
+            && c != state.codec
+            && !state.ended
+        {
+            info!(
+                from = %state.codec,
+                to = %c,
+                next = state.last.map(|l| l.number + 1),
+                "blocks1: body and receipts files change codec"
+            );
+            state.codec = c;
+        }
         if let Some((first, _)) = state.origin {
             ensure!(
                 first == o.from,

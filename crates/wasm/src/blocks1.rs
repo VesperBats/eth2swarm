@@ -17,6 +17,7 @@ use ethswarm_verify::alloy_primitives::B256;
 use ethswarm_verify::alloy_rlp::Decodable;
 use ethswarm_verify::blocks1::beacon::{BeaconEras, SLOTS_PER_PERIOD};
 use ethswarm_verify::blocks1::body::{Body, check_body, decode_body};
+use ethswarm_verify::blocks1::codec::{Codec, FileRef};
 use ethswarm_verify::blocks1::layout::{
     EndRecord, GroupRecord, OriginRecord, PeriodRecord, TipRecord, end_id, group_id, header_id,
     origin_id, period_id, tip_id,
@@ -262,9 +263,45 @@ pub unsafe extern "C" fn blocks1_tip(hash_ptr: *const u8, ptr: *const u8, len: u
         // SAFETY: the caller's input.
         let rec = TipRecord::decode(unsafe { input(ptr, len) }, &hash)?;
         let mut j = header_json(&rec.header, &hash);
-        j["bodyRef"] = hex(rec.body_ref.as_slice()).into();
-        j["receiptsRef"] = hex(rec.receipts_ref.as_slice()).into();
+        files_json(&mut j, &rec.body, &rec.receipts);
         json_out(j)
+    })())
+}
+
+/// Where a header or tip record's files are and how they are stored: `bodyRef`,
+/// `receiptsRef`, and `bodyCodec`, `bodyLength`, `receiptsCodec`, `receiptsLength` for
+/// [`blocks1_unpack`] (codec 0 with length null: stored as it is; `docs/blocks1.md`,
+/// "Compression").
+fn files_json(j: &mut Value, body: &FileRef, receipts: &FileRef) {
+    for (name, f) in [("body", body), ("receipts", receipts)] {
+        j[format!("{name}Ref")] = hex(f.reference.as_slice()).into();
+        j[format!("{name}Codec")] = f.codec.id().into();
+        j[format!("{name}Length")] = f.codec.length().into();
+    }
+}
+
+/// A body or receipts file as its record stores it (`codec` and `length` from the header
+/// JSON), unpacked: the bytes [`blocks1_body`] and [`blocks1_receipts`] check. A zstd file
+/// is refused unless it decodes to exactly `length` bytes, at most 64 MiB; one stored as
+/// it is comes back as it is (`length` is then ignored).
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn blocks1_unpack(
+    codec: u32,
+    length: u32,
+    ptr: *const u8,
+    len: usize,
+) -> i32 {
+    finish((|| {
+        let c = match u8::try_from(codec) {
+            Ok(Codec::ID_NONE) => Codec::None,
+            Ok(Codec::ID_ZSTD) => Codec::Zstd { length },
+            _ => anyhow::bail!("unknown file codec {codec}"),
+        };
+        // SAFETY: the caller's input.
+        c.decode(unsafe { input(ptr, len) }.to_vec())
     })())
 }
 
@@ -297,8 +334,7 @@ pub unsafe extern "C" fn blocks1_header(chain_id: u64, n: u64, ptr: *const u8, l
         let (rec, hash) = check::header_record(&eras, n, unsafe { input(ptr, len) })?;
         let slot = eras.slot_of(rec.header.timestamp)?;
         let mut j = header_json(&rec.header, &hash);
-        j["bodyRef"] = hex(rec.body_ref.as_slice()).into();
-        j["receiptsRef"] = hex(rec.receipts_ref.as_slice()).into();
+        files_json(&mut j, &rec.body, &rec.receipts);
         j["slot"] = slot.into();
         j["period"] = (slot / SLOTS_PER_PERIOD).into();
         json_out(j)

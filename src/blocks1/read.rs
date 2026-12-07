@@ -26,6 +26,7 @@ use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::blocks1::read::{self as check, Need, Route};
 
 use super::beacon::{BeaconEras, SLOTS_PER_PERIOD};
+use super::codec::FileRef;
 use super::layout::{
     EndRecord, GroupRecord, HeaderRecord, OriginRecord, PeriodRecord, end_id, group_id, header_id,
     origin_id, period_id,
@@ -97,7 +98,10 @@ impl<S: ChunkSource> Reader<S> {
         soc::verify(&raw, &address, &self.owner)
     }
 
-    async fn file(&self, root: B256) -> Result<Vec<u8>> {
+    /// A body or receipts file, unpacked as its record says (`docs/blocks1.md`,
+    /// "Compression"): the bytes its header's roots are checked against.
+    async fn file(&self, f: FileRef) -> Result<Vec<u8>> {
+        let root = f.reference;
         let mut out = Vec::new();
         read_leaves(&self.src, root, MAX_FILE, 16, &mut |leaf| {
             out.extend(leaf);
@@ -105,7 +109,7 @@ impl<S: ChunkSource> Reader<S> {
         })
         .await
         .with_context(|| format!("file {root}"))?;
-        Ok(out)
+        f.codec.decode(out).with_context(|| format!("file {root}"))
     }
 
     pub async fn origin(&self) -> Result<OriginRecord> {
@@ -255,7 +259,7 @@ impl<S: ChunkSource> Reader<S> {
                 Need::Done => break,
                 Need::Group(g) => {
                     let rec = GroupRecord::decode(&self.soc(group_id(self.chain_id, g)).await?, g)?;
-                    let file = self.file(rec.headers_ref).await?;
+                    let file = self.file(FileRef::plain(rec.headers_ref)).await?;
                     trusted.with(|t| t.feed_group(g, &rec, &file))?;
                 }
                 Need::Header(m) => {
@@ -284,7 +288,7 @@ impl<S: ChunkSource> Reader<S> {
 
     /// The body of a verified block, checked against its header.
     pub async fn body(&self, v: &Verified) -> Result<Body> {
-        let data = self.file(v.record.body_ref).await?;
+        let data = self.file(v.record.body).await?;
         let body = ethswarm_verify::blocks1::body::decode_body(&data)?;
         check_body(&v.header, &body)?;
         Ok(body)
@@ -292,7 +296,7 @@ impl<S: ChunkSource> Reader<S> {
 
     /// The receipts of a verified block, their blooms rebuilt, checked against its header.
     pub async fn receipts(&self, v: &Verified) -> Result<Vec<ReceiptEnvelope>> {
-        let r = receipts::decode(&self.file(v.record.receipts_ref).await?)?;
+        let r = receipts::decode(&self.file(v.record.receipts).await?)?;
         receipts::check(&v.header, &r)?;
         Ok(r)
     }
@@ -722,8 +726,8 @@ mod tests {
             let id = super::super::layout::tip_id(1, &parent);
             let record = super::super::layout::TipRecord {
                 header: h,
-                body_ref: B256::ZERO,
-                receipts_ref: B256::ZERO,
+                body: FileRef::plain(B256::ZERO),
+                receipts: FileRef::plain(B256::ZERO),
             };
             let soc = soc::sign(&signer, id, record.encode().unwrap()).unwrap();
             tip_store.insert(soc_address(&id, &signer.address()), soc.wire());

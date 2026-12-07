@@ -38,6 +38,10 @@ sha2 = "0.10.9"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "sync"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+# blocks1's files at zstd level 3 (src/blocks1/pack.rs). Pinned, with libzstd (zstd-sys) by
+# Cargo.lock: another version may write other bytes for the same block, so a bump is a
+# format decision (the fixed-output test there fails on one).
+zstd = { version = "=0.14.5", default-features = false }
 
 [dev-dependencies]
 # Synthetic state1 bases for the wasm reader's test store (src/state1/node_fixture.rs).

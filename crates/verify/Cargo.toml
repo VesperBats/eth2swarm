@@ -24,6 +24,9 @@ myotis-consensus = { git = "https://github.com/VesperBats/myotis", rev = "8a2863
 serde = { version = "1.0.229", default-features = false, features = ["derive"], optional = true }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
+# blocks1's zstd files (blocks1/codec.rs): a pure-Rust decoder, no_std, so the wasm module
+# shares it. Decoding needs no pinning: what it decodes is checked against the header.
+ruzstd = { version = "0.9.1", default-features = false }
 
 [features]
 serde = ["dep:serde", "alloy-primitives/serde"]

@@ -19,10 +19,12 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::beacon::{BeaconEras, ENTRY_SIZE, Entry, Fork, SLOTS_PER_PERIOD};
+use super::codec::FileRef;
 use super::layout::{
     Anchor, EndRecord, GROUP_BLOCKS, GroupRecord, HeaderRecord, OriginRecord, PeriodRecord, end_id,
     group_id, header_id, origin_id, period_id,
 };
+use super::pack::{Compression, pack};
 use super::receipts;
 use crate::chain::{Body, check_body};
 use crate::swarm::file::file_reference;
@@ -86,6 +88,10 @@ pub struct State {
     pub period_done: Option<u64>,
     /// The end record is published: nothing follows it.
     pub ended: bool,
+    /// How the next block's body and receipts files are stored (`--blocks1-codec`). A state
+    /// from before codecs has none, and keeps it unless a run asks for another.
+    #[serde(default)]
+    pub codec: Compression,
 }
 
 /// blocks1's publisher for one chain.
@@ -189,13 +195,20 @@ impl Publisher {
              not verify yet"
         );
 
-        let body_file = File::new(alloy::rlp::encode(body));
-        let receipts_file = File::new(receipts::encode(receipts));
+        let (body_file, body_codec) = pack(self.state.codec, alloy::rlp::encode(body))?;
+        let (receipts_file, receipts_codec) = pack(self.state.codec, receipts::encode(receipts))?;
+        let (body_file, receipts_file) = (File::new(body_file), File::new(receipts_file));
         let record = HeaderRecord {
             anchor,
             header: header.clone(),
-            body_ref: body_file.reference,
-            receipts_ref: receipts_file.reference,
+            body: FileRef {
+                reference: body_file.reference,
+                codec: body_codec,
+            },
+            receipts: FileRef {
+                reference: receipts_file.reference,
+                codec: receipts_codec,
+            },
         };
         let mut files = vec![body_file, receipts_file];
         let mut records = vec![Record {
@@ -456,11 +469,12 @@ pub(crate) mod tests {
             let planned = run(&mut p, &h, &b).unwrap();
             let rec = HeaderRecord::decode(&planned.records[0].payload, n).unwrap();
             assert_eq!(rec.hash(), h.hash_slow());
-            assert_eq!(planned.files[0].reference, rec.body_ref);
+            assert_eq!(planned.files[0].reference, rec.body.reference);
             assert_eq!(
                 (planned.files[1].reference, planned.files[1].data.as_slice()),
-                (rec.receipts_ref, &[0xc0][..])
+                (rec.receipts.reference, &[0xc0][..])
             );
+            assert_eq!(planned.records[0].payload[4], 11, "no codec: kind 11");
             match i {
                 0 => assert_eq!(ids(&planned.records), [header_id(1, n), origin_id(1)]),
                 1 => {
@@ -505,8 +519,57 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_zstd_dataset_packs_its_files_and_names_their_codecs() {
+        let state = State {
+            codec: Compression::Zstd,
+            ..State::default()
+        };
+        let mut p = Publisher::new(1, state).unwrap();
+        let (h, b) = block(20_000_062, SLOT0, B256::ZERO);
+        let planned = run(&mut p, &h, &b).unwrap();
+        assert_eq!(planned.records[0].payload[4], 28);
+        let rec = HeaderRecord::decode(&planned.records[0].payload, 20_000_062).unwrap();
+        for (f, raw, r) in [
+            (&planned.files[0], alloy::rlp::encode(&b), rec.body),
+            (&planned.files[1], vec![0xc0], rec.receipts),
+        ] {
+            assert_eq!(f.reference, r.reference);
+            assert_eq!(r.codec.length(), Some(raw.len() as u32));
+            assert_eq!(r.codec.decode(f.data.clone()).unwrap(), raw);
+        }
+        assert_eq!(p.state().codec, Compression::Zstd);
+    }
+
+    #[test]
+    fn a_state_from_before_codecs_stores_files_as_they_are() {
+        let mut v = serde_json::to_value(State::default()).unwrap();
+        v.as_object_mut().unwrap().remove("codec");
+        let s: State = serde_json::from_value(v).unwrap();
+        assert_eq!(s.codec, Compression::None);
+        let v = serde_json::to_value(State {
+            codec: Compression::Zstd,
+            ..State::default()
+        })
+        .unwrap();
+        assert_eq!(v["codec"], "zstd");
+    }
+
+    #[test]
     fn a_resumed_publisher_builds_the_same_objects() {
-        let mut a = Publisher::new(1, State::default()).unwrap();
+        for codec in [Compression::None, Compression::Zstd] {
+            resumed_publisher_builds_the_same_objects(codec);
+        }
+    }
+
+    fn resumed_publisher_builds_the_same_objects(codec: Compression) {
+        let mut a = Publisher::new(
+            1,
+            State {
+                codec,
+                ..State::default()
+            },
+        )
+        .unwrap();
         let mut parent = B256::ZERO;
         let mut saved = None;
         let mut want = Vec::new();

@@ -37,7 +37,9 @@ use alloy::signers::local::PrivateKeySigner;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::blocks1::codec::FileRef;
 use crate::blocks1::layout::{TipRecord, tip_id};
+use crate::blocks1::pack::{Compression, pack};
 use crate::blocks1::receipts;
 use crate::lc1::publish::Publication;
 use crate::lc1::record::Kind;
@@ -85,6 +87,9 @@ pub struct HeadArgs {
     pub max_fill: f64,
     pub grace_days: u64,
     pub slot_secs: u64,
+    /// `--blocks1-codec`: how tip records' files are stored from now on; `None` keeps the
+    /// state's.
+    pub codec: Option<Compression>,
 }
 
 /// What the publisher keeps between runs.
@@ -104,6 +109,10 @@ pub struct State {
     /// Every batch the records were stamped with (`.claude/agent/postage.md`, rule 3).
     #[serde(default)]
     pub batches: Vec<B256>,
+    /// How tip records' files are stored (`--blocks1-codec`, kept from the run that set it;
+    /// a state from before codecs has none).
+    #[serde(default)]
+    pub codec: Compression,
 }
 
 impl State {
@@ -219,7 +228,8 @@ trait Out {
     async fn put_record(&self, id: B256, payload: Vec<u8>) -> Result<()>;
 }
 
-struct Node<'a, P>(&'a P);
+/// The execution node, and how tip records' files are stored.
+struct Node<'a, P>(&'a P, Compression);
 
 impl<P: Provider> Blocks for Node<'_, P> {
     async fn hash_at(&self, n: u64) -> Result<Option<(B256, B256)>> {
@@ -253,15 +263,21 @@ impl<P: Provider> Blocks for Node<'_, P> {
             .collect();
         // The root check, as blocks1's publisher does for a final block.
         receipts::check(&b.header, &rs)?;
-        let body = alloy::rlp::encode(&b.body);
-        let receipts = receipts::encode(&rs);
+        let (body, body_codec) = pack(self.1, alloy::rlp::encode(&b.body))?;
+        let (receipts, receipts_codec) = pack(self.1, receipts::encode(&rs))?;
         Ok(Some(Tip {
             number,
             hash,
             record: TipRecord {
                 header: b.header,
-                body_ref: file_reference(&body),
-                receipts_ref: file_reference(&receipts),
+                body: FileRef {
+                    reference: file_reference(&body),
+                    codec: body_codec,
+                },
+                receipts: FileRef {
+                    reference: file_reference(&receipts),
+                    codec: receipts_codec,
+                },
             },
             body,
             receipts,
@@ -273,12 +289,12 @@ impl Out for Sink {
     async fn put_tip(&self, chain_id: u64, t: Tip) -> Result<()> {
         let mut w = self.writer(self.stamp(None).await?);
         w.put(Object::File {
-            reference: t.record.body_ref,
+            reference: t.record.body.reference,
             data: t.body,
         })
         .await?;
         w.put(Object::File {
-            reference: t.record.receipts_ref,
+            reference: t.record.receipts.reference,
             data: t.receipts,
         })
         .await?;
@@ -373,6 +389,12 @@ pub async fn cli<P: Provider + Clone + 'static>(
         args.max_fill,
     );
     crate::addr::stamps::record_batches(&mut state.batches, [batch]);
+    if let Some(c) = args.codec
+        && c != state.codec
+    {
+        tracing::info!(from = %state.codec, to = %c, "head: tip records' files change codec");
+        state.codec = c;
+    }
     save(&args.state, &state)?;
     let mut client = Client::start(&beacon, &spec).await?;
     tracing::info!(%owner, chain_id, %batch, last_slot = ?state.last_slot, "head: following");
@@ -383,7 +405,7 @@ pub async fn cli<P: Provider + Clone + 'static>(
     let mut tries = Tries::default();
     let mut tick = tokio::time::interval(args.poll);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let blocks = Node(provider);
+    let blocks = Node(provider, state.codec);
     loop {
         tokio::select! {
             _ = tick.tick() => {}
@@ -770,8 +792,8 @@ mod tests {
                 hash,
                 record: TipRecord {
                     header,
-                    body_ref: B256::ZERO,
-                    receipts_ref: B256::ZERO,
+                    body: FileRef::plain(B256::ZERO),
+                    receipts: FileRef::plain(B256::ZERO),
                 },
                 body: Vec::new(),
                 receipts: Vec::new(),

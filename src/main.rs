@@ -322,6 +322,12 @@ enum Command {
         /// `follow --max-fill`.
         #[arg(long, default_value_t = 0.9, value_parser = share)]
         max_fill: f64,
+        /// How tip records' body and receipts files are stored (docs/blocks1.md,
+        /// "Compression"), from this run on; kept in --state. Without it, the state's (none
+        /// for a new one, readable by every reader; zstd needs readers that know records of
+        /// kind 29).
+        #[arg(long, value_enum)]
+        blocks1_codec: Option<blocks1::pack::Compression>,
     },
     /// Publish the explorer's datasets block by block (docs/explorer-follower-plan.md):
     /// every finalized block from --from on, streamed to Bee, or with --out written to one
@@ -387,6 +393,12 @@ enum Command {
         /// store starts from; updates are published from its period on (docs/lc1.md).
         #[arg(long)]
         lc1_anchor: Option<B256>,
+        /// blocks1: how body and receipts files are stored (docs/blocks1.md, "Compression"),
+        /// from the next block on; kept in --state. Without it, the state's (none for a new
+        /// dataset, readable by every reader; zstd needs readers that know records of kind
+        /// 28).
+        #[arg(long, value_enum)]
+        blocks1_codec: Option<blocks1::pack::Compression>,
     },
     /// Publish the address index to Swarm (docs/address-index.md): a backfill on the first
     /// run, then one slice and one head update per finalized unit, resuming from --state.
@@ -969,6 +981,7 @@ async fn main() -> Result<()> {
             poll_ms,
             concurrency,
             max_fill,
+            blocks1_codec,
         } => {
             let args = head::HeadArgs {
                 state,
@@ -979,6 +992,7 @@ async fn main() -> Result<()> {
                 max_fill,
                 grace_days: addr::stamps::GRACE_DAYS,
                 slot_secs: addr::stamps::SLOT_SECS,
+                codec: blocks1_codec,
             };
             head::cli(&provider, &bee, &key, args).await?;
         }
@@ -999,6 +1013,7 @@ async fn main() -> Result<()> {
             beacon,
             end,
             lc1_anchor,
+            blocks1_codec,
         } => {
             ensure!(
                 datasets.iter().any(|d| d == "lc1") || lc1_anchor.is_none(),
@@ -1020,6 +1035,7 @@ async fn main() -> Result<()> {
                 max_fill,
                 beacon,
                 lc1_anchor,
+                blocks1_codec,
             };
             let s = follow::cli(&provider, &bee, &key, args).await?;
             println!(
