@@ -329,7 +329,8 @@ def main():
                     help="let a base or large slice span two batches (the sink stamping "
                     "each chunk on the first with room in its bucket; not built)")
     args = ap.parse_args()
-    if args.grace_days < 0 or args.upload_rate <= 0 or args.price <= 0:
+    if not all(map(math.isfinite, (args.grace_days, args.upload_rate, args.price))) or \
+            args.grace_days < 0 or args.upload_rate <= 0 or args.price <= 0:
         ap.error("--grace-days must be 0 or more, --upload-rate and --price above 0")
     TWO_BATCHES, READ_GRACE_DAYS, UPLOAD_PER_SEC = (args.two_batches, args.grace_days,
                                                     args.upload_rate)
@@ -417,8 +418,8 @@ def main():
                    + sum(per_day_uploaded(k, 17) * slice_chunks(k, storage) for k in range(17)))
         chunks = base + 14 * per_day
         for mf in (0.5, 0.9):
-            need = fullest(chunks / BUCKETS, BUCKETS) / mf
-            d = next(d for d in range(17, 40) if 2 ** (d - 16) >= need)
+            need = fullest(chunks / BUCKETS, BUCKETS)
+            d = next(d for d in range(17, 40) if sink_limit(2 ** (d - 16), mf) >= need)
             print(f"  {lab:8} max-fill {mf}: {chunks / 1e6:.0f} M chunks, depth {d}, "
                   f"{2**d * bzz_per_slot_day(p) * 14:.0f} xBZZ")
 

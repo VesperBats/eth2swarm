@@ -245,7 +245,7 @@ that batch.
 |---|---|---|
 | Base of generation `S` | from its upload, after the top slice's, until the next base is stored a generation later, plus the slack | its own, sized from its staged chunks, bought before its upload |
 | Version, crown and ready records, slices of levels 0 to 13 (up to 8,192 blocks) | `2^k` blocks in the cover, until the merge that replaces it is stored (any level above it, the top slice included), the finalized lag, plus the slack: at most 2.4 days for accounts at one day of slack | a stream: each batch takes writes until the sink's `--max-fill 0.9` stops it (which keeps at least 16 chunks free in a bucket, so a depth-22 batch stops at 48 of 64), then the next; each lives its fill time plus that need |
-| Each slice of level 14 and up | its own upload, `2^k` blocks in the cover, until its replacing merge is stored, the finalized lag, plus the slack: 3.5 to 74 days for accounts | its own, sized from its staged chunks, like the base |
+| Each slice of level 14 and up | its own upload, `2^k` blocks in the cover, until its replacing merge is stored, the finalized lag, plus the slack: 3.5 to 74 days for accounts | its own, sized from its staged chunks so that the sink's free floor still leaves room (today's `stamps plan --max-fill 0.9` ignores that floor and proposes one depth too small below depth 24) |
 | The top slice | from its upload until the next base is stored, plus the slack | its own; uploaded before the next base |
 
 - **The slack** (`--grace-days`) is the only margin in the design. A version stays
@@ -318,7 +318,7 @@ distinct accounts grow as about `494 · n^0.84`:
 As in the address index, every block's level-0 slice is uploaded, and at a boundary only
 the one merged slice the cover gains, so a level `k ≥ 1` is uploaded once in `2^(k + 1)`
 blocks and a block's changes are written in about half of the levels. The merges then add
-about 3.4 times the level-0 slices for accounts (4.1 for full state), as state-on-swarm.md
+about 3.4 times the level-0 slices for accounts (4.0 for full state), as state-on-swarm.md
 estimated (3.3): 0.92 M chunks a
 day for the account slices, plus 36,000 for version, crown and ready records and the
 base's share (65,000 a day at 2^20, 260,000 at 2^18). An account entry is taken at 60
@@ -328,7 +328,7 @@ at each of depths 3 to 6, 35 bytes each.
 
 ### Where the cost sits
 
-- **The base is half of it or more**: about 50 % for accounts, 65 to 80 % for full state.
+- **The base is about half of it or more**: 47 to 54 % for accounts, 65 to 80 % for full state.
   Accounts: depth 24 (16.8 M slots for 9.4 M chunks, sized from the staged base at 90 %
   fill), about 90 xBZZ per 14 days. Full state: storage is 65 to 70 % of the base, storage
   and code together four fifths.

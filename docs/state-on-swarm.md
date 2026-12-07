@@ -415,7 +415,7 @@ blocks, a fifth at one day and a twentieth at a generation, the merges add about
 times the leaves. With every block's own slice uploaded first, the total is **about
 2.6 M chunks a day**, 30 a second. [state1-versions.md](state1-versions.md) (2026-12-07)
 computes the same rule with measured slice sizes: about 3.4 times the leaves for the
-account trie, 4.1 with storage. The base adds 45–55 M chunks once per generation, in
+account trie, 4.0 with storage. The base adds 45–55 M chunks once per generation, in
 a burst (see *Handover*). Only the cover is live, so old slices expire, in postage
 batches grouped by lifetime as in the address index.
 
