@@ -20,6 +20,8 @@ export const CACHE_BYTES = 100 * 1024 * 1024;
 export const MEMORY_BYTES = 24 * 1024 * 1024;
 /** A hit moves an entry up the LRU at most this often (a write per read would cost more than it saves). */
 const TOUCH_MS = 10 * 60_000;
+/** Every this many puts an eviction pass counts the database, other tabs' writes included. */
+const RECOUNT_PUTS = 256;
 
 /** A cache in memory, least recently used out first. `{get(key), put(key, bytes)}`. */
 export function memoryCache(max = MEMORY_BYTES) {
@@ -103,81 +105,79 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
     };
   });
   db.onversionchange = () => db.close();
-  // The size of what is kept, from the LRU's small records: this tab's count (other tabs
-  // write too), which decides when to evict.
+  // The size of what is kept: counted from the LRU's small records at open and by every
+  // eviction pass, and grown by this tab's puts in between. Other tabs write too, so it
+  // only decides when a pass runs: once this count passes `max`, and every `RECOUNT_PUTS`
+  // puts, so other tabs' writes are found as well.
   let total = 0;
   await walk(db.transaction(META, 'readonly').objectStore(META).openCursor(), (cur) => {
     total += cur.value.size;
   });
-  // One eviction pass: deletes the least recently used until the database holds at most
-  // `keep(held)` bytes, `held` being this tab's count, or with `recount` what a walk of the
-  // LRU finds (after a refusal for space: other tabs' writes are in it). Every request is
-  // made from the previous one's callback, so the transaction stays active in any engine.
-  // Passes run one after another, each from the count its start finds; a call made while
-  // one waits to start joins it (the smallest `keep` wins), so no request is dropped and
-  // none frees again what an earlier pass freed.
+  let puts = 0;
+  // One eviction pass: counts what the database holds, then deletes the least recently
+  // used until it holds at most `keep(held)` bytes. Every request is made from the
+  // previous one's callback, so the transaction stays active in any engine. Passes run one
+  // after another; a call made while one waits to start joins it (the smallest `keep`
+  // wins), so no request is dropped, and each pass counts afresh, so none frees again what
+  // an earlier one freed.
   let chain = Promise.resolve();
   let waiting = null;
-  let warned = false;
-  const pass = ({ keep, recount }) => {
+  let warnedAt = -Infinity;
+  const pass = (keep) => {
     const tx = db.transaction([DATA, META], 'readwrite');
     const data = tx.objectStore(DATA);
     const meta = tx.objectStore(META);
-    const start = total;
-    let held = total;
-    let left = total;
-    const evictFrom = (counted) => {
-      held = counted;
+    let left = 0;
+    let held = 0;
+    const counter = meta.openCursor();
+    counter.onsuccess = () => {
+      const cur = counter.result;
+      if (cur) {
+        held += cur.value.size;
+        return cur.continue();
+      }
       const limit = keep(held);
       left = held;
       if (left <= limit) return;
       const c = meta.index('at').openCursor();
       c.onsuccess = () => {
-        const cur = c.result;
-        if (!cur || left <= limit) return;
-        data.delete(cur.primaryKey);
-        cur.delete();
-        left -= cur.value.size;
-        cur.continue();
+        const old = c.result;
+        if (!old || left <= limit) return;
+        data.delete(old.primaryKey);
+        old.delete();
+        left -= old.value.size;
+        old.continue();
       };
     };
-    if (recount) {
-      let n = 0;
-      const c = meta.openCursor();
-      c.onsuccess = () => {
-        const cur = c.result;
-        if (!cur) return evictFrom(n);
-        n += cur.value.size;
-        cur.continue();
-      };
-    } else {
-      evictFrom(total);
-    }
-    // What this tab put meanwhile stays counted.
+    // Puts that commit while the pass runs may or may not be in its count: the next pass
+    // counts again.
     return done(tx).then(() => {
-      total = Math.max(0, left + (total - start));
+      total = left;
     });
   };
-  const evict = (keep, recount = false) => {
+  const evict = (keep) => {
     if (waiting) {
       waiting.keeps.push(keep);
-      waiting.recount ||= recount;
       return waiting.run;
     }
-    const w = { keeps: [keep], recount };
+    const w = { keeps: [keep] };
     waiting = w;
     w.run = chain = chain
       .then(() => {
         waiting = null;
-        return pass({ keep: (held) => Math.min(...w.keeps.map((k) => k(held))), recount: w.recount });
+        return pass((held) => Math.min(...w.keeps.map((k) => k(held))));
       })
       .catch((e) => {
-        // Said once; the next put over the mark tries again.
-        if (!warned) console.warn('explorer cache: eviction failed:', e);
-        warned = true;
+        // At most once a minute (a closed connection fails every pass): the next put over
+        // the mark tries again.
+        if (now() - warnedAt > 60_000) console.warn('explorer cache: eviction failed:', e);
+        warnedAt = now();
       });
     return w.run;
   };
+  // A refusal for space frees room at most once a minute, a tenth of what is held: a quota
+  // used up by something else on the origin costs this cache a tenth a minute, not all of it.
+  let quotaAt = -Infinity;
   return {
     persistent: true,
     async get(key) {
@@ -213,13 +213,16 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
         await done(tx);
         if (!wrote) return;
         total += value.length;
-        if (total > max) await evict(() => max * 0.9);
+        puts++;
+        if (total > max || puts % RECOUNT_PUTS === 0) await evict(() => max * 0.9);
       } catch (e) {
-        // Refused for space (a quota below `max`, or other tabs' writes this tab did not
-        // count): not kept, and a tenth of `max` (at most half of what is held) is freed for
-        // the next ones. Any other
-        // failure (a closed connection, an abort) only loses this entry.
-        if (e?.name === 'QuotaExceededError') await evict((held) => Math.max(held - max / 10, held / 2), true);
+        // Refused for space (a quota below `max`, or other tabs' writes): not kept, and room
+        // is made for the next ones. Any other failure (a closed connection, an abort) only
+        // loses this entry.
+        if (e?.name === 'QuotaExceededError' && now() - quotaAt > 60_000) {
+          quotaAt = now();
+          await evict((held) => held * 0.9);
+        }
       }
     },
   };

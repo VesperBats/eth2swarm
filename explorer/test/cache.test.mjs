@@ -263,13 +263,18 @@ test('IndexedDB cache: kept across opens, least recently used out, room made whe
 
   // A quota below `max`: the refused put makes room, and the next one is kept.
   const q = fakeIdb({ quota: 70 });
-  const c = await indexedDbCache(q, { max: 1000, now: () => t++ });
+  let clock = 0;
+  const c = await indexedDbCache(q, { max: 1000, now: () => clock++ });
   await c.put('x', new Uint8Array(40));
   await c.put('y', new Uint8Array(40));
   assert.equal(await c.get('y'), undefined);
   await c.put('y', new Uint8Array(40));
   assert.ok(await c.get('y'));
   assert.equal(await c.get('x'), undefined);
+  // Refused again within the minute: nothing more is freed.
+  await c.put('z', new Uint8Array(40));
+  assert.equal(await c.get('z'), undefined);
+  assert.ok(await c.get('y'), 'a second refusal within a minute frees nothing');
 
   await assert.rejects(indexedDbCache(fakeIdb({ blocked: true })), /held by another tab/);
 });
