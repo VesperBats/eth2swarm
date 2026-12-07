@@ -796,8 +796,7 @@ function verifyRows(address, rows, mine) {
         seen.unobserve(en.target);
         want(byTr.get(en.target));
       }
-      // Every row wanted: nothing more to watch. (A page left keeps it until the next
-      // address page lets go of it.)
+      // Every row wanted: nothing more to watch. (A page left: `render` lets go of it.)
       if (done.size === rows.length) seen.disconnect();
     }, { rootMargin: '200px 0px' }); // a little ahead of the scroll
     for (const x of rows) seen.observe(x.tr);
@@ -1028,7 +1027,6 @@ async function render() {
   const route = parseRoute(location.hash);
   let content;
   let prompts = [];
-  let failed = false;
   try {
     if (app.error) throw app.error;
     if (!app.ready) return; // start() renders once the worker is up
@@ -1050,17 +1048,15 @@ async function render() {
     // Built after the wait, so they name the node in use now.
     prompts = safePrompts(route);
   } catch (e) {
-    failed = true;
     content = [h('h1', {}, e?.name === 'VerifyError' ? 'Verification failed' : 'Something went wrong'), h('p', { class: 'warn' }, String(e?.message ?? e))];
     // A link's `node=` is the way off a node that fails: its prompt stays.
     if (app.ready && !app.error) prompts = safePrompts(route);
   }
   if (seq !== renderSeq) return; // a newer navigation won
-  // Anything but an address page drawn whole: the last address page's row observer goes.
-  if (route.page !== 'address' || route.error || failed) {
-    rowObserver?.disconnect();
-    rowObserver = null;
-  }
+  // Every page drawn lets go of the last address page's row observer; an address page
+  // with rows to check installs its own right after (`verifyRows`, from a timeout).
+  rowObserver?.disconnect();
+  rowObserver = null;
   app.drawn = location.hash;
   clear(view);
   const notice = app.notice && h('p', { class: 'warn' }, app.notice, ' ',
