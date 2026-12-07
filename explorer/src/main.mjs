@@ -1062,7 +1062,7 @@ const PLAN = {
   home: () => ['Newest blocks', 'blocks1 headers, each linked by its parent hash down from the finalized block'],
   block: (r) => [`Block ${count(r.number)}`, "its header and body from blocks1, checked against the light client's block and the header's roots"],
   tx: (r) => ['Transaction', r.hint
-    ? 'its block and position from the link; the block and its receipt are checked against the light client'
+    ? "its block and position from the link (tx1's index if they do not hold it); the block and its receipt are checked against the light client"
     : "tx1's index names its block; the block and its receipt are checked against the light client"],
   address: () => ['Appearances', "addr1's index, read at once; each row is then checked against its block"],
 };
@@ -1091,7 +1091,8 @@ function lightClientStep(loader) {
  * Both start at once, as before these steps: concurrent callers share one sync, so nothing
  * is read twice, and a page the worker answers from memory does not wait for the light
  * client. The light client's step ends with its answer; its failure is the page's to
- * explain, so the page reads on.
+ * explain, so the page reads on. The page's reads made meanwhile count on the light
+ * client's meter (the counts are approximate, worker.mjs `counted`).
  */
 async function readSteps(loader, route, seq) {
   const lc = lightClientStep(loader);
@@ -1105,8 +1106,10 @@ async function readSteps(loader, route, seq) {
     const s = t.state;
     const at = s.blockNumber === null ? 'in sync' : `block ${count(s.blockNumber)} finalized`;
     if (t.refreshError) {
-      lc.step.detail(`could not refresh (${t.refreshError.message}): this is the block verified an epoch or more ago`);
-      lc.step.fail(at);
+      // Usable, but older: said as the home page says it (`lightClientLine`).
+      const why = explain(Object.assign(new Error(t.refreshError.message), { name: t.refreshError.name })).message;
+      lc.step.detail(`could not refresh: ${why.replace(/\.?$/, '.')} This is the block verified an epoch or more ago.`);
+      lc.step.done(`${at}, an earlier epoch's`);
     } else {
       if (!lc.fresh()) lc.step.detail('verified earlier in this epoch: nothing newer to check before the next finality record');
       lc.step.done(at);
@@ -1133,6 +1136,8 @@ async function render() {
   // While the start's error stands, its steps stay for every render that shows it.
   let loader = app.ready || app.error ? app.boot : null;
   if (loader && !app.error) app.boot = null;
+  // A frozen list (an error's, kept) takes no new steps: a page that reads gets its own.
+  if (loader?.frozen && !app.error) loader = null;
   try {
     if (app.error) throw app.error;
     if (!app.ready) return; // start() renders once the worker is up
@@ -1164,11 +1169,11 @@ async function render() {
   } catch (e) {
     content = [h('h1', {}, e?.name === 'VerifyError' ? 'Verification failed' : 'Something went wrong'), h('p', { class: 'warn' }, String(e?.message ?? e))];
     // Steps that were shown stay below the message, ending at the one that failed.
-    // (Not a superseded render's: its list is another page's now.)
-    if (seq === renderSeq && loader?.el.isConnected) {
+    // A superseded render's list is marked too, but not drawn: the view is the newer page's.
+    if (loader?.el.isConnected) {
       loader.failActive(e?.name === 'VerifyError' ? 'did not verify' : 'stopped');
       loader.el.classList.add('stopped');
-      content.push(loader.el);
+      if (seq === renderSeq) content.push(loader.el);
     }
     // A link's `node=` is the way off a node that fails: its prompt stays.
     if (app.ready && !app.error) prompts = safePrompts(route);

@@ -50,7 +50,9 @@ export function steps({ activity = () => ZERO, watch = () => () => {}, now = () 
     status.textContent = text;
   };
   // A step's end not yet joined to the next start: a polite region reads the newest text
-  // only, so a step that ends and the next that starts in one task are one message.
+  // only, so a step that ends and the next that starts in the same task (the callers end
+  // one and start the next with no await between) are one message. `{text}`, kept by
+  // identity until the task is over.
   let ended = null;
   // `aria-busy` on the list only: a live region inside a busy element may be held back.
   list.setAttribute('aria-busy', 'true');
@@ -91,7 +93,7 @@ export function steps({ activity = () => ZERO, watch = () => () => {}, now = () 
         started = now();
         li.className = 'step active';
         li.setAttribute('aria-current', 'step');
-        say(ended ? `${ended}. ${title}…` : `${title}…`);
+        say(ended ? `${ended.text}. ${title}…` : `${title}…`);
         ended = null;
         step.showMeter();
         timer ??= setInterval(tick, 100);
@@ -131,9 +133,9 @@ export function steps({ activity = () => ZERO, watch = () => () => {}, now = () 
       li.removeAttribute('aria-current');
       chunk.textContent = '';
       if (note) meter.textContent = [note, meter.textContent].filter(Boolean).join(' · ');
-      const mine = `${title}: ${state === 'done' ? 'done' : 'failed'}${note ? `, ${note}` : ''}`;
+      const mine = { text: `${title}: ${state === 'done' ? 'done' : 'failed'}${note ? `, ${note}` : ''}` };
       ended = mine;
-      say(mine);
+      say(mine.text);
       // Joined only to a start in the same task; after it, it was read on its own.
       setTimeout(() => {
         if (ended === mine) ended = null;
@@ -161,6 +163,10 @@ export function steps({ activity = () => ZERO, watch = () => () => {}, now = () 
     },
     get steps() {
       return all;
+    },
+    /** Whether `freeze` ran: its steps no longer start. */
+    get frozen() {
+      return frozen;
     },
   };
 }
