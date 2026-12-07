@@ -783,11 +783,9 @@ function verifyRows(address, rows, mine) {
   // Started once the page is drawn (its rows are in the document by then).
   setTimeout(() => {
     // A render superseded meanwhile (a newer navigation), or one that failed after this
-    // call, drew none of these rows: the observer of the page that is shown stays.
-    if (mine !== renderSeq || (rows.length && !rows[0].tr.isConnected)) return;
-    rowObserver?.disconnect();
-    rowObserver = null;
-    if (!rows.length) return;
+    // call, drew none of these rows. `render` let go of the last observer when it drew
+    // (before this timeout: `pages.address` awaits nothing after calling this).
+    if (mine !== renderSeq || !rows.length || !rows[0].tr.isConnected) return;
     if (typeof IntersectionObserver !== 'function') return rows.forEach(want);
     const byTr = new Map(rows.map((x) => [x.tr, x]));
     const seen = new IntersectionObserver((entries) => {
@@ -800,7 +798,6 @@ function verifyRows(address, rows, mine) {
       if (done.size === rows.length) seen.disconnect();
     }, { rootMargin: '200px 0px' }); // a little ahead of the scroll
     for (const x of rows) seen.observe(x.tr);
-    // One address page at a time: the last one's observer went above.
     rowObserver = seen;
   }, 0);
 }
@@ -953,6 +950,7 @@ const pages = {
         return { e, item, status, tr: h('tr', {}, h('td', {}, blockLink(e.block)), item, h('td', {}, roleNames(e.roles)), status) };
       });
       out.push(table(['Block', 'Where', 'Roles', 'Checked'], rows.map((x) => x.tr)));
+      // Nothing is awaited after this: `render` draws before verifyRows' timeout runs.
       verifyRows(r.address, rows.filter((x) => x.e.state === 'claim'), seq);
     }
     const last = a.entries.at(-1);
