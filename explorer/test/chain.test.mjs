@@ -800,6 +800,7 @@ test('with addr1\'s verify: receipts only for EMITTER or TOPIC, or when it could
   assert.equal(got(70), 0, 'a sender\'s row reads no receipts');
   await c.verifyEntry(addr(1), { block: 71, slot: 1, roles: 0x04 });
   assert.equal(got(71), 1, 'EMITTER: given at once');
+  assert.equal(log.filter((x) => x[0] === 'verify' && x[1] === 71).length, 1, 'in one call');
   await c.verifyEntry(addr(9), { block: 73, slot: 2, roles: 0x02 });
   assert.equal(got(73), 1, 'TO of a creation: given at once');
   const v = await c.verifyEntry(addr(1), { block: 72, slot: 1, roles: 0x11 });

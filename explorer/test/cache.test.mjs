@@ -194,9 +194,10 @@ function fakeIdb({ quota = Infinity, blocked = false } = {}) {
     transaction(names) {
       const tx = { pending: 0, writes: [], error: null };
       const settle = () => {
-        if (tx.pending > 0) return;
+        if (tx.pending > 0 || tx.ended) return;
         setTimeout(() => {
-          if (tx.pending > 0) return;
+          if (tx.pending > 0 || tx.ended) return;
+          tx.ended = true; // commits once
           // Commit: the writes apply together, or the quota aborts them all.
           const before = new Map([...stores].map(([n, m]) => [n, new Map(m)]));
           for (const w of tx.writes) w();
@@ -221,7 +222,7 @@ function fakeIdb({ quota = Infinity, blocked = false } = {}) {
       tx.objectStore = (name) => {
         const m = stores.get(name);
         return {
-          get: (k) => req(() => (tx.writes.length ? undefined : m.get(k))),
+          get: (k) => req(() => m.get(k)),
           getKey: (k) => req(() => (m.has(k) ? k : undefined)),
           put: (v, k) => {
             tx.writes.push(() => m.set(k, v));
@@ -386,6 +387,9 @@ test('IndexedDB cache: touch moves an entry up the LRU, and leaves a gone one go
   await c.put('a', new Uint8Array(30));
   await c.put('b', new Uint8Array(30));
   await c.put('c', new Uint8Array(30));
+  c.touch('b'); // moved up just now (put): not written again
+  await new Promise((r) => setTimeout(r, 5));
+  t += 11 * 60_000;
   c.touch('a');
   c.touch('gone');
   await new Promise((r) => setTimeout(r, 5));
@@ -429,4 +433,29 @@ test('a SOC is checked against the one owner its address names', async () => {
   await settle();
   await s.chunk(nobody);
   assert.equal(src.reads.length, 3);
+});
+
+test('IndexedDB cache: a later visit\'s hit moves the entry up; something that is no answer is dropped', async () => {
+  const { indexedDbCache } = await import('../src/cache.mjs');
+  let clock = 0;
+  const idb = fakeIdb();
+  const c = await indexedDbCache(idb, { max: 100, now: () => clock });
+  await c.put('a', new Uint8Array(30));
+  clock = 1;
+  await c.put('b', new Uint8Array(30));
+  clock += 11 * 60_000;
+  assert.ok(await c.get('a')); // over ten minutes later: moved up
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(idb.stores.get('meta').get('a').at, clock);
+  clock += 1;
+  await c.put('c', new Uint8Array(30));
+  await c.put('d', new Uint8Array(30)); // over 100: b, now the oldest, goes
+  assert.ok(await c.get('a'));
+  assert.equal(await c.get('b'), undefined);
+
+  idb.stores.get('data').set('x', 'not bytes');
+  idb.stores.get('meta').set('x', { size: 9, at: 0 });
+  assert.equal(await c.get('x'), undefined);
+  assert.equal(idb.stores.get('data').has('x'), false);
+  assert.equal(idb.stores.get('meta').has('x'), false);
 });

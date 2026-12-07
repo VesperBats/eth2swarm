@@ -181,7 +181,10 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
           if (e?.data?.reason === 'chunk_not_found') return NOT_FOUND;
           throw e;
         }),
-        { priority: priority(), budgeted: true, used: (v) => (v === NOT_FOUND ? 0 : v?.data?.length ?? cap) },
+        // A file not found keeps its whole charge: Freedom counts its root chunk, and
+        // reserves the rest of its size before it joins it, whatever the join then finds
+        // (`handleReadData`).
+        { priority: priority(), budgeted: true, used: (v) => (v === NOT_FOUND ? (method === 'swarm_readData' ? cap : 0) : v?.data?.length ?? cap) },
       );
       return r === NOT_FOUND ? null : r;
     } catch (e) {

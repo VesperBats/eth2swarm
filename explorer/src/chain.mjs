@@ -761,8 +761,10 @@ export class Chain {
       // contract does not list as undecided: given at once as well.
       if (claim.roles & (ROLE.EMITTER | ROLE.TOPIC) || needsReceipts(claim, b.body)) v = await withReceipts();
       else {
-        v = await addr1.verify(address, claim, { header: b.header, body: b.body, receipts: b.receiptsAnswer ?? undefined });
-        if (v.undecided && !b.receiptsAnswer) v = await withReceipts();
+        // Decided on what this call was given: another row may read the receipts meanwhile.
+        const given = b.receiptsAnswer ?? undefined;
+        v = await addr1.verify(address, claim, { header: b.header, body: b.body, receipts: given });
+        if (v.undecided && !given) v = await withReceipts();
       }
     } else {
       if (needsReceipts(claim, b.body)) b = await this.#block(entry.block);

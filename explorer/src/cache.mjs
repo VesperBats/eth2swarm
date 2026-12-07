@@ -190,7 +190,13 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
       try {
         const tx = db.transaction([DATA, META], 'readonly');
         const [value, meta] = await Promise.all([request(tx.objectStore(DATA).get(key)), request(tx.objectStore(META).get(key))]);
-        if (!(value instanceof Uint8Array)) return undefined;
+        if (value === undefined) return undefined;
+        // Something that is no answer (damaged, or written by something else on the
+        // origin): dropped, so the node's answer is kept in its place on this read.
+        if (!(value instanceof Uint8Array)) {
+          await this.delete(key);
+          return undefined;
+        }
         if (meta && now() - meta.at > TOUCH_MS) {
           // Only an entry still there (an eviction may have run since) is moved up.
           const w = db.transaction(META, 'readwrite');
@@ -208,17 +214,21 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
     },
     /** Moves an entry still there up the LRU (a hit served from memory in front). */
     touch(key) {
-      try {
-        const w = db.transaction(META, 'readwrite');
-        const m = w.objectStore(META);
-        const r = m.get(key);
-        r.onsuccess = () => {
-          if (r.result) m.put({ size: r.result.size, at: now() }, key);
-        };
-        done(w).catch(() => {});
-      } catch {
-        // gone with the database
-      }
+      // Read-only first: an entry moved up less than `TOUCH_MS` ago is not written again.
+      request(db.transaction(META, 'readonly').objectStore(META).get(key))
+        .then((meta) => {
+          if (!meta || now() - meta.at <= TOUCH_MS) return;
+          const w = db.transaction(META, 'readwrite');
+          const m = w.objectStore(META);
+          const r = m.get(key);
+          r.onsuccess = () => {
+            if (r.result) m.put({ size: r.result.size, at: now() }, key);
+          };
+          return done(w);
+        })
+        .catch(() => {
+          // gone with the database
+        });
     },
     async delete(key) {
       try {

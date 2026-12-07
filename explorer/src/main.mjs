@@ -36,7 +36,7 @@ const app = {
   shown: null, // shownKey of the light client's answer on the home page
   drawn: null, // the route the view shows (a redraw of it keeps it up while it reads)
   budgetLeft: 0,
-  usage: null, // {requests, bytes, budget, until}: what reads used of Freedom's window
+  usage: null, // {requests, bytes, budget}: what reads used of Freedom's window
   usageTimer: null,
   shownOffer: false, // whether the footer drew the Connect offer (`usageOffer`)
   freedomConnected: false, // this origin is connected in Freedom: the larger read budget
@@ -144,7 +144,7 @@ function onWorkerMessage(event) {
     // A wait while the site counts as connected (it may have been disconnected in
     // Freedom's own settings, which then allows only the smaller budget) or while Freedom
     // has not said (its node perhaps still starting): ask again, and follow a plain answer.
-    if ((app.freedomConnected || app.freedomUnknown) && app.node?.kind === 'freedom') recheckFreedom().catch((e) => console.warn('Freedom connection check:', e));
+    if (m.msLeft > 0 && (app.freedomConnected || app.freedomUnknown) && app.node?.kind === 'freedom') recheckFreedom().catch((e) => console.warn('Freedom connection check:', e));
   }
 }
 
