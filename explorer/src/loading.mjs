@@ -49,6 +49,9 @@ export function steps({ activity = () => ZERO, watch = () => () => {}, now = () 
   const say = (text) => {
     status.textContent = text;
   };
+  // A step's end not yet joined to the next start: a polite region reads the newest text
+  // only, so a step that ends and the next that starts in one task are one message.
+  let ended = null;
   // `aria-busy` on the list only: a live region inside a busy element may be held back.
   list.setAttribute('aria-busy', 'true');
   const el = h('section', { class: 'loading' },
@@ -82,15 +85,14 @@ export function steps({ activity = () => ZERO, watch = () => () => {}, now = () 
     const step = {
       start() {
         if (frozen) return step;
-        const handed = active;
         active?.done();
         active = step;
         from = { ...activity() };
         started = now();
         li.className = 'step active';
         li.setAttribute('aria-current', 'step');
-        // One message where a step hands over (a polite region reads the newest text only).
-        say(handed ? `${status.textContent}. ${title}…` : `${title}…`);
+        say(ended ? `${ended}. ${title}…` : `${title}…`);
+        ended = null;
         step.showMeter();
         timer ??= setInterval(tick, 100);
         return step;
@@ -129,7 +131,13 @@ export function steps({ activity = () => ZERO, watch = () => () => {}, now = () 
       li.removeAttribute('aria-current');
       chunk.textContent = '';
       if (note) meter.textContent = [note, meter.textContent].filter(Boolean).join(' · ');
-      say(`${title}: ${state === 'done' ? 'done' : 'failed'}${note ? `, ${note}` : ''}`);
+      const mine = `${title}: ${state === 'done' ? 'done' : 'failed'}${note ? `, ${note}` : ''}`;
+      ended = mine;
+      say(mine);
+      // Joined only to a start in the same task; after it, it was read on its own.
+      setTimeout(() => {
+        if (ended === mine) ended = null;
+      }, 0);
       if (active === step) active = null;
     }
     all.push(step);
