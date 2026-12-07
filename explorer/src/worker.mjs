@@ -41,10 +41,16 @@ function usageSoon() {
 const activity = { reads: 0, net: 0, bytes: 0, last: null };
 let activityTimer = null;
 function activitySoon() {
-  activityTimer ??= setTimeout(() => {
-    activityTimer = null;
-    event('activity', { ...activity });
-  }, 150);
+  activityTimer ??= setTimeout(flushActivity, 150);
+}
+
+// Sends the counters now if an event is due: before each reply, so a step that ends with
+// the reply holds its own last reads.
+function flushActivity() {
+  if (activityTimer === null) return;
+  clearTimeout(activityTimer);
+  activityTimer = null;
+  event('activity', { ...activity });
 }
 
 // `src` with `onRead(address, length)` called for each chunk or file it returns. The counts
@@ -358,8 +364,10 @@ self.addEventListener('message', async (event) => {
     const op = ops[m.op];
     if (!op) throw new Error(`unknown operation ${m.op}`);
     const value = await op(m.args ?? {});
+    flushActivity();
     self.postMessage({ type: 'reply', id: m.id, ok: true, value });
   } catch (e) {
+    flushActivity();
     self.postMessage({ type: 'reply', id: m.id, ok: false, error: { name: e?.name ?? 'Error', message: String(e?.message ?? e), progress: e?.progress ?? null } });
   }
 });

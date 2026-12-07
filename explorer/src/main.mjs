@@ -1061,7 +1061,9 @@ function newSteps() {
 const PLAN = {
   home: () => ['Newest blocks', 'blocks1 headers, each linked by its parent hash down from the finalized block'],
   block: (r) => [`Block ${count(r.number)}`, "its header and body from blocks1, checked against the light client's block and the header's roots"],
-  tx: () => ['Transaction', "tx1's index names its block; the block and its receipt are checked against the light client"],
+  tx: (r) => ['Transaction', r.hint
+    ? 'its block and position from the link; the block and its receipt are checked against the light client'
+    : "tx1's index names its block; the block and its receipt are checked against the light client"],
   address: () => ['Appearances', "addr1's index, read at once; each row is then checked against its block"],
 };
 
@@ -1085,27 +1087,37 @@ function lightClientStep(loader) {
 }
 
 /**
- * Runs a reading page's own read after the light client, as steps in `loader`: the light
- * client is asked first (an answer kept for the epoch costs nothing), so its step ends
- * when it is in sync; its failure is the page's to explain, so the page reads on.
+ * Runs a reading page as steps in `loader`: the light client, then the page's own read.
+ * Both start at once, as before these steps: concurrent callers share one sync, so nothing
+ * is read twice, and a page the worker answers from memory does not wait for the light
+ * client. The light client's step ends with its answer; its failure is the page's to
+ * explain, so the page reads on.
  */
 async function readSteps(loader, route, seq) {
   const lc = lightClientStep(loader);
   const [what, how] = PLAN[route.page](route);
   const page = loader.add(what, how);
   lc.step.start();
+  const read = pages[route.page](route, seq);
+  read.catch(() => {}); // awaited below; not an unhandled rejection meanwhile
   try {
     const t = await trusted();
     const s = t.state;
-    if (!lc.fresh()) lc.step.detail('verified earlier in this epoch: nothing newer to check before the next finality record');
-    lc.step.done(s.blockNumber === null ? 'in sync' : `block ${count(s.blockNumber)} finalized`);
+    const at = s.blockNumber === null ? 'in sync' : `block ${count(s.blockNumber)} finalized`;
+    if (t.refreshError) {
+      lc.step.detail(`could not refresh (${t.refreshError.message}): this is the block verified an epoch or more ago`);
+      lc.step.fail(at);
+    } else {
+      if (!lc.fresh()) lc.step.detail('verified earlier in this epoch: nothing newer to check before the next finality record');
+      lc.step.done(at);
+    }
   } catch {
     lc.step.fail('not in sync');
   } finally {
     lc.stop();
   }
   page.start();
-  const content = await pages[route.page](route, seq);
+  const content = await read;
   page.done();
   return content;
 }
@@ -1118,8 +1130,9 @@ async function render() {
   let prompts = [];
   // The steps of the start, carried on by the first page that reads; else a page's own.
   // (Taken once the start is over: a render before that draws nothing.)
+  // While the start's error stands, its steps stay for every render that shows it.
   let loader = app.ready || app.error ? app.boot : null;
-  if (loader) app.boot = null;
+  if (loader && !app.error) app.boot = null;
   try {
     if (app.error) throw app.error;
     if (!app.ready) return; // start() renders once the worker is up
@@ -1135,6 +1148,8 @@ async function render() {
         // The start's steps are up already: the link prompts go above them.
         if (loader.el.isConnected) return void view.prepend(...safePrompts(route));
         clear(view);
+        // The page drawn is gone: going back to it while this reads shows its own steps.
+        app.drawn = null;
         view.append(...safePrompts(route), loader.el);
       };
       const wait = setTimeout(show, 150);
@@ -1149,7 +1164,8 @@ async function render() {
   } catch (e) {
     content = [h('h1', {}, e?.name === 'VerifyError' ? 'Verification failed' : 'Something went wrong'), h('p', { class: 'warn' }, String(e?.message ?? e))];
     // Steps that were shown stay below the message, ending at the one that failed.
-    if (loader?.el.isConnected) {
+    // (Not a superseded render's: its list is another page's now.)
+    if (seq === renderSeq && loader?.el.isConnected) {
       loader.failActive(e?.name === 'VerifyError' ? 'did not verify' : 'stopped');
       loader.el.classList.add('stopped');
       content.push(loader.el);
