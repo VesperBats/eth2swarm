@@ -1,14 +1,15 @@
-// Points the webapp feed (owner = the mainnet key, topic "eth2swarm-webapp") at a build.
-// Usage: ETH2SWARM_KEY=… node update.cjs <batch> <reference>; prints the feed manifest.
-const { Bee, Topic, PrivateKey } = require('/home/biafra/tools/bee-factory-patched/node_modules/@ethersphere/bee-js');
+// Points the webapp feed (owner: ETH2SWARM_KEY, topic "eth2swarm-webapp") at a build and
+// prints the feed manifest, which ENS names (docs/mainnet-run.md).
+// Usage: ETH2SWARM_KEY=… [BEE_JS=<bee-js package dir>] node feed-update.cjs <bee url> <batch> <reference>
+const { Bee, Topic, PrivateKey } = require(process.env.BEE_JS || '@ethersphere/bee-js');
 (async () => {
-  const [batch, ref] = process.argv.slice(2);
-  const bee = new Bee('http://127.0.0.1:1633');
+  const [url, batch, ref] = process.argv.slice(2);
+  if (!ref) throw new Error('usage: feed-update.cjs <bee url> <batch> <reference>');
+  const bee = new Bee(url);
   const key = new PrivateKey(process.env.ETH2SWARM_KEY.replace(/^0x/, ''));
   const topic = Topic.fromString('eth2swarm-webapp');
   const owner = key.publicKey().address();
-  const w = bee.makeFeedWriter(topic, key);
-  const r = await w.uploadReference(batch, ref);
+  const r = await bee.makeFeedWriter(topic, key).uploadReference(batch, ref);
   console.log('feed update', r.reference.toHex());
   const m = await bee.createFeedManifest(batch, topic, owner);
   console.log('owner', owner.toHex(), 'manifest', m.toHex());

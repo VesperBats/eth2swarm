@@ -1,7 +1,7 @@
 [Unit]
 Description=eth2swarm explorer on Swarm mainnet: head blocks (optimistic and tip records)
 [Service]
-ExecStart=/home/biafra/eth2swarm-mainnet/run-head.sh
+ExecStart=/home/biafra/eth2swarm/scripts/mainnet/run-head.sh
 Restart=always
 RestartSec=30
 [Install]

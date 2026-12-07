@@ -46,8 +46,10 @@ and receipts once more, about 0.53 M chunks a day.
 - `e2s-mainnet-state1` (one-shot, finished 2026-12-07): `state1-upload` of the nibble.
 - The state1 dump ran on zbox through `scripts/mainnet/state1-dump-zbox.sh` (sudo, geth
   stopped for about 40 minutes).
-- A release: `scripts/mainnet/publish-webapp.sh` builds with `explorer/configs/mainnet.json`,
-  uploads on the webapp batch and updates the feed.
+- A release: `scripts/mainnet/publish-webapp.sh` builds the wasm module and the app with
+  `explorer/configs/mainnet.json`, uploads it on the webapp batch and updates the feed
+  (`feed-update.cjs`, bee-js from `BEE_JS`). Every script that stamps checks first that the
+  node reports chain 100 and the batch is usable and immutable (`check-batch.sh`).
 
 Bee (`bee-mainnet`) reads Gnosis from the nuc's Gnosis Erigon since 2026-12-07, when zbox
 was offline. Everything above depends on zbox's Nimbus for beacon data; after that outage
@@ -59,5 +61,6 @@ caught up.
 - Feed-resolved files carry no cache headers: after a release, a browser that loaded the
   previous one may combine an old `worker.mjs` with the new `main.mjs` and hang at
   "Connecting…" until a hard reload. The app needs versioned module URLs.
-- Whether these jobs meet `.claude/agent/long-jobs.md` is not checked here; each resumes
-  from its own record (the follower's state, `uploaded.json`, `head.json`, `upload.json`).
+- Whether these jobs meet `.claude/agent/long-jobs.md` is not checked; `docs/runbook.md`,
+  step 10, says so per job, and each resumes from its own record (the follower's state,
+  `uploaded.json`, `head.json`, `upload.json`).

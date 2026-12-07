@@ -24,7 +24,7 @@
 #   END        1: end the window for good after TO (TO must be the last block of a
 #              beacon period); 0 (default) stops after TO and a later run goes on
 #   BEE        the mainnet Bee (default the nuc's bee-mainnet, http://127.0.0.1:1633)
-#   CONCURRENCY  parallel uploads (default 8)
+#   CONCURRENCY  parallel uploads (default 8); the export fetches 8 blocks ahead
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -132,7 +132,8 @@ do_export() {
   [ -n "$TO" ] && to=(--to "$TO")
   [ "${END:-0}" = 1 ] && end=(--end)
   [ -e "$DIR/state/follow.json" ] || first=(--from "$FROM" --lc1-anchor "$ANCHOR")
-  log "export ${DATASETS[*]} $FROM..=${TO:-live} into $DIR/export"
+  if [ ${#first[@]} -gt 0 ]; then log "export ${DATASETS[*]} from $FROM to ${TO:-live} into $DIR/export"
+  else log "export ${DATASETS[*]}: resuming from $DIR/state to ${TO:-live}"; fi
   ETH2SWARM_KEY=$(key) "$ETHSWARM" --rpc "$RPC" follow \
     --state "$DIR/state" --out "$DIR/export" --traces \
     --datasets "$(IFS=,; echo "${DATASETS[*]}")" "${first[@]}" "${to[@]}" "${end[@]}" \
@@ -172,26 +173,33 @@ do_upload() {
   [ "$chain" = 100 ] || { log "$BEE reports chain $chain, not Swarm mainnet's 100"; exit 1; }
   local order=("${UPLOAD_ORDER[@]}")
   [ $# -gt 0 ] && order=("$@")
+  # One dataset that cannot upload (a full or expired batch) does not hold up the others;
+  # the run still fails at the end.
+  local failed=0
   for d in "${order[@]}"; do
     local ex="$DIR/export/$d" rec="$DIR/batch-$d" id
     [ -d "$ex" ] || { log "no export for $d yet"; continue; }
-    [ -f "$rec" ] || { log "no batch for $d: the owner buys it, its ID goes into $rec"; exit 1; }
+    [ -f "$rec" ] || { log "no batch for $d: the owner buys it, its ID goes into $rec"; failed=1; continue; }
     id=$(tr -d '\n' <"$rec")
     local st=0; batch_state "$id" || st=$?
     case $st in
       0) ;;
-      1) log "batch $id of $d is not usable and immutable on $BEE"; exit 1 ;;
-      *) log "$BEE does not answer for batch $id of $d: try again later"; exit 1 ;;
+      1) log "batch $id of $d is not usable and immutable on $BEE"; failed=1; continue ;;
+      *) log "$BEE does not answer for batch $id of $d: try again later"; failed=1; continue ;;
     esac
     log "upload $d with batch $id"
     # blocks1: the period proofs' all-zero chunk is listed once per slot before the window
     # (scripts/bee-factory-week.sh), so the capacity check over-counts; stamps plan sizes it.
     local nocheck=()
     [ "$d" = blocks1 ] && nocheck=(--no-capacity-check)
-    "$ETHSWARM" --bee "$BEE" addr-upload "$ex" --batch "$id" --concurrency "$CONCURRENCY" "${nocheck[@]}" \
-      2>&1 | tee -a "$DIR/upload-$d.log"
-    log "upload of $d finished"
+    if "$ETHSWARM" --bee "$BEE" addr-upload "$ex" --batch "$id" --concurrency "$CONCURRENCY" "${nocheck[@]}" \
+      2>&1 | tee -a "$DIR/upload-$d.log"; then
+      log "upload of $d finished"
+    else
+      log "upload of $d failed (see $DIR/upload-$d.log)"; failed=1
+    fi
   done
+  return $failed
 }
 
 do_lc1() {

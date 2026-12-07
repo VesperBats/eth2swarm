@@ -1,7 +1,7 @@
 [Unit]
 Description=eth2swarm mainnet: restart the head publisher when it stalls
 [Service]
-ExecStart=/home/biafra/eth2swarm-mainnet/head-watch.sh
+ExecStart=/home/biafra/eth2swarm/scripts/mainnet/head-watch.sh
 Restart=always
 [Install]
 WantedBy=default.target

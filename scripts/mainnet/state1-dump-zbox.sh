@@ -3,8 +3,8 @@
 #   sudo ~biafra/e2s-state1/state1-dump-zbox.sh
 # Picks S = zbox geth's finalized block (inside the explorer window, which starts at
 # 26570380), stops geth-mainnet, dumps the accounts of S as user geth, starts geth again.
-# A rerun after a stop resumes the same S (geth must not have run in between: then S may
-# have left its last 128 blocks, and the script says so).
+# A run that was killed before its trap ran (geth still stopped) resumes the same S; a dump
+# that failed forgets S, and the next run starts a new dump at a new S.
 set -euo pipefail
 W=/home/biafra/e2s-state1
 OUT=/data/state1-dump
@@ -27,11 +27,13 @@ geth-mainnet was stopped on $(date -u +%FT%TZ) by state1-dump-zbox.sh for eth2sw
 state1 dump of block $S (docs/state1.md, Publishing). The script starts it again when
 the dump is done. If it is not running, run: sudo $W/state1-dump-zbox.sh
 NOTE
-# geth comes back however the dump ends.
-trap 'systemctl start geth-mainnet' EXIT
+# geth comes back however the dump ends. A dump that failed forgets S: once geth has run
+# again, S may have left its last 128 blocks, so the next run picks a new one.
+done=0
+trap 'systemctl start geth-mainnet; rm -f "$NOTE"; [ "$done" = 1 ] || rm -f "$OUT/S"' EXIT
 systemctl stop geth-mainnet
 sudo -u geth "$BIN" state1-dump --geth /usr/local/bin/geth-myotis --datadir /data/geth-mainnet \
   --block "$S" --out "$OUT/dump-$S.bin" --state-root "$ROOT" 2>&1 | tee -a "$OUT/dump.log"
-rm -f "$NOTE"
+done=1
 chmod a+r "$OUT/dump-$S.bin"
 echo "dump of block $S done: $OUT/dump-$S.bin; geth-mainnet started again"

@@ -1,16 +1,25 @@
 #!/usr/bin/env bash
-# Rebuild the app with explorer/configs/mainnet.json, upload it on the webapp batch and point
-# the webapp feed at it (ENS keeps the feed manifest 8a720117…b251).
+# A release: build the app (wasm included) with explorer/configs/mainnet.json, upload it on
+# the webapp batch, and point the webapp feed at it (ENS keeps the feed manifest,
+# docs/mainnet-run.md).
 set -euo pipefail
-cd ~/eth2swarm
-E2S_CONFIG=explorer/configs/mainnet.json explorer/build.sh ~/eth2swarm-mainnet/site
-cd ~/eth2swarm-mainnet/site
-tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-12-06 00:00Z' --exclude=.e2s-explorer-build -cf ../site.tar index.html style.css src wasm
-cd ~/eth2swarm-mainnet
-B=$(cat batch-webapp)
-ref=$(curl -s -X POST -H "swarm-postage-batch-id: $B" -H 'content-type: application/x-tar' -H 'swarm-collection: true' \
+HERE=$(cd "$(dirname "$0")/../.." && pwd)
+DIR=${DIR:-$HOME/eth2swarm-mainnet}
+BEE=${BEE:-http://127.0.0.1:1633}
+B=$(tr -d '\n' < "$DIR/batch-webapp")
+"$HERE/scripts/mainnet/check-batch.sh" "$BEE" "$B"
+# Resolved before anything is uploaded, so a missing bee-js costs no stamps.
+node -e "require(process.env.BEE_JS || '@ethersphere/bee-js')" 2>/dev/null ||
+  { echo "bee-js not found: set BEE_JS to its package directory" >&2; exit 1; }
+cd "$HERE"
+nice -n 19 cargo build --locked -j 3 -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
+E2S_CONFIG=explorer/configs/mainnet.json explorer/build.sh "$DIR/site"
+cd "$DIR/site"
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-12-06 00:00Z' --exclude=.e2s-explorer-build \
+  -cf "$DIR/site.tar" index.html style.css src wasm
+ref=$(curl -sf -X POST -H "swarm-postage-batch-id: $B" -H 'content-type: application/x-tar' -H 'swarm-collection: true' \
   -H 'swarm-index-document: index.html' -H 'swarm-pin: true' -H 'swarm-deferred-upload: false' \
-  --data-binary @site.tar http://127.0.0.1:1633/bzz | python3 -c 'import json,sys;print(json.load(sys.stdin)["reference"])')
+  --data-binary @"$DIR/site.tar" "$BEE/bzz" | python3 -c 'import json,sys;print(json.load(sys.stdin)["reference"])')
 echo "build $ref"
-ETH2SWARM_KEY=$(tr -d '\n' < key) node ~/eth2swarm/scripts/mainnet/feed-update.cjs "$B" "$ref"
-echo "$(date -u +%FT%TZ) $ref" >> webapp-releases.log
+ETH2SWARM_KEY=$(tr -d '\n' < "$DIR/key") node "$HERE/scripts/mainnet/feed-update.cjs" "$BEE" "$B" "$ref"
+echo "$(date -u +%FT%TZ) $ref" >> "$DIR/webapp-releases.log"

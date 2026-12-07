@@ -1,7 +1,7 @@
 [Unit]
 Description=eth2swarm explorer on Swarm mainnet: lc1 uploads every 30 seconds
 [Service]
-ExecStart=/home/biafra/eth2swarm-mainnet/upload-loop.sh lc1
+ExecStart=/home/biafra/eth2swarm/scripts/mainnet/upload-loop.sh lc1
 Restart=always
 RestartSec=60
 [Install]

@@ -2,7 +2,7 @@
 Description=eth2swarm explorer on Swarm mainnet: state1 nibble 0 upload (one-shot, resumable)
 [Service]
 Type=oneshot
-ExecStart=/home/biafra/eth2swarm-mainnet/run-state1.sh
+ExecStart=/home/biafra/eth2swarm/scripts/mainnet/run-state1.sh
 Restart=on-failure
 RestartSec=60
 Nice=5
