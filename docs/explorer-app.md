@@ -30,7 +30,8 @@ Five part PRs into `feature/explorer-week`:
    `outside` (before blocks1's first block: the indexes start 61 blocks earlier on the
    bee-factory window) or checked: `Chain.verifyEntry` reads the block, with its receipts
    when the claimed roles need them (shared with the block page's cache), and addr1's `verify` compares the claimed roles,
-   at most 4 blocks at a time, newest first. A claimed role the block does not show is
+   at most 4 blocks at a time, in page order, each row once it scrolls into view (the
+   owner's request, 2026-12-07: a row never looked at reads no block). A claimed role the block does not show is
    shown as the index's wrong claim; `TRACE` stays the importer's claim.
 
 Uploading the site and the ENS contenthash (M8c) come with M9.

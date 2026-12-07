@@ -737,28 +737,61 @@ function fields(pairs) {
   return h('dl', {}, pairs.filter(Boolean).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
 }
 
-/** Checks the address page's rows against their blocks, at most 4 at a time, newest first. */
+/**
+ * Checks the address page's rows against their blocks, at most 4 at a time, in page order,
+ * each once it scrolls into view (the owner's request, 2026-12-07: a row never looked at
+ * costs no block read). Without IntersectionObserver every row is checked.
+ */
 function verifyRows(address, rows) {
-  let next = 0;
-  const one = async () => {
-    while (next < rows.length) {
-      const x = rows[next++];
-      if (!x.tr.isConnected) return; // the page was left
-      try {
-        const v = await askx('verifyEntry', { address, entry: x.e });
-        const { ok, text } = verdict(v);
-        x.status.replaceChildren(ok ? text : h('span', { class: 'warn' }, text));
-        if (v.txHash) {
-          x.item.replaceChildren(h('a', { href: href({ page: 'tx', hash: v.txHash, hint: { block: x.e.block, index: x.e.slot - 1 } }) }, h('code', {}, short(v.txHash))));
-        }
-      } catch (e) {
-        x.status.replaceChildren(h('span', { class: 'warn' }, `not checked: ${e.message}`));
+  const due = []; // rows in view, not checked yet, in page order
+  const done = new Set();
+  let running = 0;
+  const check = async (x) => {
+    try {
+      const v = await askx('verifyEntry', { address, entry: x.e });
+      const { ok, text } = verdict(v);
+      x.status.replaceChildren(ok ? text : h('span', { class: 'warn' }, text));
+      if (v.txHash) {
+        x.item.replaceChildren(h('a', { href: href({ page: 'tx', hash: v.txHash, hint: { block: x.e.block, index: x.e.slot - 1 } }) }, h('code', {}, short(v.txHash))));
       }
+    } catch (e) {
+      x.status.replaceChildren(h('span', { class: 'warn' }, `not checked: ${e.message}`));
     }
+  };
+  const pump = () => {
+    while (running < 4 && due.length) {
+      const x = due.shift();
+      if (!x.tr.isConnected) continue; // the page was left
+      running++;
+      check(x).finally(() => {
+        running--;
+        pump();
+      });
+    }
+  };
+  const want = (x) => {
+    if (done.has(x)) return;
+    done.add(x);
+    x.status.textContent = 'checking…';
+    due.push(x);
+    due.sort((a, b) => rows.indexOf(a) - rows.indexOf(b));
+    pump();
   };
   // Started once the page is drawn (its rows are in the document by then).
   setTimeout(() => {
-    for (let i = 0; i < 4; i++) one();
+    if (typeof IntersectionObserver !== 'function') return rows.forEach(want);
+    const byTr = new Map(rows.map((x) => [x.tr, x]));
+    const seen = new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        seen.unobserve(en.target);
+        want(byTr.get(en.target));
+      }
+    }, { rootMargin: '200px 0px' }); // a little ahead of the scroll
+    for (const x of rows) {
+      x.status.textContent = 'checked once shown';
+      seen.observe(x.tr);
+    }
   }, 0);
 }
 
