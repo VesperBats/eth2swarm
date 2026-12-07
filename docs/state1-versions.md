@@ -32,13 +32,13 @@ it, and prices storage tries and code alongside.
   go on batches whose lifetime matches how long readers need them, and a batch is left to
   expire when its data is stale. Nothing is deleted.
 - **Cost, accounts only** (what state1 covers today): about **185 to 210 xBZZ per 14 days,
-  390 to 450 a month**, with about 22 batch purchases per 14 days; with 4 purchases per 14
-  days, about **285** (610 a month). The base is about 90 to 95 of it.
+  400 to 450 a month**, with about 22 batch purchases per 14 days; with 4 purchases per 14
+  days, about **285** (615 a month). The base is about 90 to 100 of it.
 - **Cost, full state** (accounts, storage, code): about **650 to 1,040 xBZZ per 14 days,
   1,400 to 2,230 a month**. The spread is the base (45 to 55 M chunks), which falls either
   side of a batch depth; a sink that stamps one base on two batches would bring the upper
   end to about 650. It writes about 4.2 M chunks a day, 49 a second, more than one node's
-  measured 45.
+  measured 45, so it needs two uploading nodes, which the figures assume.
 - **One batch for everything, 14 days** (the coordinator's model), at 90 % fill: accounts
   346 xBZZ (depth 26), full state 692 (depth 27), as the coordinator estimated; at the
   half-full default 692 and 1,383. It purges nothing until the batch expires, and
@@ -131,12 +131,21 @@ with `⌊g · m / 2^bits⌋ = i`. A reader computes its one chunk from the cover
 The publisher picks the smallest `m` at which every chunk fits in 4,096 bytes; an empty
 chunk is still written, so no reader asks for one that does not exist.
 
-A hash group has at most 16 entries (560 bytes), so only section 0 can overflow: a bucket
+In the account trie a hash group has at most 16 entries (560 bytes), so only section 0
+can overflow: a bucket
 whose changed accounts alone exceed a chunk (keys ground into one prefix). Its chunk then
 holds, for that bucket, a page count `n` instead of the entries, and the entries go to
-`slice:<k>:<h>:0:<i>:<b>:<p>`, pages `p` from 0 to `n − 1`, sorted by key. A reader of that
+the page identifiers below, pages `p` from 0 to `n − 1`, sorted by key. A reader of that
 bucket fetches all `n`: one more round trip, and the attacker pays a transaction per
-account per slice to keep it so.
+account per slice to keep it so. A `SliceRecord` says which form it has: a `form` byte, 0
+for entries and 1 for a section-0 chunk with paged buckets, which then lists each paged
+bucket's prefix and page count beside its other entries. Storage's sections 7 and 8 need
+their own group key and overflow rule, written with the storage tries: one contract can
+change more slots in a block than a chunk holds.
+
+| Object | Identifier | Payload |
+|---|---|---|
+| Page `p` of bucket `b` in chunk `i` of a slice's section 0 | `keccak256("eth:<chain>:state1:slice:<k>:<h>:0:<i>:<b>:<p>")`, `<b>` the 23-bit prefix and `<p>` in decimal | `SliceRecord` (kind 29), form 0 |
 
 Merging two slices of level `k` gives one of level `k + 1`, newest value wins.
 
@@ -168,7 +177,7 @@ slice. Base records and slices never change, so a reader caches them; the next b
 read fetches the version record, its crown and the newest slice's sections.
 
 **Cold read:** about 6 + 5 × (cover length) chunks, so about 55 for an average cover of 10
-and up to about 105 (or 210 with pending merges), at most 4 KB each (220 to 430 KB). About ten times the
+and up to about 105 (or 210 with pending merges), at most 4 KB each (220 to 430 KB, 860 KB with pending merges). About ten times the
 seven chunks of state1's base-only read, within the 600 reads a minute Freedom allows a
 connected site.
 
@@ -179,10 +188,11 @@ tip records already do; head−1 to head−3 and the finalized version were head
 The head view waits for about 31 chunks a block (62 with storage), under a second or two
 at 45 a second, **if those chunks go first**: the publisher keeps one upload queue per
 node, with a block's own chunks ahead of merges, and merges ahead of the next base (the
-top slice ahead of the base, *Purging*). The base's upload, 2.4 days for accounts, then
-slows only the merges. Full state's 49 chunks a second exceed one node, so there the
-backlog of merges would grow without bound and the head would be held up by the node,
-not by the order; it needs a second node first.
+top slice ahead of the base, *Purging*). On one node for accounts, merges then get about
+42 chunks a second and the top slice and the base the 27 left after the steady writes:
+the top slice takes about 0.6 days, then the base 4 days, and neither holds up a block.
+Full state's 49 chunks a second exceed one node, so the backlog of merges would grow
+without bound; it needs a second node, and on two the base takes 12 to 14 days.
 
 The alternative is a `state1:ready:<s>` record per slot that readers step back over, as
 they do for optimistic records: the head view never waits for state1, and a reader may
@@ -196,10 +206,10 @@ a batch that expires when the chunk is no longer needed, and by never extending 
 
 | What | Needed for | Batches |
 |---|---|---|
-| Base of generation `S` | from its upload at `S` until the next base is stored, a generation and an upload later, plus a day | its own, sized from its staged chunks, bought before its upload |
+| Base of generation `S` | from its upload, after the top slice's, until the next base is stored a generation later, plus a day | its own, sized from its staged chunks, bought before its upload |
 | Version records, crowns, slices of levels 0 to 13 (up to 8,192 blocks) | until merged and the finalized lag, plus a day for readers: at most 2.2 days | a stream: each batch takes writes until its fullest bucket is 90 % full (the sink's `--max-fill`), then the next; each lives its fill time plus 2.2 days |
-| Each slice of level 14 and up | `2^k` blocks until merged, plus the merge's upload at half the node's rate, plus a day: 3.4 to 75 days | its own, sized from its staged chunks, like the base |
-| The top slice | from its upload until the next base is stored, plus a day | its own; uploaded before the next base |
+| Each slice of level 14 and up | its own upload, `2^k` blocks until its successor is complete, the merge cascade's upload (every lower merge at that boundary first), the finalized lag, and a day: 3.4 to 75 days | its own, sized from its staged chunks, like the base |
+| The top slice | from its upload until the next base is stored, plus a day: about 5.6 days for accounts | its own; uploaded before the next base |
 
 - **What a version keeps:** a version stays readable while every slice of its cover lives:
   each slice's batch lives a day past the last version that names it, so every version
@@ -226,14 +236,14 @@ the owner's call.
 
 | Scenario | Base | Written a day | xBZZ / 14 days | xBZZ / month | Purchases / 14 days |
 |---|---|---|---|---|---|
-| Accounts, generation 2^18 (36 d), batches by lifetime | depth 24 | 1.8 M | **183** (base 95) | 392 | 22 |
-| Accounts, generation 2^20 (146 d), batches by lifetime | depth 24 | 1.6 M | 210 (base 88) | 450 | 22 |
-| Accounts, 2^20, three streams, new batch at most weekly | depth 24 | 1.6 M | 286 | 613 | 4 |
-| Accounts, 2^16 (9 d), batches by lifetime | depth 24 | 2.5 M | 190 (base 119) | 408 | 22 |
-| Full, base 45 M, 2^20, batches by lifetime | depth 26 | 4.2 M | **654** (base 377) | 1,401 | 22 |
-| Full, base 55 M, 2^20, batches by lifetime | depth 27 | 4.2 M | 1,041 (base 763) | 2,230 | 22 |
-| Full, base 55 M, `--two-batches` (26 + 22) | | 4.2 M | 649 | 1,391 | 26 |
-| Full, 2^20, three streams, at most weekly | | 4.2 M | 863 to 1,248 | 1,850 to 2,670 | 5 |
+| Accounts, generation 2^18 (36 d), batches by lifetime | depth 24 | 1.8 M | **187** (base 99) | 402 | 22 |
+| Accounts, generation 2^20 (146 d), batches by lifetime | depth 24 | 1.6 M | 211 (base 90) | 453 | 22 |
+| Accounts, 2^20, three streams, new batch at most weekly | depth 24 | 1.6 M | 287 | 615 | 4 |
+| Accounts, 2^16 (9 d), batches by lifetime | depth 24 | 2.5 M | 206 (base 134) | 441 | 22 |
+| Full, base 45 M, 2^20, batches by lifetime, two nodes | depth 26 | 4.2 M | **649** (base 381) | 1,390 | 22 |
+| Full, base 55 M, 2^20, batches by lifetime, two nodes | depth 27 | 4.2 M | 1,039 (base 771) | 2,227 | 22 |
+| Full, base 55 M, `--two-batches` (26 + 22) | | 4.2 M | 646 | 1,384 | 26 |
+| Full, 2^20, three streams, at most weekly | | 4.2 M | 863 to 1,253 | 1,850 to 2,685 | 5 |
 | One batch for 14 days, accounts (90 % / half full) | depth 26 / 27 | | 346 / 692 | | 1 |
 | One batch for 14 days, full (90 % / half full) | depth 27 / 28 | | 692 / 1,383 | | 1 |
 
@@ -265,7 +275,7 @@ a changed account changes one node at each of depths 3 to 6, 35 bytes each, agai
 
 ### Where the cost sits
 
-- **The base is about half of it.** Accounts: depth 24 (16.8 M slots for 9.4 M chunks,
+- **The base is half of it or more**: about half for accounts, 60 to 75 % for full state. Accounts: depth 24 (16.8 M slots for 9.4 M chunks,
   sized from the staged base at 90 % fill), about 90 xBZZ per 14 days. Full state: storage
   is four fifths of the base.
 - **The small slices** (levels 0 to 13, 1.41 M chunks a day) are most of the writes but
@@ -279,7 +289,7 @@ a changed account changes one node at each of depths 3 to 6, 35 bytes each, agai
 
 Already in the figures above:
 
-1. **Batches by lifetime** instead of one batch for everything: 183 to 210 instead of 346
+1. **Batches by lifetime** instead of one batch for everything: 187 to 211 instead of 346
    to 692 xBZZ per 14 days for accounts, and stale data purged within days.
 2. **The base sized from its staged chunks** at 90 % fill (`ethswarm stamps plan
    --max-fill 0.9`) instead of the half-full default: depth 24 instead of 25 for accounts,
@@ -294,7 +304,8 @@ Further, each with its trade:
 5. **A base or large slice on two batches** (`--two-batches`): the sink would stamp each
    chunk on the first batch with room in its bucket, which it cannot today (lower batches
    are chosen by lifetime, and a full batch stops the upload). A 55 M full base then takes
-   depths 26 and 22 instead of 27: about 390 xBZZ per 14 days less; for accounts about 20
+   depths 26 and 22 instead of 27: about 390 xBZZ per 14 days less; for accounts about 10
+   to 20
    less, on the large slices.
 
 6. **Accounts first.** Storage is about 80 % of a full base and more than half of the
