@@ -10,15 +10,17 @@ import { cachedSource, memoryCache, tiered } from '../src/cache.mjs';
 const hx = (b) => b.toString(16).padStart(2, '0').repeat(32);
 const OWNER = '0x' + '0a'.repeat(20);
 
+const verifyError = () => Object.assign(new Error('does not check'), { name: 'VerifyError' });
+
 // A "module" whose checks are: a SOC's first byte names its owner's first byte, a chunk's
 // and a file's first byte its address's.
 const e2s = {
   verifySoc(raw, address, owner) {
-    if (raw[0] !== parseInt(owner.slice(2, 4), 16) || raw[1] !== parseInt(address.slice(0, 2), 16)) throw new Error('VerifyError');
+    if (raw[0] !== parseInt(owner.slice(2, 4), 16) || raw[1] !== parseInt(address.slice(0, 2), 16)) throw verifyError();
     return raw.slice(2);
   },
   checkedFileChunk(wire, address) {
-    if (wire[0] !== parseInt(address.slice(0, 2), 16)) throw new Error('VerifyError');
+    if (wire[0] !== parseInt(address.slice(0, 2), 16)) throw verifyError();
     return { span: BigInt(wire.length), payload: wire };
   },
   fileReference(data) {
@@ -331,4 +333,27 @@ test('IndexedDB cache: a recount finds other tabs\' writes, and leaves a cache u
   await one.put('a3', new Uint8Array(20)); // the 4th put: counts 115, over 100: down to 90
   assert.ok(held() <= 90, `held ${held()}`);
   assert.equal(await one.get('a0'), undefined, 'the oldest went first');
+});
+
+test('IndexedDB cache: a bad entry is dropped from memory and the database', async () => {
+  const { indexedDbCache } = await import('../src/cache.mjs');
+  let t = 0;
+  const idb = fakeIdb();
+  const back = await indexedDbCache(idb, { max: 1000, now: () => t++ });
+  const soc = hx(0x11);
+  await back.put(`s:${soc}`, new Uint8Array([0x0b, 0x11]));
+  const src = source();
+  src.held.set(soc, new Uint8Array([0x0a, 0x11]));
+  const s = cachedSource(src, { e2s, cache: tiered(memoryCache(), back), owners: [OWNER] });
+  assert.deepEqual([...(await s.chunk(soc))], [0x0a, 0x11]);
+  await settle();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual([...idb.stores.get('data').get(`s:${soc}`)], [0x0a, 0x11], 'replaced by the node\'s answer');
+  assert.equal(idb.stores.get('meta').size, 1);
+
+  // A module that fails otherwise (no memory) is a miss: the entry stays.
+  const flaky = { ...e2s, verifySoc: () => { throw new RangeError('memory'); } };
+  const s2 = cachedSource(src, { e2s: flaky, cache: back, owners: [OWNER] });
+  await s2.chunk(soc);
+  assert.ok(idb.stores.get('data').get(`s:${soc}`));
 });

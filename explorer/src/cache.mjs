@@ -123,7 +123,7 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
   let total = 0;
   walk(db.transaction(META, 'readonly').objectStore(META).openCursor(), (cur) => {
     total += cur.value.size;
-  }).catch(() => {});
+  }).catch((e) => console.warn('explorer cache: the count at open failed (the next recount counts again):', e));
   let puts = 0;
   // One eviction pass: a read-only walk of the LRU's small records counts what the
   // database holds; if that is over `keep(held)`, one read-write transaction counts again
@@ -221,9 +221,17 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
     async delete(key) {
       try {
         const tx = db.transaction([DATA, META], 'readwrite');
-        tx.objectStore(DATA).delete(key);
-        tx.objectStore(META).delete(key);
+        const meta = tx.objectStore(META);
+        let size = 0;
+        const r = meta.get(key);
+        r.onsuccess = () => {
+          if (!r.result) return;
+          size = r.result.size;
+          tx.objectStore(DATA).delete(key);
+          meta.delete(key);
+        };
         await done(tx);
+        total = Math.max(0, total - size);
       } catch {
         // gone with the database
       }
@@ -340,7 +348,16 @@ export function cachedSource(src, { e2s, cache, owners }) {
     } catch {
       return undefined;
     }
-    if (hit && !passes(() => check(hit))) {
+    if (!hit) return undefined;
+    let ok;
+    try {
+      ok = check(hit) !== false;
+    } catch (e) {
+      // Only a failed check drops the entry; the module failing otherwise (memory) is a miss.
+      if (e?.name !== 'VerifyError') return undefined;
+      ok = false;
+    }
+    if (!ok) {
       try {
         await cache.delete?.(key);
       } catch {
@@ -350,7 +367,16 @@ export function cachedSource(src, { e2s, cache, owners }) {
     }
     return hit;
   };
-  const socCheck = (a) => (raw) => signers.some((o) => passes(() => e2s.verifySoc(raw, a, o)));
+  // Signed by one of the owners; a failure of the module other than a failed check is thrown.
+  const socCheck = (a) => (raw) => signers.some((o) => {
+    try {
+      e2s.verifySoc(raw, a, o);
+      return true;
+    } catch (e) {
+      if (e?.name === 'VerifyError') return false;
+      throw e;
+    }
+  });
   return {
     kind: src.kind,
     name: src.name,
