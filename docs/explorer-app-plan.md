@@ -251,8 +251,8 @@ exist, and its read is a timeout on a real node: the page says so without readin
 
 Input in the search box: a decimal number is a block; `0x` and 64 hex digits a transaction
 hash (a block hash is not supported, *Gaps*); `0x` and 40 hex digits an address, shown in
-its EIP-55 form. ENS names are not resolved: that needs an RPC, which the app does not
-have.
+its EIP-55 form. ENS names are not resolved yet: that needs the ENS contracts' state (registry and
+resolver storage) and an EVM to run the resolver's code, which the app does not have.
 
 ### Links the pages make
 
