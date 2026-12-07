@@ -261,15 +261,28 @@ test('IndexedDB cache: kept across opens, least recently used out, room made whe
   await b.put('big', new Uint8Array(60));
   assert.equal(await b.get('big'), undefined, 'over half the cache: not kept');
 
-  // A quota below `max`: the refused put makes room, and the next one is kept.
-  const q = fakeIdb({ quota: 70 });
-  const c = await indexedDbCache(q, { max: 1000, now: () => t++ });
-  await c.put('x', new Uint8Array(40));
-  await c.put('y', new Uint8Array(40));
-  assert.equal(await c.get('y'), undefined);
-  await c.put('y', new Uint8Array(40));
-  assert.ok(await c.get('y'));
-  assert.equal(await c.get('x'), undefined);
+  // A quota below `max`: the refused put makes room for twice itself, oldest first, and
+  // the next one is kept; another refusal within a few seconds frees nothing more.
+  const q = fakeIdb({ quota: 100 });
+  let clock = 0;
+  const c = await indexedDbCache(q, { max: 200, now: () => clock++ }); // 1 ms a call
+  for (const k of ['a', 'b', 'c']) await c.put(k, new Uint8Array(30));
+  await c.put('d', new Uint8Array(30));
+  assert.equal(await c.get('d'), undefined);
+  assert.equal(await c.get('a'), undefined);
+  assert.equal(await c.get('b'), undefined);
+  assert.ok(await c.get('c'), 'only the room asked for');
+  await c.put('d', new Uint8Array(30));
+  assert.ok(await c.get('d'));
+  // Within a few seconds of the last pass a refusal frees nothing.
+  await c.put('e', new Uint8Array(50));
+  assert.ok(await c.get('c'));
+  assert.ok(await c.get('d'));
+  // Later, never below a quarter of `max` (50): with 60 held, the oldest goes, not both.
+  clock += 10_000;
+  await c.put('e', new Uint8Array(50));
+  assert.equal(await c.get('c'), undefined);
+  assert.ok(await c.get('d'));
 
   await assert.rejects(indexedDbCache(fakeIdb({ blocked: true })), /held by another tab/);
 });
