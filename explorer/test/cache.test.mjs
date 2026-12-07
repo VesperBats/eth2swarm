@@ -416,3 +416,38 @@ test('IndexedDB cache: touch moves an entry up the LRU, and leaves a gone one go
   assert.ok(await c.get('a'));
   assert.equal(await c.get('b'), undefined);
 });
+
+test('a SOC is checked against the one owner its address names', async () => {
+  const OTHER = '0x' + '0c'.repeat(20);
+  const calls = [];
+  const m = {
+    ...e2s,
+    // An owner's address for an identifier: the identifier's first byte, then the owner's.
+    socAddress: (id, owner) => new Uint8Array(32).fill(parseInt(owner.slice(2, 4), 16)).fill(id[0], 0, 1),
+    verifySoc: (raw, address, owner) => {
+      calls.push(owner);
+      if (raw[32] !== parseInt(owner.slice(2, 4), 16)) throw verifyError();
+      return raw.slice(33);
+    },
+  };
+  const src = source();
+  const id = new Uint8Array(32).fill(7);
+  const at = '07' + '0c'.repeat(31); // OTHER's address for `id`
+  const raw = new Uint8Array(40);
+  raw.set(id);
+  raw[32] = 0x0c;
+  src.held.set(at, raw);
+  const s = cachedSource(src, { e2s: m, cache: memoryCache(), owners: [OWNER, OTHER] });
+  await s.chunk(at);
+  await settle();
+  assert.deepEqual(calls, [OTHER], 'one recovery, for the owner the address names');
+  await s.chunk(at);
+  assert.equal(src.reads.length, 1, 'kept');
+  // At an address no owner gives for it: not kept.
+  const nobody = '08' + '0c'.repeat(31);
+  src.held.set(nobody, raw);
+  await s.chunk(nobody);
+  await settle();
+  await s.chunk(nobody);
+  assert.equal(src.reads.length, 3);
+});
