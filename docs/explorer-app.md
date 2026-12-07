@@ -73,15 +73,9 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   site is not connected and half a minute's share is used, offers Freedom's Connect for
   the larger budget (the owner's request, same day). Measured on mainnet, read the way Freedom counts:
   in the PR.
-- **Cache busting** (same day): `build.sh` stamps every module, wasm and style URL with the
-  build's hash (`?v=`), so a browser that kept an earlier release's files (a feed serves
-  every release at one URL, without cache headers) never mixes them with a new one's. The
-  build fails on a relative import or `new URL` left unstamped, or a stamped one that names
-  no file of the site, and `node --check`s every built module.
 - **What ran where** (2026-12-07): the IndexedDB cache is tested over a small IndexedDB fake
   in Node (`explorer/test/cache.test.mjs`), and the read counts were measured in Node with
-  the worker's code over a Bee node; neither the cache nor the stamped URLs have run in a
-  browser yet, nor in Freedom.
+  the worker's code over a Bee node; the cache has not run in a browser yet, nor in Freedom.
 
 ## Files
 
@@ -105,7 +99,8 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/src/keep.mjs` | "Use and keep" in the settings: starts from a checkpoint and keeps it in this browser only once the light client started from it; a refused one is not used, another failure leaves it for the session. At start, `checkKept` removes a kept checkpoint that is broken (past the bound, or a bootstrap that does not match); one whose bootstrap this node did not return stays kept, and the visit goes on from the shipped anchor as a session one (`fallback`, no state stored). Its outside world comes in as arguments, tested with fakes. |
 | `explorer/configs/` | Trust configs of test builds (`E2S_CONFIG`). |
 | `explorer/src/dom.mjs` | A DOM builder that only ever adds text as text. |
-| `explorer/build.sh` | Assembles the site, with `crates/wasm/js` and the module, into one directory, every relative module, wasm and style URL stamped `?v=<build hash>`. |
+| `explorer/src/release.mjs` | Tells a release gone from the site (404 or 410 for its own file) from a node that is slow or refuses a request; a timeout signal where `AbortSignal.timeout` is missing. |
+| `explorer/build.sh` | Assembles the site, with `crates/wasm/js` and the module, into one directory: `index.html` at the top, every other file under `v/<version>/`, the version a hash of those files (and, at the old entry `src/main.mjs`, a shim that reloads a page cached from before versioned URLs, whose removal is the owner's call, not before 2027-01-06), so a release's modules never share a URL with another release's (a feed or ENS name serves them without cache headers). An `index.html` kept from an earlier release fails to load its entry and loads itself once more under `?e2s-reload=…`, which `main.mjs` takes off the address again. |
 
 No bundler and no npm packages: the site is the modules as written, loaded with relative
 URLs, so every entry point of the plan (*Entry points*) loads them. That is a dozen files or so where
@@ -147,9 +142,6 @@ with a fake `window.swarm` for PR 110, whose description says what it showed.
   found), `swarm_readData` the file's size, its root chunk first (`consumePermissionFreeReadBudget`,
   `handleReadChunk`, `handleReadData`, same file, read on 2026-12-07): the queue gives back
   what it reserved beyond that.
-- `bzz://` passes a URL's query on to the node as it is (`parsed.search` in
-  `src/main/swarm/bzz-protocol.js`, read on 2026-12-07), which ignores it: the `?v=` of the
-  stamped URLs.
 - `swarm_getCapabilities {}` → `{canPublish, reason, …}`, no prompt: an unconnected origin
   gets `reason: 'not-connected'`, named before any node state; a connected one `null` or a
   node state, `node-stopped`, `node-not-ready`, `ultra-light-mode` or `no-usable-stamps`

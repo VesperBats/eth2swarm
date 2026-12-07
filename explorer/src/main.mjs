@@ -8,6 +8,7 @@ import { parseRoute, parseAnchor, href, classifySearch } from './routes.mjs';
 import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, LOCAL_NODE } from './node.mjs';
 import { connectFreedom, freedomConnected, isFreedom, serveFreedom } from './freedom.mjs';
 import { FREEDOM_BUDGET } from './queue.mjs';
+import { absent } from './release.mjs';
 import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH } from './format.mjs';
@@ -15,6 +16,8 @@ import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, 
 const app = {
   config: null,
   worker: null,
+  workerUrl: null, // the worker's module, asked again when the worker did not load
+  reloading: false, // releaseGone is loading the page once more
   calls: new Map(),
   nextCall: 1,
   chain: null,
@@ -57,12 +60,35 @@ function call(op, args) {
   });
 }
 
+// This load is index.html's or releaseGone's one more try: read before `start()` takes the
+// parameter off the address, so a release that is really incomplete is not retried again.
+const reloaded = new URL(location.href).searchParams.has('e2s-reload');
+
+/**
+ * The page's own release is no longer on the site (explorer/build.sh: every release has
+ * URLs of its own): load the page once more under a URL no cache holds, as index.html's
+ * fallback does. False if this load already is that one.
+ */
+function releaseGone() {
+  if (reloaded) return false;
+  if (app.reloading) return true;
+  app.reloading = true;
+  const u = new URL(location.href);
+  u.searchParams.set('e2s-reload', String(Date.now()));
+  location.replace(u.href);
+  return true;
+}
+
 // Before `init` answered, an error means the worker did not load (a module missing or
 // served with the wrong type, no module workers): every call fails, and the page says
-// why. Later it is an uncaught exception in the worker, which stays usable: logged only.
-function onWorkerError(event) {
+// why; if the worker's own file is gone from the site, the release is, and the page loads
+// once more. Later it is an uncaught exception in the worker, which stays usable: logged only.
+async function onWorkerError(event) {
   event.preventDefault?.();
-  if (app.ready) {
+  // Decided on the state when the error came, not after the check below.
+  const early = !app.ready;
+  if (early && event.type === 'error' && !reloaded && app.workerUrl && (await absent(app.workerUrl)) === true && releaseGone()) return;
+  if (!early) {
     console.error("The explorer's worker:", event.message || event);
     return;
   }
@@ -1004,6 +1030,19 @@ function onSearch(e) {
 }
 
 async function start() {
+  // index.html's fallback for a page kept from an earlier release added `e2s-reload`; the
+  // page loaded, so the address goes back to what the user opened.
+  // The browser's cache may still hold the earlier release's index.html under the address
+  // the user opened: it is read again past that cache, so the next visit likely gets this
+  // one (a proxy in between may still answer with its own copy).
+  if (reloaded) {
+    const u = new URL(location.href);
+    u.searchParams.delete('e2s-reload');
+    history.replaceState(null, '', u.href);
+    fetch(u.pathname + u.search, { cache: 'reload' })
+      .then((r) => r.ok || console.warn(`index.html read again: HTTP ${r.status}`))
+      .catch((e) => console.warn('index.html read again:', e));
+  }
   try {
     app.config = parseConfig(document.getElementById('e2s-config').textContent);
   } catch (e) {
@@ -1014,7 +1053,8 @@ async function start() {
   document.getElementById('search').addEventListener('submit', onSearch);
   window.addEventListener('hashchange', render);
   try {
-    app.worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
+    app.workerUrl = new URL('./worker.mjs', import.meta.url);
+    app.worker = new Worker(app.workerUrl, { type: 'module' });
     app.worker.addEventListener('message', onWorkerMessage);
     app.worker.addEventListener('error', onWorkerError);
     app.worker.addEventListener('messageerror', onWorkerError);
@@ -1063,7 +1103,12 @@ async function start() {
       if (t && shownKey(t) !== app.shown) render();
     }, 60_000);
   } catch (e) {
-    app.error = e;
+    if (e?.name === 'ReleaseGone' && releaseGone()) return;
+    // Past the one reload the page names the current release, so a file missing there means
+    // the node does not serve it in full, not that it is gone.
+    app.error = e?.name === 'ReleaseGone'
+      ? new Error('The explorer could not load all of its files. Reload the page; if it stays, this release may be incomplete on the node that serves it.')
+      : e;
   }
   renderFooter();
   render();
