@@ -135,6 +135,6 @@ export function classifySearch(text) {
   if (h) return { page: 'tx', hash: h, hint: null };
   const a = address20(s);
   if (a) return { page: 'address', address: a, roles: 'tx', before: null };
-  if (/\.eth$/i.test(s)) return { error: 'ENS names are not resolved: that needs an RPC, which this explorer does not use' };
+  if (/\.eth$/i.test(s)) return { error: 'ENS names are not resolved: that needs the ENS registry\'s and resolver\'s state and an EVM to run the resolver\'s code, which this explorer does not have yet' };
   return { error: `not a block number, a transaction hash or an address: ${s}` };
 }
