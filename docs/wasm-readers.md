@@ -140,7 +140,7 @@ new one, and its walks start over. Its headers are held in the module: `trusted.
 frees them once the app has moved on to a newer one (each `trust()` makes a new `Trusted`).
 A `Trusted` serves only the `Blocks1` that made it (`TypeError` otherwise). `header()` takes
 a third argument, the header record's payload when the caller has read it already;
-`recent()` uses it, and an app leaves it out. The app's `headers` store is a cache of shown values,
+`recent()` uses it, and an app leaves it out. The app's read cache (the plan's *Caching in IndexedDB*) holds header records,
 not a start for a walk.
 
 Anchors: kind 3 (`historical_summaries`, Capella onwards) only. blocks1 publishes no records

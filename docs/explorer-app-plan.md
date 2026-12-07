@@ -534,8 +534,9 @@ update per release for now (decision 5).
 
 ## Caching in IndexedDB
 
-On an origin of its own only (*Shared origins*). Everything stored is verified first;
-nothing unverified is cached, and no miss is cached beyond the page view.
+IndexedDB on an origin of its own only (*Shared origins*); under `/bzz/` the read cache
+lives in memory for the visit. Everything stored is verified first; nothing unverified is
+cached, and no miss is cached beyond the page view.
 
 | Store | Key | Holds | Kept |
 |---|---|---|---|
@@ -545,9 +546,9 @@ nothing unverified is cached, and no miss is cached beyond the page view.
 
 Every record is written once under its identifier and a content address names one content,
 so a kept answer is never stale. Nothing is kept forever: headers, descriptors and origins
-leave the LRU when unused and are read again when needed. There is no `heads` store: a head
-search reads its newest updates again on each visit (its misses are never kept, the updates
-it finds are cache hits). *(Owner's decision, 2026-12-07, PR 113: one cache in place of
+leave the LRU when unused and are read again when needed. There is no `heads` store: the head
+update to look for follows from `F` by arithmetic, and is read again on each visit (a miss
+is never kept; an update found is a cache hit the next time). *(Owner's decision, 2026-12-07, PR 113: one cache in place of
 the `headers`, `summaries`, `files`, `index` and `heads` stores.)*
 
 A checkpoint the user keeps (the settings, *Routes*) is in `localStorage`, under

@@ -15,7 +15,7 @@
 
 import { hex32 } from './transport.mjs';
 
-/** What IndexedDB keeps at most, in bytes (the plan's `files` LRU). */
+/** What IndexedDB keeps at most, in bytes (the plan's `cache` LRU). */
 export const CACHE_BYTES = 100 * 1024 * 1024;
 /** What memory keeps at most: in front of IndexedDB, or alone on a shared origin. */
 export const MEMORY_BYTES = 24 * 1024 * 1024;
