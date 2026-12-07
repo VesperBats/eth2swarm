@@ -539,12 +539,15 @@ nothing unverified is cached, and no miss is cached beyond the page view.
 | Store | Key | Holds | Kept |
 |---|---|---|---|
 | `trust` | chain | committee, its period, the newest finalized header, the anchor it started from | always; this is the light client's state |
-| `headers` | (chain, number) | header RLP and hash | forever (finalized) |
-| `summaries` | (chain, period) | verified `historical_summaries` | the newest |
-| `files` | Swarm reference | bodies, receipts, group files, verified by their reference | LRU, 100 MB |
-| `index` | SOC address | tx1 and addr1 descriptors, origins, buckets, verified by SOC signature | descriptors and origins forever, buckets LRU (they are immutable, so a cached bucket is never wrong) |
-| `heads` | (chain, dataset, owner) | the newest head read | replaced as it moves; a release with another owner or chain never sees another index's head |
+| `cache` (a database of its own, `eth2swarm-explorer-cache`) | the chunk's or file's Swarm address | every answer the readers read that checks against its address: a SOC signed by one of the release's owners (blocks1 header, group, period, end and tip records; lc1 records, the summaries included; head updates; tx1 and addr1 origins, descriptors and buckets; state1 records), a file-tree chunk, a file (bodies, receipts, group files, the files records name). Never a miss. Checked again on every hit | one LRU, 100 MB, with 24 MB in memory in front; memory alone on a shared origin |
 | `settings` | key | data node chosen in the settings panel (never one from a link), role filter | always |
+
+Every record is written once under its identifier and a content address names one content,
+so a kept answer is never stale. Nothing is kept forever: headers, descriptors and origins
+leave the LRU when unused and are read again when needed. There is no `heads` store: a head
+search reads its newest updates again on each visit (its misses are never kept, the updates
+it finds are cache hits). *(Owner's decision, 2026-12-07, PR 113: one cache in place of
+the `headers`, `summaries`, `files`, `index` and `heads` stores.)*
 
 A checkpoint the user keeps (the settings, *Routes*) is in `localStorage`, under
 `e2s-anchor:<chain>:<lc1 owner>`, `{period, root, set}`: the stored trust state then
