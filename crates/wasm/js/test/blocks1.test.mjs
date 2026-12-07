@@ -375,6 +375,49 @@ test('zstd body and receipts files are unpacked to exactly their length, then ch
   await assert.rejects(b.receipts({ ...header, receiptsLength: 5 }, body), VerifyError);
 });
 
+test('a packed tip record goes through the module to body() and receipts()', async () => {
+  // Kind 29 by hand: the header RLP, then for the body and the receipts their reference,
+  // codec 1 and decoded length (docs/blocks1.md, *Compression*).
+  const be = (n, len) => {
+    const out = new Uint8Array(len);
+    for (let i = len - 1; i >= 0; i--, n = Math.floor(n / 256)) out[i] = n % 256;
+    return out;
+  };
+  const file = (data, length) => [e2s.fileReference(data), Uint8Array.of(1), be(length, 4)];
+  const parts = [
+    new TextEncoder().encode('E2S'),
+    Uint8Array.of(1, 29),
+    be(mainRlp.length, 2),
+    mainRlp,
+    ...file(zBody, mainBody.length),
+    ...file(zReceipts, mainReceipts.length),
+  ];
+  const payload = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  parts.reduce((at, p) => (payload.set(p, at), at + p.length), 0);
+  const hash = e2s.keccak256(mainRlp);
+  const header = e2s._json(e2s._call([hash, payload], (hp, _, p, n) => e2s.x.blocks1_tip(hp, p, n)));
+  assert.deepEqual(
+    [header.bodyCodec, header.bodyLength, header.receiptsCodec, header.receiptsLength],
+    [1, mainBody.length, 1, mainReceipts.length],
+  );
+  const files = new Map([
+    [hex(e2s.fileReference(zBody)), zBody],
+    [hex(e2s.fileReference(zReceipts)), zReceipts],
+  ]);
+  const roots = new Map([
+    [header.bodyRef, zBodyRoot],
+    [header.receiptsRef, zReceiptsRoot],
+  ]);
+  const b = new Blocks1(e2s, source(roots, { files }), { chainId: 1, owner });
+  const body = await b.body({ ...header, number: 26_547_105 });
+  assert.equal(body.transactions.length, 139);
+  const { receipts } = await b.receipts({ ...header, number: 26_547_105 }, body);
+  assert.equal(receipts.length, 139);
+  // The same record as kind 27 is refused: its files are not stored as they are.
+  payload[4] = 27;
+  assert.throws(() => e2s._call([hash, payload], (hp, _, p, n) => e2s.x.blocks1_tip(hp, p, n)), VerifyError);
+});
+
 
 test('a file is read at the size its root chunk proves, and refused above the cap of its kind', async () => {
   const data = new Uint8Array(200).map((_, i) => i);

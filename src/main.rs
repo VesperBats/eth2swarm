@@ -1019,6 +1019,10 @@ async fn main() -> Result<()> {
                 datasets.iter().any(|d| d == "lc1") || lc1_anchor.is_none(),
                 "--lc1-anchor is for the lc1 dataset, which --datasets does not name"
             );
+            ensure!(
+                datasets.iter().any(|d| d == "blocks1") || blocks1_codec.is_none(),
+                "--blocks1-codec is for the blocks1 dataset, which --datasets does not name"
+            );
             let args = follow::FollowArgs {
                 datasets,
                 state_dir: state,

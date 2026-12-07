@@ -157,6 +157,26 @@ mod tests {
         assert_eq!(Codec::None.decode(vec![1, 2]).unwrap(), vec![1, 2]);
     }
 
+    /// 1,000 bytes of 0xab in a frame without its content size, whose window descriptor
+    /// declares a window of 2^(10 + `exponent`) bytes.
+    fn windowed(exponent: u8) -> Vec<u8> {
+        let mut f = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, exponent << 3];
+        let h: u32 = 1 | (1 << 1) | (1000 << 3);
+        f.extend(&h.to_le_bytes()[..3]);
+        f.push(0xab);
+        f
+    }
+
+    #[test]
+    fn a_window_over_64_mib_is_refused_whatever_the_length() {
+        let c = Codec::Zstd { length: 1000 };
+        // 64 MiB (2^26): the largest accepted, as docs/blocks1.md says.
+        assert_eq!(c.decode(windowed(16)).unwrap(), vec![0xab; 1000]);
+        assert_eq!(c.decode(windowed(10)).unwrap(), vec![0xab; 1000]);
+        // 128 MiB (2^27).
+        assert!(c.decode(windowed(17)).is_err());
+    }
+
     #[test]
     fn a_length_over_the_bound_is_refused() {
         let c = Codec::Zstd {

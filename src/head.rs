@@ -21,7 +21,9 @@
 //! Records are written once. The state file names the last slot published, and keeps an
 //! optimistic record saved but not yet put (`pending`), which is put again unchanged, so a
 //! restarted run never writes a second record for a slot; a tip record is
-//! content-determined, and writing one again stores the same SOC.
+//! content-determined for a given codec (`--blocks1-codec`), and writing one again stores the
+//! same SOC: each tip is saved with its codec before its put (`putting`), so a restart builds a
+//! tip that may be out with the codec it was put with.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -378,9 +380,11 @@ pub async fn cli<P: Provider + Clone + 'static>(
             );
             s
         }
+        // A new state: no build from before codecs put anything for it.
         None => State {
             chain_id,
             owner: owner.clone(),
+            writes_ahead: true,
             ..Default::default()
         },
     };
@@ -415,15 +419,14 @@ pub async fn cli<P: Provider + Clone + 'static>(
         && c != state.codec
     {
         ensure!(
-            state.writes_ahead || state.tips.is_empty(),
+            state.writes_ahead,
             "{} was last run by a build from before codecs, which may have put a tip it did \
-             not record: run head once without --blocks1-codec, then switch",
+             not record: let head publish a block without --blocks1-codec first, then switch",
             args.state.display()
         );
         tracing::info!(from = %state.codec, to = %c, "head: tip records' files change codec");
         state.codec = c;
     }
-    state.writes_ahead = true;
     save(&args.state, &state)?;
     let mut client = Client::start(&beacon, &spec).await?;
     tracing::info!(%owner, chain_id, %batch, last_slot = ?state.last_slot, "head: following");
@@ -693,10 +696,18 @@ async fn publish_tips(
 async fn put_tip(out: &impl Out, dir: &Path, state: &mut State, t: Tip) -> Result<()> {
     let (number, hash, codec) = (t.number, t.hash, t.codec);
     if !state.putting.contains(&(hash, codec)) {
+        let was = (state.putting.clone(), state.writes_ahead);
         state.putting.push((hash, codec));
         let excess = state.putting.len().saturating_sub(REMEMBER);
         state.putting.drain(..excess);
-        save(dir, state)?;
+        // From this save on, every tip this build puts is written ahead: one an earlier
+        // build left unrecorded is the first it walks to, and is in `putting` now.
+        state.writes_ahead = true;
+        if let Err(e) = save(dir, state) {
+            // Not on disk: a retry must save it before it puts.
+            (state.putting, state.writes_ahead) = was;
+            return Err(e);
+        }
     }
     out.put_tip(state.chain_id, t).await?;
     state.putting.retain(|(h, _)| *h != hash);
@@ -1040,6 +1051,31 @@ mod tests {
             ]
         );
         assert!(load(&d).unwrap().unwrap().putting.is_empty());
+    }
+
+    /// A write-ahead that could not be saved is not kept in memory: the retry saves it
+    /// before its put, and the put never runs with nothing on disk.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_write_ahead_is_saved_again_before_the_put() {
+        use std::os::unix::fs::PermissionsExt;
+        let (chain, out, d) = (Made::default(), Puts::default(), dir("ahead"));
+        let (_tx, stop) = watch::channel(false);
+        let mut state = State::default();
+        chain.extend(1, 10, 0);
+        let r = publish_tips(&chain, &out, &d, &mut state, 5, 6, chain.hash(6), &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        std::fs::set_permissions(&*d, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let r = publish_tips(&chain, &out, &d, &mut state, 5, 7, chain.hash(7), &stop).await;
+        std::fs::set_permissions(&*d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if r.is_ok() {
+            return; // Running as root: the directory stayed writable.
+        }
+        assert!(state.putting.is_empty());
+        assert_eq!(out.tried.lock().unwrap().len(), 1, "block 7 was never put");
+        let r = publish_tips(&chain, &out, &d, &mut state, 5, 7, chain.hash(7), &stop);
+        assert_eq!(r.await.unwrap(), Reached::Head);
+        assert_eq!(numbers(&load(&d).unwrap().unwrap()), vec![6, 7]);
     }
 
     #[tokio::test]
