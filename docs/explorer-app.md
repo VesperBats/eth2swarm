@@ -76,7 +76,9 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   in the PR.
 - **What ran where** (2026-12-07): the IndexedDB cache is tested over a small IndexedDB fake
   in Node (`explorer/test/cache.test.mjs`), and the read counts were measured in Node with
-  the worker's code over a Bee node; the cache has not run in a browser yet, nor in Freedom.
+  the worker's code over a Bee node. A bee-factory build ran in headless Chromium
+  (Playwright): a new tab over the kept IndexedDB read nothing for a block or an address
+  page seen before. Not run in Freedom yet.
 
 ## Files
 
