@@ -181,7 +181,12 @@ class Rates:
 
     def cascade_days(self, level):
         """A level + 1 merge is stored after every lower merge at that boundary."""
-        return sum(slice_chunks(j, self.storage) for j in range(1, level + 2)) / self.merge / 86400
+        if level + 1 < self.gen_bits:
+            return sum(slice_chunks(j, self.storage)
+                       for j in range(1, level + 2)) / self.merge / 86400
+        # the top slice goes in the queue with the base, after the lower merges
+        return (sum(slice_chunks(j, self.storage) for j in range(1, self.gen_bits))
+                / self.merge / 86400 + self.top_days)
 
     def life_of(self, level):
         """Days a slice of this level is needed after it is stored: in the head's cover
@@ -203,7 +208,7 @@ class Rates:
     def base_life(self, gen_days):
         """A base's batches are bought when its upload starts, after the top slice, and
         needed until the next base is stored, a generation later, plus the grace."""
-        return gen_days + self.top_days + self.base_days + READ_GRACE_DAYS
+        return gen_days + self.base_days + READ_GRACE_DAYS
 
 
 SHORT_TOP = 13  # levels 0 to 13 (up to 8,192 blocks, needed about two days) share streams
@@ -293,7 +298,7 @@ def main():
     print("level  blocks   chunks/slice (accounts / full)   needed for (days, accounts, 2^20)")
     for k in (0, 1, 2, 3, 5, 8, 10, 13, 16, 19):
         print(f"{k:5}  {2**k:7}  {slice_chunks(k, False):9.0f} / {slice_chunks(k, True):9.0f}"
-              f"   {acct.life_of(k):8.2f}")
+              f"   {acct.life_of(k) + (acct.upload_days(k) if k > SHORT_TOP else 0):8.2f}")
     print(f"   20  {2**20:7}  {slice_chunks(20, False):9.0f} / {slice_chunks(20, True):9.0f}"
           f"   {acct.top_need():8.2f} (top slice, through the handover)")
     print()

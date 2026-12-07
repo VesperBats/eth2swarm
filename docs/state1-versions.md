@@ -31,13 +31,13 @@ it, and prices storage tries and code alongside.
 - **Purging is batch expiry** (*Purging*). The base, the small slices and each large slice
   go on batches whose lifetime matches how long readers need them, and a batch is left to
   expire when its data is stale. Nothing is deleted.
-- **Cost, accounts only** (what state1 covers today): about **185 to 210 xBZZ per 14 days,
-  400 to 450 a month**, with about 22 batch purchases per 14 days; with 4 purchases per 14
+- **Cost, accounts only** (what state1 covers today): about **187 to 211 xBZZ per 14 days,
+  400 to 455 a month**, with about 22 batch purchases per 14 days; with 4 purchases per 14
   days, about **285** (615 a month). The base is about 90 to 100 of it.
-- **Cost, full state** (accounts, storage, code): about **650 to 1,040 xBZZ per 14 days,
-  1,400 to 2,230 a month**. The spread is the base (45 to 55 M chunks), which falls either
+- **Cost, full state** (accounts, storage, code): about **645 to 1,030 xBZZ per 14 days,
+  1,380 to 2,210 a month**. The spread is the base (45 to 55 M chunks), which falls either
   side of a batch depth; a sink that stamps one base on two batches would bring the upper
-  end to about 650. It writes about 4.2 M chunks a day, 49 a second, more than one node's
+  end to about 640. It writes about 4.2 M chunks a day, 49 a second, more than one node's
   measured 45, so it needs two uploading nodes, which the figures assume.
 - **One batch for everything, 14 days** (the coordinator's model), at 90 % fill: accounts
   346 xBZZ (depth 26), full state 692 (depth 27), as the coordinator estimated; at the
@@ -236,14 +236,14 @@ the owner's call.
 
 | Scenario | Base | Written a day | xBZZ / 14 days | xBZZ / month | Purchases / 14 days |
 |---|---|---|---|---|---|
-| Accounts, generation 2^18 (36 d), batches by lifetime | depth 24 | 1.8 M | **187** (base 99) | 402 | 22 |
-| Accounts, generation 2^20 (146 d), batches by lifetime | depth 24 | 1.6 M | 211 (base 90) | 453 | 22 |
+| Accounts, generation 2^18 (36 d), batches by lifetime | depth 24 | 1.8 M | **187** (base 98) | 401 | 22 |
+| Accounts, generation 2^20 (146 d), batches by lifetime | depth 24 | 1.6 M | 211 (base 89) | 452 | 22 |
 | Accounts, 2^20, three streams, new batch at most weekly | depth 24 | 1.6 M | 287 | 615 | 4 |
-| Accounts, 2^16 (9 d), batches by lifetime | depth 24 | 2.5 M | 206 (base 134) | 441 | 22 |
-| Full, base 45 M, 2^20, batches by lifetime, two nodes | depth 26 | 4.2 M | **649** (base 381) | 1,390 | 22 |
-| Full, base 55 M, 2^20, batches by lifetime, two nodes | depth 27 | 4.2 M | 1,039 (base 771) | 2,227 | 22 |
-| Full, base 55 M, `--two-batches` (26 + 22) | | 4.2 M | 646 | 1,384 | 26 |
-| Full, 2^20, three streams, at most weekly | | 4.2 M | 863 to 1,253 | 1,850 to 2,685 | 5 |
+| Accounts, 2^16 (9 d), batches by lifetime | depth 24 | 2.5 M | 205 (base 133) | 440 | 22 |
+| Full, base 45 M, 2^20, batches by lifetime, two nodes | depth 26 | 4.2 M | **645** (base 377) | 1,381 | 22 |
+| Full, base 55 M, 2^20, batches by lifetime, two nodes | depth 27 | 4.2 M | 1,031 (base 762) | 2,209 | 22 |
+| Full, base 55 M, `--two-batches` (26 + 22) | | 4.2 M | 641 | 1,375 | 26 |
+| Full, 2^20, three streams, at most weekly | | 4.2 M | 860 to 1,246 | 1,840 to 2,670 | 5 |
 | One batch for 14 days, accounts (90 % / half full) | depth 26 / 27 | | 346 / 692 | | 1 |
 | One batch for 14 days, full (90 % / half full) | depth 27 / 28 | | 692 / 1,383 | | 1 |
 
@@ -258,7 +258,7 @@ distinct accounts grow as about `494 · n^0.84`:
 | 0 | 1 | 27 | 58 | a day |
 | 5 | 32 | 480 | 1,144 | a day |
 | 13 | 8,192 | 39,119 | 125,020 | 2.2 days |
-| 16 | 65,536 | 190,000 | 721,412 | 10.3 days |
+| 16 | 65,536 | 190,000 | 721,412 | 10.4 days |
 | 19 | 524,288 | 897,936 | 4,151,535 | 75 days |
 
 ("Needed for" includes the day readers keep a version, *Purging*.)
@@ -304,9 +304,8 @@ Further, each with its trade:
 5. **A base or large slice on two batches** (`--two-batches`): the sink would stamp each
    chunk on the first batch with room in its bucket, which it cannot today (lower batches
    are chosen by lifetime, and a full batch stops the upload). A 55 M full base then takes
-   depths 26 and 22 instead of 27: about 390 xBZZ per 14 days less; for accounts about 10
-   to 20
-   less, on the large slices.
+   depths 26 and 22 instead of 27: about 390 xBZZ per 14 days less; for accounts about 5
+   to 20 less, on the large slices.
 
 6. **Accounts first.** Storage is about 80 % of a full base and more than half of the
    writes. The explorer needs balances, nonces and code hashes only
@@ -341,8 +340,8 @@ versions.
 
 ## Owner decisions
 
-1. **Scope:** accounts only (recommended: about 185 to 285 xBZZ per 14 days) or full state
-   (650 to 1,250, and a second upload node).
+1. **Scope:** accounts only (recommended: about 187 to 287 xBZZ per 14 days) or full state
+   (645 to 1,250, and a second upload node).
 2. **Generation length:** 2^18 blocks, about 36 days (recommended, the cheapest), or 2^20.
 3. **Batches:** by lifetime (about 22 purchases per 14 days) or three streams at most
    weekly (4 purchases, about 75 xBZZ per 14 days more for accounts); and whether a
