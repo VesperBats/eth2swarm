@@ -781,6 +781,9 @@ function verifyRows(address, rows) {
   };
   // Started once the page is drawn (its rows are in the document by then).
   setTimeout(() => {
+    // A render superseded meanwhile drew nothing: its rows are not in the page, and the
+    // observer of the page that is shown stays.
+    if (!rows[0]?.tr.isConnected) return;
     if (typeof IntersectionObserver !== 'function') return rows.forEach(want);
     const byTr = new Map(rows.map((x) => [x.tr, x]));
     const seen = new IntersectionObserver((entries) => {
@@ -789,8 +792,9 @@ function verifyRows(address, rows) {
         seen.unobserve(en.target);
         want(byTr.get(en.target));
       }
-      // Every row wanted, or the page left: nothing more to watch.
-      if (done.size === rows.length || !rows[0]?.tr.isConnected) seen.disconnect();
+      // Every row wanted: nothing more to watch. (A page left keeps its observer, with its
+      // detached rows, until the next address page replaces it.)
+      if (done.size === rows.length) seen.disconnect();
     }, { rootMargin: '200px 0px' }); // a little ahead of the scroll
     for (const x of rows) seen.observe(x.tr);
     // One address page at a time: the last one's observer goes with it.
