@@ -13,6 +13,9 @@ B=$(tr -d '\n' < "$DIR/batch-webapp")
 node -e "require(require.resolve(process.env.BEE_JS || '@ethersphere/bee-js', {paths: ['$HERE/scripts/mainnet']}))" 2>/dev/null ||
   { echo "bee-js not found: set BEE_JS to its package directory" >&2; exit 1; }
 cd "$HERE"
+# A release is traceable to its commit: no uncommitted change to tracked files.
+git diff --quiet HEAD || { echo "uncommitted changes in $HERE: commit first" >&2; exit 1; }
+commit=$(git rev-parse HEAD)
 nice -n 19 cargo build --locked -j 3 -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
 E2S_CONFIG=explorer/configs/mainnet.json explorer/build.sh "$DIR/site"
 cd "$DIR/site"
@@ -23,4 +26,5 @@ ref=$(curl -sf -X POST -H "swarm-postage-batch-id: $B" -H 'content-type: applica
   --data-binary @"$DIR/site.tar" "$BEE/bzz" | python3 -c 'import json,sys;print(json.load(sys.stdin)["reference"])')
 echo "build $ref"
 ETH2SWARM_KEY=$(tr -d '\n' < "$DIR/key") node "$HERE/scripts/mainnet/feed-update.cjs" "$BEE" "$B" "$ref"
-echo "$(date -u +%FT%TZ) $ref" >> "$DIR/webapp-releases.log"
+bee_js=$(node -p "require(require.resolve((process.env.BEE_JS || '@ethersphere/bee-js') + '/package.json', {paths: ['$HERE/scripts/mainnet']})).version" 2>/dev/null || echo unknown)
+echo "$(date -u +%FT%TZ) $ref commit $commit bee-js $bee_js" >> "$DIR/webapp-releases.log"

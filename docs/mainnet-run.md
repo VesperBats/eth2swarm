@@ -68,6 +68,12 @@ and receipts once more, about 0.53 M chunks a day.
   node reports chain 100 and the batch is usable and immutable: `check-batch.sh` in
   `scripts/mainnet/`, `chain_of` and `batch_state` in `mainnet-week.sh upload`.
 
+The units start at boot without a login (`loginctl enable-linger` is on for biafra). They
+run the scripts and `target/release/ethswarm` of the checkout `/home/biafra/eth2swarm`, so a
+build or branch switch there goes live at their next restart. Restarting a stamping unit or
+running `publish-webapp.sh` in a later conversation first asks the owner for the batches
+again (`postage.md`, rule 4).
+
 Bee (`bee-mainnet`) reads Gnosis from the nuc's Gnosis Erigon since 2026-12-07, when zbox
 was offline. Everything above depends on zbox's Nimbus for beacon data; after that outage
 the follower and the head publisher recovered by themselves once zbox's Nimbus and geth had

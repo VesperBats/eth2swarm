@@ -17,6 +17,8 @@
 #   RPC        execution node (default the nuc's Erigon archive, http://127.0.0.1:8645)
 #   BEACON     beacon REST API (default zbox's Nimbus over Tailscale)
 #   LODESTAR   Lodestar's historical_summaries route (default the public chainsafe node)
+#   BLOCKS_BEACON  where blocks1 reads beacon blocks (default BEACON)
+#   PROXY_PORT the local beacon proxy's port (default 5098), which sends those two routes on
 #   FROM, TO   the window (default: from block 26570380, the first of beacon period 1930;
 #              without TO it follows the finalized chain until stopped)
 #   ANCHOR     lc1's anchor: the root of period 1929's first slot (15802368), so that lc1
@@ -60,7 +62,7 @@ proxy_up() {
     log "something else answers on port $PROXY_PORT: set PROXY_PORT"; exit 1
   fi
   python3 -I - "$PROXY_PORT" "$BEACON" "$LODESTAR" "$BLOCKS_BEACON" >>"$DIR/proxy.log" 2>&1 <<'PY' &
-# Test-only beacon proxy: Lodestar's historical_summaries route and the beacon blocks from
+# Beacon proxy (also carries mainnet lc1's historical_summaries): Lodestar's historical_summaries route and the beacon blocks from
 # public nodes (retrying 429 and 5xx), everything else from the local beacon node.
 import http.server, socketserver, sys, time, urllib.error, urllib.request
 port, local, lodestar, blocks = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]

@@ -477,7 +477,9 @@ Hours exclude the state plan's own parts, except M5, which does their account-tr
   UI and settable by URL parameter; pages for block by number, tx by hash, address
   history and balance, linked block → tx → address. Links, reads and verification:
   [explorer-app-plan.md](explorer-app-plan.md).
-- [ ] **M9. One-week run on Swarm mainnet** (15–25 h; after M8). First the node: the
+- [ ] **M9. One-week run on Swarm mainnet** (15–25 h; after M8). *Running since 2026-12-06*,
+  from period 1930 with no end, on the owner's instructions ([mainnet-run.md](mainnet-run.md));
+  the throughput test and the runbook's long-jobs verdicts are still open. First the node: the
   nuc's standalone Bee (`bee-mainnet`, API on the default port 1633; no DAppNode on any
   host, owner, 2026-12-04) is at 2.8.3 (its `/health`, 2026-12-04); `runbook.md` lists a mainnet node and its funding as open, so its funding is
   checked (xDAI and xBZZ are the owner's) and the docs that still name a DAppNode Bee were corrected on 2026-12-04. Then a throughput test with a
