@@ -387,7 +387,9 @@ covered without a Bee node:
 
 ## Out of this version
 
-- **Slices**, and a head record with a non-zero cover.
+- **Slices**, and a head record with a non-zero cover. A version every block, found by
+  its state root, with its slices, reorgs, purging and cost, is designed in
+  [state1-versions.md](state1-versions.md) (2026-12-07, for the owner's decision).
 - **Storage tries** and **contract code**: an account's `storageRoot` and `codeHash` are
   proven, but nothing below them is published. The app shows whether an address is a
   contract by its code hash (explorer-state-options.md, *Code*).

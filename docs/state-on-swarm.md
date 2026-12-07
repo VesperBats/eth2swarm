@@ -413,7 +413,9 @@ figures are for 32 blocks: the distinct changed accounts are about 52 % of the p
 changes summed, the new trie nodes 57 %. Assuming slices shrink to about half at 32
 blocks, a fifth at one day and a twentieth at a generation, the merges add about 3.3
 times the leaves. With every block's own slice uploaded first, the total is **about
-2.6 M chunks a day**, 30 a second. The base adds 45–55 M chunks once per generation, in
+2.6 M chunks a day**, 30 a second. [state1-versions.md](state1-versions.md) (2026-12-07)
+computes the same rule with measured slice sizes: about 3.4 times the leaves for the
+account trie, 4.0 with storage. The base adds 45–55 M chunks once per generation, in
 a burst (see *Handover*). Only the cover is live, so old slices expire, in postage
 batches grouped by lifetime as in the address index.
 
