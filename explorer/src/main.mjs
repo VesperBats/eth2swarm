@@ -794,8 +794,8 @@ function verifyRows(address, rows) {
         seen.unobserve(en.target);
         want(byTr.get(en.target));
       }
-      // Every row wanted, or the page left (a target taken out of the page gets one more
-      // entry): nothing more to watch.
+      // Every row wanted, or the page left (seen when a watched row's state changes; else
+      // the next address page lets go of it): nothing more to watch.
       if (done.size === rows.length || !rows[0]?.tr.isConnected) seen.disconnect();
     }, { rootMargin: '200px 0px' }); // a little ahead of the scroll
     for (const x of rows) seen.observe(x.tr);
