@@ -744,8 +744,8 @@ function fields(pairs) {
  */
 let rowObserver = null; // the address page's IntersectionObserver (`verifyRows`)
 
-function verifyRows(address, rows) {
-  const mine = renderSeq; // the render that draws these rows
+function verifyRows(address, rows, mine) {
+  // `mine`: the render that draws these rows (`render`'s `seq`).
   const due = []; // rows in view, not checked yet, in page order
   const done = new Set();
   let running = 0;
@@ -782,9 +782,9 @@ function verifyRows(address, rows) {
   };
   // Started once the page is drawn (its rows are in the document by then).
   setTimeout(() => {
-    // A render superseded meanwhile (a newer navigation) drew nothing: the observer of the
-    // page that is shown stays.
-    if (mine !== renderSeq) return;
+    // A render superseded meanwhile (a newer navigation), or one that failed after this
+    // call, drew none of these rows: the observer of the page that is shown stays.
+    if (mine !== renderSeq || (rows.length && !rows[0].tr.isConnected)) return;
     rowObserver?.disconnect();
     rowObserver = null;
     if (!rows.length) return;
@@ -924,7 +924,7 @@ const pages = {
     return out;
   },
 
-  async address(r) {
+  async address(r, seq) {
     const out = [h('h1', {}, 'Address'), h('p', {}, h('code', {}, r.address))];
     if (app.config.owners.state1) out.push(balanceLine(r.address));
     let a;
@@ -954,7 +954,7 @@ const pages = {
         return { e, item, status, tr: h('tr', {}, h('td', {}, blockLink(e.block)), item, h('td', {}, roleNames(e.roles)), status) };
       });
       out.push(table(['Block', 'Where', 'Roles', 'Checked'], rows.map((x) => x.tr)));
-      verifyRows(r.address, rows.filter((x) => x.e.state === 'claim'));
+      verifyRows(r.address, rows.filter((x) => x.e.state === 'claim'), seq);
     }
     const last = a.entries.at(-1);
     if (a.more && last) out.push(h('p', {}, h('a', { href: href({ ...r, before: { block: last.block, slot: last.slot } }) }, 'older →')));
@@ -1041,7 +1041,7 @@ async function render() {
         view.append(...safePrompts(route), h('p', { class: 'muted' }, 'Reading and verifying…'));
       }, 150);
       try {
-        content = await pages[route.page](route);
+        content = await pages[route.page](route, seq);
       } finally {
         clearTimeout(wait);
       }
@@ -1054,6 +1054,11 @@ async function render() {
     if (app.ready && !app.error) prompts = safePrompts(route);
   }
   if (seq !== renderSeq) return; // a newer navigation won
+  // Another page than an address's: the last address page's row observer goes.
+  if (route.page !== 'address') {
+    rowObserver?.disconnect();
+    rowObserver = null;
+  }
   app.drawn = location.hash;
   clear(view);
   const notice = app.notice && h('p', { class: 'warn' }, app.notice, ' ',
