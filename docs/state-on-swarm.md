@@ -414,7 +414,7 @@ changes summed, the new trie nodes 57 %. Assuming slices shrink to about half at
 blocks, a fifth at one day and a twentieth at a generation, the merges add about 3.3
 times the leaves. With every block's own slice uploaded first, the total is **about
 2.6 M chunks a day**, 30 a second. (Low: every level of the range writes each block's
-changes once, so the merges add about 7 times the leaves, not 3.3;
+changes once, so the merges add about 6.8 times the leaves (7.8 with them), not 3.3;
 [state1-versions.md](state1-versions.md), *Writes*, 2026-12-07.) The base adds 45–55 M chunks once per generation, in
 a burst (see *Handover*). Only the cover is live, so old slices expire, in postage
 batches grouped by lifetime as in the address index.

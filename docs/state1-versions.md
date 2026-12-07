@@ -3,7 +3,8 @@
 Status: **design for the owner's decision, nothing built** (2026-12-07). Figures are
 **estimates** from the measurements cited in [state-on-swarm.md](state-on-swarm.md) and
 [explorer-state-options.md](explorer-state-options.md), computed by
-`scripts/state1-cost.py`, whose inputs are named constants at its top. The postage price
+`scripts/state1-cost.py`, whose inputs are named constants at its top; every batch is one
+batch of a whole depth, as the tools stand, unless `--two-batches` is named. The postage price
 is Bee's `/chainstate` on the nuc's mainnet node, 2026-12-07 (213,041 PLUR a chunk per
 Gnosis block), checked against the state1 nibble-0 batch: depth 22 for 14 days cost
 21.6 xBZZ, and the model gives 21.6.
@@ -25,20 +26,23 @@ it, and prices storage tries and code alongside.
 
 - **Keeping versions costs nothing extra.** Swarm cannot overwrite or delete, so a version
   stays readable as long as the chunks it names live. Writing every block is what costs;
-  once that is paid, every version of at least the last day is readable, not only head−3
-  to head and the finalized one.
+  once that is paid, every version stays readable for at least a day after it was the
+  head, not only head−3 to head and the finalized one.
 - **Purging is batch expiry** (*Purging*). The base, the small slices and each large slice
   go on batches whose lifetime matches how long readers need them, and a batch is left to
   expire when its data is stale. Nothing is deleted.
-- **Cost, accounts only** (what state1 covers today): about **170 to 190 xBZZ per 14 days,
-  365 to 400 a month**, with about 30 batch purchases per 14 days; with 4 purchases per 14
-  days, about **285** (610 a month). The base is about 90 to 100 of it.
-- **Cost, full state** (accounts, storage, code): about **630 to 660 xBZZ per 14 days,
-  1,350 to 1,420 a month**, or 880 to 910 with 5 purchases. It writes about 4.3 M chunks a
-  day, 50 a second, more than the 45 a second measured on one node.
-- **One batch for everything, 14 days** (the coordinator's model): accounts 346 xBZZ, full
-  state 1,383 (depth 28, not the 27 and 700 estimated, because state-on-swarm.md's 2.6 M
-  chunks a day undercounts the merges, *Writes*).
+- **Cost, accounts only** (what state1 covers today): about **185 to 210 xBZZ per 14 days,
+  390 to 450 a month**, with about 22 batch purchases per 14 days; with 4 purchases per 14
+  days, about **285** (610 a month). The base is about 90 to 95 of it.
+- **Cost, full state** (accounts, storage, code): about **650 to 1,040 xBZZ per 14 days,
+  1,400 to 2,230 a month**. The spread is the base (45 to 55 M chunks), which falls either
+  side of a batch depth; a sink that stamps one base on two batches would bring the upper
+  end to about 650. It writes about 4.2 M chunks a day, 49 a second, more than one node's
+  measured 45.
+- **One batch for everything, 14 days** (the coordinator's model), at 90 % fill: accounts
+  346 xBZZ (depth 26), full state 692 (depth 27), as the coordinator estimated; at the
+  half-full default 692 and 1,383. It purges nothing until the batch expires, and
+  state-on-swarm.md's 2.6 M chunks a day undercounts the merges (*Writes*).
 - **Recommended:** accounts only, generation 2^18 blocks, batches by lifetime, and a
   decision on who buys them (*Owner decisions*).
 
@@ -118,12 +122,21 @@ blocks (state-on-swarm.md, *Slices*), in sections the reader fetches one chunk o
 | 3, 4, 5, 6 | hash entries of the account trie: the changed children at depth `t`, by node position (its nibbles, zero-padded to a 256-bit key) and reference |
 | 7, 8 | storage: slot leaf entries and storage-trie hash entries, once storage is specified |
 
-**Cut into `m` equal key ranges.** Chunk `i` of a section holds the entries whose key `x`
-has `⌊x · m / 2^256⌋ = i`, so a reader computes the one chunk it needs from the cover
-entry's `m`. The publisher picks the smallest `m` at which every chunk fits in 4,096
-bytes. An empty chunk is still written, so no reader asks for one that does not exist. A
-chunk that would not fit at any reasonable `m` (keys ground into one range) splits like a
-bucket (state1.md, *Split buckets*): it names 16 sub-chunks, one more fetch per level.
+**Cut into `m` ranges on group boundaries.** A reader needs, from each section, every
+entry it rebuilds with: in section 0 every changed account of its bucket, in section `t`
+every changed child of its path's node at depth `t − 1`. So a section is cut on those
+groups: an entry belongs to its **group key** `g`, the bucket's 23-bit prefix in section
+0 and the parent's `4(t − 1)`-bit position in section `t`, and chunk `i` holds the groups
+with `⌊g · m / 2^bits⌋ = i`. A reader computes its one chunk from the cover entry's `m`.
+The publisher picks the smallest `m` at which every chunk fits in 4,096 bytes; an empty
+chunk is still written, so no reader asks for one that does not exist.
+
+A hash group has at most 16 entries (560 bytes), so only section 0 can overflow: a bucket
+whose changed accounts alone exceed a chunk (keys ground into one prefix). Its chunk then
+holds, for that bucket, a page count `n` instead of the entries, and the entries go to
+`slice:<k>:<h>:0:<i>:<b>:<p>`, pages `p` from 0 to `n − 1`, sorted by key. A reader of that
+bucket fetches all `n`: one more round trip, and the attacker pays a transaction per
+account per slice to keep it so.
 
 Merging two slices of level `k` gives one of level `k + 1`, newest value wins.
 
@@ -155,7 +168,7 @@ slice. Base records and slices never change, so a reader caches them; the next b
 read fetches the version record, its crown and the newest slice's sections.
 
 **Cold read:** about 6 + 5 × (cover length) chunks, so about 55 for an average cover of 10
-and up to about 105 (or 210 with pending merges), at most 4 KB each. About ten times the
+and up to about 105 (or 210 with pending merges), at most 4 KB each (220 to 430 KB). About ten times the
 seven chunks of state1's base-only read, within the 600 reads a minute Freedom allows a
 connected site.
 
@@ -163,10 +176,17 @@ connected site.
 before the head publisher puts the optimistic record that names the block or a
 descendant. An optimistic record that exists then means every version up to it exists, as
 tip records already do; head−1 to head−3 and the finalized version were heads earlier.
-The head view waits for about 32 chunks a block (60 with storage), under a second or two
-at 45 a second, if the publisher uploads them ahead of its merges. The alternative is a
-`state1:ready:<s>` record per slot that readers step back over, as they do for optimistic
-records (*Owner decisions*).
+The head view waits for about 31 chunks a block (62 with storage), under a second or two
+at 45 a second, **if those chunks go first**: the publisher keeps one upload queue per
+node, with a block's own chunks ahead of merges, and merges ahead of the next base (the
+top slice ahead of the base, *Purging*). The base's upload, 2.4 days for accounts, then
+slows only the merges. Full state's 49 chunks a second exceed one node, so there the
+backlog of merges would grow without bound and the head would be held up by the node,
+not by the order; it needs a second node first.
+
+The alternative is a `state1:ready:<s>` record per slot that readers step back over, as
+they do for optimistic records: the head view never waits for state1, and a reader may
+see a head whose state is not out yet (*Owner decisions*).
 
 ## Purging
 
@@ -176,13 +196,15 @@ a batch that expires when the chunk is no longer needed, and by never extending 
 
 | What | Needed for | Batches |
 |---|---|---|
-| Base of generation `S` | from its upload, through the generation, until the next base is stored | its own, sized from its staged chunks, bought before its upload |
-| Version records, crowns, slices of levels 0 to 13 (up to 8,192 blocks) | until merged, plus the finalized lag and half a day for readers: at most 1.7 days | a stream: each batch takes writes until its fullest bucket is 90 % full (the sink's `--max-fill`), then the next; each lives its fill time plus 1.7 days |
-| Each slice of level 14 and up, and the top slice | `2^k` blocks until merged (2.3 to 73 days), the top slice through the handover | its own, sized from its staged chunks, like the base |
+| Base of generation `S` | from its upload at `S` until the next base is stored, a generation and an upload later, plus a day | its own, sized from its staged chunks, bought before its upload |
+| Version records, crowns, slices of levels 0 to 13 (up to 8,192 blocks) | until merged and the finalized lag, plus a day for readers: at most 2.2 days | a stream: each batch takes writes until its fullest bucket is 90 % full (the sink's `--max-fill`), then the next; each lives its fill time plus 2.2 days |
+| Each slice of level 14 and up | `2^k` blocks until merged, plus the merge's upload at half the node's rate, plus a day: 3.4 to 75 days | its own, sized from its staged chunks, like the base |
+| The top slice | from its upload until the next base is stored, plus a day | its own; uploaded before the next base |
 
-- **What a version keeps:** a version stays readable while every slice of its cover lives,
-  at least a day after it was the head. Head−3 and the finalized version are covered with
-  a wide margin.
+- **What a version keeps:** a version stays readable while every slice of its cover lives:
+  each slice's batch lives a day past the last version that names it, so every version
+  is readable for at least a day after it was the head. Head−3 and the finalized version
+  are covered with a wide margin.
 - **Purged base:** the old base's batch expires once the new base is stored and every
   version record names it.
 - **Purged forks:** orphaned slices sit mostly on the small slices' stream and expire
@@ -191,11 +213,11 @@ a batch that expires when the chunk is no longer needed, and by never extending 
   the ID can, so every ID is recorded, `.claude/agent/postage.md`). Keeping a day's
   versions for a month, say, means extending that day's stream batch.
 
-This costs about 30 batch purchases per 14 days. Under `.claude/agent/postage.md` the
+This costs about 22 batch purchases per 14 days. Under `.claude/agent/postage.md` the
 owner buys every batch. With **three streams** instead (levels 0 to 13, 14 to 16, 17 and
 up with the top slice, each batch living its fill time plus the longest need of its
-stream) and a new batch at most weekly, it is 4 purchases per 14 days at about 100 xBZZ
-more for accounts, 250 for full state (*Cost*). Whether a publisher may buy within a budget the owner sets is a rule change,
+stream) and a new batch at most weekly, it is 4 purchases per 14 days at about 75 xBZZ
+more for accounts, about 200 for full state (*Cost*). Whether a publisher may buy within a budget the owner sets is a rule change,
 the owner's call.
 
 ## Cost
@@ -204,15 +226,16 @@ the owner's call.
 
 | Scenario | Base | Written a day | xBZZ / 14 days | xBZZ / month | Purchases / 14 days |
 |---|---|---|---|---|---|
-| Accounts, generation 2^18 (36 d), batches by lifetime | depth 24 | 1.8 M | **170** (base 98) | 365 | 30 |
-| Accounts, generation 2^20 (146 d), batches by lifetime | depth 24 | 1.65 M | 186 (base 89) | 399 | 30 |
-| Accounts, 2^20, three streams, new batch at most weekly | depth 24 | 1.65 M | 284 | 609 | 4 |
-| Accounts, 2^16 (9 d), batches by lifetime | depth 24 | 2.6 M | 193 (base 132) | 413 | 29 |
-| Full, base 45 M, 2^20, batches by lifetime | depth 26 | 4.3 M | **628** (base 404) | 1,345 | 34 |
-| Full, base 55 M, 2^20, batches by lifetime | depth 26 + 22 | 4.3 M | 663 (base 438) | 1,421 | 34 |
-| Full, 2^20, three streams, at most weekly | | 4.3 M | 879 to 913 | 1,880 to 1,960 | 5 |
-| One batch for 14 days, accounts (max-fill 0.9 / 0.5) | depth 26 / 27 | | 346 / 692 | | 1 |
-| One batch for 14 days, full | depth 28 | | 1,383 | | 1 |
+| Accounts, generation 2^18 (36 d), batches by lifetime | depth 24 | 1.8 M | **183** (base 95) | 392 | 22 |
+| Accounts, generation 2^20 (146 d), batches by lifetime | depth 24 | 1.6 M | 210 (base 88) | 450 | 22 |
+| Accounts, 2^20, three streams, new batch at most weekly | depth 24 | 1.6 M | 286 | 613 | 4 |
+| Accounts, 2^16 (9 d), batches by lifetime | depth 24 | 2.5 M | 190 (base 119) | 408 | 22 |
+| Full, base 45 M, 2^20, batches by lifetime | depth 26 | 4.2 M | **654** (base 377) | 1,401 | 22 |
+| Full, base 55 M, 2^20, batches by lifetime | depth 27 | 4.2 M | 1,041 (base 763) | 2,230 | 22 |
+| Full, base 55 M, `--two-batches` (26 + 22) | | 4.2 M | 649 | 1,391 | 26 |
+| Full, 2^20, three streams, at most weekly | | 4.2 M | 863 to 1,248 | 1,850 to 2,670 | 5 |
+| One batch for 14 days, accounts (90 % / half full) | depth 26 / 27 | | 346 / 692 | | 1 |
+| One batch for 14 days, full (90 % / half full) | depth 27 / 28 | | 692 / 1,383 | | 1 |
 
 ### Writes
 
@@ -222,29 +245,33 @@ distinct accounts grow as about `494 · n^0.84`:
 
 | Level | Blocks | Chunks, accounts | Chunks, full | Needed for |
 |---|---|---|---|---|
-| 0 | 1 | 28 | 60 | minutes |
-| 5 | 32 | 491 | 1,174 | minutes |
-| 13 | 8,192 | 40,092 | 128,113 | 1.2 days |
-| 16 | 65,536 | 193,815 | 735,906 | 9 days |
-| 19 | 524,288 | 915,981 | 4,234,975 | 73 days |
+| 0 | 1 | 27 | 58 | a day |
+| 5 | 32 | 480 | 1,144 | a day |
+| 13 | 8,192 | 39,119 | 125,020 | 2.2 days |
+| 16 | 65,536 | 190,000 | 721,412 | 10.3 days |
+| 19 | 524,288 | 897,936 | 4,151,535 | 75 days |
+
+("Needed for" includes the day readers keep a version, *Purging*.)
 
 Every level writes each block's changes once, shrunk by how much they repeat, so the 20
-levels write about 7.6 times what level 0 writes: 1.54 M chunks a day for the account
-slices, plus 29,000 for version records and crowns and 65,000 for the base's share (2^20).
-state-on-swarm.md assumed that a block is rewritten in about half the levels (3.3 times
-the leaves), and its own shrink assumptions add up to about 7.8 times; that is why its
-2.6 M a day is low for full state. Hash entries are about two thirds of an account slice:
+levels together write about 7.8 times what level 0 writes (the merges, levels 1 up, 6.8
+times): 1.51 M chunks a day for the account slices, plus 29,000 for version records and
+crowns and 65,000 for the base's share (2^20). state-on-swarm.md took the merges to add
+3.3 times the leaves, assuming a block is rewritten in about half the levels; its own
+shrink assumptions add up to the same 7.8 times as this model, which is why its 2.6 M a
+day is low for full state. Hash entries are about two thirds of an account slice:
 a changed account changes one node at each of depths 3 to 6, 35 bytes each, against its
 50-byte leaf entry.
 
 ### Where the cost sits
 
-- **The base is half of it or more.** Accounts: depth 24 (16.8 M slots for 9.4 M chunks,
+- **The base is about half of it.** Accounts: depth 24 (16.8 M slots for 9.4 M chunks,
   sized from the staged base at 90 % fill), about 90 xBZZ per 14 days. Full state: storage
   is four fifths of the base.
-- **The small slices** (levels 0 to 13, 1.45 M chunks a day) are most of the writes but
-  live under two days: about 50 xBZZ per 14 days on a stream of depth-22 batches.
-- **The large slices** are few but live long: level 19 is about 0.9 M chunks held 73 days.
+- **The small slices** (levels 0 to 13, 1.41 M chunks a day) are most of the writes but
+  are needed at most 2.2 days: about 55 xBZZ per 14 days on a stream of depth-22 batches.
+- **The large slices** are few but live long: level 19 is about 0.9 M chunks held 75 days,
+  on a whole-depth batch about twice its size.
 - **The generation length matters little** from 2^18 up; at 2^16 the base is rewritten
   every 9 days, which costs more than the large slices it saves.
 
@@ -252,36 +279,42 @@ a changed account changes one node at each of depths 3 to 6, 35 bytes each, agai
 
 Already in the figures above:
 
-1. **Batches by lifetime** instead of one batch for everything: 170 to 190 instead of 346
-   to 692 xBZZ per 14 days for accounts.
+1. **Batches by lifetime** instead of one batch for everything: 183 to 210 instead of 346
+   to 692 xBZZ per 14 days for accounts, and stale data purged within days.
 2. **The base sized from its staged chunks** at 90 % fill (`ethswarm stamps plan
    --max-fill 0.9`) instead of the half-full default: depth 24 instead of 25 for accounts,
    half the base's cost. Its chunks are known before the batch is bought, so the margin is
-   not needed. A large base may take two batches (the sink stamping each chunk on the
-   first with room in its bucket): 55 M chunks on depths 26 and 22 instead of 27.
+   not needed.
 3. **One crown per version**, not per slice.
-4. **Sections cut into `m` key ranges**, not `2^b`, so a section is not rounded up to a
-   power of two.
+4. **Sections cut into `m` ranges**, not `2^b`, so a section is not rounded up to a power
+   of two.
 
 Further, each with its trade:
 
-5. **Accounts first.** Storage is about 80 % of a full base and more than half of the
+5. **A base or large slice on two batches** (`--two-batches`): the sink would stamp each
+   chunk on the first batch with room in its bucket, which it cannot today (lower batches
+   are chosen by lifetime, and a full batch stops the upload). A 55 M full base then takes
+   depths 26 and 22 instead of 27: about 390 xBZZ per 14 days less; for accounts about 20
+   less, on the large slices.
+
+6. **Accounts first.** Storage is about 80 % of a full base and more than half of the
    writes. The explorer needs balances, nonces and code hashes only
    (explorer-state-options.md, *Storage*).
-6. **No code**, or code on its own long batch: found by its hash, written once, never
+7. **No code**, or code on its own long batch: found by its hash, written once, never
    stale. 7 M chunks, a depth-24 batch at 90 % fill, about 87 xBZZ per 14 days; in the
    full-state figures it is part of the base.
-7. **Merge fanout 4** instead of 2: the slices write 0.82 M chunks a day instead of 1.54 M,
+8. **Merge fanout 4** instead of 2: the slices write 0.80 M chunks a day instead of 1.51 M,
    and a cover has up to 30 slices instead of 20 (about 15 on average): a cold read of
    about 80 chunks. Most of the saving is on the cheap small slices.
 
 Small, and against the ask: a version per epoch instead of per block drops levels 0 to 4,
-about half of the slices' chunks (0.8 M of 1.54 M a day for accounts), but those live
-minutes, so it saves about 25 xBZZ per 14 days, and loses the head versions.
+about half of the slices' chunks (0.79 M of 1.51 M a day for accounts), but those are on
+the short-lived stream, so it saves about 25 xBZZ per 14 days, and loses the head
+versions.
 
 ## Open questions
 
-- **Throughput for full state:** 4.3 M chunks a day is 50 a second, above the 45 measured
+- **Throughput for full state:** 4.2 M chunks a day is 49 a second, above the 45 measured
   on one node in M0, and the full base takes 12 to 14 days to upload at that rate. It needs
   a second uploading node or a faster one, measured before full state is planned.
 - **Storage tries** are not specified (state-on-swarm.md, *Open questions*), so the full
@@ -297,12 +330,13 @@ minutes, so it saves about 25 xBZZ per 14 days, and loses the head versions.
 
 ## Owner decisions
 
-1. **Scope:** accounts only (recommended: about 170 to 285 xBZZ per 14 days) or full state
-   (630 to 910, and a second upload node).
+1. **Scope:** accounts only (recommended: about 185 to 285 xBZZ per 14 days) or full state
+   (650 to 1,250, and a second upload node).
 2. **Generation length:** 2^18 blocks, about 36 days (recommended, the cheapest), or 2^20.
-3. **Batches:** by lifetime (about 30 purchases per 14 days) or three streams at most
-   weekly (4 purchases, about 100 xBZZ per 14 days more for accounts); and whether a publisher may buy
-   within a budget the owner sets (a rule change to `.claude/agent/postage.md`).
+3. **Batches:** by lifetime (about 22 purchases per 14 days) or three streams at most
+   weekly (4 purchases, about 75 xBZZ per 14 days more for accounts); and whether a
+   publisher may buy within a budget the owner sets (a rule change to
+   `.claude/agent/postage.md`).
 4. **Head ordering:** state1 versions gate the optimistic record (recommended: no probing,
    the head view about a second later), or a `state1:ready:<s>` record per slot.
 5. **Merge fanout:** 2 (recommended) or 4.
