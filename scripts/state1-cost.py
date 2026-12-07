@@ -261,14 +261,14 @@ def three_streams(gen_bits, storage, base_chunks, min_fill_days, price, nodes=1)
     groups = [[FINAL_LAG_BLOCKS / BLOCKS_PER_DAY + READ_GRACE_DAYS,
                PER_BLOCK_FIXED * BLOCKS_PER_DAY], [0, 0.0], [0, 0.0]]
     for k in range(gen_bits + 1):
-        g = groups[0] if k <= 13 else groups[1] if k <= 16 else groups[2]
+        g = groups[0] if k <= SHORT_TOP else groups[1] if k <= 16 else groups[2]
         if k == gen_bits:
             g = groups[2]
             g[1] += slice_chunks(k, storage) / gen_days
             g[0] = max(g[0], rt.top_need())
             continue
         g[1] += BLOCKS_PER_DAY / 2**k * slice_chunks(k, storage)
-        g[0] = max(g[0], rt.life_of(k) + (rt.upload_days(k) if k > 13 else 0))
+        g[0] = max(g[0], rt.life_of(k) + (rt.upload_days(k) if k > SHORT_TOP else 0))
     slots, buys = 0.0, 0.0
     for life, per_day in groups:
         if per_day:
