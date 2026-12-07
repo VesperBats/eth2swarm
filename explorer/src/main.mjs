@@ -742,6 +742,8 @@ function fields(pairs) {
  * each once it scrolls into view (the owner's request, 2026-12-07: a row never looked at
  * costs no block read). Without IntersectionObserver every row is checked.
  */
+let rowObserver = null; // the address page's IntersectionObserver (`verifyRows`)
+
 function verifyRows(address, rows) {
   const due = []; // rows in view, not checked yet, in page order
   const done = new Set();
@@ -787,11 +789,13 @@ function verifyRows(address, rows) {
         seen.unobserve(en.target);
         want(byTr.get(en.target));
       }
+      // Every row wanted, or the page left: nothing more to watch.
+      if (done.size === rows.length || !rows[0]?.tr.isConnected) seen.disconnect();
     }, { rootMargin: '200px 0px' }); // a little ahead of the scroll
-    for (const x of rows) {
-      x.status.textContent = 'checked once shown';
-      seen.observe(x.tr);
-    }
+    for (const x of rows) seen.observe(x.tr);
+    // One address page at a time: the last one's observer goes with it.
+    rowObserver?.disconnect();
+    rowObserver = seen;
   }, 0);
 }
 
@@ -932,13 +936,14 @@ const pages = {
       out.push(h('p', {}, a.entries.length ? 'No transaction on this page of its appearances; see every appearance, or older ones.' : r.before ? 'No older appearance.' : 'No appearance in this explorer\'s window.'));
     } else {
       // Step 2 of the plan: the index's claims at once; step 3: checked against their
-      // blocks in the background, newest first, at most 4 blocks at a time.
+      // blocks in the background, in page order as each scrolls into view, at most 4
+      // blocks at a time (`verifyRows`).
       const rows = shown.map((e) => {
         const item = h('td', {}, e.slot === 0 ? 'the block' : `transaction ${e.slot - 1}`);
         const status = h('td', {},
           e.state === 'above' ? "the index's claim: newer than the light client's verified block"
             : e.state === 'outside' ? `the index's claim: before this explorer's blocks start (${count(a.blocksFirst)})`
-              : 'checking…');
+              : typeof IntersectionObserver === 'function' ? 'checked once shown' : 'checking…');
         return { e, item, status, tr: h('tr', {}, h('td', {}, blockLink(e.block)), item, h('td', {}, roleNames(e.roles)), status) };
       });
       out.push(table(['Block', 'Where', 'Roles', 'Checked'], rows.map((x) => x.tr)));
