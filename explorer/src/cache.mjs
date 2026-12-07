@@ -102,26 +102,39 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
     };
     c.onerror = () => reject(c.error);
   });
+  // Eviction, least recently used first: `want` is the most any caller asked to free; a
+  // call made while one runs is served by a further pass once it ends.
+  let want = 0;
   let evicting = null;
-  // Frees at least `need` bytes, least recently used first.
+  const pass = async (need) => {
+    const tx = db.transaction([DATA, META], 'readwrite');
+    const data = tx.objectStore(DATA);
+    const c = tx.objectStore(META).index('at').openCursor();
+    let freed = 0;
+    c.onsuccess = () => {
+      const cur = c.result;
+      if (!cur || freed >= need) return;
+      data.delete(cur.primaryKey);
+      cur.delete();
+      freed += cur.value.size;
+      cur.continue();
+    };
+    await done(tx);
+    // Counted once the deletes are committed: an aborted pass freed nothing.
+    total = Math.max(0, total - freed);
+  };
   const evict = (need) => {
+    want = Math.max(want, need);
     evicting ??= (async () => {
-      const tx = db.transaction([DATA, META], 'readwrite');
-      const data = tx.objectStore(DATA);
-      const c = tx.objectStore(META).index('at').openCursor();
-      let freed = 0;
-      c.onsuccess = () => {
-        const cur = c.result;
-        if (!cur || freed >= need) return;
-        data.delete(cur.primaryKey);
-        cur.delete();
-        freed += cur.value.size;
-        total = Math.max(0, total - cur.value.size);
-        cur.continue();
-      };
-      await done(tx);
+      while (want > 0) {
+        const need = want;
+        want = 0;
+        await pass(need);
+      }
     })()
-      .catch(() => {})
+      .catch(() => {
+        want = 0;
+      })
       .finally(() => {
         evicting = null;
       });
@@ -145,6 +158,8 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
       }
     },
     async put(key, value) {
+      // One answer that would push out nearly everything else is not kept.
+      if (value.length > max * 0.5) return;
       try {
         const tx = db.transaction([DATA, META], 'readwrite');
         const meta = tx.objectStore(META);
@@ -155,10 +170,11 @@ export async function indexedDbCache(idb = globalThis.indexedDB, { max = CACHE_B
         await done(tx);
         total += value.length;
         if (total > max) await evict(total - max * 0.9);
-      } catch {
-        // Refused, most likely full (a quota below `max`, or other tabs' writes this tab
-        // did not count): not kept, and a tenth of `max` is freed for the next ones.
-        await evict(max / 10);
+      } catch (e) {
+        // Refused for space (a quota below `max`, or other tabs' writes this tab did not
+        // count): not kept, and a tenth of `max` is freed for the next ones. Any other
+        // failure (a closed connection, an abort) only loses this entry.
+        if (e?.name === 'QuotaExceededError') await evict(max / 10);
       }
     },
   };

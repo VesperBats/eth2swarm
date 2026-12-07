@@ -144,3 +144,132 @@ test('memory cache: least recently used out first, within its bytes', async () =
   await t.put('y', new Uint8Array(1));
   assert.ok(await back.get('y'));
 });
+
+// Just enough of IndexedDB for indexedDbCache: one database, object stores with an `at`
+// index, transactions that commit after their requests settle, a quota on committed bytes,
+// and an open that can be blocked.
+function fakeIdb({ quota = Infinity, blocked = false } = {}) {
+  const stores = new Map(); // name -> Map(key -> value)
+  const fire = (target, name, extra = {}) => queueMicrotask(() => {
+    Object.assign(target, extra);
+    target[`on${name}`]?.({ target });
+  });
+  const size = () => [...(stores.get('data') ?? new Map()).values()].reduce((n, v) => n + v.length, 0);
+  const db = {
+    createObjectStore(name) {
+      stores.set(name, new Map());
+      return { createIndex() {} };
+    },
+    close() {},
+    transaction(names) {
+      const tx = { pending: 0, writes: [], error: null };
+      const settle = () => {
+        if (tx.pending > 0) return;
+        setTimeout(() => {
+          if (tx.pending > 0) return;
+          // Commit: the writes apply together, or the quota aborts them all.
+          const before = new Map([...stores].map(([n, m]) => [n, new Map(m)]));
+          for (const w of tx.writes) w();
+          if (size() > quota) {
+            for (const [n, m] of before) stores.set(n, m);
+            tx.error = Object.assign(new Error('quota'), { name: 'QuotaExceededError' });
+            tx.onabort?.();
+          } else tx.oncomplete?.();
+        }, 0);
+      };
+      const req = (f) => {
+        const r = {};
+        tx.pending++;
+        queueMicrotask(() => {
+          r.result = f();
+          r.onsuccess?.();
+          tx.pending--;
+          settle();
+        });
+        return r;
+      };
+      tx.objectStore = (name) => {
+        const m = stores.get(name);
+        return {
+          get: (k) => req(() => (tx.writes.length ? undefined : m.get(k))),
+          put: (v, k) => {
+            tx.writes.push(() => m.set(k, v));
+            settle();
+          },
+          delete: (k) => tx.writes.push(() => m.delete(k)),
+          openCursor: () => cursor(m, [...m.keys()]),
+          index: () => ({ openCursor: () => cursor(m, [...m.keys()].sort((a, b) => m.get(a).at - m.get(b).at)) }),
+        };
+      };
+      const cursor = (m, keys) => {
+        const r = {};
+        let i = 0;
+        tx.pending++;
+        const step = () => queueMicrotask(() => {
+          if (i >= keys.length) {
+            r.result = null;
+            r.onsuccess?.();
+            tx.pending--;
+            return settle();
+          }
+          const k = keys[i++];
+          r.result = { primaryKey: k, value: m.get(k), continue: step, delete: () => tx.writes.push(() => m.delete(k)) };
+          let moved = false;
+          r.result.continue = () => {
+            moved = true;
+            step();
+          };
+          r.onsuccess?.();
+          if (!moved) {
+            tx.pending--;
+            settle();
+          }
+        });
+        step();
+        return r;
+      };
+      settle();
+      return tx;
+    },
+  };
+  return {
+    stores,
+    open() {
+      const r = {};
+      queueMicrotask(() => {
+        if (blocked) return r.onblocked?.();
+        r.result = db;
+        if (!stores.size) r.onupgradeneeded?.();
+        r.onsuccess?.();
+      });
+      return r;
+    },
+  };
+}
+
+test('IndexedDB cache: kept across opens, least recently used out, room made when full', async () => {
+  const { indexedDbCache } = await import('../src/cache.mjs');
+  let t = 0;
+  const idb = fakeIdb();
+  const a = await indexedDbCache(idb, { max: 100, now: () => t++ });
+  for (const k of ['a', 'b', 'c', 'd']) await a.put(k, new Uint8Array(30));
+  // 120 > 100: freed down to 90 at most, oldest first.
+  assert.equal(await a.get('a'), undefined);
+  assert.ok(await a.get('d'));
+  const b = await indexedDbCache(idb, { max: 100, now: () => t++ });
+  assert.ok(await b.get('d'), 'kept for the next visit');
+  await b.put('big', new Uint8Array(60));
+  assert.equal(await b.get('big'), undefined, 'over half the cache: not kept');
+
+  // A quota below `max`: the refused put makes room, and the next one is kept.
+  const q = fakeIdb({ quota: 70 });
+  const c = await indexedDbCache(q, { max: 1000, now: () => t++ });
+  await c.put('x', new Uint8Array(40));
+  await c.put('y', new Uint8Array(40));
+  assert.equal(await c.get('y'), undefined);
+  await c.put('y', new Uint8Array(40));
+  assert.ok(await c.get('y'));
+  assert.equal(await c.get('x'), undefined);
+
+  await assert.rejects(indexedDbCache(fakeIdb({ blocked: true })), /held by another tab/);
+});
