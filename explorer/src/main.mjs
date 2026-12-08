@@ -629,7 +629,8 @@ function walletLine() {
     return h('p', {}, `Wallet: ${w.name}, account ${short(w.account, 4)} on Gnosis Chain`,
       w.balance !== null ? `, ${bzz(w.balance)}.` : '.',
       ' A top-up is paid by this account in xBZZ: the wallet shows each transaction, and nothing is sent without your confirmation there. Anyone can top up any batch; the xBZZ goes into the batch, to no one. ',
-      h('button', { onclick: guarded(disconnectWallet, f.walletMsg), disabled: !!(f.busy || f.disconnecting) }, f.disconnecting ? 'Disconnecting…' : 'Disconnect'));
+      h('button', { onclick: guarded(disconnectWallet, f.walletMsg), disabled: !!(f.busy || f.disconnecting) }, f.disconnecting ? 'Disconnecting…' : 'Disconnect'),
+      f.otherLeft ? h('span', { class: 'warn' }, ` ${f.otherLeft}`) : null);
   }
   return h('p', {}, 'Anyone holding xBZZ on Gnosis Chain can top up a batch from their own wallet (MetaMask, Rabby, Freedom Browser). ',
     h('button', { onclick: guarded(connectWallet, f.walletMsg) }, 'Connect a wallet'), ' ', f.walletMsg);
@@ -653,7 +654,7 @@ async function disconnectWallet() {
     f.disconnecting = false;
     if (f.wallet === w) f.wallet = null;
     dropDisconnectHint();
-    f.walletMsg.textContent = done ? 'Disconnected.' : `Forgotten here. ${LEFT_CONNECTED}`;
+    f.walletMsg.textContent = `${done ? 'Disconnected.' : `Forgotten here. ${LEFT_CONNECTED}`}${takeOtherLeft()}`;
     drawFunding();
   }
 }
@@ -674,24 +675,27 @@ async function connectWallet() {
   await useWallet(found[0]);
 }
 
+// The connect waiting for each wallet, shared by every click on it, as for Freedom's
+// (`connecting`): a wallet refuses a second account request while its window is open.
+const pendingConnects = new Map();
+
 async function useWallet(w) {
   const f = app.funding;
-  // The newest connect wins: an older one answered later (a wallet window left open, then
-  // answered) is not used, nor one that ends while a wallet is connected, so it cannot
-  // replace the wallet a top-up runs with. Not a disabled button: a wallet that never
-  // answers would leave it disabled for good.
-  const gen = (f.connectGen = (f.connectGen ?? 0) + 1);
+  if (f.wallet?.provider === w.provider) return;
   f.walletMsg.textContent = `Asking ${w.name} for an account on Gnosis Chain…`;
-  let account;
-  try {
-    account = await connectAccount(w.provider);
-  } catch (e) {
-    if (gen !== f.connectGen) return; // an older connect's failure: the newer one speaks
-    throw e;
+  let pending = pendingConnects.get(w.provider);
+  if (!pending) {
+    pending = connectAccount(w.provider).finally(() => pendingConnects.delete(w.provider));
+    pendingConnects.set(w.provider, pending);
   }
-  if (gen !== f.connectGen || f.wallet) {
-    if (!f.wallet || f.wallet.provider !== w.provider) {
-      f.walletMsg.textContent = `${w.name} answered an earlier connect, which is not used. ${LEFT_CONNECTED}`;
+  const account = await pending;
+  // Another wallet connected first (two windows open, the other answered first): this one
+  // is not used, so it cannot replace the wallet a top-up runs with, and the page says it
+  // may list the site, shown beside the connected wallet until that one goes.
+  if (f.wallet) {
+    if (f.wallet.provider !== w.provider) {
+      f.otherLeft = `${w.name} answered after ${f.wallet.name} was connected and is not used. ${LEFT_CONNECTED}`;
+      drawFunding();
     }
     return;
   }
@@ -731,6 +735,16 @@ function forgetChanged(gone) {
   f.walletMsg.textContent = gone
     ? 'The wallet gave no account (locked, or it ended the connection): connect again to top up. If it is only locked, it still lists this site as connected.'
     : `The wallet changed account or chain: connect again to top up. ${LEFT_CONNECTED}`;
+  f.walletMsg.textContent += takeOtherLeft();
+}
+
+// The note on another wallet left connected, once the connected one goes: kept in the
+// message that says so, then cleared.
+function takeOtherLeft() {
+  const f = app.funding;
+  const note = f.otherLeft ? ` ${f.otherLeft}` : '';
+  f.otherLeft = null;
+  return note;
 }
 
 // Once no wallet is connected here, a top-up's message no longer points to its Disconnect.
