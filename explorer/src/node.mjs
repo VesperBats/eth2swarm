@@ -30,7 +30,9 @@ function routedPath(location) {
 export function pageNode(location) {
   // At the root or under Bee's own `/v1`: below a proxy's prefix the Bee API is not at
   // the bare origin.
-  if (!/^\/(v1\/)?bzz\//.test(routedPath(location))) return null;
+  // The raw path: the decoded one counts for `sharedOrigin`, where taking too much is the
+  // safe side, but a node is probed here only where its route is plain.
+  if (!/^\/(v1\/)?bzz\//.test(String(location?.pathname ?? ''))) return null;
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return null;
   return location.origin;
 }
