@@ -245,17 +245,23 @@ const POSTAGE_ERRORS = {
   '0xd5fd03fc': 'DepthNotIncreasing',
 };
 
-// Text from a wallet, a node or a contract, shown as data: no control, format (invisible:
-// a zero-width space, a bidi override, a tag that can hide text) or line separator
-// characters, each a space and a soft hyphen none, but the joiners (U+200C, U+200D) and the
-// marks Arabic, Syriac and Kaithi write numbers with. Tags are spaces even in a flag (a
-// flag of England shows as a black one): any run of them can spell hidden text.
-// Variation selectors past the one a character takes, and the Hangul fillers, render blank
-// too (they can smuggle text as well): spaces.
-const plain = (t) => String(t).replace(/\u00ad/g, '')
-  .replace(/([\ufe00-\ufe0f\u{E0100}-\u{E01EF}])[\ufe00-\ufe0f\u{E0100}-\u{E01EF}]+/gu, '$1 ')
-  .replace(/[\u115f\u1160\u3164\uffa0]/g, ' ')
-  .replace(/(?![\u200c\u200d\u0600-\u0605\u0890\u0891\u06dd\u070f\u08e2\u{110BD}\u{110CD}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ');
+// Text from a wallet, a node or a contract, shown as data: nothing in it may render blank
+// and so carry text a reader does not see. Each of these is a space: control, format and
+// line separator characters (a line break, a bidi override, a zero-width space, a tag, also
+// in a flag: a flag of England shows as a black one), except the marks Arabic, Syriac and
+// Kaithi write numbers with; a joiner (U+200C, U+200D) not between two visible characters
+// or in a run; a variation selector not right after a symbol or a digit (an emoji's
+// U+FE0E or U+FE0F), and every supplementary one; the Mongolian variation selectors, the
+// combining grapheme joiner, Khmer's inherent vowels and the Hangul fillers that stand
+// alone; combining marks past four on one character. A soft hyphen goes.
+const NUMBER_MARKS = '\\u0600-\\u0605\\u0890\\u0891\\u06dd\\u070f\\u08e2\\u{110BD}\\u{110CD}';
+const VISIBLE = '\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}';
+const plain = (t) => String(t).replace(/­/g, '')
+  .replace(/[\u{E0100}-\u{E01EF}᠋-᠏͏឴឵ㅤﾠ]/gu, ' ')
+  .replace(/(?<![\p{S}\p{N}#*])[︎️]|[︀-︍]/gu, ' ')
+  .replace(new RegExp(`(?<![${VISIBLE}])[\\u200c\\u200d]|[\\u200c\\u200d](?![${VISIBLE}])`, 'gu'), ' ')
+  .replace(/(\p{M}{4})\p{M}+/gu, '$1 ')
+  .replace(new RegExp(`(?![\\u200c\\u200d${NUMBER_MARKS}])[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]`, 'gu'), ' ');
 /** A wallet's or a node's words for the page: plain (see above) and at most `n` code points. */
 export const shownAsData = (t, n = 400) => cut(plain(t), n);
 // `t` cut to at most `n` code points (never half a surrogate pair), with an ellipsis; a
@@ -264,10 +270,14 @@ const cut = (t, n) => {
   const c = Array.from(t);
   if (c.length <= n) return t;
   const kept = c.slice(0, n - 1);
-  while (kept.length && /[\u200c\u200d\u0600-\u0605\u0890\u0891\u06dd\u070f\u08e2\u{110BD}\u{110CD}]/u.test(kept.at(-1))) kept.pop();
-  let ri = 0;
-  for (let i = kept.length - 1; i >= 0 && /\p{RI}/u.test(kept[i]); i--) ri++;
-  if (ri % 2) kept.pop();
+  const dangling = new RegExp(`[\\u200c\\u200d${NUMBER_MARKS}]`, 'u');
+  for (let changed = true; changed;) {
+    changed = false;
+    while (kept.length && dangling.test(kept.at(-1))) { kept.pop(); changed = true; }
+    let ri = 0;
+    for (let i = kept.length - 1; i >= 0 && /\p{RI}/u.test(kept[i]); i--) ri++;
+    if (ri % 2) { kept.pop(); changed = true; }
+  }
   return `${kept.join('')}…`;
 };
 

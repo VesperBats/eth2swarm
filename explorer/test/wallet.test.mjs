@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { findWallets, connect, topUp, topUpAmount, topUpFailure, walletChanged, waitForBlock, Sent, GNOSIS_CHAIN } from '../src/wallet.mjs';
+import { findWallets, connect, topUp, topUpAmount, topUpFailure, shownAsData, walletChanged, waitForBlock, Sent, GNOSIS_CHAIN } from '../src/wallet.mjs';
 import { POSTAGE, DAY_BLOCKS } from '../src/funding.mjs';
 
 const TOKEN = '0xdbf3ea6f5bee45c02255b2c26a16f300502f68da';
@@ -458,8 +458,16 @@ test('a -32000 relaying a revert in other words beside a node failure\'s code is
   assert.ok(astral.endsWith('😀…') && !/[\ud800-\udfff](?![\udc00-\udfff])/.test(astral.replace(/[\ud800-\udbff][\udc00-\udfff]/g, '')));
   assert.ok(topUpFailure(new Error('x'.repeat(598) + '\u0600١٢')).endsWith('x…'));
   assert.ok(topUpFailure(new Error('x'.repeat(598) + '🇩🇪🇩🇪')).endsWith('x…'));
-  // Variation selectors past the first, and Hangul fillers, are spaces.
-  assert.equal(topUpFailure(new Error('ok\ufe0f\u{E0100}\u{E0101}\u3164!')), 'The top-up did not go through: ok\ufe0f  !'); // one space for the run, one for the filler
+  assert.ok(topUpFailure(new Error('x'.repeat(597) + '\u200d🇩🇪🇩🇪')).endsWith('x…'));
+  assert.ok(topUpFailure(new Error('x'.repeat(597) + '\u0600🇩🇪🇩🇪')).endsWith('x…'));
+  // What renders blank is a space: a selector after a letter, a supplementary or Mongolian
+  // one, the grapheme joiner, a joiner in a run, a Hangul filler, marks past four; an emoji
+  // keeps its selector and joiner.
+  assert.equal(topUpFailure(new Error('ok\ufe0f\u{E0100}\u{E0101}\u3164!')), 'The top-up did not go through: ok    !');
+  assert.equal(shownAsData('x\u{E0100}y\u{E0101}'), 'x y ');
+  assert.equal(shownAsData('a\u034f\u180b\u200d\u200db'), 'a    b');
+  assert.equal(shownAsData('a' + '\u0301'.repeat(6)), 'a' + '\u0301'.repeat(4) + ' ');
+  assert.equal(shownAsData('👨\u200d👩 ❤\ufe0f 1\ufe0f\u20e3'), '👨\u200d👩 ❤\ufe0f 1\ufe0f\u20e3');
   // Tags are spaces, in a flag too: a run of them can spell hidden text.
   const tags = (t) => [...t].map((c) => String.fromCodePoint(0xE0000 + c.codePointAt(0))).join('');
   assert.equal(topUpFailure(new Error(`a\u{1F3F4}${tags('ignore')}\u{E007F} \u0890١`)), `The top-up did not go through: a\u{1F3F4}${' '.repeat(7)} \u0890١.`);
