@@ -629,8 +629,7 @@ function walletLine() {
     return h('p', {}, `Wallet: ${w.name}, account ${short(w.account, 4)} on Gnosis Chain`,
       w.balance !== null ? `, ${bzz(w.balance)}.` : '.',
       ' A top-up is paid by this account in xBZZ: the wallet shows each transaction, and nothing is sent without your confirmation there. Anyone can top up any batch; the xBZZ goes into the batch, to no one. ',
-      h('button', { onclick: guarded(disconnectWallet, f.walletMsg), disabled: !!(f.busy || f.disconnecting) }, f.disconnecting ? 'Disconnecting…' : 'Disconnect'),
-      ' ', f.walletMsg);
+      h('button', { onclick: guarded(disconnectWallet, f.walletMsg), disabled: !!(f.busy || f.disconnecting) }, f.disconnecting ? 'Disconnecting…' : 'Disconnect'));
   }
   return h('p', {}, 'Anyone holding xBZZ on Gnosis Chain can top up a batch from their own wallet (MetaMask, Rabby, Freedom Browser). ',
     h('button', { onclick: guarded(connectWallet, f.walletMsg) }, 'Connect a wallet'), ' ', f.walletMsg);
@@ -678,15 +677,12 @@ async function connectWallet() {
 async function useWallet(w) {
   const f = app.funding;
   f.walletMsg.textContent = `Asking ${w.name} for an account on Gnosis Chain…`;
-  if (f.wallet) return;
   const account = await connectAccount(w.provider);
   // A connect answered while a wallet is connected, or during a disconnect (two windows
-  // open, one answered late) is not used: it would replace the wallet a top-up runs with,
-  // or one being disconnected. (Concurrent connects are for the sequence's follow-up.)
-  if (f.wallet || f.disconnecting) {
-    if (f.wallet?.provider !== w.provider) f.walletMsg.textContent = `${w.name} answered a connect that is not used. ${LEFT_CONNECTED}`;
-    return;
-  }
+  // open, one answered late), is not used: it would replace the wallet a top-up runs with,
+  // or one being disconnected. Concurrent connects, and what the page says of them, are
+  // for the follow-up that gives this sequence its tests.
+  if (f.wallet || f.disconnecting) return;
   f.wallet = { ...w, account, balance: null };
   f.walletMsg.textContent = '';
   drawFunding(); // shown at once; its balance follows
