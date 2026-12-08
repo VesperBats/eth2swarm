@@ -543,6 +543,9 @@ function rpcChoice() {
     f.rpc = url;
     f.rpcDraft = null;
     f.read = null;
+    // The table goes, and with it "Connect a wallet": a chooser or a connect's message from
+    // it goes too (a connect still running stops before it asks the wallet, useWallet).
+    if (!f.wallet) f.walletMsg.textContent = '';
     f.asked = true;
     f.choosing = false;
     refreshFunding();
@@ -606,8 +609,10 @@ function drawFunding() {
   // disconnect's or a change's outcome, a connect running or its error), without "Connect a
   // wallet" or the chooser: with no batch listed there is nothing to top up yet, and a
   // connect would leave the wallet connected for nothing. Both come back with the table.
-  if (!f.read && f.wallet) out.push(walletLine());
-  else if (!f.read && f.walletMsg.textContent && !f.walletMsg.querySelector('button') && !sharedOrigin(location)) out.push(h('p', {}, f.walletMsg));
+  // The chooser is cleared when the table goes (rpcChoice); f.asked: nothing of this before
+  // the visitor chose to read.
+  if (!f.read && f.asked && f.wallet) out.push(walletLine());
+  else if (!f.read && f.asked && f.walletMsg.textContent && !sharedOrigin(location)) out.push(h('p', {}, f.walletMsg));
   if (f.error) {
     out.push(h('p', { class: 'warn' }, `Funding status unavailable: ${f.error}${/[.!?…]$/.test(f.error) ? '' : '.'} `, refresh()));
   }
@@ -670,6 +675,7 @@ async function connectWallet() {
   f.walletMsg.textContent = 'Looking for a browser wallet…';
   const found = await findWallets(window);
   if (f.wallet || f.disconnecting) return; // connected meanwhile, by an earlier click
+  if (!f.read) return; // the table went meanwhile (another RPC chosen): nothing to top up
   if (!found.length) {
     f.walletMsg.textContent = 'No browser wallet found on this page: install MetaMask or Rabby, or open the explorer in Freedom Browser with its wallet on.';
     return;
@@ -685,6 +691,7 @@ async function connectWallet() {
 async function useWallet(w) {
   const f = app.funding;
   if (f.wallet || f.disconnecting) return; // a click from before a wallet was connected, or during its disconnect
+  if (!f.read) return; // no table (another RPC chosen since): nothing to top up, so not asked
   f.walletMsg.textContent = `Asking ${w.name} for an account on Gnosis Chain…`;
   const account = await connectAccount(w.provider);
   // A connect answered while a wallet is connected, or during a disconnect (two windows
