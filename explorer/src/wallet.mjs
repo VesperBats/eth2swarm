@@ -68,11 +68,11 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
     const d = e?.detail;
     if (!d?.provider?.request || seen.has(d.info?.uuid ?? d.provider)) return;
     seen.add(d.info?.uuid ?? d.provider);
-    // The wallet's words, as data (plain caps its input). A label needs none of what shows
-    // as nothing (default-ignorable, unassigned and private-use code points, the number
-    // marks): those go, then runs of spaces are made one before the cut; a name with
-    // nothing visible left reads as any wallet.
-    const name = cut(plain(String(d.info?.name ?? '')).replace(HIDDEN, '').replace(/\s+/g, ' ').trim(), 40);
+    // The wallet's words, as data (plain caps its input and keeps the joiners, selectors
+    // and number marks scripts and emoji need). Other default-ignorable and private-use
+    // code points show as nothing and go; then runs of spaces are made one before the cut;
+    // a name with nothing visible left reads as any wallet.
+    const name = cut(plain(String(d.info?.name ?? '')).replace(HIDDEN, (c) => (KEPT.test(c) ? c : '')).replace(/\s+/g, ' ').trim(), 40);
     found.push({ name: BLANK.test(name) ? 'Browser wallet' : name, provider: d.provider });
   };
   win.addEventListener('eip6963:announceProvider', on);
@@ -122,11 +122,15 @@ async function toGnosis(provider) {
   if ((await ask(provider, { method: 'eth_chainId' }))?.toLowerCase() !== GNOSIS_CHAIN.chainId) throw new Error('the wallet is not on Gnosis Chain');
 }
 
-// In a wallet's name: what shows as nothing, taken out (see `findWallets`).
-const HIDDEN = /[\p{DI}\p{Cn}\p{Co}\u0600-\u0605\u0890\u0891\u06dd\u070f\u08e2\u{110BD}\u{110CD}]/gu;
-// A name that then still shows nothing: spaces, marks, the blank letters (Hangul fillers,
-// a blank Braille pattern) and ellipses (the mark of a cut).
-const BLANK = /^[\s\p{M}\u115f\u1160\u3164\uffa0\u2800…]*$/u;
+// In a wallet's name (see `findWallets`): what shows as nothing, taken out, but for what
+// `plain` keeps on purpose (KEPT). Unassigned code points stay: a browser with older
+// Unicode tables would take a new emoji for one.
+const HIDDEN = /[\p{DI}\p{Co}]/gu;
+const KEPT = /[\u200c\u200d\ufe00-\ufe0f\u180b-\u180f\u{E0100}-\u{E01EF}]/u;
+// A name that then shows nothing: spaces, marks, joiners, selectors, the number marks
+// alone, the blank letters (Hangul fillers, a blank Braille pattern) and ellipses (the
+// mark of a cut).
+const BLANK = /^[\s\p{M}\u200c\u200d\ufe00-\ufe0f\u180b-\u180f\u{E0100}-\u{E01EF}\u0600-\u0605\u0890\u0891\u06dd\u070f\u08e2\u{110BD}\u{110CD}\u115f\u1160\u3164\uffa0\u2800…]*$/u;
 
 /** What the page says where it forgets a wallet that may still list this site (`connect` words its own failure apart: the connection may be from before). */
 export const LEFT_CONNECTED = 'The wallet may still list this site as connected: remove it in the wallet\'s connected sites.';
