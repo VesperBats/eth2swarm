@@ -161,7 +161,7 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
       // Its figures may then come from different blocks near the head, which no answer
       // names, so the read names no block (`block` null): after a top-up the page then
       // says the table may not show it yet, which may be needless, never wrong, until a
-      // read that names a block settles it (main.mjs, refreshFunding). The first
+      // read that names a block settles it (topUpHint). The first
       // round's calls still running are aborted first.
       const pinned = '0x' + Math.max(0, parseInt(head, 16) - 2).toString(16);
       const round = (at) => {
@@ -216,6 +216,29 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
 
 /** How long a read stays fresh while the settings are open. */
 export const FRESH_MS = 10 * 60 * 1000;
+
+// What a top-up's message says once a read ends: whether the table may not show the top-up
+// yet, as the RPC may be behind its block (another node than the wallet's). `mined`:
+// {block, msg}, the top-up's block (null: not known) and its message; `shown`: the message
+// as shown now; `read`: this read, null when it failed. Returns {msg, again}: the message,
+// and whether a later read decides again.
+// - A read that names a block at or past the top-up's takes the hint back.
+// - One behind it, or a failed one, asks to read again.
+// - One that names no block (asked again at `latest`) cannot tell: it says so, and asks to
+//   read again, as a later read may name one.
+// - With the top-up's block not known no read can tell: said once, and done.
+// - Another message shown since (another top-up, a closed row) is left alone, and done.
+export const READ_AGAIN = ' The table may not show it yet: read again in a minute.';
+export const NO_BLOCK = ' The table may not show it yet: this read names no block to compare it by, read again in a minute.';
+export const UNKNOWN = ' The table may not show it yet: the top-up names no block to compare it by.';
+export function topUpHint({ block, msg }, shown, read) {
+  if (![msg, msg + READ_AGAIN, msg + NO_BLOCK].includes(shown)) return { msg: shown, again: false };
+  if (!read) return { msg: msg + READ_AGAIN, again: true };
+  if (block === null) return { msg: msg + UNKNOWN, again: false };
+  if (read.block == null) return { msg: msg + NO_BLOCK, again: true };
+  if (read.block >= block) return { msg, again: false };
+  return { msg: msg + READ_AGAIN, again: true };
+}
 
 /**
  * Whether the settings read the batches now: only after the visitor asked (`asked`), not

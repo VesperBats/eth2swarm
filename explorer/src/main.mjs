@@ -13,7 +13,7 @@ import { absent } from './release.mjs';
 import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
-import { readFunding, fundingRows, fundingDue, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
+import { readFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
 import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH, shownAsData } from './format.mjs';
 
@@ -507,33 +507,21 @@ async function refreshFunding() {
   f.tried = Date.now();
   f.error = null;
   drawFunding();
+  let fresh = null; // this read, once it succeeded and was not superseded
   try {
     const read = await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) }, { origin: location.origin, latest: !!f.rpc, signal: stopper.signal });
-    if (gen === f.gen) f.read = read;
+    if (gen === f.gen) f.read = fresh = read;
   } catch (e) {
     if (gen === f.gen) f.error = shownAsData(e?.message ?? e, 600);
   } finally {
     if (gen === f.gen) {
       f.reading = false;
       // After a top-up, each read that is not superseded says whether the table shows it:
-      // the RPC may be behind the top-up's block (another node than the wallet's). A read
-      // that names a block at or past the top-up's takes the hint back; one behind it, or
-      // a failed one, asks to read again. A read that names no block (asked again at
-      // `latest`) cannot tell: the page says so, and a later read may still settle it. With
-      // no block known for the top-up no read can: said once, and done.
-      const m = f.mined;
-      if (m && ![m.msg, m.msg + READ_AGAIN, m.msg + UNSURE].includes(f.topMsg)) f.mined = null; // another message since
-      else if (m) {
-        const ok = !f.error && !!f.read;
-        if (ok && m.block === null) {
-          f.topMsg = m.msg + UNSURE;
-          f.mined = null;
-        } else if (ok && f.read.block != null && f.read.block >= m.block) {
-          f.topMsg = m.msg;
-          f.mined = null;
-        } else {
-          f.topMsg = m.msg + (ok && f.read.block == null ? UNSURE : READ_AGAIN);
-        }
+      // the RPC may be behind the top-up's block (another node than the wallet's).
+      if (f.mined) {
+        const next = topUpHint(f.mined, f.topMsg, fresh);
+        f.topMsg = next.msg;
+        if (!next.again) f.mined = null;
       }
       drawFunding();
     }
@@ -742,11 +730,6 @@ async function useWallet(w) {
   await walletBalance();
   drawFunding();
 }
-
-// Said after a top-up while a read may not show it yet (refreshFunding).
-const READ_AGAIN = ' The table may not show it yet: read again in a minute.';
-// Said instead where the read cannot tell: it, or the top-up, names no block.
-const UNSURE = ' The table may not show it yet: no block number to compare it by.';
 
 const DISCONNECT_HINT = 'Disconnect the wallet below once you are finished: a connected wallet stays connected to this site.';
 

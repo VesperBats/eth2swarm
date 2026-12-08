@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseFunding, readFunding, fundingRows, fundingDue, worstBlocks, bzz, POSTAGE, GNOSIS_RPC, FRESH_MS } from '../src/funding.mjs';
+import { parseFunding, readFunding, fundingRows, fundingDue, worstBlocks, topUpHint, READ_AGAIN, NO_BLOCK, UNKNOWN, bzz, POSTAGE, GNOSIS_RPC, FRESH_MS } from '../src/funding.mjs';
 import { parseConfig } from '../src/config.mjs';
 import { readdirSync, readFileSync } from 'node:fs';
 
@@ -181,4 +181,24 @@ test('a node that answers eth_call at latest only is asked the round again there
   const r = await readFunding(funding, { fetchFn, latest: true });
   assert.equal(r.batches[0].exists, true);
   assert.equal(r.block, null); // read at latest: no block it could name
+});
+
+test('a top-up\'s hint follows the reads after it', () => {
+  const msg = 'Done: topped up.';
+  const m = { block: 100, msg };
+  // At or past the block: taken back, done.
+  assert.deepEqual(topUpHint(m, msg, { block: 100 }), { msg, again: false });
+  assert.deepEqual(topUpHint(m, msg + READ_AGAIN, { block: 101 }), { msg, again: false });
+  // Behind it, or failed: read again.
+  assert.deepEqual(topUpHint(m, msg, { block: 99 }), { msg: msg + READ_AGAIN, again: true });
+  assert.deepEqual(topUpHint(m, msg + READ_AGAIN, null), { msg: msg + READ_AGAIN, again: true });
+  // A read with no block cannot tell, a later one with a block settles it.
+  assert.deepEqual(topUpHint(m, msg + READ_AGAIN, { block: null }), { msg: msg + NO_BLOCK, again: true });
+  assert.deepEqual(topUpHint(m, msg + NO_BLOCK, { block: 120 }), { msg, again: false });
+  // The top-up's block not known: no read can tell, said once.
+  const u = { block: null, msg };
+  assert.deepEqual(topUpHint(u, msg, null), { msg: msg + READ_AGAIN, again: true });
+  assert.deepEqual(topUpHint(u, msg + READ_AGAIN, { block: 120 }), { msg: msg + UNKNOWN, again: false });
+  // Another message since: left alone.
+  assert.deepEqual(topUpHint(m, 'Not sent: the wallet refused.', { block: 120 }), { msg: 'Not sent: the wallet refused.', again: false });
 });
