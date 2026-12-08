@@ -676,7 +676,10 @@ async function connectWallet() {
   f.walletMsg.textContent = 'Looking for a browser wallet…';
   const found = await findWallets(window);
   if (f.wallet || f.disconnecting) return; // connected meanwhile, by an earlier click
-  if (!f.read) return void (f.walletMsg.textContent = ''); // the table went meanwhile: nothing to top up
+  if (!f.read) { // the table went meanwhile: nothing to top up
+    f.walletMsg.textContent = '';
+    return void drawFunding();
+  }
   if (!found.length) {
     f.walletMsg.textContent = 'No browser wallet found on this page: install MetaMask or Rabby, or open the explorer in Freedom Browser with its wallet on.';
     return;
@@ -692,7 +695,9 @@ async function connectWallet() {
 async function useWallet(w) {
   const f = app.funding;
   if (f.wallet || f.disconnecting) return; // a click from before a wallet was connected, or during its disconnect
-  if (!f.read) return; // no table (another RPC chosen since): nothing to top up, so not asked
+  // No table (another RPC chosen since): nothing to top up, so not asked. Reached only from
+  // a chooser, which rpcChoice clears when the table goes, so no stale line is left.
+  if (!f.read) return;
   f.walletMsg.textContent = `Asking ${w.name} for an account on Gnosis Chain…`;
   const account = await connectAccount(w.provider);
   // A connect answered while a wallet is connected, or during a disconnect (two windows
