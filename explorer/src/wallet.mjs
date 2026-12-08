@@ -1,7 +1,7 @@
 // Topping up a postage batch from the reader's own wallet (docs/explorer-app.md, *Batch
 // funding*): a browser wallet found through EIP-6963 or `window.ethereum` (MetaMask,
-// Rabby, Freedom Browser), switched to Gnosis Chain, approves exactly the xBZZ a top-up
-// takes and calls PostageStamp's `topUp`. Every transaction is the wallet's: it shows the
+// Rabby, Freedom Browser), switched to Gnosis Chain, sets its allowance to exactly the xBZZ
+// a top-up takes and calls PostageStamp's `topUp`. Every transaction is the wallet's: it shows the
 // call and the reader signs it there. The app holds no key and no funds. Its outside world
 // (the provider, timers) comes in as arguments, tested with fakes.
 
@@ -21,6 +21,11 @@ const BZZ_TOKEN = '0x420fc4db'; // bzzToken()
 const APPROVE = '0x095ea7b3'; // approve(address,uint256)
 const ALLOWANCE = '0xdd62ed3e'; // allowance(address,address)
 const BALANCE_OF = '0x70a08231'; // balanceOf(address)
+const BATCHES = '0xc81e25ab'; // batches(bytes32): owner first
+const REMAINING = '0xd71ba7c4'; // remainingBalance(bytes32)
+const LAST_PRICE = '0x053f14da'; // lastPrice()
+const MIN_VALIDITY = '0xdd483cfb'; // minimumValidityBlocks()
+const PAUSED = '0x5c975abb'; // paused()
 
 const word = (v) => BigInt(v).toString(16).padStart(64, '0');
 const addr = (a) => a.toLowerCase().replace(/^0x/, '').padStart(64, '0');
@@ -85,7 +90,9 @@ export function topUpAmount(row, price, days) {
 /** The xBZZ token PostageStamp takes, and `account`'s balance and allowance of it (PLUR). */
 export async function tokenState(provider, contract, account) {
   const call = (to, data) => provider.request({ method: 'eth_call', params: [{ to, data }, 'latest'] });
-  const token = '0x' + (await call(contract, BZZ_TOKEN)).slice(26, 66);
+  const t = await call(contract, BZZ_TOKEN);
+  if (typeof t !== 'string' || !/^0x0{24}[0-9a-fA-F]{40}$/.test(t)) throw new Error(`the wallet's node gave no token address for PostageStamp (${String(t).slice(0, 80)}): is it on Gnosis Chain?`);
+  const token = '0x' + t.slice(26, 66).toLowerCase();
   const [balance, allowance] = await Promise.all([
     call(token, BALANCE_OF + addr(account)).then(uint),
     call(token, ALLOWANCE + addr(account) + addr(contract)).then(uint),
@@ -94,17 +101,23 @@ export async function tokenState(provider, contract, account) {
 }
 
 /**
- * Tops up batch `id` by `perChunk` from `account`, `total` PLUR in all: approve exactly what
- * is missing of the allowance, try `topUp` as an `eth_call` (a batch that expired, a
- * top-up under the contract's one-day floor, too little xBZZ: refused before any gas is
- * paid), then send it. `step(text)` is told each stage. Resolves with the top-up's
- * transaction hash once it is in a block.
+ * Tops up batch `id` by `perChunk` from `account`, `total` PLUR in all. First, before
+ * anything is signed, it checks what the contract would refuse: too little xBZZ, a paused
+ * contract, a batch that expired, a balance after the top-up under the contract's floor
+ * (`minimumValidityBlocks` at today's price). Then, if the allowance falls short, it sets it
+ * to exactly `total` (`approve`), tries `topUp` as an `eth_call` and sends it. `step(text)`
+ * is told each stage. Resolves with the top-up's transaction hash once it is in a block.
  */
 export async function topUp(provider, { contract, account, id, perChunk, total }, { step = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), timeoutMs = 300000 } = {}) {
   await toGnosis(provider);
   step('Reading your xBZZ…');
   const { token, balance, allowance } = await tokenState(provider, contract, account);
   if (balance < total) throw new Error(`this account holds ${fmt(balance)} xBZZ, the top-up takes ${fmt(total)}`);
+  const call = (data) => provider.request({ method: 'eth_call', params: [{ to: contract, data }, 'latest'] });
+  if (uint(await call(PAUSED))) throw new Error('the postage contract is paused');
+  if (uint(await call(BATCHES + id)) === 0n) throw new Error('this batch has expired: a top-up cannot bring it back');
+  const [remaining, price, floor] = await Promise.all([call(REMAINING + id), call(LAST_PRICE), call(MIN_VALIDITY)].map((p) => p.then(uint)));
+  if (remaining + perChunk < floor * price) throw new Error(`after this top-up the batch would hold less than the contract's minimum of ${floor} blocks: add more days`);
   const send = async (to, data, what) => {
     step(`Confirm ${what} in your wallet…`);
     const hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: account, to, data }] });
@@ -116,7 +129,9 @@ export async function topUp(provider, { contract, account, id, perChunk, total }
         if (r.status !== '0x1') throw new Error(`${what} failed on chain (${hash})`);
         return hash;
       }
-      if (Date.now() > end) throw new Error(`${what} is not in a block after ${timeoutMs / 60000} min: see ${hash} in your wallet`);
+      // A wallet may have replaced it (sped up or cancelled) under another hash: it may
+      // still go through, so the reader is told to look before trying again.
+      if (Date.now() > end) throw new Error(`${what} (${hash}) is not in a block after ${timeoutMs / 60000} min. It may still go through, or the wallet may have replaced it: check your wallet's activity and the table above before trying again`);
       await sleep(2000);
     }
   };

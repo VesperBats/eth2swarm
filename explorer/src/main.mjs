@@ -588,16 +588,24 @@ async function useWallet(w) {
   const account = await connectAccount(w.provider);
   f.wallet = { ...w, account, balance: null };
   f.walletMsg.textContent = '';
-  // Another account chosen in the wallet: connect again.
-  w.provider.on?.('accountsChanged', () => {
-    if (f.wallet?.provider === w.provider && !f.busy) {
+  // Another account or chain chosen in the wallet: connect again (after a running top-up).
+  if (!watched.has(w.provider)) {
+    watched.add(w.provider);
+    const changed = () => {
+      if (f.wallet?.provider !== w.provider) return;
+      if (f.busy) return void (f.walletChanged = true);
       f.wallet = null;
       drawFunding();
-    }
-  });
+    };
+    w.provider.on?.('accountsChanged', changed);
+    w.provider.on?.('chainChanged', changed);
+  }
   await walletBalance();
   drawFunding();
 }
+
+// The providers whose account and chain changes are listened to (once each).
+const watched = new WeakSet();
 
 async function walletBalance() {
   const w = app.funding.wallet;
@@ -635,28 +643,32 @@ function topUpRow(r) {
   show();
   const msg = h('span', { class: f.topErr ? 'warn' : null }, f.busy ?? f.topMsg ?? '');
   const go = async () => {
+    if (f.busy || !f.wallet) return;
     f.topErr = false;
     f.topMsg = '';
+    f.busy = 'Starting…';
+    drawFunding();
     try {
-      if (!f.wallet) await connectWallet();
-      if (!f.wallet) return void drawFunding();
       const { perChunk, total } = topUpAmount(r, price, Number(f.days));
       const hash = await topUp(f.wallet.provider, { contract: app.config.funding.contract, account: f.wallet.account, id: r.id, perChunk, total },
         { step: (t) => { f.busy = t; drawFunding(); } });
-      f.busy = null;
       f.topMsg = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you!`;
-      await walletBalance();
-      await refreshFunding();
     } catch (e) {
-      f.busy = null;
       f.topErr = true;
       f.topMsg = e?.code === 4001 ? 'Cancelled in the wallet.' : `The top-up did not go through: ${e?.message ?? e}`;
-      drawFunding();
+    } finally {
+      f.busy = null;
+      if (f.walletChanged) {
+        f.walletChanged = false;
+        f.wallet = null;
+      }
+      await walletBalance();
+      await refreshFunding(); // also after a failure: a replaced transaction may have gone through
     }
   };
   return h('tr', { class: 'topup' }, h('td', { colspan: 9 },
     'Add ', input, cost, ' ',
-    h('button', { onclick: go, disabled: !!f.busy }, f.wallet ? `Top up ${r.dataset}` : 'Connect a wallet and top up'),
+    f.wallet ? h('button', { onclick: go, disabled: !!f.busy }, `Top up ${r.dataset}`) : 'Connect a wallet below to top up.',
     ' ', msg));
 }
 

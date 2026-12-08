@@ -13,7 +13,7 @@ const ID = 'ab'.repeat(32);
 const word = (v) => '0x' + BigInt(v).toString(16).padStart(64, '0');
 
 // A wallet holding `balance` xBZZ (PLUR) with `allowance` for PostageStamp, on `chain`.
-function fakeWallet({ balance, allowance = 0n, chain = '0x1', knowsGnosis = true, refuseTopUp = false, receiptStatus = '0x1' }) {
+function fakeWallet({ balance, allowance = 0n, chain = '0x1', knowsGnosis = true, refuseTopUp = false, receiptStatus = '0x1', exists = true, remaining = 10n ** 9n, paused = false }) {
   const log = [];
   let state = { chain, allowance };
   const provider = {
@@ -33,6 +33,11 @@ function fakeWallet({ balance, allowance = 0n, chain = '0x1', knowsGnosis = true
         case 'eth_call': {
           const { to, data } = params[0];
           if (to === POSTAGE && data === '0x420fc4db') return word(TOKEN);
+          if (to === POSTAGE && data === '0x5c975abb') return word(paused ? 1 : 0);
+          if (to === POSTAGE && data.startsWith('0xc81e25ab')) return word(exists ? 1 : 0) + '0'.repeat(64 * 5);
+          if (to === POSTAGE && data.startsWith('0xd71ba7c4')) return word(remaining);
+          if (to === POSTAGE && data === '0x053f14da') return word(1000);
+          if (to === POSTAGE && data === '0xdd483cfb') return word(17280);
           if (to === TOKEN && data.startsWith('0x70a08231')) return word(balance);
           if (to === TOKEN && data.startsWith('0xdd62ed3e')) return word(state.allowance);
           if (to === POSTAGE && data.startsWith('0xb67644b9')) {
@@ -98,6 +103,12 @@ test('enough allowance: no approval; too little xBZZ or a refused dry run: nothi
   const refused = fakeWallet({ balance: total, allowance: total, chain: '0x64', refuseTopUp: true });
   await assert.rejects(topUp(refused.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total }), /would refuse/);
   assert.ok(!refused.log.some((l) => l.startsWith('eth_sendTransaction')));
+
+  for (const [opts, err] of [[{ paused: true }, /paused/], [{ exists: false }, /expired/], [{ remaining: 0n }, /minimum/]]) {
+    const w = fakeWallet({ balance: total, chain: '0x64', ...opts });
+    await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk: 1000n, total }), err);
+    assert.ok(!w.log.some((l) => l.startsWith('eth_sendTransaction')), 'refused before anything is signed');
+  }
 
   const failed = fakeWallet({ balance: total, allowance: total, chain: '0x64', receiptStatus: '0x0' });
   await assert.rejects(topUp(failed.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total }, { sleep: async () => {} }), /failed on chain/);
