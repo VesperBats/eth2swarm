@@ -141,7 +141,7 @@ test('enough allowance: no approval; too little xBZZ or a refused dry run: nothi
   await assert.rejects(topUp(fakeWallet({ balance: total, allowance: total, chain: '0x64', noReceipt: true }).provider, args, { sleep: async () => {}, timeoutMs: 0 }),
     (e) => e.name === 'Sent' && e.what === 'the top-up' && /^0x[0-9a-f]{64}$/.test(e.hash) && /is not in a block after 0 min/.test(e.message));
   // A pending receipt (no block named, whatever its status), as some nodes answer, is asked again.
-  for (const early of [{ status: '0x0', blockNumber: null }, { status: '0x0', blockNumber: null, blockHash: '0x' + '0'.repeat(64) }, { status: null, blockNumber: '0x0' }, { status: '0x1', blockNumber: null }, { status: '0x1', blockNumber: null, blockHash: '0x' + '0'.repeat(64) }, { status: '0x0', blockNumber: '0', blockHash: null }, { status: '0x0', blockNumber: 'pending' }]) {
+  for (const early of [{ status: '0x0', blockNumber: null }, { status: '0x0', blockNumber: null, blockHash: '0x' + '0'.repeat(64) }, { status: null, blockNumber: '0x0' }, { status: '0x1', blockNumber: null }, { status: '0x1', blockNumber: null, blockHash: '0x' + '0'.repeat(64) }, { status: '0x0', blockNumber: '0', blockHash: null }]) {
     const pending = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
     const preq = pending.provider.request;
     let first = true;
@@ -154,6 +154,11 @@ test('enough allowance: no approval; too little xBZZ or a refused dry run: nothi
   // A mined receipt whose block number is in a form not read is still mined: said at once.
   const odd = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
   const oreq = odd.provider.request;
+  // A failed one in such a block is no sure failure, but no pending one either: a Sent at once.
+  for (const receipt of [{ status: '0x0', blockNumber: '16' }, { status: '0x0', blockNumber: 'pending' }, { status: '0x0', blockNumber: null, blockHash: '0x' + 'ab'.repeat(32) }]) {
+    odd.provider.request = async (a) => (a.method === 'eth_getTransactionReceipt' ? receipt : oreq(a));
+    await assert.rejects(topUp(odd.provider, args, { sleep: async () => assert.fail('polled again') }), (e) => e.name === 'Sent' && /receipt says it failed, but names its block in a form/.test(e.message), JSON.stringify(receipt));
+  }
   for (const receipt of [{ status: 'success', blockNumber: '16' }, { status: 'success', blockNumber: null, blockHash: '0x' + 'ab'.repeat(32) }]) {
     odd.provider.request = async (a) => (a.method === 'eth_getTransactionReceipt' ? receipt : oreq(a));
     await assert.rejects(topUp(odd.provider, args, { sleep: async () => assert.fail('polled again') }), (e) => e.name === 'Sent' && /is in a block, but its receipt gives no status/.test(e.message));
