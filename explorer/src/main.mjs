@@ -290,7 +290,7 @@ async function useNode() {
 /** Switches to a node the user chose (settings, or a link they accepted), once it answers. */
 async function chooseExplicit(url) {
   if (!(await answers(url))) {
-    throw new Error(`${url} does not answer as a Bee API (GET /health). A node of your own needs --cors-allowed-origins=${location.origin}.`);
+    throw new Error(`${shownAsData(url, 120)} does not answer as a Bee API (GET /health). A node of your own needs --cors-allowed-origins=${location.origin}.`);
   }
   app.chosen = url;
   await useNode();
