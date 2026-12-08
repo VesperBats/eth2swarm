@@ -542,8 +542,9 @@ export async function waitForBlock(provider, block, { ahead = 3, sleep = (ms) =>
   }
 }
 
-// A receipt naming no block: its number and its hash missing, or zero placeholders.
-const placeholder = (x) => x == null || x === 0 || x === 0n || (typeof x === 'string' && /^(0x)?0*$/i.test(x.trim()));
+// A receipt naming no block: its number and its hash missing, or placeholders (zero, hex or
+// decimal, an empty string, or the word "pending").
+const placeholder = (x) => x == null || x === 0 || x === 0n || (typeof x === 'string' && /^((0x)?0*|pending)$/i.test(x.trim()));
 const pendingReceipt = (r) => placeholder(r.blockNumber) && placeholder(r.blockHash);
 
 // A block number as a node gives it (a 0x hex string) or a wallet that normalizes it (a
