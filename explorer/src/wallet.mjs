@@ -72,12 +72,13 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
     // and number marks scripts and emoji need). Other default-ignorable and private-use
     // code points show as nothing and go, before `plain`, so its caps on runs see the name
     // as shown; the input is capped first (as `plain` caps it), so the work is bounded.
-    // Then runs of spaces and blank Braille patterns, with any joiners or selectors among
-    // them, are made one space, so none can push
-    // the rest of the name out of the 40 shown, and what shows nothing at the start (spaces,
-    // joiners, selectors, marks, a blank Braille pattern) goes before the cut, and so does
-    // a joiner, number mark or space at the end (with any selectors after it), and again
-    // before the ellipsis of a cut. A selector on a letter or emoji stays: it is its style. A name with nothing visible left reads as any wallet.
+    // Then runs of spaces and blank Braille patterns, with any joiners or selectors between
+    // or after them (but a ZWJ before the next letter: it shapes it), are made one space,
+    // so none can push the rest of the name out of the 40 shown. What shows nothing at the start
+    // (spaces, joiners, selectors, marks, a blank Braille pattern) goes before the cut, and
+    // so does a joiner, number mark or space at the end (with any selectors after it), and
+    // again before the ellipsis of a cut. A selector on a letter or emoji stays: it is its
+    // style. A name with nothing visible left reads as any wallet.
     // A run of joiners keeps its first only: `plain` would make the rest of it a space. (Taking
     // out what showed as nothing can join what was apart, such as two regional indicators
     // into a flag: accepted, the name is the wallet's own words.)
@@ -142,7 +143,7 @@ const KEPT = new RegExp(`[${INVISIBLE}]`, 'u');
 const LEADING = new RegExp(`^[\\s\\p{M}${INVISIBLE}\\u2800]+`, 'u');
 const TRAILING = new RegExp(`^[\\u200c\\u200d${NUMBER_MARKS}\\s]$`, 'u');
 const SELECTOR = new RegExp(`^[${SELECTORS}]$`, 'u');
-const BLANK_RUN = new RegExp(`[\\s\\u2800][\\s\\u2800${INVISIBLE}]*`, 'gu');
+const BLANK_RUN = new RegExp(`[\\s\\u2800](?:[${INVISIBLE}]*[\\s\\u2800])*[${SELECTORS}\\u200c]*`, 'gu');
 // Walked back one code point at a time: a regex anchored only at the end would retry from
 // every start, quadratic on a long name.
 const trimEnd = (s) => {
