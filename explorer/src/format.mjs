@@ -179,7 +179,7 @@ export const INVISIBLE = `${SELECTORS}\\u200c\\u200d`;
 // The input is capped first (`INPUT_CAP` code units, never half a surrogate pair, and an
 // ellipsis where it was cut), so the work is bounded whatever a wallet or a node sends.
 const INPUT_CAP = 8192;
-const capped = (t) => (t.length > INPUT_CAP ? `${t.slice(0, INPUT_CAP).replace(/[\ud800-\udbff]$/, '')}…` : t);
+export const capped = (t) => (t.length > INPUT_CAP ? `${t.slice(0, INPUT_CAP).replace(/[\ud800-\udbff]$/, '')}…` : t);
 export const plain = (t) => capped(String(t)).replace(/\u00ad/g, '')
   .replace(new RegExp(`(${PAIR}(?=[${INVISIBLE}])|(?!${PAIR})[${INVISIBLE}])[${INVISIBLE}]+`, 'gu'), '$1 ')
   // Marks and those count together toward a character's 8.
