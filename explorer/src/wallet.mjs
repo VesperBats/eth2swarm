@@ -207,7 +207,7 @@ export async function tokenState(provider, contract, account) {
 }
 
 // Codes of a send that was refused before anything was signed (EIP-1193 and JSON-RPC).
-const BEFORE_SEND = new Set([4001, 4100, 4200, 4901, -32602]);
+const BEFORE_SEND = new Set([4001, 4100, 4200, -32602]);
 
 /**
  * An error after a transaction was sent: its outcome is not known (a receipt not found in
@@ -242,9 +242,9 @@ export class Sent extends Error {
  * block}` of the top-up once it is in a block; after a transaction was sent, a failure is
  * a `Sent` (its `what` says which transaction), and so is an error of the send itself,
  * which the wallet may have sent first, unless it shows it was refused before signing (a
- * cancel, codes 4100, 4200, 4901 and -32602, a gas estimate's revert as `send` names its
- * signs, too little xDAI for gas: thrown as they are); `block` is null if the receipt
- * names none. A check that found the batch's depth or the price moved since the read throws with
+ * cancel, codes 4100, 4200 and -32602, a gas estimate's revert (code 3, -32015 with revert
+ * data, "execution reverted"), too little xDAI for gas: thrown as they are; where unsure, a
+ * Sent); `block` is null if the receipt names none. A check that found the batch's depth or the price moved since the read throws with
  * `stale: true` (the caller reads the batches again).
  */
 export async function topUp(provider, { contract, account, id, perChunk, total, depth, price }, { step = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), timeoutMs = 300000 } = {}) {
@@ -276,15 +276,17 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
       // Refused before anything was signed: a cancel (also as a wallet or a library wraps
       // it), a provider error (not allowed, not supported, bad parameters), or the wallet's
       // own check (a gas estimate that reverts: code 3, Nethermind's -32015 with "Reverted
-      // 0x…" data, or "execution reverted"; too little xDAI for gas). A disconnect (4900) is
-      // not among them: a remote wallet may have sent it before its session dropped.
+      // 0x…" data, or "execution reverted"; too little xDAI for gas). A disconnect (4900,
+      // 4901) is not among them: a remote wallet may have sent it before its link dropped.
+      // Where unsure, an error is a Sent: "may have been sent" when nothing was is a check
+      // in the wallet's activity, the other way round a second payment.
       const inner = [e, e?.data, e?.data?.originalError, e?.data?.cause, e?.cause, e?.error, e?.info?.error].filter((x) => x && typeof x === 'object');
       if (e?.code !== 4001 && (e?.code === 'ACTION_REJECTED' || inner.some((x) => x.code === 4001))) {
         throw Object.assign(new Error(String(e?.message ?? 'Cancelled'), { cause: e }), { code: 4001 });
       }
-      const words = inner.map((x) => `${x.message ?? ''} ${x.data?.message ?? ''}`).join(' ');
-      const estimateReverted = (x) => x.code === 3 || (x.code === -32015 && /^Reverted 0x/i.test(String(x.data ?? '')));
-      if (BEFORE_SEND.has(e?.code) || inner.some(estimateReverted) || /execution reverted|insufficient funds|gas required exceeds/i.test(words)) throw e;
+      const words = [e, e?.data].map((x) => `${x?.message ?? ''}`).join(' ');
+      const estimateReverted = (x) => x.code === 3 || (x.code === -32015 && /^\s*(Reverted\s+)?0x[0-9a-f]*\s*$/i.test(String(x.data ?? '')));
+      if (inner.some((x) => BEFORE_SEND.has(x.code) || estimateReverted(x)) || /execution reverted|insufficient funds|gas required exceeds/i.test(words)) throw e;
       // Any other error may come after the wallet sent it (a relay's timeout, an internal
       // error): its outcome is not known.
       const why = cut(plain(String(e?.message ?? (typeof e === 'string' ? e : ''))).replace(/[.\s]+$/, '') || (e?.code != null ? `error ${e.code}` : 'no reason given'), 300);
