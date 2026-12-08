@@ -327,3 +327,27 @@ test('an Error(string) revert shows its text; a hash next to a rate limit is no 
   const nothing = failing(undefined, 9);
   await assert.rejects(topUp(nothing.provider, args, { sleep: async () => {} }), (e) => /could not be checked\. Try again/.test(e.message));
 });
+
+test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decoded, a limit with hex data asked again', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const args = { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n };
+  const failing = (err, times) => {
+    const w = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
+    const req = w.provider.request;
+    let n = 0;
+    w.provider.request = async (a) => {
+      if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9') && n++ < times) throw err;
+      return req(a);
+    };
+    return w;
+  };
+  const short = failing(Object.assign(new Error('VM error'), { code: -32603, data: { code: -32603, message: 'VM error', data: '0x08c379a0aabbccdd' } }), 9);
+  await assert.rejects(topUp(short.provider, args, { sleep: async () => {} }), /would refuse/);
+  const text = 'paused';
+  const hex = [...new TextEncoder().encode(text)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const encoded = '0x08c379a0' + (32).toString(16).padStart(64, '0') + text.length.toString(16).padStart(64, '0') + hex.padEnd(64, '0');
+  const nm = failing(Object.assign(new Error('VM execution error'), { code: -32015, data: 'Reverted ' + encoded }), 9);
+  await assert.rejects(topUp(nm.provider, args, { sleep: async () => {} }), /would refuse this top-up: VM execution error \("paused"\)/);
+  const limited = failing(Object.assign(new Error('limit exceeded'), { code: -32005, data: '0xdeadbeef' }), 1);
+  await topUp(limited.provider, args, { sleep: async () => {} });
+});

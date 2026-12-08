@@ -194,18 +194,18 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
     const data = TOP_UP + id + word(perChunk);
     step('Checking the top-up…');
     const dry = () => provider.request({ method: 'eth_call', params: [{ from: account, to: contract, data }, 'latest'] });
-    const reason = (e) => revertReason(e);
     try {
       await dry();
     } catch (e) {
       // Asked again once: right after the approval (the wallet's node may not have its block
       // yet), or after an error that is no revert (a node rate limiting, a dropped connection).
-      if (isRevert(e) && !approved) throw new Error(`the contract would refuse this top-up: ${reason(e)}`);
+      if (isRevert(e) && !approved) throw new Error(`the contract would refuse this top-up: ${revertReason(e)}`);
       await sleep(approved ? 5000 : 2000);
       try {
         await dry();
       } catch (e2) {
-        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${reason(e2)}` : `the top-up could not be checked${reason(e2) ? ` (${reason(e2)})` : ''}. Try again in a minute; if it fails again, unlock or reconnect the wallet`);
+        const why = revertReason(e2);
+        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Try again in a minute; if it fails again, unlock or reconnect the wallet`);
       }
     }
     return send(contract, data, 'the top-up');
@@ -229,45 +229,59 @@ function withApproved(e) {
   return copy;
 }
 
-// Whether an `eth_call` failed because the contract reverted, not the node: code 3 (EIP-1474),
-// or "revert" in the message or in the `data.message` a wallet wraps a node's answer in
-// (MetaMask: code -32603 with `data`, for a revert and a rate limit alike).
 // Whether a failed eth_call is the contract's revert, not the node's or the wallet's failure:
-// code 3 (EIP-1474); revert data (a selector and whole words) as `data` itself, where a node
-// or wallet puts a revert's; in `data.data`, where a wallet nests the node's answer, only an
-// Error(string) or a Panic, or any data under an execution error (-32000, Nethermind's
-// -32015), not a hash next to a rate limit; or "revert" in a message (Nethermind's
+// code 3 (EIP-1474); revert data, as `data` itself or nested in `data.data` by a wallet: an
+// Error(string) or a Panic always, other data (a selector and whole words, a custom error)
+// under an execution error (-32000, Nethermind's -32015) or, as `data` itself, unless the
+// error is a limit (-32005) or a timeout; or "revert" in a message (Nethermind's
 // "Reverted 0x…").
+const LIMITS = [-32005, -32002, -32001, 429];
 function isRevert(e) {
   if (e?.code === 3 || e?.data?.code === 3) return true;
-  const data = /^0x[0-9a-f]{8}([0-9a-f]{64})*$/i;
-  if (typeof e?.data === 'string' && data.test(e.data)) return true;
   const exec = [-32015, -32000].includes(e?.code) || [-32015, -32000].includes(e?.data?.code);
-  const nested = e?.data?.data;
-  if (typeof nested === 'string' && data.test(nested) && (exec || /^0x(08c379a0|4e487b71)/i.test(nested))) return true;
-  const inner = [typeof e?.data === 'string' ? e.data : e?.data?.message, typeof nested === 'string' ? nested : ''].join(' ');
+  const limit = LIMITS.includes(e?.code) || LIMITS.includes(e?.data?.code);
+  const words = /^0x[0-9a-f]{8}([0-9a-f]{64})*$/i;
+  const known = /^0x(08c379a0|4e487b71)/i;
+  const own = hexOf(e?.data);
+  const nested = hexOf(e?.data?.data);
+  if ([own, nested].some((d) => d && known.test(d))) return true;
+  if (own && words.test(own) && (exec || !limit)) return true;
+  if (nested && words.test(nested) && exec) return true;
+  const inner = [typeof e?.data === 'string' ? e.data : e?.data?.message, typeof e?.data?.data === 'string' ? e.data.data : ''].join(' ');
   return /revert/i.test(`${e?.message ?? ''} ${inner}`);
 }
 
+// The hex in a failed eth_call's data: the string itself, or what follows Nethermind's
+// "Reverted ".
+function hexOf(d) {
+  if (typeof d !== 'string') return null;
+  const m = /^(?:Reverted\s+)?(0x[0-9a-f]*)$/i.exec(d.trim());
+  return m ? m[1] : null;
+}
+
 // The hex strings a failed eth_call carries: `data`, or `data.data` where a wallet nests it.
-const revertData = (e) => [e?.data, e?.data?.data].filter((d) => typeof d === 'string' && /^0x[0-9a-f]*$/i.test(d));
+const revertData = (e) => [hexOf(e?.data), hexOf(e?.data?.data)].filter(Boolean);
 
 // A failed eth_call's reason, at most about 160 characters: the node's message, then what
 // its data says: an Error(string)'s text, a Panic's code, else the selector and the start
 // of its arguments.
 function revertReason(e) {
-  const cut = (t, n) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+  const cut = (t, n) => {
+    const c = Array.from(t); // by code point: never half a surrogate pair
+    return c.length > n ? `${c.slice(0, n - 1).join('')}…` : t;
+  };
   const raw = e?.data?.message || e?.message || (e == null || typeof e === 'object' ? '' : e);
   const text = cut(String(raw).replace(/[.:\s]+$/, ''), 100);
-  const d = revertData(e)[0];
-  if (!d || d.length < 10) return text;
+  const d = revertData(e).find((x) => x.length >= 10);
+  if (!d) return text;
   let why = cut(d, 26);
   if (/^0x4e487b71/i.test(d) && d.length >= 74) why = `Panic(0x${BigInt('0x' + d.slice(10, 74)).toString(16)})`;
   if (/^0x08c379a0/i.test(d)) {
     try {
       const body = d.slice(10);
-      const len = Number.parseInt(body.slice(64, 128), 16);
-      const bytes = body.slice(128, 128 + len * 2).match(/../g) ?? [];
+      const at = Number.parseInt(body.slice(0, 64), 16) * 2; // the string's offset, in hex digits
+      const len = Number.parseInt(body.slice(at, at + 64), 16);
+      const bytes = body.slice(at + 64, at + 64 + len * 2).match(/../g) ?? [];
       if (len > 0 && bytes.length === len) why = `"${cut(new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes.map((b) => Number.parseInt(b, 16)))), 56)}"`;
     } catch {
       // keep the selector
