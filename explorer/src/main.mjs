@@ -523,7 +523,7 @@ function rpcChoice() {
     if (url !== null) {
       const ok = rpcUrl(url);
       const blocked = ok ? mixedContent(location.protocol, url) : null;
-      if (!ok || blocked) return void (msg.textContent = blocked ?? 'An https URL, or http on this machine (localhost, 127.0.0.1), without a user name or password in it.');
+      if (!ok || blocked) return void (msg.textContent = blocked ?? 'An https URL, or http on this machine (localhost and its subdomains, 127.x.x.x, [::1]), without a user name or password in it.');
     }
     f.rpc = url;
     f.read = null;
@@ -551,7 +551,7 @@ function drawFunding() {
     'They are read from Gnosis Chain through an RPC you choose; nothing is read until you do.'));
   // Before the first read, on request, and after a read that failed (a dead RPC of their
   // own, a typo): the visitor can always choose again.
-  if (!f.asked || f.choosing || (f.error && !f.read)) out.push(rpcChoice());
+  if (!f.busy && (!f.asked || f.choosing || (f.error && !f.read))) out.push(rpcChoice());
   if (f.reading && !f.read) {
     out.push(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the batches from Gnosis Chain…'));
   } else if (f.read) {
@@ -691,7 +691,6 @@ function topUpRow(r) {
     f.topErr = false;
     f.topMsg = '';
     f.busy = 'Starting…';
-    f.choosing = false;
     drawFunding();
     try {
       const { perChunk, total } = topUpAmount(r, price, Number(f.days));
