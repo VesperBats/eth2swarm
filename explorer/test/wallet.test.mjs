@@ -214,7 +214,7 @@ test('text past the input cap is cut with a mark; a request that throws at once 
 test('an allowance that still reads as before the approval is named as a node behind', async () => {
   const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
   const w = fakeWallet({ balance: total, chain: '0x64', lagAllowance: 99 });
-  await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {}, timeoutMs: -1 }), /still reads 0\.00 xBZZ, as before the approval: the wallet's node may be behind/);
+  await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {}, timeoutMs: -1 }), (e) => /still reads 0\.00 xBZZ, as before the approval: the wallet's node may be behind.*If it asks, approve the amount as shown$/.test(e.message) && /take the amount approved from/.test(topUpFailure(e)));
 });
 
 test('a dry run refused right after the approval is tried once more', async () => {
