@@ -754,13 +754,15 @@ function topUpRow(r) {
       cost.textContent = ' days: enter a number of days.';
     }
   };
-  const input = h('input', { type: 'number', min: 1, step: 1, value: f.days, size: 5, 'aria-label': 'Days to add', oninput: (e) => { f.days = e.target.value; show(); } });
+  // Fixed while a top-up runs, so the row shows what the transaction carries.
+  const input = h('input', { type: 'number', min: 1, step: 1, value: f.days, size: 5, disabled: !!f.busy, 'aria-label': 'Days to add', oninput: (e) => { f.days = e.target.value; show(); } });
   show();
   const msg = h('span', { class: f.topErr ? 'warn' : null }, f.busy ?? f.topMsg ?? '');
   const go = async () => {
     if (f.busy || f.disconnecting || !f.wallet) return;
     let mined; // the top-up's block, once it is in one (null: the receipt named none)
     let done = null; // this top-up's message, while no later one replaced it
+    let out = false; // the top-up transaction may be out (a try that sent none reads nothing)
     f.topErr = false;
     f.topMsg = '';
     f.busy = 'Starting…';
@@ -777,6 +779,7 @@ function topUpRow(r) {
       if (block !== null) await waitForBlock(f.wallet.provider, block);
       f.topMsg = done = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you! ${DISCONNECT_HINT}`;
     } catch (e) {
+      out = mined !== undefined || (e?.name === 'Sent' && e.what === 'the top-up');
       f.topErr = true;
       f.topMsg = topUpFailure(e);
     } finally {
@@ -790,8 +793,10 @@ function topUpRow(r) {
       // one at once (its generation is raised before its first await), so only it decides
       // the hint; a disconnect meanwhile cuts both alike (dropDisconnectHint).
       if (done !== null) f.mined = { block: mined, msg: f.topMsg }; // see refreshFunding
-      // The read also after a failure: a replaced transaction may have gone through.
-      const read = refreshFunding();
+      // The read also after a failure once the top-up may be out: a replaced transaction may
+      // have gone through. A try that sent no top-up (a failed check, a cancel, a failed
+      // dry run) changed no batch, and asks the RPC nothing more.
+      const read = done !== null || out ? refreshFunding() : null;
       await walletBalance();
       drawFunding();
       await read;
