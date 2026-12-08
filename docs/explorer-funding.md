@@ -19,8 +19,10 @@ contract's `bzzToken()`. Checked on the live contract on 2026-12-08:
 - An expired batch cannot be topped up. After a top-up a batch must hold at least
   `minimumValidityBlocks` (17,280, one day) at `lastPrice()` per chunk.
 - `remainingBalance(id)` = `normalisedBalance` − `currentTotalOutPayment()`, 0 once that
-  is not above it (the app reads `batches(id)` and the total at one block; both figures
-  agreed live). An expired batch the contract removed has owner 0.
+  is not above it (the app reads `batches(id)` and the total at one block, two behind the
+  head; both figures agreed live). A node of the visitor's own that refuses that block (a
+  light client) is asked again at `latest`, where the figures may come from blocks a few
+  apart. An expired batch the contract removed has owner 0.
 - Time left = remaining / `lastPrice()` blocks of 5 s. The price oracle moves the price
   once per 152-block round by at most +0.080 % (about +9.5 % a day): the app's worst case.
 

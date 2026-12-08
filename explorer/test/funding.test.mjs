@@ -166,5 +166,5 @@ test('a node that answers eth_call at latest only is asked the round again there
   await assert.rejects(readFunding(funding, { fetchFn }), /historical state/); // a public RPC's round is not asked twice
   const r = await readFunding(funding, { fetchFn, latest: true });
   assert.equal(r.batches[0].exists, true);
-  assert.equal(r.block, null); // read at latest: no block it could name
+  assert.equal(r.block, 0x2f61ce4); // read at latest: the head asked before, a lower bound
 });
