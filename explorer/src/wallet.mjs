@@ -117,7 +117,7 @@ async function toGnosis(provider) {
   if ((await ask(provider, { method: 'eth_chainId' }))?.toLowerCase() !== GNOSIS_CHAIN.chainId) throw new Error('the wallet is not on Gnosis Chain');
 }
 
-/** What the page says where it forgets a wallet that may still list this site. */
+/** What the page says where it forgets a wallet that may still list this site (`connect` words its own failure apart: the connection may be from before). */
 export const LEFT_CONNECTED = 'The wallet may still list this site as connected: remove it in the wallet\'s connected sites.';
 
 /**
