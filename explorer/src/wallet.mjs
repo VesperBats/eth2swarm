@@ -230,8 +230,9 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
       const end = Date.now() + timeoutMs / 10;
       for (;;) {
         try {
-          // Each read bounded by the time left, so the loop ends in time.
-          now = (await within(tokenState(provider, contract, account), Math.max(1, end - Date.now()), 'no answer in time')).allowance;
+          // Each read bounded by the time left, but given at least 2 s: the loop ends at
+          // most that past its bound, and its last read has a real chance.
+          now = (await within(tokenState(provider, contract, account), Math.max(2000, end - Date.now()), 'no answer in time')).allowance;
         } catch {
           // ask again
         }
@@ -248,7 +249,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
               ? `the allowance still reads ${fmt(now)} xBZZ, as before the approval: the wallet's node may be behind, or the amount was changed in the wallet. Try the top-up again in a minute: it reads the allowance first and asks for an approval only if it still falls short. If it asks, approve the amount as shown`
               : `the allowance is ${fmt(now)} xBZZ after the approval, the top-up takes ${fmt(total)}: if you changed the amount in the wallet, top up again and approve it as shown`);
         }
-        await sleep(Math.min(2000, end - Date.now())); // the last read before the bound gets its time
+        await sleep(Math.min(2000, end - Date.now())); // the last read starts at the bound
       }
       return await checkAndSend(true);
     } catch (e) {

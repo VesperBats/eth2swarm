@@ -173,7 +173,7 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
         try {
           answers = await round('latest');
         } catch (e2) {
-          throw new Error(`at block ${parseInt(pinned, 16)}: ${e?.message}; at latest: ${e2?.message ?? e2}`);
+          throw Object.assign(new Error(`at block ${parseInt(pinned, 16)}: ${e?.message}; at latest: ${e2?.message ?? e2}`), { unreached: e2?.unreached });
         }
         block = null;
       }
