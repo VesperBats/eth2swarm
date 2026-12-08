@@ -40,6 +40,7 @@ export function rpcUrl(u) {
   if (typeof u !== 'string') return false;
   try {
     const url = new URL(u);
+    if (url.username || url.password) return false; // fetch refuses credentials in a URL
     return url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
   } catch {
     return false;

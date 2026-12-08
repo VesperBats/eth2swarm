@@ -60,7 +60,7 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 - **Batch funding in the settings** (2026-12-08, at the owner's request, the first step of
   [explorer-funding.md](explorer-funding.md)): for each postage
   batch the config's `funding.batches` lists (`[{dataset, batch}]`; `contract` and `rpc`
-  optional, `rpc` https URLs or http on localhost), the settings read `batches(id)` and `currentTotalOutPayment()` (one block) from Swarm's PostageStamp
+  optional, `rpc` https URLs or http on localhost), the settings read `lastPrice()`, `currentTotalOutPayment()` and `batches(id)`, all at one block two behind the head, from Swarm's PostageStamp
   contract on Gnosis Chain (`0x45a1…6293`) through a public Gnosis RPC
   (`rpc.gnosischain.com`, then `gnosis-rpc.publicnode.com`) or the visitor's own (Myotis on
   localhost, any https RPC) once the visitor chose one, then at most once in 10 minutes in

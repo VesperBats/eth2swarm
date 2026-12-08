@@ -25,6 +25,8 @@ test('the config names the batches', () => {
   assert.equal(parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['http://localhost:9545'] }).rpc[0], 'http://localhost:9545');
   assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: [ID('a')] }] }), /batch ID/);
   assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['https://[gnosis'] }), /rpc/);
+  assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['https://u:p@rpc.example'] }), /rpc/);
+  assert.equal(parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['http://[::1]:8545'] }).rpc[0], 'http://[::1]:8545');
   assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], contract: ['0x' + 'a'.repeat(40)] }), /contract/);
   assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], contract: '0x12' }), /contract/);
 

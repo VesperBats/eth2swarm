@@ -473,9 +473,10 @@ async function setAnchor(a, from) {
 }
 
 // The settings' batch funding section (funding.mjs): how long each postage batch of this
-// release is paid for, read from Gnosis Chain only once the visitor asked for it (a
-// third party, so never on its own, like a local node), then again at most once in 10
-// minutes while the settings are open in this session (`fundingDue`). One element, kept
+// release is paid for, read from Gnosis Chain only once the visitor chose an RPC in
+// `rpcChoice`, their own or the release's public ones (no RPC is contacted unasked: the
+// owner, 2026-12-08), then again at most once in 10 minutes while the settings are open
+// in this session (`fundingDue`). `f.asked` is set there and nowhere else. One element, kept
 // across renders and filled in place, so a redraw neither reads again nor loses the answer.
 function fundingSettings() {
   const funding = app.config?.funding;
@@ -518,6 +519,7 @@ function rpcChoice() {
   const input = h('input', { type: 'url', placeholder: 'http://localhost:8545', value: f.rpc ?? '', size: 32, 'aria-label': 'Your Gnosis Chain RPC' });
   const msg = h('span', { class: 'warn' });
   const use = (url) => {
+    if (f.busy) return; // a top-up's progress stays on the page
     if (url !== null) {
       const ok = rpcUrl(url);
       const blocked = ok ? mixedContent(location.protocol, url) : null;
@@ -532,8 +534,8 @@ function rpcChoice() {
   const publicHosts = app.config.funding.rpc.map((u) => new URL(u).host).join(', or if it fails ');
   return h('div', {},
     h('form', { onsubmit: (e) => { e.preventDefault(); use(input.value.trim()); } },
-      'Your own Gnosis Chain RPC (Myotis, a node of your own): ', input, ' ', h('button', {}, 'Read through it')),
-    h('p', {}, h('button', { onclick: () => use(null) }, `Read through ${publicHosts}`),
+      'Your own Gnosis Chain RPC (Myotis, a node of your own): ', input, ' ', h('button', { disabled: !!f.busy }, 'Read through it')),
+    h('p', {}, h('button', { onclick: () => use(null), disabled: !!f.busy }, `Read through ${publicHosts}`),
       ' (public: it sees your IP address and these batch IDs).'),
     msg);
 }
@@ -547,7 +549,9 @@ function drawFunding() {
   out.push(h('p', {}, 'The data of this explorer stays on Swarm while its postage batches are paid for. Each batch pays rent every block; a batch that runs out is deleted, and its data with it. ',
     `Batches with less than ${LOW_DAYS} days left need a top-up soon, those with less than ${CRITICAL_DAYS} days urgently. `,
     'They are read from Gnosis Chain through an RPC you choose; nothing is read until you do.'));
-  if (!f.asked || f.choosing) out.push(rpcChoice());
+  // Before the first read, on request, and after a read that failed (a dead RPC of their
+  // own, a typo): the visitor can always choose again.
+  if (!f.asked || f.choosing || (f.error && !f.read)) out.push(rpcChoice());
   if (f.reading && !f.read) {
     out.push(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the batches from Gnosis Chain…'));
   } else if (f.read) {
@@ -578,7 +582,7 @@ function drawFunding() {
       'A top-up adds time, not room: a batch that is full needs the owner to grow it.'));
     out.push(h('p', { class: 'muted' }, `Read ${new Date(f.read.at).toLocaleTimeString()} from Swarm's postage contract on Gnosis Chain through ${new URL(f.read.rpc).host}. `,
       h('strong', {}, 'Not verified: '), 'these numbers come from that RPC, which the light client cannot check, so it could report them wrong. ', refresh, ' ',
-      h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading }, f.choosing ? 'Keep this RPC' : 'Use another RPC')));
+      h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep this RPC' : 'Use another RPC')));
   }
   if (f.error) {
     out.push(h('p', { class: 'warn' }, `Funding status unavailable: ${f.error}. `, refresh));
@@ -632,7 +636,7 @@ async function useWallet(w) {
     const changed = (v) => {
       if (f.wallet?.provider !== w.provider) return;
       // Our own switch to Gnosis, or the same account again, is no change.
-      if (typeof v === 'string' && v.toLowerCase() === '0x64') return;
+      if (!Array.isArray(v) && Number(v) === 100) return;
       if (Array.isArray(v) && v[0]?.toLowerCase() === f.wallet.account) return;
       if (f.busy) return void (f.walletChanged = true);
       f.wallet = null;
