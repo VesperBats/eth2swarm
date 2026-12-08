@@ -16,7 +16,14 @@ export const LOCAL_NODE = 'http://localhost:1633';
  * browser and offers no wallet (*Shared origins*).
  */
 export function sharedOrigin(location) {
-  return /(^|\/)bzz\//.test(String(location?.pathname ?? ''));
+  // Decoded, as a server routes it: `/%62zz/<ref>/` and `/bzz%2F<ref>/` are `/bzz/` there.
+  let path = String(location?.pathname ?? '');
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // a malformed escape: the raw path is tested
+  }
+  return /(^|\/)bzz\//.test(path);
 }
 
 /** The Bee API the page itself came from, if it was loaded through `/bzz/` over http(s). */

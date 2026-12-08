@@ -68,7 +68,7 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
     const d = e?.detail;
     if (!d?.provider?.request || seen.has(d.info?.uuid ?? d.provider)) return;
     seen.add(d.info?.uuid ?? d.provider);
-    found.push({ name: String(d.info?.name ?? 'Browser wallet').slice(0, 40), provider: d.provider });
+    found.push({ name: cut(plain(d.info?.name ?? 'Browser wallet'), 40), provider: d.provider }); // the wallet's words, as data
   };
   win.addEventListener('eip6963:announceProvider', on);
   win.dispatchEvent(new win.Event('eip6963:requestProvider'));
