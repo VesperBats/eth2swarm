@@ -193,16 +193,16 @@ test('after the approval: a lost receipt or a refusal say the approval went thro
   const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
   const args = { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n };
   const lost = fakeWallet({ balance: total, chain: '0x64', noReceipt: true });
-  await assert.rejects(topUp(lost.provider, args, { sleep: async () => {}, timeoutMs: -1 }), (e) => e.name === 'Sent' && e.what === 'the approval');
+  await assert.rejects(topUp(lost.provider, args, { sleep: async () => {}, timeoutMs: -1 }), (e) => e.name === 'Sent' && e.what === 'the approval' && !e.approved);
   const refused = fakeWallet({ balance: total, chain: '0x64', refuseTopUp: true });
-  await assert.rejects(topUp(refused.provider, args, { sleep: async () => {} }), /approval went through/);
+  await assert.rejects(topUp(refused.provider, args, { sleep: async () => {} }), (e) => /would refuse/.test(e.message) && e.approved === true);
 });
 
 test('a refused dry run with enough allowance is not tried again', async () => {
   const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
   const w = fakeWallet({ balance: total, allowance: total, chain: '0x64', refuseDryOnce: true });
   let slept = 0;
-  await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => { slept++; } }), (e) => /would refuse/.test(e.message) && !/approval/.test(e.message));
+  await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => { slept++; } }), (e) => /would refuse/.test(e.message) && !e.approved);
   assert.equal(slept, 0);
 });
 
@@ -210,7 +210,7 @@ test('after the approval: a chain left or a cancel say so; a dry run failing wit
   const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
   const args = { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n };
   const moved = fakeWallet({ balance: total, chain: '0x64', chainAfterApproval: '0x1' });
-  await assert.rejects(topUp(moved.provider, args, { sleep: async () => {} }), /approval went through, the top-up was not sent/);
+  await assert.rejects(topUp(moved.provider, args, { sleep: async () => {} }), (e) => /the top-up was not sent/.test(e.message) && e.approved === true);
   const cancelled = fakeWallet({ balance: total, chain: '0x64', cancelTopUp: true });
   await assert.rejects(topUp(cancelled.provider, args, { sleep: async () => {} }), (e) => e.code === 4001 && e.approved === true);
   const flaky = fakeWallet({ balance: total, allowance: total, chain: '0x64', flakyDryOnce: true });
@@ -246,4 +246,17 @@ test('a wallet-wrapped rate limit is asked again, a wrapped revert is final, a f
     return req(a);
   };
   await assert.rejects(topUp(frozen.provider, args, { sleep: async () => {} }), (e) => e.code === 4001 && e.approved === true);
+});
+
+test('a revert as Nethermind words it, wrapped by the wallet, is final', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const w = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
+  const req = w.provider.request;
+  w.provider.request = async (a) => {
+    if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9')) throw Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { code: -32015, message: 'VM execution error.', data: 'Reverted 0x' } });
+    return req(a);
+  };
+  let slept = 0;
+  await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => { slept++; } }), /would refuse/);
+  assert.equal(slept, 0);
 });

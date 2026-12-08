@@ -718,8 +718,8 @@ function topUpRow(r) {
         : e?.name === 'Sent' && e.what === 'the top-up' ? `Sent, outcome not known yet: ${e.message}.`
           : e?.name === 'Sent' ? `The top-up was not sent: ${e.message}.`
             : `The top-up did not go through: ${e?.message ?? e}`;
-      // An approval that went through stays: say so unless the message already does.
-      if (e?.approved && !/approval/.test(f.topMsg)) f.topMsg += ' The approval went through: it lets the postage contract take this amount from this account, and nothing more.';
+      // An approval that went through stays, unless a top-up that may be in a block used it.
+      if (e?.approved && !(e.name === 'Sent' && e.what === 'the top-up')) f.topMsg += ' The approval went through: it lets the postage contract take this amount from this account, and nothing more.';
     } finally {
       f.busy = null;
       if (f.walletChanged) {
