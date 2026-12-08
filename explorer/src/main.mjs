@@ -14,7 +14,7 @@ import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { readFunding, fundingRows, fundingDue, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
-import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock } from './wallet.mjs';
+import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock, shownAsData } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH } from './format.mjs';
 
 const app = {
@@ -303,7 +303,7 @@ function guarded(fn, where) {
     try {
       await fn(...args);
     } catch (e) {
-      const msg = `That did not work: ${e?.message ?? e}`;
+      const msg = `That did not work: ${shownAsData(e?.message ?? e)}`;
       if (where) where.textContent = msg;
       else view.prepend(h('p', { class: 'warn' }, msg));
     }
@@ -502,7 +502,7 @@ async function refreshFunding() {
     const read = await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) });
     if (gen === f.gen) f.read = read;
   } catch (e) {
-    if (gen === f.gen) f.error = e?.message ?? String(e);
+    if (gen === f.gen) f.error = shownAsData(e?.message ?? e, 600);
   } finally {
     if (gen === f.gen) {
       f.reading = false;

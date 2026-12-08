@@ -161,6 +161,9 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
     }
     step(`Confirm ${what} in your wallet…`);
     const hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: account, to, data }] });
+    if (typeof hash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(hash)) {
+      throw new Sent(`${what} may have been sent, but the wallet gave no transaction hash to follow: check your wallet's activity and read the batches again before another try`, null, what);
+    }
     step(`Waiting for ${what} to be in a block…`);
     const end = Date.now() + timeoutMs;
     for (;;) {
@@ -242,10 +245,12 @@ const POSTAGE_ERRORS = {
   '0xd5fd03fc': 'DepthNotIncreasing',
 };
 
-// Text from a wallet, a node or a contract, shown as data: no control characters, line or
-// paragraph separators or bidi controls (a line break, a reversed run), each a space; the
-// joiners an emoji or a script needs stay.
-const plain = (t) => String(t).replace(/[\p{Cc}\p{Zl}\p{Zp}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, ' ');
+// Text from a wallet, a node or a contract, shown as data: no control, format (invisible:
+// a zero-width space, a bidi override) or line separator characters, each a space, but the
+// joiners and tags an emoji or a script needs.
+const plain = (t) => String(t).replace(/(?![\u200c\u200d\u{E0020}-\u{E007F}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ');
+/** A wallet's or a node's words for the page: plain (see above) and at most `n` code points. */
+export const shownAsData = (t, n = 400) => cut(plain(t), n);
 // `t` cut to at most `n` code points (never half a surrogate pair), with an ellipsis.
 const cut = (t, n) => {
   const c = Array.from(t);
@@ -256,7 +261,6 @@ const cut = (t, n) => {
 // with a selector is none): one of PostageStamp's errors (no arguments: the selector, at
 // most zero padding after it), an Error(string) (offset, length, text), a Panic (one word).
 // Its name, null if none.
-
 function knownRevert(d) {
   const sel = d.slice(0, 10).toLowerCase();
   const body = d.slice(10);
@@ -291,9 +295,11 @@ function isRevert(e) {
   const data = revertData(e);
   if (data.some((d) => knownRevert(d))) return true;
   if (codes.includes(-32015) && data.some((d) => d.length >= 10)) return true;
-  // An execution error's answer beside a node failure's code: -32015, or a -32000 that
-  // speaks of a revert in its words or data (a server's -32000 may be anything else).
-  const exec = codes.includes(-32015) || [e, e?.data].some((x) => x?.code === -32000 && /revert/i.test(`${x?.message ?? ''} ${typeof x?.data === 'string' ? x.data : ''}`));
+  // An execution error's answer beside a node failure's code: -32015, or a -32000 in a
+  // revert's known words ("execution reverted", after a prefix such as "err: "; Nethermind's
+  // "Reverted 0x…" as its words or data); a server's -32000 may be anything else.
+  const revertWords = (t) => typeof t === 'string' && /(^|:\s*)execution reverted|^Reverted\b/i.test(t.trim());
+  const exec = codes.includes(-32015) || [e, e?.data].some((x) => x?.code === -32000 && (revertWords(x?.message) || revertWords(x?.data)));
   const failed = codes.some((c) => NODE_FAILURES.includes(c)) && !exec;
   const inner = [typeof e?.data === 'string' ? e.data : e?.data?.message, typeof e?.data?.data === 'string' ? e.data.data : ''].join(' ');
   return !failed && /revert/i.test(`${e?.message ?? ''} ${inner}`);
@@ -330,7 +336,9 @@ function revertReason(e) {
  */
 export function topUpFailure(e) {
   const end = (t) => (/[.!?]$/.test(t) ? t : `${t}.`);
-  const said = cut(plain(e?.message ?? e), 400); // a wallet's words, shown as data
+  // A wallet's words, shown as data and capped; the page's own (a Sent's advice) whole.
+  const words = e?.message || e?.data?.message || (e?.code !== undefined ? `error ${e.code}` : e && typeof e === 'object' ? 'no reason given' : String(e ?? 'no reason given'));
+  const said = e?.name === 'Sent' ? plain(words) : cut(plain(words), 600);
   const sentTopUp = e?.name === 'Sent' && e.what === 'the top-up';
   const msg = e?.code === 4001 ? 'Cancelled in the wallet.'
     : sentTopUp ? end(`Sent, outcome not known yet: ${said}`)

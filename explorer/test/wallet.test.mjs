@@ -445,6 +445,32 @@ test('a -32000 relaying a revert in other words beside a node failure\'s code is
     };
     await assert.rejects(topUp(w.provider, args, { sleep: async () => {} }), /would refuse/);
   }
-  const shown = topUpFailure(new Error('line\nbreak \u202eevil' + 'x'.repeat(500)));
-  assert.ok(!/[\n\u202e]/.test(shown) && shown.length < 460);
+  const shown = topUpFailure(new Error('line\nbreak \u202eevil\u200bhidden' + 'x'.repeat(700)));
+  assert.ok(shown.startsWith('The top-up did not go through: line break  evil hidden'));
+  assert.ok(shown.endsWith('x….'));
+  assert.equal(Array.from(shown).length, 'The top-up did not go through: '.length + 600 + 1);
+  assert.equal(topUpFailure({ code: -32603, data: {} }), 'The top-up did not go through: error -32603.');
+  assert.equal(topUpFailure(new Error('')), 'The top-up did not go through: no reason given.');
+  // A Sent's advice is never cut.
+  const long = new Sent('the top-up was sent (0x1) ' + 'y'.repeat(700) + ' read the batches again before another try', '0x1', 'the top-up');
+  assert.ok(topUpFailure(long).endsWith('before another try.'));
+  // A -32000 that only mentions a revert in passing beside a limit is no revert.
+  const w = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
+  const req = w.provider.request;
+  let n = 0;
+  w.provider.request = async (a) => {
+    if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9') && n++ === 0) throw Object.assign(new Error('x'), { code: -32005, data: { code: -32000, message: 'backend error: failed to revert state, retry' } });
+    return req(a);
+  };
+  await topUp(w.provider, args, { sleep: async () => {} });
+  assert.equal(n, 2);
+});
+
+test('a wallet that answers no transaction hash: Sent, nothing polled', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const w = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
+  const req = w.provider.request;
+  w.provider.request = async (a) => (a.method === 'eth_sendTransaction' ? { id: 'x'.repeat(500) } : req(a));
+  await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} }), (e) => e.name === 'Sent' && e.hash === null && /no transaction hash/.test(e.message));
+  assert.ok(!w.log.includes('eth_getTransactionReceipt'));
 });
