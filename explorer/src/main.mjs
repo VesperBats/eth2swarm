@@ -632,7 +632,7 @@ function walletLine() {
       h('button', { onclick: guarded(disconnectWallet, f.walletMsg), disabled: !!(f.busy || f.disconnecting) }, f.disconnecting ? 'Disconnecting…' : 'Disconnect'));
   }
   return h('p', {}, 'Anyone holding xBZZ on Gnosis Chain can top up a batch from their own wallet (MetaMask, Rabby, Freedom Browser). ',
-    h('button', { onclick: guarded(connectWallet, f.walletMsg), disabled: !!f.connecting }, 'Connect a wallet'), ' ', f.walletMsg);
+    h('button', { onclick: guarded(connectWallet, f.walletMsg) }, 'Connect a wallet'), ' ', f.walletMsg);
 }
 
 // Ends the connection in the wallet where it can, then forgets the wallet here: only then
@@ -676,18 +676,24 @@ async function connectWallet() {
 
 async function useWallet(w) {
   const f = app.funding;
-  // One connect at a time (the button is disabled meanwhile): a second wallet's answer
-  // could otherwise replace the one a top-up runs with.
-  if (f.connecting || f.wallet) return;
-  f.connecting = true;
-  drawFunding();
+  // The newest connect wins: an older one answered later (a wallet window left open, then
+  // answered) is not used, nor one that ends while a wallet is connected, so it cannot
+  // replace the wallet a top-up runs with. Not a disabled button: a wallet that never
+  // answers would leave it disabled for good.
+  const gen = (f.connectGen = (f.connectGen ?? 0) + 1);
+  f.walletMsg.textContent = `Asking ${w.name} for an account on Gnosis Chain…`;
   let account;
   try {
-    f.walletMsg.textContent = `Asking ${w.name} for an account on Gnosis Chain…`;
     account = await connectAccount(w.provider);
-  } finally {
-    f.connecting = false;
-    drawFunding(); // the button live again, after a failure too
+  } catch (e) {
+    if (gen !== f.connectGen) return; // an older connect's failure: the newer one speaks
+    throw e;
+  }
+  if (gen !== f.connectGen || f.wallet) {
+    if (!f.wallet || f.wallet.provider !== w.provider) {
+      f.walletMsg.textContent = `${w.name} answered an earlier connect, which is not used. ${LEFT_CONNECTED}`;
+    }
+    return;
   }
   f.wallet = { ...w, account, balance: null };
   f.walletMsg.textContent = '';

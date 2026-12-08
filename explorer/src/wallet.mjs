@@ -105,7 +105,7 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
 
 /**
  * Whether a wallet event changes what the app is connected to: `chainChanged` to another
- * chain than Gnosis (a hex string, or a number from older wallets), or `accountsChanged` to
+ * chain than Gnosis (a hex string in either case, or a number from older wallets), or `accountsChanged` to
  * another first account than `account` (lowercase). The app's own switch to Gnosis is none.
  */
 export function walletChanged(v, account) {
@@ -115,7 +115,7 @@ export function walletChanged(v, account) {
 
 // A chain ID as a wallet gives it (a hex string in either case, or a number from older
 // wallets) is Gnosis Chain's; anything else, a missing answer included, is not.
-const onGnosis = (id) => (typeof id === 'string' || typeof id === 'number') && Number(id) === parseInt(GNOSIS_CHAIN.chainId, 16);
+const onGnosis = (id) => (typeof id === 'string' ? /^0x[0-9a-f]{1,16}$/i.test(id) && parseInt(id, 16) : id) === parseInt(GNOSIS_CHAIN.chainId, 16);
 
 /** Asks the wallet for an account and switches it to Gnosis Chain (adding the chain if it does not know it). The account, lowercase. */
 export async function connect(provider) {

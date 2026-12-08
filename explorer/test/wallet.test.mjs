@@ -194,7 +194,7 @@ test('wallets: EIP-6963 announcements first, else window.ethereum', async () => 
 
 test('wallet events: the switch to Gnosis and the same account are no change', () => {
   for (const v of ['0x64', '0X64', 100]) assert.equal(walletChanged(v, ACCOUNT), false, String(v));
-  for (const v of ['0x1', 1, undefined, null, '', true, [100][0] + 'x']) assert.equal(walletChanged(v, ACCOUNT), true, String(v));
+  for (const v of ['0x1', 1, undefined, null, '', true, '100x', '100', '1e2', ' 0x64 ', '0o144']) assert.equal(walletChanged(v, ACCOUNT), true, String(v));
   assert.equal(walletChanged([ACCOUNT.toUpperCase().replace('0X', '0x')], ACCOUNT), false);
   assert.equal(walletChanged(['0x' + '34'.repeat(20)], ACCOUNT), true);
   assert.equal(walletChanged([], ACCOUNT), true, 'disconnected in the wallet');
