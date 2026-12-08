@@ -132,7 +132,7 @@ async function rpcCall(fetchFn, url, method, params, signal) {
 /**
  * Reads the price and every batch of `funding` (`parseFunding`) through the first of its
  * RPCs that answers all of them, every call at one block, so the figures agree with each
- * other (`block`; with `latest`, see below). Returns `{rpc, block, price, batches: [{dataset, id, exists, depth, immutable,
+ * other (`block`; null when read at `latest`, see below). Returns `{rpc, block, price, batches: [{dataset, id, exists, depth, immutable,
  * remaining}], at}` (`price` and `remaining` in PLUR per chunk, per block and in all; `at`
  * the time of the read in ms). Throws, naming each RPC's failure, when none answers.
  */
@@ -149,15 +149,17 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
       if (parseInt(chain, 16) !== GNOSIS_CHAIN_ID) throw new Error(`it is chain ${parseInt(chain, 16)}, not Gnosis Chain (${GNOSIS_CHAIN_ID})`);
       if (typeof head !== 'string' || !/^0x[0-9a-fA-F]{1,16}$/.test(head)) throw new Error('no block number');
       // A few blocks back (10 s), so a load-balanced RPC's other nodes have it too. With
-      // `latest` (the visitor's own node, one node), an RPC error on that round is asked
-      // again at `latest`, for a node that answers `eth_call` there only (a light client):
-      // its figures may then come from different blocks near the head, and the read names
-      // the head it asked before them as its block: a lower bound on one node. The first
+      // `latest` (the visitor's own node), any RPC error on that round has the round asked
+      // again at `latest`, for a node that answers `eth_call` there only (a light client).
+      // Its figures may then come from different blocks near the head, which no answer
+      // names, so the read names no block (`block` null): after a top-up the page then
+      // says the table may not show it yet, which may be needless, never wrong. The first
       // round's calls still running are aborted first.
       const pinned = '0x' + Math.max(0, parseInt(head, 16) - 2).toString(16);
       const round = (at) => {
         const own = new AbortController(); // this round's, aborted with this RPC's too
-        ac.signal.addEventListener('abort', () => own.abort(ac.signal.reason), { once: true });
+        if (ac.signal.aborted) own.abort(ac.signal.reason);
+        else ac.signal.addEventListener('abort', () => own.abort(ac.signal.reason), { once: true });
         const call = (data) => rpcCall(fetchFn, url, 'eth_call', [{ to: funding.contract, data }, at], own.signal);
         return Promise.all([call(LAST_PRICE), call(TOTAL_OUT), ...funding.batches.map((b) => call(BATCHES + b.id))]).finally(() => own.abort());
       };
@@ -168,7 +170,7 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
       } catch (e) {
         if (!latest || !e?.rpcError) throw e;
         answers = await round('latest');
-        block = parseInt(head, 16);
+        block = null;
       }
       const [price, paid, ...stored] = answers;
       const p = words(price, 1)[0];

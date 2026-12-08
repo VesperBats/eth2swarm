@@ -188,12 +188,12 @@ test('after the approval the allowance is read until it shows the total; an amou
   assert.equal(lagging.log.filter((l) => l.startsWith(`eth_call ${TOKEN} 0xdd62ed3e`)).length, 4); // before, twice behind, then the total
   const edited = fakeWallet({ balance: total, chain: '0x64', approveAs: total / 2n });
   let err;
-  let polls = 0;
-  const sleep = (ms) => new Promise((r) => { polls++; setTimeout(r, Math.min(ms, 10)); });
-  // Any value short of the total is waited for, up to the bound (here 50 ms).
-  await assert.rejects(topUp(edited.provider, args, { sleep, timeoutMs: 500 }), (e) => { err = e; return e.approved === true && e.allowance === total / 2n && /the allowance is 0\.\d+ xBZZ after the approval, the top-up takes/.test(e.message); });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 5)));
+  // Any value short of the total is waited for, up to the bound (here 300 ms).
+  await assert.rejects(topUp(edited.provider, args, { sleep, timeoutMs: 3000 }), (e) => { err = e; return e.approved === true && e.allowance === total / 2n && /the allowance is 0\.\d+ xBZZ after the approval, the top-up takes/.test(e.message); });
   assert.equal(edited.log.filter((l) => l.startsWith('eth_sendTransaction')).length, 1);
-  assert.ok(polls > 1, `polled ${polls}`);
+  const reads = edited.log.filter((l) => l.startsWith(`eth_call ${TOKEN} 0xdd62ed3e`)).length;
+  assert.ok(reads > 2, `the allowance was read ${reads} times`); // once before, then more than once after
   assert.match(topUpFailure(err), /take up to 0\.\d+ xBZZ from this account, and nothing more\.$/);
 });
 

@@ -226,7 +226,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
     await send(token, APPROVE + addr(contract) + word(total), 'the approval');
     let now = null; // the allowance last read
     try {
-      step(`Reading the allowance the approval set (up to ${Math.round(timeoutMs / 10000)} s)…`);
+      step(`Reading the allowance the approval set (up to ${Math.max(1, Math.ceil(timeoutMs / 10000))} s)…`);
       const end = Date.now() + timeoutMs / 10;
       for (;;) {
         try {
