@@ -339,6 +339,7 @@ test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decod
       if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9') && n++ < times) throw err;
       return req(a);
     };
+    w.calls = () => n;
     return w;
   };
   const short = failing(Object.assign(new Error('VM error'), { code: -32603, data: { code: -32603, message: 'VM error', data: '0x08c379a0aabbccdd' } }), 9);
@@ -356,7 +357,18 @@ test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decod
     const w = failing(err, 1);
     const sleeps = [];
     await topUp(w.provider, args, { sleep: async (ms) => { sleeps.push(ms); } });
-    assert.deepEqual(sleeps.slice(0, 1), [2000]);
-    assert.equal(w.log.filter((l) => l.startsWith('eth_call') && l.includes('0xb67644b9')).length, 1);
+    assert.deepEqual(sleeps, [2000]);
+    assert.equal(w.calls(), 2);
+  }
+  // A contract's refusal whose words speak of a timeout or a limit stays one.
+  const encode = (t) => '0x08c379a0' + (32).toString(16).padStart(64, '0') + t.length.toString(16).padStart(64, '0') + [...new TextEncoder().encode(t)].map((b) => b.toString(16).padStart(2, '0')).join('').padEnd(64, '0');
+  for (const err of [
+    Object.assign(new Error('VM execution error: timeout'), { code: -32015, data: '0x08c379a0aabbccdd' }),
+    Object.assign(new Error('Internal JSON-RPC error: rate limited by contract'), { code: -32603, data: encode('rate limited') }),
+    Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { message: 'batch lifetime out of range', data: '0x1234abcd' } }),
+  ]) {
+    const w = failing(err, 9);
+    await assert.rejects(topUp(w.provider, args, { sleep: async () => {} }), /would refuse/);
+    assert.equal(w.calls(), 1);
   }
 });
