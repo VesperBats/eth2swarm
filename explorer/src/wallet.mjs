@@ -231,20 +231,21 @@ function withApproved(e) {
 
 // Whether a failed eth_call is the contract's revert, not the node's or the wallet's failure:
 // code 3 (EIP-1474); revert data, as `data` itself or nested in `data.data` by a wallet: an
-// Error(string) or a Panic always, other data (a selector and whole words, a custom error)
-// under an execution error (-32000, Nethermind's -32015) or, as `data` itself, unless the
-// error is a limit (-32005) or a timeout; or "revert" in a message (Nethermind's
-// "Reverted 0x…").
+// Error(string) or a Panic, other data (a selector and whole words, a custom error) under an
+// execution error (-32000, Nethermind's -32015) or as `data` itself; none of it when the
+// error is a limit (-32005 and the like) or says it timed out or was rate limited, unless an
+// execution error carries it; or "revert" in a message (Nethermind's "Reverted 0x…").
 const LIMITS = [-32005, -32002, -32001, 429];
 function isRevert(e) {
   if (e?.code === 3 || e?.data?.code === 3) return true;
   const exec = [-32015, -32000].includes(e?.code) || [-32015, -32000].includes(e?.data?.code);
-  const limit = LIMITS.includes(e?.code) || LIMITS.includes(e?.data?.code);
+  const limit = LIMITS.includes(e?.code) || LIMITS.includes(e?.data?.code)
+    || /time[sd]?\s?out|rate.?limit|too many requests/i.test(`${e?.message ?? ''} ${e?.data?.message ?? ''}`);
   const words = /^0x[0-9a-f]{8}([0-9a-f]{64})*$/i;
   const known = /^0x(08c379a0|4e487b71)/i;
   const own = hexOf(e?.data);
   const nested = hexOf(e?.data?.data);
-  if ([own, nested].some((d) => d && known.test(d))) return true;
+  if (!limit && [own, nested].some((d) => d && known.test(d))) return true;
   if (own && words.test(own) && (exec || !limit)) return true;
   if (nested && words.test(nested) && exec) return true;
   const inner = [typeof e?.data === 'string' ? e.data : e?.data?.message, typeof e?.data?.data === 'string' ? e.data.data : ''].join(' ');

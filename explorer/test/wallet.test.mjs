@@ -348,6 +348,15 @@ test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decod
   const encoded = '0x08c379a0' + (32).toString(16).padStart(64, '0') + text.length.toString(16).padStart(64, '0') + hex.padEnd(64, '0');
   const nm = failing(Object.assign(new Error('VM execution error'), { code: -32015, data: 'Reverted ' + encoded }), 9);
   await assert.rejects(topUp(nm.provider, args, { sleep: async () => {} }), /would refuse this top-up: VM execution error \("paused"\)/);
-  const limited = failing(Object.assign(new Error('limit exceeded'), { code: -32005, data: '0xdeadbeef' }), 1);
-  await topUp(limited.provider, args, { sleep: async () => {} });
+  for (const err of [
+    Object.assign(new Error('limit exceeded'), { code: -32005, data: '0xdeadbeef' }),
+    Object.assign(new Error('limit exceeded'), { code: -32005, data: { data: '0x4e487b71' } }),
+    Object.assign(new Error('request timed out'), { code: -32603, data: '0x' + 'ab'.repeat(36) }),
+  ]) {
+    const w = failing(err, 1);
+    const sleeps = [];
+    await topUp(w.provider, args, { sleep: async (ms) => { sleeps.push(ms); } });
+    assert.deepEqual(sleeps.slice(0, 1), [2000]);
+    assert.equal(w.log.filter((l) => l.startsWith('eth_call') && l.includes('0xb67644b9')).length, 1);
+  }
 });
