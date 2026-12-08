@@ -695,8 +695,9 @@ async function connectWallet() {
 async function useWallet(w) {
   const f = app.funding;
   if (f.wallet || f.disconnecting) return; // a click from before a wallet was connected, or during its disconnect
-  // No table (another RPC chosen since): nothing to top up, so not asked. Reached only from
-  // a chooser, which rpcChoice clears when the table goes, so no stale line is left.
+  // No table (another RPC chosen since): nothing to top up, so not asked. Only a chooser's
+  // click can find it so (connectWallet checks just before its own call), and rpcChoice
+  // clears the chooser when the table goes, so no stale line is left.
   if (!f.read) return;
   f.walletMsg.textContent = `Asking ${w.name} for an account on Gnosis Chain…`;
   const account = await connectAccount(w.provider);
