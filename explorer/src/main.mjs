@@ -501,8 +501,10 @@ async function refreshFunding() {
   try {
     const read = await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) });
     if (gen === f.gen) f.read = read;
+    return gen === f.gen ? read : undefined;
   } catch (e) {
     if (gen === f.gen) f.error = e?.message ?? String(e);
+    return gen === f.gen ? null : undefined;
   } finally {
     if (gen === f.gen) {
       f.reading = false;
@@ -689,6 +691,7 @@ function topUpRow(r) {
   const go = async () => {
     if (f.busy || !f.wallet) return;
     let mined; // the top-up's block, once it is in one (null: the receipt named none)
+    let done = null; // this top-up's message, while no later one replaced it
     f.topErr = false;
     f.topMsg = '';
     f.busy = 'Starting…';
@@ -703,10 +706,10 @@ function topUpRow(r) {
       f.busy = 'In a block. Waiting a few seconds until the batches can be read with it…';
       drawFunding();
       if (block !== null) await waitForBlock(f.wallet.provider, block);
-      f.topMsg = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you!`;
+      f.topMsg = done = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you!`;
     } catch (e) {
       f.topErr = true;
-      f.topMsg = e?.code === 4001 ? 'Cancelled in the wallet.'
+      f.topMsg = e?.code === 4001 ? 'Cancelled in the wallet.' + (e.approved ? ' The approval went through: it lets the postage contract take this amount from this account, and nothing more.' : '')
         : e?.name === 'Sent' && e.what === 'the top-up' ? `Sent, outcome not known yet: ${e.message}.`
           : e?.name === 'Sent' ? `The top-up was not sent: ${e.message}.`
           : `The top-up did not go through: ${e?.message ?? e}`;
@@ -717,9 +720,12 @@ function topUpRow(r) {
         f.wallet = null;
       }
       await walletBalance();
-      await refreshFunding(); // also after a failure: a replaced transaction may have gone through (a read still running is superseded)
+      // Also after a failure: a replaced transaction may have gone through (a read still
+      // running is superseded). Its result: the read, null if it failed, undefined if a newer
+      // read superseded it (that one decides what the table shows).
+      const read = await refreshFunding();
       // The RPC read may be behind the top-up's block (another node than the wallet's).
-      if (mined !== undefined && !(mined !== null && f.read?.block >= mined)) {
+      if (done !== null && f.topMsg === done && read !== undefined && !(mined !== null && read?.block >= mined)) {
         f.topMsg += ' The table may not show it yet: read again in a minute.';
         drawFunding();
       }

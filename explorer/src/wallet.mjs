@@ -189,16 +189,23 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
   try {
     await dry();
   } catch (e) {
-    if (!approved) throw refused(e);
-    // Right after the approval, the wallet's node may not have its block yet.
-    await sleep(5000);
+    // Asked again once: right after the approval (the wallet's node may not have its block
+    // yet), or after an error that is no revert (a node rate limiting, a dropped connection).
+    const revert = e?.code === 3 || e?.data !== undefined || /revert/i.test(String(e?.message));
+    if (revert && !approved) throw refused(e);
+    await sleep(approved ? 5000 : 2000);
     try {
       await dry();
     } catch (e2) {
       throw refused(e2);
     }
   }
-  return send(contract, data, 'the top-up');
+  try {
+    return await send(contract, data, 'the top-up');
+  } catch (e) {
+    if (approved && e && typeof e === 'object') e.approved = true; // said with a cancel too
+    throw e;
+  }
 }
 
 /**

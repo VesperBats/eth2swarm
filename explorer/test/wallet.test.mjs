@@ -13,7 +13,7 @@ const ID = 'ab'.repeat(32);
 const word = (v) => '0x' + BigInt(v).toString(16).padStart(64, '0');
 
 // A wallet holding `balance` xBZZ (PLUR) with `allowance` for PostageStamp, on `chain`.
-function fakeWallet({ balance, allowance = 0n, chain = '0x1', knowsGnosis = true, refuseTopUp = false, receiptStatus = '0x1', exists = true, remaining = 10n ** 9n, paused = false, depth = 16, price = 1000, failPolls = 0, noReceipt = false, chainAfterChecks = null, refuseDryOnce = false }) {
+function fakeWallet({ balance, allowance = 0n, chain = '0x1', knowsGnosis = true, refuseTopUp = false, receiptStatus = '0x1', exists = true, remaining = 10n ** 9n, paused = false, depth = 16, price = 1000, failPolls = 0, noReceipt = false, chainAfterChecks = null, refuseDryOnce = false, chainAfterApproval = null, flakyDryOnce = false, cancelTopUp = false }) {
   let polls = 0;
   let dryRuns = 0;
   let checked = false;
@@ -44,6 +44,7 @@ function fakeWallet({ balance, allowance = 0n, chain = '0x1', knowsGnosis = true
           if (to === TOKEN && data.startsWith('0x70a08231')) return word(balance);
           if (to === TOKEN && data.startsWith('0xdd62ed3e')) return word(state.allowance);
           if (to === POSTAGE && data.startsWith('0xb67644b9')) {
+            if (flakyDryOnce && dryRuns++ === 0) throw new Error('rate limited');
             if (refuseTopUp || (refuseDryOnce && dryRuns++ === 0)) throw Object.assign(new Error('execution reverted'), { code: 3 });
             assert.equal(params[0].from, ACCOUNT);
             return '0x';
@@ -52,7 +53,11 @@ function fakeWallet({ balance, allowance = 0n, chain = '0x1', knowsGnosis = true
         }
         case 'eth_sendTransaction': {
           const { to, data } = params[0];
-          if (to === TOKEN && data.startsWith('0x095ea7b3')) state.allowance = BigInt('0x' + data.slice(74));
+          if (to === TOKEN && data.startsWith('0x095ea7b3')) {
+            state.allowance = BigInt('0x' + data.slice(74));
+            if (chainAfterApproval) state.chain = chainAfterApproval;
+          }
+          if (to === POSTAGE && cancelTopUp) throw Object.assign(new Error('User rejected'), { code: 4001 });
           return '0x' + String(log.length).padStart(64, '0');
         }
         case 'eth_getTransactionReceipt':
@@ -184,7 +189,7 @@ test('waitForBlock waits until the node is past the block', async () => {
   assert.equal(await waitForBlock({ request: async () => '0x1' }, 12, { sleep: async () => {}, timeoutMs: -1 }), false);
 });
 
-test('after the approval: a chain left, a lost receipt or a refusal say the approval went through', async () => {
+test('after the approval: a lost receipt or a refusal say the approval went through', async () => {
   const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
   const args = { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n };
   const lost = fakeWallet({ balance: total, chain: '0x64', noReceipt: true });
@@ -199,4 +204,16 @@ test('a refused dry run with enough allowance is not tried again', async () => {
   let slept = 0;
   await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => { slept++; } }), (e) => /would refuse/.test(e.message) && !/approval/.test(e.message));
   assert.equal(slept, 0);
+});
+
+test('after the approval: a chain left or a cancel say so; a dry run failing without a revert is asked again', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const args = { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n };
+  const moved = fakeWallet({ balance: total, chain: '0x64', chainAfterApproval: '0x1' });
+  await assert.rejects(topUp(moved.provider, args, { sleep: async () => {} }), /approval went through, the top-up was not sent/);
+  const cancelled = fakeWallet({ balance: total, chain: '0x64', cancelTopUp: true });
+  await assert.rejects(topUp(cancelled.provider, args, { sleep: async () => {} }), (e) => e.code === 4001 && e.approved === true);
+  const flaky = fakeWallet({ balance: total, allowance: total, chain: '0x64', flakyDryOnce: true });
+  await topUp(flaky.provider, args, { sleep: async () => {} });
+  assert.equal(flaky.log.filter((l) => l.startsWith('eth_sendTransaction')).length, 1);
 });
