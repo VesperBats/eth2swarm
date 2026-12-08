@@ -519,11 +519,10 @@ function rpcChoice() {
   const input = h('input', { type: 'url', placeholder: 'http://localhost:8545', value: f.rpcDraft ?? f.rpc ?? '', size: 32, 'aria-label': 'Your Gnosis Chain RPC', oninput: (e) => { f.rpcDraft = e.target.value; } });
   const msg = h('span', { class: 'warn' });
   const use = (url) => {
-    if (f.busy) return; // a top-up's progress stays on the page
+    if (f.busy) return; // a safeguard: the choice is not drawn during a top-up
     if (url !== null) {
-      const ok = rpcUrl(url);
-      const blocked = ok ? mixedContent(location.protocol, url) : null;
-      if (!ok || blocked) return void (msg.textContent = blocked ?? 'An https URL, or http on this machine (localhost and its subdomains, 127.x.x.x, [::1]), without a user name or password in it.');
+      // rpcUrl takes plain http on this machine only, which an https page may read.
+      if (!rpcUrl(url)) return void (msg.textContent = 'An https URL, or http on this machine (localhost and its subdomains, 127.x.x.x, [::1]), without a user name or password in it.');
     }
     f.rpc = url;
     f.rpcDraft = null;
@@ -551,8 +550,8 @@ function drawFunding() {
     `Batches with less than ${LOW_DAYS} days left need a top-up soon, those with less than ${CRITICAL_DAYS} days urgently. `,
     'They are read from Gnosis Chain through an RPC you choose; nothing is read until you do.'));
   // Before the first read, on request, and after a read that failed (a dead RPC of their
-  // own, a typo): the visitor can always choose again.
-  if (!f.busy && (!f.asked || f.choosing || (f.error && !f.read))) out.push(rpcChoice());
+  // own, a typo; an older table stays below it). Not during a top-up, whose progress stays.
+  if (!f.busy && (!f.asked || f.choosing || f.error)) out.push(rpcChoice());
   if (f.reading && !f.read) {
     out.push(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the batches from Gnosis Chain…'));
   } else if (f.read) {
