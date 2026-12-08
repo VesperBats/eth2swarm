@@ -73,9 +73,13 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
     // code points show as nothing and go, before `plain`, so its caps on runs see the name
     // as shown; the input is capped first (as `plain` caps it), so the work is bounded.
     // Then runs of spaces are made one before the cut, a joiner left at either end goes
-    // (and a number mark at the end), as `cut` drops one, and a name with nothing visible
+    // (and a number mark at the end, a selector, mark or blank Braille pattern at the
+    // start), as `cut` drops one, and a name with nothing visible
     // left reads as any wallet.
-    const raw = capped(String(d.info?.name ?? '')).replace(HIDDEN, (c) => (KEPT.test(c) ? c : ''));
+    // Joiners that end up side by side show as one. (Taking out what showed as nothing can
+    // join what was apart, such as two regional indicators into a flag: accepted, the name
+    // is the wallet's own words.)
+    const raw = capped(String(d.info?.name ?? '')).replace(HIDDEN, (c) => (KEPT.test(c) ? c : '')).replace(/([\u200c\u200d])[\u200c\u200d]+/g, '$1');
     const name = cut(plain(raw).replace(/\s+/g, ' ').trim(), 40).replace(LEADING, '').replace(TRAILING, '');
     found.push({ name: BLANK.test(name) ? 'Browser wallet' : name, provider: d.provider });
   };
@@ -131,7 +135,7 @@ async function toGnosis(provider) {
 // Unicode tables would take a new emoji for one.
 const HIDDEN = /[\p{DI}\p{Co}\p{Noncharacter_Code_Point}]/gu;
 const KEPT = new RegExp(`[${INVISIBLE}]`, 'u');
-const LEADING = /^[\u200c\u200d\s]+/u;
+const LEADING = new RegExp(`^[\\s\\p{M}${INVISIBLE}\\u2800]+`, 'u');
 const TRAILING = new RegExp(`[\\u200c\\u200d${NUMBER_MARKS}\\s]+$`, 'u');
 // A name that then shows nothing: spaces, marks, joiners, selectors, the number marks
 // alone, a blank Braille pattern and ellipses (the mark of a cut). (The Hangul fillers are
