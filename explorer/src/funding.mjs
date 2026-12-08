@@ -160,7 +160,8 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
       // again at `latest`, for a node that answers `eth_call` there only (a light client).
       // Its figures may then come from different blocks near the head, which no answer
       // names, so the read names no block (`block` null): after a top-up the page then
-      // says the table may not show it yet, which may be needless, never wrong. The first
+      // says the table may not show it yet, which may be needless, never wrong, until a
+      // read that names a block settles it (main.mjs, refreshFunding). The first
       // round's calls still running are aborted first.
       const pinned = '0x' + Math.max(0, parseInt(head, 16) - 2).toString(16);
       const round = (at) => {

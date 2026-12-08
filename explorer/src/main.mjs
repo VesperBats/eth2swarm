@@ -518,22 +518,21 @@ async function refreshFunding() {
       // After a top-up, each read that is not superseded says whether the table shows it:
       // the RPC may be behind the top-up's block (another node than the wallet's). A read
       // that names a block at or past the top-up's takes the hint back; one behind it, or
-      // a failed one, asks to read again. Where a read succeeds and either block is not
-      // known, no later read can tell either: the page says so, with no ask, and is done.
+      // a failed one, asks to read again. A read that names no block (asked again at
+      // `latest`) cannot tell: the page says so, and a later read may still settle it. With
+      // no block known for the top-up no read can: said once, and done.
       const m = f.mined;
-      if (m && f.topMsg !== m.msg && f.topMsg !== m.msg + READ_AGAIN) f.mined = null; // another message since
+      if (m && ![m.msg, m.msg + READ_AGAIN, m.msg + UNSURE].includes(f.topMsg)) f.mined = null; // another message since
       else if (m) {
         const ok = !f.error && !!f.read;
-        const known = m.block !== null && f.read?.block != null;
-        if (ok && known && f.read.block >= m.block) {
-          f.topMsg = m.msg;
-          f.mined = null;
-        } else if (ok && !known) {
+        if (ok && m.block === null) {
           f.topMsg = m.msg + UNSURE;
           f.mined = null;
-        } else if (!m.hinted) {
-          f.topMsg = m.msg + READ_AGAIN;
-          m.hinted = true;
+        } else if (ok && f.read.block != null && f.read.block >= m.block) {
+          f.topMsg = m.msg;
+          f.mined = null;
+        } else {
+          f.topMsg = m.msg + (ok && f.read.block == null ? UNSURE : READ_AGAIN);
         }
       }
       drawFunding();
@@ -746,7 +745,7 @@ async function useWallet(w) {
 
 // Said after a top-up while a read may not show it yet (refreshFunding).
 const READ_AGAIN = ' The table may not show it yet: read again in a minute.';
-// Said instead where no read can tell (a block not known: the top-up's, or the read's).
+// Said instead where the read cannot tell: it, or the top-up, names no block.
 const UNSURE = ' The table may not show it yet: no block number to compare it by.';
 
 const DISCONNECT_HINT = 'Disconnect the wallet below once you are finished: a connected wallet stays connected to this site.';
