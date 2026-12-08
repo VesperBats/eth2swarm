@@ -677,7 +677,7 @@ async function connectWallet() {
 
 async function useWallet(w) {
   const f = app.funding;
-  if (f.wallet || f.disconnecting) return; // a click from before the wallet was connected
+  if (f.wallet || f.disconnecting) return; // a click from before a wallet was connected, or during its disconnect
   f.walletMsg.textContent = `Asking ${w.name} for an account on Gnosis Chain…`;
   const account = await connectAccount(w.provider);
   // A connect answered while a wallet is connected, or during a disconnect (two windows
