@@ -303,7 +303,7 @@ function guarded(fn, where) {
     try {
       await fn(...args);
     } catch (e) {
-      const msg = `That did not work: ${shownAsData(e?.message ?? e)}`;
+      const msg = `That did not work: ${shownAsData(e?.message ?? e, 1000)}`; // the page's own advice is shorter
       if (where) where.textContent = msg;
       else view.prepend(h('p', { class: 'warn' }, msg));
     }
@@ -592,7 +592,7 @@ function drawFunding() {
       h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep this RPC' : 'Use another RPC')));
   }
   if (f.error) {
-    out.push(h('p', { class: 'warn' }, `Funding status unavailable: ${f.error}. `, refresh));
+    out.push(h('p', { class: 'warn' }, `Funding status unavailable: ${f.error}${/[.!?…]$/.test(f.error) ? '' : '.'} `, refresh));
   }
   clear(f.el);
   f.el.append(...out);

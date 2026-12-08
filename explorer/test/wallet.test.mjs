@@ -436,7 +436,7 @@ test('an Error(string) is shown as data: control characters, bad UTF-8 and a lon
 test('a -32000 relaying a revert in other words beside a node failure\'s code is one; a wallet\'s words are shown as data', async () => {
   const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
   const args = { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n };
-  for (const inner of [{ code: -32000, message: 'VM execution error.', data: 'Reverted 0x' }, { code: -32000, message: 'err: execution reverted' }]) {
+  for (const inner of [{ code: -32000, message: 'VM execution error.', data: 'Reverted 0x' }, { code: -32000, message: 'err: execution reverted' }, { code: -32000, message: 'rpc error: code = Unknown desc = execution reverted' }, { code: -32000, message: 'VM Exception while processing transaction: reverted with reason string' }]) {
     const w = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
     const req = w.provider.request;
     w.provider.request = async (a) => {
@@ -451,6 +451,9 @@ test('a -32000 relaying a revert in other words beside a node failure\'s code is
   assert.equal(Array.from(shown).length, 'The top-up did not go through: '.length + 600 + 1);
   assert.equal(topUpFailure({ code: -32603, data: {} }), 'The top-up did not go through: error -32603.');
   assert.equal(topUpFailure(new Error('')), 'The top-up did not go through: no reason given.');
+  assert.equal(topUpFailure({ code: null, message: '' }), 'The top-up did not go through: no reason given.');
+  assert.equal(topUpFailure(new Error('ok\u{E0041}\u{E0042} \u0600١ so\u00adft')), 'The top-up did not go through: ok   \u0600١ soft.');
+  assert.match(topUpFailure(new Sent('the top-up may have been sent, but the wallet gave no transaction hash', null, 'the top-up')), /^Outcome not known yet/);
   // A Sent's advice is never cut.
   const long = new Sent('the top-up was sent (0x1) ' + 'y'.repeat(700) + ' read the batches again before another try', '0x1', 'the top-up');
   assert.ok(topUpFailure(long).endsWith('before another try.'));
