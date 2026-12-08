@@ -94,7 +94,14 @@ export function walletChanged(v, account) {
 export async function connect(provider) {
   const accounts = await provider.request({ method: 'eth_requestAccounts' });
   if (!Array.isArray(accounts) || !/^0x[0-9a-fA-F]{40}$/.test(accounts[0] ?? '')) throw new Error('the wallet gave no account');
-  await toGnosis(provider);
+  try {
+    await toGnosis(provider);
+  } catch (e) {
+    // The wallet connected this site already: undo that where it can, and say so where not.
+    const undone = await disconnect(provider);
+    const why = String(e?.message ?? e).replace(/[.\s]+$/, '');
+    throw Object.assign(new Error(`${why}. ${undone ? 'The wallet is not connected to this site.' : LEFT_CONNECTED}`), { code: e?.code });
+  }
   return accounts[0].toLowerCase();
 }
 
@@ -108,6 +115,9 @@ async function toGnosis(provider) {
   }
   if ((await ask(provider, { method: 'eth_chainId' }))?.toLowerCase() !== GNOSIS_CHAIN.chainId) throw new Error('the wallet is not on Gnosis Chain');
 }
+
+/** What the page says where it forgets a wallet that may still list this site. */
+export const LEFT_CONNECTED = 'The wallet may still list this site as connected: remove it in the wallet\'s connected sites.';
 
 /**
  * Ends the page's connection in the wallet where it can (`wallet_revokePermissions`, which

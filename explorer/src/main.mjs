@@ -14,7 +14,7 @@ import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { readFunding, fundingRows, fundingDue, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
-import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect } from './wallet.mjs';
+import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH, shownAsData } from './format.mjs';
 
 const app = {
@@ -648,7 +648,7 @@ async function disconnectWallet() {
   } finally {
     f.disconnecting = false;
     if (f.wallet === w) f.wallet = null;
-    f.walletMsg.textContent = done ? 'Disconnected.' : `Forgotten here; ${w.name} may still list this site as connected: remove it in the wallet's connected sites.`;
+    f.walletMsg.textContent = done ? 'Disconnected.' : `Forgotten here. ${LEFT_CONNECTED}`;
     drawFunding();
   }
 }
@@ -685,7 +685,7 @@ async function useWallet(w) {
       // Our own switch to Gnosis, or the same account again, is no change.
       if (!walletChanged(v, f.wallet.account)) return;
       if (f.busy) return void (f.walletChanged = true);
-      f.wallet = null;
+      forgetChanged();
       drawFunding();
     };
     w.provider.on?.('accountsChanged', changed);
@@ -693,6 +693,13 @@ async function useWallet(w) {
   }
   await walletBalance();
   drawFunding();
+}
+
+// Forgets a wallet whose account or chain changed (nothing revoked), and says so.
+function forgetChanged() {
+  const f = app.funding;
+  f.wallet = null;
+  f.walletMsg.textContent = `The wallet changed account or chain: connect again to top up. ${LEFT_CONNECTED}`;
 }
 
 // The providers whose account and chain changes are listened to (once each).
@@ -759,7 +766,7 @@ function topUpRow(r) {
       f.busy = null;
       if (f.walletChanged) {
         f.walletChanged = false;
-        f.wallet = null;
+        forgetChanged();
       }
       drawFunding();
       await walletBalance();

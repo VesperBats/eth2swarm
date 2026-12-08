@@ -79,8 +79,9 @@ app's alone; `http://localhost:1633`, or a gateway's host, serves every Swarm si
 `/bzz/…`, and any of them could read the lookup history from the stores below, plant a
 "verified" header and body, rewrite the trust state, or point the saved data node at itself.
 
-So the app persists only on an origin of its own. When its path starts with `/bzz/`, the
-same test the data-node choice uses, it keeps everything in memory: every visit is a first
+So the app persists only on an origin of its own. When its path has a `bzz/` segment
+(`/bzz/…`, or below a prefix such as Bee's `/v1/bzz/…`; the same test the data-node choice
+uses, PR 118), it keeps everything in memory: every visit is a first
 visit from the HTML anchor, nothing is written to IndexedDB or `localStorage`, and nothing
 is read from them.
 That costs the first-visit sync (up to 13 period updates) on every load, and the cache of

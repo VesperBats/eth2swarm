@@ -229,6 +229,24 @@ test('a dry run refused right after the approval is tried once more', async () =
   assert.equal(w.log.filter((l) => l.startsWith('eth_sendTransaction')).length, 2);
 });
 
+test('a chain switch declined after the account was given undoes the connection where it can', async () => {
+  for (const [revoke, said] of [[true, /not connected to this site/], [false, /may still list this site as connected/]]) {
+    const log = [];
+    const provider = {
+      async request({ method }) {
+        log.push(method);
+        if (method === 'eth_requestAccounts') return [ACCOUNT];
+        if (method === 'eth_chainId') return '0x1';
+        if (method === 'wallet_switchEthereumChain') throw Object.assign(new Error('User rejected the request.'), { code: 4001 });
+        if (method === 'wallet_revokePermissions') { if (revoke) return null; throw new Error('no such method'); }
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+    await assert.rejects(connect(provider), (e) => e.code === 4001 && /^User rejected the request\. /.test(e.message) && said.test(e.message));
+    assert.ok(log.includes('wallet_revokePermissions'));
+  }
+});
+
 test('disconnect ends the connection where the wallet can', async () => {
   const log = [];
   assert.equal(await disconnect({ request: async (a) => { log.push(a); return null; } }), true);

@@ -10,10 +10,13 @@ export const LOCAL_NODE = 'http://localhost:1633';
 
 /**
  * Whether the page shares its origin with every other Swarm site of its node: loaded from
- * `…/bzz/<ref>/`. Then the app keeps nothing in the browser (*Shared origins*).
+ * `…/bzz/<ref>/`, at the root or below a prefix (Bee serves every route under `/v1` too;
+ * a proxy may add its own). The app routes by hash and has no paths of its own, so a
+ * `bzz` segment in the path is always the server's. Then the app keeps nothing in the
+ * browser and offers no wallet (*Shared origins*).
  */
 export function sharedOrigin(location) {
-  return String(location?.pathname ?? '').startsWith('/bzz/');
+  return /(^|\/)bzz\//.test(String(location?.pathname ?? ''));
 }
 
 /** The Bee API the page itself came from, if it was loaded through `/bzz/` over http(s). */

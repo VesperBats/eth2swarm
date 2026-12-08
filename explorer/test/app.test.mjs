@@ -115,6 +115,8 @@ test('which node the app reads from', () => {
   assert.deepEqual(nodeCandidates({ location: eth }).map((c) => c.url), [GATEWAY]);
   assert.equal(sharedOrigin(eth), false);
   assert.equal(sharedOrigin(bzz), true);
+  for (const p of ['/v1/bzz/abc/', '/gw/bzz/abc/index.html']) assert.equal(sharedOrigin({ ...bzz, pathname: p }), true, p);
+  for (const p of ['/', '/index.html', '/bzzz/abc/', '/abzz/x/']) assert.equal(sharedOrigin({ ...bzz, pathname: p }), false, p);
 
   const own = nodeCandidates({ location: bzz });
   assert.deepEqual(own.map((c) => [c.url, c.probe]), [['http://localhost:1633', true], [GATEWAY, false]]);
