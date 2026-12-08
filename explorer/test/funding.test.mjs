@@ -24,6 +24,7 @@ test('the config names the batches', () => {
   assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['http://rpc.example'] }), /https/);
   assert.equal(parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['http://localhost:9545'] }).rpc[0], 'http://localhost:9545');
   assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: [ID('a')] }] }), /batch ID/);
+  assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['https://[gnosis'] }), /rpc/);
   assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], contract: ['0x' + 'a'.repeat(40)] }), /contract/);
   assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], contract: '0x12' }), /contract/);
 
@@ -35,7 +36,8 @@ test('the config names the batches', () => {
 });
 
 // A fake RPC: `price`, and `batches` by ID: {depth, remaining} or absent (expired).
-function fakeRpc({ price, batches, fail = new Set(), reverts = new Set(), short = false }) {
+function fakeRpc({ price, batches, fail = new Set(), reverts = new Set(), short = false, deleted = new Set() }) {
+  let seen = 0;
   const calls = [];
   const fetchFn = async (url, init) => {
     calls.push(url);
@@ -44,7 +46,8 @@ function fakeRpc({ price, batches, fail = new Set(), reverts = new Set(), short 
     assert.equal(params[0].to, POSTAGE);
     const data = params[0].data;
     const id = data.slice(10);
-    const b = batches[id];
+    let b = batches[id];
+    if (deleted.has(id) && data.startsWith('0xc81e25ab') && seen++ > 0) b = undefined;
     let result;
     if (short && data.startsWith('0xc81e25ab')) result = '0x';
     else if (data === '0x053f14da') result = '0x' + word(price);
@@ -88,9 +91,16 @@ test('reads the batches, falls back to the next RPC, and skips expired ones', as
 test('a batch deleted between the two reads is expired, a short answer tries the next RPC', async () => {
   const funding = parseFunding({ batches: [{ dataset: 'a', batch: ID('1') }, { dataset: 'b', batch: ID('2') }] });
   const batches = { [ID('1')]: { depth: 20, remaining: 1000n }, [ID('2')]: { depth: 20, remaining: 1000n } };
-  const read = await readFunding(funding, { fetchFn: fakeRpc({ price: 10n, batches, reverts: new Set([ID('2')]) }).fetchFn });
+  const deleted = new Set([ID('2')]);
+  const read = await readFunding(funding, { fetchFn: fakeRpc({ price: 10n, batches, reverts: deleted, deleted }).fetchFn });
   assert.deepEqual(read.batches.map((b) => b.exists), [true, false]);
-  await assert.rejects(readFunding(funding, { fetchFn: fakeRpc({ price: 10n, batches, short: true }).fetchFn }), /ABI result/);
+  // A revert while batches() still names the owner is a node behind: the next RPC is asked.
+  const behind = fakeRpc({ price: 10n, batches, reverts: deleted, fail: new Set() });
+  await assert.rejects(readFunding(funding, { fetchFn: behind.fetchFn }), /revert/);
+  assert.ok(GNOSIS_RPC.every((u) => behind.calls.includes(u)));
+  const short = fakeRpc({ price: 10n, batches, short: true });
+  await assert.rejects(readFunding(funding, { fetchFn: short.fetchFn }), /ABI result/);
+  assert.ok(GNOSIS_RPC.every((u) => short.calls.includes(u)), 'both RPCs were asked');
 });
 
 test('no RPC answering is one error naming each', async () => {

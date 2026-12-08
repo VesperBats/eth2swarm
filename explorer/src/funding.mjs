@@ -32,6 +32,17 @@ const BATCHES = '0xc81e25ab'; // batches(bytes32): owner, depth, bucketDepth, im
 
 const BATCH_ID = /^(0x)?[0-9a-fA-F]{64}$/;
 
+// An RPC a page can read from: https, or http on this machine (a test chain).
+function rpcUrl(u) {
+  if (typeof u !== 'string') return false;
+  try {
+    const url = new URL(u);
+    return url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The config's `funding` (index.html's `e2s-config`), checked: `{batches: [{dataset, batch}],
  * rpc?, contract?}`, `dataset` a label (`blocks1`, `webapp`), `batch` a postage batch ID.
@@ -54,7 +65,7 @@ export function parseFunding(f) {
   });
   let rpc = GNOSIS_RPC;
   if (f.rpc !== undefined) {
-    if (!Array.isArray(f.rpc) || !f.rpc.length || !f.rpc.every((u) => typeof u === 'string' && /^(https:\/\/[^\s]+|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/[^\s]*)?)$/.test(u))) {
+    if (!Array.isArray(f.rpc) || !f.rpc.length || !f.rpc.every(rpcUrl)) {
       throw new Error('config: funding: rpc is not a list of https URLs (http only on localhost)');
     }
     rpc = f.rpc;
@@ -124,8 +135,9 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
         try {
           remaining = words(await call(REMAINING + b.id), 1)[0];
         } catch (e) {
-          // Expired and deleted since batches() was read (or a node behind the other).
-          if (e instanceof Reverted) return gone;
+          // Expired and deleted since batches() was read, or a node behind the one that
+          // answered it: gone only if batches() now agrees, else the next RPC is asked.
+          if (e instanceof Reverted && words(await call(BATCHES + b.id), 6)[0] === 0n) return gone;
           throw e;
         }
         return { ...b, exists: true, depth: Number(depth), immutable: immutable === 1n, remaining };

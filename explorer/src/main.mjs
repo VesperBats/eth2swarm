@@ -509,7 +509,7 @@ function drawFunding() {
   const out = [h('h2', {}, 'Batch funding')];
   out.push(h('p', {}, 'The data of this explorer stays on Swarm while its postage batches are paid for. Each batch pays rent every block; a batch that runs out is deleted, and its data with it. ',
     `Batches with less than ${LOW_DAYS} days left need a top-up soon, those with less than ${CRITICAL_DAYS} days urgently. `,
-    `Opening the settings reads them from a public Gnosis Chain RPC (${new URL(app.config.funding.rpc[0]).host}), which sees your IP address and these batch IDs.`));
+    `Opening the settings reads them from a public Gnosis Chain RPC (${app.config.funding.rpc.map((u) => new URL(u).host).join(', then ')}), which sees your IP address and these batch IDs.`));
   if (f.reading && !f.read) {
     out.push(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the batches from Gnosis Chain…'));
   } else if (f.read) {
@@ -520,7 +520,7 @@ function drawFunding() {
       short.length
         ? `${short.length} of ${rows.length} batches ${short.length === 1 ? 'needs' : 'need'} a top-up: ${short.map((r) => r.dataset).join(', ')}. `
         : gone.length ? '' : `Every batch is paid for at least ${LOW_DAYS} more days.`,
-      gone.length ? `Expired, and no longer on the contract (a top-up cannot bring a batch back): ${gone.map((r) => r.dataset).join(', ')}.` : null));
+      gone.length ? `Expired (a top-up cannot bring a batch back; its data is going or gone): ${gone.map((r) => r.dataset).join(', ')}.` : null));
     out.push(h('div', { class: 'scroll' }, h('table', { class: 'funding' },
       h('thead', {}, h('tr', {}, ['Dataset', 'Batch', 'Depth', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`].map((t) => h('th', {}, t)))),
       h('tbody', {}, rows.map((r) => h('tr', { class: `fund-${r.status}` },

@@ -59,14 +59,16 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   address outside the part, or a state not readable yet, is said so.
 - **Batch funding in the settings** (2026-12-08, at the owner's request, the first step of
   the design doc *Explorer: postage funding display and BZZ donations*): for each postage
-  batch the config's `funding.batches` lists (`[{dataset, batch}]`; `rpc` and `contract`
-  optional), the settings read the batch and `remainingBalance` from Swarm's PostageStamp
+  batch the config's `funding.batches` lists (`[{dataset, batch}]`; `contract` and `rpc`
+  optional, `rpc` https URLs or http on localhost), the settings read the batch and `remainingBalance` from Swarm's PostageStamp
   contract on Gnosis Chain (`0x45a1…6293`) through a public Gnosis RPC
   (`rpc.gnosischain.com`, then `gnosis-rpc.publicnode.com`) when they are opened, at most
   once in 10 minutes. Per batch: days left at today's price, the worst case if the price
   rises as fast as the oracle allows (+0.080 % a 152-block round), the cost of a day and the
-  top-up to 30 days; under 7 days a row is marked for a top-up, under 2 urgent. The light
-  client cannot check these numbers and the page says so. Not yet: the banner, the funding
+  top-up to 30 days; under 7 days a row is marked for a top-up, under 2 urgent, and an
+  expired batch is named apart (a top-up cannot bring it back). The page names the RPCs
+  before it reads (they see the visitor's IP address), and says that the light client
+  cannot check these numbers. Not yet: the banner, the funding
   record on a feed (the list is in the release's config until then), donations.
 - **Freedom's connection** (2026-12-06, PR 110, after the read budget stalled the app on
   mainnet): the app reads whether the origin is connected (`swarm_getCapabilities`) and
