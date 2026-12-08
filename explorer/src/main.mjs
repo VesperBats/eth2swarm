@@ -497,7 +497,7 @@ const fundingRpcs = (f) => (f.rpc ? [f.rpc] : app.config.funding.rpc);
 
 async function refreshFunding() {
   const f = app.funding;
-  if (!f.asked) return; // never a read the visitor did not ask for
+  if (!f.asked) return void (f.mined = null); // never a read the visitor did not ask for
   const gen = ++f.gen; // a newer read wins over one that ends later
   f.reading = true;
   f.tried = Date.now();
@@ -788,9 +788,9 @@ function topUpRow(r) {
       // With no await in between: `f.mined` is the message as shown (f.topMsg, without the
       // hint if the wallet was forgotten), and the read started next supersedes every older
       // one at once (its generation is raised before its first await), so only it decides
-      // the hint; a disconnect meanwhile cuts both alike (dropDisconnectHint). Also after a
-      // failure: a replaced transaction may have gone through.
+      // the hint; a disconnect meanwhile cuts both alike (dropDisconnectHint).
       if (done !== null) f.mined = { block: mined, msg: f.topMsg }; // see refreshFunding
+      // The read also after a failure: a replaced transaction may have gone through.
       const read = refreshFunding();
       await walletBalance();
       drawFunding();
