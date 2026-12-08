@@ -311,16 +311,18 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
         // The transaction is out: a failed or unanswered poll says nothing about it. Ask again.
       }
       if (r) {
-        // Failed only on a sure 0, done on a sure 1; any other status (none, or a form not
-        // known) says nothing: asked again until the bound, then a Sent.
+        // Failed only on a sure 0, done on a sure 1. A receipt in a block whose status this
+        // page cannot read (none, or a form not known) is said at once: it will not change.
+        // One with no block yet (a pending one, as some nodes answer) is asked again.
         const st = typeof r.status === 'string' ? r.status.trim() : r.status;
         const status = typeof st === 'boolean' || typeof st === 'bigint' || Number.isSafeInteger(st) ? BigInt(st)
           : typeof st === 'string' && /^0x[0-9a-f]{1,64}$/i.test(st) ? BigInt(st) : null;
         if (status === 0n) throw new Error(`${what} failed on chain (${hash})`);
         // A receipt's status does not change: one this page cannot read is said at once.
-        if (status !== 1n) {
-          const at = blockOf(r.blockNumber);
-          throw new Sent(`${what} was sent (${hash}) and is in ${at ? `block ${at}` : 'a block'}, but its receipt gives no status this page can read: check your wallet's activity and read the batches again before another try`, hash, what);
+        const at = blockOf(r.blockNumber);
+        if (status !== 1n && at === null) r = null;
+        else if (status !== 1n) {
+          throw new Sent(`${what} was sent (${hash}) and is in block ${at}, but its receipt gives no status this page can read: check your wallet's activity and read the batches again before another try`, hash, what);
         }
       }
       if (r) {
