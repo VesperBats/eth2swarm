@@ -205,7 +205,8 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
         await dry();
       } catch (e2) {
         const why = revertReason(e2);
-        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Read the batches again and try again in a minute; if it fails the same way, unlock or reconnect the wallet. If that does not help either, the contract may be refusing it${why ? ', for the reason in parentheses' : ''}`);
+        const hasData = revertData(e2).some((d) => d.length >= 10);
+        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Read the batches again and try again in a minute; if it fails the same way, unlock or reconnect the wallet. If that does not help either, the contract may be refusing it${hasData ? ', for the reason in parentheses' : ''}`);
       }
     }
     return send(contract, data, 'the top-up');
@@ -243,20 +244,22 @@ const POSTAGE_ERRORS = {
 
 // Whether a failed eth_call is plainly the contract's revert: code 3 (EIP-1474) at either
 // level; one of PostageStamp's own errors in its data, own or nested by a wallet; an
-// Error(string) or a Panic there, unless a limit's code (-32005, 429) and no execution
-// error's (-32000, -32015) is on it; any data under Nethermind's -32015 (a revert, or out of
+// Error(string) or a Panic there, unless a node failure's code (a limit, -32005 or 429; a
+// resource not found or unavailable, or a wallet's request already pending, -32001 or
+// -32002) and no execution error's (-32000, -32015) is on it; any data under Nethermind's -32015 (a revert, or out of
 // gas: the call carries no gas limit, so the wallet or the node picks one, and a top-up
-// needs far less than either gives an eth_call); or, without a limit's code, "revert" in its
-// words (Nethermind's "Reverted 0x…").
+// needs far less than either gives an eth_call); or, without a node failure's code, "revert"
+// in its words (Nethermind's "Reverted 0x…").
 // Anything else is not told apart: it is asked again once, then reported in words naming
 // both causes, with its data.
-const LIMITS = [-32005, 429];
+const LIMITS = [-32005, 429, -32001, -32002];
 function isRevert(e) {
   if (e?.code === 3 || e?.data?.code === 3) return true;
   const codes = [e?.code, e?.data?.code];
   const limit = codes.some((c) => LIMITS.includes(c)) && !codes.some((c) => c === -32000 || c === -32015);
   const data = revertData(e);
-  if (data.some((d) => POSTAGE_ERRORS[d.slice(0, 10).toLowerCase()])) return true;
+  // These errors take no arguments: their data is the selector alone.
+  if (data.some((d) => d.length === 10 && POSTAGE_ERRORS[d.toLowerCase()])) return true;
   if (!limit && data.some((d) => /^0x(08c379a0|4e487b71)/i.test(d))) return true;
   if (codes.includes(-32015) && data.some((d) => d.length >= 10)) return true;
   const inner = [typeof e?.data === 'string' ? e.data : e?.data?.message, typeof e?.data?.data === 'string' ? e.data.data : ''].join(' ');
@@ -286,7 +289,7 @@ function revertReason(e) {
   const text = cut(String(raw).replace(/[.:\s]+$/, ''), 100);
   const d = revertData(e).find((x) => x.length >= 10);
   if (!d) return text;
-  let why = POSTAGE_ERRORS[d.slice(0, 10).toLowerCase()] ?? cut(d, 26);
+  let why = (d.length === 10 && POSTAGE_ERRORS[d.toLowerCase()]) || cut(d, 26);
   if (/^0x4e487b71/i.test(d) && d.length >= 74) why = `Panic(0x${BigInt('0x' + d.slice(10, 74)).toString(16)})`;
   if (/^0x08c379a0/i.test(d)) {
     try {

@@ -360,6 +360,8 @@ test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decod
     Object.assign(new Error('execution error'), { code: -32000, data: '0x1234abcd' }),
     Object.assign(new Error('VM execution error.'), { code: -32015, data: '0x12' }),
     Object.assign(new Error('limit exceeded, request reverted by gateway'), { code: -32005 }),
+    Object.assign(new Error('resource unavailable: upstream reverted to fallback node'), { code: -32002 }),
+    Object.assign(new Error('limit exceeded'), { code: -32005, data: '0x4ee9bc0f' + 'ab'.repeat(32) }),
   ]) {
     const w = failing(err, 1);
     const sleeps = [];
