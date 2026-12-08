@@ -662,6 +662,7 @@ async function connectWallet() {
   const f = app.funding;
   f.walletMsg.textContent = 'Looking for a browser wallet…';
   const found = await findWallets(window);
+  if (f.wallet || f.disconnecting) return; // connected meanwhile, by an earlier click
   if (!found.length) {
     f.walletMsg.textContent = 'No browser wallet found on this page: install MetaMask or Rabby, or open the explorer in Freedom Browser with its wallet on.';
     return;
@@ -676,6 +677,7 @@ async function connectWallet() {
 
 async function useWallet(w) {
   const f = app.funding;
+  if (f.wallet || f.disconnecting) return; // a click from before the wallet was connected
   f.walletMsg.textContent = `Asking ${w.name} for an account on Gnosis Chain…`;
   const account = await connectAccount(w.provider);
   // A connect answered while a wallet is connected, or during a disconnect (two windows
