@@ -21,6 +21,10 @@ test('the config names the batches', () => {
   assert.throws(() => parseFunding({ batches: [{ dataset: '<b>', batch: ID('a') }] }), /label/);
   assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }, { dataset: 'y', batch: ID('A') }] }), /twice/);
   assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['ftp://x'] }), /rpc/);
+  assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['http://rpc.example'] }), /https/);
+  assert.equal(parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['http://localhost:9545'] }).rpc[0], 'http://localhost:9545');
+  assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: [ID('a')] }] }), /batch ID/);
+  assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], contract: ['0x' + 'a'.repeat(40)] }), /contract/);
   assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], contract: '0x12' }), /contract/);
 
   const base = { chain: 1, anchor: { period: 1, root: '0x' + ID('c') } };
@@ -31,7 +35,7 @@ test('the config names the batches', () => {
 });
 
 // A fake RPC: `price`, and `batches` by ID: {depth, remaining} or absent (expired).
-function fakeRpc({ price, batches, fail = new Set() }) {
+function fakeRpc({ price, batches, fail = new Set(), reverts = new Set(), short = false }) {
   const calls = [];
   const fetchFn = async (url, init) => {
     calls.push(url);
@@ -42,10 +46,11 @@ function fakeRpc({ price, batches, fail = new Set() }) {
     const id = data.slice(10);
     const b = batches[id];
     let result;
-    if (data === '0x053f14da') result = '0x' + word(price);
+    if (short && data.startsWith('0xc81e25ab')) result = '0x';
+    else if (data === '0x053f14da') result = '0x' + word(price);
     else if (data.startsWith('0xc81e25ab')) result = '0x' + (b ? word(1) + word(b.depth) + word(16) + word(1) + word(9) + word(9) : word(0).repeat(6));
     else if (data.startsWith('0xd71ba7c4')) {
-      if (!b) return { ok: true, json: async () => ({ error: { code: 3, message: 'execution reverted' } }) };
+      if (!b || reverts.has(id)) return { ok: true, json: async () => ({ error: { code: 3, message: 'execution reverted' } }) };
       result = '0x' + word(b.remaining);
     } else throw new Error(`unexpected call ${data}`);
     return { ok: true, json: async () => ({ jsonrpc: '2.0', id: 1, result }) };
@@ -78,6 +83,14 @@ test('reads the batches, falls back to the next RPC, and skips expired ones', as
   assert.equal(rows[2].days, 12);
   assert.equal(bzz(rows[2].topUp), bzz(price * 17280n * 18n * (1n << 23n)));
   assert.equal(total, head.costPerDay + rows[2].costPerDay);
+});
+
+test('a batch deleted between the two reads is expired, a short answer tries the next RPC', async () => {
+  const funding = parseFunding({ batches: [{ dataset: 'a', batch: ID('1') }, { dataset: 'b', batch: ID('2') }] });
+  const batches = { [ID('1')]: { depth: 20, remaining: 1000n }, [ID('2')]: { depth: 20, remaining: 1000n } };
+  const read = await readFunding(funding, { fetchFn: fakeRpc({ price: 10n, batches, reverts: new Set([ID('2')]) }).fetchFn });
+  assert.deepEqual(read.batches.map((b) => b.exists), [true, false]);
+  await assert.rejects(readFunding(funding, { fetchFn: fakeRpc({ price: 10n, batches, short: true }).fetchFn }), /ABI result/);
 });
 
 test('no RPC answering is one error naming each', async () => {

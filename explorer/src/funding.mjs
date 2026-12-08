@@ -46,7 +46,7 @@ export function parseFunding(f) {
   const batches = f.batches.map((b, i) => {
     if (typeof b !== 'object' || b === null) throw new Error(`config: funding batch ${i} is not an object`);
     if (typeof b.dataset !== 'string' || !/^[\w .-]{1,40}$/.test(b.dataset)) throw new Error(`config: funding batch ${i}: dataset is not a short label`);
-    if (!BATCH_ID.test(b.batch ?? '')) throw new Error(`config: funding batch ${i}: not a 32-byte batch ID`);
+    if (typeof b.batch !== 'string' || !BATCH_ID.test(b.batch)) throw new Error(`config: funding batch ${i}: not a 32-byte batch ID`);
     const id = b.batch.replace(/^0x/, '').toLowerCase();
     if (seen.has(id)) throw new Error(`config: funding batch ${i}: batch ${id} is listed twice`);
     seen.add(id);
@@ -54,26 +54,29 @@ export function parseFunding(f) {
   });
   let rpc = GNOSIS_RPC;
   if (f.rpc !== undefined) {
-    if (!Array.isArray(f.rpc) || !f.rpc.length || !f.rpc.every((u) => typeof u === 'string' && /^https?:\/\/[^\s]+$/.test(u))) {
-      throw new Error('config: funding: rpc is not a list of http(s) URLs');
+    if (!Array.isArray(f.rpc) || !f.rpc.length || !f.rpc.every((u) => typeof u === 'string' && /^(https:\/\/[^\s]+|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/[^\s]*)?)$/.test(u))) {
+      throw new Error('config: funding: rpc is not a list of https URLs (http only on localhost)');
     }
     rpc = f.rpc;
   }
   let contract = POSTAGE;
   if (f.contract !== undefined) {
-    if (!/^0x[0-9a-fA-F]{40}$/.test(f.contract ?? '')) throw new Error('config: funding: contract is not an address');
+    if (typeof f.contract !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(f.contract)) throw new Error('config: funding: contract is not an address');
     contract = f.contract.toLowerCase();
   }
   return { batches, rpc, contract };
 }
 
-// The 32-byte words of an eth_call's result.
-function words(hex) {
-  if (typeof hex !== 'string' || !/^0x([0-9a-fA-F]{64})*$/.test(hex)) throw new Error(`not an ABI result: ${String(hex).slice(0, 80)}`);
+// The 32-byte words of an eth_call's result, at least `min` of them.
+function words(hex, min) {
+  if (typeof hex !== 'string' || !/^0x([0-9a-fA-F]{64})*$/.test(hex) || (hex.length - 2) / 64 < min) throw new Error(`not the ABI result expected: ${String(hex).slice(0, 80)}`);
   const out = [];
   for (let i = 2; i < hex.length; i += 64) out.push(BigInt('0x' + hex.slice(i, i + 64)));
   return out;
 }
+
+/** A call the contract reverted. */
+class Reverted extends Error {}
 
 /**
  * One JSON-RPC `eth_call` of `data` to `to` at `url`, its result hex. A revert or an RPC
@@ -89,7 +92,7 @@ async function ethCall(fetchFn, url, to, data, signal) {
   });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const j = await r.json();
-  if (j.error) throw new Error(j.error.message ?? 'an RPC error');
+  if (j.error) throw j.error.code === 3 || /revert/i.test(j.error.message ?? '') ? new Reverted(j.error.message) : new Error(j.error.message ?? 'an RPC error');
   return j.result;
 }
 
@@ -108,14 +111,24 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
     try {
       const call = (data) => ethCall(fetchFn, url, funding.contract, data, ac.signal);
       const [price, ...stored] = await Promise.all([call(LAST_PRICE), ...funding.batches.map((b) => call(BATCHES + b.id))]);
-      const p = words(price)[0];
+      const p = words(price, 1)[0];
       if (!p) throw new Error('the contract reports no price');
       // An expired batch is deleted from the contract (owner 0), and remainingBalance of a
       // batch that is not there reverts: only the others are asked.
       const batches = await Promise.all(funding.batches.map(async (b, i) => {
-        const [owner, depth, , immutable] = words(stored[i]);
-        if (owner === 0n) return { ...b, exists: false, depth: null, immutable: false, remaining: 0n };
-        return { ...b, exists: true, depth: Number(depth), immutable: immutable === 1n, remaining: words(await call(REMAINING + b.id))[0] };
+        const [owner, depth, , immutable] = words(stored[i], 6);
+        const gone = { ...b, exists: false, depth: null, immutable: false, remaining: 0n };
+        if (owner === 0n) return gone;
+        if (depth > 64n) throw new Error(`batch ${b.id}: depth ${depth}`);
+        let remaining;
+        try {
+          remaining = words(await call(REMAINING + b.id), 1)[0];
+        } catch (e) {
+          // Expired and deleted since batches() was read (or a node behind the other).
+          if (e instanceof Reverted) return gone;
+          throw e;
+        }
+        return { ...b, exists: true, depth: Number(depth), immutable: immutable === 1n, remaining };
       }));
       return { rpc: url, price: p, batches, at: now() };
     } catch (e) {

@@ -479,8 +479,8 @@ const FUNDING_FRESH_MS = 10 * 60 * 1000;
 function fundingSettings() {
   const funding = app.config?.funding;
   if (!funding) return [];
-  const f = (app.funding ??= { el: h('section', { class: 'funding' }), read: null, error: null, reading: false });
-  if (!f.reading && (!f.read || Date.now() - f.read.at > FUNDING_FRESH_MS) && !f.error) void refreshFunding();
+  const f = (app.funding ??= { el: h('section', { class: 'funding' }), read: null, error: null, reading: false, tried: 0 });
+  if (!f.reading && Date.now() - f.tried > FUNDING_FRESH_MS) void refreshFunding();
   else drawFunding();
   return [f.el];
 }
@@ -488,6 +488,7 @@ function fundingSettings() {
 async function refreshFunding() {
   const f = app.funding;
   f.reading = true;
+  f.tried = Date.now();
   f.error = null;
   drawFunding();
   try {
@@ -507,16 +508,19 @@ function drawFunding() {
   const refresh = h('button', { onclick: () => refreshFunding(), disabled: f.reading }, 'Read again');
   const out = [h('h2', {}, 'Batch funding')];
   out.push(h('p', {}, 'The data of this explorer stays on Swarm while its postage batches are paid for. Each batch pays rent every block; a batch that runs out is deleted, and its data with it. ',
-    `Batches with less than ${LOW_DAYS} days left need a top-up soon, those with less than ${CRITICAL_DAYS} days urgently.`));
+    `Batches with less than ${LOW_DAYS} days left need a top-up soon, those with less than ${CRITICAL_DAYS} days urgently. `,
+    `Opening the settings reads them from a public Gnosis Chain RPC (${new URL(app.config.funding.rpc[0]).host}), which sees your IP address and these batch IDs.`));
   if (f.reading && !f.read) {
     out.push(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the batches from Gnosis Chain…'));
   } else if (f.read) {
     const { rows, total } = fundingRows(f.read);
-    const short = rows.filter((r) => r.status !== 'ok');
-    out.push(h('p', { class: short.length ? 'warn' : null },
+    const short = rows.filter((r) => r.status === 'low' || r.status === 'critical');
+    const gone = rows.filter((r) => r.status === 'expired');
+    out.push(h('p', { class: short.length || gone.length ? 'warn' : null },
       short.length
-        ? `${short.length} of ${rows.length} batches ${short.length === 1 ? 'needs' : 'need'} a top-up: ${short.map((r) => r.dataset).join(', ')}.`
-        : `Every batch is paid for at least ${LOW_DAYS} more days.`));
+        ? `${short.length} of ${rows.length} batches ${short.length === 1 ? 'needs' : 'need'} a top-up: ${short.map((r) => r.dataset).join(', ')}. `
+        : gone.length ? '' : `Every batch is paid for at least ${LOW_DAYS} more days.`,
+      gone.length ? `Expired, and no longer on the contract (a top-up cannot bring a batch back): ${gone.map((r) => r.dataset).join(', ')}.` : null));
     out.push(h('div', { class: 'scroll' }, h('table', { class: 'funding' },
       h('thead', {}, h('tr', {}, ['Dataset', 'Batch', 'Depth', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`].map((t) => h('th', {}, t)))),
       h('tbody', {}, rows.map((r) => h('tr', { class: `fund-${r.status}` },
