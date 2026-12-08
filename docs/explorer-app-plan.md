@@ -772,9 +772,10 @@ exists, and a clock slot more than 8 epochs past the newest finality record driv
    Browser).* *Decided 2026-12-08 (owner), PR 118:* (a) the batch list stays in the
    release's config for now, with no funding feed, so a new or replaced batch needs a
    release ("if it trips us up, we fix it").
-   (b) No RPC is contacted unasked, and the visitor can name their own Gnosis RPC (Myotis on localhost, for
-   example): the funding is read only once the visitor chose an RPC, theirs or the
-   release's public ones, then at most once in 10 minutes in that session.
+   (b) No RPC is contacted unasked, and the visitor can name their own Gnosis RPC
+   (Myotis on localhost, for example): the funding is read only once the visitor chose an
+   RPC, theirs or the release's public ones, then at most once in 10 minutes in that
+   session.
 
 ## Sources
 
