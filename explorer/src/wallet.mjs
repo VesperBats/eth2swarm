@@ -242,18 +242,20 @@ const POSTAGE_ERRORS = {
   '0xd5fd03fc': 'DepthNotIncreasing',
 };
 
-// The revert a failed eth_call's data plainly is, by its whole shape (so a hash that starts
-// with a selector is none): one of PostageStamp's errors (no arguments: the selector, at
-// most zero padding after it), an Error(string) (offset, length, text), a Panic (one word).
-// Its name, null if none.
-// Text from a wallet, a node or a contract, shown as data: no control, format or line
-// separator characters (a line break, a bidi override), each a space.
-const plain = (t) => String(t).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ');
+// Text from a wallet, a node or a contract, shown as data: no control characters, line or
+// paragraph separators or bidi controls (a line break, a reversed run), each a space; the
+// joiners an emoji or a script needs stay.
+const plain = (t) => String(t).replace(/[\p{Cc}\p{Zl}\p{Zp}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, ' ');
 // `t` cut to at most `n` code points (never half a surrogate pair), with an ellipsis.
 const cut = (t, n) => {
   const c = Array.from(t);
   return c.length > n ? `${c.slice(0, n - 1).join('')}…` : t;
 };
+
+// The revert a failed eth_call's data plainly is, by its whole shape (so a hash that starts
+// with a selector is none): one of PostageStamp's errors (no arguments: the selector, at
+// most zero padding after it), an Error(string) (offset, length, text), a Panic (one word).
+// Its name, null if none.
 
 function knownRevert(d) {
   const sel = d.slice(0, 10).toLowerCase();
@@ -265,8 +267,9 @@ function knownRevert(d) {
     const len = Number.parseInt(body.slice(at, at + 64), 16);
     const bytes = body.slice(at + 64, at + 64 + len * 2).match(/../g) ?? [];
     if (Number.isSafeInteger(at) && len >= 0 && bytes.length === len) {
-      // Its text, shown as data: quoted with its own quotes escaped, cut by code point.
-      return JSON.stringify(cut(plain(new TextDecoder().decode(new Uint8Array(bytes.map((b) => Number.parseInt(b, 16))))), 56));
+      // Its text, shown as data: quoted, its own double quotes as ” (so it cannot close the
+      // quote), cut by code point.
+      return `"${cut(plain(new TextDecoder().decode(new Uint8Array(bytes.map((b) => Number.parseInt(b, 16))))).replaceAll('"', '”'), 56)}"`;
     }
   }
   return null;
@@ -288,9 +291,9 @@ function isRevert(e) {
   const data = revertData(e);
   if (data.some((d) => knownRevert(d))) return true;
   if (codes.includes(-32015) && data.some((d) => d.length >= 10)) return true;
-  // An execution error's answer beside a node failure's code: -32015, or -32000 whose words
-  // begin "execution reverted" (geth's own; a server's -32000 may be anything).
-  const exec = codes.includes(-32015) || [e, e?.data].some((x) => x?.code === -32000 && /^execution reverted/i.test(String(x?.message ?? '')));
+  // An execution error's answer beside a node failure's code: -32015, or a -32000 that
+  // speaks of a revert in its words or data (a server's -32000 may be anything else).
+  const exec = codes.includes(-32015) || [e, e?.data].some((x) => x?.code === -32000 && /revert/i.test(`${x?.message ?? ''} ${typeof x?.data === 'string' ? x.data : ''}`));
   const failed = codes.some((c) => NODE_FAILURES.includes(c)) && !exec;
   const inner = [typeof e?.data === 'string' ? e.data : e?.data?.message, typeof e?.data?.data === 'string' ? e.data.data : ''].join(' ');
   return !failed && /revert/i.test(`${e?.message ?? ''} ${inner}`);
@@ -327,11 +330,12 @@ function revertReason(e) {
  */
 export function topUpFailure(e) {
   const end = (t) => (/[.!?]$/.test(t) ? t : `${t}.`);
+  const said = cut(plain(e?.message ?? e), 400); // a wallet's words, shown as data
   const sentTopUp = e?.name === 'Sent' && e.what === 'the top-up';
   const msg = e?.code === 4001 ? 'Cancelled in the wallet.'
-    : sentTopUp ? end(`Sent, outcome not known yet: ${e.message}`)
-      : e?.name === 'Sent' ? end(`The top-up was not sent: ${e.message}`)
-        : end(`The top-up did not go through: ${e?.message ?? e}`);
+    : sentTopUp ? end(`Sent, outcome not known yet: ${said}`)
+      : e?.name === 'Sent' ? end(`The top-up was not sent: ${said}`)
+        : end(`The top-up did not go through: ${said}`);
   return e?.approved && !sentTopUp ? `${msg} The approval went through: it lets the postage contract take this amount from this account, and nothing more.` : msg;
 }
 

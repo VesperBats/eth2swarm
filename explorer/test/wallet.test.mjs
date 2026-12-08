@@ -417,7 +417,8 @@ test('an Error(string) is shown as data: control characters, bad UTF-8 and a lon
     };
     return w;
   };
-  await assert.rejects(topUp(failing(encodeHex(ascii('a\nb"c'))).provider, args, { sleep: async () => {} }), (e) => e.message.endsWith('VM error ("a b\\"c")') && !e.message.includes('\n'));
+  await assert.rejects(topUp(failing(encodeHex(ascii('a\nb"c'))).provider, args, { sleep: async () => {} }), (e) => e.message.endsWith('VM error ("a b”c")') && !e.message.includes('\n'));
+  await assert.rejects(topUp(failing(encodeHex(ascii('👨\u200d👩 no'))).provider, args, { sleep: async () => {} }), (e) => e.message.endsWith('VM error ("👨\u200d👩 no")'));
   await assert.rejects(topUp(failing(encodeHex(ascii('a\u2028b\u202ec'))).provider, args, { sleep: async () => {} }), (e) => e.message.endsWith('VM error ("a b c")'));
   await assert.rejects(topUp(failing('0x4e487b71' + 'f'.repeat(64)).provider, args, { sleep: async () => {} }), (e) => /Panic\(0xfffffffff…\)\)$/.test(e.message));
   await assert.rejects(topUp(failing(encodeHex('ff fe'.replace(' ', ''))).provider, args, { sleep: async () => {} }), /would refuse/);
@@ -430,4 +431,20 @@ test('an Error(string) is shown as data: control characters, bad UTF-8 and a lon
     return req(a);
   };
   await assert.rejects(topUp(w.provider, args, { sleep: async () => {} }), /would refuse/);
+});
+
+test('a -32000 relaying a revert in other words beside a node failure\'s code is one; a wallet\'s words are shown as data', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const args = { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n };
+  for (const inner of [{ code: -32000, message: 'VM execution error.', data: 'Reverted 0x' }, { code: -32000, message: 'err: execution reverted' }]) {
+    const w = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
+    const req = w.provider.request;
+    w.provider.request = async (a) => {
+      if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9')) throw Object.assign(new Error('Internal error'), { code: -32002, data: inner });
+      return req(a);
+    };
+    await assert.rejects(topUp(w.provider, args, { sleep: async () => {} }), /would refuse/);
+  }
+  const shown = topUpFailure(new Error('line\nbreak \u202eevil' + 'x'.repeat(500)));
+  assert.ok(!/[\n\u202e]/.test(shown) && shown.length < 460);
 });
