@@ -247,9 +247,11 @@ const POSTAGE_ERRORS = {
 
 // Text from a wallet, a node or a contract, shown as data: no control, format (invisible:
 // a zero-width space, a bidi override, a tag that can hide text) or line separator
-// characters, each a space and a soft hyphen none, but the joiners (U+200C, U+200D) and the
-// marks Arabic, Syriac and Kaithi write numbers with.
-const plain = (t) => String(t).replace(/\u00ad/g, '').replace(/(?![\u200c\u200d\u0600-\u0605\u06dd\u070f\u08e2\u{110BD}\u{110CD}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ');
+// characters, each a space and a soft hyphen none, but the joiners (U+200C, U+200D), the tags
+// of a flag (after U+1F3F4, ended by U+E007F) and the marks Arabic, Syriac and Kaithi write
+// numbers with.
+const plain = (t) => String(t).replace(/\u00ad/g, '')
+  .replace(/(\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F})|(?![\u200c\u200d\u0600-\u0605\u0890\u0891\u06dd\u070f\u08e2\u{110BD}\u{110CD}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (m, flag) => flag ?? ' ');
 /** A wallet's or a node's words for the page: plain (see above) and at most `n` code points. */
 export const shownAsData = (t, n = 400) => cut(plain(t), n);
 // `t` cut to at most `n` code points (never half a surrogate pair), with an ellipsis.
@@ -297,8 +299,10 @@ function isRevert(e) {
   if (data.some((d) => knownRevert(d))) return true;
   if (codes.includes(-32015) && data.some((d) => d.length >= 10)) return true;
   // An execution error's answer beside a node failure's code: -32015, or a -32000 in a
-  // revert's known words ("execution reverted", after a prefix such as "err: "; Nethermind's
-  // "Reverted 0x…" as its words or data); a server's -32000 may be anything else.
+  // revert's known words, as its message or data: "execution reverted" anywhere, "reverted"
+  // at the start (Nethermind's "Reverted 0x…") or after ":" or "=" (Hardhat's "…: reverted
+  // with reason string", a status line's "status: reverted"); a server's -32000 may be
+  // anything else ("failed to revert state" is none).
   const revertWords = (t) => typeof t === 'string' && /\bexecution reverted\b|^reverted\b|[:=]\s*reverted\b/i.test(t.trim());
   const exec = codes.includes(-32015) || [e, e?.data].some((x) => x?.code === -32000 && (revertWords(x?.message) || revertWords(x?.data)));
   const failed = codes.some((c) => NODE_FAILURES.includes(c)) && !exec;
@@ -336,7 +340,7 @@ function revertReason(e) {
  * that its allowance stands, unless a top-up that may be in a block used it.
  */
 export function topUpFailure(e) {
-  const end = (t) => (/[.!?]$/.test(t) ? t : `${t}.`);
+  const end = (t) => (/[.!?…]$/.test(t) ? t : `${t}.`);
   // A wallet's words, shown as data and capped; the page's own (a Sent's advice) whole.
   const words = e?.message || e?.data?.message || (e?.code != null ? `error ${e.code}` : e && typeof e === 'object' ? 'no reason given' : String(e ?? 'no reason given'));
   const said = e?.name === 'Sent' ? plain(words) : cut(plain(words), 600);

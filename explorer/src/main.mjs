@@ -303,7 +303,7 @@ function guarded(fn, where) {
     try {
       await fn(...args);
     } catch (e) {
-      const msg = `That did not work: ${shownAsData(e?.message ?? e, 1000)}`; // the page's own advice is shorter
+      const msg = `That did not work: ${shownAsData(e?.message ?? e)}`;
       if (where) where.textContent = msg;
       else view.prepend(h('p', { class: 'warn' }, msg));
     }

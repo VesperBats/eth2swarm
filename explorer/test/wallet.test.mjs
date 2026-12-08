@@ -447,12 +447,14 @@ test('a -32000 relaying a revert in other words beside a node failure\'s code is
   }
   const shown = topUpFailure(new Error('line\nbreak \u202eevil\u200bhidden' + 'x'.repeat(700)));
   assert.ok(shown.startsWith('The top-up did not go through: line break  evil hidden'));
-  assert.ok(shown.endsWith('x….'));
-  assert.equal(Array.from(shown).length, 'The top-up did not go through: '.length + 600 + 1);
+  assert.ok(shown.endsWith('x…'));
+  assert.equal(Array.from(shown).length, 'The top-up did not go through: '.length + 600);
   assert.equal(topUpFailure({ code: -32603, data: {} }), 'The top-up did not go through: error -32603.');
   assert.equal(topUpFailure(new Error('')), 'The top-up did not go through: no reason given.');
   assert.equal(topUpFailure({ code: null, message: '' }), 'The top-up did not go through: no reason given.');
   assert.equal(topUpFailure(new Error('ok\u{E0041}\u{E0042} \u0600١ so\u00adft')), 'The top-up did not go through: ok   \u0600١ soft.');
+  const scotland = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}';
+  assert.equal(topUpFailure(new Error(`${scotland} \u0890١`)), `The top-up did not go through: ${scotland} \u0890١.`);
   assert.match(topUpFailure(new Sent('the top-up may have been sent, but the wallet gave no transaction hash', null, 'the top-up')), /^Outcome not known yet/);
   // A Sent's advice is never cut.
   const long = new Sent('the top-up was sent (0x1) ' + 'y'.repeat(700) + ' read the batches again before another try', '0x1', 'the top-up');
