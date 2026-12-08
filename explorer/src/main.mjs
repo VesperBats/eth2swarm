@@ -14,7 +14,7 @@ import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { readFunding, fundingRows, fundingDue, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
-import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount } from './wallet.mjs';
+import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, waitForBlock } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH } from './format.mjs';
 
 const app = {
@@ -55,7 +55,7 @@ const app = {
   synced: null, // where the light client's newest sync started (the worker's `sync` event)
   syncing: false, // a light client sync is running: the newest one started (`synced.id`) has not ended
   boot: null, // the start's loading steps, which the first page's steps carry on
-  funding: null, // the settings' batch funding: {el, read, error, reading} (funding.mjs)
+  funding: null, // the settings' batch funding (funding.mjs, wallet.mjs): the read and its RPC choice, the wallet, a running top-up; see `fundingSettings`
 };
 
 const view = document.getElementById('view');
@@ -316,7 +316,7 @@ function renderFooter() {
     footer.append('Connecting…');
     return;
   }
-  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess and the batch funding in the settings, marked not verified.`);
+  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess${app.config?.funding ? ' and the batch funding in the settings, marked not verified' : ''}.`);
   if (app.node.kind === 'freedom') {
     footer.append(app.freedomConnected
       ? ` This site is connected in Freedom: ${budgetText(FREEDOM_BUDGET.connected)}.`
@@ -516,7 +516,7 @@ async function refreshFunding() {
 // this session, like the data node.
 function rpcChoice() {
   const f = app.funding;
-  const input = h('input', { type: 'url', placeholder: 'http://localhost:8545', value: f.rpc ?? '', size: 32, 'aria-label': 'Your Gnosis Chain RPC' });
+  const input = h('input', { type: 'url', placeholder: 'http://localhost:8545', value: f.rpcDraft ?? f.rpc ?? '', size: 32, 'aria-label': 'Your Gnosis Chain RPC', oninput: (e) => { f.rpcDraft = e.target.value; } });
   const msg = h('span', { class: 'warn' });
   const use = (url) => {
     if (f.busy) return; // a top-up's progress stays on the page
@@ -526,6 +526,7 @@ function rpcChoice() {
       if (!ok || blocked) return void (msg.textContent = blocked ?? 'An https URL, or http on this machine (localhost and its subdomains, 127.x.x.x, [::1]), without a user name or password in it.');
     }
     f.rpc = url;
+    f.rpcDraft = null;
     f.read = null;
     f.asked = true;
     f.choosing = false;
@@ -694,12 +695,18 @@ function topUpRow(r) {
     drawFunding();
     try {
       const { perChunk, total } = topUpAmount(r, price, Number(f.days));
-      const hash = await topUp(f.wallet.provider, { contract: app.config.funding.contract, account: f.wallet.account, id: r.id, perChunk, total },
+      const { hash, block } = await topUp(f.wallet.provider, { contract: app.config.funding.contract, account: f.wallet.account, id: r.id, perChunk, total, depth: r.depth, price },
         { step: (t) => { f.busy = t; drawFunding(); } });
-      f.topMsg = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you!`;
+      // The read is a few blocks behind the head: wait until it can show the top-up.
+      f.busy = 'In a block. Waiting a few seconds until the batches can be read with it…';
+      drawFunding();
+      const shown = await waitForBlock(f.wallet.provider, block);
+      f.topMsg = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you!` + (shown ? '' : ' The table may not show it yet: read again in a minute.');
     } catch (e) {
       f.topErr = true;
-      f.topMsg = e?.code === 4001 ? 'Cancelled in the wallet.' : `The top-up did not go through: ${e?.message ?? e}`;
+      f.topMsg = e?.code === 4001 ? 'Cancelled in the wallet.'
+        : e?.name === 'Sent' ? `Sent, outcome not known yet: ${e.message}.`
+          : `The top-up did not go through: ${e?.message ?? e}`;
     } finally {
       f.busy = null;
       if (f.walletChanged) {

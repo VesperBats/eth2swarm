@@ -5,7 +5,8 @@
 // call and the reader signs it there. The app holds no key and no funds. Its outside world
 // (the provider, timers) comes in as arguments, tested with fakes.
 
-import { DAY_BLOCKS } from './funding.mjs';
+import { DAY_BLOCKS, BATCHES, LAST_PRICE } from './funding.mjs';
+import { isFreedom } from './freedom.mjs';
 
 export const GNOSIS_CHAIN = {
   chainId: '0x64',
@@ -21,9 +22,7 @@ const BZZ_TOKEN = '0x420fc4db'; // bzzToken()
 const APPROVE = '0x095ea7b3'; // approve(address,uint256)
 const ALLOWANCE = '0xdd62ed3e'; // allowance(address,address)
 const BALANCE_OF = '0x70a08231'; // balanceOf(address)
-const BATCHES = '0xc81e25ab'; // batches(bytes32): owner first
 const REMAINING = '0xd71ba7c4'; // remainingBalance(bytes32)
-const LAST_PRICE = '0x053f14da'; // lastPrice()
 const MIN_VALIDITY = '0xdd483cfb'; // minimumValidityBlocks()
 const PAUSED = '0x5c975abb'; // paused()
 
@@ -53,7 +52,7 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
   await new Promise((r) => setTimeout(r, waitMs));
   win.removeEventListener('eip6963:announceProvider', on);
   if (!found.length && win.ethereum?.request) {
-    found.push({ name: win.ethereum.isFreedom ? 'Freedom Browser' : win.ethereum.isMetaMask ? 'MetaMask' : 'Browser wallet', provider: win.ethereum });
+    found.push({ name: isFreedom(win.swarm) ? 'Freedom Browser' : win.ethereum.isMetaMask ? 'MetaMask' : 'Browser wallet', provider: win.ethereum });
   }
   return found;
 }
@@ -111,50 +110,102 @@ export async function tokenState(provider, contract, account) {
 }
 
 /**
- * Tops up batch `id` by `perChunk` from `account`, `total` PLUR in all. First, before
- * anything is signed, it checks what the contract would refuse: too little xBZZ, a paused
- * contract, a batch that expired, a balance after the top-up under the contract's floor
- * (`minimumValidityBlocks` at today's price). Then, if the allowance falls short, it sets it
- * to exactly `total` (`approve`), tries `topUp` as an `eth_call` and sends it. `step(text)`
- * is told each stage. Resolves with the top-up's transaction hash once it is in a block.
+ * An error after a transaction was sent: its outcome is not known (a receipt not found in
+ * time, the wallet's node not answering). The reader must look before trying again.
  */
-export async function topUp(provider, { contract, account, id, perChunk, total }, { step = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), timeoutMs = 300000 } = {}) {
+export class Sent extends Error {
+  constructor(message, hash) {
+    super(message);
+    this.name = 'Sent';
+    this.hash = hash;
+  }
+}
+
+/**
+ * Tops up batch `id` by `perChunk` from `account`, `total` PLUR in all, the amount computed
+ * from `depth` and `price` as the page read them. First, before anything is signed, it
+ * checks what the contract would refuse or what would differ from what the reader was
+ * shown: too little xBZZ, a paused contract, a batch that expired or ran out, another depth
+ * (the batch grew since the read: the contract would take another amount), a price more
+ * than 1 % off the one read, a balance after the top-up under the contract's floor
+ * (`minimumValidityBlocks` at the price). Then, if the allowance falls short, it sets it to
+ * exactly `total` (`approve`), tries `topUp` as an `eth_call` (once more a few seconds later
+ * if the node has not seen the approval yet) and sends it. Before each transaction the
+ * wallet must still be on Gnosis. `step(text)` is told each stage. Resolves with `{hash,
+ * block}` of the top-up once it is in a block; after a transaction was sent, a failure is
+ * a `Sent`.
+ */
+export async function topUp(provider, { contract, account, id, perChunk, total, depth, price }, { step = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), timeoutMs = 300000 } = {}) {
   await toGnosis(provider);
   step('Reading your xBZZ…');
   const { token, balance, allowance } = await tokenState(provider, contract, account);
   if (balance < total) throw new Error(`this account holds ${fmt(balance)} xBZZ, the top-up takes ${fmt(total)}`);
   const call = (data) => provider.request({ method: 'eth_call', params: [{ to: contract, data }, 'latest'] });
   if (uint(await call(PAUSED))) throw new Error('the postage contract is paused');
-  if (uint(await call(BATCHES + id)) === 0n) throw new Error('this batch has expired: a top-up cannot bring it back');
-  const [remaining, price, floor] = await Promise.all([call(REMAINING + id), call(LAST_PRICE), call(MIN_VALIDITY)].map((p) => p.then(uint)));
+  const stored = await call(BATCHES + id);
+  if (uint(stored) === 0n) throw new Error('this batch has expired: a top-up cannot bring it back');
+  const nowDepth = uint('0x' + String(stored).slice(66, 130));
+  if (nowDepth !== BigInt(depth) || total !== perChunk << nowDepth) throw new Error(`the batch is at depth ${nowDepth} now, not ${depth} as read: read the batches again`);
+  const [remaining, nowPrice, floor] = await Promise.all([call(REMAINING + id), call(LAST_PRICE), call(MIN_VALIDITY)].map((p) => p.then(uint)));
+  const p = BigInt(price);
+  if (nowPrice * 100n > p * 101n || nowPrice * 101n < p * 100n) throw new Error(`the price is ${nowPrice} PLUR now, not ${p} as read: read the batches again`);
   if (remaining === 0n) throw new Error('this batch has run out: a top-up cannot bring it back');
-  if (remaining + perChunk < floor * price) throw new Error(`after this top-up the batch would hold less than the contract's minimum of ${floor} blocks: add more days`);
+  if (remaining + perChunk < floor * nowPrice) throw new Error(`after this top-up the batch would hold less than the contract's minimum of ${floor} blocks: add more days`);
   const send = async (to, data, what) => {
+    if ((await provider.request({ method: 'eth_chainId' }))?.toLowerCase() !== GNOSIS_CHAIN.chainId) throw new Error('the wallet is no longer on Gnosis Chain: nothing was sent');
     step(`Confirm ${what} in your wallet…`);
     const hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: account, to, data }] });
     step(`Waiting for ${what} to be in a block…`);
     const end = Date.now() + timeoutMs;
     for (;;) {
-      const r = await provider.request({ method: 'eth_getTransactionReceipt', params: [hash] });
+      let r = null;
+      try {
+        r = await provider.request({ method: 'eth_getTransactionReceipt', params: [hash] });
+      } catch {
+        // The transaction is out: a failed poll says nothing about it. Ask again.
+      }
       if (r) {
         if (r.status !== '0x1') throw new Error(`${what} failed on chain (${hash})`);
-        return hash;
+        return { hash, block: Number.parseInt(r.blockNumber, 16) || 0 };
       }
-      // A wallet may have replaced it (sped up or cancelled) under another hash: it may
-      // still go through, so the reader is told to look before trying again.
-      if (Date.now() > end) throw new Error(`${what} (${hash}) is not in a block after ${timeoutMs / 60000} min. It may still go through, or the wallet may have replaced it: check your wallet's activity and the table above before trying again`);
+      // A wallet may have replaced it (sped up or cancelled) under another hash.
+      if (Date.now() > end) throw new Sent(`${what} was sent (${hash}) but is not in a block after ${timeoutMs / 60000} min. It may still go through, or the wallet may have replaced it: check your wallet's activity and read the batches again before another try`, hash);
       await sleep(2000);
     }
   };
   if (allowance < total) await send(token, APPROVE + addr(contract) + word(total), 'the approval');
   const data = TOP_UP + id + word(perChunk);
   step('Checking the top-up…');
+  const dry = () => provider.request({ method: 'eth_call', params: [{ from: account, to: contract, data }, 'latest'] });
   try {
-    await provider.request({ method: 'eth_call', params: [{ from: account, to: contract, data }, 'latest'] });
-  } catch (e) {
-    throw new Error(`the contract would refuse this top-up: ${e?.data?.message ?? e?.message ?? e}`);
+    await dry();
+  } catch {
+    // Right after the approval, the wallet's node may not have its block yet.
+    await sleep(5000);
+    try {
+      await dry();
+    } catch (e) {
+      throw new Error(`the contract would refuse this top-up: ${String(e?.data?.message ?? e?.message ?? e).slice(0, 120)}`);
+    }
   }
   return send(contract, data, 'the top-up');
+}
+
+/**
+ * Waits until the wallet's node is `ahead` blocks past `block` (a read that many blocks
+ * behind the head then shows it), at most `timeoutMs`. Whether it got there.
+ */
+export async function waitForBlock(provider, block, { ahead = 3, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), timeoutMs = 30000 } = {}) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      if (Number.parseInt(await provider.request({ method: 'eth_blockNumber' }), 16) >= block + ahead) return true;
+    } catch {
+      // ask again
+    }
+    if (Date.now() > end) return false;
+    await sleep(2000);
+  }
 }
 
 const fmt = (plur) => (Number(plur) / 1e16).toFixed(2);

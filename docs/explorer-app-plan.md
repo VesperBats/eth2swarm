@@ -1,7 +1,7 @@
 # Explorer web app: links, reads and verification without a server (plan)
 
 Status: **plan, nothing built** (2026-12-03); the owner took its six decisions on
-2026-12-04 and a seventh on 2026-12-06 (*Owner decisions*). Part of the
+2026-12-04, a seventh on 2026-12-06 and an eighth on 2026-12-08 (*Owner decisions*). Part of the
 [explorer plan](explorer-follower-plan.md), milestones M7 (wasm verifier) and M8 (web
 app). Figures are estimates unless marked *measured*.
 
@@ -10,7 +10,8 @@ page computes every Swarm address it reads from the URL, the clock and records i
 already verified, fetches chunks with bee-js, and checks every byte in a wasm module built
 from Myotis's light-client core and this repository's readers. One exception, only when
 the visitor asks: the settings' batch funding reads Swarm's postage contract on Gnosis
-Chain through a public RPC and shows it marked not verified, and a top-up of a batch goes
+Chain through an RPC the visitor chooses (their own, or the release's public ones) and shows
+it marked not verified, and a top-up of a batch goes
 through the visitor's own wallet ([explorer-funding.md](explorer-funding.md); decision 8).
 This document says how a
 URL becomes Swarm reads, how each read is tied back to the `lc1` trust anchor, and what the

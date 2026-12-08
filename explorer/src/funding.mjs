@@ -1,5 +1,6 @@
 // How long the release's postage batches are paid for (docs/explorer-app.md, *Batch
-// funding*), read from Swarm's PostageStamp contract on Gnosis Chain through a public RPC.
+// funding*), read from Swarm's PostageStamp contract on Gnosis Chain through the RPC the
+// visitor chose: their own, or the release's public ones.
 // The light client does not check these numbers: they come from Gnosis, not Ethereum, and
 // the RPC could lie. Nothing here signs or sends a transaction.
 
@@ -30,9 +31,9 @@ export const CRITICAL_DAYS = 2;
 export const TARGET_DAYS = 30;
 
 // Function selectors: the first four bytes of keccak256 of each signature.
-const LAST_PRICE = '0x053f14da'; // lastPrice()
+export const LAST_PRICE = '0x053f14da'; // lastPrice()
 const TOTAL_OUT = '0x51b17cd0'; // currentTotalOutPayment()
-const BATCHES = '0xc81e25ab'; // batches(bytes32): owner, depth, bucketDepth, immutable, normalisedBalance, lastUpdatedBlockNumber
+export const BATCHES = '0xc81e25ab'; // batches(bytes32): owner, depth, bucketDepth, immutable, normalisedBalance, lastUpdatedBlockNumber
 
 const BATCH_ID = /^(0x)?[0-9a-fA-F]{64}$/;
 
@@ -153,6 +154,7 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
       errors.push(`${new URL(url).host}: ${e?.message ?? e}`);
     } finally {
       clearTimeout(timer);
+      ac.abort(); // the round's other calls, after one failed (nothing after a success)
     }
   }
   throw new Error(`no Gnosis RPC answered (${errors.join('; ')})`);
