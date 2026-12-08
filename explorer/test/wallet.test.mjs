@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { findWallets, connect, topUp, topUpAmount, walletChanged, waitForBlock, GNOSIS_CHAIN } from '../src/wallet.mjs';
+import { findWallets, connect, topUp, topUpAmount, topUpFailure, walletChanged, waitForBlock, Sent, GNOSIS_CHAIN } from '../src/wallet.mjs';
 import { POSTAGE, DAY_BLOCKS } from '../src/funding.mjs';
 
 const TOKEN = '0xdbf3ea6f5bee45c02255b2c26a16f300502f68da';
@@ -259,4 +259,27 @@ test('a revert as Nethermind words it, wrapped by the wallet, is final', async (
   let slept = 0;
   await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => { slept++; } }), /would refuse/);
   assert.equal(slept, 0);
+});
+
+test('the words for a failed top-up, with the approval that stands', () => {
+  const approved = (e) => Object.assign(e, { approved: true });
+  assert.equal(topUpFailure({ code: 4001 }), 'Cancelled in the wallet.');
+  assert.match(topUpFailure(approved({ code: 4001 })), /^Cancelled in the wallet\. The approval went through/);
+  assert.match(topUpFailure(approved(new Error('the wallet is no longer on Gnosis Chain: the top-up was not sent'))), /not sent\. The approval went through/);
+  const sent = approved(new Sent('the top-up was sent (0x1) but is not in a block', '0x1', 'the top-up'));
+  assert.equal(topUpFailure(sent), 'Sent, outcome not known yet: the top-up was sent (0x1) but is not in a block.');
+  assert.match(topUpFailure(new Sent('the approval was sent (0x1)', '0x1', 'the approval')), /^The top-up was not sent: the approval was sent/);
+  assert.doesNotMatch(topUpFailure(new Error('x')), /approval/);
+});
+
+test('bare 0x data is no revert: asked again', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const w = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
+  const req = w.provider.request;
+  let n = 0;
+  w.provider.request = async (a) => {
+    if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9') && n++ === 0) throw Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: '0x' });
+    return req(a);
+  };
+  await topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} });
 });

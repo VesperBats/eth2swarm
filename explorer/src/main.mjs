@@ -14,7 +14,7 @@ import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { readFunding, fundingRows, fundingDue, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
-import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, waitForBlock } from './wallet.mjs';
+import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH } from './format.mjs';
 
 const app = {
@@ -714,12 +714,7 @@ function topUpRow(r) {
       f.topMsg = done = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you!`;
     } catch (e) {
       f.topErr = true;
-      f.topMsg = e?.code === 4001 ? 'Cancelled in the wallet.'
-        : e?.name === 'Sent' && e.what === 'the top-up' ? `Sent, outcome not known yet: ${e.message}.`
-          : e?.name === 'Sent' ? `The top-up was not sent: ${e.message}.`
-            : `The top-up did not go through: ${e?.message ?? e}`;
-      // An approval that went through stays, unless a top-up that may be in a block used it.
-      if (e?.approved && !(e.name === 'Sent' && e.what === 'the top-up')) f.topMsg += ' The approval went through: it lets the postage contract take this amount from this account, and nothing more.';
+      f.topMsg = topUpFailure(e);
     } finally {
       f.busy = null;
       if (f.walletChanged) {

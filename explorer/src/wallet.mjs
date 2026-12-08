@@ -183,14 +183,14 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
   if (allowance < total) {
     await send(token, APPROVE + addr(contract) + word(total), 'the approval');
     try {
-      return await checkAndSend();
+      return await checkAndSend(true);
     } catch (e) {
       throw withApproved(e);
     }
   }
   return checkAndSend(false);
 
-  async function checkAndSend(approved = true) {
+  async function checkAndSend(approved) {
     const data = TOP_UP + id + word(perChunk);
     step('Checking the top-up…');
     const dry = () => provider.request({ method: 'eth_call', params: [{ from: account, to: contract, data }, 'latest'] });
@@ -205,7 +205,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
       try {
         await dry();
       } catch (e2) {
-        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${reason(e2)}` : `the top-up could not be checked: ${reason(e2)}`);
+        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${reason(e2)}` : `the top-up could not be checked, the wallet did not get an answer (${reason(e2)}): try again in a minute`);
       }
     }
     return send(contract, data, 'the top-up');
@@ -223,6 +223,7 @@ function withApproved(e) {
     // not extensible
   }
   const copy = new Error(String(e.message ?? e), { cause: e });
+  if (e instanceof Error) Object.setPrototypeOf(copy, Object.getPrototypeOf(e)); // a Sent stays one
   for (const k of ['name', 'code', 'data', 'what', 'hash']) if (e[k] !== undefined) copy[k] = e[k];
   copy.approved = true;
   return copy;
@@ -231,12 +232,28 @@ function withApproved(e) {
 // Whether an `eth_call` failed because the contract reverted, not the node: code 3 (EIP-1474),
 // or "revert" in the message or in the `data.message` a wallet wraps a node's answer in
 // (MetaMask: code -32603 with `data`, for a revert and a rate limit alike).
-// Nethermind says "VM execution error" (code -32015), and some nodes give only the revert data.
+// Nethermind puts "Reverted 0x…" in `data.data` (code -32015, which it also gives for running
+// out of gas), and some nodes give only the revert data: a selector and more, never bare "0x".
 function isRevert(e) {
-  if (e?.code === 3 || e?.data?.code === 3 || e?.data?.code === -32015 || e?.code === -32015) return true;
-  if (typeof e?.data === 'string' && e.data.startsWith('0x')) return true;
+  if (e?.code === 3 || e?.data?.code === 3) return true;
+  if (typeof e?.data === 'string' && /^0x[0-9a-f]{8,}$/i.test(e.data)) return true;
   const inner = [typeof e?.data === 'string' ? e.data : e?.data?.message, typeof e?.data?.data === 'string' ? e.data.data : ''].join(' ');
-  return /revert|VM execution error/i.test(`${e?.message ?? ''} ${inner}`);
+  return /revert/i.test(`${e?.message ?? ''} ${inner}`);
+}
+
+/**
+ * The page's words for a failed `topUp`: a cancel, a top-up sent whose outcome is not known,
+ * an approval lost on its way, any other failure; and, after an approval went through,
+ * that its allowance stands, unless a top-up that may be in a block used it.
+ */
+export function topUpFailure(e) {
+  const end = (t) => (/[.!?]$/.test(t) ? t : `${t}.`);
+  const sentTopUp = e?.name === 'Sent' && e.what === 'the top-up';
+  const msg = e?.code === 4001 ? 'Cancelled in the wallet.'
+    : sentTopUp ? end(`Sent, outcome not known yet: ${e.message}`)
+      : e?.name === 'Sent' ? end(`The top-up was not sent: ${e.message}`)
+        : end(`The top-up did not go through: ${e?.message ?? e}`);
+  return e?.approved && !sentTopUp ? `${msg} The approval went through: it lets the postage contract take this amount from this account, and nothing more.` : msg;
 }
 
 /**
