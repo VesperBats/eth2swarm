@@ -173,7 +173,7 @@ export function size(b) {
 // for every way text can hide bits (a joiner or a selector after each letter): the text is
 // only shown, as text, never acted on.
 export const NUMBER_MARKS = '\\u0600-\\u0605\\u0890\\u0891\\u06dd\\u070f\\u08e2\\u{110BD}\\u{110CD}';
-const SELECTORS = '\\ufe00-\\ufe0f\\u180b-\\u180d\\u180f\\u{E0100}-\\u{E01EF}';
+export const SELECTORS = '\\ufe00-\\ufe0f\\u180b-\\u180d\\u180f\\u{E0100}-\\u{E01EF}';
 const PAIR = '\\ufe0f\\u200d';
 export const INVISIBLE = `${SELECTORS}\\u200c\\u200d`;
 // The input is capped first (`INPUT_CAP` code units, never half a surrogate pair, and an
