@@ -60,15 +60,15 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 - **Batch funding in the settings** (2026-12-08, at the owner's request, the first step of
   [explorer-funding.md](explorer-funding.md)): for each postage
   batch the config's `funding.batches` lists (`[{dataset, batch}]`; `contract` and `rpc`
-  optional, `rpc` https URLs or http on localhost), the settings read the batch and `remainingBalance` from Swarm's PostageStamp
+  optional, `rpc` https URLs or http on localhost), the settings read `batches(id)` and `currentTotalOutPayment()` (one block) from Swarm's PostageStamp
   contract on Gnosis Chain (`0x45a1…6293`) through a public Gnosis RPC
-  (`rpc.gnosischain.com`, then `gnosis-rpc.publicnode.com`) once the visitor clicks to read
-  them, then at most once in 10 minutes in that session; nothing is read when the settings
-  open (decision 8 of the plan, waiting for the owner's yes). Per batch: days left at today's price, the worst case if the price
+  (`rpc.gnosischain.com`, then `gnosis-rpc.publicnode.com`) or the visitor's own (Myotis on
+  localhost, any https RPC) once the visitor chose one, then at most once in 10 minutes in
+  that session; no RPC is contacted unasked (the owner, 2026-12-08, decision 8 of the plan). Per batch: days left at today's price, the worst case if the price
   rises as fast as the oracle allows (+0.080 % a 152-block round), the cost of a day and the
   top-up to 30 days; under 7 days a row is marked for a top-up, under 2 urgent, and an
-  expired batch is named apart (a top-up cannot bring it back). The page names the RPCs
-  next to the button (they see the visitor's IP address), and says that the light client
+  expired batch is named apart (a top-up cannot bring it back). The page names the public RPCs
+  next to their button (they see the visitor's IP address), and says that the light client
   cannot check these numbers. **Top up from a wallet** (the owner's request the same day):
   a browser wallet found through EIP-6963 or `window.ethereum` (MetaMask, Rabby, Freedom
   Browser) is switched to Gnosis Chain; per batch the reader picks the days to add, and the

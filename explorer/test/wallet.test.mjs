@@ -104,7 +104,7 @@ test('enough allowance: no approval; too little xBZZ or a refused dry run: nothi
   await assert.rejects(topUp(refused.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total }), /would refuse/);
   assert.ok(!refused.log.some((l) => l.startsWith('eth_sendTransaction')));
 
-  for (const [opts, err] of [[{ paused: true }, /paused/], [{ exists: false }, /expired/], [{ remaining: 0n }, /minimum/]]) {
+  for (const [opts, err] of [[{ paused: true }, /paused/], [{ exists: false }, /expired/], [{ remaining: 0n }, /run out/], [{ remaining: 1n }, /minimum/]]) {
     const w = fakeWallet({ balance: total, chain: '0x64', ...opts });
     await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk: 1000n, total }), err);
     assert.ok(!w.log.some((l) => l.startsWith('eth_sendTransaction')), 'refused before anything is signed');

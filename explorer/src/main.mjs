@@ -13,7 +13,7 @@ import { absent } from './release.mjs';
 import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
-import { readFunding, fundingRows, fundingDue, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
+import { readFunding, fundingRows, fundingDue, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
 import { findWallets, connect as connectAccount, tokenState, topUp, topUpAmount } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH } from './format.mjs';
 
@@ -480,26 +480,62 @@ async function setAnchor(a, from) {
 function fundingSettings() {
   const funding = app.config?.funding;
   if (!funding) return [];
-  const f = (app.funding ??= { el: h('section', { class: 'funding' }), asked: false, read: null, error: null, reading: false, tried: 0, walletMsg: h('span', { class: 'muted' }) });
+  const f = (app.funding ??= { el: h('section', { class: 'funding' }), asked: false, rpc: null, choosing: false, gen: 0, read: null, error: null, reading: false, tried: 0, walletMsg: h('span', { class: 'muted' }) });
   if (fundingDue(f, Date.now())) void refreshFunding();
   else drawFunding();
   return [f.el];
 }
 
+// The RPCs the visitor chose: their own (`f.rpc`), or the release's public ones.
+const fundingRpcs = (f) => (f.rpc ? [f.rpc] : app.config.funding.rpc);
+
 async function refreshFunding() {
   const f = app.funding;
+  if (!f.asked) return; // never a read the visitor did not ask for
+  const gen = ++f.gen; // a newer read wins over one that ends later
   f.reading = true;
   f.tried = Date.now();
   f.error = null;
   drawFunding();
   try {
-    f.read = await readFunding(app.config.funding);
+    const read = await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) });
+    if (gen === f.gen) f.read = read;
   } catch (e) {
-    f.error = e?.message ?? String(e);
+    if (gen === f.gen) f.error = e?.message ?? String(e);
   } finally {
-    f.reading = false;
-    drawFunding();
+    if (gen === f.gen) {
+      f.reading = false;
+      drawFunding();
+    }
   }
+}
+
+// Where the funding is read from: the visitor's own Gnosis RPC (Myotis on this machine, a
+// node of their own) or the release's public ones, chosen before anything is read; for
+// this session, like the data node.
+function rpcChoice() {
+  const f = app.funding;
+  const input = h('input', { type: 'url', placeholder: 'http://localhost:8545', value: f.rpc ?? '', size: 32, 'aria-label': 'Your Gnosis Chain RPC' });
+  const msg = h('span', { class: 'warn' });
+  const use = (url) => {
+    if (url !== null) {
+      const ok = rpcUrl(url);
+      const blocked = ok ? mixedContent(location.protocol, url) : null;
+      if (!ok || blocked) return void (msg.textContent = blocked ?? 'An https URL, or http on this machine (localhost, 127.0.0.1, [::1]).');
+    }
+    f.rpc = url;
+    f.read = null;
+    f.asked = true;
+    f.choosing = false;
+    refreshFunding();
+  };
+  const publicHosts = app.config.funding.rpc.map((u) => new URL(u).host).join(', or if it fails ');
+  return h('div', {},
+    h('form', { onsubmit: (e) => { e.preventDefault(); use(input.value.trim()); } },
+      'Your own Gnosis Chain RPC (Myotis, a node of your own): ', input, ' ', h('button', {}, 'Read through it')),
+    h('p', {}, h('button', { onclick: () => use(null) }, `Read through ${publicHosts}`),
+      ' (public: it sees your IP address and these batch IDs).'),
+    msg);
 }
 
 function drawFunding() {
@@ -510,10 +546,8 @@ function drawFunding() {
   const out = [h('h2', {}, 'Batch funding')];
   out.push(h('p', {}, 'The data of this explorer stays on Swarm while its postage batches are paid for. Each batch pays rent every block; a batch that runs out is deleted, and its data with it. ',
     `Batches with less than ${LOW_DAYS} days left need a top-up soon, those with less than ${CRITICAL_DAYS} days urgently. `,
-    `They are read from Gnosis Chain through ${app.config.funding.rpc.map((u) => new URL(u).host).join(', or if it fails ')}, which sees your IP address and these batch IDs; nothing is read until you ask.`));
-  if (!f.asked) {
-    out.push(h('p', {}, h('button', { onclick: () => { f.asked = true; refreshFunding(); } }, 'Read the batches from Gnosis Chain')));
-  }
+    'They are read from Gnosis Chain through an RPC you choose; nothing is read until you do.'));
+  if (!f.asked || f.choosing) out.push(rpcChoice());
   if (f.reading && !f.read) {
     out.push(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the batches from Gnosis Chain…'));
   } else if (f.read) {
@@ -543,7 +577,8 @@ function drawFunding() {
       'The worst case assumes the price rises every round as fast as the contract allows (about +9.5 % a day); it has risen far slower so far. ',
       'A top-up adds time, not room: a batch that is full needs the owner to grow it.'));
     out.push(h('p', { class: 'muted' }, `Read ${new Date(f.read.at).toLocaleTimeString()} from Swarm's postage contract on Gnosis Chain through ${new URL(f.read.rpc).host}. `,
-      h('strong', {}, 'Not verified: '), 'these numbers come from that RPC, which the light client cannot check, so it could report them wrong. ', refresh));
+      h('strong', {}, 'Not verified: '), 'these numbers come from that RPC, which the light client cannot check, so it could report them wrong. ', refresh, ' ',
+      h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading }, f.choosing ? 'Keep this RPC' : 'Use another RPC')));
   }
   if (f.error) {
     out.push(h('p', { class: 'warn' }, `Funding status unavailable: ${f.error}. `, refresh));
@@ -594,8 +629,11 @@ async function useWallet(w) {
   // Another account or chain chosen in the wallet: connect again (after a running top-up).
   if (!watched.has(w.provider)) {
     watched.add(w.provider);
-    const changed = () => {
+    const changed = (v) => {
       if (f.wallet?.provider !== w.provider) return;
+      // Our own switch to Gnosis, or the same account again, is no change.
+      if (typeof v === 'string' && v.toLowerCase() === '0x64') return;
+      if (Array.isArray(v) && v[0]?.toLowerCase() === f.wallet.account) return;
       if (f.busy) return void (f.walletChanged = true);
       f.wallet = null;
       drawFunding();
@@ -666,7 +704,7 @@ function topUpRow(r) {
         f.wallet = null;
       }
       await walletBalance();
-      await refreshFunding(); // also after a failure: a replaced transaction may have gone through
+      await refreshFunding(); // also after a failure: a replaced transaction may have gone through (a read still running is superseded)
     }
   };
   return h('tr', { class: 'topup' }, h('td', { colspan: 9 },

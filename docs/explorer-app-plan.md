@@ -769,10 +769,12 @@ exists, and a clock slot more than 8 epochs past the newest finality record driv
    settings show how long each of the release's postage batches is paid for, and a visitor
    can top one up from their own wallet. *Asked for by the owner 2026-12-08 in the project
    thread (the display "first in the settings", then the top-up from MetaMask or Freedom
-   Browser).* Two points of it are proposed in PR 118 and wait for the owner's yes: (a) the
+   Browser).* One point of it is proposed in PR 118 and waits for the owner's yes: (a) the
    batch list in the release's config until a signed funding feed exists, so a new or
-   replaced batch needs a release; (b) the Gnosis RPC is read only on the visitor's click,
-   then at most once in 10 minutes in that session, never when the settings open.
+   replaced batch needs a release. *Decided 2026-12-08 (owner):* (b) no RPC is contacted
+   unasked, and the visitor can name their own Gnosis RPC (Myotis on localhost, for
+   example): the funding is read only once the visitor chose an RPC, theirs or the
+   release's public ones, then at most once in 10 minutes in that session.
 
 ## Sources
 

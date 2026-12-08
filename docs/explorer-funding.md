@@ -24,8 +24,8 @@ contract's `bzzToken()`. Checked on the live contract on 2026-12-08:
 - Time left = remaining / `lastPrice()` blocks of 5 s. The price oracle moves the price
   once per 152-block round by at most +0.080 % (about +9.5 % a day): the app's worst case.
 
-The numbers come from a public Gnosis RPC (`rpc.gnosischain.com`, then
-`gnosis-rpc.publicnode.com`, both allow CORS). The light client verifies Ethereum, not
+The numbers come from the visitor's own Gnosis RPC or a public one (`rpc.gnosischain.com`,
+then `gnosis-rpc.publicnode.com`, both allow CORS). The light client verifies Ethereum, not
 Gnosis, so the page marks them not verified. A Gnosis light client and `eth_getProof` of the
 contract's storage would prove them; that is a project of its own.
 
@@ -33,7 +33,8 @@ contract's storage would prove them; that is a project of its own.
 
 - **Display** (`explorer/src/funding.mjs`, the settings): per batch the config's
   `funding.batches` lists, days left, worst case, cost a day and the top-up to 30 days;
-  amber under 7 days, red under 2, expired named apart. Read on the visitor's click only.
+  amber under 7 days, red under 2, expired named apart. Read only once the visitor chose an
+  RPC: their own (Myotis on localhost, any https RPC) or the release's public ones.
 - **Top-up** (`explorer/src/wallet.mjs`): a browser wallet through EIP-6963 or
   `window.ethereum` (MetaMask, Rabby, Freedom Browser), switched to Gnosis Chain. Before
   anything is signed the app checks the account's xBZZ, a paused contract, an expired batch
@@ -47,20 +48,22 @@ contract's storage would prove them; that is a project of its own.
 Taken by the owner: the display, "first in the settings", and the top-up from a wallet
 (2026-12-08, project thread).
 
+Also by the owner, 2026-12-08: no RPC is contacted unasked, and the visitor can use their
+own Gnosis RPC (Myotis on localhost, for example).
+
 Proposed in PR 118, waiting for the owner's yes (plan, decision 8):
 
 1. The batch list in the release's config until a signed funding feed exists.
-2. The Gnosis RPC read only on the visitor's click, never when the settings open.
 
 Open from the design doc:
 
-3. WalletConnect: needs a project ID (Reown) and a library loaded from outside the app,
+2. WalletConnect: needs a project ID (Reown) and a library loaded from outside the app,
    which has no dependency today.
-4. A donation address (a Safe) for those without xBZZ on Gnosis, and who signs for it.
-5. An escrow contract that collects for a future dataset and buys its batch when the goal
+3. A donation address (a Safe) for those without xBZZ on Gnosis, and who signs for it.
+4. An escrow contract that collects for a future dataset and buys its batch when the goal
    is reached; it would buy a batch without the owner, which `postage.md` does not cover.
-6. Approving such a batch's predicted ID ahead of time, so its upload starts by itself.
-7. Growing datasets by `increaseDepth`, so that donations to a batch carry along.
+5. Approving such a batch's predicted ID ahead of time, so its upload starts by itself.
+6. Growing datasets by `increaseDepth`, so that donations to a batch carry along.
 
 ## Steps still to come
 

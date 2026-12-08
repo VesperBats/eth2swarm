@@ -117,6 +117,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total }
   if (uint(await call(PAUSED))) throw new Error('the postage contract is paused');
   if (uint(await call(BATCHES + id)) === 0n) throw new Error('this batch has expired: a top-up cannot bring it back');
   const [remaining, price, floor] = await Promise.all([call(REMAINING + id), call(LAST_PRICE), call(MIN_VALIDITY)].map((p) => p.then(uint)));
+  if (remaining === 0n) throw new Error('this batch has run out: a top-up cannot bring it back');
   if (remaining + perChunk < floor * price) throw new Error(`after this top-up the batch would hold less than the contract's minimum of ${floor} blocks: add more days`);
   const send = async (to, data, what) => {
     step(`Confirm ${what} in your wallet…`);

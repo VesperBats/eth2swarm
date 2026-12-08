@@ -35,8 +35,8 @@ const BATCHES = '0xc81e25ab'; // batches(bytes32): owner, depth, bucketDepth, im
 
 const BATCH_ID = /^(0x)?[0-9a-fA-F]{64}$/;
 
-// An RPC a page can read from: https, or http on this machine (a test chain).
-function rpcUrl(u) {
+/** An RPC a page can read from: https, or http on this machine (Myotis, a test chain). */
+export function rpcUrl(u) {
   if (typeof u !== 'string') return false;
   try {
     const url = new URL(u);
@@ -109,7 +109,7 @@ async function rpcCall(fetchFn, url, method, params, signal) {
   try {
     j = JSON.parse(new TextDecoder().decode(await readCapped(r, ANSWER_CAP)));
   } catch (e) {
-    throw new Error(e?.name === 'TooLarge' ? e.message : 'the answer is not JSON');
+    throw e instanceof SyntaxError ? new Error('the answer is not JSON') : e;
   }
   if (j?.error) throw new Error(String(j.error.message ?? 'an RPC error').slice(0, 120));
   return j?.result;
@@ -128,8 +128,10 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(new Error(`no answer within ${timeoutMs / 1000} s`)), timeoutMs);
     try {
-      const block = await rpcCall(fetchFn, url, 'eth_blockNumber', [], ac.signal);
-      if (typeof block !== 'string' || !/^0x[0-9a-fA-F]{1,16}$/.test(block)) throw new Error('no block number');
+      const head = await rpcCall(fetchFn, url, 'eth_blockNumber', [], ac.signal);
+      if (typeof head !== 'string' || !/^0x[0-9a-fA-F]{1,16}$/.test(head)) throw new Error('no block number');
+      // A few blocks back (10 s), so a load-balanced RPC's other nodes have it too.
+      const block = '0x' + Math.max(0, parseInt(head, 16) - 2).toString(16);
       const call = (data) => rpcCall(fetchFn, url, 'eth_call', [{ to: funding.contract, data }, block], ac.signal);
       const [price, paid, ...stored] = await Promise.all([call(LAST_PRICE), call(TOTAL_OUT), ...funding.batches.map((b) => call(BATCHES + b.id))]);
       const p = words(price, 1)[0];

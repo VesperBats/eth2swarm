@@ -48,7 +48,7 @@ function fakeRpc({ price, batches, out = 5_000_000n, fail = new Set(), short = f
     const { method, params } = JSON.parse(init.body);
     if (method === 'eth_blockNumber') return answer({ jsonrpc: '2.0', id: 1, result: BLOCK });
     assert.equal(method, 'eth_call');
-    assert.equal(params[1], BLOCK, 'every call at the same block');
+    assert.equal(params[1], '0x' + (parseInt(BLOCK, 16) - 2).toString(16), 'every call at the same block, 2 behind the head');
     assert.equal(params[0].to, POSTAGE);
     const data = params[0].data;
     const b = batches[data.slice(10)];
