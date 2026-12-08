@@ -73,8 +73,9 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
     // code points show as nothing and go, before `plain`, so its caps on runs see the name
     // as shown; the input is capped first (as `plain` caps it), so the work is bounded.
     // Then a space or blank Braille pattern takes with it the nonspacing and enclosing
-    // marks, joiners and selectors after it, drawn on nothing there (but a ZWJ before a
-    // letter or emoji: it shapes it; an accent shown alone after a space goes: accepted),
+    // marks, joiners and selectors after it (but a ZWJ before a letter or pictograph: it
+    // shapes it; one before a lone skin-tone modifier goes, and so does an accent or a
+    // frame, such as a keycap's, drawn alone on a space: accepted),
     // and a run of them, with number marks between them too, is made one space, so no
     // padding can push the rest of the name out of the 40 shown. A number mark after the
     // run stays, and so does a joiner before the run, as after a virama. (A spacing mark,
