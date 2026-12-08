@@ -207,7 +207,7 @@ export async function tokenState(provider, contract, account) {
 }
 
 // Codes of a send that was refused before anything was signed (EIP-1193 and JSON-RPC).
-const BEFORE_SEND = new Set([4001, 4100, 4200, 4900, 4901, -32602]);
+const BEFORE_SEND = new Set([4001, 4100, 4200, -32602]);
 
 /**
  * An error after a transaction was sent: its outcome is not known (a receipt not found in
@@ -240,9 +240,10 @@ export class Sent extends Error {
  * could be, or if it still read as before the approval: then it says nothing of it). Before each transaction the
  * wallet must still be on Gnosis. `step(text)` is told each stage. Resolves with `{hash,
  * block}` of the top-up once it is in a block; after a transaction was sent, a failure is
- * a `Sent` (its `what` says which transaction), and so is an error of the send itself other
- * than a cancel (the wallet may have sent it first); `block` is null if the receipt names
- * none. A check that found the batch's depth or the price moved since the read throws with
+ * a `Sent` (its `what` says which transaction), and so is an error of the send itself,
+ * which the wallet may have sent first, unless it shows it was refused before signing (a
+ * cancel, codes 4100, 4200 and -32602, a gas estimate that reverts, too little xDAI for gas:
+ * thrown as they are); `block` is null if the receipt names none. A check that found the batch's depth or the price moved since the read throws with
  * `stale: true` (the caller reads the batches again).
  */
 export async function topUp(provider, { contract, account, id, perChunk, total, depth, price }, { step = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), timeoutMs = 300000 } = {}) {
@@ -255,10 +256,11 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
   const stored = await call(BATCHES + id);
   if (uint(stored) === 0n) throw new Error('this batch has expired: a top-up cannot bring it back');
   const nowDepth = uint('0x' + String(stored).slice(66, 130));
-  if (nowDepth !== BigInt(depth) || total !== perChunk << nowDepth) throw Object.assign(new Error(`the batch is at depth ${nowDepth} now, not ${depth} as read: read the batches again (they are read once now; the table may take a minute to show it)`), { stale: true });
+  if (nowDepth !== BigInt(depth)) throw Object.assign(new Error(`the batch is at depth ${nowDepth} now, not ${depth} as read: the batches are being read again: try once the table shows the change (it may take a minute)`), { stale: true });
+  if (total !== perChunk << nowDepth) throw new Error('the amount does not match the batch\'s depth: nothing was sent');
   const [remaining, nowPrice, floor] = await Promise.all([call(REMAINING + id), call(LAST_PRICE), call(MIN_VALIDITY)].map((p) => p.then(uint)));
   const p = BigInt(price);
-  if (nowPrice * 100n > p * 101n || nowPrice * 101n < p * 100n) throw Object.assign(new Error(`the price is ${nowPrice} PLUR now, not ${p} as read: read the batches again (they are read once now; the table may take a minute to show it)`), { stale: true });
+  if (nowPrice * 100n > p * 101n || nowPrice * 101n < p * 100n) throw Object.assign(new Error(`the price is ${nowPrice} PLUR now, not ${p} as read: the batches are being read again: try once the table shows the change (it may take a minute)`), { stale: true });
   if (remaining === 0n) throw new Error('this batch has run out: a top-up cannot bring it back');
   if (remaining + perChunk < floor * nowPrice) throw new Error(`after this top-up the batch would hold less than the contract's minimum of ${floor} blocks: add more days`);
   const send = async (to, data, what) => {
@@ -270,14 +272,16 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
     try {
       hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: account, to, data }] });
     } catch (e) {
-      // Refused before anything was signed: a cancel (also as a wallet wraps it), a provider
-      // error (not allowed, not supported, disconnected, bad parameters), or the wallet's
-      // own check (a gas estimate that reverts, too little xDAI for gas).
-      if (BEFORE_SEND.has(e?.code) || e?.data?.originalError?.code === 4001 || e?.cause?.code === 4001 || isRevert(e)
-        || /insufficient funds|gas required exceeds/i.test(`${e?.message ?? ''} ${e?.data?.message ?? ''}`)) {
-        if (e?.code !== 4001 && (e?.data?.originalError?.code === 4001 || e?.cause?.code === 4001)) throw Object.assign(new Error(String(e?.message ?? 'Cancelled')), { code: 4001 });
-        throw e;
+      // Refused before anything was signed: a cancel (also as a wallet or a library wraps
+      // it), a provider error (not allowed, not supported, bad parameters), or the wallet's
+      // own check (a gas estimate that reverts, too little xDAI for gas). A disconnect is
+      // not among them: a remote wallet may have sent it before its session dropped.
+      const inner = [e, e?.data?.originalError, e?.data?.cause, e?.cause, e?.error, e?.info?.error].filter((x) => x && typeof x === 'object');
+      if (e?.code !== 4001 && (e?.code === 'ACTION_REJECTED' || inner.some((x) => x.code === 4001))) {
+        throw Object.assign(new Error(String(e?.message ?? 'Cancelled'), { cause: e }), { code: 4001 });
       }
+      const words = inner.map((x) => `${x.message ?? ''} ${x.data?.message ?? ''}`).join(' ');
+      if (BEFORE_SEND.has(e?.code) || inner.some((x) => x.code === 3) || /execution reverted|insufficient funds|gas required exceeds/i.test(words)) throw e;
       // Any other error may come after the wallet sent it (a relay's timeout, an internal
       // error): its outcome is not known.
       const why = cut(plain(String(e?.message ?? (typeof e === 'string' ? e : ''))).replace(/[.\s]+$/, '') || (e?.code != null ? `error ${e.code}` : 'no reason given'), 300);

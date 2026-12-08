@@ -332,7 +332,10 @@ test('a wallet-wrapped rate limit is asked again, a wrapped revert is final, a f
   // Refused before anything was signed: a wrapped cancel, a provider error, the wallet's gas check.
   for (const [err, check] of [
     [Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { originalError: { code: 4001 } } }), (e) => e.code === 4001 && topUpFailure(e).startsWith('Cancelled in the wallet. The approval went through')],
-    [Object.assign(new Error('Disconnected'), { code: 4900 }), (e) => e.name !== 'Sent' && e.code === 4900],
+    [Object.assign(new Error('Disconnected'), { code: 4900 }), (e) => e.name === 'Sent' && e.code === 4900],
+    [Object.assign(new Error('user rejected action'), { code: 'ACTION_REJECTED', info: { error: { code: 4001 } } }), (e) => e.code === 4001 && e.cause?.code === 'ACTION_REJECTED'],
+    [Object.assign(new Error('Unsupported'), { code: 4200 }), (e) => e.name !== 'Sent' && e.code === 4200],
+    [Object.assign(new Error('transaction reverted (0x12)'), { code: -32015, data: '0x12345678' }), (e) => e.name === 'Sent'],
     [Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { code: -32000, message: 'insufficient funds for gas * price + value' } }), (e) => e.name !== 'Sent' && /did not go through/.test(topUpFailure(e))],
     [Object.assign(new Error('execution reverted'), { code: -32603, data: { code: 3, message: 'execution reverted' } }), (e) => e.name !== 'Sent'],
   ]) {
@@ -352,7 +355,7 @@ test('a check that finds the depth or the price moved since the read marks its e
   const base = { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total };
   await assert.rejects(topUp(w.provider, { ...base, depth: 17, price: 1000n }), (e) => e.stale === true && /at depth 16 now, not 17 as read/.test(e.message));
   await assert.rejects(topUp(w.provider, { ...base, depth: 16, price: 2000n }), (e) => e.stale === true && /PLUR now, not 2000 as read/.test(e.message));
-  await assert.rejects(topUp(w.provider, { ...base, total: total * 1000n, depth: 16, price: 1000n }), (e) => e.stale === undefined);
+  await assert.rejects(topUp(w.provider, { ...base, total: total - 1n, depth: 16, price: 1000n }), (e) => e.stale === undefined && /does not match the batch's depth/.test(e.message));
 });
 
 test('a revert as Nethermind words it, wrapped by the wallet, is final', async () => {
