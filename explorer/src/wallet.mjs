@@ -303,6 +303,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
     }
     step(`Waiting for ${what} to be in a block…`);
     const end = Date.now() + timeoutMs;
+    let unclear = false; // a receipt was seen whose status said nothing (its block, if named)
     for (;;) {
       let r = null;
       try {
@@ -313,18 +314,21 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
       if (r) {
         // Failed only on a sure 0, done on a sure 1; any other status (none, or a form not
         // known) says nothing: asked again until the bound, then a Sent.
-        const st = r.status;
-        const status = typeof st === 'boolean' ? BigInt(st) : Number.isSafeInteger(st) ? BigInt(st)
+        const st = typeof r.status === 'string' ? r.status.trim() : r.status;
+        const status = typeof st === 'boolean' || typeof st === 'bigint' || Number.isSafeInteger(st) ? BigInt(st)
           : typeof st === 'string' && /^0x[0-9a-f]{1,64}$/i.test(st) ? BigInt(st) : null;
         if (status === 0n) throw new Error(`${what} failed on chain (${hash})`);
-        if (status !== 1n) r = null;
+        if (status !== 1n) {
+          unclear = blockOf(r.blockNumber) ?? true;
+          r = null;
+        }
       }
       if (r) {
-        const block = typeof r.blockNumber === 'number' ? r.blockNumber : Number.parseInt(r.blockNumber, 16);
-        return { hash, block: Number.isSafeInteger(block) && block > 0 ? block : null };
+        return { hash, block: blockOf(r.blockNumber) };
       }
       // A wallet may have replaced it (sped up or cancelled) under another hash.
-      if (Date.now() > end) throw new Sent(`${what} was sent (${hash}) but is not in a block after ${timeoutMs / 60000} min (or its receipt names no outcome). It may still go through, or the wallet may have replaced it: check your wallet's activity and read the batches again before another try`, hash, what);
+      if (Date.now() > end && unclear) throw new Sent(`${what} was sent (${hash}) and is in ${unclear === true ? 'a block' : `block ${unclear}`}, but its receipt gives no status this page can read: check your wallet's activity and read the batches again before another try`, hash, what);
+      if (Date.now() > end) throw new Sent(`${what} was sent (${hash}) but is not in a block after ${timeoutMs / 60000} min. It may still go through, or the wallet may have replaced it: check your wallet's activity and read the batches again before another try`, hash, what);
       await sleep(2000);
     }
   };
@@ -524,13 +528,20 @@ export async function waitForBlock(provider, block, { ahead = 3, sleep = (ms) =>
   const end = Date.now() + timeoutMs;
   for (;;) {
     try {
-      if (Number.parseInt(await ask(provider, { method: 'eth_blockNumber' }, 10000), 16) >= block + ahead) return true;
+      if (blockOf(await ask(provider, { method: 'eth_blockNumber' }, 10000)) >= block + ahead) return true;
     } catch {
       // ask again
     }
     if (Date.now() > end) return false;
     await sleep(2000);
   }
+}
+
+// A block number as a node gives it (a 0x hex string) or a wallet that normalizes it (a
+// number); null for anything else, a decimal string included.
+function blockOf(x) {
+  const n = typeof x === 'number' ? x : typeof x === 'string' && /^0x[0-9a-f]{1,13}$/i.test(x.trim()) ? Number.parseInt(x.trim(), 16) : NaN;
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
 const fmt = (plur) => (Number(plur) / 1e16).toFixed(2);

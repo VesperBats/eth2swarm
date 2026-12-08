@@ -136,6 +136,8 @@ async function rpcCall(fetchFn, url, method, params, signal) {
  * figures may then mix blocks near the head, and `block` is null. Returns `{rpc, block, price, batches: [{dataset, id, exists, depth, immutable,
  * remaining}], at}` (`price` and `remaining` in PLUR per chunk, per block and in all; `at`
  * the time of the read in ms). Throws, naming each RPC's failure, when none answers.
+ * Aborted through `signal` (a read a newer one superseded), it stops, asking no further
+ * RPC, and throws the signal's reason.
  */
 export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(globalThis), now = Date.now, timeoutMs = 15000, origin = null, latest = false, signal = null } = {}) {
   const errors = [];

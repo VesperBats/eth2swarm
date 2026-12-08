@@ -501,7 +501,7 @@ async function refreshFunding() {
   const gen = ++f.gen; // a newer read wins over one that ends later
   // and stops the older one, which asks no further RPC (one the visitor may have just
   // chosen not to read through).
-  f.readAbort?.abort();
+  f.readAbort?.abort(new Error('superseded by a newer read'));
   const stopper = (f.readAbort = new AbortController());
   f.reading = true;
   f.tried = Date.now();
