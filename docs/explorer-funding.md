@@ -52,8 +52,9 @@ Also by the owner, 2026-12-08: no RPC is contacted unasked, and the visitor can 
 own Gnosis RPC (Myotis on localhost, for example).
 
 Also by the owner, 2026-12-08 (plan, decision 8): the batch list stays in the release's
-config for now, with no funding feed; a new or replaced batch needs a release, a feed
-update of the webapp, not an ENS transaction. To be revisited if that causes trouble.
+config for now, with no funding feed; a new or replaced batch needs a release (today an
+update of the webapp's feed, `docs/mainnet-run.md`). To be revisited if that causes
+trouble.
 
 Open from the design doc:
 
