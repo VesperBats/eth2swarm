@@ -6,10 +6,11 @@
   --line: #d9dbdf;
   --accent: #2b5fd9;
   --warn: #a8461b;
+  --crit: #c0182b;
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --fg: #e6e7ea; --muted: #9aa0aa; --bg: #15171a; --line: #2f333a; --accent: #7fa4ff; --warn: #f0a070; }
+  :root { --fg: #e6e7ea; --muted: #9aa0aa; --bg: #15171a; --line: #2f333a; --accent: #7fa4ff; --warn: #f0a070; --crit: #ff6b7a; }
 }
 body { margin: 0 auto; max-width: 72rem; padding: 0 1rem; color: var(--fg); background: var(--bg); }
 a { color: var(--accent); }
@@ -107,3 +108,9 @@ table.skeleton tr:nth-child(2n) .bar { width: 55%; }
   .step.active .dot, .step.active:not(:last-child)::before, .chunk.flash, table.skeleton .bar { animation: none; }
   .spin { animation-duration: 2.4s; }
 }
+
+/* The settings' batch funding (src/funding.mjs): a batch that needs a top-up soon, or urgently. */
+.scroll { overflow-x: auto; }
+table.funding td { white-space: nowrap; }
+tr.fund-low td { color: var(--warn); }
+tr.fund-critical td, tr.fund-expired td { color: var(--crit); font-weight: 600; }

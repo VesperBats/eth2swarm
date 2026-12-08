@@ -12,6 +12,7 @@ import { absent } from './release.mjs';
 import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
+import { readFunding, fundingRows, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH } from './format.mjs';
 
 const app = {
@@ -52,6 +53,7 @@ const app = {
   synced: null, // where the light client's newest sync started (the worker's `sync` event)
   syncing: false, // a light client sync is running: the newest one started (`synced.id`) has not ended
   boot: null, // the start's loading steps, which the first page's steps carry on
+  funding: null, // the settings' batch funding: {el, read, error, reading} (funding.mjs)
 };
 
 const view = document.getElementById('view');
@@ -466,6 +468,77 @@ async function setAnchor(a, from) {
   app.anchorFrom = a ? from : null;
   app.shown = null;
   return gen;
+}
+
+// The settings' batch funding section (funding.mjs): how long each postage batch of this
+// release is paid for, read from Gnosis Chain when the settings are opened, at most once
+// in 10 minutes unless asked. One element, kept across renders and filled in place, so a
+// redraw of the settings neither reads again nor loses the answer.
+const FUNDING_FRESH_MS = 10 * 60 * 1000;
+
+function fundingSettings() {
+  const funding = app.config?.funding;
+  if (!funding) return [];
+  const f = (app.funding ??= { el: h('section', { class: 'funding' }), read: null, error: null, reading: false });
+  if (!f.reading && (!f.read || Date.now() - f.read.at > FUNDING_FRESH_MS) && !f.error) void refreshFunding();
+  else drawFunding();
+  return [f.el];
+}
+
+async function refreshFunding() {
+  const f = app.funding;
+  f.reading = true;
+  f.error = null;
+  drawFunding();
+  try {
+    f.read = await readFunding(app.config.funding);
+  } catch (e) {
+    f.error = e?.message ?? String(e);
+  } finally {
+    f.reading = false;
+    drawFunding();
+  }
+}
+
+function drawFunding() {
+  const f = app.funding;
+  const date = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  const days = (d) => (d < 1 ? `${Math.round(d * 24)} h` : `${d.toFixed(1)} days`);
+  const refresh = h('button', { onclick: () => refreshFunding(), disabled: f.reading }, 'Read again');
+  const out = [h('h2', {}, 'Batch funding')];
+  out.push(h('p', {}, 'The data of this explorer stays on Swarm while its postage batches are paid for. Each batch pays rent every block; a batch that runs out is deleted, and its data with it. ',
+    `Batches with less than ${LOW_DAYS} days left need a top-up soon, those with less than ${CRITICAL_DAYS} days urgently.`));
+  if (f.reading && !f.read) {
+    out.push(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the batches from Gnosis Chain…'));
+  } else if (f.read) {
+    const { rows, total } = fundingRows(f.read);
+    const short = rows.filter((r) => r.status !== 'ok');
+    out.push(h('p', { class: short.length ? 'warn' : null },
+      short.length
+        ? `${short.length} of ${rows.length} batches ${short.length === 1 ? 'needs' : 'need'} a top-up: ${short.map((r) => r.dataset).join(', ')}.`
+        : `Every batch is paid for at least ${LOW_DAYS} more days.`));
+    out.push(h('div', { class: 'scroll' }, h('table', { class: 'funding' },
+      h('thead', {}, h('tr', {}, ['Dataset', 'Batch', 'Depth', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`].map((t) => h('th', {}, t)))),
+      h('tbody', {}, rows.map((r) => h('tr', { class: `fund-${r.status}` },
+        h('td', {}, r.dataset),
+        h('td', {}, h('code', { title: r.id }, `${r.id.slice(0, 8)}…${r.id.slice(-4)}`)),
+        h('td', {}, r.depth ?? '–'),
+        h('td', {}, r.status === 'expired' ? 'expired' : days(r.days)),
+        h('td', {}, r.until ? `about ${date(r.until)}` : '–'),
+        h('td', {}, r.worstUntil ? date(r.worstUntil) : '–'),
+        h('td', {}, r.costPerDay !== null ? bzz(r.costPerDay) : '–'),
+        h('td', {}, r.topUp === null ? '–' : r.topUp === 0n ? 'none needed' : bzz(r.topUp))))))));
+    out.push(h('p', {}, `Keeping every batch costs ${bzz(total)} a day at today's price (${f.read.price.toLocaleString('en')} PLUR per chunk and block). `,
+      'The worst case assumes the price rises every round as fast as the contract allows (about +9.5 % a day); it has risen far slower so far. ',
+      'A top-up adds time, not room: a batch that is full needs the owner to grow it.'));
+    out.push(h('p', { class: 'muted' }, `Read ${new Date(f.read.at).toLocaleTimeString()} from Swarm's postage contract on Gnosis Chain through ${new URL(f.read.rpc).host}. `,
+      h('strong', {}, 'Not verified: '), 'these numbers come from that RPC, which the light client cannot check, so it could report them wrong. ', refresh));
+  }
+  if (f.error) {
+    out.push(h('p', { class: 'warn' }, `Funding status unavailable: ${f.error}. `, refresh));
+  }
+  clear(f.el);
+  f.el.append(...out);
 }
 
 // The settings' trust anchor section: the checkpoint in use and where it came from, and a
@@ -1017,6 +1090,7 @@ const pages = {
       msg,
       h('p', {}, 'A choice made here holds for this session.'),
       ...anchorSettings(),
+      ...fundingSettings(),
       sharedOrigin(location)
         ? h('p', {}, 'This page shares its origin with other Swarm sites on its node, so it keeps nothing in the browser.')
         : app.persistent && navigator.storage?.persist

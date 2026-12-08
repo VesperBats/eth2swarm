@@ -3,6 +3,7 @@
 // trusted as the code that reads it; this only checks its shape.
 
 import { parseNodeUrl } from './node.mjs';
+import { parseFunding } from './funding.mjs';
 
 const ROOT = /^0x[0-9a-fA-F]{64}$/;
 const OWNER = /^0x[0-9a-fA-F]{40}$/;
@@ -46,6 +47,8 @@ function parseSegments(k, list) {
  * Freedom's node and the public gateway, which hold none of a test build's data. A `node`
  * that is a path (`/swarm`) is on the page's own origin, resolved against `base` (the
  * page's URL): a demo behind a proxy that serves the app and the node's reads together.
+ * `funding`, optional: the release's postage batches whose funding the settings show
+ * (`parseFunding` in funding.mjs), or null.
  * Throws on anything else.
  */
 export function parseConfig(text, base = globalThis.location?.href) {
@@ -101,5 +104,6 @@ export function parseConfig(text, base = globalThis.location?.href) {
     state1Nibble: c.owners?.state1 && typeof c.owners.state1 === 'object' ? (c.owners.state1.nibble ?? null) : null,
     release: c.release ?? null,
     node,
+    funding: parseFunding(c.funding),
   };
 }

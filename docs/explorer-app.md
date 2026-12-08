@@ -57,6 +57,17 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 - **Balance** from state1 (`owners.state1`, an address or `{owner, nibble}` for a part):
   the account at the base's block, proved against that block's verified header; an
   address outside the part, or a state not readable yet, is said so.
+- **Batch funding in the settings** (2026-12-08, at the owner's request, the first step of
+  the design doc *Explorer: postage funding display and BZZ donations*): for each postage
+  batch the config's `funding.batches` lists (`[{dataset, batch}]`; `rpc` and `contract`
+  optional), the settings read the batch and `remainingBalance` from Swarm's PostageStamp
+  contract on Gnosis Chain (`0x45a1…6293`) through a public Gnosis RPC
+  (`rpc.gnosischain.com`, then `gnosis-rpc.publicnode.com`) when they are opened, at most
+  once in 10 minutes. Per batch: days left at today's price, the worst case if the price
+  rises as fast as the oracle allows (+0.080 % a 152-block round), the cost of a day and the
+  top-up to 30 days; under 7 days a row is marked for a top-up, under 2 urgent. The light
+  client cannot check these numbers and the page says so. Not yet: the banner, the funding
+  record on a feed (the list is in the release's config until then), donations.
 - **Freedom's connection** (2026-12-06, PR 110, after the read budget stalled the app on
   mainnet): the app reads whether the origin is connected (`swarm_getCapabilities`) and
   paces to that budget; when the budget is spent, and in the settings, a button asks
@@ -99,6 +110,7 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/src/cache.mjs` | What the worker read, kept between the readers and the source: a SOC one of the release's owners signed, a file-tree chunk or a file that checks against its address, never a miss. 100 MB in IndexedDB (a database of its own, least recently used out first) with 24 MB in memory in front; memory alone under `/bzz/`. The readers check every answer again, so a kept one costs no trust (the plan's *Caching in IndexedDB*: one LRU in place of its earlier `headers`, `summaries`, `files`, `index` and `heads` stores, owner's decision, 2026-12-07, PR 113). Reads of one address made together share one request. |
 | `explorer/wasm` | A link to `crates/wasm/js`, so the modules import `../wasm/…` in the repository as on the site. |
 | `explorer/src/config.mjs` | Checks the trust config's shape. |
+| `explorer/src/funding.mjs` | The settings' batch funding: the config's `funding` list, `eth_call`s of PostageStamp on Gnosis Chain through the first public RPC that answers (unverified, and said so), and the days left, worst case, cost a day and top-up per batch. Never signs or sends a transaction. |
 | `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept, a read in flight shared), across dataset segments; the head blocks above the newest finalized one (tip headers kept by hash); the address page's claims and their checks; an account's balance from state1. |
 | `explorer/src/format.mjs` | EIP-55 addresses, ETH and gwei amounts, counts, ages; role names and the address page's verdicts; which failures are a user checkpoint's own. |
 | `explorer/src/keep.mjs` | "Use and keep" in the settings: starts from a checkpoint and keeps it in this browser only once the light client started from it; a refused one is not used, another failure leaves it for the session. At start, `checkKept` removes a kept checkpoint that is broken (past the bound, or a bootstrap that does not match); one whose bootstrap this node did not return stays kept, and the visit goes on from the shipped anchor as a session one (`fallback`, no state stored). Its outside world comes in as arguments, tested with fakes. |
