@@ -232,7 +232,7 @@ export const FRESH_MS = 10 * 60 * 1000;
 //   included.
 // - Another message shown since (another top-up, a closed row) is left alone, and done.
 export const READ_AGAIN = ' The table may not show it yet: read again in a minute.';
-export const NO_BLOCK = ' The table may not show it yet: this read names no block to compare it by.';
+export const NO_BLOCK = ' The table may not show it yet: the last read that answered names no block to compare it by.';
 export const UNKNOWN = ' The table may not show it yet: the top-up names no block to compare it by.';
 export function topUpHint({ block, msg }, shown, read) {
   if (![msg, msg + READ_AGAIN, msg + NO_BLOCK].includes(shown)) return { msg: shown, again: false };
