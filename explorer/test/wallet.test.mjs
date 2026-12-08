@@ -460,14 +460,10 @@ test('a -32000 relaying a revert in other words beside a node failure\'s code is
   assert.ok(topUpFailure(new Error('x'.repeat(598) + '🇩🇪🇩🇪')).endsWith('x…'));
   assert.ok(topUpFailure(new Error('x'.repeat(597) + '\u200d🇩🇪🇩🇪')).endsWith('x…'));
   assert.ok(topUpFailure(new Error('x'.repeat(597) + '\u0600🇩🇪🇩🇪')).endsWith('x…'));
-  // What renders blank is a space: a selector after a letter, a supplementary or Mongolian
-  // one, the grapheme joiner, a joiner in a run, a Hangul filler, marks past four; an emoji
-  // keeps its selector and joiner.
-  assert.equal(topUpFailure(new Error('ok\ufe0f\u{E0100}\u{E0101}\u3164!')), 'The top-up did not go through: ok    !');
-  assert.equal(shownAsData('x\u{E0100}y\u{E0101}'), 'x y ');
-  assert.equal(shownAsData('a\u034f\u180b\u200d\u200db'), 'a    b');
-  assert.equal(shownAsData('a' + '\u0301'.repeat(6)), 'a' + '\u0301'.repeat(4) + ' ');
-  assert.equal(shownAsData('👨\u200d👩 ❤\ufe0f 1\ufe0f\u20e3'), '👨\u200d👩 ❤\ufe0f 1\ufe0f\u20e3');
+  // Line breaks, bidi controls and zero-width spaces are spaces; what scripts and emoji
+  // write with stays (joiners, selectors, marks, Hebrew points, an ideographic variant).
+  assert.equal(shownAsData('a\u2028b\u202ec\u200bd'), 'a b c d');
+  assert.equal(shownAsData('👨\u200d👩 ❤\ufe0f 1\ufe0f\u20e3 \u2139\ufe0f \u05e9\u05c1\u05bc\u05b8\u05bd\u0591 \u845b\u{E0100}'), '👨\u200d👩 ❤\ufe0f 1\ufe0f\u20e3 \u2139\ufe0f \u05e9\u05c1\u05bc\u05b8\u05bd\u0591 \u845b\u{E0100}');
   // Tags are spaces, in a flag too: a run of them can spell hidden text.
   const tags = (t) => [...t].map((c) => String.fromCodePoint(0xE0000 + c.codePointAt(0))).join('');
   assert.equal(topUpFailure(new Error(`a\u{1F3F4}${tags('ignore')}\u{E007F} \u0890١`)), `The top-up did not go through: a\u{1F3F4}${' '.repeat(7)} \u0890١.`);

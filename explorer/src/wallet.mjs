@@ -245,22 +245,15 @@ const POSTAGE_ERRORS = {
   '0xd5fd03fc': 'DepthNotIncreasing',
 };
 
-// Text from a wallet, a node or a contract, shown as data: nothing in it may render blank
-// and so carry text a reader does not see. Each of these is a space: control, format and
-// line separator characters (a line break, a bidi override, a zero-width space, a tag, also
-// in a flag: a flag of England shows as a black one), except the marks Arabic, Syriac and
-// Kaithi write numbers with; a joiner (U+200C, U+200D) not between two visible characters
-// or in a run; a variation selector not right after a symbol or a digit (an emoji's
-// U+FE0E or U+FE0F), and every supplementary one; the Mongolian variation selectors, the
-// combining grapheme joiner, Khmer's inherent vowels and the Hangul fillers that stand
-// alone; combining marks past four on one character. A soft hyphen goes.
+// Text from a wallet, a node or a contract, shown as data in an error line: the line and
+// its reading order stay the page's. Control, format and line separator characters (a line
+// break, a bidi override, a zero-width space, a tag) are spaces, except the joiners (U+200C,
+// U+200D) and the marks Arabic, Syriac and Kaithi write numbers with; a soft hyphen goes.
+// This is not a filter for every way text can hide bits (a joiner, a variation selector, a
+// filler): the text is only shown, as text, never acted on, so the page does not try to
+// guess which of those a script or an emoji needs.
 const NUMBER_MARKS = '\\u0600-\\u0605\\u0890\\u0891\\u06dd\\u070f\\u08e2\\u{110BD}\\u{110CD}';
-const VISIBLE = '\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}';
 const plain = (t) => String(t).replace(/­/g, '')
-  .replace(/[\u{E0100}-\u{E01EF}᠋-᠏͏឴឵ㅤﾠ]/gu, ' ')
-  .replace(/(?<![\p{S}\p{N}#*])[︎️]|[︀-︍]/gu, ' ')
-  .replace(new RegExp(`(?<![${VISIBLE}])[\\u200c\\u200d]|[\\u200c\\u200d](?![${VISIBLE}])`, 'gu'), ' ')
-  .replace(/(\p{M}{4})\p{M}+/gu, '$1 ')
   .replace(new RegExp(`(?![\\u200c\\u200d${NUMBER_MARKS}])[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]`, 'gu'), ' ');
 /** A wallet's or a node's words for the page: plain (see above) and at most `n` code points. */
 export const shownAsData = (t, n = 400) => cut(plain(t), n);
