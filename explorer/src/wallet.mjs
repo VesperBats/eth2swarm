@@ -247,26 +247,17 @@ const POSTAGE_ERRORS = {
 
 // Text from a wallet, a node or a contract, shown as data: no control, format (invisible:
 // a zero-width space, a bidi override, a tag that can hide text) or line separator
-// characters, each a space and a soft hyphen none, but the joiners (U+200C, U+200D), the tags
-// of a flag (2 to 6 lowercase letters or digits after U+1F3F4, ended by U+E007F) and the marks Arabic, Syriac and Kaithi write
-// numbers with.
+// characters, each a space and a soft hyphen none, but the joiners (U+200C, U+200D) and the
+// marks Arabic, Syriac and Kaithi write numbers with. Tags are spaces even in a flag (a
+// flag of England shows as a black one): any run of them can spell hidden text.
 const plain = (t) => String(t).replace(/\u00ad/g, '')
-  .replace(/(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{2,6}\u{E007F})|(?![\u200c\u200d\u0600-\u0605\u0890\u0891\u06dd\u070f\u08e2\u{110BD}\u{110CD}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (m, flag) => flag ?? ' ');
+  .replace(/(?![\u200c\u200d\u0600-\u0605\u0890\u0891\u06dd\u070f\u08e2\u{110BD}\u{110CD}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ');
 /** A wallet's or a node's words for the page: plain (see above) and at most `n` code points. */
 export const shownAsData = (t, n = 400) => cut(plain(t), n);
-// `t` cut to at most `n` code points, by whole characters as a reader sees them (never half
-// a surrogate pair or of a flag), with an ellipsis.
+// `t` cut to at most `n` code points (never half a surrogate pair), with an ellipsis.
 const cut = (t, n) => {
-  if (Array.from(t).length <= n) return t;
-  let out = '';
-  let used = 0;
-  for (const { segment } of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(t)) {
-    const size = Array.from(segment).length;
-    if (used + size > n - 1) break;
-    out += segment;
-    used += size;
-  }
-  return `${out}…`;
+  const c = Array.from(t);
+  return c.length > n ? `${c.slice(0, n - 1).join('')}…` : t;
 };
 
 // The revert a failed eth_call's data plainly is, by its whole shape (so a hash that starts

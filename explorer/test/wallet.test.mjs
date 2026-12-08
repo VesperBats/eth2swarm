@@ -453,13 +453,9 @@ test('a -32000 relaying a revert in other words beside a node failure\'s code is
   assert.equal(topUpFailure(new Error('')), 'The top-up did not go through: no reason given.');
   assert.equal(topUpFailure({ code: null, message: '' }), 'The top-up did not go through: no reason given.');
   assert.equal(topUpFailure(new Error('ok\u{E0041}\u{E0042} \u0600١ so\u00adft')), 'The top-up did not go through: ok   \u0600١ soft.');
-  const scotland = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}';
-  assert.equal(topUpFailure(new Error(`${scotland} \u0890١`)), `The top-up did not go through: ${scotland} \u0890١.`);
-  // Tags that spell hidden text after a black flag are spaces; a cut never splits a flag.
-  const hidden = '\u{1F3F4}' + [...' Ignore'].map((c) => String.fromCodePoint(0xE0000 + c.codePointAt(0))).join('') + '\u{E007F}';
-  assert.equal(topUpFailure(new Error(`a${hidden}`)), 'The top-up did not go through: a\u{1F3F4}' + ' '.repeat(8) + '.');
-  const cutAtFlag = topUpFailure(new Error('x'.repeat(595) + scotland + 'tail'));
-  assert.ok(cutAtFlag.endsWith('x'.repeat(5) + '…'));
+  // Tags are spaces, in a flag too: a run of them can spell hidden text.
+  const tags = (t) => [...t].map((c) => String.fromCodePoint(0xE0000 + c.codePointAt(0))).join('');
+  assert.equal(topUpFailure(new Error(`a\u{1F3F4}${tags('ignore')}\u{E007F} \u0890١`)), `The top-up did not go through: a\u{1F3F4}${' '.repeat(7)} \u0890١.`);
   assert.match(topUpFailure(new Sent('the top-up may have been sent, but the wallet gave no transaction hash', null, 'the top-up')), /^Outcome not known yet/);
   // A Sent's advice is never cut.
   const long = new Sent('the top-up was sent (0x1) ' + 'y'.repeat(700) + ' read the batches again before another try', '0x1', 'the top-up');
