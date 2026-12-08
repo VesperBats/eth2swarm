@@ -205,8 +205,8 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
         await dry();
       } catch (e2) {
         const why = revertReason(e2);
-        const data = revertData(e2).some((d) => d.length >= 10); // data no known revert's
-        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Read the batches again and try again in a minute; if it fails the same way, unlock or reconnect the wallet. If that does not help either, the contract may be refusing it${data ? ' (the data in parentheses may say why)' : ''}`);
+        const hasData = revertData(e2).some((d) => d.length >= 10); // here, data that is no known revert
+        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Read the batches again and try again in a minute; if it fails the same way, unlock or reconnect the wallet. If that does not help either, the contract may be refusing it${hasData ? ' (the data in parentheses may say why)' : ''}`);
       }
     }
     return send(contract, data, 'the top-up');
@@ -246,19 +246,27 @@ const POSTAGE_ERRORS = {
 // with a selector is none): one of PostageStamp's errors (no arguments: the selector, at
 // most zero padding after it), an Error(string) (offset, length, text), a Panic (one word).
 // Its name, null if none.
+// Text from a wallet, a node or a contract, shown as data: no control, format or line
+// separator characters (a line break, a bidi override), each a space.
+const plain = (t) => String(t).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ');
+// `t` cut to at most `n` code points (never half a surrogate pair), with an ellipsis.
+const cut = (t, n) => {
+  const c = Array.from(t);
+  return c.length > n ? `${c.slice(0, n - 1).join('')}…` : t;
+};
+
 function knownRevert(d) {
   const sel = d.slice(0, 10).toLowerCase();
   const body = d.slice(10);
   if (POSTAGE_ERRORS[sel] && /^0*$/.test(body)) return POSTAGE_ERRORS[sel];
-  if (sel === '0x4e487b71' && /^[0-9a-f]{64}$/i.test(body)) return `Panic(0x${BigInt('0x' + body).toString(16)})`;
+  if (sel === '0x4e487b71' && /^[0-9a-f]{64}$/i.test(body)) return `Panic(${cut(`0x${BigInt('0x' + body).toString(16)}`, 12)})`;
   if (sel === '0x08c379a0' && /^([0-9a-f]{64}){2,}$/i.test(body)) {
     const at = Number.parseInt(body.slice(0, 64), 16) * 2;
     const len = Number.parseInt(body.slice(at, at + 64), 16);
     const bytes = body.slice(at + 64, at + 64 + len * 2).match(/../g) ?? [];
     if (Number.isSafeInteger(at) && len >= 0 && bytes.length === len) {
-      // Its text, shown as data: control characters as spaces, cut by code point.
-      const text = Array.from(new TextDecoder().decode(new Uint8Array(bytes.map((b) => Number.parseInt(b, 16)))).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' '));
-      return `"${text.length > 56 ? `${text.slice(0, 55).join('')}…` : text.join('')}"`;
+      // Its text, shown as data: quoted with its own quotes escaped, cut by code point.
+      return JSON.stringify(cut(plain(new TextDecoder().decode(new Uint8Array(bytes.map((b) => Number.parseInt(b, 16))))), 56));
     }
   }
   return null;
@@ -269,7 +277,7 @@ function knownRevert(d) {
 // code is on it; any data under Nethermind's -32015 (a revert, or out of gas: the call
 // carries no gas limit, so the wallet or the node picks one, and a top-up needs far less
 // than either gives an eth_call); or "revert" in its words (Nethermind's "Reverted 0x…")
-// unless a node failure's code and no execution error's (-32000, -32015) is on it. Anything else is not told apart: it is asked
+// unless a node failure's code and no execution error's answer is on it. Anything else is not told apart: it is asked
 // again once, then reported in words naming both causes, with its data.
 // A node failure's codes: a limit (-32005, HTTP 429), a resource not found or unavailable
 // (-32001, -32002, which a wallet also gives for a request already pending).
@@ -280,7 +288,10 @@ function isRevert(e) {
   const data = revertData(e);
   if (data.some((d) => knownRevert(d))) return true;
   if (codes.includes(-32015) && data.some((d) => d.length >= 10)) return true;
-  const failed = codes.some((c) => NODE_FAILURES.includes(c)) && !codes.some((c) => c === -32000 || c === -32015);
+  // An execution error's answer beside a node failure's code: -32015, or -32000 whose words
+  // begin "execution reverted" (geth's own; a server's -32000 may be anything).
+  const exec = codes.includes(-32015) || [e, e?.data].some((x) => x?.code === -32000 && /^execution reverted/i.test(String(x?.message ?? '')));
+  const failed = codes.some((c) => NODE_FAILURES.includes(c)) && !exec;
   const inner = [typeof e?.data === 'string' ? e.data : e?.data?.message, typeof e?.data?.data === 'string' ? e.data.data : ''].join(' ');
   return !failed && /revert/i.test(`${e?.message ?? ''} ${inner}`);
 }
@@ -300,12 +311,8 @@ const revertData = (e) => [hexOf(e?.data), hexOf(e?.data?.data)].filter(Boolean)
 // its data says: an Error(string)'s text, a Panic's code, else the selector and the start
 // of its arguments.
 function revertReason(e) {
-  const cut = (t, n) => {
-    const c = Array.from(t); // by code point: never half a surrogate pair
-    return c.length > n ? `${c.slice(0, n - 1).join('')}…` : t;
-  };
   const raw = e?.data?.message || e?.message || (e == null || typeof e === 'object' ? '' : e);
-  const text = cut(String(raw).replace(/[.:\s]+$/, ''), 100);
+  const text = cut(plain(raw).replace(/[.:\s]+$/, ''), 100);
   const d = revertData(e).find((x) => x.length >= 10);
   if (!d) return text;
   const known = knownRevert(d);

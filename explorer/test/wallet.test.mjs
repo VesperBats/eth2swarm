@@ -417,7 +417,9 @@ test('an Error(string) is shown as data: control characters, bad UTF-8 and a lon
     };
     return w;
   };
-  await assert.rejects(topUp(failing(encodeHex(ascii('a\nb"c'))).provider, args, { sleep: async () => {} }), (e) => e.message.endsWith('VM error ("a b"c")') && !e.message.includes('\n'));
+  await assert.rejects(topUp(failing(encodeHex(ascii('a\nb"c'))).provider, args, { sleep: async () => {} }), (e) => e.message.endsWith('VM error ("a b\\"c")') && !e.message.includes('\n'));
+  await assert.rejects(topUp(failing(encodeHex(ascii('a\u2028b\u202ec'))).provider, args, { sleep: async () => {} }), (e) => e.message.endsWith('VM error ("a b c")'));
+  await assert.rejects(topUp(failing('0x4e487b71' + 'f'.repeat(64)).provider, args, { sleep: async () => {} }), (e) => /Panic\(0xfffffffff…\)\)$/.test(e.message));
   await assert.rejects(topUp(failing(encodeHex('ff fe'.replace(' ', ''))).provider, args, { sleep: async () => {} }), /would refuse/);
   await assert.rejects(topUp(failing(encodeHex(ascii('x'.repeat(70)))).provider, args, { sleep: async () => {} }), (e) => /"x{55}…"\)$/.test(e.message));
   // A plain revert() wrapped under a node failure's code beside an execution error's is one.
