@@ -86,7 +86,7 @@ test('the amount of a top-up', () => {
 
 test('a long reason of a failed connect leaves the advice whole', async () => {
   const provider = { request: async ({ method }) => { if (method === 'eth_requestAccounts') return ['0x' + '12'.repeat(20)]; if (method === 'eth_chainId') return '0x1'; throw Object.assign(new Error('x'.repeat(5000)), { code: 4001 }); } };
-  await assert.rejects(connect(provider), (e) => e.code === 4001 && [...e.message.split('. The wallet')[0]].length <= 200 && shownAsData(`That did not work: ${e.message}`).endsWith("if you do not want that."));
+  await assert.rejects(connect(provider), (e) => e.code === 4001 && [...e.message.split(' The wallet')[0]].length <= 200 && e.message.includes('x… The wallet') && shownAsData(`That did not work: ${e.message}`).endsWith("if you do not want that."));
 });
 
 test('a wallet that answers its chain as a number connects on Gnosis', async () => {

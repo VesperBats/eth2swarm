@@ -603,7 +603,8 @@ function drawFunding() {
   }
   // A connected wallet keeps its line, and "Disconnect", with no table shown too (a read
   // running, or one that failed after another RPC was chosen): disconnecting needs no RPC.
-  if (!f.read && f.wallet) out.push(walletLine());
+  // So does what the wallet line says once it went (a disconnect, a change).
+  if (!f.read && (f.wallet || f.walletMsg.textContent)) out.push(walletLine());
   if (f.error) {
     out.push(h('p', { class: 'warn' }, `Funding status unavailable: ${f.error}${/[.!?…]$/.test(f.error) ? '' : '.'} `, refresh()));
   }
