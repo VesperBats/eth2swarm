@@ -73,14 +73,14 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
     // code points show as nothing and go, before `plain`, so its caps on runs see the name
     // as shown; the input is capped first (as `plain` caps it), so the work is bounded.
     // Then runs of spaces are made one, and what shows nothing at the start (spaces,
-    // joiners, selectors, marks, a blank Braille pattern) goes before the cut; after it, a
-    // joiner, number mark, space or blank Braille pattern at the end goes, as `cut` drops
-    // one, and a name with nothing visible left reads as any wallet.
+    // joiners, selectors, marks, a blank Braille pattern) goes before the cut, and so does
+    // a joiner, number mark, space or blank Braille pattern at the end, again after the cut
+    // (as `cut` drops one). A name with nothing visible left reads as any wallet.
     // A run of joiners keeps its first only: `plain` would make the rest of it a space. (Taking
     // out what showed as nothing can join what was apart, such as two regional indicators
     // into a flag: accepted, the name is the wallet's own words.)
     const raw = capped(String(d.info?.name ?? '')).replace(HIDDEN, (c) => (KEPT.test(c) ? c : '')).replace(/([\u200c\u200d])[\u200c\u200d]+/g, '$1');
-    const name = cut(plain(raw).replace(/\s+/g, ' ').replace(LEADING, ''), 40).replace(TRAILING, '');
+    const name = cut(plain(raw).replace(/\s+/g, ' ').replace(LEADING, '').replace(TRAILING, ''), 40).replace(TRAILING, '');
     found.push({ name: BLANK.test(name) ? 'Browser wallet' : name, provider: d.provider });
   };
   win.addEventListener('eip6963:announceProvider', on);
