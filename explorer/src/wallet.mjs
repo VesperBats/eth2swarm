@@ -248,12 +248,18 @@ const POSTAGE_ERRORS = {
 // Text from a wallet, a node or a contract, shown as data in an error line: the line and
 // its reading order stay the page's. Control, format and line separator characters (a line
 // break, a bidi override, a zero-width space, a tag) are spaces, except the joiners (U+200C,
-// U+200D) and the marks Arabic, Syriac and Kaithi write numbers with; a soft hyphen goes.
-// This is not a filter for every way text can hide bits (a joiner, a variation selector, a
-// filler): the text is only shown, as text, never acted on, so the page does not try to
-// guess which of those a script or an emoji needs.
+// U+200D) and the marks Arabic, Syriac and Kaithi write numbers with; a soft hyphen goes. A
+// character keeps at most 8 combining marks (pointed Hebrew with cantillation needs 5; more
+// stack over the lines around), one variation selector and one joiner in a row (an emoji or
+// a script needs no more; a run can carry hidden text). This is not a filter for every way
+// text can hide bits (one joiner or selector per letter): the text is only shown, as text,
+// never acted on, so the page does not guess which of those a script or an emoji needs.
 const NUMBER_MARKS = '\\u0600-\\u0605\\u0890\\u0891\\u06dd\\u070f\\u08e2\\u{110BD}\\u{110CD}';
+const SELECTORS = '\\ufe00-\\ufe0f\\u180b-\\u180d\\u180f\\u{E0100}-\\u{E01EF}';
 const plain = (t) => String(t).replace(/­/g, '')
+  .replace(new RegExp(`([${SELECTORS}])[${SELECTORS}]+`, 'gu'), '$1 ')
+  .replace(/([‌‍])[‌‍]+/g, '$1 ')
+  .replace(/(\p{M}{8})\p{M}+/gu, '$1 ')
   .replace(new RegExp(`(?![\\u200c\\u200d${NUMBER_MARKS}])[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]`, 'gu'), ' ');
 /** A wallet's or a node's words for the page: plain (see above) and at most `n` code points. */
 export const shownAsData = (t, n = 400) => cut(plain(t), n);
