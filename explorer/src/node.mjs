@@ -16,21 +16,21 @@ export const LOCAL_NODE = 'http://localhost:1633';
  * browser and offers no wallet (*Shared origins*).
  */
 export function sharedOrigin(location) {
-  // Decoded, as a server routes it: `/%62zz/<ref>/` and `/bzz%2F<ref>/` are `/bzz/` there.
-  let path = String(location?.pathname ?? '');
-  try {
-    path = decodeURIComponent(path);
-  } catch {
-    // a malformed escape: the raw path is tested
-  }
-  return /(^|\/)bzz\//.test(path);
+  return /(^|\/)bzz\//.test(routedPath(location));
+}
+
+// The page's path as a server routes it: each escape of an ASCII character decoded on its
+// own (`/%62zz/<ref>/` and `/bzz%2F<ref>/` are `/bzz/` there), never throwing on one that
+// is no UTF-8; the others stay as they are (no `bzz` or `/` hides in them).
+function routedPath(location) {
+  return String(location?.pathname ?? '').replace(/%([0-7][0-9a-f])/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
 }
 
 /** The Bee API the page itself came from, if it was loaded through `/bzz/` over http(s). */
 export function pageNode(location) {
   // At the root or under Bee's own `/v1`: below a proxy's prefix the Bee API is not at
   // the bare origin.
-  if (!/^\/(v1\/)?bzz\//.test(String(location?.pathname ?? ''))) return null;
+  if (!/^\/(v1\/)?bzz\//.test(routedPath(location))) return null;
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return null;
   return location.origin;
 }

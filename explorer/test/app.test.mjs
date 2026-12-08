@@ -115,10 +115,11 @@ test('which node the app reads from', () => {
   assert.deepEqual(nodeCandidates({ location: eth }).map((c) => c.url), [GATEWAY]);
   assert.equal(sharedOrigin(eth), false);
   assert.equal(sharedOrigin(bzz), true);
-  for (const p of ['/v1/bzz/abc/', '/gw/bzz/abc/index.html', '/%62zz/abc/', '/bzz%2Fabc/', '/v1/%62zz/abc/', '/%E0%A4%A/bzz/abc/']) assert.equal(sharedOrigin({ ...bzz, pathname: p }), true, p);
+  for (const p of ['/v1/bzz/abc/', '/gw/bzz/abc/index.html', '/%62zz/abc/', '/bzz%2Fabc/', '/v1/%62zz/abc/', '/%E0%A4%A/bzz/abc/', '/%E0/%62zz/abc/']) assert.equal(sharedOrigin({ ...bzz, pathname: p }), true, p);
   for (const p of ['/', '/index.html', '/bzzz/abc/', '/abzz/x/']) assert.equal(sharedOrigin({ ...bzz, pathname: p }), false, p);
   assert.equal(pageNode({ ...bzz, pathname: '/gw/bzz/abc/' }), null); // the node's API is not at a proxy's bare origin
   assert.equal(pageNode({ ...bzz, pathname: '/v1/bzz/abc/' }), 'http://localhost:1633'); // Bee's own alias
+  assert.equal(pageNode({ ...bzz, pathname: '/%62zz/abc/' }), 'http://localhost:1633'); // as the node routes it
 
   const own = nodeCandidates({ location: bzz });
   assert.deepEqual(own.map((c) => [c.url, c.probe]), [['http://localhost:1633', true], [GATEWAY, false]]);

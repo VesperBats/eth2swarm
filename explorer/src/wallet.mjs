@@ -7,7 +7,7 @@
 
 import { DAY_BLOCKS, BATCHES, LAST_PRICE, GNOSIS_OWN_RPC } from './funding.mjs';
 import { isFreedom } from './freedom.mjs';
-import { plain, cut } from './format.mjs';
+import { plain, cut, shownAsData } from './format.mjs';
 
 // What `wallet_addEthereumChain` gets for a wallet that does not know Gnosis Chain. Its RPC is
 // Gnosis's own public one on purpose, not the one the visitor chose for the batches: the
@@ -68,7 +68,8 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
     const d = e?.detail;
     if (!d?.provider?.request || seen.has(d.info?.uuid ?? d.provider)) return;
     seen.add(d.info?.uuid ?? d.provider);
-    found.push({ name: cut(plain(d.info?.name ?? 'Browser wallet'), 40), provider: d.provider }); // the wallet's words, as data
+    // The wallet's words, as data; a name that is blank then reads as any wallet.
+    found.push({ name: shownAsData(String(d.info?.name ?? ''), 40).trim() || 'Browser wallet', provider: d.provider });
   };
   win.addEventListener('eip6963:announceProvider', on);
   win.dispatchEvent(new win.Event('eip6963:requestProvider'));

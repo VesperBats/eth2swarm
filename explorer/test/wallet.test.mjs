@@ -148,6 +148,9 @@ test('wallets: EIP-6963 announcements first, else window.ethereum', async () => 
   const legacy = await findWallets(mkWin([], { request: p.request, isMetaMask: true }), 1);
   assert.deepEqual(legacy.map((w) => w.name), ['MetaMask']);
   assert.deepEqual(await findWallets(mkWin([], undefined), 1), []);
+  // An announced name is shown as data: no bidi override, cut by code point, never blank.
+  const odd = await findWallets(mkWin([{ info: { uuid: 'c', name: '\u202eevil' }, provider: p }, { info: { uuid: 'd', name: '😀'.repeat(50) }, provider: { request: p.request } }, { info: { uuid: 'e', name: '\u200b\u2060' }, provider: { request: p.request } }], p), 1);
+  assert.deepEqual(odd.map((w) => w.name), ['evil', '😀'.repeat(39) + '…', 'Browser wallet']);
 });
 
 test('wallet events: the switch to Gnosis and the same account are no change', () => {
