@@ -631,6 +631,7 @@ function walletLine() {
 async function disconnectWallet() {
   const f = app.funding;
   const w = f.wallet;
+  // Never during a top-up: `walletChanged` is set only while one runs, and its end clears it.
   if (!w || f.busy || f.disconnecting) return;
   // Its own flag, not `busy`: only the wallet's buttons wait, and the wallet's own
   // accountsChanged on the revoke is no change to keep for later.
