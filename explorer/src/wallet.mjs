@@ -275,8 +275,8 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
     } catch (e) {
       // Refused before anything was signed: a cancel (also as a wallet or a library wraps
       // it), a provider error (not allowed, not supported, bad parameters), or the wallet's
-      // own check (a gas estimate that reverts: code 3, Nethermind's -32015 with "Reverted
-      // 0x…" data, or "execution reverted"; too little xDAI for gas). A disconnect (4900,
+      // own check (a gas estimate that reverts: code 3, Nethermind's -32015 with revert data,
+      // plain or as "Reverted 0x…", or "execution reverted"; too little xDAI for gas). A disconnect (4900,
       // 4901) is not among them: a remote wallet may have sent it before its link dropped.
       // Where unsure, an error is a Sent: "may have been sent" when nothing was is a check
       // in the wallet's activity, the other way round a second payment.
@@ -284,9 +284,14 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
       if (e?.code !== 4001 && (e?.code === 'ACTION_REJECTED' || inner.some((x) => x.code === 4001))) {
         throw Object.assign(new Error(String(e?.message ?? 'Cancelled'), { cause: e }), { code: 4001 });
       }
-      const words = [e, e?.data].map((x) => `${x?.message ?? ''}`).join(' ');
-      const estimateReverted = (x) => x.code === 3 || (x.code === -32015 && /^\s*(Reverted\s+)?0x[0-9a-f]*\s*$/i.test(String(x.data ?? '')));
-      if (inner.some((x) => BEFORE_SEND.has(x.code) || estimateReverted(x)) || /execution reverted|insufficient funds|gas required exceeds/i.test(words)) throw e;
+      // The codes and words of a refusal are read from the error, its data and MetaMask's
+      // `originalError` only: a cause deeper down may be of a later request.
+      const near = [e, e?.data, e?.data?.originalError].filter((x) => x && typeof x === 'object');
+      const words = near.map((x) => `${x.message ?? ''}`).join(' ');
+      // A -32015 counts with "Reverted 0x…", or plain revert data a selector long at least
+      // (shorter may be out of gas).
+      const estimateReverted = (x) => x.code === 3 || (x.code === -32015 && /^\s*(Reverted\s+0x[0-9a-f]*|0x[0-9a-f]{8,})\s*$/i.test(String(x.data ?? '')));
+      if (near.some((x) => BEFORE_SEND.has(x.code) || estimateReverted(x)) || /execution reverted|insufficient funds|gas required exceeds/i.test(words)) throw e;
       // Any other error may come after the wallet sent it (a relay's timeout, an internal
       // error): its outcome is not known.
       const why = cut(plain(String(e?.message ?? (typeof e === 'string' ? e : ''))).replace(/[.\s]+$/, '') || (e?.code != null ? `error ${e.code}` : 'no reason given'), 300);
