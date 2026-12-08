@@ -229,23 +229,20 @@ test('a dry run refused right after the approval is tried once more', async () =
   assert.equal(w.log.filter((l) => l.startsWith('eth_sendTransaction')).length, 2);
 });
 
-test('a chain switch declined after the account was given undoes the connection where it can', async () => {
-  for (const [revoke, said, before] of [[true, /not connected to this site/, []], [false, /may still list this site as connected/, []], [true, /stays connected to this site, as it was before/, [ACCOUNT]], [true, /more accounts as connected/, ['0x' + '34'.repeat(20)]]]) {
-    const log = [];
-    const provider = {
-      async request({ method }) {
-        log.push(method);
-        if (method === 'eth_accounts') return before;
-        if (method === 'eth_requestAccounts') return [ACCOUNT];
-        if (method === 'eth_chainId') return '0x1';
-        if (method === 'wallet_switchEthereumChain') throw Object.assign(new Error('User rejected the request.'), { code: 4001 });
-        if (method === 'wallet_revokePermissions') { if (revoke) return null; throw new Error('no such method'); }
-        throw new Error(`unexpected ${method}`);
-      },
-    };
-    await assert.rejects(connect(provider), (e) => e.code === 4001 && /^User rejected the request\. /.test(e.message) && said.test(e.message));
-    assert.equal(log.includes('wallet_revokePermissions'), before.length === 0);
-  }
+test('a chain switch declined after the account was given says the site may stay connected, revoking nothing', async () => {
+  const log = [];
+  const provider = {
+    async request({ method }) {
+      log.push(method);
+      if (method === 'eth_requestAccounts') return [ACCOUNT];
+      if (method === 'eth_chainId') return '0x1';
+      if (method === 'wallet_switchEthereumChain') throw Object.assign(new Error('User rejected the request.'), { code: 4001 });
+      throw new Error(`unexpected ${method}`);
+    },
+  };
+  await assert.rejects(connect(provider), (e) => e.code === 4001 && /^User rejected the request\. The wallet may still list this site as connected/.test(e.message));
+  assert.ok(!log.includes('wallet_revokePermissions'));
+  await assert.rejects(connect({ request: async ({ method }) => { if (method === 'eth_requestAccounts') return ['0x1']; throw new Error(method); } }), /the wallet gave no account\. The wallet may still list/);
 });
 
 test('disconnect ends the connection where the wallet can', async () => {

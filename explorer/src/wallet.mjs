@@ -92,29 +92,16 @@ export function walletChanged(v, account) {
 
 /** Asks the wallet for an account and switches it to Gnosis Chain (adding the chain if it does not know it). The account, lowercase. */
 export async function connect(provider) {
-  // The accounts this site was connected to before (asked briefly: a wallet that does not
-  // answer is taken as none), so a failure below leaves those as they were.
-  let before = [];
-  try {
-    const a = await ask(provider, { method: 'eth_accounts' }, 1000);
-    if (Array.isArray(a)) before = a.map((x) => String(x).toLowerCase());
-  } catch {
-    // not known: taken as none
-  }
   const accounts = await provider.request({ method: 'eth_requestAccounts' });
   try {
     if (!Array.isArray(accounts) || !/^0x[0-9a-fA-F]{40}$/.test(accounts[0] ?? '')) throw new Error('the wallet gave no account');
     await toGnosis(provider);
   } catch (e) {
-    // The wallet connected this site for this try: undo that where it can, and say so
-    // where not. A connection from before stays, as the reader made it.
+    // The wallet may have connected this site for this try. Not revoked here: a revoke ends
+    // every connection of the site, one the reader made before included, and which it was
+    // cannot be told for sure (a locked wallet lists no accounts). Said instead.
     const why = String(e?.message ?? (typeof e === 'string' ? e : '')).replace(/[.\s]+$/, '') || (e?.code != null ? `error ${e.code}` : 'the wallet refused');
-    // A revoke ends every account's connection, so not where some were connected before.
-    const same = Array.isArray(accounts) && accounts.every((x) => before.includes(String(x).toLowerCase()));
-    const after = !before.length ? ((await disconnect(provider)) ? 'The wallet is not connected to this site.' : LEFT_CONNECTED)
-      : same ? 'The wallet stays connected to this site, as it was before.'
-        : 'The wallet may now list more accounts as connected to this site than before: check its connected sites.';
-    throw Object.assign(new Error(`${why}. ${after}`), { code: e?.code });
+    throw Object.assign(new Error(`${why}. ${LEFT_CONNECTED}`), { code: e?.code });
   }
   return accounts[0].toLowerCase();
 }

@@ -706,7 +706,9 @@ function forgetChanged(gone) {
   const f = app.funding;
   f.wallet = null;
   dropDisconnectHint();
-  f.walletMsg.textContent = `${gone ? 'The wallet gave no account (locked, or it ended the connection)' : 'The wallet changed account or chain'}: connect again to top up. ${LEFT_CONNECTED}`;
+  f.walletMsg.textContent = gone
+    ? 'The wallet gave no account (locked, or it ended the connection): connect again to top up. If it is only locked, it still lists this site as connected.'
+    : `The wallet changed account or chain: connect again to top up. ${LEFT_CONNECTED}`;
 }
 
 // Once no wallet is connected here, a top-up's message no longer points to its Disconnect.
@@ -784,9 +786,10 @@ function topUpRow(r) {
         f.walletChanged = false;
         if (done !== null) done = f.topMsg; // without the hint (forgetChanged)
       }
+      // Before any await: a disconnect from here on drops the hint from both alike.
+      if (done !== null) f.mined = { block: mined, msg: done }; // see refreshFunding
       drawFunding();
       await walletBalance();
-      if (done !== null) f.mined = { block: mined, msg: done }; // see refreshFunding
       // Also after a failure: a replaced transaction may have gone through (a read still
       // running is superseded).
       await refreshFunding();
