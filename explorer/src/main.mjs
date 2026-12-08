@@ -601,12 +601,10 @@ function drawFunding() {
       h('strong', {}, 'Not verified: '), 'these numbers come from that RPC, which the light client cannot check, so it could report them wrong. ', refresh(), ' ',
       h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep this RPC' : 'Use another RPC')));
   }
-  // A connected wallet keeps its line, and "Disconnect", with no table shown too (a read
-  // running, or one that failed after another RPC was chosen): disconnecting needs no RPC.
-  // With no wallet, only what the wallet line says (a disconnect's or a change's outcome, a
-  // connect still running or its error) stays: no "Connect a wallet" without a table.
-  if (!f.read && f.wallet) out.push(walletLine());
-  else if (!f.read && f.walletMsg.textContent && !sharedOrigin(location)) out.push(h('p', {}, f.walletMsg));
+  // Once the visitor asked for a read, the wallet line stays with no table shown too (a read
+  // running, or one that failed after another RPC was chosen), as it is beside the table:
+  // the wallet's connect, disconnect and messages use the wallet, never the RPC.
+  if (!f.read && f.asked) out.push(walletLine());
   if (f.error) {
     out.push(h('p', { class: 'warn' }, `Funding status unavailable: ${f.error}${/[.!?…]$/.test(f.error) ? '' : '.'} `, refresh()));
   }
