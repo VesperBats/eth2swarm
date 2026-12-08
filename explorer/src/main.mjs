@@ -762,7 +762,7 @@ function topUpRow(r) {
     if (f.busy || f.disconnecting || !f.wallet) return;
     let mined; // the top-up's block, once it is in one (null: the receipt named none)
     let done = null; // this top-up's message, while no later one replaced it
-    let out = false; // the top-up transaction may be out (a try that sent none reads nothing)
+    let reread = false; // the top-up may be out, or the read is out of date (else no read)
     f.topErr = false;
     f.topMsg = '';
     f.busy = 'Starting…';
@@ -779,7 +779,8 @@ function topUpRow(r) {
       if (block !== null) await waitForBlock(f.wallet.provider, block);
       f.topMsg = done = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you! ${DISCONNECT_HINT}`;
     } catch (e) {
-      out = mined !== undefined || (e?.name === 'Sent' && e.what === 'the top-up');
+      // `stale`: the batch or the price moved since the read, which is read again for the next try.
+      reread = mined !== undefined || (e?.name === 'Sent' && e.what === 'the top-up') || e?.stale === true;
       f.topErr = true;
       f.topMsg = topUpFailure(e);
     } finally {
@@ -795,8 +796,9 @@ function topUpRow(r) {
       if (done !== null) f.mined = { block: mined, msg: f.topMsg }; // see refreshFunding
       // The read also after a failure once the top-up may be out: a replaced transaction may
       // have gone through. A try that sent no top-up (a failed check, a cancel, a failed
-      // dry run) changed no batch, and asks the RPC nothing more.
-      const read = done !== null || out ? refreshFunding() : null;
+      // dry run) changed no batch, and asks the RPC nothing more, unless the check found the
+      // read out of date.
+      const read = done !== null || reread ? refreshFunding() : null;
       await walletBalance();
       drawFunding();
       await read;

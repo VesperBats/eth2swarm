@@ -237,7 +237,10 @@ export class Sent extends Error {
  * could be, or if it still read as before the approval: then it says nothing of it). Before each transaction the
  * wallet must still be on Gnosis. `step(text)` is told each stage. Resolves with `{hash,
  * block}` of the top-up once it is in a block; after a transaction was sent, a failure is
- * a `Sent` (its `what` says which transaction); `block` is null if the receipt names none.
+ * a `Sent` (its `what` says which transaction), and so is an error of the send itself other
+ * than a cancel (the wallet may have sent it first); `block` is null if the receipt names
+ * none. A check that found the batch's depth or the price moved since the read throws with
+ * `stale: true` (the caller reads the batches again).
  */
 export async function topUp(provider, { contract, account, id, perChunk, total, depth, price }, { step = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), timeoutMs = 300000 } = {}) {
   await toGnosis(provider);
@@ -249,10 +252,10 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
   const stored = await call(BATCHES + id);
   if (uint(stored) === 0n) throw new Error('this batch has expired: a top-up cannot bring it back');
   const nowDepth = uint('0x' + String(stored).slice(66, 130));
-  if (nowDepth !== BigInt(depth) || total !== perChunk << nowDepth) throw new Error(`the batch is at depth ${nowDepth} now, not ${depth} as read: read the batches again`);
+  if (nowDepth !== BigInt(depth) || total !== perChunk << nowDepth) throw Object.assign(new Error(`the batch is at depth ${nowDepth} now, not ${depth} as read: the batches are read again`), { stale: true });
   const [remaining, nowPrice, floor] = await Promise.all([call(REMAINING + id), call(LAST_PRICE), call(MIN_VALIDITY)].map((p) => p.then(uint)));
   const p = BigInt(price);
-  if (nowPrice * 100n > p * 101n || nowPrice * 101n < p * 100n) throw new Error(`the price is ${nowPrice} PLUR now, not ${p} as read: read the batches again`);
+  if (nowPrice * 100n > p * 101n || nowPrice * 101n < p * 100n) throw Object.assign(new Error(`the price is ${nowPrice} PLUR now, not ${p} as read: the batches are read again`), { stale: true });
   if (remaining === 0n) throw new Error('this batch has run out: a top-up cannot bring it back');
   if (remaining + perChunk < floor * nowPrice) throw new Error(`after this top-up the batch would hold less than the contract's minimum of ${floor} blocks: add more days`);
   const send = async (to, data, what) => {
@@ -260,7 +263,16 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
       throw new Error(`the wallet is no longer on Gnosis Chain: ${what} was not sent`);
     }
     step(`Confirm ${what} in your wallet…`);
-    const hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: account, to, data }] });
+    let hash;
+    try {
+      hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: account, to, data }] });
+    } catch (e) {
+      if (e?.code === 4001) throw e; // cancelled: nothing was sent
+      // Any other error may come after the wallet sent it (a relay's timeout, an internal
+      // error): its outcome is not known.
+      const why = cut(plain(String(e?.message ?? (typeof e === 'string' ? e : ''))).replace(/[.\s]+$/, '') || (e?.code != null ? `error ${e.code}` : 'no reason given'), 300);
+      throw Object.assign(new Sent(`${what} may have been sent: the wallet answered "${why}" when asked to send it. Check your wallet's activity and read the batches again before another try`, null, what), { code: e?.code });
+    }
     if (typeof hash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(hash)) {
       throw new Sent(`${what} may have been sent, but the wallet gave no transaction hash to follow: check your wallet's activity and read the batches again before another try`, null, what);
     }

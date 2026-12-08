@@ -320,6 +320,15 @@ test('a wallet-wrapped rate limit is asked again, a wrapped revert is final, a f
     return req(a);
   };
   await assert.rejects(topUp(frozen.provider, args, { sleep: async () => {} }), (e) => e.code === 4001 && e.approved === true);
+  // Any other error of the send may come after the wallet sent it: its outcome is not known.
+  const relay = fakeWallet({ balance: total, chain: '0x64' });
+  const req2 = relay.provider.request;
+  relay.provider.request = async (a) => {
+    if (a.method === 'eth_sendTransaction' && a.params[0].to === POSTAGE) throw Object.assign(new Error('Request timed out\u202e.'), { code: -32603 });
+    return req2(a);
+  };
+  await assert.rejects(topUp(relay.provider, args, { sleep: async () => {} }), (e) => e.name === 'Sent' && e.what === 'the top-up' && e.hash === null && e.code === -32603
+    && /^the top-up may have been sent: the wallet answered "Request timed out" when asked/.test(e.message) && /Outcome not known yet/.test(topUpFailure(e)));
 });
 
 test('a revert as Nethermind words it, wrapped by the wallet, is final', async () => {
