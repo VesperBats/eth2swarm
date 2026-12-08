@@ -8,6 +8,10 @@
 import { DAY_BLOCKS, BATCHES, LAST_PRICE } from './funding.mjs';
 import { isFreedom } from './freedom.mjs';
 
+// What `wallet_addEthereumChain` gets for a wallet that does not know Gnosis Chain. Its RPC is
+// Gnosis's own public one on purpose, not the one the visitor chose for the batches: the
+// wallet keeps the network for good and for every site, so a session's choice (Myotis on
+// localhost, say) would become its only Gnosis RPC; the wallet shows it before adding.
 export const GNOSIS_CHAIN = {
   chainId: '0x64',
   chainName: 'Gnosis',
