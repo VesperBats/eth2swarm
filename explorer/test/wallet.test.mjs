@@ -292,10 +292,10 @@ test('revert data nested by the wallet is a revert, and its data is in the reaso
   const w = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
   const req = w.provider.request;
   w.provider.request = async (a) => {
-    if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9')) throw Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { code: -32000, message: 'VM execution error.', data: '0x08c379a0aabbccdd' } });
+    if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9')) throw Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { code: -32000, message: 'VM execution error.', data: '0x08c379a0' + '0'.repeat(64) } });
     return req(a);
   };
-  await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} }), /would refuse this top-up: VM execution error \(0x08c379a0\)/);
+  await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} }), /would refuse this top-up: VM execution error \(0x08c379a00/);
 });
 
 test('an Error(string) revert shows its text; a hash next to a rate limit is no revert', async () => {
@@ -317,5 +317,13 @@ test('an Error(string) revert shows its text; a hash next to a rate limit is no 
   const reverted = failing(Object.assign(new Error(''), { code: -32603, data: encoded }), 9);
   await assert.rejects(topUp(reverted.provider, args, { sleep: async () => {} }), /would refuse this top-up: "batch does not exist"/);
   const limited = failing(Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { code: -32005, message: 'limit exceeded', data: '0xdeadbeefdeadbeef' } }), 1);
-  await topUp(limited.provider, args, { sleep: async () => {} });
+  let slept = 0;
+  await topUp(limited.provider, args, { sleep: async () => { slept++; } });
+  assert.equal(slept, 1);
+  const custom = failing(Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: '0x1234abcd' }), 9);
+  await assert.rejects(topUp(custom.provider, args, { sleep: async () => {} }), /would refuse this top-up: Internal JSON-RPC error \(0x1234abcd\)/);
+  const panic = failing(Object.assign(new Error('x'), { code: -32603, data: '0x4e487b71' + (0x11).toString(16).padStart(64, '0') }), 9);
+  await assert.rejects(topUp(panic.provider, args, { sleep: async () => {} }), /Panic\(0x11\)/);
+  const nothing = failing(undefined, 9);
+  await assert.rejects(topUp(nothing.provider, args, { sleep: async () => {} }), (e) => /could not be checked\. Try again/.test(e.message));
 });
