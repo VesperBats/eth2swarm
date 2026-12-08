@@ -99,11 +99,10 @@ to proxy `/chunks`). The app chooses its data node in this order:
 2. In Freedom Browser (`window.swarm?.isFreedomBrowser === true`), the browser's own
    node through `window.swarm` (*Freedom Browser*, below), falling back to the steps
    below while it refuses.
-3. The page's own origin, if it was loaded from `/bzz/<ref>/` or Bee's `/v1/bzz/<ref>/`, as
-   written (not below a proxy's prefix, nor percent-escaped: those count as shared origins
-   but are not probed, PR 118) (a Bee node or a gateway
-   that serves `/bzz` usually serves `/chunks` and `/bytes` too): one `GET /health` (or a
-   known chunk) decides. A `bzz://` page in Freedom serves neither, so this step does not
+3. The page's own origin, if it was loaded from `/bzz/<ref>/` or Bee's `/v1/bzz/<ref>/` as
+   written. A load below a proxy's prefix or percent-escaped counts as a shared origin but
+   is not probed (PR 118). A Bee node or a gateway that serves `/bzz` usually serves
+   `/chunks` and `/bytes` too: one `GET /health` (or a known chunk) decides. A `bzz://` page in Freedom serves neither, so this step does not
    apply there.
 4. The public gateway, `https://api.gateway.ethswarm.org` (bee-js's `SWARM_GATEWAY_URL`).
 

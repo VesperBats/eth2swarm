@@ -68,10 +68,10 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
     const d = e?.detail;
     if (!d?.provider?.request || seen.has(d.info?.uuid ?? d.provider)) return;
     seen.add(d.info?.uuid ?? d.provider);
-    // The wallet's words, as data, with runs of spaces made one before the cut; a name
-    // without a letter or digit (the Hangul fillers count as none) reads as any wallet.
-    const name = cut(plain(String(d.info?.name ?? '').slice(0, 400)).replace(/\s+/g, ' ').trim(), 40);
-    found.push({ name: /[\p{L}\p{N}]/u.test(name.replace(/[\u115f\u1160\u3164\uffa0]/g, '')) ? name : 'Browser wallet', provider: d.provider });
+    // The wallet's words, as data (plain caps its input), with runs of spaces made one
+    // before the cut; a name with nothing visible left reads as any wallet.
+    const name = cut(plain(String(d.info?.name ?? '')).replace(/\s+/g, ' ').trim(), 40);
+    found.push({ name: BLANK.test(name) ? 'Browser wallet' : name, provider: d.provider });
   };
   win.addEventListener('eip6963:announceProvider', on);
   win.dispatchEvent(new win.Event('eip6963:requestProvider'));
@@ -119,6 +119,10 @@ async function toGnosis(provider) {
   }
   if ((await ask(provider, { method: 'eth_chainId' }))?.toLowerCase() !== GNOSIS_CHAIN.chainId) throw new Error('the wallet is not on Gnosis Chain');
 }
+
+// A name that shows nothing: spaces, marks, joiners, selectors, the blank letters (Hangul
+// fillers, a blank Braille pattern) and an ellipsis alone.
+const BLANK = /^[\s\p{M}\u200c\u200d\ufe00-\ufe0f\u180b-\u180f\u{E0100}-\u{E01EF}\u115f\u1160\u3164\uffa0\u2800…]*$/u;
 
 /** What the page says where it forgets a wallet that may still list this site (`connect` words its own failure apart: the connection may be from before). */
 export const LEFT_CONNECTED = 'The wallet may still list this site as connected: remove it in the wallet\'s connected sites.';

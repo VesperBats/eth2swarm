@@ -149,8 +149,8 @@ test('wallets: EIP-6963 announcements first, else window.ethereum', async () => 
   assert.deepEqual(legacy.map((w) => w.name), ['MetaMask']);
   assert.deepEqual(await findWallets(mkWin([], undefined), 1), []);
   // An announced name is shown as data: no bidi override, cut by code point, never blank.
-  const odd = await findWallets(mkWin([{ info: { uuid: 'c', name: '\u202eevil' }, provider: p }, { info: { uuid: 'd', name: '😀'.repeat(50) }, provider: { request: p.request } }, { info: { uuid: 'e', name: '\u200b\u2060' }, provider: { request: p.request } }, { info: { uuid: 'f', name: '\u200d' }, provider: { request: p.request } }, { info: { uuid: 'g', name: ' '.repeat(40) + 'Rabby' }, provider: { request: p.request } }, { info: { uuid: 'h', name: '\u3164\u2800' }, provider: { request: p.request } }, { info: { uuid: 'i', name: 'Ra' + '\u200b'.repeat(60) + 'bby' }, provider: { request: p.request } }], p), 1);
-  assert.deepEqual(odd.map((w) => w.name), ['evil', 'Browser wallet', 'Browser wallet', 'Browser wallet', 'Rabby', 'Browser wallet', 'Ra bby']);
+  const odd = await findWallets(mkWin([{ info: { uuid: 'c', name: '\u202eevil' }, provider: p }, { info: { uuid: 'd', name: '😀'.repeat(50) }, provider: { request: p.request } }, { info: { uuid: 'e', name: '\u200b\u2060' }, provider: { request: p.request } }, { info: { uuid: 'f', name: '\u200d' }, provider: { request: p.request } }, { info: { uuid: 'g', name: ' '.repeat(40) + 'Rabby' }, provider: { request: p.request } }, { info: { uuid: 'h', name: '\u3164\u2800' }, provider: { request: p.request } }, { info: { uuid: 'i', name: 'Ra' + '\u200b'.repeat(60) + 'bby' }, provider: { request: p.request } }, { info: { uuid: 'j', name: '🦊' }, provider: { request: p.request } }, { info: { uuid: 'k', name: ' '.repeat(9000) + 'x' }, provider: { request: p.request } }], p), 1);
+  assert.deepEqual(odd.map((w) => w.name), ['evil', '😀'.repeat(39) + '…', 'Browser wallet', 'Browser wallet', 'Rabby', 'Browser wallet', 'Ra bby', '🦊', 'Browser wallet']);
 });
 
 test('wallet events: the switch to Gnosis and the same account are no change', () => {
