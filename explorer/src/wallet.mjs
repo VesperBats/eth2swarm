@@ -310,9 +310,9 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
       } catch {
         // The transaction is out: a failed or unanswered poll says nothing about it. Ask again.
       }
-      // A receipt that names no block (a pending one, as some nodes answer, perhaps with a
-      // zero hash as a placeholder) is asked again, whatever status it carries.
-      if (r && blockOf(r.blockNumber) === null && !(typeof r.blockHash === 'string' && /^0x(?!0{64}$)[0-9a-f]{64}$/i.test(r.blockHash.trim()))) r = null;
+      // A receipt that names no block (a pending one, as some nodes answer) is asked again,
+      // whatever status it carries. One that names a block in any form is mined.
+      if (r && pendingReceipt(r)) r = null;
       if (r) {
         // Failed only on a sure 0, done on a sure 1. A status this page cannot read (none, or
         // a form not known) is said at once: a mined receipt's status does not change.
@@ -535,6 +535,10 @@ export async function waitForBlock(provider, block, { ahead = 3, sleep = (ms) =>
     await sleep(2000);
   }
 }
+
+// A receipt naming no block: its number and its hash missing, or zero placeholders.
+const placeholder = (x) => x == null || x === 0 || x === 0n || (typeof x === 'string' && /^(0x0*)?$/i.test(x.trim()));
+const pendingReceipt = (r) => placeholder(r.blockNumber) && placeholder(r.blockHash);
 
 // A block number as a node gives it (a 0x hex string) or a wallet that normalizes it (a
 // number or bigint); null for anything else, a decimal string included.
