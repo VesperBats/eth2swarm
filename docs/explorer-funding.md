@@ -51,24 +51,26 @@ Taken by the owner: the display, "first in the settings", and the top-up from a 
 Also by the owner, 2026-12-08: no RPC is contacted unasked, and the visitor can use their
 own Gnosis RPC (Myotis on localhost, for example).
 
-Proposed in PR 118, waiting for the owner's yes (plan, decision 8):
-
-1. The batch list in the release's config until a signed funding feed exists.
+Also by the owner, 2026-12-08 (plan, decision 8): the batch list stays in the release's
+config for now, with no funding feed; a new or replaced batch needs a release, a feed
+update of the webapp, not an ENS transaction. To be revisited if that causes trouble.
 
 Open from the design doc:
 
-2. WalletConnect: needs a project ID (Reown) and a library loaded from outside the app,
+1. WalletConnect: needs a project ID (Reown) and a library loaded from outside the app,
    which has no dependency today.
-3. A donation address (a Safe) for those without xBZZ on Gnosis, and who signs for it.
-4. An escrow contract that collects for a future dataset and buys its batch when the goal
+2. A donation address (a Safe) for those without xBZZ on Gnosis, and who signs for it.
+3. An escrow contract that collects for a future dataset and buys its batch when the goal
    is reached; it would buy a batch without the owner, which `postage.md` does not cover.
-5. Approving such a batch's predicted ID ahead of time, so its upload starts by itself.
-6. Growing datasets by `increaseDepth`, so that donations to a batch carry along.
+4. Approving such a batch's predicted ID ahead of time, so its upload starts by itself.
+5. Growing datasets by `increaseDepth`, so that donations to a batch carry along.
 
 ## Steps still to come
 
 - A signed funding record on a feed (`eth2swarm-funding`), written from the nuc's batch
-  records, so the list follows batches without a release.
+  records, so the list follows batches without a release: not now (owner, 2026-12-08),
+  only if releasing for each batch change causes trouble. With storage proofs it would also
+  spare the visitor an RPC, verified once a Gnosis light client exists.
 - A banner above the search box ("Data funded until …"), once the read is decided for it.
 - Donations spread over several batches (the one that runs out first, first).
 - The BZZ price in USD from Uniswap v3 on Ethereum (never CoinGecko), later proven against
