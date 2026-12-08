@@ -249,17 +249,19 @@ const POSTAGE_ERRORS = {
 // its reading order stay the page's. Control, format and line separator characters (a line
 // break, a bidi override, a zero-width space, a tag) are spaces, except the joiners (U+200C,
 // U+200D) and the marks Arabic, Syriac and Kaithi write numbers with; a soft hyphen goes. A
-// character keeps at most 8 combining marks (pointed Hebrew with cantillation needs 5; more
-// stack over the lines around), one variation selector and one joiner in a row (an emoji or
-// a script needs no more; a run can carry hidden text). This is not a filter for every way
+// character keeps at most 8 combining marks, variation selectors and joiners together
+// (pointed Hebrew with cantillation needs 5; more stack over the lines around), and at most
+// two selectors or joiners in a row (an emoji's U+FE0F then U+200D; a run can carry hidden
+// text). This is not a filter for every way
 // text can hide bits (one joiner or selector per letter): the text is only shown, as text,
 // never acted on, so the page does not guess which of those a script or an emoji needs.
 const NUMBER_MARKS = '\\u0600-\\u0605\\u0890\\u0891\\u06dd\\u070f\\u08e2\\u{110BD}\\u{110CD}';
-const SELECTORS = '\\ufe00-\\ufe0f\\u180b-\\u180d\\u180f\\u{E0100}-\\u{E01EF}';
-const plain = (t) => String(t).replace(/­/g, '')
-  .replace(new RegExp(`([${SELECTORS}])[${SELECTORS}]+`, 'gu'), '$1 ')
-  .replace(/([‌‍])[‌‍]+/g, '$1 ')
-  .replace(/(\p{M}{8})\p{M}+/gu, '$1 ')
+// Variation selectors and joiners: at most two in a row (an emoji's U+FE0F then U+200D).
+const INVISIBLE = '\\ufe00-\\ufe0f\\u180b-\\u180d\\u180f\\u{E0100}-\\u{E01EF}\\u200c\\u200d';
+const plain = (t) => String(t).replace(/\u00ad/g, '')
+  .replace(new RegExp(`([${INVISIBLE}]{2})[${INVISIBLE}]+`, 'gu'), '$1 ')
+  // Marks and those count together toward a character's 8.
+  .replace(new RegExp(`((?:\\p{M}|[${INVISIBLE}]){8})(?:\\p{M}|[${INVISIBLE}])+`, 'gu'), '$1 ')
   .replace(new RegExp(`(?![\\u200c\\u200d${NUMBER_MARKS}])[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]`, 'gu'), ' ');
 /** A wallet's or a node's words for the page: plain (see above) and at most `n` code points. */
 export const shownAsData = (t, n = 400) => cut(plain(t), n);
