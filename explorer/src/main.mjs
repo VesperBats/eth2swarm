@@ -618,7 +618,7 @@ function walletLine() {
     return h('p', {}, `Wallet: ${w.name}, account ${short(w.account, 4)} on Gnosis Chain`,
       w.balance !== null ? `, ${bzz(w.balance)}.` : '.',
       ' A top-up is paid by this account in xBZZ: the wallet shows each transaction, and nothing is sent without your confirmation there. Anyone can top up any batch; the xBZZ goes into the batch, to no one. ',
-      h('button', { onclick: guarded(disconnectWallet, f.walletMsg), disabled: !!f.busy }, 'Disconnect'));
+      h('button', { onclick: guarded(disconnectWallet, f.walletMsg), disabled: !!(f.busy || f.disconnecting) }, f.disconnecting ? 'Disconnecting…' : 'Disconnect'));
   }
   return h('p', {}, 'Anyone holding xBZZ on Gnosis Chain can top up a batch from their own wallet (MetaMask, Rabby, Freedom Browser). ',
     h('button', { onclick: guarded(connectWallet, f.walletMsg) }, 'Connect a wallet'), ' ', f.walletMsg);
@@ -629,14 +629,17 @@ function walletLine() {
 async function disconnectWallet() {
   const f = app.funding;
   const w = f.wallet;
-  if (!w || f.busy) return;
-  f.busy = 'Disconnecting the wallet…';
+  if (!w || f.busy || f.disconnecting) return;
+  // Its own flag, not `busy`: only the wallet's buttons wait, and the wallet's own
+  // accountsChanged on the revoke is no change to keep for later.
+  f.disconnecting = true;
   drawFunding();
   let done = false;
   try {
     done = await disconnect(w.provider);
   } finally {
-    f.busy = null;
+    f.disconnecting = false;
+    f.walletChanged = false;
     if (f.wallet === w) f.wallet = null;
     f.walletMsg.textContent = done ? 'Disconnected.' : `Forgotten here; ${w.name} may still list this site as connected: remove it in the wallet's connected sites.`;
     drawFunding();
@@ -669,7 +672,7 @@ async function useWallet(w) {
   if (!watched.has(w.provider)) {
     watched.add(w.provider);
     const changed = (v) => {
-      if (f.wallet?.provider !== w.provider) return;
+      if (f.wallet?.provider !== w.provider || f.disconnecting) return;
       // Our own switch to Gnosis, or the same account again, is no change.
       if (!walletChanged(v, f.wallet.account)) return;
       if (f.busy) return void (f.walletChanged = true);
@@ -722,7 +725,7 @@ function topUpRow(r) {
   show();
   const msg = h('span', { class: f.topErr ? 'warn' : null }, f.busy ?? f.topMsg ?? '');
   const go = async () => {
-    if (f.busy || !f.wallet) return;
+    if (f.busy || f.disconnecting || !f.wallet) return;
     let mined; // the top-up's block, once it is in one (null: the receipt named none)
     let done = null; // this top-up's message, while no later one replaced it
     f.topErr = false;
@@ -759,7 +762,7 @@ function topUpRow(r) {
   };
   return h('tr', { class: 'topup' }, h('td', { colspan: 9 },
     'Add ', input, cost, ' ',
-    f.wallet ? h('button', { onclick: go, disabled: !!f.busy }, `Top up ${r.dataset}`) : 'Connect a wallet below to top up.',
+    f.wallet ? h('button', { onclick: go, disabled: !!(f.busy || f.disconnecting) }, `Top up ${r.dataset}`) : 'Connect a wallet below to top up.',
     ' ', msg));
 }
 

@@ -112,8 +112,8 @@ async function rpcCall(fetchFn, url, method, params, signal) {
     });
   } catch (e) {
     // The request itself failed (no answer, or one the browser withheld: CORS).
-    if (e instanceof TypeError) e.unreached = true;
-    throw e;
+    if (!(e instanceof TypeError)) throw e;
+    throw Object.assign(new TypeError(String(e.message)), { unreached: true, cause: e }); // the original may be frozen
   }
   if (!r.ok) {
     await r.body?.cancel?.().catch?.(() => {});
