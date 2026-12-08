@@ -114,10 +114,11 @@ export async function tokenState(provider, contract, account) {
  * time, the wallet's node not answering). The reader must look before trying again.
  */
 export class Sent extends Error {
-  constructor(message, hash) {
+  constructor(message, hash, what) {
     super(message);
     this.name = 'Sent';
     this.hash = hash;
+    this.what = what; // 'the approval' or 'the top-up'
   }
 }
 
@@ -133,7 +134,7 @@ export class Sent extends Error {
  * if the node has not seen the approval yet) and sends it. Before each transaction the
  * wallet must still be on Gnosis. `step(text)` is told each stage. Resolves with `{hash,
  * block}` of the top-up once it is in a block; after a transaction was sent, a failure is
- * a `Sent`.
+ * a `Sent` (its `what` says which transaction); `block` is null if the receipt names none.
  */
 export async function topUp(provider, { contract, account, id, perChunk, total, depth, price }, { step = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), timeoutMs = 300000 } = {}) {
   await toGnosis(provider);
@@ -151,8 +152,11 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
   if (nowPrice * 100n > p * 101n || nowPrice * 101n < p * 100n) throw new Error(`the price is ${nowPrice} PLUR now, not ${p} as read: read the batches again`);
   if (remaining === 0n) throw new Error('this batch has run out: a top-up cannot bring it back');
   if (remaining + perChunk < floor * nowPrice) throw new Error(`after this top-up the batch would hold less than the contract's minimum of ${floor} blocks: add more days`);
+  let approved = false;
   const send = async (to, data, what) => {
-    if ((await provider.request({ method: 'eth_chainId' }))?.toLowerCase() !== GNOSIS_CHAIN.chainId) throw new Error('the wallet is no longer on Gnosis Chain: nothing was sent');
+    if ((await provider.request({ method: 'eth_chainId' }))?.toLowerCase() !== GNOSIS_CHAIN.chainId) {
+      throw new Error(approved ? 'the wallet is no longer on Gnosis Chain: the approval went through, the top-up was not sent' : 'the wallet is no longer on Gnosis Chain: nothing was sent');
+    }
     step(`Confirm ${what} in your wallet…`);
     const hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: account, to, data }] });
     step(`Waiting for ${what} to be in a block…`);
@@ -166,26 +170,32 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
       }
       if (r) {
         if (r.status !== '0x1') throw new Error(`${what} failed on chain (${hash})`);
-        return { hash, block: Number.parseInt(r.blockNumber, 16) || 0 };
+        const block = Number.parseInt(r.blockNumber, 16);
+        return { hash, block: Number.isSafeInteger(block) && block > 0 ? block : null };
       }
       // A wallet may have replaced it (sped up or cancelled) under another hash.
-      if (Date.now() > end) throw new Sent(`${what} was sent (${hash}) but is not in a block after ${timeoutMs / 60000} min. It may still go through, or the wallet may have replaced it: check your wallet's activity and read the batches again before another try`, hash);
+      if (Date.now() > end) throw new Sent(`${what} was sent (${hash}) but is not in a block after ${timeoutMs / 60000} min. It may still go through, or the wallet may have replaced it: check your wallet's activity and read the batches again before another try`, hash, what);
       await sleep(2000);
     }
   };
-  if (allowance < total) await send(token, APPROVE + addr(contract) + word(total), 'the approval');
+  if (allowance < total) {
+    await send(token, APPROVE + addr(contract) + word(total), 'the approval');
+    approved = true;
+  }
   const data = TOP_UP + id + word(perChunk);
   step('Checking the top-up…');
   const dry = () => provider.request({ method: 'eth_call', params: [{ from: account, to: contract, data }, 'latest'] });
+  const refused = (e) => new Error(`the contract would refuse this top-up${approved ? ' (the approval went through)' : ''}: ${String(e?.data?.message ?? e?.message ?? e).slice(0, 120)}`);
   try {
     await dry();
-  } catch {
+  } catch (e) {
+    if (!approved) throw refused(e);
     // Right after the approval, the wallet's node may not have its block yet.
     await sleep(5000);
     try {
       await dry();
-    } catch (e) {
-      throw new Error(`the contract would refuse this top-up: ${String(e?.data?.message ?? e?.message ?? e).slice(0, 120)}`);
+    } catch (e2) {
+      throw refused(e2);
     }
   }
   return send(contract, data, 'the top-up');

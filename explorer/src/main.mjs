@@ -689,6 +689,7 @@ function topUpRow(r) {
   const msg = h('span', { class: f.topErr ? 'warn' : null }, f.busy ?? f.topMsg ?? '');
   const go = async () => {
     if (f.busy || !f.wallet) return;
+    let mined; // the top-up's block, once it is in one (null: the receipt named none)
     f.topErr = false;
     f.topMsg = '';
     f.busy = 'Starting…';
@@ -697,15 +698,18 @@ function topUpRow(r) {
       const { perChunk, total } = topUpAmount(r, price, Number(f.days));
       const { hash, block } = await topUp(f.wallet.provider, { contract: app.config.funding.contract, account: f.wallet.account, id: r.id, perChunk, total, depth: r.depth, price },
         { step: (t) => { f.busy = t; drawFunding(); } });
-      // The read is a few blocks behind the head: wait until it can show the top-up.
+      mined = block;
+      // The read is a few blocks behind the head: give the RPC it uses a few seconds to get
+      // there (the wallet's node stands in for it; the read below says whether it did).
       f.busy = 'In a block. Waiting a few seconds until the batches can be read with it…';
       drawFunding();
-      const shown = await waitForBlock(f.wallet.provider, block);
-      f.topMsg = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you!` + (shown ? '' : ' The table may not show it yet: read again in a minute.');
+      if (block !== null) await waitForBlock(f.wallet.provider, block);
+      f.topMsg = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you!`;
     } catch (e) {
       f.topErr = true;
       f.topMsg = e?.code === 4001 ? 'Cancelled in the wallet.'
-        : e?.name === 'Sent' ? `Sent, outcome not known yet: ${e.message}.`
+        : e?.name === 'Sent' && e.what === 'the top-up' ? `Sent, outcome not known yet: ${e.message}.`
+          : e?.name === 'Sent' ? `The top-up was not sent: ${e.message}.`
           : `The top-up did not go through: ${e?.message ?? e}`;
     } finally {
       f.busy = null;
@@ -715,6 +719,11 @@ function topUpRow(r) {
       }
       await walletBalance();
       await refreshFunding(); // also after a failure: a replaced transaction may have gone through (a read still running is superseded)
+      // The RPC read may be behind the top-up's block (another node than the wallet's).
+      if (mined !== undefined && !(mined !== null && f.read?.block >= mined)) {
+        f.topMsg += ' The table may not show it yet: read again in a minute.';
+        drawFunding();
+      }
     }
   };
   return h('tr', { class: 'topup' }, h('td', { colspan: 9 },

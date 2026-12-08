@@ -154,7 +154,7 @@ test('after a transaction is out: polls that fail are asked again, a timeout is 
   const flaky = fakeWallet({ balance: total, allowance: total, chain: '0x64', failPolls: 3 });
   assert.equal((await topUp(flaky.provider, args, { sleep: async () => {} })).block, 16);
   const lost = fakeWallet({ balance: total, allowance: total, chain: '0x64', noReceipt: true });
-  await assert.rejects(topUp(lost.provider, args, { sleep: async () => {}, timeoutMs: -1 }), (e) => e.name === 'Sent' && /may still go through/.test(e.message) && /^0x/.test(e.hash));
+  await assert.rejects(topUp(lost.provider, args, { sleep: async () => {}, timeoutMs: -1 }), (e) => e.name === 'Sent' && e.what === 'the top-up' && /may still go through/.test(e.message) && /^0x/.test(e.hash));
 });
 
 test('refused before signing: another depth or price than read, a chain left before a send', async () => {
@@ -182,4 +182,21 @@ test('waitForBlock waits until the node is past the block', async () => {
   assert.equal(await waitForBlock(p, 12, { sleep: async () => {} }), true);
   assert.ok(n >= 15);
   assert.equal(await waitForBlock({ request: async () => '0x1' }, 12, { sleep: async () => {}, timeoutMs: -1 }), false);
+});
+
+test('after the approval: a chain left, a lost receipt or a refusal say the approval went through', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const args = { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n };
+  const lost = fakeWallet({ balance: total, chain: '0x64', noReceipt: true });
+  await assert.rejects(topUp(lost.provider, args, { sleep: async () => {}, timeoutMs: -1 }), (e) => e.name === 'Sent' && e.what === 'the approval');
+  const refused = fakeWallet({ balance: total, chain: '0x64', refuseTopUp: true });
+  await assert.rejects(topUp(refused.provider, args, { sleep: async () => {} }), /approval went through/);
+});
+
+test('a refused dry run with enough allowance is not tried again', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const w = fakeWallet({ balance: total, allowance: total, chain: '0x64', refuseDryOnce: true });
+  let slept = 0;
+  await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => { slept++; } }), (e) => /would refuse/.test(e.message) && !/approval/.test(e.message));
+  assert.equal(slept, 0);
 });
