@@ -273,24 +273,22 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
     try {
       hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: account, to, data }] });
     } catch (e) {
-      // Refused before anything was signed: a cancel (also as a wallet or a library wraps
-      // it), a provider error (not allowed, not supported, bad parameters), or the wallet's
-      // own check (a gas estimate that reverts: code 3, Nethermind's -32015 with revert data,
-      // plain or as "Reverted 0x…", or "execution reverted"; too little xDAI for gas). A disconnect (4900,
+      // Refused before anything was signed: a cancel, a provider error (not allowed, not
+      // supported, bad parameters), or the wallet's own check (a gas estimate that reverts:
+      // code 3, a -32015 with "Reverted 0x…" or plain revert data, empty or a selector long
+      // at least, or "execution reverted"; too little xDAI for gas). A disconnect (4900,
       // 4901) is not among them: a remote wallet may have sent it before its link dropped.
       // Where unsure, an error is a Sent: "may have been sent" when nothing was is a check
       // in the wallet's activity, the other way round a second payment.
-      const inner = [e, e?.data, e?.data?.originalError, e?.data?.cause, e?.cause, e?.error, e?.info?.error].filter((x) => x && typeof x === 'object');
-      if (e?.code !== 4001 && (e?.code === 'ACTION_REJECTED' || inner.some((x) => x.code === 4001))) {
+      // Read from the error and the wrappers of the same request (its data, MetaMask's
+      // `originalError`, ethers' `error` and `info.error`), not from a `cause`, which may be
+      // of another request.
+      const near = [e, e?.data, e?.data?.originalError, e?.error, e?.info?.error].filter((x) => x && typeof x === 'object');
+      if (e?.code !== 4001 && (e?.code === 'ACTION_REJECTED' || near.some((x) => x.code === 4001))) {
         throw Object.assign(new Error(String(e?.message ?? 'Cancelled'), { cause: e }), { code: 4001 });
       }
-      // The codes and words of a refusal are read from the error, its data and MetaMask's
-      // `originalError` only: a cause deeper down may be of a later request.
-      const near = [e, e?.data, e?.data?.originalError].filter((x) => x && typeof x === 'object');
       const words = near.map((x) => `${x.message ?? ''}`).join(' ');
-      // A -32015 counts with "Reverted 0x…", or plain revert data a selector long at least
-      // (shorter may be out of gas).
-      const estimateReverted = (x) => x.code === 3 || (x.code === -32015 && /^\s*(Reverted\s+0x[0-9a-f]*|0x[0-9a-f]{8,})\s*$/i.test(String(x.data ?? '')));
+      const estimateReverted = (x) => x.code === 3 || (x.code === -32015 && /^\s*(?:Reverted\s+)?0x(?:(?:[0-9a-f]{2}){4,})?\s*$/i.test(String(x.data ?? '')));
       if (near.some((x) => BEFORE_SEND.has(x.code) || estimateReverted(x)) || /execution reverted|insufficient funds|gas required exceeds/i.test(words)) throw e;
       // Any other error may come after the wallet sent it (a relay's timeout, an internal
       // error): its outcome is not known.
