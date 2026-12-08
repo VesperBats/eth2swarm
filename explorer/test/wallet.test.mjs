@@ -463,14 +463,14 @@ test('a -32000 relaying a revert in other words beside a node failure\'s code is
   // Line breaks, bidi controls and zero-width spaces are spaces; what scripts and emoji
   // write with stays (joiners, selectors, marks, Hebrew points, an ideographic variant).
   assert.equal(shownAsData('a\u2028b\u202ec\u200bd'), 'a b c d');
-  // Runs are cut short: marks past 8 on one character, selectors and joiners past one (a script's or an emoji's pair stays).
+  // Runs are cut short: marks past 8 on one character, selectors and joiners past one (an emoji's U+FE0F U+200D stays).
   assert.equal(shownAsData('a' + '\u0301'.repeat(500)), 'a' + '\u0301'.repeat(8) + ' ');
   assert.equal(shownAsData('ok' + '\u{E0100}'.repeat(200) + '\u3164'), 'ok\u{E0100} \u3164');
   assert.equal(shownAsData('a\u200d\u200c\u200db'), 'a\u200d b');
   assert.equal(shownAsData('x\ufe0f\u200d\u200dy'), 'x\ufe0f\u200d y');
   assert.equal(shownAsData('x\u200c\ufe0f\u200dy'), 'x\u200c y');
-  assert.equal(shownAsData('a\u180b\u200db \u0928\u094d\u200c\u200d'), 'a\u180b\u200db \u0928\u094d\u200c\u200d');
-  assert.equal(shownAsData('a\ufe0e\u200cb'), 'a\ufe0e b');
+  assert.equal(shownAsData('\u0928\u094d\u200d \u0928\u094d\u200c'), '\u0928\u094d\u200d \u0928\u094d\u200c'); // a virama's joiner
+  assert.equal(shownAsData('a\ufe0e\u200cb a\u200c\u200db'), 'a\ufe0e b a\u200c b');
   assert.equal(shownAsData('x' + '\u200d\ufe0f'.repeat(50)), 'x\u200d ');
   assert.equal(shownAsData('a' + ('\u0301'.repeat(8) + '\u200c').repeat(30)), 'a' + '\u0301'.repeat(8) + ' ');
   assert.equal(shownAsData('\u2764\ufe0f\u200d\u{1F525}'), '\u2764\ufe0f\u200d\u{1F525}');

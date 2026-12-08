@@ -250,15 +250,15 @@ const POSTAGE_ERRORS = {
 // break, a bidi override, a zero-width space, a tag) are spaces, except the joiners (U+200C,
 // U+200D) and the marks Arabic, Syriac and Kaithi write numbers with; a soft hyphen goes. A
 // character keeps at most 8 combining marks, variation selectors and joiners together
-// (pointed Hebrew with cantillation needs 5; more stack over the lines around). A run of
-// selectors and joiners keeps its first, or a pair a script or an emoji writes (a selector
-// then U+200D, as in an emoji or Mongolian; U+200C then U+200D, as in Indic); the rest of
-// the run becomes a space, as a run can carry hidden text. This is no filter for every way
-// text can hide bits (a joiner or a selector after each letter): the text is only shown, as
-// text, never acted on, so the page does not guess which of those a script needs.
+// (pointed Hebrew with cantillation needs 5; more stack over the lines around), and a run of
+// selectors and joiners keeps its first, or an emoji's U+FE0F then U+200D (UTS #51); the
+// rest of the run becomes a space, as a run can carry hidden text. Longer joiner sequences
+// some scripts use (Arabic's U+200D U+200C U+200D) are cut on purpose. This is no filter for
+// every way text can hide bits (a joiner or a selector after each letter): the text is only
+// shown, as text, never acted on.
 const NUMBER_MARKS = '\\u0600-\\u0605\\u0890\\u0891\\u06dd\\u070f\\u08e2\\u{110BD}\\u{110CD}';
 const SELECTORS = '\\ufe00-\\ufe0f\\u180b-\\u180d\\u180f\\u{E0100}-\\u{E01EF}';
-const PAIR = `(?:[${SELECTORS}]\\u200d|\\u200c\\u200d)`;
+const PAIR = '\\ufe0f\\u200d';
 const INVISIBLE = `${SELECTORS}\\u200c\\u200d`;
 const plain = (t) => String(t).replace(/\u00ad/g, '')
   .replace(new RegExp(`(${PAIR}(?=[${INVISIBLE}])|(?!${PAIR})[${INVISIBLE}])[${INVISIBLE}]+`, 'gu'), '$1 ')
