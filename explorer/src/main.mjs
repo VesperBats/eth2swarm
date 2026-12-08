@@ -601,10 +601,13 @@ function drawFunding() {
       h('strong', {}, 'Not verified: '), 'these numbers come from that RPC, which the light client cannot check, so it could report them wrong. ', refresh(), ' ',
       h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep this RPC' : 'Use another RPC')));
   }
-  // Once the visitor asked for a read, the wallet line stays with no table shown too (a read
-  // running, or one that failed after another RPC was chosen), as it is beside the table:
-  // the wallet's connect, disconnect and messages use the wallet, never the RPC.
-  if (!f.read && f.asked) out.push(walletLine());
+  // With no table shown (a read running, or one that failed): a connected wallet keeps its
+  // line, and "Disconnect", which needs no RPC. With none, only what the line says stays (a
+  // disconnect's or a change's outcome, a connect running or its error), without "Connect a
+  // wallet" or the chooser: with no batch listed there is nothing to top up yet, and a
+  // connect would leave the wallet connected for nothing. Both come back with the table.
+  if (!f.read && f.wallet) out.push(walletLine());
+  else if (!f.read && f.walletMsg.textContent && !f.walletMsg.querySelector('button') && !sharedOrigin(location)) out.push(h('p', {}, f.walletMsg));
   if (f.error) {
     out.push(h('p', { class: 'warn' }, `Funding status unavailable: ${f.error}${/[.!?…]$/.test(f.error) ? '' : '.'} `, refresh()));
   }
