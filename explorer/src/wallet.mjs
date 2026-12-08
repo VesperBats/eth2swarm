@@ -243,10 +243,10 @@ export class Sent extends Error {
  * a `Sent` (its `what` says which transaction), and so is an error of the send itself,
  * which the wallet may have sent first, unless it shows it was refused before signing (a
  * cancel, codes 4100, 4200 and -32602, a gas estimate's revert (code 3, -32015 with
- * "Reverted 0x…" or a selector's worth of plain data, "execution reverted"), too little
- * xDAI for gas, each read from the error and the wrappers of the same request, never a
- * `cause`: thrown as they are; where unsure, a Sent); `block` is null if the receipt names
- * none. A check that found the batch's depth or the price moved since the read throws with
+ * "Reverted 0x…" or at least a selector's worth of plain data in whole bytes, "execution
+ * reverted"), too little xDAI for gas, each read from the error and the wrappers of the
+ * same request, never a `cause`: thrown as they are; where unsure, a Sent); `block` is
+ * null if the receipt names none. A check that found the batch's depth or the price moved since the read throws with
  * `stale: true` (the caller reads the batches again).
  */
 export async function topUp(provider, { contract, account, id, perChunk, total, depth, price }, { step = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), timeoutMs = 300000 } = {}) {
@@ -277,9 +277,10 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
     } catch (e) {
       // Refused before anything was signed: a cancel, a provider error (not allowed, not
       // supported, bad parameters), or the wallet's own check (a gas estimate that reverts:
-      // code 3, a -32015 with Nethermind's "Reverted 0x…" or plain revert data in whole
-      // bytes, a selector long at least, or "execution reverted"; too little xDAI for gas). A disconnect (4900,
-      // 4901) is not among them: a remote wallet may have sent it before its link dropped.
+      // code 3, a -32015 with Nethermind's "Reverted 0x…", any data after it, or with plain
+      // revert data in whole bytes, a selector long at least, since a bare "0x" is no sure
+      // sign; or "execution reverted"; too little xDAI for gas). A disconnect (4900, 4901)
+      // is not among them: a remote wallet may have sent it before its link dropped.
       // Where unsure, an error is a Sent: "may have been sent" when nothing was is a check
       // in the wallet's activity, the other way round a second payment.
       // Read from the error and the wrappers of the same request (its data, MetaMask's
