@@ -281,5 +281,19 @@ test('bare 0x data is no revert: asked again', async () => {
     if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9') && n++ === 0) throw Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: '0x' });
     return req(a);
   };
-  await topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} });
+  let slept = 0;
+  await topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => { slept++; } });
+  assert.equal(n, 2);
+  assert.ok(slept >= 1);
+});
+
+test('revert data nested by the wallet is a revert, and its data is in the reason', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const w = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
+  const req = w.provider.request;
+  w.provider.request = async (a) => {
+    if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9')) throw Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { code: -32000, message: 'VM execution error.', data: '0x08c379a0aabbccdd' } });
+    return req(a);
+  };
+  await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} }), /would refuse this top-up: VM execution error\.: 0x08c379a0/);
 });

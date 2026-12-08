@@ -194,7 +194,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
     const data = TOP_UP + id + word(perChunk);
     step('Checking the top-up…');
     const dry = () => provider.request({ method: 'eth_call', params: [{ from: account, to: contract, data }, 'latest'] });
-    const reason = (e) => String(e?.data?.message ?? e?.message ?? e).slice(0, 120);
+    const reason = (e) => [e?.data?.message ?? e?.message ?? e, typeof e?.data?.data === 'string' ? e.data.data : null].filter((t) => t != null).join(': ').slice(0, 160);
     try {
       await dry();
     } catch (e) {
@@ -205,7 +205,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
       try {
         await dry();
       } catch (e2) {
-        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${reason(e2)}` : `the top-up could not be checked, the wallet did not get an answer (${reason(e2)}): try again in a minute`);
+        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${reason(e2)}` : `the top-up could not be checked (${reason(e2)}): if it is the node, try again in a minute`);
       }
     }
     return send(contract, data, 'the top-up');
@@ -236,7 +236,7 @@ function withApproved(e) {
 // out of gas), and some nodes give only the revert data: a selector and more, never bare "0x".
 function isRevert(e) {
   if (e?.code === 3 || e?.data?.code === 3) return true;
-  if (typeof e?.data === 'string' && /^0x[0-9a-f]{8,}$/i.test(e.data)) return true;
+  if ([e?.data, e?.data?.data].some((d) => typeof d === 'string' && /^0x[0-9a-f]{8,}$/i.test(d))) return true;
   const inner = [typeof e?.data === 'string' ? e.data : e?.data?.message, typeof e?.data?.data === 'string' ? e.data.data : ''].join(' ');
   return /revert/i.test(`${e?.message ?? ''} ${inner}`);
 }
