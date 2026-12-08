@@ -42,6 +42,10 @@ Both from the owner's instructions in the project thread on 2026-12-06:
 | head | `63e65b3af48109b10d94409463101f76c21bac0c4455bdc54c0f232a78026402` | 22 | 5 days |
 | state1 nibble 0 | `e738451d4dfea6eada462bc9d2bdf63b94e91ea6c749dc8b7bdfeb9cdd5da301` | 22 | 14 days |
 
+The explorer's settings show these batches' funding from `funding.batches` in
+`explorer/configs/mainnet.json`, a copy of this table: a batch added or replaced here needs
+that list changed and a release ([explorer-funding.md](explorer-funding.md)).
+
 Depths from `ethswarm stamps plan` on the export of the first 3,096 blocks (blocks1:
 242,086 chunks, fullest bucket 46), with room for the window to grow; blocks1's batch is
 expected to fill in about ten days of following. The head batch takes each block's body

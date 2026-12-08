@@ -15,5 +15,37 @@
       "nibble": 0
     },
     "head": "0xf234bf24d08b794704a2ef11d60ffe967a904d16"
+  },
+  "funding": {
+    "batches": [
+      {
+        "dataset": "webapp",
+        "batch": "e011be99da6843a86b1d3d3d7ba568ed600fd1781c020b91b92df2ab986cd759"
+      },
+      {
+        "dataset": "lc1",
+        "batch": "f372e245cd3f8bcb62273a97e6bdaadf8cb380c86af585c7cfe520708c43e094"
+      },
+      {
+        "dataset": "blocks1",
+        "batch": "fcf80226297f34c919f464a7908ae3ab4a3c265e57bd2ed787e463bd0b078871"
+      },
+      {
+        "dataset": "tx1",
+        "batch": "39afb52bb1fb00fdca9a947699e10d0ea082967346e3f0941e450df0ef903e1a"
+      },
+      {
+        "dataset": "addr1",
+        "batch": "2bdaae500511be0f9208fe39d7660ae96c1f974941c7cf5713de68eb10866844"
+      },
+      {
+        "dataset": "head",
+        "batch": "63e65b3af48109b10d94409463101f76c21bac0c4455bdc54c0f232a78026402"
+      },
+      {
+        "dataset": "state1 nibble 0",
+        "batch": "e738451d4dfea6eada462bc9d2bdf63b94e91ea6c749dc8b7bdfeb9cdd5da301"
+      }
+    ]
   }
 }

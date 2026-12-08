@@ -1,0 +1,206 @@
+// The settings' batch funding (src/funding.mjs): the config's list, the contract reads
+// through a fake RPC, and the days, worst case and costs computed from them.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { parseFunding, readFunding, fundingRows, fundingDue, worstBlocks, topUpHint, READ_AGAIN, NO_BLOCK, UNKNOWN, bzz, POSTAGE, GNOSIS_RPC, FRESH_MS } from '../src/funding.mjs';
+import { parseConfig } from '../src/config.mjs';
+import { readdirSync, readFileSync } from 'node:fs';
+
+const ID = (c) => c.repeat(64);
+const word = (v) => BigInt(v).toString(16).padStart(64, '0');
+
+test('the config names the batches', () => {
+  assert.equal(parseFunding(undefined), null);
+  const f = parseFunding({ batches: [{ dataset: 'blocks1', batch: '0x' + ID('A') }, { dataset: 'state1 nibble 0', batch: ID('b') }] });
+  assert.deepEqual(f.batches, [{ dataset: 'blocks1', id: ID('a') }, { dataset: 'state1 nibble 0', id: ID('b') }]);
+  assert.equal(f.contract, POSTAGE);
+  assert.deepEqual(f.rpc, GNOSIS_RPC);
+  assert.throws(() => parseFunding({ batches: [] }), /batches/);
+  assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: '0x12' }] }), /batch ID/);
+  assert.throws(() => parseFunding({ batches: [{ dataset: '<b>', batch: ID('a') }] }), /label/);
+  assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }, { dataset: 'y', batch: ID('A') }] }), /twice/);
+  assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['ftp://x'] }), /rpc/);
+  assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['http://rpc.example'] }), /https/);
+  assert.equal(parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['http://localhost:9545'] }).rpc[0], 'http://localhost:9545');
+  assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: [ID('a')] }] }), /batch ID/);
+  assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['https://[gnosis'] }), /rpc/);
+  assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: ['https://u:p@rpc.example'] }), /rpc/);
+  for (const u of ['http://[::1]:8545', 'http://127.0.0.2:8545', 'http://myotis.localhost:8545']) assert.equal(parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], rpc: [u] }).rpc[0], u);
+  assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], contract: ['0x' + 'a'.repeat(40)] }), /contract/);
+  assert.throws(() => parseFunding({ batches: [{ dataset: 'x', batch: ID('a') }], contract: '0x12' }), /contract/);
+
+  const base = { chain: 1, anchor: { period: 1, root: '0x' + ID('c') } };
+  assert.equal(parseConfig(JSON.stringify(base)).funding, null);
+  const c = parseConfig(JSON.stringify({ ...base, funding: { batches: [{ dataset: 'lc1', batch: ID('d') }] } }));
+  assert.equal(c.funding.batches[0].id, ID('d'));
+  const bad = parseConfig(JSON.stringify({ ...base, funding: [] }));
+  assert.equal(bad.funding, null);
+  assert.match(bad.fundingError, /funding/);
+});
+
+test('every shipped config parses, its funding list included', () => {
+  const dir = new URL('../configs/', import.meta.url);
+  const files = readdirSync(dir).filter((n) => n.endsWith('.json'));
+  assert.ok(files.includes('mainnet.json'));
+  for (const n of files) {
+    const c = parseConfig(readFileSync(new URL(n, dir), 'utf8'));
+    assert.equal(c.fundingError, null, n);
+  }
+  assert.equal(parseConfig(readFileSync(new URL('mainnet.json', dir), 'utf8')).funding.batches.length, 7);
+  // And the one in index.html, which a build without E2S_CONFIG ships.
+  const page = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const m = page.match(/<script type="application\/json" id="e2s-config">([\s\S]*?)<\/script>/);
+  assert.equal(parseConfig(m[1]).fundingError, null);
+});
+
+// A fake RPC: `price`, `out` (currentTotalOutPayment) and `batches` by ID: {depth,
+// remaining} or absent (expired, deleted). Every call must name the block it first gave.
+// `short`: batches() answers '0x'; `huge`: an answer far past the cap.
+function fakeRpc({ price, batches, out = 5_000_000n, fail = new Set(), short = false, huge = false, chain = '0x64', latestOnly = false }) {
+  const calls = [];
+  const BLOCK = '0x2f61ce4';
+  const answer = (body) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status: 200 });
+  const fetchFn = async (url, init) => {
+    calls.push(url);
+    if (fail.has(url)) return new Response('busy', { status: 503 });
+    const { method, params } = JSON.parse(init.body);
+    if (method === 'eth_chainId') return answer({ jsonrpc: '2.0', id: 1, result: chain });
+    if (method === 'eth_blockNumber') return answer({ jsonrpc: '2.0', id: 1, result: BLOCK });
+    assert.equal(method, 'eth_call');
+    if (latestOnly && params[1] !== 'latest') return answer({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'historical state not available' } });
+    if (!latestOnly) assert.equal(params[1], '0x' + (parseInt(BLOCK, 16) - 2).toString(16), 'every call at the same block, 2 behind the head');
+    assert.equal(params[0].to, POSTAGE);
+    const data = params[0].data;
+    const b = batches[data.slice(10)];
+    let result;
+    if (huge) return answer('{"jsonrpc":"2.0","id":1,"result":"0x' + '0'.repeat(10000) + '"}');
+    if (short && data.startsWith('0xc81e25ab')) result = '0x';
+    else if (data === '0x053f14da') result = '0x' + word(price);
+    else if (data === '0x51b17cd0') result = '0x' + word(out);
+    else if (data.startsWith('0xc81e25ab')) result = '0x' + (b ? word(1) + word(b.depth) + word(16) + word(1) + word(out + b.remaining) + word(9) : word(0).repeat(6));
+    else throw new Error(`unexpected call ${data}`);
+    return answer({ jsonrpc: '2.0', id: 1, result });
+  };
+  return { fetchFn, calls };
+}
+
+test('reads the batches, falls back to the next RPC, and skips expired ones', async () => {
+  const funding = parseFunding({ batches: [{ dataset: 'head', batch: ID('1') }, { dataset: 'blocks1', batch: ID('2') }, { dataset: 'old', batch: ID('3') }] });
+  const price = 212658n;
+  const { fetchFn, calls } = fakeRpc({
+    price,
+    batches: { [ID('1')]: { depth: 22, remaining: 12373458676n }, [ID('2')]: { depth: 23, remaining: price * 17280n * 12n } },
+    fail: new Set([GNOSIS_RPC[0]]),
+  });
+  const read = await readFunding(funding, { fetchFn, now: () => 1_000_000 });
+  assert.equal(read.rpc, GNOSIS_RPC[1]);
+  assert.ok(calls.includes(GNOSIS_RPC[0]));
+  assert.equal(read.price, price);
+  assert.deepEqual(read.batches.map((b) => [b.dataset, b.exists, b.depth]), [['head', true, 22], ['blocks1', true, 23], ['old', false, null]]);
+
+  const { rows, total } = fundingRows(read);
+  assert.deepEqual(rows.map((r) => [r.dataset, r.status]), [['old', 'expired'], ['head', 'low'], ['blocks1', 'ok']]);
+  const head = rows[1];
+  assert.ok(Math.abs(head.days - 3.367) < 0.01, `head: ${head.days} days`);
+  assert.ok(Math.abs(head.worstDays - 2.94) < 0.02, `worst case: ${head.worstDays}`);
+  assert.equal(head.until, 1_000_000 + Math.floor(12373458676 / 212658) * 5000);
+  // A day of a depth-22 batch at this price: 212,658 · 17,280 · 2^22 PLUR ≈ 1.54 xBZZ.
+  assert.equal(bzz(head.costPerDay), '1.54 xBZZ');
+  assert.equal(rows[2].days, 12);
+  assert.equal(bzz(rows[2].topUp), bzz(price * 17280n * 18n * (1n << 23n)));
+  assert.equal(total, head.costPerDay + rows[2].costPerDay);
+});
+
+test('a batch run out but not yet deleted is expired; a short or oversized answer tries the next RPC', async () => {
+  const funding = parseFunding({ batches: [{ dataset: 'a', batch: ID('1') }, { dataset: 'b', batch: ID('2') }] });
+  const batches = { [ID('1')]: { depth: 20, remaining: 1000n }, [ID('2')]: { depth: 20, remaining: 0n } };
+  const read = await readFunding(funding, { fetchFn: fakeRpc({ price: 10n, batches }).fetchFn });
+  assert.deepEqual(read.batches.map((b) => [b.exists, b.remaining]), [[true, 1000n], [true, 0n]]);
+  assert.deepEqual(fundingRows(read).rows.map((r) => r.status), ['expired', 'critical']);
+  const short = fakeRpc({ price: 10n, batches, short: true });
+  await assert.rejects(readFunding(funding, { fetchFn: short.fetchFn }), /ABI result/);
+  assert.ok(GNOSIS_RPC.every((u) => short.calls.includes(u)), 'both RPCs were asked');
+  await assert.rejects(readFunding(funding, { fetchFn: fakeRpc({ price: 10n, batches, huge: true }).fetchFn }), /longer than the 4096 bytes/);
+});
+
+test('no RPC answering is one error naming each', async () => {
+  const funding = parseFunding({ batches: [{ dataset: 'x', batch: ID('1') }] });
+  const { fetchFn } = fakeRpc({ price: 1n, batches: {}, fail: new Set(GNOSIS_RPC) });
+  await assert.rejects(readFunding(funding, { fetchFn }), (e) => GNOSIS_RPC.every((u) => e.message.includes(new URL(u).host)));
+});
+
+test('a read a newer one superseded stops, asking no further RPC', async () => {
+  const funding = parseFunding({ batches: [{ dataset: 'x', batch: ID('1') }] });
+  const stopper = new AbortController();
+  const { fetchFn, calls } = fakeRpc({ price: 1n, batches: {}, fail: new Set([GNOSIS_RPC[0]]) });
+  const stopping = async (url, init) => {
+    const r = await fetchFn(url, init);
+    if (url === GNOSIS_RPC[0]) stopper.abort(new Error('superseded'));
+    return r;
+  };
+  await assert.rejects(readFunding(funding, { fetchFn: stopping, signal: stopper.signal }), /superseded/);
+  assert.ok(!calls.includes(GNOSIS_RPC[1]), 'the second RPC is not asked');
+  await assert.rejects(readFunding(funding, { fetchFn, signal: stopper.signal }), /superseded/);
+});
+
+test('critical below two days, and the worst case', () => {
+  const read = { price: 100n, at: 0, batches: [{ dataset: 'a', id: ID('1'), exists: true, depth: 16, remaining: 100n * 17280n }] };
+  assert.equal(fundingRows(read).rows[0].status, 'critical');
+  // At the fastest rise, 12.4 days at today's price last about 8.3 (the design doc's figure).
+  const blocks = 12.4 * 17280;
+  assert.ok(Math.abs(worstBlocks(BigInt(Math.round(blocks)) * 1000n, 1000n) / 17280 - 8.3) < 0.15);
+  assert.equal(worstBlocks(0n, 5n), 0);
+  assert.equal(bzz(15_000_000_000_000_000n), '1.50 xBZZ');
+  assert.equal(bzz(4_000_000_000_000n), '0.00 xBZZ');
+});
+
+test('the settings read only once asked, then at most once in 10 minutes', () => {
+  assert.equal(fundingDue({ asked: false, reading: false, tried: 0 }, 1e12), false);
+  assert.equal(fundingDue({ asked: true, reading: false, tried: 0 }, 1e12), true);
+  assert.equal(fundingDue({ asked: true, reading: true, tried: 0 }, 1e12), false);
+  assert.equal(fundingDue({ asked: true, reading: false, tried: 1e12 - FRESH_MS + 1 }, 1e12), false, 'a failed or done read is not repeated at once');
+  assert.equal(fundingDue({ asked: true, reading: false, tried: 1e12 - FRESH_MS - 1 }, 1e12), true);
+});
+
+test('an RPC on another chain is named so, and a fetch that fails names the origin to allow', async () => {
+  const funding = parseFunding({ batches: [{ dataset: 'head', batch: ID('1') }], rpc: ['http://localhost:8545'] });
+  const { fetchFn } = fakeRpc({ price: 1n, batches: {}, chain: '0x1' });
+  await assert.rejects(readFunding(funding, { fetchFn }), /localhost:8545: it is chain 1, not Gnosis Chain \(100\)/);
+  const refused = async () => { throw Object.freeze(new TypeError('Failed to fetch')); }; // frozen: marked on a new error
+  const odd = async () => new Response('{"jsonrpc":"2.0","id":1,"result":"0x64"}', { status: 200 });
+  await assert.rejects(readFunding(funding, { fetchFn: refused, origin: 'https://example.eth.limo' }), /Failed to fetch \(is it running, and does it allow requests from https:\/\/example\.eth\.limo\?\)/);
+  await assert.rejects(readFunding(funding, { fetchFn: odd, origin: 'https://example.eth.limo' }), (e) => !/does it allow/.test(e.message));
+});
+
+test('a node that answers eth_call at latest only is asked the round again there', async () => {
+  const funding = parseFunding({ batches: [{ dataset: 'head', batch: ID('1') }], rpc: ['http://localhost:8545'] });
+  const { fetchFn } = fakeRpc({ price: 10n, batches: { [ID('1')]: { depth: 20, remaining: 10n ** 9n } }, latestOnly: true });
+  await assert.rejects(readFunding(funding, { fetchFn }), /historical state/); // a public RPC's round is not asked twice
+  const r = await readFunding(funding, { fetchFn, latest: true });
+  assert.equal(r.batches[0].exists, true);
+  assert.equal(r.block, null); // read at latest: no block it could name
+});
+
+test('a top-up\'s hint follows the reads after it', () => {
+  const msg = 'Done: topped up.';
+  const m = { block: 100, msg };
+  // At or past the block: taken back, done.
+  assert.deepEqual(topUpHint(m, msg, { block: 100 }), { msg, again: false });
+  assert.deepEqual(topUpHint(m, msg + READ_AGAIN, { block: 101 }), { msg, again: false });
+  // Behind it, or failed: read again.
+  assert.deepEqual(topUpHint(m, msg, { block: 99 }), { msg: msg + READ_AGAIN, again: true });
+  assert.deepEqual(topUpHint(m, msg + READ_AGAIN, null), { msg: msg + READ_AGAIN, again: true });
+  // A read with no block cannot tell, a later one with a block settles it.
+  assert.deepEqual(topUpHint(m, msg + READ_AGAIN, { block: null }), { msg: msg + NO_BLOCK, again: true });
+  assert.deepEqual(topUpHint(m, msg + NO_BLOCK, { block: 120 }), { msg, again: false });
+  assert.deepEqual(topUpHint(m, msg + NO_BLOCK, null), { msg: msg + NO_BLOCK, again: true });
+  // The top-up's block not known: no read can tell, said once, a failed read included.
+  const u = { block: null, msg };
+  assert.deepEqual(topUpHint(u, msg, null), { msg: msg + UNKNOWN, again: false });
+  assert.deepEqual(topUpHint(u, msg, { block: 120 }), { msg: msg + UNKNOWN, again: false });
+  assert.deepEqual(topUpHint(u, msg, { block: null }), { msg: msg + UNKNOWN, again: false });
+  // Another message since: left alone.
+  assert.deepEqual(topUpHint(m, 'Not sent: the wallet refused.', { block: 120 }), { msg: 'Not sent: the wallet refused.', again: false });
+});

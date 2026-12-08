@@ -1,7 +1,8 @@
 // The page's main thread (docs/explorer-app-plan.md, *Code layout in the browser*):
 // routing, rendering, the settings panel, the data-node choice and, in Freedom Browser,
 // the `window.swarm` transport the worker's reads go through. It shows only what the
-// worker verified, but for the upload progress of a page that waits, marked unverified.
+// worker verified, but for the upload progress of a page that waits and the settings'
+// batch funding (read from Gnosis Chain, funding.mjs), both marked unverified.
 
 import { parseConfig } from './config.mjs';
 import { parseRoute, parseAnchor, href, classifySearch } from './routes.mjs';
@@ -12,7 +13,9 @@ import { absent } from './release.mjs';
 import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
-import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH } from './format.mjs';
+import { readFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
+import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
+import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH, shownAsData } from './format.mjs';
 
 const app = {
   config: null,
@@ -52,6 +55,7 @@ const app = {
   synced: null, // where the light client's newest sync started (the worker's `sync` event)
   syncing: false, // a light client sync is running: the newest one started (`synced.id`) has not ended
   boot: null, // the start's loading steps, which the first page's steps carry on
+  funding: null, // the settings' batch funding (funding.mjs, wallet.mjs): the read and its RPC choice, the wallet, a running top-up; see `fundingSettings`
 };
 
 const view = document.getElementById('view');
@@ -286,7 +290,7 @@ async function useNode() {
 /** Switches to a node the user chose (settings, or a link they accepted), once it answers. */
 async function chooseExplicit(url) {
   if (!(await answers(url))) {
-    throw new Error(`${url} does not answer as a Bee API (GET /health). A node of your own needs --cors-allowed-origins=${location.origin}.`);
+    throw new Error(`${shownAsData(url, 120)} does not answer as a Bee API (GET /health). A node of your own needs --cors-allowed-origins=${location.origin}.`);
   }
   app.chosen = url;
   await useNode();
@@ -299,7 +303,7 @@ function guarded(fn, where) {
     try {
       await fn(...args);
     } catch (e) {
-      const msg = `That did not work: ${e?.message ?? e}`;
+      const msg = `That did not work: ${shownAsData(e?.message ?? e)}`;
       if (where) where.textContent = msg;
       else view.prepend(h('p', { class: 'warn' }, msg));
     }
@@ -312,7 +316,7 @@ function renderFooter() {
     footer.append('Connecting…');
     return;
   }
-  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess.`);
+  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess${app.config?.funding ? ' and the batch funding in the settings, marked not verified' : ''}.`);
   if (app.node.kind === 'freedom') {
     footer.append(app.freedomConnected
       ? ` This site is connected in Freedom: ${budgetText(FREEDOM_BUDGET.connected)}.`
@@ -466,6 +470,379 @@ async function setAnchor(a, from) {
   app.anchorFrom = a ? from : null;
   app.shown = null;
   return gen;
+}
+
+// The settings' batch funding section (funding.mjs): how long each postage batch of this
+// release is paid for, read from Gnosis Chain only once the visitor chose an RPC in
+// `rpcChoice`, their own or the release's public ones (no RPC is contacted unasked: the
+// owner, 2026-12-08), then again at most once in 10 minutes while the settings are open
+// in this session (`fundingDue`). `f.asked` is set there and nowhere else. One element, kept
+// across renders and filled in place, so a redraw neither reads again nor loses the answer.
+function fundingSettings() {
+  const funding = app.config?.funding;
+  if (app.config?.fundingError) {
+    return [h('section', { class: 'funding' }, h('h2', {}, 'Batch funding'),
+      h('p', { class: 'warn' }, `Not shown: this release's list of postage batches does not parse (${shownAsData(app.config.fundingError, 200)}). The rest of the explorer is not affected.`))];
+  }
+  if (!funding) return [];
+  const f = (app.funding ??= { el: h('section', { class: 'funding' }), asked: false, rpc: null, choosing: false, gen: 0, read: null, error: null, reading: false, tried: 0, walletMsg: h('span', { class: 'muted' }), busy: null, disconnecting: false, walletChanged: false,
+    rpcDraft: null, mined: null, wallet: null, open: null, days: null, topMsg: '', topErr: false });
+  if (fundingDue(f, Date.now())) void refreshFunding();
+  else drawFunding();
+  return [f.el];
+}
+
+// The RPCs the visitor chose: their own (`f.rpc`), or the release's public ones.
+const fundingRpcs = (f) => (f.rpc ? [f.rpc] : app.config.funding.rpc);
+
+async function refreshFunding() {
+  const f = app.funding;
+  if (!f.asked) return void (f.mined = null); // never a read the visitor did not ask for
+  const gen = ++f.gen; // a newer read wins over one that ends later
+  // and stops the older one, which asks no further RPC (one the visitor may have just
+  // chosen not to read through).
+  f.readAbort?.abort(new Error('superseded by a newer read'));
+  const stopper = (f.readAbort = new AbortController());
+  f.reading = true;
+  f.tried = Date.now();
+  f.error = null;
+  drawFunding();
+  let fresh = null; // this read, once it succeeded and was not superseded
+  try {
+    const read = await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) }, { origin: location.origin, latest: !!f.rpc, signal: stopper.signal });
+    if (gen === f.gen) f.read = fresh = read;
+  } catch (e) {
+    if (gen === f.gen) f.error = shownAsData(e?.message ?? e, 600);
+  } finally {
+    if (gen === f.gen) {
+      f.reading = false;
+      // After a top-up, each read that is not superseded says whether the table shows it:
+      // the RPC may be behind the top-up's block (another node than the wallet's).
+      if (f.mined) {
+        const next = topUpHint(f.mined, f.topMsg, fresh);
+        f.topMsg = next.msg;
+        if (!next.again) f.mined = null;
+      }
+      drawFunding();
+    }
+  }
+}
+
+// Where the funding is read from: the visitor's own Gnosis RPC (Myotis on this machine, a
+// node of their own) or the release's public ones, chosen before anything is read; for
+// this session, like the data node.
+function rpcChoice() {
+  const f = app.funding;
+  const input = h('input', { type: 'url', placeholder: 'http://localhost:8545', value: f.rpcDraft ?? f.rpc ?? '', size: 32, 'aria-label': 'Your Gnosis Chain RPC', oninput: (e) => { f.rpcDraft = e.target.value; } });
+  const msg = h('span', { class: 'warn' });
+  const use = (url) => {
+    if (f.busy) return; // a safeguard: the choice is not drawn during a top-up
+    if (url !== null) {
+      // rpcUrl takes plain http on this machine only, which an https page may read.
+      if (!rpcUrl(url)) return void (msg.textContent = 'An https URL, or http on this machine (localhost and its subdomains, 127.x.x.x, [::1]), without a user name or password in it.');
+    }
+    f.rpc = url;
+    f.rpcDraft = null;
+    f.read = null;
+    // The table goes, and with it "Connect a wallet": a chooser from it goes too (its
+    // wallets may be gone when the table is back). A notice in the line stays.
+    if (!f.wallet && f.walletMsg.querySelector('button')) f.walletMsg.textContent = '';
+    f.asked = true;
+    f.choosing = false;
+    refreshFunding();
+  };
+  const publicHosts = app.config.funding.rpc.map((u) => new URL(u).host).join(', or if it fails ');
+  return h('div', {},
+    h('form', { onsubmit: (e) => { e.preventDefault(); use(input.value.trim()); } },
+      'Your own Gnosis Chain RPC (Myotis, a node of your own): ', input, ' ', h('button', { disabled: !!f.busy }, 'Read through it')),
+    h('p', {}, h('button', { onclick: () => use(null), disabled: !!f.busy }, `Read through ${publicHosts}`),
+      ' (public: it sees your IP address and these batch IDs).'),
+    msg);
+}
+
+function drawFunding() {
+  const f = app.funding;
+  const date = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  const days = (d) => (d < 1 ? `${Math.round(d * 24)} h` : `${d.toFixed(1)} days`);
+  const refresh = () => h('button', { onclick: () => refreshFunding(), disabled: f.reading }, 'Read again');
+  const out = [h('h2', {}, 'Batch funding')];
+  out.push(h('p', {}, 'The data of this explorer stays on Swarm while its postage batches are paid for. Each batch pays rent every block; a batch that runs out is deleted, and its data with it. ',
+    `Batches with less than ${LOW_DAYS} days left need a top-up soon, those with less than ${CRITICAL_DAYS} days urgently. `,
+    'They are read from Gnosis Chain through an RPC you choose; nothing is read until you do.'));
+  // Before the first read, on request, and after a read that failed (a dead RPC of their
+  // own, a typo; an older table stays below it). Not during a top-up, whose progress stays.
+  if (!f.busy && (!f.asked || f.choosing || f.error)) out.push(rpcChoice());
+  if (f.reading && !f.read) {
+    out.push(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the batches from Gnosis Chain…'));
+  } else if (f.read) {
+    const { rows, total } = fundingRows(f.read);
+    const needy = rows.filter((r) => r.status === 'low' || r.status === 'critical');
+    const gone = rows.filter((r) => r.status === 'expired');
+    out.push(h('p', { class: needy.length || gone.length ? 'warn' : null },
+      needy.length
+        ? `${needy.length} of ${rows.length} batches ${needy.length === 1 ? 'needs' : 'need'} a top-up: ${needy.map((r) => r.dataset).join(', ')}. `
+        : gone.length ? '' : `At today's price every batch is paid for at least ${LOW_DAYS} more days.`,
+      gone.length ? `Expired (a top-up cannot bring a batch back; its data is going or gone): ${gone.map((r) => r.dataset).join(', ')}.` : null));
+    out.push(h('div', { class: 'scroll' }, h('table', { class: 'funding' },
+      h('thead', {}, h('tr', {}, ['Dataset', 'Batch', 'Depth', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`, ''].map((t) => h('th', {}, t)))),
+      h('tbody', {}, rows.flatMap((r) => [h('tr', { class: `fund-${r.status}` },
+        h('td', {}, r.dataset),
+        h('td', {}, h('code', { title: r.id }, `${r.id.slice(0, 8)}…${r.id.slice(-4)}`)),
+        h('td', {}, r.depth ?? '–', r.exists && !r.immutable ? h('span', { class: 'warn', title: 'A mutable batch: its oldest chunks are overwritten when it is full. This release should use immutable ones only.' }, ' mutable') : null),
+        h('td', {}, r.status === 'expired' ? 'expired' : days(r.days)),
+        h('td', {}, r.until ? `about ${date(r.until)}` : '–'),
+        h('td', {}, r.worstUntil ? date(r.worstUntil) : '–'),
+        h('td', {}, r.costPerDay !== null ? bzz(r.costPerDay) : '–'),
+        h('td', {}, r.topUp === null ? '–' : r.topUp === 0n ? 'none needed' : bzz(r.topUp)),
+        // No wallet on a shared origin (walletLine), so no top-up there.
+        h('td', {}, r.status === 'expired' || sharedOrigin(location) ? null : h('button', { onclick: () => openTopUp(r), disabled: !!f.busy }, f.open === r.id ? 'Close' : 'Top up'))),
+        f.open === r.id && r.status !== 'expired' ? topUpRow(r) : null])))));
+    out.push(walletLine());
+    out.push(h('p', {}, `Keeping every batch costs ${bzz(total)} a day at today's price (${f.read.price.toLocaleString('en')} PLUR per chunk and block). `,
+      'The worst case assumes the price rises every round as fast as the contract allows (about +9.5 % a day); it has risen far slower so far. ',
+      'A top-up adds time, not room: a batch that is full needs the owner to grow it.'));
+    out.push(h('p', { class: 'muted' }, `Read ${new Date(f.read.at).toLocaleTimeString()} from Swarm's postage contract on Gnosis Chain through ${new URL(f.read.rpc).host}. `,
+      h('strong', {}, 'Not verified: '), 'these numbers come from that RPC, which the light client cannot check, so it could report them wrong. ', refresh(), ' ',
+      h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep this RPC' : 'Use another RPC')));
+  }
+  // With no table shown (a read running, or one that failed): a connected wallet keeps its
+  // line, and "Disconnect", which needs no RPC. With none, only what the line says stays (a
+  // disconnect's or a change's outcome, a connect running or its error), without "Connect a
+  // wallet" or the chooser: with no batch listed there is nothing to top up yet, and a
+  // connect would leave the wallet connected for nothing. Both come back with the table.
+  // f.asked: nothing of this before the visitor chose to read. A connect running when the
+  // table goes stops before it asks the wallet (connectWallet, useWallet); one the wallet
+  // was already asking for is shown once answered, with its Disconnect.
+  if (!f.read && f.asked && f.wallet) out.push(walletLine());
+  else if (!f.read && f.asked && f.walletMsg.textContent && !f.walletMsg.querySelector('button') && !sharedOrigin(location)) out.push(h('p', {}, f.walletMsg));
+  if (f.error) {
+    out.push(h('p', { class: 'warn' }, `Funding status unavailable: ${f.error}${/[.!?…]$/.test(f.error) ? '' : '.'} `, refresh()));
+  }
+  clear(f.el);
+  f.el.append(...out);
+}
+
+// ---- Topping up a batch from the reader's wallet (wallet.mjs) ----
+// `app.funding.wallet`: {name, provider, account, balance} once connected; `open`: the batch
+// whose top-up form is shown, `days` its amount; `busy`: the stage of a running top-up;
+// `walletChanged`: an account or chain change during it, handled when it ends;
+// `disconnecting`: a disconnect waiting for the wallet's revoke (the wallet's buttons wait).
+
+function walletLine() {
+  const f = app.funding;
+  const w = f.wallet;
+  // A wallet connects an origin, and keeps it connected: here that is the node's, shared
+  // with every other Swarm site opened through it (docs/explorer-app-plan.md, *Shared
+  // origins*), which could then read the account and ask for transactions as a site the
+  // wallet knows. So no wallet here.
+  if (sharedOrigin(location)) {
+    return h('p', {}, 'Anyone holding xBZZ on Gnosis Chain can top up a batch from their own wallet, but not on this page: its origin is this node\'s, shared with every other Swarm site opened through it, and a wallet connected here would be connected to all of them. ',
+      'Open the explorer through an ENS gateway such as eth.limo, or in Freedom Browser, to top up.');
+  }
+  if (w) {
+    return h('p', {}, `Wallet: ${w.name}, account ${short(w.account, 4)} on Gnosis Chain`,
+      w.balance !== null ? `, ${bzz(w.balance)}.` : '.',
+      ' A top-up is paid by this account in xBZZ: the wallet shows each transaction, and nothing is sent without your confirmation there. Anyone can top up any batch; the xBZZ goes into the batch, to no one. ',
+      h('button', { onclick: guarded(disconnectWallet, f.walletMsg), disabled: !!(f.busy || f.disconnecting) }, f.disconnecting ? 'Disconnecting…' : 'Disconnect'));
+  }
+  return h('p', {}, 'Anyone holding xBZZ on Gnosis Chain can top up a batch from their own wallet (MetaMask, Rabby, Freedom Browser). ',
+    h('button', { onclick: guarded(connectWallet, f.walletMsg) }, 'Connect a wallet'), ' ', f.walletMsg);
+}
+
+// Ends the connection in the wallet where it can, then forgets the wallet here: only then
+// can another connection start, which a late revoke would otherwise end.
+async function disconnectWallet() {
+  const f = app.funding;
+  const w = f.wallet;
+  // Never during a top-up: `walletChanged` is set only while one runs, and its end clears it.
+  if (!w || f.busy || f.disconnecting) return;
+  // Its own flag, not `busy`: only the wallet's buttons wait, and the wallet's own
+  // accountsChanged on the revoke is no change to keep for later.
+  f.disconnecting = true;
+  drawFunding();
+  let done = false;
+  try {
+    done = await disconnect(w.provider);
+  } finally {
+    f.disconnecting = false;
+    if (f.wallet === w) f.wallet = null;
+    dropDisconnectHint();
+    f.walletMsg.textContent = done ? 'Disconnected.' : `Forgotten here. ${LEFT_CONNECTED}`;
+    drawFunding();
+  }
+}
+
+async function connectWallet() {
+  const f = app.funding;
+  f.walletMsg.textContent = 'Looking for a browser wallet…';
+  const found = await findWallets(window);
+  if (f.wallet || f.disconnecting) return; // connected meanwhile, by an earlier click
+  if (!f.read) { // the table went meanwhile: nothing to top up
+    f.walletMsg.textContent = '';
+    return void drawFunding();
+  }
+  if (!found.length) {
+    f.walletMsg.textContent = 'No browser wallet found on this page: install MetaMask or Rabby, or open the explorer in Freedom Browser with its wallet on.';
+    return;
+  }
+  if (found.length > 1) {
+    f.walletMsg.textContent = '';
+    f.walletMsg.append('Which wallet? ', ...found.map((w) => h('button', { onclick: guarded(() => useWallet(w), f.walletMsg) }, w.name)));
+    return;
+  }
+  await useWallet(found[0]);
+}
+
+async function useWallet(w) {
+  const f = app.funding;
+  if (f.wallet || f.disconnecting) return; // a click from before a wallet was connected, or during its disconnect
+  // No table (another RPC chosen since): nothing to top up, so not asked. Only a chooser's
+  // click can find it so (connectWallet checks just before its own call), and rpcChoice
+  // clears the chooser when the table goes, so no stale line is left.
+  if (!f.read) return;
+  f.walletMsg.textContent = `Asking ${w.name} for an account on Gnosis Chain…`;
+  const account = await connectAccount(w.provider);
+  // A connect answered while a wallet is connected, or during a disconnect (two windows
+  // open, one answered late), is not used: it would replace the wallet a top-up runs with,
+  // or one being disconnected. Concurrent connects, and what the page says of them, are
+  // for the follow-up that gives this sequence its tests.
+  if (f.wallet || f.disconnecting) return;
+  f.wallet = { ...w, account, balance: null };
+  f.walletMsg.textContent = '';
+  drawFunding(); // shown at once; its balance follows
+  // Another account or chain chosen in the wallet: connect again (after a running top-up).
+  if (!watched.has(w.provider)) {
+    watched.add(w.provider);
+    const changed = (v) => {
+      // During a disconnect (the revoke's own accountsChanged, or any other change): the
+      // wallet is forgotten when it ends, whatever the revoke did, so nothing is lost.
+      if (f.wallet?.provider !== w.provider || f.disconnecting) return;
+      // Our own switch to Gnosis, or the same account again, is no change.
+      if (!walletChanged(v, f.wallet.account)) return;
+      // No account at all ('gone': locked, or the wallet ended the connection) stays so.
+      if (f.busy) return void (f.walletChanged = f.walletChanged === 'gone' || (Array.isArray(v) && !v.length) ? 'gone' : true);
+      forgetChanged(Array.isArray(v) && !v.length);
+      drawFunding();
+    };
+    w.provider.on?.('accountsChanged', changed);
+    w.provider.on?.('chainChanged', changed);
+  }
+  await walletBalance();
+  drawFunding();
+}
+
+const DISCONNECT_HINT = 'Disconnect the wallet below once you are finished: a connected wallet stays connected to this site.';
+
+// Forgets a wallet whose account or chain changed, and says so: `gone`, the wallet gave
+// no account (locked, or it ended the connection). Not revoked here: the reader chose the
+// change, and may still want the site connected.
+function forgetChanged(gone) {
+  const f = app.funding;
+  f.wallet = null;
+  dropDisconnectHint();
+  f.walletMsg.textContent = gone
+    ? 'The wallet gave no account (locked, or it ended the connection): connect again to top up. If it is only locked, it still lists this site as connected.'
+    : `The wallet changed account or chain: connect again to top up. ${LEFT_CONNECTED}`;
+}
+
+// Once no wallet is connected here, a top-up's message no longer points to its Disconnect.
+function dropDisconnectHint() {
+  const f = app.funding;
+  const cut = (t) => (typeof t === 'string' ? t.replace(` ${DISCONNECT_HINT}`, '') : t);
+  f.topMsg = cut(f.topMsg);
+  if (f.mined) f.mined.msg = cut(f.mined.msg);
+}
+
+// The providers whose account and chain changes are listened to (once each).
+const watched = new WeakSet();
+
+async function walletBalance() {
+  const w = app.funding.wallet;
+  if (!w) return;
+  try {
+    w.balance = (await tokenState(w.provider, app.config.funding.contract, w.account)).balance;
+  } catch {
+    w.balance = null; // shown without it; a top-up reads it again
+  }
+}
+
+function openTopUp(r) {
+  const f = app.funding;
+  f.open = f.open === r.id ? null : r.id;
+  // Default: up to the target, else a week.
+  f.days = r.days < TARGET_DAYS ? Math.max(1, Math.ceil(TARGET_DAYS - r.days)) : 7;
+  f.topMsg = '';
+  f.topErr = false;
+  drawFunding();
+}
+
+function topUpRow(r) {
+  const f = app.funding;
+  const price = f.read.price;
+  const cost = h('span', {});
+  const show = () => {
+    try {
+      const { total } = topUpAmount(r, price, Number(f.days));
+      cost.textContent = ` days: ${bzz(total)} at today's price, then about ${(r.days + Number(f.days)).toFixed(1)} days left.`;
+    } catch {
+      cost.textContent = ' days: enter a number of days.';
+    }
+  };
+  // Fixed while a top-up runs, so the row shows what the transaction carries.
+  const input = h('input', { type: 'number', min: 1, step: 1, value: f.days, size: 5, disabled: !!f.busy, 'aria-label': 'Days to add', oninput: (e) => { f.days = e.target.value; show(); } });
+  show();
+  const msg = h('span', { class: f.topErr ? 'warn' : null }, f.busy ?? f.topMsg ?? '');
+  const go = async () => {
+    if (f.busy || f.disconnecting || !f.wallet) return;
+    let mined; // the top-up's block, once it is in one (null: the receipt named none)
+    let done = null; // this top-up's message, while no later one replaced it
+    let reread = false; // the top-up may be out, or the read is out of date (else no read)
+    f.topErr = false;
+    f.topMsg = '';
+    f.busy = 'Starting…';
+    drawFunding();
+    try {
+      const { perChunk, total } = topUpAmount(r, price, Number(f.days));
+      const { hash, block } = await topUp(f.wallet.provider, { contract: app.config.funding.contract, account: f.wallet.account, id: r.id, perChunk, total, depth: r.depth, price },
+        { step: (t) => { f.busy = t; drawFunding(); } });
+      mined = block;
+      // The read is a few blocks behind the head: give the RPC it uses a few seconds to get
+      // there (the wallet's node stands in for it; the read below says whether it did).
+      f.busy = 'In a block. Waiting a few seconds until the batches can be read with it…';
+      drawFunding();
+      if (block !== null) await waitForBlock(f.wallet.provider, block);
+      f.topMsg = done = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you! ${DISCONNECT_HINT}`;
+    } catch (e) {
+      // `stale`: the batch or the price moved since the read, which is read again for the next try.
+      reread = mined !== undefined || (e?.name === 'Sent' && e.what === 'the top-up') || e?.stale === true;
+      f.topErr = true;
+      f.topMsg = topUpFailure(e);
+    } finally {
+      f.busy = null;
+      if (f.walletChanged) {
+        forgetChanged(f.walletChanged === 'gone');
+        f.walletChanged = false;
+      }
+      // With no await in between: `f.mined` is the message as shown (f.topMsg, without the
+      // hint if the wallet was forgotten), and the read started next supersedes every older
+      // one at once (its generation is raised before its first await), so no older read
+      // decides the hint; later reads may change it (refreshFunding); a disconnect
+      // meanwhile cuts both alike (dropDisconnectHint).
+      if (done !== null) f.mined = { block: mined, msg: f.topMsg }; // see refreshFunding
+      // The read also after a failure once the top-up may be out: a replaced transaction may
+      // have gone through. A try that sent no top-up (a failed check, a cancel, a failed
+      // dry run) changed no batch, and asks the RPC nothing more, unless the check found the
+      // read out of date.
+      const read = done !== null || reread ? refreshFunding() : null;
+      await walletBalance();
+      drawFunding();
+      await read;
+    }
+  };
+  return h('tr', { class: 'topup' }, h('td', { colspan: 9 },
+    'Add ', input, cost, ' ',
+    f.wallet ? h('button', { onclick: go, disabled: !!(f.busy || f.disconnecting) }, `Top up ${r.dataset}`) : 'Connect a wallet below to top up.',
+    ' ', msg));
 }
 
 // The settings' trust anchor section: the checkpoint in use and where it came from, and a
@@ -1028,6 +1405,7 @@ const pages = {
               e.target.replaceWith(ok ? 'The browser will keep it.' : 'The browser did not agree to keep it; it may evict it when space runs short.');
             }) }, 'Ask the browser to keep it'))
           : null,
+      ...fundingSettings(),
     ];
   },
   notfound(r) {

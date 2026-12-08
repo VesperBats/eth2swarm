@@ -57,6 +57,29 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 - **Balance** from state1 (`owners.state1`, an address or `{owner, nibble}` for a part):
   the account at the base's block, proved against that block's verified header; an
   address outside the part, or a state not readable yet, is said so.
+- **Batch funding in the settings** (2026-12-08, at the owner's request, the first step of
+  [explorer-funding.md](explorer-funding.md)): for each postage
+  batch the config's `funding.batches` lists (`[{dataset, batch}]`; `contract` and `rpc`
+  optional, `rpc` https URLs or http on this machine, without credentials), the settings read `lastPrice()`, `currentTotalOutPayment()` and `batches(id)`, all at one block two behind the head, from Swarm's PostageStamp
+  contract on Gnosis Chain (`0x45a1…6293`) through a public Gnosis RPC
+  (`rpc.gnosischain.com`, then `gnosis-rpc.publicnode.com`) or the visitor's own (Myotis on
+  localhost, any https RPC) once the visitor chose one, then at most once in 10 minutes in
+  that session; no RPC is contacted unasked (the owner, 2026-12-08, decision 8 of the plan). Per batch: days left at today's price, the worst case if the price
+  rises as fast as the oracle allows (+0.080 % a 152-block round), the cost of a day and the
+  top-up to 30 days; under 7 days a row is marked for a top-up, under 2 urgent, and an
+  expired batch is named apart (a top-up cannot bring it back). The page names the public RPCs
+  next to their button (they see the visitor's IP address), and says that the light client
+  cannot check these numbers. **Top up from a wallet** (the owner's request the same day):
+  a browser wallet found through EIP-6963 or `window.ethereum` (MetaMask, Rabby, Freedom
+  Browser) is switched to Gnosis Chain; per batch the reader picks the days to add, and the
+  app first checks what the contract would refuse (too little xBZZ, a paused contract, an
+  expired batch, a balance under the one-day floor), then sets the allowance to exactly the
+  top-up where it falls short, tries `topUp` as an `eth_call` and only then sends it; the
+  wallet shows and signs every transaction. No wallet is offered under `/bzz/`, `/v1/bzz/` included (*Shared
+  origins* of the plan): a wallet connects an origin, and that one is every Swarm site's of
+  the node. Not yet: WalletConnect (a project ID and a
+  relay), the banner, the funding record on a feed (the list is in the release's config
+  until then), donations spread over several batches.
 - **Freedom's connection** (2026-12-06, PR 110, after the read budget stalled the app on
   mainnet): the app reads whether the origin is connected (`swarm_getCapabilities`) and
   paces to that budget; when the budget is spent, and in the settings, a button asks
@@ -99,8 +122,10 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/src/cache.mjs` | What the worker read, kept between the readers and the source: a SOC one of the release's owners signed, a file-tree chunk or a file that checks against its address, never a miss. 100 MB in IndexedDB (a database of its own, least recently used out first) with 24 MB in memory in front; memory alone under `/bzz/`. The readers check every answer again, so a kept one costs no trust (the plan's *Caching in IndexedDB*: one LRU in place of its earlier `headers`, `summaries`, `files`, `index` and `heads` stores, owner's decision, 2026-12-07, PR 113). Reads of one address made together share one request. |
 | `explorer/wasm` | A link to `crates/wasm/js`, so the modules import `../wasm/…` in the repository as on the site. |
 | `explorer/src/config.mjs` | Checks the trust config's shape. |
+| `explorer/src/funding.mjs` | The settings' batch funding: the config's `funding` list, `eth_call`s of PostageStamp on Gnosis Chain through the RPC the visitor chose, their own or the release's public ones in turn (unverified, and said so), and the days left, worst case, cost a day and top-up per batch. Never signs or sends a transaction. |
+| `explorer/src/wallet.mjs` | Topping up a batch from the reader's browser wallet: EIP-6963 or `window.ethereum`, the switch to Gnosis Chain, an exact approval, a dry run, then `topUp`, after checking first what the contract would refuse; the wallet signs every transaction. The provider comes in as an argument, tested with a fake. |
 | `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept, a read in flight shared), across dataset segments; the head blocks above the newest finalized one (tip headers kept by hash); the address page's claims and their checks; an account's balance from state1. |
-| `explorer/src/format.mjs` | EIP-55 addresses, ETH and gwei amounts, counts, ages; role names and the address page's verdicts; which failures are a user checkpoint's own. |
+| `explorer/src/format.mjs` | EIP-55 addresses, ETH and gwei amounts, counts, ages; role names and the address page's verdicts; which failures are a user checkpoint's own; text from outside shown as data (`shownAsData`, `plain`, `cut`). |
 | `explorer/src/keep.mjs` | "Use and keep" in the settings: starts from a checkpoint and keeps it in this browser only once the light client started from it; a refused one is not used, another failure leaves it for the session. At start, `checkKept` removes a kept checkpoint that is broken (past the bound, or a bootstrap that does not match); one whose bootstrap this node did not return stays kept, and the visit goes on from the shipped anchor as a session one (`fallback`, no state stored). Its outside world comes in as arguments, tested with fakes. |
 | `explorer/configs/` | Trust configs of test builds (`E2S_CONFIG`). |
 | `explorer/src/dom.mjs` | A DOM builder that only ever adds text as text. |

@@ -1,14 +1,19 @@
 # Explorer web app: links, reads and verification without a server (plan)
 
 Status: **plan, nothing built** (2026-12-03); the owner took its six decisions on
-2026-12-04 and a seventh on 2026-12-06 (*Owner decisions*). Part of the
+2026-12-04, a seventh on 2026-12-06 and an eighth on 2026-12-08 (*Owner decisions*). Part of the
 [explorer plan](explorer-follower-plan.md), milestones M7 (wasm verifier) and M8 (web
 app). Figures are estimates unless marked *measured*.
 
 The explorer is a static site on Swarm. Nothing answers its requests but Bee nodes: the
 page computes every Swarm address it reads from the URL, the clock and records it has
 already verified, fetches chunks with bee-js, and checks every byte in a wasm module built
-from Myotis's light-client core and this repository's readers. This document says how a
+from Myotis's light-client core and this repository's readers. One exception, only when
+the visitor asks: the settings' batch funding reads Swarm's postage contract on Gnosis
+Chain through an RPC the visitor chooses (their own, or the release's public ones) and shows
+it marked not verified, and a top-up of a batch goes
+through the visitor's own wallet ([explorer-funding.md](explorer-funding.md); decision 8).
+This document says how a
 URL becomes Swarm reads, how each read is tied back to the `lc1` trust anchor, and what the
 datasets do not cover yet.
 
@@ -74,8 +79,9 @@ app's alone; `http://localhost:1633`, or a gateway's host, serves every Swarm si
 `/bzz/…`, and any of them could read the lookup history from the stores below, plant a
 "verified" header and body, rewrite the trust state, or point the saved data node at itself.
 
-So the app persists only on an origin of its own. When its path starts with `/bzz/`, the
-same test the data-node choice uses, it keeps everything in memory: every visit is a first
+So the app persists only on an origin of its own. When its path has a `bzz/` segment
+(`/bzz/…`, or below a prefix such as Bee's `/v1/bzz/…`, PR 118), it keeps everything in
+memory: every visit is a first
 visit from the HTML anchor, nothing is written to IndexedDB or `localStorage`, and nothing
 is read from them.
 That costs the first-visit sync (up to 13 period updates) on every load, and the cache of
@@ -93,10 +99,11 @@ to proxy `/chunks`). The app chooses its data node in this order:
 2. In Freedom Browser (`window.swarm?.isFreedomBrowser === true`), the browser's own
    node through `window.swarm` (*Freedom Browser*, below), falling back to the steps
    below while it refuses.
-3. The page's own origin, if it was loaded from `…/bzz/<ref>/` (a Bee node or a gateway
-   that serves `/bzz` usually serves `/chunks` and `/bytes` too): one `GET /health` (or a
-   known chunk) decides. A `bzz://` page in Freedom serves neither, so this step does not
-   apply there.
+3. The page's own origin, if it was loaded from `/bzz/<ref>/` or Bee's `/v1/bzz/<ref>/` as
+   written. A load below a proxy's prefix or percent-escaped counts as a shared origin but
+   is not probed (PR 118). A Bee node or a gateway that serves `/bzz` usually serves
+   `/chunks` and `/bytes` too: one `GET /health` (or a known chunk) decides. A `bzz://`
+   page in Freedom serves neither, so this step does not apply there.
 4. The public gateway, `https://api.gateway.ethswarm.org` (bee-js's `SWARM_GATEWAY_URL`).
 
 A test build's trust config may name its data node (`node`, *Trust configuration in the
@@ -523,6 +530,11 @@ An optional `node` (an `http(s)` URL, or a path on the page's origin) names a te
 data node, tried right after an explicit choice (*Which Bee API the app reads from*); a
 release leaves it out.
 
+An optional `funding` lists the release's postage batches whose funding the settings show:
+`{"batches": [{"dataset": "blocks1", "batch": "<batch ID>"}, …]}`, with `rpc` (https Gnosis
+RPCs, http only on this machine) and `contract` (PostageStamp) optional
+([explorer-funding.md](explorer-funding.md); decision 8).
+
 Chain parameters (genesis time, slot length, fork epochs, Capella's period) come from the
 wasm module's chain table, not from the config. A release with a fresh anchor is a new
 manifest and a new ENS contenthash, so a transaction by the name's owner at least every 13
@@ -563,7 +575,9 @@ transaction pages of the same block share the cached body and receipts.
 
 - **Main thread:** routing, rendering, the settings panel, the Local Network Access
   prompt, `navigator.storage.persist()`, and in Freedom Browser the `window.swarm`
-  transport the worker's queue calls (*Freedom Browser*).
+  transport the worker's queue calls (*Freedom Browser*). In the settings, on the
+  visitor's request, the batch funding's reads of Gnosis Chain (`funding.mjs`, answers
+  capped at 4 KB) and a top-up through the visitor's wallet (`wallet.mjs`).
 - **One Web Worker:** the reads (`/chunks`, `/bytes`, or Freedom's `window.swarm`
   through the main thread), a request queue with at most 16 in flight (in Freedom, as many
   as its read budget allows) and a byte budget: each response is read as a stream and dropped once
@@ -754,6 +768,17 @@ exists, and a clock slot more than 8 epochs past the newest finality record driv
    forwards `/chunks` and `/bytes` only (*Which Bee API the app reads from*); a checkpoint
    set in the settings may be kept in the browser (*Routes*, *The light client*,
    *Caching in IndexedDB*). *Decided 2026-12-06 (owner), PR 106.*
+8. **Batch funding in the settings** ([explorer-funding.md](explorer-funding.md)): the
+   settings show how long each of the release's postage batches is paid for, and a visitor
+   can top one up from their own wallet. *Asked for by the owner 2026-12-08 in the project
+   thread (the display "first in the settings", then the top-up from MetaMask or Freedom
+   Browser).* *Decided 2026-12-08 (owner), PR 118:* (a) the batch list stays in the
+   release's config for now, with no funding feed, so a new or replaced batch needs a
+   release ("if it trips us up, we fix it").
+   (b) No RPC is contacted unasked, and the visitor can name their own Gnosis RPC
+   (Myotis on localhost, for example): the funding is read only once the visitor chose an
+   RPC, theirs or the release's public ones, then at most once in 10 minutes in that
+   session.
 
 ## Sources
 

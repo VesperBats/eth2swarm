@@ -10,15 +10,29 @@ export const LOCAL_NODE = 'http://localhost:1633';
 
 /**
  * Whether the page shares its origin with every other Swarm site of its node: loaded from
- * `…/bzz/<ref>/`. Then the app keeps nothing in the browser (*Shared origins*).
+ * `…/bzz/<ref>/`, at the root or below a prefix (Bee serves every route under `/v1` too;
+ * a proxy may add its own). The app routes by hash and has no paths of its own, so a
+ * `bzz` segment in the path is always the server's. Then the app keeps nothing in the
+ * browser and offers no wallet (*Shared origins*).
  */
 export function sharedOrigin(location) {
-  return String(location?.pathname ?? '').startsWith('/bzz/');
+  return /(^|\/)bzz\//.test(routedPath(location));
+}
+
+// The page's path as a server routes it: each escape of an ASCII character decoded on its
+// own (`/%62zz/<ref>/` and `/bzz%2F<ref>/` are `/bzz/` there), never throwing on one that
+// is no UTF-8; the others stay as they are (no `bzz` or `/` hides in them).
+function routedPath(location) {
+  return String(location?.pathname ?? '').replace(/%([0-7][0-9a-f])/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
 }
 
 /** The Bee API the page itself came from, if it was loaded through `/bzz/` over http(s). */
 export function pageNode(location) {
-  if (!sharedOrigin(location)) return null;
+  // At the root or under Bee's own `/v1`: below a proxy's prefix the Bee API is not at
+  // the bare origin.
+  // The raw path: the decoded one counts for `sharedOrigin`, where taking too much is the
+  // safe side, but a node is probed here only where its route is plain.
+  if (!/^\/(v1\/)?bzz\//.test(String(location?.pathname ?? ''))) return null;
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return null;
   return location.origin;
 }
