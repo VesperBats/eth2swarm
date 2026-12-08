@@ -21,7 +21,8 @@ export function sharedOrigin(location) {
 
 /** The Bee API the page itself came from, if it was loaded through `/bzz/` over http(s). */
 export function pageNode(location) {
-  if (!sharedOrigin(location)) return null;
+  // At the root only: below a prefix (a proxy's), the Bee API is not at the bare origin.
+  if (!String(location?.pathname ?? '').startsWith('/bzz/')) return null;
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return null;
   return location.origin;
 }

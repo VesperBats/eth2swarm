@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 import { parseRoute, href, classifySearch, parseAnchor } from '../src/routes.mjs';
 import { parseConfig } from '../src/config.mjs';
-import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, GATEWAY } from '../src/node.mjs';
+import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, pageNode, GATEWAY } from '../src/node.mjs';
 import { ReadQueue, readCapped, TooLarge, CAP } from '../src/queue.mjs';
 import { httpSource, freedomSource, NodeError, RateLimited, Unavailable } from '../src/transport.mjs';
 import { connectFreedom, freedomCaller, freedomConnected, serveFreedom } from '../src/freedom.mjs';
@@ -117,6 +117,7 @@ test('which node the app reads from', () => {
   assert.equal(sharedOrigin(bzz), true);
   for (const p of ['/v1/bzz/abc/', '/gw/bzz/abc/index.html']) assert.equal(sharedOrigin({ ...bzz, pathname: p }), true, p);
   for (const p of ['/', '/index.html', '/bzzz/abc/', '/abzz/x/']) assert.equal(sharedOrigin({ ...bzz, pathname: p }), false, p);
+  assert.equal(pageNode({ ...bzz, pathname: '/gw/bzz/abc/' }), null); // the node's API is not at a proxy's bare origin
 
   const own = nodeCandidates({ location: bzz });
   assert.deepEqual(own.map((c) => [c.url, c.probe]), [['http://localhost:1633', true], [GATEWAY, false]]);

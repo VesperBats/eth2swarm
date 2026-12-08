@@ -230,11 +230,12 @@ test('a dry run refused right after the approval is tried once more', async () =
 });
 
 test('a chain switch declined after the account was given undoes the connection where it can', async () => {
-  for (const [revoke, said] of [[true, /not connected to this site/], [false, /may still list this site as connected/]]) {
+  for (const [revoke, said, before] of [[true, /not connected to this site/, []], [false, /may still list this site as connected/, []], [true, /stays connected to this site, as it was before/, [ACCOUNT]]]) {
     const log = [];
     const provider = {
       async request({ method }) {
         log.push(method);
+        if (method === 'eth_accounts') return before;
         if (method === 'eth_requestAccounts') return [ACCOUNT];
         if (method === 'eth_chainId') return '0x1';
         if (method === 'wallet_switchEthereumChain') throw Object.assign(new Error('User rejected the request.'), { code: 4001 });
@@ -243,7 +244,7 @@ test('a chain switch declined after the account was given undoes the connection 
       },
     };
     await assert.rejects(connect(provider), (e) => e.code === 4001 && /^User rejected the request\. /.test(e.message) && said.test(e.message));
-    assert.ok(log.includes('wallet_revokePermissions'));
+    assert.equal(log.includes('wallet_revokePermissions'), before.length === 0);
   }
 });
 

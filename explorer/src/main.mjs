@@ -684,8 +684,8 @@ async function useWallet(w) {
       if (f.wallet?.provider !== w.provider || f.disconnecting) return;
       // Our own switch to Gnosis, or the same account again, is no change.
       if (!walletChanged(v, f.wallet.account)) return;
-      if (f.busy) return void (f.walletChanged = true);
-      forgetChanged();
+      if (f.busy) return void (f.walletChanged = Array.isArray(v) && !v.length ? 'gone' : true);
+      forgetChanged(Array.isArray(v) && !v.length);
       drawFunding();
     };
     w.provider.on?.('accountsChanged', changed);
@@ -695,11 +695,16 @@ async function useWallet(w) {
   drawFunding();
 }
 
-// Forgets a wallet whose account or chain changed (nothing revoked), and says so.
-function forgetChanged() {
+const DISCONNECT_HINT = 'Disconnect the wallet below once you are finished: a connected wallet stays connected to this site.';
+
+// Forgets a wallet whose account or chain changed, and says so: `gone`, the wallet ended
+// the connection itself (no accounts); else nothing was revoked. Not revoked here: the
+// reader chose the change, and may still want the site connected.
+function forgetChanged(gone) {
   const f = app.funding;
   f.wallet = null;
-  f.walletMsg.textContent = `The wallet changed account or chain: connect again to top up. ${LEFT_CONNECTED}`;
+  f.walletMsg.textContent = gone ? 'The wallet disconnected this site.'
+    : `The wallet changed account or chain: connect again to top up. ${LEFT_CONNECTED}`;
 }
 
 // The providers whose account and chain changes are listened to (once each).
@@ -758,15 +763,17 @@ function topUpRow(r) {
       f.busy = 'In a block. Waiting a few seconds until the batches can be read with it…';
       drawFunding();
       if (block !== null) await waitForBlock(f.wallet.provider, block);
-      f.topMsg = done = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you! Disconnect the wallet below once you are finished: a connected wallet stays connected to this site.`;
+      f.topMsg = done = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you! ${DISCONNECT_HINT}`;
     } catch (e) {
       f.topErr = true;
       f.topMsg = topUpFailure(e);
     } finally {
       f.busy = null;
       if (f.walletChanged) {
+        forgetChanged(f.walletChanged === 'gone');
         f.walletChanged = false;
-        forgetChanged();
+        // No Disconnect button below any more: the hint goes.
+        if (done !== null) f.topMsg = done = done.replace(` ${DISCONNECT_HINT}`, '');
       }
       drawFunding();
       await walletBalance();

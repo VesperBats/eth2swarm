@@ -92,15 +92,25 @@ export function walletChanged(v, account) {
 
 /** Asks the wallet for an account and switches it to Gnosis Chain (adding the chain if it does not know it). The account, lowercase. */
 export async function connect(provider) {
-  const accounts = await provider.request({ method: 'eth_requestAccounts' });
-  if (!Array.isArray(accounts) || !/^0x[0-9a-fA-F]{40}$/.test(accounts[0] ?? '')) throw new Error('the wallet gave no account');
+  // Whether this site was connected before: then a failure below leaves it so.
+  let before = false;
   try {
+    const a = await ask(provider, { method: 'eth_accounts' }, 10000);
+    before = Array.isArray(a) && a.length > 0;
+  } catch {
+    // not known: taken as not connected
+  }
+  const accounts = await provider.request({ method: 'eth_requestAccounts' });
+  try {
+    if (!Array.isArray(accounts) || !/^0x[0-9a-fA-F]{40}$/.test(accounts[0] ?? '')) throw new Error('the wallet gave no account');
     await toGnosis(provider);
   } catch (e) {
-    // The wallet connected this site already: undo that where it can, and say so where not.
-    const undone = await disconnect(provider);
-    const why = String(e?.message ?? e).replace(/[.\s]+$/, '');
-    throw Object.assign(new Error(`${why}. ${undone ? 'The wallet is not connected to this site.' : LEFT_CONNECTED}`), { code: e?.code });
+    // The wallet connected this site for this try: undo that where it can, and say so
+    // where not. A connection from before stays, as the reader made it.
+    const why = String(e?.message ?? '').replace(/[.\s]+$/, '') || (e?.code != null ? `error ${e.code}` : 'the wallet refused');
+    const after = before ? 'The wallet stays connected to this site, as it was before.'
+      : (await disconnect(provider)) ? 'The wallet is not connected to this site.' : LEFT_CONNECTED;
+    throw Object.assign(new Error(`${why}. ${after}`), { code: e?.code });
   }
   return accounts[0].toLowerCase();
 }
