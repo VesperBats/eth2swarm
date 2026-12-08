@@ -473,7 +473,9 @@ test('a -32000 relaying a revert in other words beside a node failure\'s code is
   assert.equal(shownAsData('a\ufe0e\u200cb a\u200c\u200db'), 'a\ufe0e b a\u200c b');
   // Cut on purpose (each kept pair is room for hidden bits): Mongolian's selector then joiner.
   assert.equal(shownAsData('a\u180b\u200db'), 'a\u180b b');
+  // Cut on purpose: an emoji's pair on a character that already has 7 marks, a flag's tags.
   assert.equal(shownAsData('a' + '\u0301'.repeat(7) + '\ufe0f\u200d\u{1F525}'), 'a' + '\u0301'.repeat(7) + '\ufe0f \u{1F525}');
+  assert.equal(shownAsData('\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} x'), '\u{1F3F4}' + ' '.repeat(7) + 'x');
   assert.equal(shownAsData('x' + '\u200d\ufe0f'.repeat(50)), 'x\u200d ');
   assert.equal(shownAsData('a' + ('\u0301'.repeat(8) + '\u200c').repeat(30)), 'a' + '\u0301'.repeat(8) + ' ');
   assert.equal(shownAsData('\u2764\ufe0f\u200d\u{1F525}'), '\u2764\ufe0f\u200d\u{1F525}');

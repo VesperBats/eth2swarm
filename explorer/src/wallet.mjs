@@ -254,11 +254,11 @@ const POSTAGE_ERRORS = {
 // selectors and joiners keeps its first, or an emoji's U+FE0F then U+200D (UTS #51); the
 // rest of the run becomes a space, as a run can carry hidden text. Cut on purpose, as
 // every kept pair is room for hidden bits: the other sequences scripts write (Mongolian's
-// variation selector then U+200D, U+200C then U+200D, Arabic's U+200D U+200C U+200D), the
-// tags of a subdivision flag (a flag of England shows as a black one and spaces), and the joiner of an
-// emoji's pair on a character that already has 7 marks. This is no filter for every way
-// text can hide bits (a joiner or a selector after each letter): the text is only shown, as
-// text, never acted on.
+// variation selector then U+200D, U+200C then U+200D, Arabic's U+200D U+200C U+200D),
+// the tags of a subdivision flag (a flag of England shows as a black one and spaces), and
+// the joiner of an emoji's pair on a character that already has 7 marks. This is no filter
+// for every way text can hide bits (a joiner or a selector after each letter): the text is
+// only shown, as text, never acted on.
 const NUMBER_MARKS = '\\u0600-\\u0605\\u0890\\u0891\\u06dd\\u070f\\u08e2\\u{110BD}\\u{110CD}';
 const SELECTORS = '\\ufe00-\\ufe0f\\u180b-\\u180d\\u180f\\u{E0100}-\\u{E01EF}';
 const PAIR = '\\ufe0f\\u200d';
