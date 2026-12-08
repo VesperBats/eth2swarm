@@ -68,10 +68,10 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
     const d = e?.detail;
     if (!d?.provider?.request || seen.has(d.info?.uuid ?? d.provider)) return;
     seen.add(d.info?.uuid ?? d.provider);
-    // The wallet's words, as data (trimmed before the cut, so spaces use none of it); a name
-    // with nothing visible left reads as any wallet.
-    const name = cut(plain(String(d.info?.name ?? '')).trim(), 40);
-    found.push({ name: /[^\s\p{M}\u200c\u200d\ufe00-\ufe0f\u180b-\u180f]/u.test(name) ? name : 'Browser wallet', provider: d.provider });
+    // The wallet's words, as data, with runs of spaces made one before the cut; a name
+    // without a letter or digit (the Hangul fillers count as none) reads as any wallet.
+    const name = cut(plain(String(d.info?.name ?? '').slice(0, 400)).replace(/\s+/g, ' ').trim(), 40);
+    found.push({ name: /[\p{L}\p{N}]/u.test(name.replace(/[\u115f\u1160\u3164\uffa0]/g, '')) ? name : 'Browser wallet', provider: d.provider });
   };
   win.addEventListener('eip6963:announceProvider', on);
   win.dispatchEvent(new win.Event('eip6963:requestProvider'));
