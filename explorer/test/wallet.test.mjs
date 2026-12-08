@@ -353,8 +353,8 @@ test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decod
     Object.assign(new Error('limit exceeded'), { code: -32005, data: '0xdeadbeef' }),
     Object.assign(new Error('limit exceeded'), { code: -32005, data: { data: '0x4e487b71' } }),
     Object.assign(new Error('request timed out'), { code: -32603, data: '0x' + 'ab'.repeat(36) }),
-    ...['rate limiting in effect', 'connect ETIMEDOUT', 'TimeoutError', 'timeouts'].map((m) => Object.assign(new Error(m), { code: -32603, data: '0x12345678' })),
-    Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { message: 'upstream error', data: '0xabcdef01' } }),
+    ...['rate limiting in effect', 'connect ETIMEDOUT', 'ESOCKETTIMEDOUT', 'TimeoutError', 'RequestTimeout', 'timeouts', 'request timed-out'].map((m) => Object.assign(new Error(m), { code: -32603, data: '0x12345678' })),
+    Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { message: 'rate limited upstream', data: '0xabcdef01' } }),
   ]) {
     const w = failing(err, 1);
     const sleeps = [];
@@ -368,6 +368,8 @@ test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decod
     Object.assign(new Error('VM execution error: timeout'), { code: -32015, data: '0x08c379a0aabbccdd' }),
     Object.assign(new Error('Internal JSON-RPC error: rate limited by contract'), { code: -32603, data: encode('rate limited') }),
     Object.assign(new Error('batch lifetime out of range'), { code: -32603, data: '0x1234abcd' }),
+    ...['time outside window', 'first-rate limit order', 'limitations apply'].map((m) => Object.assign(new Error(m), { code: -32603, data: '0x1234abcd' })),
+    Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { message: 'batch lifetime out of range', data: '0x1234abcd' } }),
   ]) {
     const w = failing(err, 9);
     await assert.rejects(topUp(w.provider, args, { sleep: async () => {} }), /would refuse/);
