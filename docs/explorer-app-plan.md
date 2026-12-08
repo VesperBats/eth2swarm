@@ -102,8 +102,8 @@ to proxy `/chunks`). The app chooses its data node in this order:
 3. The page's own origin, if it was loaded from `/bzz/<ref>/` or Bee's `/v1/bzz/<ref>/` as
    written. A load below a proxy's prefix or percent-escaped counts as a shared origin but
    is not probed (PR 118). A Bee node or a gateway that serves `/bzz` usually serves
-   `/chunks` and `/bytes` too: one `GET /health` (or a known chunk) decides. A `bzz://` page in Freedom serves neither, so this step does not
-   apply there.
+   `/chunks` and `/bytes` too: one `GET /health` (or a known chunk) decides. A `bzz://`
+   page in Freedom serves neither, so this step does not apply there.
 4. The public gateway, `https://api.gateway.ethswarm.org` (bee-js's `SWARM_GATEWAY_URL`).
 
 A test build's trust config may name its data node (`node`, *Trust configuration in the
