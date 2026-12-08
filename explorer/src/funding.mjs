@@ -132,11 +132,11 @@ async function rpcCall(fetchFn, url, method, params, signal) {
 /**
  * Reads the price and every batch of `funding` (`parseFunding`) through the first of its
  * RPCs that answers all of them, every call at one block, so the figures agree with each
- * other. Returns `{rpc, block, price, batches: [{dataset, id, exists, depth, immutable,
+ * other (`block`; null when read at `latest`, see below). Returns `{rpc, block, price, batches: [{dataset, id, exists, depth, immutable,
  * remaining}], at}` (`price` and `remaining` in PLUR per chunk, per block and in all; `at`
  * the time of the read in ms). Throws, naming each RPC's failure, when none answers.
  */
-export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(globalThis), now = Date.now, timeoutMs = 15000, origin = null } = {}) {
+export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(globalThis), now = Date.now, timeoutMs = 15000, origin = null, latest = false } = {}) {
   const errors = [];
   for (const url of funding.rpc) {
     const ac = new AbortController();
@@ -148,22 +148,27 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
       if (typeof chain !== 'string' || !/^0x[0-9a-fA-F]{1,16}$/.test(chain)) throw new Error('no chain ID');
       if (parseInt(chain, 16) !== GNOSIS_CHAIN_ID) throw new Error(`it is chain ${parseInt(chain, 16)}, not Gnosis Chain (${GNOSIS_CHAIN_ID})`);
       if (typeof head !== 'string' || !/^0x[0-9a-fA-F]{1,16}$/.test(head)) throw new Error('no block number');
-      // A few blocks back (10 s), so a load-balanced RPC's other nodes have it too. A node
-      // that refuses a numbered block (one that answers `eth_call` at `latest` only, such as
-      // a light client) is asked the round again at `latest`: its figures then come from
-      // blocks at most one apart, which moves a balance by a block's rent.
-      let block = '0x' + Math.max(0, parseInt(head, 16) - 2).toString(16);
+      // A few blocks back (10 s), so a load-balanced RPC's other nodes have it too. With
+      // `latest` (the visitor's own node, one node), an RPC error on that round is asked
+      // again at `latest`, for a node that answers `eth_call` there only (a light client):
+      // its figures may then come from different blocks near the head, and the read names
+      // no block (`block` null), as it cannot say which. The first round's calls still
+      // running are aborted first.
+      const pinned = '0x' + Math.max(0, parseInt(head, 16) - 2).toString(16);
       const round = (at) => {
-        const call = (data) => rpcCall(fetchFn, url, 'eth_call', [{ to: funding.contract, data }, at], ac.signal);
-        return Promise.all([call(LAST_PRICE), call(TOTAL_OUT), ...funding.batches.map((b) => call(BATCHES + b.id))]);
+        const own = new AbortController();
+        const signal = AbortSignal.any ? AbortSignal.any([ac.signal, own.signal]) : ac.signal; // older browsers: the round's own timer only
+        const call = (data) => rpcCall(fetchFn, url, 'eth_call', [{ to: funding.contract, data }, at], signal);
+        return Promise.all([call(LAST_PRICE), call(TOTAL_OUT), ...funding.batches.map((b) => call(BATCHES + b.id))]).finally(() => own.abort());
       };
+      let block = parseInt(pinned, 16);
       let answers;
       try {
-        answers = await round(block);
+        answers = await round(pinned);
       } catch (e) {
-        if (!e?.rpcError) throw e;
+        if (!latest || !e?.rpcError) throw e;
         answers = await round('latest');
-        block = head; // the read is at the head or past it
+        block = null;
       }
       const [price, paid, ...stored] = answers;
       const p = words(price, 1)[0];
@@ -178,7 +183,7 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
         if (depth > 64n) throw new Error(`batch ${b.id}: depth ${depth}`);
         return { ...b, exists: true, depth: Number(depth), immutable: immutable === 1n, remaining: normalised > out ? normalised - out : 0n };
       });
-      return { rpc: url, block: parseInt(block, 16), price: p, batches, at: now() };
+      return { rpc: url, block, price: p, batches, at: now() };
     } catch (e) {
       // A fetch that fails outright ("Failed to fetch") is a node that is not there or does
       // not allow this page's origin: say which origin it must allow. (An http RPC is one on

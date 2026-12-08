@@ -236,9 +236,10 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
           // ask again
         }
         if (now !== null && now >= total) break;
-        // Only the allowance from before is worth waiting for (the wallet's node may be
-        // behind); another one is the approval as mined, an amount changed in the wallet.
-        if ((now !== null && now !== allowance) || Date.now() > end) {
+        // Any value short of the total is waited for, up to the bound: a node behind, or an
+        // earlier approval still pending that lands before this one, shows another value
+        // than the one from before as well as an amount changed in the wallet does.
+        if (Date.now() > end) {
           throw new Error(now === null
             ? 'the allowance could not be read after the approval: read the batches again and try again in a minute'
             // The old allowance still: the wallet's node is behind, or the reader set that

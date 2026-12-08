@@ -48,7 +48,8 @@ function parseSegments(k, list) {
  * that is a path (`/swarm`) is on the page's own origin, resolved against `base` (the
  * page's URL): a demo behind a proxy that serves the app and the node's reads together.
  * `funding`, optional: the release's postage batches whose funding the settings show
- * (`parseFunding` in funding.mjs), or null.
+ * (`parseFunding` in funding.mjs), or null; a list that does not parse is no throw but
+ * `funding` null and `fundingError` its reason (null otherwise), shown in the settings.
  * Throws on anything else.
  */
 export function parseConfig(text, base = globalThis.location?.href) {

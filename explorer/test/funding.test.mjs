@@ -49,6 +49,10 @@ test('every shipped config parses, its funding list included', () => {
     assert.equal(c.fundingError, null, n);
   }
   assert.equal(parseConfig(readFileSync(new URL('mainnet.json', dir), 'utf8')).funding.batches.length, 7);
+  // And the one in index.html, which a build without E2S_CONFIG ships.
+  const page = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const m = page.match(/<script type="application\/json" id="e2s-config">([\s\S]*?)<\/script>/);
+  assert.equal(parseConfig(m[1]).fundingError, null);
 });
 
 // A fake RPC: `price`, `out` (currentTotalOutPayment) and `batches` by ID: {depth,
@@ -159,7 +163,8 @@ test('an RPC on another chain is named so, and a fetch that fails names the orig
 test('a node that answers eth_call at latest only is asked the round again there', async () => {
   const funding = parseFunding({ batches: [{ dataset: 'head', batch: ID('1') }], rpc: ['http://localhost:8545'] });
   const { fetchFn } = fakeRpc({ price: 10n, batches: { [ID('1')]: { depth: 20, remaining: 10n ** 9n } }, latestOnly: true });
-  const r = await readFunding(funding, { fetchFn });
+  await assert.rejects(readFunding(funding, { fetchFn }), /historical state/); // a public RPC's round is not asked twice
+  const r = await readFunding(funding, { fetchFn, latest: true });
   assert.equal(r.batches[0].exists, true);
-  assert.equal(r.block, 0x2f61ce4); // the head: the read is there or past it
+  assert.equal(r.block, null); // read at latest: no block it could name
 });

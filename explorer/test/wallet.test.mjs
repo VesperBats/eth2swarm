@@ -188,7 +188,7 @@ test('after the approval the allowance is read until it shows the total; an amou
   assert.equal(lagging.log.filter((l) => l.startsWith(`eth_call ${TOKEN} 0xdd62ed3e`)).length, 4); // before, twice behind, then the total
   const edited = fakeWallet({ balance: total, chain: '0x64', approveAs: total / 2n });
   let err;
-  await assert.rejects(topUp(edited.provider, args, { sleep: async () => { throw new Error('waited'); } }), (e) => { err = e; return e.approved === true && e.allowance === total / 2n && /the allowance is 0\.\d+ xBZZ after the approval, the top-up takes/.test(e.message); });
+  await assert.rejects(topUp(edited.provider, args, { sleep: async () => {}, timeoutMs: -1 }), (e) => { err = e; return e.approved === true && e.allowance === total / 2n && /the allowance is 0\.\d+ xBZZ after the approval, the top-up takes/.test(e.message); });
   assert.equal(edited.log.filter((l) => l.startsWith('eth_sendTransaction')).length, 1);
   assert.match(topUpFailure(err), /take up to 0\.\d+ xBZZ from this account, and nothing more\.$/);
 });

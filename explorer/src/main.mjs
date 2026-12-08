@@ -504,7 +504,7 @@ async function refreshFunding() {
   f.error = null;
   drawFunding();
   try {
-    const read = await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) }, { origin: location.origin });
+    const read = await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) }, { origin: location.origin, latest: !!f.rpc });
     if (gen === f.gen) f.read = read;
   } catch (e) {
     if (gen === f.gen) f.error = shownAsData(e?.message ?? e, 600);
