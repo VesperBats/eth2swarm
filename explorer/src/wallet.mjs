@@ -205,8 +205,8 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
         await dry();
       } catch (e2) {
         const why = revertReason(e2);
-        const named = revertData(e2).some((d) => knownRevert(d));
-        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Read the batches again and try again in a minute; if it fails the same way, unlock or reconnect the wallet. If that does not help either, the contract may be refusing it${named ? ', for the reason in parentheses' : ''}`);
+        const data = revertData(e2).some((d) => d.length >= 10); // data no known revert's
+        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Read the batches again and try again in a minute; if it fails the same way, unlock or reconnect the wallet. If that does not help either, the contract may be refusing it${data ? ' (the data in parentheses may say why)' : ''}`);
       }
     }
     return send(contract, data, 'the top-up');
@@ -252,14 +252,13 @@ function knownRevert(d) {
   if (POSTAGE_ERRORS[sel] && /^0*$/.test(body)) return POSTAGE_ERRORS[sel];
   if (sel === '0x4e487b71' && /^[0-9a-f]{64}$/i.test(body)) return `Panic(0x${BigInt('0x' + body).toString(16)})`;
   if (sel === '0x08c379a0' && /^([0-9a-f]{64}){2,}$/i.test(body)) {
-    try {
-      const at = Number.parseInt(body.slice(0, 64), 16) * 2;
-      const len = Number.parseInt(body.slice(at, at + 64), 16);
-      const bytes = body.slice(at + 64, at + 64 + len * 2).match(/../g) ?? [];
-      if (len > 0 && bytes.length === len) return `"${new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes.map((b) => Number.parseInt(b, 16))))}"`;
-      if (len === 0) return '""';
-    } catch {
-      // not text: no Error(string)
+    const at = Number.parseInt(body.slice(0, 64), 16) * 2;
+    const len = Number.parseInt(body.slice(at, at + 64), 16);
+    const bytes = body.slice(at + 64, at + 64 + len * 2).match(/../g) ?? [];
+    if (Number.isSafeInteger(at) && len >= 0 && bytes.length === len) {
+      // Its text, shown as data: control characters as spaces, cut by code point.
+      const text = Array.from(new TextDecoder().decode(new Uint8Array(bytes.map((b) => Number.parseInt(b, 16)))).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' '));
+      return `"${text.length > 56 ? `${text.slice(0, 55).join('')}…` : text.join('')}"`;
     }
   }
   return null;
@@ -270,7 +269,7 @@ function knownRevert(d) {
 // code is on it; any data under Nethermind's -32015 (a revert, or out of gas: the call
 // carries no gas limit, so the wallet or the node picks one, and a top-up needs far less
 // than either gives an eth_call); or "revert" in its words (Nethermind's "Reverted 0x…")
-// unless a node failure's code is on it. Anything else is not told apart: it is asked
+// unless a node failure's code and no execution error's (-32000, -32015) is on it. Anything else is not told apart: it is asked
 // again once, then reported in words naming both causes, with its data.
 // A node failure's codes: a limit (-32005, HTTP 429), a resource not found or unavailable
 // (-32001, -32002, which a wallet also gives for a request already pending).
@@ -281,7 +280,7 @@ function isRevert(e) {
   const data = revertData(e);
   if (data.some((d) => knownRevert(d))) return true;
   if (codes.includes(-32015) && data.some((d) => d.length >= 10)) return true;
-  const failed = codes.some((c) => NODE_FAILURES.includes(c));
+  const failed = codes.some((c) => NODE_FAILURES.includes(c)) && !codes.some((c) => c === -32000 || c === -32015);
   const inner = [typeof e?.data === 'string' ? e.data : e?.data?.message, typeof e?.data?.data === 'string' ? e.data.data : ''].join(' ');
   return !failed && /revert/i.test(`${e?.message ?? ''} ${inner}`);
 }
@@ -310,7 +309,7 @@ function revertReason(e) {
   const d = revertData(e).find((x) => x.length >= 10);
   if (!d) return text;
   const known = knownRevert(d);
-  const why = known ? cut(known, 58) : cut(d, 26);
+  const why = known ?? cut(d, 26);
   return text ? `${text} (${why})` : why;
 }
 

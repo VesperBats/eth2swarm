@@ -344,7 +344,7 @@ test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decod
   };
   // A cut-off Error payload is not plainly a revert: asked again, then named neutrally.
   const short = failing(Object.assign(new Error('VM error'), { code: -32603, data: { code: -32603, message: 'VM error', data: '0x08c379a0aabbccdd' } }), 9);
-  await assert.rejects(topUp(short.provider, args, { sleep: async () => {} }), (e) => /could not be checked \(VM error \(0x08c379a0aabbccdd\)\)/.test(e.message) && !/reason in parentheses/.test(e.message));
+  await assert.rejects(topUp(short.provider, args, { sleep: async () => {} }), (e) => /could not be checked \(VM error \(0x08c379a0aabbccdd\)\)/.test(e.message) && /data in parentheses may say why/.test(e.message));
   assert.equal(short.calls(), 2);
   // A Panic under a limit's code is still the contract's.
   const panic = failing(Object.assign(new Error('limit'), { code: -32002, data: '0x4e487b71' + (0x12).toString(16).padStart(64, '0') }), 9);
@@ -401,4 +401,31 @@ test('PostageStamp\'s own errors are named in the reason', async () => {
     return req(a);
   };
   await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} }), /would refuse this top-up: Internal JSON-RPC error \(BatchExpired\)/);
+});
+
+test('an Error(string) is shown as data: control characters, bad UTF-8 and a long text', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const args = { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n };
+  const encodeHex = (hex) => '0x08c379a0' + (32).toString(16).padStart(64, '0') + (hex.length / 2).toString(16).padStart(64, '0') + hex.padEnd(Math.ceil(hex.length / 64) * 64 || 64, '0');
+  const ascii = (t) => [...new TextEncoder().encode(t)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const failing = (data) => {
+    const w = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
+    const req = w.provider.request;
+    w.provider.request = async (a) => {
+      if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9')) throw Object.assign(new Error('VM error'), { code: -32603, data });
+      return req(a);
+    };
+    return w;
+  };
+  await assert.rejects(topUp(failing(encodeHex(ascii('a\nb"c'))).provider, args, { sleep: async () => {} }), (e) => e.message.endsWith('VM error ("a b"c")') && !e.message.includes('\n'));
+  await assert.rejects(topUp(failing(encodeHex('ff fe'.replace(' ', ''))).provider, args, { sleep: async () => {} }), /would refuse/);
+  await assert.rejects(topUp(failing(encodeHex(ascii('x'.repeat(70)))).provider, args, { sleep: async () => {} }), (e) => /"x{55}…"\)$/.test(e.message));
+  // A plain revert() wrapped under a node failure's code beside an execution error's is one.
+  const w = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
+  const req = w.provider.request;
+  w.provider.request = async (a) => {
+    if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9')) throw Object.assign(new Error('Internal error'), { code: -32002, data: { code: -32000, message: 'execution reverted' } });
+    return req(a);
+  };
+  await assert.rejects(topUp(w.provider, args, { sleep: async () => {} }), /would refuse/);
 });
