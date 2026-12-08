@@ -130,8 +130,10 @@ export class Sent extends Error {
  * (the batch grew since the read: the contract would take another amount), a price more
  * than 1 % off the one read, a balance after the top-up under the contract's floor
  * (`minimumValidityBlocks` at the price). Then, if the allowance falls short, it sets it to
- * exactly `total` (`approve`), tries `topUp` as an `eth_call` (once more a few seconds later
- * if the node has not seen the approval yet) and sends it. Before each transaction the
+ * exactly `total` (`approve`), tries `topUp` as an `eth_call` and sends it. The `eth_call`
+ * is tried once more a few seconds later after an approval (the node may not have its
+ * block yet) or after an error that is no revert (a node rate limiting); a revert without
+ * an approval is final. An error after the approval carries `approved: true`. Before each transaction the
  * wallet must still be on Gnosis. `step(text)` is told each stage. Resolves with `{hash,
  * block}` of the top-up once it is in a block; after a transaction was sent, a failure is
  * a `Sent` (its `what` says which transaction); `block` is null if the receipt names none.
@@ -191,21 +193,37 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
   } catch (e) {
     // Asked again once: right after the approval (the wallet's node may not have its block
     // yet), or after an error that is no revert (a node rate limiting, a dropped connection).
-    const revert = e?.code === 3 || e?.data !== undefined || /revert/i.test(String(e?.message));
-    if (revert && !approved) throw refused(e);
+    if (isRevert(e) && !approved) throw refused(e);
     await sleep(approved ? 5000 : 2000);
     try {
       await dry();
     } catch (e2) {
-      throw refused(e2);
+      if (isRevert(e2)) throw refused(e2);
+      throw new Error(`the top-up could not be checked${approved ? ' (the approval went through)' : ''}, the wallet's node did not answer: ${String(e2?.message ?? e2).slice(0, 120)}. Try again in a minute`);
     }
   }
   try {
     return await send(contract, data, 'the top-up');
   } catch (e) {
-    if (approved && e && typeof e === 'object') e.approved = true; // said with a cancel too
-    throw e;
+    if (!approved || !e || typeof e !== 'object') throw e;
+    try {
+      e.approved = true;
+      throw e;
+    } catch (e2) {
+      if (e2 === e) throw e;
+      // A frozen error from the wallet: a copy that keeps what the page reads.
+      throw Object.assign(new Error(String(e.message ?? e)), { name: e.name, code: e.code, what: e.what, hash: e.hash, approved: true, cause: e });
+    }
   }
+}
+
+// Whether an `eth_call` failed because the contract reverted, not the node: code 3 (EIP-1474),
+// or "revert" in the message or in the `data.message` a wallet wraps a node's answer in
+// (MetaMask: code -32603 with `data`, for a revert and a rate limit alike).
+function isRevert(e) {
+  if (e?.code === 3) return true;
+  const inner = typeof e?.data === 'string' ? e.data : e?.data?.message ?? '';
+  return /revert/i.test(`${e?.message ?? ''} ${inner}`);
 }
 
 /**

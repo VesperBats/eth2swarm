@@ -217,3 +217,33 @@ test('after the approval: a chain left or a cancel say so; a dry run failing wit
   await topUp(flaky.provider, args, { sleep: async () => {} });
   assert.equal(flaky.log.filter((l) => l.startsWith('eth_sendTransaction')).length, 1);
 });
+
+test('a wallet-wrapped rate limit is asked again, a wrapped revert is final, a frozen cancel keeps its code', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const args = { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n };
+  const wrap = (inner, reverts) => {
+    const w = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
+    const req = w.provider.request;
+    let n = 0;
+    w.provider.request = async (a) => {
+      if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9') && (reverts || n++ === 0)) throw Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: inner });
+      return req(a);
+    };
+    return w;
+  };
+  const limited = wrap({ code: 429, message: 'Too many requests' }, false);
+  await topUp(limited.provider, args, { sleep: async () => {} });
+  const reverted = wrap({ code: 3, message: 'execution reverted: batch does not exist' }, true);
+  let slept = 0;
+  await assert.rejects(topUp(reverted.provider, args, { sleep: async () => { slept++; } }), /would refuse.*does not exist/);
+  assert.equal(slept, 0);
+  const down = wrap({ code: 429, message: 'Too many requests' }, true);
+  await assert.rejects(topUp(down.provider, args, { sleep: async () => {} }), /could not be checked/);
+  const frozen = fakeWallet({ balance: total, chain: '0x64' });
+  const req = frozen.provider.request;
+  frozen.provider.request = async (a) => {
+    if (a.method === 'eth_sendTransaction' && a.params[0].to === POSTAGE) throw Object.freeze({ code: 4001, message: 'User rejected' });
+    return req(a);
+  };
+  await assert.rejects(topUp(frozen.provider, args, { sleep: async () => {} }), (e) => e.code === 4001 && e.approved === true);
+});
