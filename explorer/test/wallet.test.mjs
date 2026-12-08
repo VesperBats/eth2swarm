@@ -360,6 +360,8 @@ test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decod
     Object.assign(new Error('execution error'), { code: -32000, data: '0x1234abcd' }),
     Object.assign(new Error('VM execution error.'), { code: -32015, data: '0x12' }),
     Object.assign(new Error('limit exceeded, request reverted by gateway'), { code: -32005 }),
+    Object.assign(new Error('rate limited'), { code: -32005, data: { data: '0x68aebbc5' } }),
+    Object.assign(new Error('resource unavailable: upstream reverted to fallback node'), { code: -32002 }),
   ]) {
     const w = failing(err, 1);
     const sleeps = [];
@@ -375,7 +377,6 @@ test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decod
     Object.assign(new Error('Internal JSON-RPC error: rate limited by contract'), { code: -32603, data: encode('rate limited') }),
     Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { code: 3, message: 'timeout', data: '0x1234abcd' } }),
     Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: '0x68aebbc5' }),
-    Object.assign(new Error('Internal JSON-RPC error.'), { code: -32005, data: { data: '0x4ee9bc0f' } }),
     Object.assign(new Error('execution error'), { code: -32000, data: { code: -32005, data: encode('paused') } }),
   ]) {
     const w = failing(err, 9);

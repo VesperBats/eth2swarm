@@ -205,7 +205,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
         await dry();
       } catch (e2) {
         const why = revertReason(e2);
-        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Try again in a minute; if it fails the same way, read the batches again (the contract may be refusing it), and unlock or reconnect the wallet (it or its node may be failing)`);
+        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Try again in a minute, and if it fails the same way, unlock or reconnect the wallet; if that does not help either, the contract may be refusing it for the reason above`);
       }
     }
     return send(contract, data, 'the top-up');
@@ -229,8 +229,9 @@ function withApproved(e) {
   return copy;
 }
 
-// PostageStamp's own errors (custom errors, found in its code on Gnosis 2026-12-08), by
-// selector: a refusal of the contract whatever a wallet wraps it in.
+// PostageStamp's own errors (custom errors, found in its code on Gnosis 2026-12-08; there is
+// no InsufficientBalance or TransferFailed in it), by selector: a refusal of the contract
+// whatever a wallet wraps it in, unless a node failure's code is on it.
 const POSTAGE_ERRORS = {
   '0x4ee9bc0f': 'BatchDoesNotExist',
   '0x68aebbc5': 'BatchExpired',
@@ -241,21 +242,21 @@ const POSTAGE_ERRORS = {
 };
 
 // Whether a failed eth_call is plainly the contract's revert: code 3 (EIP-1474) at either
-// level; one of PostageStamp's own errors in its data, own or nested by a wallet; an
-// Error(string) or a Panic there, unless a limit's code (-32005, 429) and no execution
-// error's (-32000, -32015) is on it; any data under Nethermind's -32015 (which it gives for
-// a revert, or for running out of gas, which a dry run with the wallet's gas estimate would
-// not); or, without a limit's code, "revert" in its words (Nethermind's "Reverted 0x…").
+// level; one of PostageStamp's own errors, an Error(string) or a Panic in its data, own or
+// nested by a wallet, unless a node failure's code (a limit, -32005 or 429; a resource not
+// found or unavailable, -32001 or -32002) and no execution error's (-32000, -32015) is on
+// it; any data under Nethermind's -32015 (which it gives for a revert, or for running out of
+// gas, which a call at the node's gas cap does not); or, without a node failure's code,
+// "revert" in its words (Nethermind's "Reverted 0x…").
 // Anything else is not told apart: it is asked again once, then reported in words naming
 // both causes, with its data.
-const LIMITS = [-32005, 429];
+const LIMITS = [-32005, 429, -32001, -32002];
 function isRevert(e) {
   if (e?.code === 3 || e?.data?.code === 3) return true;
   const codes = [e?.code, e?.data?.code];
   const limit = codes.some((c) => LIMITS.includes(c)) && !codes.some((c) => c === -32000 || c === -32015);
   const data = revertData(e);
-  if (data.some((d) => POSTAGE_ERRORS[d.slice(0, 10).toLowerCase()])) return true;
-  if (!limit && data.some((d) => /^0x(08c379a0|4e487b71)/i.test(d))) return true;
+  if (!limit && data.some((d) => POSTAGE_ERRORS[d.slice(0, 10).toLowerCase()] || /^0x(08c379a0|4e487b71)/i.test(d))) return true;
   if (codes.includes(-32015) && data.some((d) => d.length >= 10)) return true;
   const inner = [typeof e?.data === 'string' ? e.data : e?.data?.message, typeof e?.data?.data === 'string' ? e.data.data : ''].join(' ');
   return !limit && /revert/i.test(`${e?.message ?? ''} ${inner}`);
