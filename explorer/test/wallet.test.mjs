@@ -138,6 +138,8 @@ test('enough allowance: no approval; too little xBZZ or a refused dry run: nothi
     await assert.rejects(topUp(fakeWallet({ balance: total, allowance: total, chain: '0x64', receiptStatus: st }).provider, args, { sleep: async () => {}, timeoutMs: 0 }),
       (e) => e.name === 'Sent' && e.what === 'the top-up' && /^0x[0-9a-f]{64}$/.test(e.hash) && /is in block 16, but its receipt gives no status/.test(e.message), String(st));
   }
+  await assert.rejects(topUp(fakeWallet({ balance: total, allowance: total, chain: '0x64', noReceipt: true }).provider, args, { sleep: async () => {}, timeoutMs: 0 }),
+    (e) => e.name === 'Sent' && /is not in a block after 0 min/.test(e.message));
 });
 
 test('wallets: EIP-6963 announcements first, else window.ethereum', async () => {

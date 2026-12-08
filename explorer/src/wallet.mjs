@@ -303,7 +303,6 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
     }
     step(`Waiting for ${what} to be in a block…`);
     const end = Date.now() + timeoutMs;
-    let unclear = false; // a receipt was seen whose status said nothing (its block, if named)
     for (;;) {
       let r = null;
       try {
@@ -318,16 +317,16 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
         const status = typeof st === 'boolean' || typeof st === 'bigint' || Number.isSafeInteger(st) ? BigInt(st)
           : typeof st === 'string' && /^0x[0-9a-f]{1,64}$/i.test(st) ? BigInt(st) : null;
         if (status === 0n) throw new Error(`${what} failed on chain (${hash})`);
+        // A receipt's status does not change: one this page cannot read is said at once.
         if (status !== 1n) {
-          unclear = blockOf(r.blockNumber) ?? true;
-          r = null;
+          const at = blockOf(r.blockNumber);
+          throw new Sent(`${what} was sent (${hash}) and is in ${at ? `block ${at}` : 'a block'}, but its receipt gives no status this page can read: check your wallet's activity and read the batches again before another try`, hash, what);
         }
       }
       if (r) {
         return { hash, block: blockOf(r.blockNumber) };
       }
       // A wallet may have replaced it (sped up or cancelled) under another hash.
-      if (Date.now() > end && unclear) throw new Sent(`${what} was sent (${hash}) and is in ${unclear === true ? 'a block' : `block ${unclear}`}, but its receipt gives no status this page can read: check your wallet's activity and read the batches again before another try`, hash, what);
       if (Date.now() > end) throw new Sent(`${what} was sent (${hash}) but is not in a block after ${timeoutMs / 60000} min. It may still go through, or the wallet may have replaced it: check your wallet's activity and read the batches again before another try`, hash, what);
       await sleep(2000);
     }
@@ -538,9 +537,9 @@ export async function waitForBlock(provider, block, { ahead = 3, sleep = (ms) =>
 }
 
 // A block number as a node gives it (a 0x hex string) or a wallet that normalizes it (a
-// number); null for anything else, a decimal string included.
+// number or bigint); null for anything else, a decimal string included.
 function blockOf(x) {
-  const n = typeof x === 'number' ? x : typeof x === 'string' && /^0x[0-9a-f]{1,13}$/i.test(x.trim()) ? Number.parseInt(x.trim(), 16) : NaN;
+  const n = typeof x === 'number' ? x : typeof x === 'bigint' && x <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(x) : typeof x === 'string' && /^0x[0-9a-f]{1,13}$/i.test(x.trim()) ? Number.parseInt(x.trim(), 16) : NaN;
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
