@@ -10,8 +10,10 @@ import { isLoopback } from './node.mjs';
 /** PostageStamp on Gnosis Chain (chain 100), the contract Bee 2.x uses. */
 export const POSTAGE = '0x45a1502382541cd610cc9068e88727426b696293';
 
+/** Gnosis's own public RPC, which a wallet that does not know the chain is also offered (wallet.mjs, `GNOSIS_CHAIN`). */
+export const GNOSIS_OWN_RPC = 'https://rpc.gnosischain.com';
 /** Public Gnosis RPCs that allow reads from a web page (CORS), tried in order. */
-export const GNOSIS_RPC = ['https://rpc.gnosischain.com', 'https://gnosis-rpc.publicnode.com'];
+export const GNOSIS_RPC = [GNOSIS_OWN_RPC, 'https://gnosis-rpc.publicnode.com'];
 
 /** Gnosis Chain's block time, in seconds. */
 export const BLOCK_SECONDS = 5;
