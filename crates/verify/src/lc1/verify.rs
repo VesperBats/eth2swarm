@@ -16,6 +16,7 @@ use myotis_consensus::types::{
     LightClientHeader, LightClientUpdate, SszError, SyncAggregate,
 };
 
+use super::postage::{ProvenStorage, StorageProof};
 use super::record::SummariesProof;
 use crate::chain::ChainSpec;
 
@@ -413,6 +414,34 @@ impl Verifier {
             f.finalized.slot
         );
         Ok(f)
+    }
+
+    /// Checks a postage record of interval `h` read at the clock slot `now`
+    /// (docs/lc1-postage.md): its finality update is attested in the interval's first epoch
+    /// or later and not after `now`, verifies against the store (and is applied if newer),
+    /// and its trie proofs reach the state root of the execution block that the finalized
+    /// header names. An update attested before the interval is [`NotNewEnough`].
+    pub fn check_postage(
+        &mut self,
+        h: u64,
+        now: u64,
+        proof: &StorageProof,
+    ) -> Result<(Finality, ProvenStorage)> {
+        let first = h
+            .checked_mul(self.spec.postage_interval())
+            .context("postage interval out of range")?;
+        self.atomically(|v| {
+            let f = v.apply_finality_inner(Some((first, now)), &proof.finality_update)?;
+            let storage = proof.check(f.finalized_execution.1)?;
+            if let Some(n) = f.finalized_execution.0 {
+                ensure!(
+                    n == storage.block_number,
+                    "the finalized header names block {n}, the execution header is {}",
+                    storage.block_number
+                );
+            }
+            Ok((f, storage))
+        })
     }
 
     /// Whether the light client holds the committee that signs in slot `s` (its period's

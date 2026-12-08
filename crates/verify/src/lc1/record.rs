@@ -7,6 +7,7 @@
 //! | `keccak256("eth:<chain>:lc1:optimistic:<s>")` | 18 | `LightClientOptimisticUpdate`   |
 //! | `keccak256("eth:<chain>:lc1:summaries:<p>")`  | 19 | [`SummariesProof`]              |
 //! | `keccak256("eth:<chain>:lc1:bootstrap:<p>")`  | 20 | `LightClientBootstrap`          |
+//! | `keccak256("eth:<chain>:lc1:postage:<h>")`    | 31 | [`StorageProof`](super::postage::StorageProof) |
 //!
 //! Every payload is `"E2S" ‖ 0x01 ‖ kind ‖ key ‖ fork_version ‖ storage ‖ length ‖ object`,
 //! integers big-endian. The object is inline when it fits in the SOC, else the reference of
@@ -41,9 +42,14 @@ pub const SUMMARIES_MAX: usize = 4 << 20;
 pub fn object_max(kind: Kind) -> usize {
     match kind {
         Kind::Summaries => SUMMARIES_MAX,
+        Kind::Postage => POSTAGE_MAX,
         _ => OBJECT_MAX,
     }
 }
+
+/// The largest postage object a reader fetches: some 25 KB for PostageStamp's globals and
+/// seven batches (docs/lc1-postage.md).
+pub const POSTAGE_MAX: usize = 1 << 20;
 
 /// The index of `historical_summaries` among `BeaconState`'s fields, Capella to Fulu. The
 /// branch's path follows from it and the depth only while `BeaconState` is a plain
@@ -71,6 +77,9 @@ pub enum Kind {
     Summaries = 19,
     /// A `LightClientBootstrap` for the finalized header of the period's summaries record.
     Bootstrap = 20,
+    /// Storage slots of a contract proven at a finalized execution block, with the finality
+    /// update that finalizes it (docs/lc1-postage.md).
+    Postage = 31,
 }
 
 impl Kind {
@@ -81,6 +90,7 @@ impl Kind {
             18 => Kind::Optimistic,
             19 => Kind::Summaries,
             20 => Kind::Bootstrap,
+            31 => Kind::Postage,
             _ => bail!("not an lc1 record kind: {b}"),
         })
     }
@@ -93,6 +103,7 @@ impl Kind {
             Kind::Optimistic => "optimistic",
             Kind::Summaries => "summaries",
             Kind::Bootstrap => "bootstrap",
+            Kind::Postage => "postage",
         }
     }
 }
