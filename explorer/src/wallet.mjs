@@ -175,7 +175,7 @@ export class Sent extends Error {
  * load-balanced node's backends may differ) or after an error that is no revert (a node
  * rate limiting); a revert without an approval is final. Every error after the approval went
  * through carries `approved: true` and `allowance`, the allowance last read (null if none
- * could be). Before each transaction the
+ * could be, or if it still read as before the approval: then it says nothing of it). Before each transaction the
  * wallet must still be on Gnosis. `step(text)` is told each stage. Resolves with `{hash,
  * block}` of the top-up once it is in a block; after a transaction was sent, a failure is
  * a `Sent` (its `what` says which transaction); `block` is null if the receipt names none.
