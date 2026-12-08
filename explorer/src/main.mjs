@@ -485,7 +485,7 @@ function fundingSettings() {
       h('p', { class: 'warn' }, `Not shown: this release's list of postage batches does not parse (${shownAsData(app.config.fundingError, 200)}). The rest of the explorer is not affected.`))];
   }
   if (!funding) return [];
-  const f = (app.funding ??= { el: h('section', { class: 'funding' }), asked: false, rpc: null, choosing: false, gen: 0, read: null, error: null, reading: false, tried: 0, walletMsg: h('span', { class: 'muted' }), otherLeft: [], connectWant: null, busy: null, disconnecting: false, walletChanged: false,
+  const f = (app.funding ??= { el: h('section', { class: 'funding' }), asked: false, rpc: null, choosing: false, gen: 0, read: null, error: null, reading: false, tried: 0, walletMsg: h('span', { class: 'muted' }), busy: null, disconnecting: false, walletChanged: false,
     rpcDraft: null, mined: null, wallet: null, open: null, days: null, topMsg: '', topErr: false });
   if (fundingDue(f, Date.now())) void refreshFunding();
   else drawFunding();
@@ -629,12 +629,10 @@ function walletLine() {
     return h('p', {}, `Wallet: ${w.name}, account ${short(w.account, 4)} on Gnosis Chain`,
       w.balance !== null ? `, ${bzz(w.balance)}.` : '.',
       ' A top-up is paid by this account in xBZZ: the wallet shows each transaction, and nothing is sent without your confirmation there. Anyone can top up any batch; the xBZZ goes into the batch, to no one. ',
-      h('button', { onclick: guarded(disconnectWallet, f.walletMsg), disabled: !!(f.busy || f.disconnecting) }, f.disconnecting ? 'Disconnecting…' : 'Disconnect'),
-      f.otherLeft.length ? h('span', { class: 'warn' }, ` ${f.otherLeft.join(' ')}`) : null);
+      h('button', { onclick: guarded(disconnectWallet, f.walletMsg), disabled: !!(f.busy || f.disconnecting) }, f.disconnecting ? 'Disconnecting…' : 'Disconnect'));
   }
   return h('p', {}, 'Anyone holding xBZZ on Gnosis Chain can top up a batch from their own wallet (MetaMask, Rabby, Freedom Browser). ',
-    h('button', { onclick: guarded(connectWallet, f.walletMsg) }, 'Connect a wallet'), ' ', f.walletMsg,
-    f.otherLeft.length ? h('span', { class: 'warn' }, ` ${f.otherLeft.join(' ')}`) : null);
+    h('button', { onclick: guarded(connectWallet, f.walletMsg) }, 'Connect a wallet'), ' ', f.walletMsg);
 }
 
 // Ends the connection in the wallet where it can, then forgets the wallet here: only then
@@ -655,7 +653,7 @@ async function disconnectWallet() {
     f.disconnecting = false;
     if (f.wallet === w) f.wallet = null;
     dropDisconnectHint();
-    f.walletMsg.textContent = `${done ? 'Disconnected.' : `Forgotten here. ${LEFT_CONNECTED}`}${takeOtherLeft()}`;
+    f.walletMsg.textContent = done ? 'Disconnected.' : `Forgotten here. ${LEFT_CONNECTED}`;
     drawFunding();
   }
 }
@@ -676,47 +674,10 @@ async function connectWallet() {
   await useWallet(found[0]);
 }
 
-// The connect waiting for each wallet, shared by the clicks on it for 2 minutes, as for
-// Freedom's (`connecting`): a wallet refuses a second account request while its window is
-// open. After that a click asks again, for a wallet whose window was lost unanswered.
-const pendingConnects = new Map();
-const SHARE_MS = 2 * 60 * 1000;
-
-// The connect the page waits for (`f.connectWant`): the last click's, null once it failed
-// (an earlier one still answering may then be used), -1 after a disconnect or a change (no
-// earlier one is used then). An answer not used is noted (`noteOtherLeft`).
-let connectGen = 0;
-
 async function useWallet(w) {
   const f = app.funding;
-  if (f.wallet?.provider === w.provider) return;
-  const gen = (f.connectWant = ++connectGen);
   f.walletMsg.textContent = `Asking ${w.name} for an account on Gnosis Chain…`;
-  let entry = pendingConnects.get(w.provider);
-  if (!entry || Date.now() - entry.at > SHARE_MS) {
-    const promise = connectAccount(w.provider).finally(() => { if (pendingConnects.get(w.provider) === entry) pendingConnects.delete(w.provider); });
-    entry = { promise, at: Date.now() };
-    pendingConnects.set(w.provider, entry);
-  }
-  let account;
-  try {
-    account = await entry.promise;
-  } catch (e) {
-    if (f.connectWant === gen) {
-      f.connectWant = null;
-      throw e;
-    }
-    // An earlier connect's failure: said beside a connected wallet (its words say whether
-    // the site may be listed), else left to the connect the page waits for.
-    if (f.wallet) noteOtherLeft(`${w.name}: ${shownAsData(e?.message ?? e, 300)}`);
-    return;
-  }
-  const wanted = f.connectWant === gen || f.connectWant === null;
-  if (f.wallet || !wanted) {
-    if (f.wallet?.provider !== w.provider) noteOtherLeft(`${w.name} answered a connect that is not used. ${LEFT_CONNECTED}`);
-    return;
-  }
-  f.connectWant = null;
+  const account = await connectAccount(w.provider);
   f.wallet = { ...w, account, balance: null };
   f.walletMsg.textContent = '';
   drawFunding(); // shown at once; its balance follows
@@ -753,23 +714,6 @@ function forgetChanged(gone) {
   f.walletMsg.textContent = gone
     ? 'The wallet gave no account (locked, or it ended the connection): connect again to top up. If it is only locked, it still lists this site as connected.'
     : `The wallet changed account or chain: connect again to top up. ${LEFT_CONNECTED}`;
-  f.walletMsg.textContent += takeOtherLeft();
-}
-
-// The note on another wallet left connected, once the connected one goes: kept in the
-// message that says so, then cleared.
-function takeOtherLeft() {
-  const f = app.funding;
-  f.connectWant = -1; // a connect still waiting is not used after this
-  const note = f.otherLeft.length ? ` ${f.otherLeft.join(' ')}` : '';
-  f.otherLeft = [];
-  return note;
-}
-
-// A wallet's answer the page does not use, shown until the reader connects again.
-function noteOtherLeft(text) {
-  app.funding.otherLeft.push(text);
-  drawFunding();
 }
 
 // Once no wallet is connected here, a top-up's message no longer points to its Disconnect.
