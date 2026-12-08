@@ -101,7 +101,7 @@ export async function connect(provider) {
     // every connection of the site, one the reader made before included, and which it was
     // cannot be told for sure (a locked wallet lists no accounts). Said instead.
     const why = String(e?.message ?? (typeof e === 'string' ? e : '')).replace(/[.\s]+$/, '') || (e?.code != null ? `error ${e.code}` : 'the wallet refused');
-    throw Object.assign(new Error(`${why}. ${LEFT_CONNECTED}`), { code: e?.code });
+    throw Object.assign(new Error(`${why}. The wallet may list this site as connected now (or still, from before): remove it in the wallet's connected sites if you do not want that.`), { code: e?.code });
   }
   return accounts[0].toLowerCase();
 }

@@ -240,9 +240,9 @@ test('a chain switch declined after the account was given says the site may stay
       throw new Error(`unexpected ${method}`);
     },
   };
-  await assert.rejects(connect(provider), (e) => e.code === 4001 && /^User rejected the request\. The wallet may still list this site as connected/.test(e.message));
+  await assert.rejects(connect(provider), (e) => e.code === 4001 && /^User rejected the request\. The wallet may list this site as connected now/.test(e.message));
   assert.ok(!log.includes('wallet_revokePermissions'));
-  await assert.rejects(connect({ request: async ({ method }) => { if (method === 'eth_requestAccounts') return ['0x1']; throw new Error(method); } }), /the wallet gave no account\. The wallet may still list/);
+  await assert.rejects(connect({ request: async ({ method }) => { if (method === 'eth_requestAccounts') return ['0x1']; throw new Error(method); } }), /the wallet gave no account\. The wallet may list this site/);
 });
 
 test('disconnect ends the connection where the wallet can', async () => {

@@ -786,10 +786,11 @@ function topUpRow(r) {
         f.walletChanged = false;
         if (done !== null) done = f.topMsg; // without the hint (forgetChanged)
       }
-      // Before any await: a disconnect from here on drops the hint from both alike.
-      if (done !== null) f.mined = { block: mined, msg: done }; // see refreshFunding
       drawFunding();
       await walletBalance();
+      // Set after the await, just before the read that supersedes any older one; without
+      // the hint to disconnect if the wallet was forgotten meanwhile (as f.topMsg is).
+      if (done !== null) f.mined = { block: mined, msg: f.wallet ? done : done.replace(` ${DISCONNECT_HINT}`, '') }; // see refreshFunding
       // Also after a failure: a replaced transaction may have gone through (a read still
       // running is superseded).
       await refreshFunding();
