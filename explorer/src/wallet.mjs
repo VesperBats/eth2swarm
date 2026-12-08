@@ -127,7 +127,8 @@ export async function connect(provider) {
     // The wallet may have connected this site for this try. Not revoked here: a revoke ends
     // every connection of the site, one the reader made before included, and which it was
     // cannot be told for sure (a locked wallet lists no accounts). Said instead.
-    const why = String(e?.message ?? (typeof e === 'string' ? e : '')).replace(/[.\s]+$/, '') || (e?.code != null ? `error ${e.code}` : 'the wallet refused');
+    // The wallet's words capped, so the advice after them is never cut off with the line.
+    const why = cut(plain(String(e?.message ?? (typeof e === 'string' ? e : ''))).replace(/[.\s]+$/, ''), 200) || (e?.code != null ? `error ${e.code}` : 'the wallet refused');
     throw Object.assign(new Error(`${why}. The wallet may list this site as connected now (or still, from before): remove it in the wallet's connected sites if you do not want that.`), { code: e?.code });
   }
   return accounts[0].toLowerCase();
