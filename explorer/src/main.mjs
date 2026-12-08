@@ -517,14 +517,13 @@ async function refreshFunding() {
       f.reading = false;
       // After a top-up, each read that is not superseded says whether the table shows it:
       // the RPC may be behind the top-up's block (another node than the wallet's). The hint
-      // is added once, and taken back by the read that shows the top-up, or, where the
-      // block or the read's block is not known, by the next read that succeeds.
+      // is added once, and taken back only by a read that names a block at or past the
+      // top-up's: where either block is not known it stays (needless maybe, never wrong).
       const m = f.mined;
       if (m && f.topMsg !== m.msg && f.topMsg !== m.msg + READ_AGAIN) f.mined = null; // another message since
       else if (m) {
         const ok = !f.error && !!f.read;
-        const known = m.block !== null && f.read?.block != null;
-        if (ok && ((known && f.read.block >= m.block) || (!known && m.hinted))) {
+        if (ok && m.block !== null && f.read.block != null && f.read.block >= m.block) {
           f.topMsg = m.msg;
           f.mined = null;
         } else if (!m.hinted) {
@@ -837,8 +836,9 @@ function topUpRow(r) {
       }
       // With no await in between: `f.mined` is the message as shown (f.topMsg, without the
       // hint if the wallet was forgotten), and the read started next supersedes every older
-      // one at once (its generation is raised before its first await), so only it decides
-      // the hint; a disconnect meanwhile cuts both alike (dropDisconnectHint).
+      // one at once (its generation is raised before its first await), so no older read
+      // decides the hint; later reads may take it back (refreshFunding); a disconnect
+      // meanwhile cuts both alike (dropDisconnectHint).
       if (done !== null) f.mined = { block: mined, msg: f.topMsg }; // see refreshFunding
       // The read also after a failure once the top-up may be out: a replaced transaction may
       // have gone through. A try that sent no top-up (a failed check, a cancel, a failed
