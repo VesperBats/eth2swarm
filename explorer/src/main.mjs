@@ -515,12 +515,22 @@ async function refreshFunding() {
   } finally {
     if (gen === f.gen) {
       f.reading = false;
-      // After a top-up, the first read that is not superseded says whether the table shows
-      // it: the RPC may be behind the top-up's block (another node than the wallet's).
+      // After a top-up, each read that is not superseded says whether the table shows it:
+      // the RPC may be behind the top-up's block (another node than the wallet's). The hint
+      // is added once, and taken back by the read that shows the top-up, or, where the
+      // block or the read's block is not known, by the next read that succeeds.
       const m = f.mined;
-      f.mined = null;
-      if (m && f.topMsg === m.msg && (f.error || m.block === null || !(f.read?.block >= m.block))) {
-        f.topMsg += ' The table may not show it yet: read again in a minute.';
+      if (m && f.topMsg !== m.msg && f.topMsg !== m.msg + READ_AGAIN) f.mined = null; // another message since
+      else if (m) {
+        const ok = !f.error && !!f.read;
+        const known = m.block !== null && f.read?.block != null;
+        if (ok && ((known && f.read.block >= m.block) || (!known && m.hinted))) {
+          f.topMsg = m.msg;
+          f.mined = null;
+        } else if (!m.hinted) {
+          f.topMsg = m.msg + READ_AGAIN;
+          m.hinted = true;
+        }
       }
       drawFunding();
     }
@@ -580,7 +590,7 @@ function drawFunding() {
     out.push(h('p', { class: needy.length || gone.length ? 'warn' : null },
       needy.length
         ? `${needy.length} of ${rows.length} batches ${needy.length === 1 ? 'needs' : 'need'} a top-up: ${needy.map((r) => r.dataset).join(', ')}. `
-        : gone.length ? '' : `Every batch is paid for at least ${LOW_DAYS} more days.`,
+        : gone.length ? '' : `At today's price every batch is paid for at least ${LOW_DAYS} more days.`,
       gone.length ? `Expired (a top-up cannot bring a batch back; its data is going or gone): ${gone.map((r) => r.dataset).join(', ')}.` : null));
     out.push(h('div', { class: 'scroll' }, h('table', { class: 'funding' },
       h('thead', {}, h('tr', {}, ['Dataset', 'Batch', 'Depth', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`, ''].map((t) => h('th', {}, t)))),
@@ -729,6 +739,9 @@ async function useWallet(w) {
   await walletBalance();
   drawFunding();
 }
+
+// Said after a top-up while a read may not show it yet (refreshFunding).
+const READ_AGAIN = ' The table may not show it yet: read again in a minute.';
 
 const DISCONNECT_HINT = 'Disconnect the wallet below once you are finished: a connected wallet stays connected to this site.';
 

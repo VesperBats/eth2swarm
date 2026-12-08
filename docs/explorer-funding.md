@@ -52,7 +52,8 @@ contract's storage would prove them; that is a project of its own.
   prompt and put any transaction before the reader as a site the wallet already lists. The
   wallet's confirmation screen is then the only check, as for every dapp front end; the
   page suggests disconnecting after a top-up. Not tested with a real wallet on chain yet,
-  nor in Freedom Browser.
+  nor in Freedom Browser: the first real top-up is the owner's to make
+  (`.claude/agent/postage.md`, rule 3), never a session's.
 
 ## Decisions
 
