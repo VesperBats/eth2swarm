@@ -250,14 +250,25 @@ const POSTAGE_ERRORS = {
 // characters, each a space and a soft hyphen none, but the joiners (U+200C, U+200D) and the
 // marks Arabic, Syriac and Kaithi write numbers with. Tags are spaces even in a flag (a
 // flag of England shows as a black one): any run of them can spell hidden text.
+// Variation selectors past the one a character takes, and the Hangul fillers, render blank
+// too (they can smuggle text as well): spaces.
 const plain = (t) => String(t).replace(/\u00ad/g, '')
+  .replace(/([\ufe00-\ufe0f\u{E0100}-\u{E01EF}])[\ufe00-\ufe0f\u{E0100}-\u{E01EF}]+/gu, '$1 ')
+  .replace(/[\u115f\u1160\u3164\uffa0]/g, ' ')
   .replace(/(?![\u200c\u200d\u0600-\u0605\u0890\u0891\u06dd\u070f\u08e2\u{110BD}\u{110CD}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ');
 /** A wallet's or a node's words for the page: plain (see above) and at most `n` code points. */
 export const shownAsData = (t, n = 400) => cut(plain(t), n);
-// `t` cut to at most `n` code points (never half a surrogate pair), with an ellipsis.
+// `t` cut to at most `n` code points (never half a surrogate pair), with an ellipsis; a
+// joiner, a number mark or half a pair of regional indicators (a flag) left at the cut goes.
 const cut = (t, n) => {
   const c = Array.from(t);
-  return c.length > n ? `${c.slice(0, n - 1).join('')}…` : t;
+  if (c.length <= n) return t;
+  const kept = c.slice(0, n - 1);
+  while (kept.length && /[\u200c\u200d\u0600-\u0605\u0890\u0891\u06dd\u070f\u08e2\u{110BD}\u{110CD}]/u.test(kept.at(-1))) kept.pop();
+  let ri = 0;
+  for (let i = kept.length - 1; i >= 0 && /\p{RI}/u.test(kept[i]); i--) ri++;
+  if (ri % 2) kept.pop();
+  return `${kept.join('')}…`;
 };
 
 // The revert a failed eth_call's data plainly is, by its whole shape (so a hash that starts

@@ -453,6 +453,13 @@ test('a -32000 relaying a revert in other words beside a node failure\'s code is
   assert.equal(topUpFailure(new Error('')), 'The top-up did not go through: no reason given.');
   assert.equal(topUpFailure({ code: null, message: '' }), 'The top-up did not go through: no reason given.');
   assert.equal(topUpFailure(new Error('ok\u{E0041}\u{E0042} \u0600١ so\u00adft')), 'The top-up did not go through: ok   \u0600١ soft.');
+  // A cut keeps whole surrogate pairs, and drops a mark or half a flag left at its end.
+  const astral = topUpFailure(new Error('😀'.repeat(700)));
+  assert.ok(astral.endsWith('😀…') && !/[\ud800-\udfff](?![\udc00-\udfff])/.test(astral.replace(/[\ud800-\udbff][\udc00-\udfff]/g, '')));
+  assert.ok(topUpFailure(new Error('x'.repeat(598) + '\u0600١٢')).endsWith('x…'));
+  assert.ok(topUpFailure(new Error('x'.repeat(598) + '🇩🇪🇩🇪')).endsWith('x…'));
+  // Variation selectors past the first, and Hangul fillers, are spaces.
+  assert.equal(topUpFailure(new Error('ok\ufe0f\u{E0100}\u{E0101}\u3164!')), 'The top-up did not go through: ok\ufe0f  !'); // one space for the run, one for the filler
   // Tags are spaces, in a flag too: a run of them can spell hidden text.
   const tags = (t) => [...t].map((c) => String.fromCodePoint(0xE0000 + c.codePointAt(0))).join('');
   assert.equal(topUpFailure(new Error(`a\u{1F3F4}${tags('ignore')}\u{E007F} \u0890١`)), `The top-up did not go through: a\u{1F3F4}${' '.repeat(7)} \u0890١.`);
