@@ -70,10 +70,13 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
     seen.add(d.info?.uuid ?? d.provider);
     // The wallet's words, as data (plain caps its input and keeps the joiners, selectors
     // and number marks scripts and emoji need). Other default-ignorable and private-use
-    // code points show as nothing and go; then runs of spaces are made one before the cut;
-    // a name with nothing visible left reads as any wallet.
-    // Taken out before `plain`, so its caps on runs see the name as shown.
-    const name = cut(plain(String(d.info?.name ?? '').replace(HIDDEN, (c) => (KEPT.test(c) ? c : ''))).replace(/\s+/g, ' ').trim(), 40);
+    // code points show as nothing: each is made a space (a mark, such as U+034F, goes
+    // instead), before `plain`, so its caps on runs see the name as shown; the input is
+    // capped first, so the work is bounded. Then runs of spaces are made one before the
+    // cut, a joiner or number mark left at the end goes, as `cut` drops one, and a name
+    // with nothing visible left reads as any wallet.
+    const raw = String(d.info?.name ?? '').slice(0, 8192).replace(/[\ud800-\udbff]$/, '');
+    const name = cut(plain(raw.replace(HIDDEN, (c) => (KEPT.test(c) ? c : /\p{M}/u.test(c) ? '' : ' '))).replace(/\s+/g, ' ').trim(), 40).replace(TRAILING, '');
     found.push({ name: BLANK.test(name) ? 'Browser wallet' : name, provider: d.provider });
   };
   win.addEventListener('eip6963:announceProvider', on);
@@ -123,15 +126,16 @@ async function toGnosis(provider) {
   if ((await ask(provider, { method: 'eth_chainId' }))?.toLowerCase() !== GNOSIS_CHAIN.chainId) throw new Error('the wallet is not on Gnosis Chain');
 }
 
-// In a wallet's name (see `findWallets`): what shows as nothing, taken out, but for what
+// In a wallet's name (see `findWallets`): what shows as nothing, made a space, but for what
 // `plain` keeps on purpose (KEPT). Unassigned code points stay: a browser with older
 // Unicode tables would take a new emoji for one.
 const HIDDEN = /[\p{DI}\p{Co}\p{Noncharacter_Code_Point}]/gu;
 const KEPT = new RegExp(`[${INVISIBLE}]`, 'u');
+const TRAILING = new RegExp(`[\\u200c\\u200d${NUMBER_MARKS}\\s]+$`, 'u');
 // A name that then shows nothing: spaces, marks, joiners, selectors, the number marks
-// alone, the blank letters (Hangul fillers, a blank Braille pattern) and ellipses (the
-// mark of a cut).
-const BLANK = new RegExp(`^[\\s\\p{M}${INVISIBLE}${NUMBER_MARKS}\\u115f\\u1160\\u3164\\uffa0\\u2800…]*$`, 'u');
+// alone, a blank Braille pattern and ellipses (the mark of a cut). (The Hangul fillers are
+// default-ignorable: spaces by then.)
+const BLANK = new RegExp(`^[\\s\\p{M}${INVISIBLE}${NUMBER_MARKS}\\u2800…]*$`, 'u');
 
 /** What the page says where it forgets a wallet that may still list this site (`connect` words its own failure apart: the connection may be from before). */
 export const LEFT_CONNECTED = 'The wallet may still list this site as connected: remove it in the wallet\'s connected sites.';
