@@ -648,6 +648,7 @@ async function disconnectWallet() {
   } finally {
     f.disconnecting = false;
     if (f.wallet === w) f.wallet = null;
+    dropDisconnectHint();
     f.walletMsg.textContent = done ? 'Disconnected.' : `Forgotten here. ${LEFT_CONNECTED}`;
     drawFunding();
   }
@@ -684,7 +685,8 @@ async function useWallet(w) {
       if (f.wallet?.provider !== w.provider || f.disconnecting) return;
       // Our own switch to Gnosis, or the same account again, is no change.
       if (!walletChanged(v, f.wallet.account)) return;
-      if (f.busy) return void (f.walletChanged = Array.isArray(v) && !v.length ? 'gone' : true);
+      // No account at all ('gone': locked, or the wallet ended the connection) stays so.
+      if (f.busy) return void (f.walletChanged = f.walletChanged === 'gone' || (Array.isArray(v) && !v.length) ? 'gone' : true);
       forgetChanged(Array.isArray(v) && !v.length);
       drawFunding();
     };
@@ -697,14 +699,22 @@ async function useWallet(w) {
 
 const DISCONNECT_HINT = 'Disconnect the wallet below once you are finished: a connected wallet stays connected to this site.';
 
-// Forgets a wallet whose account or chain changed, and says so: `gone`, the wallet ended
-// the connection itself (no accounts); else nothing was revoked. Not revoked here: the
-// reader chose the change, and may still want the site connected.
+// Forgets a wallet whose account or chain changed, and says so: `gone`, the wallet gave
+// no account (locked, or it ended the connection). Not revoked here: the reader chose the
+// change, and may still want the site connected.
 function forgetChanged(gone) {
   const f = app.funding;
   f.wallet = null;
-  f.walletMsg.textContent = gone ? 'The wallet disconnected this site.'
-    : `The wallet changed account or chain: connect again to top up. ${LEFT_CONNECTED}`;
+  dropDisconnectHint();
+  f.walletMsg.textContent = `${gone ? 'The wallet gave no account (locked, or it ended the connection)' : 'The wallet changed account or chain'}: connect again to top up. ${LEFT_CONNECTED}`;
+}
+
+// Once no wallet is connected here, a top-up's message no longer points to its Disconnect.
+function dropDisconnectHint() {
+  const f = app.funding;
+  const cut = (t) => (typeof t === 'string' ? t.replace(` ${DISCONNECT_HINT}`, '') : t);
+  f.topMsg = cut(f.topMsg);
+  if (f.mined) f.mined.msg = cut(f.mined.msg);
 }
 
 // The providers whose account and chain changes are listened to (once each).
@@ -772,8 +782,7 @@ function topUpRow(r) {
       if (f.walletChanged) {
         forgetChanged(f.walletChanged === 'gone');
         f.walletChanged = false;
-        // No Disconnect button below any more: the hint goes.
-        if (done !== null) f.topMsg = done = done.replace(` ${DISCONNECT_HINT}`, '');
+        if (done !== null) done = f.topMsg; // without the hint (forgetChanged)
       }
       drawFunding();
       await walletBalance();

@@ -230,7 +230,7 @@ test('a dry run refused right after the approval is tried once more', async () =
 });
 
 test('a chain switch declined after the account was given undoes the connection where it can', async () => {
-  for (const [revoke, said, before] of [[true, /not connected to this site/, []], [false, /may still list this site as connected/, []], [true, /stays connected to this site, as it was before/, [ACCOUNT]]]) {
+  for (const [revoke, said, before] of [[true, /not connected to this site/, []], [false, /may still list this site as connected/, []], [true, /stays connected to this site, as it was before/, [ACCOUNT]], [true, /more accounts as connected/, ['0x' + '34'.repeat(20)]]]) {
     const log = [];
     const provider = {
       async request({ method }) {

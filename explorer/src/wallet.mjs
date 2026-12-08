@@ -92,13 +92,14 @@ export function walletChanged(v, account) {
 
 /** Asks the wallet for an account and switches it to Gnosis Chain (adding the chain if it does not know it). The account, lowercase. */
 export async function connect(provider) {
-  // Whether this site was connected before: then a failure below leaves it so.
-  let before = false;
+  // The accounts this site was connected to before (asked briefly: a wallet that does not
+  // answer is taken as none), so a failure below leaves those as they were.
+  let before = [];
   try {
-    const a = await ask(provider, { method: 'eth_accounts' }, 10000);
-    before = Array.isArray(a) && a.length > 0;
+    const a = await ask(provider, { method: 'eth_accounts' }, 1000);
+    if (Array.isArray(a)) before = a.map((x) => String(x).toLowerCase());
   } catch {
-    // not known: taken as not connected
+    // not known: taken as none
   }
   const accounts = await provider.request({ method: 'eth_requestAccounts' });
   try {
@@ -107,9 +108,12 @@ export async function connect(provider) {
   } catch (e) {
     // The wallet connected this site for this try: undo that where it can, and say so
     // where not. A connection from before stays, as the reader made it.
-    const why = String(e?.message ?? '').replace(/[.\s]+$/, '') || (e?.code != null ? `error ${e.code}` : 'the wallet refused');
-    const after = before ? 'The wallet stays connected to this site, as it was before.'
-      : (await disconnect(provider)) ? 'The wallet is not connected to this site.' : LEFT_CONNECTED;
+    const why = String(e?.message ?? (typeof e === 'string' ? e : '')).replace(/[.\s]+$/, '') || (e?.code != null ? `error ${e.code}` : 'the wallet refused');
+    // A revoke ends every account's connection, so not where some were connected before.
+    const same = Array.isArray(accounts) && accounts.every((x) => before.includes(String(x).toLowerCase()));
+    const after = !before.length ? ((await disconnect(provider)) ? 'The wallet is not connected to this site.' : LEFT_CONNECTED)
+      : same ? 'The wallet stays connected to this site, as it was before.'
+        : 'The wallet may now list more accounts as connected to this site than before: check its connected sites.';
     throw Object.assign(new Error(`${why}. ${after}`), { code: e?.code });
   }
   return accounts[0].toLowerCase();
