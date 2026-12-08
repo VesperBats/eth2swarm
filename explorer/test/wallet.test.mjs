@@ -321,7 +321,7 @@ test('an Error(string) revert shows its text; a hash next to a rate limit is no 
   await topUp(limited.provider, args, { sleep: async () => { slept++; } });
   assert.equal(slept, 1);
   const custom = failing(Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: '0x1234abcd' }), 9);
-  await assert.rejects(topUp(custom.provider, args, { sleep: async () => {} }), /would refuse this top-up: Internal JSON-RPC error \(0x1234abcd\)/);
+  await assert.rejects(topUp(custom.provider, args, { sleep: async () => {} }), /could not be checked \(Internal JSON-RPC error \(0x1234abcd\)\)\. .*may be refusing it/);
   const panic = failing(Object.assign(new Error('x'), { code: -32603, data: '0x4e487b71' + (0x11).toString(16).padStart(64, '0') }), 9);
   await assert.rejects(topUp(panic.provider, args, { sleep: async () => {} }), /Panic\(0x11\)/);
   const nothing = failing(undefined, 9);
@@ -349,12 +349,14 @@ test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decod
   const encoded = '0x08c379a0' + (32).toString(16).padStart(64, '0') + text.length.toString(16).padStart(64, '0') + hex.padEnd(64, '0');
   const nm = failing(Object.assign(new Error('VM execution error'), { code: -32015, data: 'Reverted ' + encoded }), 9);
   await assert.rejects(topUp(nm.provider, args, { sleep: async () => {} }), /would refuse this top-up: VM execution error \("paused"\)/);
+  // Not plainly a revert: asked again once, after 2 s.
   for (const err of [
     Object.assign(new Error('limit exceeded'), { code: -32005, data: '0xdeadbeef' }),
     Object.assign(new Error('limit exceeded'), { code: -32005, data: { data: '0x4e487b71' } }),
     Object.assign(new Error('request timed out'), { code: -32603, data: '0x' + 'ab'.repeat(36) }),
-    ...['rate limiting in effect', 'connect ETIMEDOUT', 'ESOCKETTIMEDOUT', 'TimeoutError', 'RequestTimeout', 'timeouts', 'request timed-out'].map((m) => Object.assign(new Error(m), { code: -32603, data: '0x12345678' })),
-    Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { message: 'rate limited upstream', data: '0xabcdef01' } }),
+    Object.assign(new Error('RateLimitExceeded'), { code: -32603, data: '0x12345678' }),
+    Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { code: -32603, message: 'upstream error', data: '0xabcdef01' } }),
+    Object.assign(new Error('batch lifetime out of range'), { code: -32603, data: '0x1234abcd' }),
   ]) {
     const w = failing(err, 1);
     const sleeps = [];
@@ -362,14 +364,13 @@ test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decod
     assert.deepEqual(sleeps, [2000]);
     assert.equal(w.calls(), 2);
   }
-  // A contract's refusal whose words speak of a timeout or a limit stays one.
+  // Plainly a revert, whatever its words: final at once.
   const encode = (t) => '0x08c379a0' + (32).toString(16).padStart(64, '0') + t.length.toString(16).padStart(64, '0') + [...new TextEncoder().encode(t)].map((b) => b.toString(16).padStart(2, '0')).join('').padEnd(64, '0');
   for (const err of [
     Object.assign(new Error('VM execution error: timeout'), { code: -32015, data: '0x08c379a0aabbccdd' }),
+    Object.assign(new Error('VM execution error.'), { code: -32015, data: '0x1234abcd' }),
     Object.assign(new Error('Internal JSON-RPC error: rate limited by contract'), { code: -32603, data: encode('rate limited') }),
-    Object.assign(new Error('batch lifetime out of range'), { code: -32603, data: '0x1234abcd' }),
-    ...['time outside window', 'first-rate limit order', 'limitations apply'].map((m) => Object.assign(new Error(m), { code: -32603, data: '0x1234abcd' })),
-    Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { message: 'batch lifetime out of range', data: '0x1234abcd' } }),
+    Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { code: 3, message: 'timeout', data: '0x1234abcd' } }),
   ]) {
     const w = failing(err, 9);
     await assert.rejects(topUp(w.provider, args, { sleep: async () => {} }), /would refuse/);

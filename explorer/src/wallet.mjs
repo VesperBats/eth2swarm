@@ -205,7 +205,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
         await dry();
       } catch (e2) {
         const why = revertReason(e2);
-        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Try again in a minute; if it fails again, unlock or reconnect the wallet`);
+        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Try again in a minute. If it fails the same way again, the contract may be refusing it, or the wallet or its node is failing: unlock or reconnect the wallet`);
       }
     }
     return send(contract, data, 'the top-up');
@@ -229,30 +229,20 @@ function withApproved(e) {
   return copy;
 }
 
-// Whether a failed eth_call is the contract's revert, not the node's or the wallet's failure:
-// code 3 (EIP-1474); revert data, as `data` itself or nested in `data.data` by a wallet: an
-// Error(string) or a Panic unless the error's code is a limit (-32005 and the like), even if
-// its words speak of one (a contract may refuse in such words); other data (a selector and
-// whole words, a custom error) under an execution error (-32000, Nethermind's -32015), or
-// else unless the error is a limit or says it timed out or was rate limited
-// (selector-shaped data next to a limit is no revert); or "revert" in a message
-// (Nethermind's "Reverted 0x…").
-const LIMITS = [-32005, -32002, -32001, 429];
-// A timeout or a rate limit in an error's words: "timed out", "time-out", "Timeout",
-// "RequestTimeout", "ETIMEDOUT", "ESOCKETTIMEDOUT", "rate limited", "too many requests"; not
-// "lifetime out of range", "time outside", "first-rate limit".
-const LIMIT_WORDS = /(?<![a-z0-9-])time[sd]?[\s_-]outs?(?![a-z])|timeouts?(?![a-z])|timedout(?![a-z])|timeouterror|(?<![a-z0-9-])rate[\s_-]?limit(?:s|ed|ing|er)?(?![a-z])|too many requests/i;
+// Whether a failed eth_call is plainly the contract's revert: code 3 (EIP-1474) at either
+// level; an Error(string) or a Panic in its data, own or nested by a wallet, unless the
+// error's code is a limit (-32005 and the like); any data under Nethermind's -32015 (which
+// it gives for a revert, or for running out of gas, which a dry run with the contract's
+// own gas would not); or "revert" in its words (Nethermind's "Reverted 0x…"). Anything else
+// (a custom error under a wallet's -32603 as much as a rate limit) is not told apart: it is
+// asked again once, and then reported in neutral words with its data.
+const LIMITS = [-32005, -32002, -32001, 429]; // a limit's codes (EIP-1474, HTTP)
 function isRevert(e) {
   if (e?.code === 3 || e?.data?.code === 3) return true;
-  const exec = [-32015, -32000].includes(e?.code) || [-32015, -32000].includes(e?.data?.code);
-  const limitCode = LIMITS.includes(e?.code) || LIMITS.includes(e?.data?.code);
-  const limit = limitCode || LIMIT_WORDS.test(`${e?.message ?? ''} ${e?.data?.message ?? ''}`);
-  const words = /^0x[0-9a-f]{8}([0-9a-f]{64})*$/i;
-  const known = /^0x(08c379a0|4e487b71)/i;
-  const own = hexOf(e?.data);
-  const nested = hexOf(e?.data?.data);
-  if ((exec || !limitCode) && [own, nested].some((d) => d && known.test(d))) return true;
-  if ([own, nested].some((d) => d && words.test(d)) && (exec || !limit)) return true;
+  const limit = LIMITS.includes(e?.code) || LIMITS.includes(e?.data?.code);
+  const data = [hexOf(e?.data), hexOf(e?.data?.data)].filter(Boolean);
+  if (!limit && data.some((d) => /^0x(08c379a0|4e487b71)/i.test(d))) return true;
+  if ((e?.code === -32015 || e?.data?.code === -32015) && data.some((d) => d.length >= 10)) return true;
   const inner = [typeof e?.data === 'string' ? e.data : e?.data?.message, typeof e?.data?.data === 'string' ? e.data.data : ''].join(' ');
   return /revert/i.test(`${e?.message ?? ''} ${inner}`);
 }
