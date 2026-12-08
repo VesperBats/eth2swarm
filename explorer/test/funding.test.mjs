@@ -195,10 +195,10 @@ test('a top-up\'s hint follows the reads after it', () => {
   // A read with no block cannot tell, a later one with a block settles it.
   assert.deepEqual(topUpHint(m, msg + READ_AGAIN, { block: null }), { msg: msg + NO_BLOCK, again: true });
   assert.deepEqual(topUpHint(m, msg + NO_BLOCK, { block: 120 }), { msg, again: false });
-  // The top-up's block not known: no read can tell, said once.
+  // The top-up's block not known: no read can tell, said once, a failed read included.
   const u = { block: null, msg };
-  assert.deepEqual(topUpHint(u, msg, null), { msg: msg + READ_AGAIN, again: true });
-  assert.deepEqual(topUpHint(u, msg + READ_AGAIN, { block: 120 }), { msg: msg + UNKNOWN, again: false });
+  assert.deepEqual(topUpHint(u, msg, null), { msg: msg + UNKNOWN, again: false });
+  assert.deepEqual(topUpHint(u, msg, { block: 120 }), { msg: msg + UNKNOWN, again: false });
   // Another message since: left alone.
   assert.deepEqual(topUpHint(m, 'Not sent: the wallet refused.', { block: 120 }), { msg: 'Not sent: the wallet refused.', again: false });
 });

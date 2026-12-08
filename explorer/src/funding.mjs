@@ -224,17 +224,19 @@ export const FRESH_MS = 10 * 60 * 1000;
 // and whether a later read decides again.
 // - A read that names a block at or past the top-up's takes the hint back.
 // - One behind it, or a failed one, asks to read again.
-// - One that names no block (asked again at `latest`) cannot tell: it says so, and asks to
-//   read again, as a later read may name one.
-// - With the top-up's block not known no read can tell: said once, and done.
+// - One that names no block (asked again at `latest`) cannot tell: it says so, and a later
+//   read may still settle it. No ask to read again: an RPC that answers at `latest` only
+//   names none in any read.
+// - With the top-up's block not known no read can tell: said once, and done, a failed read
+//   included.
 // - Another message shown since (another top-up, a closed row) is left alone, and done.
 export const READ_AGAIN = ' The table may not show it yet: read again in a minute.';
-export const NO_BLOCK = ' The table may not show it yet: this read names no block to compare it by, read again in a minute.';
+export const NO_BLOCK = ' The table may not show it yet: this read names no block to compare it by (a later one may).';
 export const UNKNOWN = ' The table may not show it yet: the top-up names no block to compare it by.';
 export function topUpHint({ block, msg }, shown, read) {
   if (![msg, msg + READ_AGAIN, msg + NO_BLOCK].includes(shown)) return { msg: shown, again: false };
-  if (!read) return { msg: msg + READ_AGAIN, again: true };
   if (block === null) return { msg: msg + UNKNOWN, again: false };
+  if (!read) return { msg: msg + READ_AGAIN, again: true };
   if (read.block == null) return { msg: msg + NO_BLOCK, again: true };
   if (read.block >= block) return { msg, again: false };
   return { msg: msg + READ_AGAIN, again: true };
