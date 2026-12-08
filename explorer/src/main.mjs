@@ -14,7 +14,7 @@ import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { readFunding, fundingRows, fundingDue, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
-import { findWallets, connect as connectAccount, tokenState, topUp, topUpAmount } from './wallet.mjs';
+import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH } from './format.mjs';
 
 const app = {
@@ -523,7 +523,7 @@ function rpcChoice() {
     if (url !== null) {
       const ok = rpcUrl(url);
       const blocked = ok ? mixedContent(location.protocol, url) : null;
-      if (!ok || blocked) return void (msg.textContent = blocked ?? 'An https URL, or http on this machine (localhost, 127.0.0.1, [::1]).');
+      if (!ok || blocked) return void (msg.textContent = blocked ?? 'An https URL, or http on this machine (localhost, 127.0.0.1), without a user name or password in it.');
     }
     f.rpc = url;
     f.read = null;
@@ -636,8 +636,7 @@ async function useWallet(w) {
     const changed = (v) => {
       if (f.wallet?.provider !== w.provider) return;
       // Our own switch to Gnosis, or the same account again, is no change.
-      if (!Array.isArray(v) && Number(v) === 100) return;
-      if (Array.isArray(v) && v[0]?.toLowerCase() === f.wallet.account) return;
+      if (!walletChanged(v, f.wallet.account)) return;
       if (f.busy) return void (f.walletChanged = true);
       f.wallet = null;
       drawFunding();
@@ -692,6 +691,7 @@ function topUpRow(r) {
     f.topErr = false;
     f.topMsg = '';
     f.busy = 'Starting…';
+    f.choosing = false;
     drawFunding();
     try {
       const { perChunk, total } = topUpAmount(r, price, Number(f.days));

@@ -58,6 +58,16 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
   return found;
 }
 
+/**
+ * Whether a wallet event changes what the app is connected to: `chainChanged` to another
+ * chain than Gnosis (a hex string, or a number from older wallets), or `accountsChanged` to
+ * another first account than `account` (lowercase). The app's own switch to Gnosis is none.
+ */
+export function walletChanged(v, account) {
+  if (Array.isArray(v)) return String(v[0] ?? '').toLowerCase() !== account;
+  return Number(v) !== 100;
+}
+
 /** Asks the wallet for an account and switches it to Gnosis Chain (adding the chain if it does not know it). The account, lowercase. */
 export async function connect(provider) {
   const accounts = await provider.request({ method: 'eth_requestAccounts' });

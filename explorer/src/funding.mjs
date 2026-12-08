@@ -4,6 +4,7 @@
 // the RPC could lie. Nothing here signs or sends a transaction.
 
 import { readCapped } from './queue.mjs';
+import { isLoopback } from './node.mjs';
 
 /** PostageStamp on Gnosis Chain (chain 100), the contract Bee 2.x uses. */
 export const POSTAGE = '0x45a1502382541cd610cc9068e88727426b696293';
@@ -41,7 +42,7 @@ export function rpcUrl(u) {
   try {
     const url = new URL(u);
     if (url.username || url.password) return false; // fetch refuses credentials in a URL
-    return url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
+    return url.protocol === 'https:' || (url.protocol === 'http:' && isLoopback(u));
   } catch {
     return false;
   }
@@ -70,7 +71,7 @@ export function parseFunding(f) {
   let rpc = GNOSIS_RPC;
   if (f.rpc !== undefined) {
     if (!Array.isArray(f.rpc) || !f.rpc.length || !f.rpc.every(rpcUrl)) {
-      throw new Error('config: funding: rpc is not a list of https URLs (http only on localhost)');
+      throw new Error('config: funding: rpc is not a list of https URLs (http only on this machine), without a user name or password');
     }
     rpc = f.rpc;
   }

@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { findWallets, connect, topUp, topUpAmount, GNOSIS_CHAIN } from '../src/wallet.mjs';
+import { findWallets, connect, topUp, topUpAmount, walletChanged, GNOSIS_CHAIN } from '../src/wallet.mjs';
 import { POSTAGE, DAY_BLOCKS } from '../src/funding.mjs';
 
 const TOKEN = '0xdbf3ea6f5bee45c02255b2c26a16f300502f68da';
@@ -131,4 +131,12 @@ test('wallets: EIP-6963 announcements first, else window.ethereum', async () => 
   const legacy = await findWallets(mkWin([], { request: p.request, isMetaMask: true }), 1);
   assert.deepEqual(legacy.map((w) => w.name), ['MetaMask']);
   assert.deepEqual(await findWallets(mkWin([], undefined), 1), []);
+});
+
+test('wallet events: the switch to Gnosis and the same account are no change', () => {
+  for (const v of ['0x64', '0X64', 100]) assert.equal(walletChanged(v, ACCOUNT), false, String(v));
+  for (const v of ['0x1', 1, undefined]) assert.equal(walletChanged(v, ACCOUNT), true, String(v));
+  assert.equal(walletChanged([ACCOUNT.toUpperCase().replace('0X', '0x')], ACCOUNT), false);
+  assert.equal(walletChanged(['0x' + '34'.repeat(20)], ACCOUNT), true);
+  assert.equal(walletChanged([], ACCOUNT), true, 'disconnected in the wallet');
 });
