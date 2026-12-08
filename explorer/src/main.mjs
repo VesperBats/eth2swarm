@@ -516,15 +516,20 @@ async function refreshFunding() {
     if (gen === f.gen) {
       f.reading = false;
       // After a top-up, each read that is not superseded says whether the table shows it:
-      // the RPC may be behind the top-up's block (another node than the wallet's). The hint
-      // is added once, and taken back only by a read that names a block at or past the
-      // top-up's: where either block is not known it stays (needless maybe, never wrong).
+      // the RPC may be behind the top-up's block (another node than the wallet's). A read
+      // that names a block at or past the top-up's takes the hint back; one behind it, or
+      // a failed one, asks to read again. Where a read succeeds and either block is not
+      // known, no later read can tell either: the page says so, with no ask, and is done.
       const m = f.mined;
       if (m && f.topMsg !== m.msg && f.topMsg !== m.msg + READ_AGAIN) f.mined = null; // another message since
       else if (m) {
         const ok = !f.error && !!f.read;
-        if (ok && m.block !== null && f.read.block != null && f.read.block >= m.block) {
+        const known = m.block !== null && f.read?.block != null;
+        if (ok && known && f.read.block >= m.block) {
           f.topMsg = m.msg;
+          f.mined = null;
+        } else if (ok && !known) {
+          f.topMsg = m.msg + UNSURE;
           f.mined = null;
         } else if (!m.hinted) {
           f.topMsg = m.msg + READ_AGAIN;
@@ -741,6 +746,8 @@ async function useWallet(w) {
 
 // Said after a top-up while a read may not show it yet (refreshFunding).
 const READ_AGAIN = ' The table may not show it yet: read again in a minute.';
+// Said instead where no read can tell (a block not known: the top-up's, or the read's).
+const UNSURE = ' The table may not show it yet: no block number to compare it by.';
 
 const DISCONNECT_HINT = 'Disconnect the wallet below once you are finished: a connected wallet stays connected to this site.';
 
@@ -837,7 +844,7 @@ function topUpRow(r) {
       // With no await in between: `f.mined` is the message as shown (f.topMsg, without the
       // hint if the wallet was forgotten), and the read started next supersedes every older
       // one at once (its generation is raised before its first await), so no older read
-      // decides the hint; later reads may take it back (refreshFunding); a disconnect
+      // decides the hint; later reads may change it (refreshFunding); a disconnect
       // meanwhile cuts both alike (dropDisconnectHint).
       if (done !== null) f.mined = { block: mined, msg: f.topMsg }; // see refreshFunding
       // The read also after a failure once the top-up may be out: a replaced transaction may
