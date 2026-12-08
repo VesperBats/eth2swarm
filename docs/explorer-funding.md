@@ -42,7 +42,13 @@ contract's storage would prove them; that is a project of its own.
   short, tries `topUp` as an `eth_call` and sends it. The wallet shows and signs each
   transaction; the app holds no key and no funds. Not offered on a shared origin (under
   `/bzz/` on a node or gateway): a wallet connects an origin, and there it would be
-  connected to every Swarm site of that node. Not tested with a real wallet on chain yet,
+  connected to every Swarm site of that node. On the app's own origin a connected wallet
+  raises what "the code is as trusted as whoever serves it" (the plan, *Entry points*) can
+  cost: the wallet stays connected after the visit, so whatever that origin serves next
+  (the gateway, or whoever can update the webapp feed) can read the account without a
+  prompt and put any transaction before the reader as a site the wallet already lists. The
+  wallet's confirmation screen is then the only check, as for every dapp front end; the
+  page suggests disconnecting after a top-up. Not tested with a real wallet on chain yet,
   nor in Freedom Browser.
 
 ## Decisions

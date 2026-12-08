@@ -480,8 +480,13 @@ async function setAnchor(a, from) {
 // across renders and filled in place, so a redraw neither reads again nor loses the answer.
 function fundingSettings() {
   const funding = app.config?.funding;
+  if (app.config?.fundingError) {
+    return [h('section', { class: 'funding' }, h('h2', {}, 'Batch funding'),
+      h('p', { class: 'warn' }, `Not shown: this release's list of postage batches does not parse (${shownAsData(app.config.fundingError, 200)}). The rest of the explorer is not affected.`))];
+  }
   if (!funding) return [];
-  const f = (app.funding ??= { el: h('section', { class: 'funding' }), asked: false, rpc: null, choosing: false, gen: 0, read: null, error: null, reading: false, tried: 0, walletMsg: h('span', { class: 'muted' }), busy: null, disconnecting: false, walletChanged: false });
+  const f = (app.funding ??= { el: h('section', { class: 'funding' }), asked: false, rpc: null, choosing: false, gen: 0, read: null, error: null, reading: false, tried: 0, walletMsg: h('span', { class: 'muted' }), busy: null, disconnecting: false, walletChanged: false,
+    rpcDraft: null, mined: null, wallet: null, open: null, days: null, topMsg: '', topErr: false });
   if (fundingDue(f, Date.now())) void refreshFunding();
   else drawFunding();
   return [f.el];
@@ -746,7 +751,7 @@ function topUpRow(r) {
       f.busy = 'In a block. Waiting a few seconds until the batches can be read with it…';
       drawFunding();
       if (block !== null) await waitForBlock(f.wallet.provider, block);
-      f.topMsg = done = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you!`;
+      f.topMsg = done = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you! Disconnect the wallet below once you are finished: a connected wallet stays connected to this site.`;
     } catch (e) {
       f.topErr = true;
       f.topMsg = topUpFailure(e);

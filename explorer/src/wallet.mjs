@@ -7,9 +7,7 @@
 
 import { DAY_BLOCKS, BATCHES, LAST_PRICE, GNOSIS_OWN_RPC } from './funding.mjs';
 import { isFreedom } from './freedom.mjs';
-import { plain, cut, shownAsData } from './format.mjs';
-
-export { shownAsData };
+import { plain, cut } from './format.mjs';
 
 // What `wallet_addEthereumChain` gets for a wallet that does not know Gnosis Chain. Its RPC is
 // Gnosis's own public one on purpose, not the one the visitor chose for the batches: the
@@ -238,7 +236,9 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
           // ask again
         }
         if (now !== null && now >= total) break;
-        if (Date.now() > end) {
+        // Only the allowance from before is worth waiting for (the wallet's node may be
+        // behind); another one is the approval as mined, an amount changed in the wallet.
+        if ((now !== null && now !== allowance) || Date.now() > end) {
           throw new Error(now === null
             ? 'the allowance could not be read after the approval: read the batches again and try again in a minute'
             // The old allowance still: the wallet's node is behind, or the reader set that

@@ -104,6 +104,16 @@ export function parseConfig(text, base = globalThis.location?.href) {
     state1Nibble: c.owners?.state1 && typeof c.owners.state1 === 'object' ? (c.owners.state1.nibble ?? null) : null,
     release: c.release ?? null,
     node,
-    funding: parseFunding(c.funding),
+    ...funding(c.funding),
   };
+}
+
+// The optional, unverified batch funding (funding.mjs): `{funding, fundingError}`. A list
+// that does not parse costs its own section, which says so, never the verified pages.
+function funding(f) {
+  try {
+    return { funding: parseFunding(f), fundingError: null };
+  } catch (e) {
+    return { funding: null, fundingError: String(e?.message ?? e) };
+  }
 }

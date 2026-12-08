@@ -125,7 +125,7 @@ async function rpcCall(fetchFn, url, method, params, signal) {
   } catch (e) {
     throw e instanceof SyntaxError ? new Error('the answer is not JSON') : e;
   }
-  if (j?.error) throw new Error(String(j.error.message ?? 'an RPC error').slice(0, 120));
+  if (j?.error) throw Object.assign(new Error(String(j.error.message ?? 'an RPC error').slice(0, 120)), { rpcError: true });
   return j?.result;
 }
 
@@ -148,10 +148,24 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
       if (typeof chain !== 'string' || !/^0x[0-9a-fA-F]{1,16}$/.test(chain)) throw new Error('no chain ID');
       if (parseInt(chain, 16) !== GNOSIS_CHAIN_ID) throw new Error(`it is chain ${parseInt(chain, 16)}, not Gnosis Chain (${GNOSIS_CHAIN_ID})`);
       if (typeof head !== 'string' || !/^0x[0-9a-fA-F]{1,16}$/.test(head)) throw new Error('no block number');
-      // A few blocks back (10 s), so a load-balanced RPC's other nodes have it too.
-      const block = '0x' + Math.max(0, parseInt(head, 16) - 2).toString(16);
-      const call = (data) => rpcCall(fetchFn, url, 'eth_call', [{ to: funding.contract, data }, block], ac.signal);
-      const [price, paid, ...stored] = await Promise.all([call(LAST_PRICE), call(TOTAL_OUT), ...funding.batches.map((b) => call(BATCHES + b.id))]);
+      // A few blocks back (10 s), so a load-balanced RPC's other nodes have it too. A node
+      // that refuses a numbered block (one that answers `eth_call` at `latest` only, such as
+      // a light client) is asked the round again at `latest`: its figures then come from
+      // blocks at most one apart, which moves a balance by a block's rent.
+      let block = '0x' + Math.max(0, parseInt(head, 16) - 2).toString(16);
+      const round = (at) => {
+        const call = (data) => rpcCall(fetchFn, url, 'eth_call', [{ to: funding.contract, data }, at], ac.signal);
+        return Promise.all([call(LAST_PRICE), call(TOTAL_OUT), ...funding.batches.map((b) => call(BATCHES + b.id))]);
+      };
+      let answers;
+      try {
+        answers = await round(block);
+      } catch (e) {
+        if (!e?.rpcError) throw e;
+        answers = await round('latest');
+        block = head; // the read is at the head or past it
+      }
+      const [price, paid, ...stored] = answers;
       const p = words(price, 1)[0];
       if (!p) throw new Error('the contract reports no price');
       const out = words(paid, 1)[0];
