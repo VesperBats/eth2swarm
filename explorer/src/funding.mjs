@@ -3,6 +3,8 @@
 // The light client does not check these numbers: they come from Gnosis, not Ethereum, and
 // the RPC could lie. Nothing here signs or sends a transaction.
 
+import { readCapped } from './queue.mjs';
+
 /** PostageStamp on Gnosis Chain (chain 100), the contract Bee 2.x uses. */
 export const POSTAGE = '0x45a1502382541cd610cc9068e88727426b696293';
 
@@ -28,7 +30,7 @@ export const TARGET_DAYS = 30;
 
 // Function selectors: the first four bytes of keccak256 of each signature.
 const LAST_PRICE = '0x053f14da'; // lastPrice()
-const REMAINING = '0xd71ba7c4'; // remainingBalance(bytes32)
+const TOTAL_OUT = '0x51b17cd0'; // currentTotalOutPayment()
 const BATCHES = '0xc81e25ab'; // batches(bytes32): owner, depth, bucketDepth, immutable, normalisedBalance, lastUpdatedBlockNumber
 
 const BATCH_ID = /^(0x)?[0-9a-fA-F]{64}$/;
@@ -38,7 +40,7 @@ function rpcUrl(u) {
   if (typeof u !== 'string') return false;
   try {
     const url = new URL(u);
-    return url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname));
+    return url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
   } catch {
     return false;
   }
@@ -87,33 +89,38 @@ function words(hex, min) {
   return out;
 }
 
-/** A call the contract reverted. */
-class Reverted extends Error {}
+// An RPC's answer is under 1 KB; anything past this is not one (`readCapped`, queue.mjs).
+const ANSWER_CAP = 4096;
 
-/**
- * One JSON-RPC `eth_call` of `data` to `to` at `url`, its result hex. A revert or an RPC
- * error throws.
- */
-async function ethCall(fetchFn, url, to, data, signal) {
+/** One JSON-RPC request of `method` with `params` at `url`, its result. An RPC error throws. */
+async function rpcCall(fetchFn, url, method, params, signal) {
   const r = await fetchFn(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to, data }, 'latest'] }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     cache: 'no-store',
     signal,
   });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  const j = await r.json();
-  if (j.error) throw j.error.code === 3 || /revert/i.test(j.error.message ?? '') ? new Reverted(j.error.message) : new Error(j.error.message ?? 'an RPC error');
-  return j.result;
+  if (!r.ok) {
+    await r.body?.cancel?.().catch?.(() => {});
+    throw new Error(`HTTP ${r.status}`);
+  }
+  let j;
+  try {
+    j = JSON.parse(new TextDecoder().decode(await readCapped(r, ANSWER_CAP)));
+  } catch (e) {
+    throw new Error(e?.name === 'TooLarge' ? e.message : 'the answer is not JSON');
+  }
+  if (j?.error) throw new Error(String(j.error.message ?? 'an RPC error').slice(0, 120));
+  return j?.result;
 }
 
 /**
  * Reads the price and every batch of `funding` (`parseFunding`) through the first of its
- * RPCs that answers all of them. Returns `{rpc, price, batches: [{dataset, id, exists,
- * depth, immutable, remaining}], at}` (`price` and `remaining` in PLUR per chunk, per block
- * and in all; `at` the time of the read in ms). Throws, naming each RPC's failure, when
- * none answers.
+ * RPCs that answers all of them, every call at one block, so the figures agree with each
+ * other. Returns `{rpc, block, price, batches: [{dataset, id, exists, depth, immutable,
+ * remaining}], at}` (`price` and `remaining` in PLUR per chunk, per block and in all; `at`
+ * the time of the read in ms). Throws, naming each RPC's failure, when none answers.
  */
 export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(globalThis), now = Date.now, timeoutMs = 15000 } = {}) {
   const errors = [];
@@ -121,29 +128,23 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(new Error(`no answer within ${timeoutMs / 1000} s`)), timeoutMs);
     try {
-      const call = (data) => ethCall(fetchFn, url, funding.contract, data, ac.signal);
-      const [price, ...stored] = await Promise.all([call(LAST_PRICE), ...funding.batches.map((b) => call(BATCHES + b.id))]);
+      const block = await rpcCall(fetchFn, url, 'eth_blockNumber', [], ac.signal);
+      if (typeof block !== 'string' || !/^0x[0-9a-fA-F]{1,16}$/.test(block)) throw new Error('no block number');
+      const call = (data) => rpcCall(fetchFn, url, 'eth_call', [{ to: funding.contract, data }, block], ac.signal);
+      const [price, paid, ...stored] = await Promise.all([call(LAST_PRICE), call(TOTAL_OUT), ...funding.batches.map((b) => call(BATCHES + b.id))]);
       const p = words(price, 1)[0];
       if (!p) throw new Error('the contract reports no price');
-      // An expired batch is deleted from the contract (owner 0), and remainingBalance of a
-      // batch that is not there reverts: only the others are asked.
-      const batches = await Promise.all(funding.batches.map(async (b, i) => {
-        const [owner, depth, , immutable] = words(stored[i], 6);
-        const gone = { ...b, exists: false, depth: null, immutable: false, remaining: 0n };
-        if (owner === 0n) return gone;
+      const out = words(paid, 1)[0];
+      // remainingBalance(id) is normalisedBalance − currentTotalOutPayment(), 0 once that is
+      // not above it (PostageStamp.sol; the same figure as remainingBalance at that block,
+      // checked live 2026-12-08). An expired batch the contract deleted has owner 0.
+      const batches = funding.batches.map((b, i) => {
+        const [owner, depth, , immutable, normalised] = words(stored[i], 6);
+        if (owner === 0n) return { ...b, exists: false, depth: null, immutable: false, remaining: 0n };
         if (depth > 64n) throw new Error(`batch ${b.id}: depth ${depth}`);
-        let remaining;
-        try {
-          remaining = words(await call(REMAINING + b.id), 1)[0];
-        } catch (e) {
-          // Expired and deleted since batches() was read, or a node behind the one that
-          // answered it: gone only if batches() now agrees, else the next RPC is asked.
-          if (e instanceof Reverted && words(await call(BATCHES + b.id), 6)[0] === 0n) return gone;
-          throw e;
-        }
-        return { ...b, exists: true, depth: Number(depth), immutable: immutable === 1n, remaining };
-      }));
-      return { rpc: url, price: p, batches, at: now() };
+        return { ...b, exists: true, depth: Number(depth), immutable: immutable === 1n, remaining: normalised > out ? normalised - out : 0n };
+      });
+      return { rpc: url, block: parseInt(block, 16), price: p, batches, at: now() };
     } catch (e) {
       errors.push(`${new URL(url).host}: ${e?.message ?? e}`);
     } finally {
@@ -151,6 +152,18 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
     }
   }
   throw new Error(`no Gnosis RPC answered (${errors.join('; ')})`);
+}
+
+/** How long a read stays fresh while the settings are open. */
+export const FRESH_MS = 10 * 60 * 1000;
+
+/**
+ * Whether the settings read the batches now: only after the visitor asked (`asked`), not
+ * while a read runs, and not again within `FRESH_MS` of the last try (`tried`, ms), failed
+ * or not.
+ */
+export function fundingDue({ asked, reading, tried }, now) {
+  return !!asked && !reading && now - tried > FRESH_MS;
 }
 
 /**

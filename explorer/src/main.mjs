@@ -1,7 +1,8 @@
 // The page's main thread (docs/explorer-app-plan.md, *Code layout in the browser*):
 // routing, rendering, the settings panel, the data-node choice and, in Freedom Browser,
 // the `window.swarm` transport the worker's reads go through. It shows only what the
-// worker verified, but for the upload progress of a page that waits, marked unverified.
+// worker verified, but for the upload progress of a page that waits and the settings'
+// batch funding (read from Gnosis Chain, funding.mjs), both marked unverified.
 
 import { parseConfig } from './config.mjs';
 import { parseRoute, parseAnchor, href, classifySearch } from './routes.mjs';
@@ -12,7 +13,7 @@ import { absent } from './release.mjs';
 import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
-import { readFunding, fundingRows, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
+import { readFunding, fundingRows, fundingDue, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
 import { findWallets, connect as connectAccount, tokenState, topUp, topUpAmount } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH } from './format.mjs';
 
@@ -315,7 +316,7 @@ function renderFooter() {
     footer.append('Connecting…');
     return;
   }
-  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess.`);
+  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess and the batch funding in the settings, marked not verified.`);
   if (app.node.kind === 'freedom') {
     footer.append(app.freedomConnected
       ? ` This site is connected in Freedom: ${budgetText(FREEDOM_BUDGET.connected)}.`
@@ -472,16 +473,15 @@ async function setAnchor(a, from) {
 }
 
 // The settings' batch funding section (funding.mjs): how long each postage batch of this
-// release is paid for, read from Gnosis Chain when the settings are opened, at most once
-// in 10 minutes unless asked. One element, kept across renders and filled in place, so a
-// redraw of the settings neither reads again nor loses the answer.
-const FUNDING_FRESH_MS = 10 * 60 * 1000;
-
+// release is paid for, read from Gnosis Chain only once the visitor asked for it (a
+// third party, so never on its own, like a local node), then again at most once in 10
+// minutes while the settings are open in this session (`fundingDue`). One element, kept
+// across renders and filled in place, so a redraw neither reads again nor loses the answer.
 function fundingSettings() {
   const funding = app.config?.funding;
   if (!funding) return [];
-  const f = (app.funding ??= { el: h('section', { class: 'funding' }), read: null, error: null, reading: false, tried: 0, walletMsg: h('span', { class: 'muted' }) });
-  if (!f.reading && Date.now() - f.tried > FUNDING_FRESH_MS) void refreshFunding();
+  const f = (app.funding ??= { el: h('section', { class: 'funding' }), asked: false, read: null, error: null, reading: false, tried: 0, walletMsg: h('span', { class: 'muted' }) });
+  if (fundingDue(f, Date.now())) void refreshFunding();
   else drawFunding();
   return [f.el];
 }
@@ -510,7 +510,10 @@ function drawFunding() {
   const out = [h('h2', {}, 'Batch funding')];
   out.push(h('p', {}, 'The data of this explorer stays on Swarm while its postage batches are paid for. Each batch pays rent every block; a batch that runs out is deleted, and its data with it. ',
     `Batches with less than ${LOW_DAYS} days left need a top-up soon, those with less than ${CRITICAL_DAYS} days urgently. `,
-    `Opening the settings reads them from a public Gnosis Chain RPC (${app.config.funding.rpc.map((u) => new URL(u).host).join(', then ')}), which sees your IP address and these batch IDs.`));
+    `They are read from Gnosis Chain through ${app.config.funding.rpc.map((u) => new URL(u).host).join(', or if it fails ')}, which sees your IP address and these batch IDs; nothing is read until you ask.`));
+  if (!f.asked) {
+    out.push(h('p', {}, h('button', { onclick: () => { f.asked = true; refreshFunding(); } }, 'Read the batches from Gnosis Chain')));
+  }
   if (f.reading && !f.read) {
     out.push(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the batches from Gnosis Chain…'));
   } else if (f.read) {
@@ -1221,7 +1224,6 @@ const pages = {
       msg,
       h('p', {}, 'A choice made here holds for this session.'),
       ...anchorSettings(),
-      ...fundingSettings(),
       sharedOrigin(location)
         ? h('p', {}, 'This page shares its origin with other Swarm sites on its node, so it keeps nothing in the browser.')
         : app.persistent && navigator.storage?.persist
@@ -1233,6 +1235,7 @@ const pages = {
               e.target.replaceWith(ok ? 'The browser will keep it.' : 'The browser did not agree to keep it; it may evict it when space runs short.');
             }) }, 'Ask the browser to keep it'))
           : null,
+      ...fundingSettings(),
     ];
   },
   notfound(r) {

@@ -1,0 +1,74 @@
+# Explorer: postage batch funding and top-ups
+
+Status: **first steps built** (2026-12-08, PR 118): the funding display in the settings
+and a top-up from the visitor's wallet. The rest is a design, not decided. Written from the
+design doc *Explorer: postage funding display and BZZ donations* (2026-12-08, owner's
+project thread), which holds the full research; this file keeps what the code relies on,
+the decisions and the steps still to come.
+
+## The contract
+
+PostageStamp on Gnosis Chain (chain 100), `0x45a1502382541Cd610CC9068e88727426b696293`,
+the address Bee 2.x uses (go-storage-incentives-abi v0.9.4). Its token is xBZZ,
+`0xdBF3Ea6F5beE45c02255B2c26a16F300502F68da` (16 decimals), which the app reads from the
+contract's `bzzToken()`. Checked on the live contract on 2026-12-08:
+
+- `topUp(batchId, perChunk)` has no owner check: anyone can top up any batch, paying
+  `perChunk × 2^depth` from their own account by `transferFrom`, so the caller approves
+  first. Growing a batch (`increaseDepth`) is owner-only.
+- An expired batch cannot be topped up. After a top-up a batch must hold at least
+  `minimumValidityBlocks` (17,280, one day) at `lastPrice()` per chunk.
+- `remainingBalance(id)` = `normalisedBalance` − `currentTotalOutPayment()`, 0 once that
+  is not above it (the app reads `batches(id)` and the total at one block; both figures
+  agreed live). An expired batch the contract removed has owner 0.
+- Time left = remaining / `lastPrice()` blocks of 5 s. The price oracle moves the price
+  once per 152-block round by at most +0.080 % (about +9.5 % a day): the app's worst case.
+
+The numbers come from a public Gnosis RPC (`rpc.gnosischain.com`, then
+`gnosis-rpc.publicnode.com`, both allow CORS). The light client verifies Ethereum, not
+Gnosis, so the page marks them not verified. A Gnosis light client and `eth_getProof` of the
+contract's storage would prove them; that is a project of its own.
+
+## Built
+
+- **Display** (`explorer/src/funding.mjs`, the settings): per batch the config's
+  `funding.batches` lists, days left, worst case, cost a day and the top-up to 30 days;
+  amber under 7 days, red under 2, expired named apart. Read on the visitor's click only.
+- **Top-up** (`explorer/src/wallet.mjs`): a browser wallet through EIP-6963 or
+  `window.ethereum` (MetaMask, Rabby, Freedom Browser), switched to Gnosis Chain. Before
+  anything is signed the app checks the account's xBZZ, a paused contract, an expired batch
+  and the one-day floor; then it sets the allowance to exactly the top-up where it falls
+  short, tries `topUp` as an `eth_call` and sends it. The wallet shows and signs each
+  transaction; the app holds no key and no funds. Not tested with a real wallet on chain
+  yet, nor in Freedom Browser.
+
+## Decisions
+
+Taken by the owner: the display, "first in the settings", and the top-up from a wallet
+(2026-12-08, project thread).
+
+Proposed in PR 118, waiting for the owner's yes (plan, decision 8):
+
+1. The batch list in the release's config until a signed funding feed exists.
+2. The Gnosis RPC read only on the visitor's click, never when the settings open.
+
+Open from the design doc:
+
+3. WalletConnect: needs a project ID (Reown) and a library loaded from outside the app,
+   which has no dependency today.
+4. A donation address (a Safe) for those without xBZZ on Gnosis, and who signs for it.
+5. An escrow contract that collects for a future dataset and buys its batch when the goal
+   is reached; it would buy a batch without the owner, which `postage.md` does not cover.
+6. Approving such a batch's predicted ID ahead of time, so its upload starts by itself.
+7. Growing datasets by `increaseDepth`, so that donations to a batch carry along.
+
+## Steps still to come
+
+- A signed funding record on a feed (`eth2swarm-funding`), written from the nuc's batch
+  records, so the list follows batches without a release.
+- A banner above the search box ("Data funded until …"), once the read is decided for it.
+- Donations spread over several batches (the one that runs out first, first).
+- The BZZ price in USD from Uniswap v3 on Ethereum (never CoinGecko), later proven against
+  the light client's header.
+- WalletConnect, the donation address and its QR code, if decided.
+- A Gnosis light client to verify the funding numbers.
