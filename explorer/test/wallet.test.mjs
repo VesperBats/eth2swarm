@@ -357,6 +357,9 @@ test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decod
     Object.assign(new Error('RateLimitExceeded'), { code: -32603, data: '0x12345678' }),
     Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { code: -32603, message: 'upstream error', data: '0xabcdef01' } }),
     Object.assign(new Error('batch lifetime out of range'), { code: -32603, data: '0x1234abcd' }),
+    Object.assign(new Error('execution error'), { code: -32000, data: '0x1234abcd' }),
+    Object.assign(new Error('VM execution error.'), { code: -32015, data: '0x12' }),
+    Object.assign(new Error('limit exceeded, request reverted by gateway'), { code: -32005 }),
   ]) {
     const w = failing(err, 1);
     const sleeps = [];
@@ -371,9 +374,23 @@ test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decod
     Object.assign(new Error('VM execution error.'), { code: -32015, data: '0x1234abcd' }),
     Object.assign(new Error('Internal JSON-RPC error: rate limited by contract'), { code: -32603, data: encode('rate limited') }),
     Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { code: 3, message: 'timeout', data: '0x1234abcd' } }),
+    Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: '0x68aebbc5' }),
+    Object.assign(new Error('Internal JSON-RPC error.'), { code: -32005, data: { data: '0x4ee9bc0f' } }),
+    Object.assign(new Error('execution error'), { code: -32000, data: { code: -32005, data: encode('paused') } }),
   ]) {
     const w = failing(err, 9);
     await assert.rejects(topUp(w.provider, args, { sleep: async () => {} }), /would refuse/);
     assert.equal(w.calls(), 1);
   }
+});
+
+test('PostageStamp\'s own errors are named in the reason', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const w = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
+  const req = w.provider.request;
+  w.provider.request = async (a) => {
+    if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9')) throw Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: '0x68aebbc5' });
+    return req(a);
+  };
+  await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} }), /would refuse this top-up: Internal JSON-RPC error \(BatchExpired\)/);
 });

@@ -205,7 +205,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
         await dry();
       } catch (e2) {
         const why = revertReason(e2);
-        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Try again in a minute. If it fails the same way again, the contract may be refusing it, or the wallet or its node is failing: unlock or reconnect the wallet`);
+        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Try again in a minute; if it fails the same way, read the batches again (the contract may be refusing it), and unlock or reconnect the wallet (it or its node may be failing)`);
       }
     }
     return send(contract, data, 'the top-up');
@@ -229,22 +229,36 @@ function withApproved(e) {
   return copy;
 }
 
+// PostageStamp's own errors (custom errors, found in its code on Gnosis 2026-12-08), by
+// selector: a refusal of the contract whatever a wallet wraps it in.
+const POSTAGE_ERRORS = {
+  '0x4ee9bc0f': 'BatchDoesNotExist',
+  '0x68aebbc5': 'BatchExpired',
+  '0x7103b805': 'BatchTooSmall',
+  '0xd92e233d': 'ZeroAddress',
+  '0xb72bcb2f': 'NotBatchOwner',
+  '0xd5fd03fc': 'DepthNotIncreasing',
+};
+
 // Whether a failed eth_call is plainly the contract's revert: code 3 (EIP-1474) at either
-// level; an Error(string) or a Panic in its data, own or nested by a wallet, unless the
-// error's code is a limit (-32005 and the like); any data under Nethermind's -32015 (which
-// it gives for a revert, or for running out of gas, which a dry run with the contract's
-// own gas would not); or "revert" in its words (Nethermind's "Reverted 0x…"). Anything else
-// (a custom error under a wallet's -32603 as much as a rate limit) is not told apart: it is
-// asked again once, and then reported in neutral words with its data.
-const LIMITS = [-32005, -32002, -32001, 429]; // a limit's codes (EIP-1474, HTTP)
+// level; one of PostageStamp's own errors in its data, own or nested by a wallet; an
+// Error(string) or a Panic there, unless a limit's code (-32005, 429) and no execution
+// error's (-32000, -32015) is on it; any data under Nethermind's -32015 (which it gives for
+// a revert, or for running out of gas, which a dry run with the wallet's gas estimate would
+// not); or, without a limit's code, "revert" in its words (Nethermind's "Reverted 0x…").
+// Anything else is not told apart: it is asked again once, then reported in words naming
+// both causes, with its data.
+const LIMITS = [-32005, 429];
 function isRevert(e) {
   if (e?.code === 3 || e?.data?.code === 3) return true;
-  const limit = LIMITS.includes(e?.code) || LIMITS.includes(e?.data?.code);
-  const data = [hexOf(e?.data), hexOf(e?.data?.data)].filter(Boolean);
+  const codes = [e?.code, e?.data?.code];
+  const limit = codes.some((c) => LIMITS.includes(c)) && !codes.some((c) => c === -32000 || c === -32015);
+  const data = revertData(e);
+  if (data.some((d) => POSTAGE_ERRORS[d.slice(0, 10).toLowerCase()])) return true;
   if (!limit && data.some((d) => /^0x(08c379a0|4e487b71)/i.test(d))) return true;
-  if ((e?.code === -32015 || e?.data?.code === -32015) && data.some((d) => d.length >= 10)) return true;
+  if (codes.includes(-32015) && data.some((d) => d.length >= 10)) return true;
   const inner = [typeof e?.data === 'string' ? e.data : e?.data?.message, typeof e?.data?.data === 'string' ? e.data.data : ''].join(' ');
-  return /revert/i.test(`${e?.message ?? ''} ${inner}`);
+  return !limit && /revert/i.test(`${e?.message ?? ''} ${inner}`);
 }
 
 // The hex in a failed eth_call's data: the string itself, or what follows Nethermind's
@@ -270,7 +284,7 @@ function revertReason(e) {
   const text = cut(String(raw).replace(/[.:\s]+$/, ''), 100);
   const d = revertData(e).find((x) => x.length >= 10);
   if (!d) return text;
-  let why = cut(d, 26);
+  let why = POSTAGE_ERRORS[d.slice(0, 10).toLowerCase()] ?? cut(d, 26);
   if (/^0x4e487b71/i.test(d) && d.length >= 74) why = `Panic(0x${BigInt('0x' + d.slice(10, 74)).toString(16)})`;
   if (/^0x08c379a0/i.test(d)) {
     try {
