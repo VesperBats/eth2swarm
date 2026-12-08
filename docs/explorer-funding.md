@@ -40,8 +40,10 @@ contract's storage would prove them; that is a project of its own.
   anything is signed the app checks the account's xBZZ, a paused contract, an expired batch
   and the one-day floor; then it sets the allowance to exactly the top-up where it falls
   short, tries `topUp` as an `eth_call` and sends it. The wallet shows and signs each
-  transaction; the app holds no key and no funds. Not tested with a real wallet on chain
-  yet, nor in Freedom Browser.
+  transaction; the app holds no key and no funds. Not offered on a shared origin (under
+  `/bzz/` on a node or gateway): a wallet connects an origin, and there it would be
+  connected to every Swarm site of that node. Not tested with a real wallet on chain yet,
+  nor in Freedom Browser.
 
 ## Decisions
 

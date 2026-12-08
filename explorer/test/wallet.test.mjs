@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { findWallets, connect, topUp, topUpAmount, topUpFailure, shownAsData, walletChanged, waitForBlock, Sent, GNOSIS_CHAIN } from '../src/wallet.mjs';
+import { findWallets, connect, topUp, topUpAmount, topUpFailure, shownAsData, walletChanged, waitForBlock, ask, disconnect, Sent, GNOSIS_CHAIN } from '../src/wallet.mjs';
 import { POSTAGE, DAY_BLOCKS } from '../src/funding.mjs';
 
 const TOKEN = '0xdbf3ea6f5bee45c02255b2c26a16f300502f68da';
@@ -13,7 +13,7 @@ const ID = 'ab'.repeat(32);
 const word = (v) => '0x' + BigInt(v).toString(16).padStart(64, '0');
 
 // A wallet holding `balance` xBZZ (PLUR) with `allowance` for PostageStamp, on `chain`.
-function fakeWallet({ balance, allowance = 0n, chain = '0x1', knowsGnosis = true, refuseTopUp = false, receiptStatus = '0x1', exists = true, remaining = 10n ** 9n, paused = false, depth = 16, price = 1000, failPolls = 0, noReceipt = false, chainAfterChecks = null, refuseDryOnce = false, chainAfterApproval = null, flakyDryOnce = false, cancelTopUp = false }) {
+function fakeWallet({ balance, allowance = 0n, chain = '0x1', knowsGnosis = true, refuseTopUp = false, receiptStatus = '0x1', exists = true, remaining = 10n ** 9n, paused = false, depth = 16, price = 1000, failPolls = 0, noReceipt = false, chainAfterChecks = null, refuseDryOnce = false, chainAfterApproval = null, flakyDryOnce = false, cancelTopUp = false, lagAllowance = 0, approveAs = null, hangReceipt = false }) {
   let polls = 0;
   let dryRuns = 0;
   let checked = false;
@@ -43,7 +43,7 @@ function fakeWallet({ balance, allowance = 0n, chain = '0x1', knowsGnosis = true
           if (to === POSTAGE && data === '0x053f14da') return word(price);
           if (to === POSTAGE && data === '0xdd483cfb') { checked = true; if (chainAfterChecks) state.chain = chainAfterChecks; return word(17280); }
           if (to === TOKEN && data.startsWith('0x70a08231')) return word(balance);
-          if (to === TOKEN && data.startsWith('0xdd62ed3e')) return word(state.allowance);
+          if (to === TOKEN && data.startsWith('0xdd62ed3e')) return word(state.lagging-- > 0 ? state.before : state.allowance);
           if (to === POSTAGE && data.startsWith('0xb67644b9')) {
             if (flakyDryOnce && dryRuns++ === 0) throw new Error('rate limited');
             if (refuseTopUp || (refuseDryOnce && dryRuns++ === 0)) throw Object.assign(new Error('execution reverted'), { code: 3 });
@@ -55,13 +55,16 @@ function fakeWallet({ balance, allowance = 0n, chain = '0x1', knowsGnosis = true
         case 'eth_sendTransaction': {
           const { to, data } = params[0];
           if (to === TOKEN && data.startsWith('0x095ea7b3')) {
-            state.allowance = BigInt('0x' + data.slice(74));
+            state.before = state.allowance;
+            state.lagging = lagAllowance;
+            state.allowance = approveAs ?? BigInt('0x' + data.slice(74));
             if (chainAfterApproval) state.chain = chainAfterApproval;
           }
           if (to === POSTAGE && cancelTopUp) throw Object.assign(new Error('User rejected'), { code: 4001 });
           return '0x' + String(log.length).padStart(64, '0');
         }
         case 'eth_getTransactionReceipt':
+          if (hangReceipt) return new Promise(() => {});
           if (polls++ < failPolls) throw new Error('rate limited');
           return noReceipt ? null : { status: receiptStatus, blockNumber: '0x10' };
         case 'eth_blockNumber': return '0x13';
@@ -175,11 +178,38 @@ test('refused before signing: another depth or price than read, a chain left bef
   assert.ok(!moved.log.some((l) => l.startsWith('eth_sendTransaction')));
 });
 
-test('a dry run refused right after the approval is tried once more', async () => {
+test('after the approval the allowance is read until it shows the total; an amount changed in the wallet is named', async () => {
   const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
-  const w = fakeWallet({ balance: total, chain: '0x64', refuseDryOnce: true });
-  await topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} });
-  assert.equal(w.log.filter((l) => l.startsWith('eth_sendTransaction')).length, 2);
+  const args = { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n };
+  const lagging = fakeWallet({ balance: total, chain: '0x64', lagAllowance: 2 });
+  await topUp(lagging.provider, args, { sleep: async () => {} });
+  assert.equal(lagging.log.filter((l) => l.startsWith('eth_sendTransaction')).length, 2);
+  assert.equal(lagging.log.filter((l) => l.startsWith(`eth_call ${TOKEN} 0xdd62ed3e`)).length, 4); // before, twice behind, then the total
+  const edited = fakeWallet({ balance: total, chain: '0x64', approveAs: total / 2n });
+  let err;
+  await assert.rejects(topUp(edited.provider, args, { sleep: async () => {}, timeoutMs: -1 }), (e) => { err = e; return e.approved === true && e.allowance === total / 2n && /the allowance is 0\.\d+ xBZZ after the approval, the top-up takes/.test(e.message); });
+  assert.equal(edited.log.filter((l) => l.startsWith('eth_sendTransaction')).length, 1);
+  assert.match(topUpFailure(err), /take up to 0\.\d+ xBZZ from this account, and nothing more\.$/);
+});
+
+test('a wallet request that never settles fails after its bound: a receipt poll then counts as failed', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const w = fakeWallet({ balance: total, allowance: total, chain: '0x64', hangReceipt: true });
+  await assert.rejects(ask(w.provider, { method: 'eth_getTransactionReceipt', params: ['0x1'] }, 5), /no answer to eth_getTransactionReceipt within/);
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...a) => real(fn, Math.min(ms, 5), ...a); // the 30 s bound, in 5 ms
+  try {
+    await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {}, timeoutMs: -1 }), (e) => e.name === 'Sent' && e.what === 'the top-up');
+  } finally {
+    globalThis.setTimeout = real;
+  }
+});
+
+test('disconnect ends the connection where the wallet can', async () => {
+  const log = [];
+  assert.equal(await disconnect({ request: async (a) => { log.push(a); return null; } }), true);
+  assert.deepEqual(log[0], { method: 'wallet_revokePermissions', params: [{ eth_accounts: {} }] });
+  assert.equal(await disconnect({ request: async () => { throw Object.assign(new Error('no such method'), { code: -32601 }); } }), false);
 });
 
 test('waitForBlock waits until the node is past the block', async () => {

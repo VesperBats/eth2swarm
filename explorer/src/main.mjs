@@ -14,8 +14,8 @@ import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { readFunding, fundingRows, fundingDue, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
-import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock, shownAsData } from './wallet.mjs';
-import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH } from './format.mjs';
+import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect } from './wallet.mjs';
+import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH, shownAsData } from './format.mjs';
 
 const app = {
   config: null,
@@ -499,7 +499,7 @@ async function refreshFunding() {
   f.error = null;
   drawFunding();
   try {
-    const read = await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) });
+    const read = await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) }, { origin: location.origin });
     if (gen === f.gen) f.read = read;
   } catch (e) {
     if (gen === f.gen) f.error = shownAsData(e?.message ?? e, 600);
@@ -551,7 +551,7 @@ function drawFunding() {
   const f = app.funding;
   const date = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
   const days = (d) => (d < 1 ? `${Math.round(d * 24)} h` : `${d.toFixed(1)} days`);
-  const refresh = h('button', { onclick: () => refreshFunding(), disabled: f.reading }, 'Read again');
+  const refresh = () => h('button', { onclick: () => refreshFunding(), disabled: f.reading }, 'Read again');
   const out = [h('h2', {}, 'Batch funding')];
   out.push(h('p', {}, 'The data of this explorer stays on Swarm while its postage batches are paid for. Each batch pays rent every block; a batch that runs out is deleted, and its data with it. ',
     `Batches with less than ${LOW_DAYS} days left need a top-up soon, those with less than ${CRITICAL_DAYS} days urgently. `,
@@ -563,11 +563,11 @@ function drawFunding() {
     out.push(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the batches from Gnosis Chain…'));
   } else if (f.read) {
     const { rows, total } = fundingRows(f.read);
-    const short = rows.filter((r) => r.status === 'low' || r.status === 'critical');
+    const needy = rows.filter((r) => r.status === 'low' || r.status === 'critical');
     const gone = rows.filter((r) => r.status === 'expired');
-    out.push(h('p', { class: short.length || gone.length ? 'warn' : null },
-      short.length
-        ? `${short.length} of ${rows.length} batches ${short.length === 1 ? 'needs' : 'need'} a top-up: ${short.map((r) => r.dataset).join(', ')}. `
+    out.push(h('p', { class: needy.length || gone.length ? 'warn' : null },
+      needy.length
+        ? `${needy.length} of ${rows.length} batches ${needy.length === 1 ? 'needs' : 'need'} a top-up: ${needy.map((r) => r.dataset).join(', ')}. `
         : gone.length ? '' : `Every batch is paid for at least ${LOW_DAYS} more days.`,
       gone.length ? `Expired (a top-up cannot bring a batch back; its data is going or gone): ${gone.map((r) => r.dataset).join(', ')}.` : null));
     out.push(h('div', { class: 'scroll' }, h('table', { class: 'funding' },
@@ -575,7 +575,7 @@ function drawFunding() {
       h('tbody', {}, rows.flatMap((r) => [h('tr', { class: `fund-${r.status}` },
         h('td', {}, r.dataset),
         h('td', {}, h('code', { title: r.id }, `${r.id.slice(0, 8)}…${r.id.slice(-4)}`)),
-        h('td', {}, r.depth ?? '–'),
+        h('td', {}, r.depth ?? '–', r.exists && !r.immutable ? h('span', { class: 'warn', title: 'A mutable batch: its oldest chunks are overwritten when it is full. This release should use immutable ones only.' }, ' mutable') : null),
         h('td', {}, r.status === 'expired' ? 'expired' : days(r.days)),
         h('td', {}, r.until ? `about ${date(r.until)}` : '–'),
         h('td', {}, r.worstUntil ? date(r.worstUntil) : '–'),
@@ -588,11 +588,11 @@ function drawFunding() {
       'The worst case assumes the price rises every round as fast as the contract allows (about +9.5 % a day); it has risen far slower so far. ',
       'A top-up adds time, not room: a batch that is full needs the owner to grow it.'));
     out.push(h('p', { class: 'muted' }, `Read ${new Date(f.read.at).toLocaleTimeString()} from Swarm's postage contract on Gnosis Chain through ${new URL(f.read.rpc).host}. `,
-      h('strong', {}, 'Not verified: '), 'these numbers come from that RPC, which the light client cannot check, so it could report them wrong. ', refresh, ' ',
+      h('strong', {}, 'Not verified: '), 'these numbers come from that RPC, which the light client cannot check, so it could report them wrong. ', refresh(), ' ',
       h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep this RPC' : 'Use another RPC')));
   }
   if (f.error) {
-    out.push(h('p', { class: 'warn' }, `Funding status unavailable: ${f.error}${/[.!?…]$/.test(f.error) ? '' : '.'} `, refresh));
+    out.push(h('p', { class: 'warn' }, `Funding status unavailable: ${f.error}${/[.!?…]$/.test(f.error) ? '' : '.'} `, refresh()));
   }
   clear(f.el);
   f.el.append(...out);
@@ -605,14 +605,31 @@ function drawFunding() {
 function walletLine() {
   const f = app.funding;
   const w = f.wallet;
+  // A wallet connects an origin, and keeps it connected: here that is the node's, shared
+  // with every other Swarm site opened through it (docs/explorer-app-plan.md, *Shared
+  // origins*), which could then read the account and ask for transactions as a site the
+  // wallet knows. So no wallet here.
+  if (sharedOrigin(location)) {
+    return h('p', {}, 'Anyone holding xBZZ on Gnosis Chain can top up a batch from their own wallet, but not on this page: its origin is this node\'s, shared with every other Swarm site opened through it, and a wallet connected here would be connected to all of them. ',
+      'Open the explorer through an ENS gateway such as eth.limo, or in Freedom Browser, to top up.');
+  }
   if (w) {
     return h('p', {}, `Wallet: ${w.name}, account ${short(w.account, 4)} on Gnosis Chain`,
       w.balance !== null ? `, ${bzz(w.balance)}.` : '.',
       ' A top-up is paid by this account in xBZZ: the wallet shows each transaction, and nothing is sent without your confirmation there. Anyone can top up any batch; the xBZZ goes into the batch, to no one. ',
-      h('button', { onclick: () => { f.wallet = null; drawFunding(); }, disabled: !!f.busy }, 'Disconnect'));
+      h('button', { onclick: guarded(disconnectWallet, f.walletMsg), disabled: !!f.busy }, 'Disconnect'));
   }
   return h('p', {}, 'Anyone holding xBZZ on Gnosis Chain can top up a batch from their own wallet (MetaMask, Rabby, Freedom Browser). ',
     h('button', { onclick: guarded(connectWallet, f.walletMsg) }, 'Connect a wallet'), ' ', f.walletMsg);
+}
+
+// Forgets the wallet here and ends the connection in the wallet where it can.
+async function disconnectWallet() {
+  const f = app.funding;
+  const w = f.wallet;
+  f.wallet = null;
+  drawFunding();
+  f.walletMsg.textContent = (await disconnect(w.provider)) ? 'Disconnected.' : `Forgotten here; ${w.name} may still list this site as connected: remove it in the wallet's connected sites.`;
 }
 
 async function connectWallet() {
@@ -721,6 +738,7 @@ function topUpRow(r) {
         f.walletChanged = false;
         f.wallet = null;
       }
+      drawFunding();
       await walletBalance();
       if (done !== null) f.mined = { block: mined, msg: done }; // see refreshFunding
       // Also after a failure: a replaced transaction may have gone through (a read still

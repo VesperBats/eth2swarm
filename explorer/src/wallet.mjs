@@ -7,6 +7,9 @@
 
 import { DAY_BLOCKS, BATCHES, LAST_PRICE, GNOSIS_OWN_RPC } from './funding.mjs';
 import { isFreedom } from './freedom.mjs';
+import { plain, cut, shownAsData } from './format.mjs';
+
+export { shownAsData };
 
 // What `wallet_addEthereumChain` gets for a wallet that does not know Gnosis Chain. Its RPC is
 // Gnosis's own public one on purpose, not the one the visitor chose for the batches: the
@@ -29,6 +32,19 @@ const BALANCE_OF = '0x70a08231'; // balanceOf(address)
 const REMAINING = '0xd71ba7c4'; // remainingBalance(bytes32)
 const MIN_VALIDITY = '0xdd483cfb'; // minimumValidityBlocks()
 const PAUSED = '0x5c975abb'; // paused()
+
+// How long a request that needs nothing from the reader (a read, a receipt, the chain) may
+// take before it counts as failed: a wallet whose background page or node stopped answering
+// must not leave the page waiting for good. A request the reader answers in the wallet (an
+// account, a chain switch, a transaction) has no bound.
+export const ASK_MS = 30000;
+
+/** `provider.request(args)`, failed after `ms` without an answer. */
+export function ask(provider, args, ms = ASK_MS) {
+  let timer;
+  const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error(`the wallet gave no answer to ${args.method} within ${ms / 1000} s`)), ms); });
+  return Promise.race([provider.request(args), late]).finally(() => clearTimeout(timer));
+}
 
 const word = (v) => BigInt(v).toString(16).padStart(64, '0');
 const addr = (a) => a.toLowerCase().replace(/^0x/, '').padStart(64, '0');
@@ -80,14 +96,27 @@ export async function connect(provider) {
 }
 
 async function toGnosis(provider) {
-  if ((await provider.request({ method: 'eth_chainId' }))?.toLowerCase() === GNOSIS_CHAIN.chainId) return;
+  if ((await ask(provider, { method: 'eth_chainId' }))?.toLowerCase() === GNOSIS_CHAIN.chainId) return;
   try {
     await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: GNOSIS_CHAIN.chainId }] });
   } catch (e) {
     if (e?.code !== 4902 && e?.data?.originalError?.code !== 4902) throw e;
     await provider.request({ method: 'wallet_addEthereumChain', params: [GNOSIS_CHAIN] });
   }
-  if ((await provider.request({ method: 'eth_chainId' }))?.toLowerCase() !== GNOSIS_CHAIN.chainId) throw new Error('the wallet is not on Gnosis Chain');
+  if ((await ask(provider, { method: 'eth_chainId' }))?.toLowerCase() !== GNOSIS_CHAIN.chainId) throw new Error('the wallet is not on Gnosis Chain');
+}
+
+/**
+ * Ends the page's connection in the wallet where it can (`wallet_revokePermissions`, which
+ * MetaMask has): whether it did. Without it the wallet keeps listing this site as connected.
+ */
+export async function disconnect(provider) {
+  try {
+    await ask(provider, { method: 'wallet_revokePermissions', params: [{ eth_accounts: {} }] }, 10000);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -102,7 +131,7 @@ export function topUpAmount(row, price, days) {
 
 /** The xBZZ token PostageStamp takes, and `account`'s balance and allowance of it (PLUR). */
 export async function tokenState(provider, contract, account) {
-  const call = (to, data) => provider.request({ method: 'eth_call', params: [{ to, data }, 'latest'] });
+  const call = (to, data) => ask(provider, { method: 'eth_call', params: [{ to, data }, 'latest'] });
   const t = await call(contract, BZZ_TOKEN);
   if (typeof t !== 'string' || !/^0x0{24}[0-9a-fA-F]{40}$/.test(t)) throw new Error(`the wallet's node gave no token address for PostageStamp (${String(t).slice(0, 80)}): is it on Gnosis Chain?`);
   const token = '0x' + t.slice(26, 66).toLowerCase();
@@ -134,11 +163,13 @@ export class Sent extends Error {
  * (the batch grew since the read: the contract would take another amount), a price more
  * than 1 % off the one read, a balance after the top-up under the contract's floor
  * (`minimumValidityBlocks` at the price). Then, if the allowance falls short, it sets it to
- * exactly `total` (`approve`), tries `topUp` as an `eth_call` and sends it. The `eth_call`
- * is tried once more a few seconds later after an approval (the node may not have its
- * block yet) or after an error that is no revert (a node rate limiting); a revert without
- * an approval is final. Every error after the approval went through carries `approved:
- * true`: an allowance of `total` then stands. Before each transaction the
+ * exactly `total` (`approve`) and reads the allowance again until it shows at least `total`
+ * (the wallet's node may not have the approval's block yet; the reader may have changed
+ * the amount in the wallet, which is then named). It tries `topUp` as an `eth_call` and
+ * sends it. The `eth_call` is tried once more a few seconds later after an error that is
+ * no revert (a node rate limiting); a revert is final. Every error after the approval went
+ * through carries `approved: true` and `allowance`, the allowance last read (null if none
+ * could be). Before each transaction the
  * wallet must still be on Gnosis. `step(text)` is told each stage. Resolves with `{hash,
  * block}` of the top-up once it is in a block; after a transaction was sent, a failure is
  * a `Sent` (its `what` says which transaction); `block` is null if the receipt names none.
@@ -148,7 +179,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
   step('Reading your xBZZ…');
   const { token, balance, allowance } = await tokenState(provider, contract, account);
   if (balance < total) throw new Error(`this account holds ${fmt(balance)} xBZZ, the top-up takes ${fmt(total)}`);
-  const call = (data) => provider.request({ method: 'eth_call', params: [{ to: contract, data }, 'latest'] });
+  const call = (data) => ask(provider, { method: 'eth_call', params: [{ to: contract, data }, 'latest'] });
   if (uint(await call(PAUSED))) throw new Error('the postage contract is paused');
   const stored = await call(BATCHES + id);
   if (uint(stored) === 0n) throw new Error('this batch has expired: a top-up cannot bring it back');
@@ -160,7 +191,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
   if (remaining === 0n) throw new Error('this batch has run out: a top-up cannot bring it back');
   if (remaining + perChunk < floor * nowPrice) throw new Error(`after this top-up the batch would hold less than the contract's minimum of ${floor} blocks: add more days`);
   const send = async (to, data, what) => {
-    if ((await provider.request({ method: 'eth_chainId' }))?.toLowerCase() !== GNOSIS_CHAIN.chainId) {
+    if ((await ask(provider, { method: 'eth_chainId' }))?.toLowerCase() !== GNOSIS_CHAIN.chainId) {
       throw new Error(`the wallet is no longer on Gnosis Chain: ${what} was not sent`);
     }
     step(`Confirm ${what} in your wallet…`);
@@ -173,9 +204,9 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
     for (;;) {
       let r = null;
       try {
-        r = await provider.request({ method: 'eth_getTransactionReceipt', params: [hash] });
+        r = await ask(provider, { method: 'eth_getTransactionReceipt', params: [hash] });
       } catch {
-        // The transaction is out: a failed poll says nothing about it. Ask again.
+        // The transaction is out: a failed or unanswered poll says nothing about it. Ask again.
       }
       if (r) {
         if (r.status !== '0x1') throw new Error(`${what} failed on chain (${hash})`);
@@ -189,25 +220,42 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
   };
   if (allowance < total) {
     await send(token, APPROVE + addr(contract) + word(total), 'the approval');
+    let now = null; // the allowance last read
     try {
-      return await checkAndSend(true);
+      step('Reading the allowance…');
+      const end = Date.now() + timeoutMs / 10;
+      for (;;) {
+        try {
+          now = (await tokenState(provider, contract, account)).allowance;
+        } catch {
+          // ask again
+        }
+        if (now !== null && now >= total) break;
+        if (Date.now() > end) {
+          throw new Error(now === null
+            ? 'the allowance could not be read after the approval: read the batches again and try again in a minute'
+            : `the allowance is ${fmt(now)} xBZZ after the approval, the top-up takes ${fmt(total)}. If you changed the amount in the wallet, top up again and approve it as shown; else read the batches again and try again in a minute`);
+        }
+        await sleep(2000);
+      }
+      return await checkAndSend();
     } catch (e) {
-      throw withApproved(e);
+      throw withApproved(e, now);
     }
   }
-  return checkAndSend(false);
+  return checkAndSend();
 
-  async function checkAndSend(approved) {
+  async function checkAndSend() {
     const data = TOP_UP + id + word(perChunk);
     step('Checking the top-up…');
-    const dry = () => provider.request({ method: 'eth_call', params: [{ from: account, to: contract, data }, 'latest'] });
+    const dry = () => ask(provider, { method: 'eth_call', params: [{ from: account, to: contract, data }, 'latest'] });
     try {
       await dry();
     } catch (e) {
-      // Asked again once: right after the approval (the wallet's node may not have its block
-      // yet), or after an error that is no revert (a node rate limiting, a dropped connection).
-      if (isRevert(e) && !approved) throw new Error(`the contract would refuse this top-up: ${revertReason(e)}`);
-      await sleep(approved ? 5000 : 2000);
+      // Asked again once after an error that is no revert (a node rate limiting, a dropped
+      // connection).
+      if (isRevert(e)) throw new Error(`the contract would refuse this top-up: ${revertReason(e)}`);
+      await sleep(2000);
       try {
         await dry();
       } catch (e2) {
@@ -220,13 +268,15 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
   }
 }
 
-// The error `e` marked `approved: true` (the approval went through before it); a copy if the
-// wallet's error cannot take the mark (frozen).
-function withApproved(e) {
-  if (!e || typeof e !== 'object') return Object.assign(new Error(String(e)), { approved: true });
+// The error `e` marked `approved: true` (the approval went through before it) with
+// `allowance`, the allowance last read; a copy if the wallet's error cannot take the marks
+// (frozen).
+function withApproved(e, allowance) {
+  if (!e || typeof e !== 'object') return Object.assign(new Error(String(e)), { approved: true, allowance });
   try {
     e.approved = true;
-    if (e.approved === true) return e;
+    e.allowance = allowance;
+    if (e.approved === true && e.allowance === allowance) return e;
   } catch {
     // not extensible
   }
@@ -234,6 +284,7 @@ function withApproved(e) {
   if (e instanceof Error) Object.setPrototypeOf(copy, Object.getPrototypeOf(e)); // a Sent stays one
   for (const k of ['name', 'code', 'data', 'what', 'hash']) if (e[k] !== undefined) copy[k] = e[k];
   copy.approved = true;
+  copy.allowance = allowance;
   return copy;
 }
 
@@ -247,48 +298,6 @@ const POSTAGE_ERRORS = {
   '0xd92e233d': 'ZeroAddress',
   '0xb72bcb2f': 'NotBatchOwner',
   '0xd5fd03fc': 'DepthNotIncreasing',
-};
-
-// Text from a wallet, a node or a contract, shown as data in an error line: the line and
-// its reading order stay the page's. Control, format and line separator characters (a line
-// break, a bidi override, a zero-width space, a tag) are spaces, except the joiners (U+200C,
-// U+200D) and the marks Arabic, Syriac and Kaithi write numbers with; a soft hyphen goes. A
-// character keeps at most 8 combining marks, variation selectors and joiners together
-// (pointed Hebrew with cantillation needs 5; more stack over the lines around), and a run of
-// selectors and joiners keeps its first, or an emoji's U+FE0F then U+200D (UTS #51); the
-// rest of the run becomes a space, as a run can carry hidden text. Cut on purpose, as
-// every kept pair is room for hidden bits: the other sequences scripts write (Mongolian's
-// variation selector then U+200D, U+200C then U+200D, Arabic's U+200D U+200C U+200D),
-// the tags of a subdivision flag (a flag of England shows as a black one and spaces), and
-// the joiner of an emoji's pair on a character that already has 7 marks. This is no filter
-// for every way text can hide bits (a joiner or a selector after each letter): the text is
-// only shown, as text, never acted on.
-const NUMBER_MARKS = '\\u0600-\\u0605\\u0890\\u0891\\u06dd\\u070f\\u08e2\\u{110BD}\\u{110CD}';
-const SELECTORS = '\\ufe00-\\ufe0f\\u180b-\\u180d\\u180f\\u{E0100}-\\u{E01EF}';
-const PAIR = '\\ufe0f\\u200d';
-const INVISIBLE = `${SELECTORS}\\u200c\\u200d`;
-const plain = (t) => String(t).replace(/\u00ad/g, '')
-  .replace(new RegExp(`(${PAIR}(?=[${INVISIBLE}])|(?!${PAIR})[${INVISIBLE}])[${INVISIBLE}]+`, 'gu'), '$1 ')
-  // Marks and those count together toward a character's 8.
-  .replace(new RegExp(`((?:\\p{M}|[${INVISIBLE}]){8})(?:\\p{M}|[${INVISIBLE}])+`, 'gu'), '$1 ')
-  .replace(new RegExp(`(?![\\u200c\\u200d${NUMBER_MARKS}])[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]`, 'gu'), ' ');
-/** A wallet's or a node's words for the page: plain (see above) and at most `n` code points. */
-export const shownAsData = (t, n = 400) => cut(plain(t), n);
-// `t` cut to at most `n` code points (never half a surrogate pair), with an ellipsis; a
-// joiner, a number mark or half a pair of regional indicators (a flag) left at the cut goes.
-const cut = (t, n) => {
-  const c = Array.from(t);
-  if (c.length <= n) return t;
-  const kept = c.slice(0, n - 1);
-  const dangling = new RegExp(`[\\u200c\\u200d${NUMBER_MARKS}]`, 'u');
-  for (let changed = true; changed;) {
-    changed = false;
-    while (kept.length && dangling.test(kept.at(-1))) { kept.pop(); changed = true; }
-    let ri = 0;
-    for (let i = kept.length - 1; i >= 0 && /\p{RI}/u.test(kept[i]); i--) ri++;
-    if (ri % 2) { kept.pop(); changed = true; }
-  }
-  return `${kept.join('')}…`;
 };
 
 // The revert a failed eth_call's data plainly is, by its whole shape (so a hash that starts
@@ -368,7 +377,8 @@ function revertReason(e) {
 /**
  * The page's words for a failed `topUp`: a cancel, a top-up sent whose outcome is not known,
  * an approval lost on its way, any other failure; and, after an approval went through,
- * that its allowance stands, unless a top-up that may be in a block used it.
+ * that its allowance stands (as last read, if it was), unless a top-up that may be in a
+ * block used it.
  */
 export function topUpFailure(e) {
   const end = (t) => (/[.!?…]$/.test(t) ? t : `${t}.`);
@@ -380,7 +390,9 @@ export function topUpFailure(e) {
     : sentTopUp ? end(`${e.hash ? 'Sent, outcome' : 'Outcome'} not known yet: ${said}`)
       : e?.name === 'Sent' ? end(`The top-up was not sent: ${said}`)
         : end(`The top-up did not go through: ${said}`);
-  return e?.approved && !sentTopUp ? `${msg} The approval went through: it lets the postage contract take this amount from this account, and nothing more.` : msg;
+  if (!e?.approved || sentTopUp) return msg;
+  const amount = typeof e.allowance === 'bigint' ? `up to ${fmt(e.allowance)} xBZZ` : 'the amount approved';
+  return `${msg} The approval went through: it lets the postage contract take ${amount} from this account, and nothing more.`;
 }
 
 /**
@@ -391,7 +403,7 @@ export async function waitForBlock(provider, block, { ahead = 3, sleep = (ms) =>
   const end = Date.now() + timeoutMs;
   for (;;) {
     try {
-      if (Number.parseInt(await provider.request({ method: 'eth_blockNumber' }), 16) >= block + ahead) return true;
+      if (Number.parseInt(await ask(provider, { method: 'eth_blockNumber' }, 10000), 16) >= block + ahead) return true;
     } catch {
       // ask again
     }

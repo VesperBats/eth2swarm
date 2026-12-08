@@ -75,7 +75,9 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   app first checks what the contract would refuse (too little xBZZ, a paused contract, an
   expired batch, a balance under the one-day floor), then sets the allowance to exactly the
   top-up where it falls short, tries `topUp` as an `eth_call` and only then sends it; the
-  wallet shows and signs every transaction. Not yet: WalletConnect (a project ID and a
+  wallet shows and signs every transaction. No wallet is offered under `/bzz/` (*Shared
+  origins* of the plan): a wallet connects an origin, and that one is every Swarm site's of
+  the node. Not yet: WalletConnect (a project ID and a
   relay), the banner, the funding record on a feed (the list is in the release's config
   until then), donations spread over several batches.
 - **Freedom's connection** (2026-12-06, PR 110, after the read budget stalled the app on

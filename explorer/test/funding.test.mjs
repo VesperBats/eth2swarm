@@ -40,7 +40,7 @@ test('the config names the batches', () => {
 // A fake RPC: `price`, `out` (currentTotalOutPayment) and `batches` by ID: {depth,
 // remaining} or absent (expired, deleted). Every call must name the block it first gave.
 // `short`: batches() answers '0x'; `huge`: an answer far past the cap.
-function fakeRpc({ price, batches, out = 5_000_000n, fail = new Set(), short = false, huge = false }) {
+function fakeRpc({ price, batches, out = 5_000_000n, fail = new Set(), short = false, huge = false, chain = '0x64' }) {
   const calls = [];
   const BLOCK = '0x2f61ce4';
   const answer = (body) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status: 200 });
@@ -48,6 +48,7 @@ function fakeRpc({ price, batches, out = 5_000_000n, fail = new Set(), short = f
     calls.push(url);
     if (fail.has(url)) return new Response('busy', { status: 503 });
     const { method, params } = JSON.parse(init.body);
+    if (method === 'eth_chainId') return answer({ jsonrpc: '2.0', id: 1, result: chain });
     if (method === 'eth_blockNumber') return answer({ jsonrpc: '2.0', id: 1, result: BLOCK });
     assert.equal(method, 'eth_call');
     assert.equal(params[1], '0x' + (parseInt(BLOCK, 16) - 2).toString(16), 'every call at the same block, 2 behind the head');
@@ -128,4 +129,12 @@ test('the settings read only once asked, then at most once in 10 minutes', () =>
   assert.equal(fundingDue({ asked: true, reading: true, tried: 0 }, 1e12), false);
   assert.equal(fundingDue({ asked: true, reading: false, tried: 1e12 - FRESH_MS + 1 }, 1e12), false, 'a failed or done read is not repeated at once');
   assert.equal(fundingDue({ asked: true, reading: false, tried: 1e12 - FRESH_MS - 1 }, 1e12), true);
+});
+
+test('an RPC on another chain is named so, and a fetch that fails names the origin to allow', async () => {
+  const funding = parseFunding({ batches: [{ dataset: 'head', batch: ID('1') }], rpc: ['http://localhost:8545'] });
+  const { fetchFn } = fakeRpc({ price: 1n, batches: {}, chain: '0x1' });
+  await assert.rejects(readFunding(funding, { fetchFn }), /localhost:8545: it is chain 1, not Gnosis Chain \(100\)/);
+  const refused = async () => { throw new TypeError('Failed to fetch'); };
+  await assert.rejects(readFunding(funding, { fetchFn: refused, origin: 'https://example.eth.limo' }), /Failed to fetch \(is it running, and does it allow requests from https:\/\/example\.eth\.limo\?\)/);
 });

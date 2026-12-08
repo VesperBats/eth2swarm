@@ -94,6 +94,8 @@ function words(hex, min) {
   return out;
 }
 
+const GNOSIS_CHAIN_ID = 100;
+
 // An RPC's answer is under 1 KB; anything past this is not one (`readCapped`, queue.mjs).
 const ANSWER_CAP = 4096;
 
@@ -127,13 +129,17 @@ async function rpcCall(fetchFn, url, method, params, signal) {
  * remaining}], at}` (`price` and `remaining` in PLUR per chunk, per block and in all; `at`
  * the time of the read in ms). Throws, naming each RPC's failure, when none answers.
  */
-export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(globalThis), now = Date.now, timeoutMs = 15000 } = {}) {
+export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(globalThis), now = Date.now, timeoutMs = 15000, origin = null } = {}) {
   const errors = [];
   for (const url of funding.rpc) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(new Error(`no answer within ${timeoutMs / 1000} s`)), timeoutMs);
     try {
-      const head = await rpcCall(fetchFn, url, 'eth_blockNumber', [], ac.signal);
+      // The chain first: an RPC of the visitor's own may be another chain's (an Ethereum
+      // node on localhost:8545), whose answers would be no funding of this release's.
+      const [chain, head] = await Promise.all([rpcCall(fetchFn, url, 'eth_chainId', [], ac.signal), rpcCall(fetchFn, url, 'eth_blockNumber', [], ac.signal)]);
+      if (typeof chain !== 'string' || !/^0x[0-9a-fA-F]{1,16}$/.test(chain)) throw new Error('no chain ID');
+      if (parseInt(chain, 16) !== GNOSIS_CHAIN_ID) throw new Error(`it is chain ${parseInt(chain, 16)}, not Gnosis Chain (${GNOSIS_CHAIN_ID})`);
       if (typeof head !== 'string' || !/^0x[0-9a-fA-F]{1,16}$/.test(head)) throw new Error('no block number');
       // A few blocks back (10 s), so a load-balanced RPC's other nodes have it too.
       const block = '0x' + Math.max(0, parseInt(head, 16) - 2).toString(16);
@@ -153,7 +159,10 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
       });
       return { rpc: url, block: parseInt(block, 16), price: p, batches, at: now() };
     } catch (e) {
-      errors.push(`${new URL(url).host}: ${e?.message ?? e}`);
+      // A fetch that fails outright (a TypeError, "Failed to fetch") is a node that is not
+      // there or does not allow this page's origin: say which origin it must allow.
+      const cors = e instanceof TypeError && origin ? ` (is it running, and does it allow requests from ${origin}?)` : '';
+      errors.push(`${new URL(url).host}: ${e?.message ?? e}${cors}`);
     } finally {
       clearTimeout(timer);
       ac.abort(); // the round's other calls, after one failed (nothing after a success)

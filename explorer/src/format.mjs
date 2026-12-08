@@ -157,3 +157,48 @@ export function size(b) {
   if (b >= 1024) return `${Math.round(b / 1024)} KiB`;
   return `${b} B`;
 }
+
+// Text from outside (a wallet, a node, a contract, an error of the app's actions) shown as
+// data in an error line: the line and its reading order stay the page's. Control, format and line separator characters (a line
+// break, a bidi override, a zero-width space, a tag) are spaces, except the joiners (U+200C,
+// U+200D) and the marks Arabic, Syriac and Kaithi write numbers with; a soft hyphen goes. A
+// character keeps at most 8 combining marks, variation selectors and joiners together
+// (pointed Hebrew with cantillation needs 5; more stack over the lines around), and a run of
+// selectors and joiners keeps its first, or an emoji's U+FE0F then U+200D (UTS #51); the
+// rest of the run becomes a space, as a run can carry hidden text. Cut on purpose, as
+// every kept pair is room for hidden bits: the other sequences scripts write (Mongolian's
+// variation selector then U+200D, U+200C then U+200D, Arabic's U+200D U+200C U+200D),
+// the tags of a subdivision flag (a flag of England shows as a black one and spaces), and
+// the joiner of an emoji's pair on a character that already has 7 marks. This is no filter
+// for every way text can hide bits (a joiner or a selector after each letter): the text is
+// only shown, as text, never acted on.
+const NUMBER_MARKS = '\\u0600-\\u0605\\u0890\\u0891\\u06dd\\u070f\\u08e2\\u{110BD}\\u{110CD}';
+const SELECTORS = '\\ufe00-\\ufe0f\\u180b-\\u180d\\u180f\\u{E0100}-\\u{E01EF}';
+const PAIR = '\\ufe0f\\u200d';
+const INVISIBLE = `${SELECTORS}\\u200c\\u200d`;
+// The input is capped first (`INPUT_CAP` code units, never half a surrogate pair), so the
+// work is bounded whatever a wallet or a node sends.
+const INPUT_CAP = 8192;
+export const plain = (t) => String(t).slice(0, INPUT_CAP).replace(/[\ud800-\udbff]$/, '').replace(/\u00ad/g, '')
+  .replace(new RegExp(`(${PAIR}(?=[${INVISIBLE}])|(?!${PAIR})[${INVISIBLE}])[${INVISIBLE}]+`, 'gu'), '$1 ')
+  // Marks and those count together toward a character's 8.
+  .replace(new RegExp(`((?:\\p{M}|[${INVISIBLE}]){8})(?:\\p{M}|[${INVISIBLE}])+`, 'gu'), '$1 ')
+  .replace(new RegExp(`(?![\\u200c\\u200d${NUMBER_MARKS}])[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]`, 'gu'), ' ');
+/** Words from outside for the page: plain (see above) and at most `n` code points. */
+export const shownAsData = (t, n = 400) => cut(plain(t), n);
+// `t` cut to at most `n` code points (never half a surrogate pair), with an ellipsis; a
+// joiner, a number mark or half a pair of regional indicators (a flag) left at the cut goes.
+export const cut = (t, n) => {
+  const c = Array.from(t);
+  if (c.length <= n) return t;
+  const kept = c.slice(0, n - 1);
+  const dangling = new RegExp(`[\\u200c\\u200d${NUMBER_MARKS}]`, 'u');
+  for (let changed = true; changed;) {
+    changed = false;
+    while (kept.length && dangling.test(kept.at(-1))) { kept.pop(); changed = true; }
+    let ri = 0;
+    for (let i = kept.length - 1; i >= 0 && /\p{RI}/u.test(kept[i]); i--) ri++;
+    if (ri % 2) { kept.pop(); changed = true; }
+  }
+  return `${kept.join('')}…`;
+};
