@@ -11,7 +11,8 @@ export const GNOSIS_RPC = ['https://rpc.gnosischain.com', 'https://gnosis-rpc.pu
 
 /** Gnosis Chain's block time, in seconds. */
 export const BLOCK_SECONDS = 5;
-const DAY_BLOCKS = 86400 / BLOCK_SECONDS; // 17,280
+/** Gnosis blocks in a day: 17,280. */
+export const DAY_BLOCKS = 86400 / BLOCK_SECONDS;
 
 // The price oracle (PriceOracle.sol) changes the price once per 152-block round, by at
 // most a factor of 1049417 / 1048576 (+0.080 %) a round.

@@ -13,6 +13,7 @@ import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { readFunding, fundingRows, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
+import { findWallets, connect as connectAccount, tokenState, topUp, topUpAmount } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH } from './format.mjs';
 
 const app = {
@@ -479,7 +480,7 @@ const FUNDING_FRESH_MS = 10 * 60 * 1000;
 function fundingSettings() {
   const funding = app.config?.funding;
   if (!funding) return [];
-  const f = (app.funding ??= { el: h('section', { class: 'funding' }), read: null, error: null, reading: false, tried: 0 });
+  const f = (app.funding ??= { el: h('section', { class: 'funding' }), read: null, error: null, reading: false, tried: 0, walletMsg: h('span', { class: 'muted' }) });
   if (!f.reading && Date.now() - f.tried > FUNDING_FRESH_MS) void refreshFunding();
   else drawFunding();
   return [f.el];
@@ -522,8 +523,8 @@ function drawFunding() {
         : gone.length ? '' : `Every batch is paid for at least ${LOW_DAYS} more days.`,
       gone.length ? `Expired (a top-up cannot bring a batch back; its data is going or gone): ${gone.map((r) => r.dataset).join(', ')}.` : null));
     out.push(h('div', { class: 'scroll' }, h('table', { class: 'funding' },
-      h('thead', {}, h('tr', {}, ['Dataset', 'Batch', 'Depth', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`].map((t) => h('th', {}, t)))),
-      h('tbody', {}, rows.map((r) => h('tr', { class: `fund-${r.status}` },
+      h('thead', {}, h('tr', {}, ['Dataset', 'Batch', 'Depth', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`, ''].map((t) => h('th', {}, t)))),
+      h('tbody', {}, rows.flatMap((r) => [h('tr', { class: `fund-${r.status}` },
         h('td', {}, r.dataset),
         h('td', {}, h('code', { title: r.id }, `${r.id.slice(0, 8)}…${r.id.slice(-4)}`)),
         h('td', {}, r.depth ?? '–'),
@@ -531,7 +532,10 @@ function drawFunding() {
         h('td', {}, r.until ? `about ${date(r.until)}` : '–'),
         h('td', {}, r.worstUntil ? date(r.worstUntil) : '–'),
         h('td', {}, r.costPerDay !== null ? bzz(r.costPerDay) : '–'),
-        h('td', {}, r.topUp === null ? '–' : r.topUp === 0n ? 'none needed' : bzz(r.topUp))))))));
+        h('td', {}, r.topUp === null ? '–' : r.topUp === 0n ? 'none needed' : bzz(r.topUp)),
+        h('td', {}, r.status === 'expired' ? null : h('button', { onclick: () => openTopUp(r), disabled: !!f.busy }, f.open === r.id ? 'Close' : 'Top up'))),
+        f.open === r.id && r.status !== 'expired' ? topUpRow(r) : null])))));
+    out.push(walletLine());
     out.push(h('p', {}, `Keeping every batch costs ${bzz(total)} a day at today's price (${f.read.price.toLocaleString('en')} PLUR per chunk and block). `,
       'The worst case assumes the price rises every round as fast as the contract allows (about +9.5 % a day); it has risen far slower so far. ',
       'A top-up adds time, not room: a batch that is full needs the owner to grow it.'));
@@ -543,6 +547,117 @@ function drawFunding() {
   }
   clear(f.el);
   f.el.append(...out);
+}
+
+// ---- Topping up a batch from the reader's wallet (wallet.mjs) ----
+// `app.funding.wallet`: {name, provider, account, balance} once connected; `open`: the batch
+// whose top-up form is shown, `days` its amount; `busy`: the stage of a running top-up.
+
+function walletLine() {
+  const f = app.funding;
+  const w = f.wallet;
+  if (w) {
+    return h('p', {}, `Wallet: ${w.name}, account ${short(w.account, 4)} on Gnosis Chain`,
+      w.balance !== null ? `, ${bzz(w.balance)}.` : '.',
+      ' A top-up is paid by this account in xBZZ: the wallet shows each transaction, and nothing is sent without your confirmation there. Anyone can top up any batch; the xBZZ goes into the batch, to no one. ',
+      h('button', { onclick: () => { f.wallet = null; drawFunding(); }, disabled: !!f.busy }, 'Disconnect'));
+  }
+  return h('p', {}, 'Anyone holding xBZZ on Gnosis Chain can top up a batch from their own wallet (MetaMask, Rabby, Freedom Browser). ',
+    h('button', { onclick: guarded(connectWallet, f.walletMsg) }, 'Connect a wallet'), ' ', f.walletMsg);
+}
+
+async function connectWallet() {
+  const f = app.funding;
+  f.walletMsg.textContent = 'Looking for a browser wallet…';
+  const found = await findWallets(window);
+  if (!found.length) {
+    f.walletMsg.textContent = 'No browser wallet found on this page: install MetaMask or Rabby, or open the explorer in Freedom Browser with its wallet on.';
+    return;
+  }
+  if (found.length > 1) {
+    f.walletMsg.textContent = '';
+    f.walletMsg.append('Which wallet? ', ...found.map((w) => h('button', { onclick: guarded(() => useWallet(w), f.walletMsg) }, w.name)));
+    return;
+  }
+  await useWallet(found[0]);
+}
+
+async function useWallet(w) {
+  const f = app.funding;
+  f.walletMsg.textContent = `Asking ${w.name} for an account on Gnosis Chain…`;
+  const account = await connectAccount(w.provider);
+  f.wallet = { ...w, account, balance: null };
+  f.walletMsg.textContent = '';
+  // Another account chosen in the wallet: connect again.
+  w.provider.on?.('accountsChanged', () => {
+    if (f.wallet?.provider === w.provider && !f.busy) {
+      f.wallet = null;
+      drawFunding();
+    }
+  });
+  await walletBalance();
+  drawFunding();
+}
+
+async function walletBalance() {
+  const w = app.funding.wallet;
+  if (!w) return;
+  try {
+    w.balance = (await tokenState(w.provider, app.config.funding.contract, w.account)).balance;
+  } catch {
+    w.balance = null; // shown without it; a top-up reads it again
+  }
+}
+
+function openTopUp(r) {
+  const f = app.funding;
+  f.open = f.open === r.id ? null : r.id;
+  // Default: up to the target, else a week.
+  f.days = r.days < TARGET_DAYS ? Math.max(1, Math.ceil(TARGET_DAYS - r.days)) : 7;
+  f.topMsg = '';
+  f.topErr = false;
+  drawFunding();
+}
+
+function topUpRow(r) {
+  const f = app.funding;
+  const price = f.read.price;
+  const cost = h('span', {});
+  const show = () => {
+    try {
+      const { total } = topUpAmount(r, price, Number(f.days));
+      cost.textContent = ` days: ${bzz(total)} at today's price, then about ${(r.days + Number(f.days)).toFixed(1)} days left.`;
+    } catch {
+      cost.textContent = ' days: enter a number of days.';
+    }
+  };
+  const input = h('input', { type: 'number', min: 1, step: 1, value: f.days, size: 5, 'aria-label': 'Days to add', oninput: (e) => { f.days = e.target.value; show(); } });
+  show();
+  const msg = h('span', { class: f.topErr ? 'warn' : null }, f.busy ?? f.topMsg ?? '');
+  const go = async () => {
+    f.topErr = false;
+    f.topMsg = '';
+    try {
+      if (!f.wallet) await connectWallet();
+      if (!f.wallet) return void drawFunding();
+      const { perChunk, total } = topUpAmount(r, price, Number(f.days));
+      const hash = await topUp(f.wallet.provider, { contract: app.config.funding.contract, account: f.wallet.account, id: r.id, perChunk, total },
+        { step: (t) => { f.busy = t; drawFunding(); } });
+      f.busy = null;
+      f.topMsg = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you!`;
+      await walletBalance();
+      await refreshFunding();
+    } catch (e) {
+      f.busy = null;
+      f.topErr = true;
+      f.topMsg = e?.code === 4001 ? 'Cancelled in the wallet.' : `The top-up did not go through: ${e?.message ?? e}`;
+      drawFunding();
+    }
+  };
+  return h('tr', { class: 'topup' }, h('td', { colspan: 9 },
+    'Add ', input, cost, ' ',
+    h('button', { onclick: go, disabled: !!f.busy }, f.wallet ? `Top up ${r.dataset}` : 'Connect a wallet and top up'),
+    ' ', msg));
 }
 
 // The settings' trust anchor section: the checkpoint in use and where it came from, and a

@@ -114,3 +114,5 @@ table.skeleton tr:nth-child(2n) .bar { width: 55%; }
 table.funding td { white-space: nowrap; }
 tr.fund-low td { color: var(--warn); }
 tr.fund-critical td, tr.fund-expired td { color: var(--crit); font-weight: 600; }
+tr.topup td { white-space: normal; background: color-mix(in srgb, var(--accent) 6%, var(--bg)); padding: 0.5rem 0.6rem; }
+tr.topup input { width: 5em; font: inherit; }
