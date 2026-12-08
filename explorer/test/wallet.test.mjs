@@ -463,12 +463,12 @@ test('a -32000 relaying a revert in other words beside a node failure\'s code is
   // Line breaks, bidi controls and zero-width spaces are spaces; what scripts and emoji
   // write with stays (joiners, selectors, marks, Hebrew points, an ideographic variant).
   assert.equal(shownAsData('a\u2028b\u202ec\u200bd'), 'a b c d');
-  // Runs are cut short: marks past 8 on one character, selectors and joiners past two.
+  // Runs are cut short: marks past 8 on one character, selectors and joiners past one (an emoji's U+FE0F U+200D stays).
   assert.equal(shownAsData('a' + '\u0301'.repeat(500)), 'a' + '\u0301'.repeat(8) + ' ');
-  assert.equal(shownAsData('ok' + '\u{E0100}'.repeat(200) + '\u3164'), 'ok\u{E0100}\u{E0100} \u3164');
-  assert.equal(shownAsData('a\u200d\u200c\u200db'), 'a\u200d\u200c b');
-  assert.equal(Array.from(shownAsData('x' + '\u200d\ufe0f'.repeat(50))).length, 4);
-  assert.equal(shownAsData('a' + ('\u0301'.repeat(8) + '\u200c').repeat(30)).split(' ')[0], 'a' + '\u0301'.repeat(8));
+  assert.equal(shownAsData('ok' + '\u{E0100}'.repeat(200) + '\u3164'), 'ok\u{E0100} \u3164');
+  assert.equal(shownAsData('a\u200d\u200c\u200db'), 'a\u200d b');
+  assert.equal(shownAsData('x' + '\u200d\ufe0f'.repeat(50)), 'x\u200d ');
+  assert.equal(shownAsData('a' + ('\u0301'.repeat(8) + '\u200c').repeat(30)), 'a' + '\u0301'.repeat(8) + ' ');
   assert.equal(shownAsData('\u2764\ufe0f\u200d\u{1F525}'), '\u2764\ufe0f\u200d\u{1F525}');
   assert.equal(shownAsData('👨\u200d👩 ❤\ufe0f 1\ufe0f\u20e3 \u2139\ufe0f \u05e9\u05c1\u05bc\u05b8\u05bd\u0591 \u845b\u{E0100}'), '👨\u200d👩 ❤\ufe0f 1\ufe0f\u20e3 \u2139\ufe0f \u05e9\u05c1\u05bc\u05b8\u05bd\u0591 \u845b\u{E0100}');
   // Tags are format characters, so spaces, in a flag too (it shows as a black one).

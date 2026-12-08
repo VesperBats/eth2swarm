@@ -250,16 +250,17 @@ const POSTAGE_ERRORS = {
 // break, a bidi override, a zero-width space, a tag) are spaces, except the joiners (U+200C,
 // U+200D) and the marks Arabic, Syriac and Kaithi write numbers with; a soft hyphen goes. A
 // character keeps at most 8 combining marks, variation selectors and joiners together
-// (pointed Hebrew with cantillation needs 5; more stack over the lines around), and at most
-// two selectors or joiners in a row (an emoji's U+FE0F then U+200D; a run can carry hidden
+// (pointed Hebrew with cantillation needs 5; more stack over the lines around), and one
+// selector or joiner in a row, or an emoji's U+FE0F then U+200D (a run can carry hidden
 // text). This is not a filter for every way
-// text can hide bits (one joiner or selector per letter): the text is only shown, as text,
+// text can hide bits (a joiner or a selector after each letter): the text is only shown, as text,
 // never acted on, so the page does not guess which of those a script or an emoji needs.
 const NUMBER_MARKS = '\\u0600-\\u0605\\u0890\\u0891\\u06dd\\u070f\\u08e2\\u{110BD}\\u{110CD}';
-// Variation selectors and joiners: at most two in a row (an emoji's U+FE0F then U+200D).
+// Variation selectors and joiners: one in a row, or an emoji's U+FE0F then U+200D.
+const EMOJI_PAIR = '[\\ufe0e\\ufe0f][\\u200c\\u200d]';
 const INVISIBLE = '\\ufe00-\\ufe0f\\u180b-\\u180d\\u180f\\u{E0100}-\\u{E01EF}\\u200c\\u200d';
 const plain = (t) => String(t).replace(/\u00ad/g, '')
-  .replace(new RegExp(`([${INVISIBLE}]{2})[${INVISIBLE}]+`, 'gu'), '$1 ')
+  .replace(new RegExp(`(${EMOJI_PAIR}(?=[${INVISIBLE}])|(?!${EMOJI_PAIR})[${INVISIBLE}])[${INVISIBLE}]+`, 'gu'), '$1 ')
   // Marks and those count together toward a character's 8.
   .replace(new RegExp(`((?:\\p{M}|[${INVISIBLE}]){8})(?:\\p{M}|[${INVISIBLE}])+`, 'gu'), '$1 ')
   .replace(new RegExp(`(?![\\u200c\\u200d${NUMBER_MARKS}])[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]`, 'gu'), ' ');
