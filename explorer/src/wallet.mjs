@@ -310,23 +310,21 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
       } catch {
         // The transaction is out: a failed or unanswered poll says nothing about it. Ask again.
       }
+      // A receipt with no block yet (a pending one, as some nodes answer) is asked again,
+      // whatever status it carries.
+      if (r && r.blockNumber == null && r.blockHash == null) r = null;
       if (r) {
-        // Failed only on a sure 0, done on a sure 1. A receipt in a block whose status this
-        // page cannot read (none, or a form not known) is said at once: it will not change.
-        // One with no block yet (a pending one, as some nodes answer) is asked again.
+        // Failed only on a sure 0, done on a sure 1. A status this page cannot read (none, or
+        // a form not known) is said at once: a mined receipt's status does not change.
         const st = typeof r.status === 'string' ? r.status.trim() : r.status;
         const status = typeof st === 'boolean' || typeof st === 'bigint' || Number.isSafeInteger(st) ? BigInt(st)
           : typeof st === 'string' && /^0x[0-9a-f]{1,64}$/i.test(st) ? BigInt(st) : null;
         if (status === 0n) throw new Error(`${what} failed on chain (${hash})`);
-        // A receipt's status does not change: one this page cannot read is said at once.
         const at = blockOf(r.blockNumber);
-        if (status !== 1n && at === null) r = null;
-        else if (status !== 1n) {
-          throw new Sent(`${what} was sent (${hash}) and is in block ${at}, but its receipt gives no status this page can read: check your wallet's activity and read the batches again before another try`, hash, what);
+        if (status !== 1n) {
+          throw new Sent(`${what} was sent (${hash}) and is in ${at ? `block ${at}` : 'a block'}, but its receipt gives no status this page can read: check your wallet's activity and read the batches again before another try`, hash, what);
         }
-      }
-      if (r) {
-        return { hash, block: blockOf(r.blockNumber) };
+        return { hash, block: at };
       }
       // A wallet may have replaced it (sped up or cancelled) under another hash.
       if (Date.now() > end) throw new Sent(`${what} was sent (${hash}) but is not in a block after ${timeoutMs / 60000} min. It may still go through, or the wallet may have replaced it: check your wallet's activity and read the batches again before another try`, hash, what);

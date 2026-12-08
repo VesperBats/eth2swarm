@@ -145,10 +145,15 @@ test('enough allowance: no approval; too little xBZZ or a refused dry run: nothi
   const preq = pending.provider.request;
   let first = true;
   pending.provider.request = async (a) => {
-    if (a.method === 'eth_getTransactionReceipt' && first) { first = false; return { status: null, blockNumber: null }; }
+    if (a.method === 'eth_getTransactionReceipt' && first) { first = false; return { status: '0x0', blockNumber: null }; }
     return preq(a);
   };
   assert.equal((await topUp(pending.provider, args, { sleep: async () => {} })).block, 16);
+  // A mined receipt whose block number is in a form not read is still mined: said at once.
+  const odd = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
+  const oreq = odd.provider.request;
+  odd.provider.request = async (a) => (a.method === 'eth_getTransactionReceipt' ? { status: 'success', blockNumber: '16' } : oreq(a));
+  await assert.rejects(topUp(odd.provider, args, { sleep: async () => assert.fail('polled again') }), (e) => e.name === 'Sent' && /is in a block, but its receipt gives no status/.test(e.message));
 });
 
 test('wallets: EIP-6963 announcements first, else window.ethereum', async () => {
