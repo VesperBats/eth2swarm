@@ -581,7 +581,8 @@ function drawFunding() {
         h('td', {}, r.worstUntil ? date(r.worstUntil) : '–'),
         h('td', {}, r.costPerDay !== null ? bzz(r.costPerDay) : '–'),
         h('td', {}, r.topUp === null ? '–' : r.topUp === 0n ? 'none needed' : bzz(r.topUp)),
-        h('td', {}, r.status === 'expired' ? null : h('button', { onclick: () => openTopUp(r), disabled: !!f.busy }, f.open === r.id ? 'Close' : 'Top up'))),
+        // No wallet on a shared origin (walletLine), so no top-up there.
+        h('td', {}, r.status === 'expired' || sharedOrigin(location) ? null : h('button', { onclick: () => openTopUp(r), disabled: !!f.busy }, f.open === r.id ? 'Close' : 'Top up'))),
         f.open === r.id && r.status !== 'expired' ? topUpRow(r) : null])))));
     out.push(walletLine());
     out.push(h('p', {}, `Keeping every batch costs ${bzz(total)} a day at today's price (${f.read.price.toLocaleString('en')} PLUR per chunk and block). `,
@@ -623,13 +624,23 @@ function walletLine() {
     h('button', { onclick: guarded(connectWallet, f.walletMsg) }, 'Connect a wallet'), ' ', f.walletMsg);
 }
 
-// Forgets the wallet here and ends the connection in the wallet where it can.
+// Ends the connection in the wallet where it can, then forgets the wallet here: only then
+// can another connection start, which a late revoke would otherwise end.
 async function disconnectWallet() {
   const f = app.funding;
   const w = f.wallet;
-  f.wallet = null;
+  if (!w || f.busy) return;
+  f.busy = 'Disconnecting the wallet…';
   drawFunding();
-  f.walletMsg.textContent = (await disconnect(w.provider)) ? 'Disconnected.' : `Forgotten here; ${w.name} may still list this site as connected: remove it in the wallet's connected sites.`;
+  let done = false;
+  try {
+    done = await disconnect(w.provider);
+  } finally {
+    f.busy = null;
+    if (f.wallet === w) f.wallet = null;
+    f.walletMsg.textContent = done ? 'Disconnected.' : `Forgotten here; ${w.name} may still list this site as connected: remove it in the wallet's connected sites.`;
+    drawFunding();
+  }
 }
 
 async function connectWallet() {

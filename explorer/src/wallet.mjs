@@ -41,9 +41,14 @@ export const ASK_MS = 30000;
 
 /** `provider.request(args)`, failed after `ms` without an answer. */
 export function ask(provider, args, ms = ASK_MS) {
+  return within(Promise.resolve().then(() => provider.request(args)), ms, `the wallet gave no answer to ${args.method} within ${ms / 1000} s`);
+}
+
+// `promise`, failed with `message` after `ms`.
+function within(promise, ms, message) {
   let timer;
-  const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error(`the wallet gave no answer to ${args.method} within ${ms / 1000} s`)), ms); });
-  return Promise.race([provider.request(args), late]).finally(() => clearTimeout(timer));
+  const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error(message)), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
 const word = (v) => BigInt(v).toString(16).padStart(64, '0');
@@ -166,8 +171,9 @@ export class Sent extends Error {
  * exactly `total` (`approve`) and reads the allowance again until it shows at least `total`
  * (the wallet's node may not have the approval's block yet; the reader may have changed
  * the amount in the wallet, which is then named). It tries `topUp` as an `eth_call` and
- * sends it. The `eth_call` is tried once more a few seconds later after an error that is
- * no revert (a node rate limiting); a revert is final. Every error after the approval went
+ * sends it. The `eth_call` is tried once more a few seconds later after an approval (a
+ * load-balanced node's backends may differ) or after an error that is no revert (a node
+ * rate limiting); a revert without an approval is final. Every error after the approval went
  * through carries `approved: true` and `allowance`, the allowance last read (null if none
  * could be). Before each transaction the
  * wallet must still be on Gnosis. `step(text)` is told each stage. Resolves with `{hash,
@@ -226,7 +232,8 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
       const end = Date.now() + timeoutMs / 10;
       for (;;) {
         try {
-          now = (await tokenState(provider, contract, account)).allowance;
+          // Each read bounded by the time left, so the loop ends in time.
+          now = (await within(tokenState(provider, contract, account), Math.max(1, end - Date.now()), 'no answer in time')).allowance;
         } catch {
           // ask again
         }
@@ -234,28 +241,33 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
         if (Date.now() > end) {
           throw new Error(now === null
             ? 'the allowance could not be read after the approval: read the batches again and try again in a minute'
-            : `the allowance is ${fmt(now)} xBZZ after the approval, the top-up takes ${fmt(total)}. If you changed the amount in the wallet, top up again and approve it as shown; else read the batches again and try again in a minute`);
+            // The old allowance still: the wallet's node is behind (or the approval failed);
+            // another one: the reader changed the amount in the wallet.
+            : now === allowance
+              ? `the allowance still reads ${fmt(now)} xBZZ, as before the approval: the wallet's node may be behind. Read the batches again and try again in a minute`
+              : `the allowance is ${fmt(now)} xBZZ after the approval, the top-up takes ${fmt(total)}: if you changed the amount in the wallet, top up again and approve it as shown`);
         }
         await sleep(2000);
       }
-      return await checkAndSend();
+      return await checkAndSend(true);
     } catch (e) {
       throw withApproved(e, now);
     }
   }
-  return checkAndSend();
+  return checkAndSend(false);
 
-  async function checkAndSend() {
+  async function checkAndSend(approved) {
     const data = TOP_UP + id + word(perChunk);
     step('Checking the top-up…');
     const dry = () => ask(provider, { method: 'eth_call', params: [{ from: account, to: contract, data }, 'latest'] });
     try {
       await dry();
     } catch (e) {
-      // Asked again once after an error that is no revert (a node rate limiting, a dropped
-      // connection).
-      if (isRevert(e)) throw new Error(`the contract would refuse this top-up: ${revertReason(e)}`);
-      await sleep(2000);
+      // Asked again once: right after the approval (a load-balanced node may answer from a
+      // backend behind the one that showed the allowance), or after an error that is no
+      // revert (a node rate limiting, a dropped connection).
+      if (isRevert(e) && !approved) throw new Error(`the contract would refuse this top-up: ${revertReason(e)}`);
+      await sleep(approved ? 5000 : 2000);
       try {
         await dry();
       } catch (e2) {

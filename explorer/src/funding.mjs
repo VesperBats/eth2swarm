@@ -101,13 +101,20 @@ const ANSWER_CAP = 4096;
 
 /** One JSON-RPC request of `method` with `params` at `url`, its result. An RPC error throws. */
 async function rpcCall(fetchFn, url, method, params, signal) {
-  const r = await fetchFn(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-    cache: 'no-store',
-    signal,
-  });
+  let r;
+  try {
+    r = await fetchFn(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      cache: 'no-store',
+      signal,
+    });
+  } catch (e) {
+    // The request itself failed (no answer, or one the browser withheld: CORS).
+    if (e instanceof TypeError) e.unreached = true;
+    throw e;
+  }
   if (!r.ok) {
     await r.body?.cancel?.().catch?.(() => {});
     throw new Error(`HTTP ${r.status}`);
@@ -159,9 +166,10 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
       });
       return { rpc: url, block: parseInt(block, 16), price: p, batches, at: now() };
     } catch (e) {
-      // A fetch that fails outright (a TypeError, "Failed to fetch") is a node that is not
-      // there or does not allow this page's origin: say which origin it must allow.
-      const cors = e instanceof TypeError && origin ? ` (is it running, and does it allow requests from ${origin}?)` : '';
+      // A fetch that fails outright ("Failed to fetch") is a node that is not there or does
+      // not allow this page's origin: say which origin it must allow. (An http RPC is one on
+      // this machine, `rpcUrl`, so mixed content is no cause.)
+      const cors = e?.unreached && origin ? ` (is it running, and does it allow requests from ${origin}?)` : '';
       errors.push(`${new URL(url).host}: ${e?.message ?? e}${cors}`);
     } finally {
       clearTimeout(timer);

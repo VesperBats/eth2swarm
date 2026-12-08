@@ -205,6 +205,25 @@ test('a wallet request that never settles fails after its bound: a receipt poll 
   }
 });
 
+test('text past the input cap is cut with a mark; a request that throws at once leaves no timer', async () => {
+  assert.equal(shownAsData('\u00ad'.repeat(8200) + 'real reason'), '…');
+  assert.equal(shownAsData('x'.repeat(9000), 10000).length, 8193);
+  await assert.rejects(ask({ request() { throw new Error('at once'); } }, { method: 'eth_chainId' }, 5), /at once/);
+});
+
+test('an allowance that still reads as before the approval is named as a node behind', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const w = fakeWallet({ balance: total, chain: '0x64', lagAllowance: 99 });
+  await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {}, timeoutMs: -1 }), /still reads 0\.00 xBZZ, as before the approval: the wallet's node may be behind/);
+});
+
+test('a dry run refused right after the approval is tried once more', async () => {
+  const { perChunk, total } = topUpAmount({ depth: 16 }, 1000n, 2);
+  const w = fakeWallet({ balance: total, chain: '0x64', refuseDryOnce: true });
+  await topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} });
+  assert.equal(w.log.filter((l) => l.startsWith('eth_sendTransaction')).length, 2);
+});
+
 test('disconnect ends the connection where the wallet can', async () => {
   const log = [];
   assert.equal(await disconnect({ request: async (a) => { log.push(a); return null; } }), true);

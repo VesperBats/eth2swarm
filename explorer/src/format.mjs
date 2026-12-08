@@ -176,10 +176,11 @@ const NUMBER_MARKS = '\\u0600-\\u0605\\u0890\\u0891\\u06dd\\u070f\\u08e2\\u{110B
 const SELECTORS = '\\ufe00-\\ufe0f\\u180b-\\u180d\\u180f\\u{E0100}-\\u{E01EF}';
 const PAIR = '\\ufe0f\\u200d';
 const INVISIBLE = `${SELECTORS}\\u200c\\u200d`;
-// The input is capped first (`INPUT_CAP` code units, never half a surrogate pair), so the
-// work is bounded whatever a wallet or a node sends.
+// The input is capped first (`INPUT_CAP` code units, never half a surrogate pair, and an
+// ellipsis where it was cut), so the work is bounded whatever a wallet or a node sends.
 const INPUT_CAP = 8192;
-export const plain = (t) => String(t).slice(0, INPUT_CAP).replace(/[\ud800-\udbff]$/, '').replace(/\u00ad/g, '')
+const capped = (t) => (t.length > INPUT_CAP ? `${t.slice(0, INPUT_CAP).replace(/[\ud800-\udbff]$/, '')}…` : t);
+export const plain = (t) => capped(String(t)).replace(/\u00ad/g, '')
   .replace(new RegExp(`(${PAIR}(?=[${INVISIBLE}])|(?!${PAIR})[${INVISIBLE}])[${INVISIBLE}]+`, 'gu'), '$1 ')
   // Marks and those count together toward a character's 8.
   .replace(new RegExp(`((?:\\p{M}|[${INVISIBLE}]){8})(?:\\p{M}|[${INVISIBLE}])+`, 'gu'), '$1 ')
