@@ -110,8 +110,12 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
  */
 export function walletChanged(v, account) {
   if (Array.isArray(v)) return String(v[0] ?? '').toLowerCase() !== account;
-  return Number(v) !== 100;
+  return !onGnosis(v);
 }
+
+// A chain ID as a wallet gives it (a hex string in either case, or a number from older
+// wallets) is Gnosis Chain's; anything else, a missing answer included, is not.
+const onGnosis = (id) => (typeof id === 'string' || typeof id === 'number') && Number(id) === parseInt(GNOSIS_CHAIN.chainId, 16);
 
 /** Asks the wallet for an account and switches it to Gnosis Chain (adding the chain if it does not know it). The account, lowercase. */
 export async function connect(provider) {
@@ -130,14 +134,14 @@ export async function connect(provider) {
 }
 
 async function toGnosis(provider) {
-  if ((await ask(provider, { method: 'eth_chainId' }))?.toLowerCase() === GNOSIS_CHAIN.chainId) return;
+  if (onGnosis(await ask(provider, { method: 'eth_chainId' }))) return;
   try {
     await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: GNOSIS_CHAIN.chainId }] });
   } catch (e) {
     if (e?.code !== 4902 && e?.data?.originalError?.code !== 4902) throw e;
     await provider.request({ method: 'wallet_addEthereumChain', params: [GNOSIS_CHAIN] });
   }
-  if ((await ask(provider, { method: 'eth_chainId' }))?.toLowerCase() !== GNOSIS_CHAIN.chainId) throw new Error('the wallet is not on Gnosis Chain');
+  if (!onGnosis(await ask(provider, { method: 'eth_chainId' }))) throw new Error('the wallet is not on Gnosis Chain');
 }
 
 // In a wallet's name (see `findWallets`): what shows as nothing, taken out, but for what
@@ -267,7 +271,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
   if (remaining === 0n) throw new Error('this batch has run out: a top-up cannot bring it back');
   if (remaining + perChunk < floor * nowPrice) throw new Error(`after this top-up the batch would hold less than the contract's minimum of ${floor} blocks: add more days`);
   const send = async (to, data, what) => {
-    if ((await ask(provider, { method: 'eth_chainId' }))?.toLowerCase() !== GNOSIS_CHAIN.chainId) {
+    if (!onGnosis(await ask(provider, { method: 'eth_chainId' }))) {
       throw new Error(`the wallet is no longer on Gnosis Chain: ${what} was not sent`);
     }
     step(`Confirm ${what} in your wallet…`);
