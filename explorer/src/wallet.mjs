@@ -314,17 +314,20 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
       // whatever status it carries. One that names a block in any form is mined.
       if (r && pendingReceipt(r)) r = null;
       if (r) {
-        // Failed only on a sure 0, done on a sure 1. A status this page cannot read (none, or
-        // a form not known) is said at once: a mined receipt's status does not change.
+        // Failed only on a sure 0 in a block this page can read (a failure is the one answer
+        // that lets the reader try again, so it rests on sure signs; otherwise asked again),
+        // done on a sure 1. A status this page cannot read (none, or a form not known) is
+        // said at once: a mined receipt's status does not change.
         const st = typeof r.status === 'string' ? r.status.trim() : r.status;
         const status = typeof st === 'boolean' || typeof st === 'bigint' || Number.isSafeInteger(st) ? BigInt(st)
           : typeof st === 'string' && /^0x[0-9a-f]{1,64}$/i.test(st) ? BigInt(st) : null;
-        if (status === 0n) throw new Error(`${what} failed on chain (${hash})`);
         const at = blockOf(r.blockNumber);
-        if (status !== 1n) {
+        if (status === 0n && at !== null) throw new Error(`${what} failed on chain (${hash})`);
+        if (status === 0n) r = null;
+        else if (status !== 1n) {
           throw new Sent(`${what} was sent (${hash}) and is in ${at !== null ? `block ${at}` : 'a block'}, but its receipt gives no status this page can read: check your wallet's activity and read the batches again before another try`, hash, what);
         }
-        return { hash, block: at };
+        else return { hash, block: at };
       }
       // A wallet may have replaced it (sped up or cancelled) under another hash.
       if (Date.now() > end) throw new Sent(`${what} was sent (${hash}) but is not in a block after ${timeoutMs / 60000} min. It may still go through, or the wallet may have replaced it: check your wallet's activity and read the batches again before another try`, hash, what);

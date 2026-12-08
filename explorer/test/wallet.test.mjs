@@ -141,7 +141,7 @@ test('enough allowance: no approval; too little xBZZ or a refused dry run: nothi
   await assert.rejects(topUp(fakeWallet({ balance: total, allowance: total, chain: '0x64', noReceipt: true }).provider, args, { sleep: async () => {}, timeoutMs: 0 }),
     (e) => e.name === 'Sent' && e.what === 'the top-up' && /^0x[0-9a-f]{64}$/.test(e.hash) && /is not in a block after 0 min/.test(e.message));
   // A pending receipt (no block named, whatever its status), as some nodes answer, is asked again.
-  for (const early of [{ status: '0x0', blockNumber: null }, { status: '0x0', blockNumber: null, blockHash: '0x' + '0'.repeat(64) }, { status: null, blockNumber: '0x0' }]) {
+  for (const early of [{ status: '0x0', blockNumber: null }, { status: '0x0', blockNumber: null, blockHash: '0x' + '0'.repeat(64) }, { status: null, blockNumber: '0x0' }, { status: '0x1', blockNumber: null }, { status: '0x1', blockNumber: null, blockHash: '0x' + '0'.repeat(64) }, { status: '0x0', blockNumber: '0', blockHash: null }, { status: '0x0', blockNumber: 'pending' }]) {
     const pending = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
     const preq = pending.provider.request;
     let first = true;
