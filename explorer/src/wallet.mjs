@@ -205,8 +205,8 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
         await dry();
       } catch (e2) {
         const why = revertReason(e2);
-        const hasData = revertData(e2).some((d) => d.length >= 10);
-        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Read the batches again and try again in a minute; if it fails the same way, unlock or reconnect the wallet. If that does not help either, the contract may be refusing it${hasData ? ', for the reason in parentheses' : ''}`);
+        const named = revertData(e2).some((d) => knownRevert(d));
+        throw new Error(isRevert(e2) ? `the contract would refuse this top-up: ${why}` : `the top-up could not be checked${why ? ` (${why})` : ''}. Read the batches again and try again in a minute; if it fails the same way, unlock or reconnect the wallet. If that does not help either, the contract may be refusing it${named ? ', for the reason in parentheses' : ''}`);
       }
     }
     return send(contract, data, 'the top-up');
@@ -242,28 +242,48 @@ const POSTAGE_ERRORS = {
   '0xd5fd03fc': 'DepthNotIncreasing',
 };
 
+// The revert a failed eth_call's data plainly is, by its whole shape (so a hash that starts
+// with a selector is none): one of PostageStamp's errors (no arguments: the selector, at
+// most zero padding after it), an Error(string) (offset, length, text), a Panic (one word).
+// Its name, null if none.
+function knownRevert(d) {
+  const sel = d.slice(0, 10).toLowerCase();
+  const body = d.slice(10);
+  if (POSTAGE_ERRORS[sel] && /^0*$/.test(body)) return POSTAGE_ERRORS[sel];
+  if (sel === '0x4e487b71' && /^[0-9a-f]{64}$/i.test(body)) return `Panic(0x${BigInt('0x' + body).toString(16)})`;
+  if (sel === '0x08c379a0' && /^([0-9a-f]{64}){2,}$/i.test(body)) {
+    try {
+      const at = Number.parseInt(body.slice(0, 64), 16) * 2;
+      const len = Number.parseInt(body.slice(at, at + 64), 16);
+      const bytes = body.slice(at + 64, at + 64 + len * 2).match(/../g) ?? [];
+      if (len > 0 && bytes.length === len) return `"${new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes.map((b) => Number.parseInt(b, 16))))}"`;
+      if (len === 0) return '""';
+    } catch {
+      // not text: no Error(string)
+    }
+  }
+  return null;
+}
+
 // Whether a failed eth_call is plainly the contract's revert: code 3 (EIP-1474) at either
-// level; one of PostageStamp's own errors in its data, own or nested by a wallet; an
-// Error(string) or a Panic there, unless a node failure's code (a limit, -32005 or 429; a
-// resource not found or unavailable, or a wallet's request already pending, -32001 or
-// -32002) and no execution error's (-32000, -32015) is on it; any data under Nethermind's -32015 (a revert, or out of
-// gas: the call carries no gas limit, so the wallet or the node picks one, and a top-up
-// needs far less than either gives an eth_call); or, without a node failure's code, "revert"
-// in its words (Nethermind's "Reverted 0x…").
-// Anything else is not told apart: it is asked again once, then reported in words naming
-// both causes, with its data.
-const LIMITS = [-32005, 429, -32001, -32002];
+// level; data that is plainly a revert (`knownRevert`), own or nested by a wallet, whatever
+// code is on it; any data under Nethermind's -32015 (a revert, or out of gas: the call
+// carries no gas limit, so the wallet or the node picks one, and a top-up needs far less
+// than either gives an eth_call); or "revert" in its words (Nethermind's "Reverted 0x…")
+// unless a node failure's code is on it. Anything else is not told apart: it is asked
+// again once, then reported in words naming both causes, with its data.
+// A node failure's codes: a limit (-32005, HTTP 429), a resource not found or unavailable
+// (-32001, -32002, which a wallet also gives for a request already pending).
+const NODE_FAILURES = [-32005, 429, -32001, -32002];
 function isRevert(e) {
-  if (e?.code === 3 || e?.data?.code === 3) return true;
   const codes = [e?.code, e?.data?.code];
-  const limit = codes.some((c) => LIMITS.includes(c)) && !codes.some((c) => c === -32000 || c === -32015);
+  if (codes.includes(3)) return true;
   const data = revertData(e);
-  // These errors take no arguments: their data is the selector alone.
-  if (data.some((d) => d.length === 10 && POSTAGE_ERRORS[d.toLowerCase()])) return true;
-  if (!limit && data.some((d) => /^0x(08c379a0|4e487b71)/i.test(d))) return true;
+  if (data.some((d) => knownRevert(d))) return true;
   if (codes.includes(-32015) && data.some((d) => d.length >= 10)) return true;
+  const failed = codes.some((c) => NODE_FAILURES.includes(c));
   const inner = [typeof e?.data === 'string' ? e.data : e?.data?.message, typeof e?.data?.data === 'string' ? e.data.data : ''].join(' ');
-  return !limit && /revert/i.test(`${e?.message ?? ''} ${inner}`);
+  return !failed && /revert/i.test(`${e?.message ?? ''} ${inner}`);
 }
 
 // The hex in a failed eth_call's data: the string itself, or what follows Nethermind's
@@ -289,19 +309,8 @@ function revertReason(e) {
   const text = cut(String(raw).replace(/[.:\s]+$/, ''), 100);
   const d = revertData(e).find((x) => x.length >= 10);
   if (!d) return text;
-  let why = (d.length === 10 && POSTAGE_ERRORS[d.toLowerCase()]) || cut(d, 26);
-  if (/^0x4e487b71/i.test(d) && d.length >= 74) why = `Panic(0x${BigInt('0x' + d.slice(10, 74)).toString(16)})`;
-  if (/^0x08c379a0/i.test(d)) {
-    try {
-      const body = d.slice(10);
-      const at = Number.parseInt(body.slice(0, 64), 16) * 2; // the string's offset, in hex digits
-      const len = Number.parseInt(body.slice(at, at + 64), 16);
-      const bytes = body.slice(at + 64, at + 64 + len * 2).match(/../g) ?? [];
-      if (len > 0 && bytes.length === len) why = `"${cut(new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes.map((b) => Number.parseInt(b, 16)))), 56)}"`;
-    } catch {
-      // keep the selector
-    }
-  }
+  const known = knownRevert(d);
+  const why = known ? cut(known, 58) : cut(d, 26);
   return text ? `${text} (${why})` : why;
 }
 

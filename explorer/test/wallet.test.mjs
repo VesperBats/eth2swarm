@@ -292,10 +292,10 @@ test('revert data nested by the wallet is a revert, and its data is in the reaso
   const w = fakeWallet({ balance: total, allowance: total, chain: '0x64' });
   const req = w.provider.request;
   w.provider.request = async (a) => {
-    if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9')) throw Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { code: -32000, message: 'VM execution error.', data: '0x08c379a0' + '0'.repeat(64) } });
+    if (a.method === 'eth_call' && a.params[0].data.startsWith('0xb67644b9')) throw Object.assign(new Error('Internal JSON-RPC error.'), { code: -32603, data: { code: -32000, message: 'VM execution error.', data: '0x08c379a0' + (32).toString(16).padStart(64, '0') + (2).toString(16).padStart(64, '0') + '6e6f'.padEnd(64, '0') } });
     return req(a);
   };
-  await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} }), /would refuse this top-up: VM execution error \(0x08c379a00/);
+  await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} }), /would refuse this top-up: VM execution error \("no"\)/);
 });
 
 test('an Error(string) revert shows its text; a hash next to a rate limit is no revert', async () => {
@@ -342,8 +342,13 @@ test('revert shapes: a short Error payload, Nethermind\'s "Reverted 0x…" decod
     w.calls = () => n;
     return w;
   };
+  // A cut-off Error payload is not plainly a revert: asked again, then named neutrally.
   const short = failing(Object.assign(new Error('VM error'), { code: -32603, data: { code: -32603, message: 'VM error', data: '0x08c379a0aabbccdd' } }), 9);
-  await assert.rejects(topUp(short.provider, args, { sleep: async () => {} }), /would refuse/);
+  await assert.rejects(topUp(short.provider, args, { sleep: async () => {} }), (e) => /could not be checked \(VM error \(0x08c379a0aabbccdd\)\)/.test(e.message) && !/reason in parentheses/.test(e.message));
+  assert.equal(short.calls(), 2);
+  // A Panic under a limit's code is still the contract's.
+  const panic = failing(Object.assign(new Error('limit'), { code: -32002, data: '0x4e487b71' + (0x12).toString(16).padStart(64, '0') }), 9);
+  await assert.rejects(topUp(panic.provider, args, { sleep: async () => {} }), /would refuse this top-up: limit \(Panic\(0x12\)\)/);
   const text = 'paused';
   const hex = [...new TextEncoder().encode(text)].map((b) => b.toString(16).padStart(2, '0')).join('');
   const encoded = '0x08c379a0' + (32).toString(16).padStart(64, '0') + text.length.toString(16).padStart(64, '0') + hex.padEnd(64, '0');
