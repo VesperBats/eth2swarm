@@ -72,19 +72,20 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
     // and number marks scripts and emoji need). Other default-ignorable and private-use
     // code points show as nothing and go, before `plain`, so its caps on runs see the name
     // as shown; the input is capped first (as `plain` caps it), so the work is bounded.
-    // Then a space or blank Braille pattern takes with it the nonspacing marks, joiners
-    // and selectors after it, which show nothing on their own there (but a ZWJ before a
+    // Then a space or blank Braille pattern takes with it the nonspacing and enclosing
+    // marks, joiners and selectors after it, drawn on nothing there (but a ZWJ before a
     // letter or emoji: it shapes it; an accent shown alone after a space goes: accepted),
     // and a run of them, with number marks between them too, is made one space, so no
     // padding can push the rest of the name out of the 40 shown. A number mark after the
-    // run stays; a joiner before it, as after a virama, too. What shows nothing at the
-    // start (spaces, joiners, selectors, marks, a blank Braille pattern) goes before the
-    // cut, and so does a joiner, number mark or space at the end (with any selectors after
-    // it), and again before the ellipsis of a cut. A selector on a letter or emoji stays:
-    // it is its style. A name with nothing visible left reads as any wallet.
-    // A run of joiners keeps its first only: `plain` would make the rest of it a space. (Taking
-    // out what showed as nothing can join what was apart, such as two regional indicators
-    // into a flag: accepted, the name is the wallet's own words.)
+    // run stays, and so does a joiner before the run, as after a virama. (A spacing mark,
+    // which shows, stays and counts.) What shows nothing at the start (spaces, joiners,
+    // selectors, marks, a blank Braille pattern) goes before the cut, and so does a
+    // joiner, number mark or space at the end (with any selectors after it), and again
+    // before the ellipsis of a cut. A selector on a letter or emoji stays: it is its style.
+    // A name with nothing visible left reads as any wallet.
+    // A run of joiners keeps its first only: `plain` would make the rest of it a space.
+    // (Taking out what showed as nothing can join what was apart, such as two regional
+    // indicators into a flag: accepted, the name is the wallet's own words.)
     const raw = capped(String(d.info?.name ?? '')).replace(HIDDEN, (c) => (KEPT.test(c) ? c : '')).replace(/([\u200c\u200d])[\u200c\u200d]+/g, '$1');
     const whole = trimEnd(plain(raw).replace(BLANK_RUN, ' ').replace(LEADING, ''));
     const shown = cut(whole, 40);
@@ -146,7 +147,7 @@ const KEPT = new RegExp(`[${INVISIBLE}]`, 'u');
 const LEADING = new RegExp(`^[\\s\\p{M}${INVISIBLE}\\u2800]+`, 'u');
 const TRAILING = new RegExp(`^[\\u200c\\u200d${NUMBER_MARKS}\\s]$`, 'u');
 const SELECTOR = new RegExp(`^[${SELECTORS}]$`, 'u');
-const BLANK_RUN = new RegExp(`[\\s\\u2800](?:[\\p{Mn}${INVISIBLE}${NUMBER_MARKS}]*[\\s\\u2800])*(?:[\\p{Mn}\\u200c]|\\u200d(?![\\p{L}\\p{Extended_Pictographic}]))*`, 'gu');
+const BLANK_RUN = new RegExp(`[\\s\\u2800](?:[\\p{Mn}\\p{Me}${INVISIBLE}${NUMBER_MARKS}]*[\\s\\u2800])*(?:[\\p{Mn}\\p{Me}\\u200c]|\\u200d(?![\\p{L}\\p{Extended_Pictographic}]))*`, 'gu');
 // Walked back one code point at a time: a regex anchored only at the end would retry from
 // every start, quadratic on a long name.
 const trimEnd = (s) => {
