@@ -5,7 +5,7 @@
 // call and the reader signs it there. The app holds no key and no funds. Its outside world
 // (the provider, timers) comes in as arguments, tested with fakes.
 
-import { DAY_BLOCKS, BATCHES, LAST_PRICE } from './funding.mjs';
+import { DAY_BLOCKS, BATCHES, LAST_PRICE, GNOSIS_RPC } from './funding.mjs';
 import { isFreedom } from './freedom.mjs';
 
 // What `wallet_addEthereumChain` gets for a wallet that does not know Gnosis Chain. Its RPC is
@@ -16,7 +16,7 @@ export const GNOSIS_CHAIN = {
   chainId: '0x64',
   chainName: 'Gnosis',
   nativeCurrency: { name: 'xDAI', symbol: 'XDAI', decimals: 18 },
-  rpcUrls: ['https://rpc.gnosischain.com'],
+  rpcUrls: [GNOSIS_RPC[0]],
   blockExplorerUrls: ['https://gnosisscan.io'],
 };
 

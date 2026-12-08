@@ -31,6 +31,7 @@ function fakeWallet({ balance, allowance = 0n, chain = '0x1', knowsGnosis = true
           return null;
         case 'wallet_addEthereumChain':
           assert.equal(params[0].chainId, GNOSIS_CHAIN.chainId);
+          assert.deepEqual(params[0].rpcUrls, ['https://rpc.gnosischain.com']); // Gnosis's own, never a session's
           state.chain = params[0].chainId;
           return null;
         case 'eth_call': {
