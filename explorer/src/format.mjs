@@ -172,10 +172,10 @@ export function size(b) {
 // the joiner of an emoji's pair on a character that already has 7 marks. This is no filter
 // for every way text can hide bits (a joiner or a selector after each letter): the text is
 // only shown, as text, never acted on.
-const NUMBER_MARKS = '\\u0600-\\u0605\\u0890\\u0891\\u06dd\\u070f\\u08e2\\u{110BD}\\u{110CD}';
+export const NUMBER_MARKS = '\\u0600-\\u0605\\u0890\\u0891\\u06dd\\u070f\\u08e2\\u{110BD}\\u{110CD}';
 const SELECTORS = '\\ufe00-\\ufe0f\\u180b-\\u180d\\u180f\\u{E0100}-\\u{E01EF}';
 const PAIR = '\\ufe0f\\u200d';
-const INVISIBLE = `${SELECTORS}\\u200c\\u200d`;
+export const INVISIBLE = `${SELECTORS}\\u200c\\u200d`;
 // The input is capped first (`INPUT_CAP` code units, never half a surrogate pair, and an
 // ellipsis where it was cut), so the work is bounded whatever a wallet or a node sends.
 const INPUT_CAP = 8192;
