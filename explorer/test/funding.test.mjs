@@ -131,6 +131,20 @@ test('no RPC answering is one error naming each', async () => {
   await assert.rejects(readFunding(funding, { fetchFn }), (e) => GNOSIS_RPC.every((u) => e.message.includes(new URL(u).host)));
 });
 
+test('a read a newer one superseded stops, asking no further RPC', async () => {
+  const funding = parseFunding({ batches: [{ dataset: 'x', batch: ID('1') }] });
+  const stopper = new AbortController();
+  const { fetchFn, calls } = fakeRpc({ price: 1n, batches: {}, fail: new Set([GNOSIS_RPC[0]]) });
+  const stopping = async (url, init) => {
+    const r = await fetchFn(url, init);
+    if (url === GNOSIS_RPC[0]) stopper.abort(new Error('superseded'));
+    return r;
+  };
+  await assert.rejects(readFunding(funding, { fetchFn: stopping, signal: stopper.signal }), /superseded/);
+  assert.ok(!calls.includes(GNOSIS_RPC[1]), 'the second RPC is not asked');
+  await assert.rejects(readFunding(funding, { fetchFn, signal: stopper.signal }), /superseded/);
+});
+
 test('critical below two days, and the worst case', () => {
   const read = { price: 100n, at: 0, batches: [{ dataset: 'a', id: ID('1'), exists: true, depth: 16, remaining: 100n * 17280n }] };
   assert.equal(fundingRows(read).rows[0].status, 'critical');

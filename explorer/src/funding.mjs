@@ -137,11 +137,15 @@ async function rpcCall(fetchFn, url, method, params, signal) {
  * remaining}], at}` (`price` and `remaining` in PLUR per chunk, per block and in all; `at`
  * the time of the read in ms). Throws, naming each RPC's failure, when none answers.
  */
-export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(globalThis), now = Date.now, timeoutMs = 15000, origin = null, latest = false } = {}) {
+export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(globalThis), now = Date.now, timeoutMs = 15000, origin = null, latest = false, signal = null } = {}) {
   const errors = [];
   for (const url of funding.rpc) {
+    // A read that a newer one superseded (`signal`) stops: it asks no further RPC.
+    if (signal?.aborted) throw signal.reason ?? new Error('superseded');
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(new Error(`no answer within ${timeoutMs / 1000} s`)), timeoutMs);
+    const stop = () => ac.abort(signal.reason);
+    signal?.addEventListener('abort', stop, { once: true });
     try {
       // The chain first: an RPC of the visitor's own may be another chain's (an Ethereum
       // node on localhost:8545), whose answers would be no funding of this release's.
@@ -199,8 +203,10 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
       errors.push(`${new URL(url).host}: ${e?.message ?? e}${cors}`);
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
       ac.abort(); // the round's other calls, after one failed (nothing after a success)
     }
+    if (signal?.aborted) throw signal.reason ?? new Error('superseded');
   }
   throw new Error(`no Gnosis RPC answered (${errors.join('; ')})`);
 }

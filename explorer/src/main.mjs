@@ -499,12 +499,16 @@ async function refreshFunding() {
   const f = app.funding;
   if (!f.asked) return void (f.mined = null); // never a read the visitor did not ask for
   const gen = ++f.gen; // a newer read wins over one that ends later
+  // and stops the older one, which asks no further RPC (one the visitor may have just
+  // chosen not to read through).
+  f.readAbort?.abort();
+  const stopper = (f.readAbort = new AbortController());
   f.reading = true;
   f.tried = Date.now();
   f.error = null;
   drawFunding();
   try {
-    const read = await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) }, { origin: location.origin, latest: !!f.rpc });
+    const read = await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) }, { origin: location.origin, latest: !!f.rpc, signal: stopper.signal });
     if (gen === f.gen) f.read = read;
   } catch (e) {
     if (gen === f.gen) f.error = shownAsData(e?.message ?? e, 600);

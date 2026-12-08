@@ -129,6 +129,15 @@ test('enough allowance: no approval; too little xBZZ or a refused dry run: nothi
 
   const failed = fakeWallet({ balance: total, allowance: total, chain: '0x64', receiptStatus: '0x0' });
   await assert.rejects(topUp(failed.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} }), /failed on chain/);
+  // A status in another form counts as what it says; none, or one not known, is no failure:
+  // asked again until the bound, then a Sent with the hash.
+  const args = { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n };
+  for (const st of ['0x01', 1, true]) assert.equal((await topUp(fakeWallet({ balance: total, allowance: total, chain: '0x64', receiptStatus: st }).provider, args, { sleep: async () => {} })).block, 16);
+  for (const st of [0, false, '0x00']) await assert.rejects(topUp(fakeWallet({ balance: total, allowance: total, chain: '0x64', receiptStatus: st }).provider, args, { sleep: async () => {} }), /failed on chain/);
+  for (const st of [null, '', 'success', '0x2']) {
+    await assert.rejects(topUp(fakeWallet({ balance: total, allowance: total, chain: '0x64', receiptStatus: st }).provider, args, { sleep: async () => {}, timeoutMs: 0 }),
+      (e) => e.name === 'Sent' && e.what === 'the top-up' && /^0x[0-9a-f]{64}$/.test(e.hash), String(st));
+  }
 });
 
 test('wallets: EIP-6963 announcements first, else window.ethereum', async () => {

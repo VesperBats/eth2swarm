@@ -311,12 +311,20 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
         // The transaction is out: a failed or unanswered poll says nothing about it. Ask again.
       }
       if (r) {
-        if (r.status !== '0x1') throw new Error(`${what} failed on chain (${hash})`);
-        const block = Number.parseInt(r.blockNumber, 16);
+        // Failed only on a sure 0, done on a sure 1; any other status (none, or a form not
+        // known) says nothing: asked again until the bound, then a Sent.
+        const st = r.status;
+        const status = typeof st === 'boolean' ? BigInt(st) : Number.isSafeInteger(st) ? BigInt(st)
+          : typeof st === 'string' && /^0x[0-9a-f]{1,64}$/i.test(st) ? BigInt(st) : null;
+        if (status === 0n) throw new Error(`${what} failed on chain (${hash})`);
+        if (status !== 1n) r = null;
+      }
+      if (r) {
+        const block = typeof r.blockNumber === 'number' ? r.blockNumber : Number.parseInt(r.blockNumber, 16);
         return { hash, block: Number.isSafeInteger(block) && block > 0 ? block : null };
       }
       // A wallet may have replaced it (sped up or cancelled) under another hash.
-      if (Date.now() > end) throw new Sent(`${what} was sent (${hash}) but is not in a block after ${timeoutMs / 60000} min. It may still go through, or the wallet may have replaced it: check your wallet's activity and read the batches again before another try`, hash, what);
+      if (Date.now() > end) throw new Sent(`${what} was sent (${hash}) but is not in a block after ${timeoutMs / 60000} min (or its receipt names no outcome). It may still go through, or the wallet may have replaced it: check your wallet's activity and read the batches again before another try`, hash, what);
       await sleep(2000);
     }
   };
