@@ -471,6 +471,8 @@ test('a -32000 relaying a revert in other words beside a node failure\'s code is
   assert.equal(shownAsData('x\u200c\ufe0f\u200dy'), 'x\u200c y');
   assert.equal(shownAsData('\u0928\u094d\u200d \u0928\u094d\u200c'), '\u0928\u094d\u200d \u0928\u094d\u200c'); // a virama's joiner
   assert.equal(shownAsData('a\ufe0e\u200cb a\u200c\u200db'), 'a\ufe0e b a\u200c b');
+  // Cut on purpose (each kept pair is room for hidden bits): Mongolian's selector then joiner.
+  assert.equal(shownAsData('a\u180b\u200db'), 'a\u180b b');
   assert.equal(shownAsData('x' + '\u200d\ufe0f'.repeat(50)), 'x\u200d ');
   assert.equal(shownAsData('a' + ('\u0301'.repeat(8) + '\u200c').repeat(30)), 'a' + '\u0301'.repeat(8) + ' ');
   assert.equal(shownAsData('\u2764\ufe0f\u200d\u{1F525}'), '\u2764\ufe0f\u200d\u{1F525}');
