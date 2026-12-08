@@ -239,7 +239,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
         // Any value short of the total is waited for, up to the bound: a node behind, or an
         // earlier approval still pending that lands before this one, shows another value
         // than the one from before as well as an amount changed in the wallet does.
-        if (Date.now() > end) {
+        if (Date.now() >= end) {
           throw new Error(now === null
             ? 'the allowance could not be read after the approval: read the batches again and try again in a minute'
             // The old allowance still: the wallet's node is behind, or the reader set that
@@ -248,7 +248,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
               ? `the allowance still reads ${fmt(now)} xBZZ, as before the approval: the wallet's node may be behind, or the amount was changed in the wallet. Try the top-up again in a minute: it reads the allowance first and asks for an approval only if it still falls short. If it asks, approve the amount as shown`
               : `the allowance is ${fmt(now)} xBZZ after the approval, the top-up takes ${fmt(total)}: if you changed the amount in the wallet, top up again and approve it as shown`);
         }
-        await sleep(2000);
+        await sleep(Math.min(2000, end - Date.now())); // the last read before the bound gets its time
       }
       return await checkAndSend(true);
     } catch (e) {

@@ -132,7 +132,8 @@ async function rpcCall(fetchFn, url, method, params, signal) {
 /**
  * Reads the price and every batch of `funding` (`parseFunding`) through the first of its
  * RPCs that answers all of them, every call at one block, so the figures agree with each
- * other (`block`; null when read at `latest`, see below). Returns `{rpc, block, price, batches: [{dataset, id, exists, depth, immutable,
+ * other (`block`). With `latest`, a round the RPC refuses is asked again at `latest`: the
+ * figures may then mix blocks near the head, and `block` is null. Returns `{rpc, block, price, batches: [{dataset, id, exists, depth, immutable,
  * remaining}], at}` (`price` and `remaining` in PLUR per chunk, per block and in all; `at`
  * the time of the read in ms). Throws, naming each RPC's failure, when none answers.
  */
@@ -169,7 +170,11 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
         answers = await round(pinned);
       } catch (e) {
         if (!latest || !e?.rpcError) throw e;
-        answers = await round('latest');
+        try {
+          answers = await round('latest');
+        } catch (e2) {
+          throw new Error(`at block ${parseInt(pinned, 16)}: ${e?.message}; at latest: ${e2?.message ?? e2}`);
+        }
         block = null;
       }
       const [price, paid, ...stored] = answers;
