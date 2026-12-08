@@ -135,7 +135,7 @@ test('an RPC on another chain is named so, and a fetch that fails names the orig
   const funding = parseFunding({ batches: [{ dataset: 'head', batch: ID('1') }], rpc: ['http://localhost:8545'] });
   const { fetchFn } = fakeRpc({ price: 1n, batches: {}, chain: '0x1' });
   await assert.rejects(readFunding(funding, { fetchFn }), /localhost:8545: it is chain 1, not Gnosis Chain \(100\)/);
-  const refused = async () => { throw new TypeError('Failed to fetch'); };
+  const refused = async () => { throw Object.freeze(new TypeError('Failed to fetch')); }; // frozen: marked on a new error
   const odd = async () => new Response('{"jsonrpc":"2.0","id":1,"result":"0x64"}', { status: 200 });
   await assert.rejects(readFunding(funding, { fetchFn: refused, origin: 'https://example.eth.limo' }), /Failed to fetch \(is it running, and does it allow requests from https:\/\/example\.eth\.limo\?\)/);
   await assert.rejects(readFunding(funding, { fetchFn: odd, origin: 'https://example.eth.limo' }), (e) => !/does it allow/.test(e.message));

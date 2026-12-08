@@ -481,7 +481,7 @@ async function setAnchor(a, from) {
 function fundingSettings() {
   const funding = app.config?.funding;
   if (!funding) return [];
-  const f = (app.funding ??= { el: h('section', { class: 'funding' }), asked: false, rpc: null, choosing: false, gen: 0, read: null, error: null, reading: false, tried: 0, walletMsg: h('span', { class: 'muted' }) });
+  const f = (app.funding ??= { el: h('section', { class: 'funding' }), asked: false, rpc: null, choosing: false, gen: 0, read: null, error: null, reading: false, tried: 0, walletMsg: h('span', { class: 'muted' }), busy: null, disconnecting: false, walletChanged: false });
   if (fundingDue(f, Date.now())) void refreshFunding();
   else drawFunding();
   return [f.el];
@@ -601,7 +601,9 @@ function drawFunding() {
 
 // ---- Topping up a batch from the reader's wallet (wallet.mjs) ----
 // `app.funding.wallet`: {name, provider, account, balance} once connected; `open`: the batch
-// whose top-up form is shown, `days` its amount; `busy`: the stage of a running top-up.
+// whose top-up form is shown, `days` its amount; `busy`: the stage of a running top-up;
+// `walletChanged`: an account or chain change during it, handled when it ends;
+// `disconnecting`: a disconnect waiting for the wallet's revoke (the wallet's buttons wait).
 
 function walletLine() {
   const f = app.funding;
@@ -639,7 +641,6 @@ async function disconnectWallet() {
     done = await disconnect(w.provider);
   } finally {
     f.disconnecting = false;
-    f.walletChanged = false;
     if (f.wallet === w) f.wallet = null;
     f.walletMsg.textContent = done ? 'Disconnected.' : `Forgotten here; ${w.name} may still list this site as connected: remove it in the wallet's connected sites.`;
     drawFunding();
@@ -672,6 +673,8 @@ async function useWallet(w) {
   if (!watched.has(w.provider)) {
     watched.add(w.provider);
     const changed = (v) => {
+      // During a disconnect (the revoke's own accountsChanged, or any other change): the
+      // wallet is forgotten when it ends, whatever the revoke did, so nothing is lost.
       if (f.wallet?.provider !== w.provider || f.disconnecting) return;
       // Our own switch to Gnosis, or the same account again, is no change.
       if (!walletChanged(v, f.wallet.account)) return;
