@@ -168,22 +168,10 @@ impl BeaconApi {
             // Caplin answers this route in JSON only (docs/lc1-postage.md, *Sources*).
             let v: Value = serde_json::from_slice(&body)
                 .with_context(|| format!("GET {path}: not SSZ, nor JSON"))?;
-            let mut updates =
-                super::json_ssz::updates(&v).with_context(|| format!("GET {path}"))?;
-            // Caplin can answer one more than asked, in period order: after a restart,
-            // `start_period=3852&count=1` on Gnosis (2026-12-09) gave the updates of 3852 and
-            // 3853. The first `count` are the periods asked for; the verifier refuses one
-            // attested in another period.
-            if updates.len() as u64 > count {
-                tracing::warn!(
-                    "{path}: {} updates for {count} periods, the first {count} taken",
-                    updates.len()
-                );
-                updates.truncate(count as usize);
-            }
-            return Ok(updates);
+            let updates = super::json_ssz::updates(&v).with_context(|| format!("GET {path}"))?;
+            return asked(updates, count, &path);
         }
-        split_updates(&body)
+        asked(split_updates(&body)?, count, &path)
     }
 
     pub async fn finality_update(&self) -> Result<Vec<u8>> {
@@ -259,9 +247,37 @@ impl HttpStatus {
     }
 }
 
+/// The updates of the `count` periods asked for, from a node's answer of `updates`. Caplin
+/// can answer one more than asked, in period order: after a restart,
+/// `start_period=3852&count=1` on Gnosis (2026-12-09) gave the updates of 3852 and 3853. Then
+/// the first `count` are kept (the verifier refuses one attested in another period); a longer
+/// answer is refused.
+fn asked(mut updates: Vec<Vec<u8>>, count: u64, path: &str) -> Result<Vec<Vec<u8>>> {
+    let n = updates.len() as u64;
+    ensure!(n <= count + 1, "{path}: {n} updates for {count} periods");
+    if n > count {
+        tracing::warn!("{path}: {n} updates for {count} periods, the first {count} taken");
+        updates.truncate(count as usize);
+    }
+    Ok(updates)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_update_more_than_asked_is_cut_a_longer_answer_refused() {
+        let u = |i: u8| vec![i; 3];
+        assert_eq!(asked(vec![u(1)], 1, "p").unwrap(), vec![u(1)]);
+        assert_eq!(asked(vec![u(1), u(2)], 1, "p").unwrap(), vec![u(1)]);
+        assert_eq!(asked(vec![], 1, "p").unwrap(), Vec::<Vec<u8>>::new());
+        assert!(asked(vec![u(1), u(2), u(3)], 1, "p").is_err());
+        assert_eq!(
+            asked(vec![u(1), u(2), u(3)], 2, "p").unwrap(),
+            vec![u(1), u(2)]
+        );
+    }
 
     #[test]
     fn a_5xx_or_no_answer_is_transient() {

@@ -177,7 +177,7 @@ The owner's own nodes, no public RPC:
   update of a period before it (an empty list), and for the period before the current one
   the current one's update (refused by the verifier: attested in the wrong period). After a
   restart it also answered `count=1` with two updates, the period asked for and the next
-  (2026-12-09, at the turn from period 3852 to 3853); the publisher takes the first `count`. So the
+  (2026-12-09, at the turn from period 3852 to 3853); the beacon source (`src/lc1/source.rs`, for every caller) then takes the first `count`, and refuses an answer longer than one more than asked. So the
   anchor is recent, the publisher goes forward from there, and a Caplin restart in the
   middle of a period leaves that period's update to what it saw after the restart.
 
