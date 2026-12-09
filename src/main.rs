@@ -867,10 +867,11 @@ async fn main() -> Result<()> {
         } => {
             let s = state1::erigon::run(&provider, block, &work, &out, hours).await?;
             println!(
-                "{} the dump of block {block}: {} accounts, {} contracts with {} slots, {} codes{}",
+                "{} the dump of block {block}: {} accounts, {} with storage ({} of them without code) with {} slots, {} codes{}",
                 if s.done { "finished" } else { "stopped" },
                 s.accounts,
                 s.contracts,
+                s.codeless_with_storage,
                 s.slots,
                 s.codes,
                 match (s.done, s.next) {
