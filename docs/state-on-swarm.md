@@ -43,7 +43,8 @@ part in PR 106 (2026-12-06), is the **base of the account trie** at one block:
 | Part | State | Where |
 |---|---|---|
 | Account-trie base: crown, path records, leaf buckets, split buckets holding their top nodes, with node records below | **built** | [state1.md](state1.md); `crates/verify/src/state1/` (formats, trie, reader), `src/state1/base.rs` |
-| Flat-state dump from a stopped geth (`geth snapshot dump`), resumable | **built** | `ethswarm state1-dump`, `src/state1/dump.rs`; `state1-dump-dev` from `eth_getProof` on a dev chain |
+| Full-state dump from an Erigon archive over paged RPC, no node stopped (mainnet since 2026-12-09) | **built**; the whole-state check (a full dump through `state1-build`) is still to come | `ethswarm state1-dump-erigon`, `src/state1/erigon.rs` (PR 132) |
+| Flat-state dump from a stopped geth (`geth snapshot dump`), resumable; no longer for mainnet | **built** | `ethswarm state1-dump`, `src/state1/dump.rs`; `state1-dump-dev` from `eth_getProof` on a dev chain |
 | Build checked against the header's state root before anything past the bucket records is staged | **built** | `ethswarm state1-build` |
 | Resumable upload, origin record last | **built** | `ethswarm state1-upload`, `src/state1/upload.rs` |
 | A sixteenth of the base (one first nibble of the key) | **built** | `ethswarm state1-select`, *A part of the base* in state1.md |
@@ -393,6 +394,11 @@ block that is already published.
 
 **As built, the base only** (state1.md, *Publishing*):
 
+- `state1-dump-erigon`: since 2026-12-09 the source for mainnet, as no node that feeds
+  Swarm may be stopped (owner's rule): the accounts, storage and code at `S` from the nuc's
+  Erigon archive over paged RPC, storage roots rebuilt, resumable, into the same dump file
+  (state1.md, *Publishing*). Checked on samples against geth; the first full dump has not
+  been through the build yet.
 - `state1-dump`: a complete flat dump of the account trie at `S`, from `geth snapshot
   dump` of block `S` on a stopped geth (zbox's, for mainnet: stopped for about 40
   minutes), in key order and resumable. On a dev chain, `state1-dump-dev` reads the
@@ -413,7 +419,7 @@ block that is already published.
   again. Every record is deterministic, so a resumed upload rewrites byte-identical
   chunks. It locks the staged base, so no part is selected from it while it runs.
 
-`state1-dump`, the build's bucket pass and the upload resume after a stop (state1.md,
+`state1-dump-erigon`, `state1-dump`, the build's bucket pass and the upload resume after a stop (state1.md,
 *Running it*); a stopped `state1-dump-dev`, the build's pass after the buckets and a
 stopped select are run again whole. The rest of this section, the
 publisher that follows the chain, is *planned*.

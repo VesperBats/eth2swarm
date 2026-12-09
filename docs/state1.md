@@ -257,10 +257,83 @@ for the dataset's life.
 ## Publishing
 
 The base is built from a complete flat dump of the account trie at `S`, in key order
-(part 4 of M5). For mainnet the dump is `geth snapshot dump` on zbox's geth, stopped at
-`S` (owner's decision, 2026-12-05; explorer-state-options.md, *The flat-state source*):
-zbox carries a note saying why that geth is down while it runs, and it is restarted
-afterwards. The builder:
+(part 4 of M5). For mainnet the dump was first `geth snapshot dump` on zbox's geth, stopped
+at `S` (owner's decision, 2026-12-05; explorer-state-options.md, *The flat-state source*).
+Since 2026-12-09 no node that feeds Swarm may be stopped (owner's rule), so the dump is
+`state1-dump-erigon` on the nuc's Erigon archive node, which keeps running
+(issue 52, part 4):
+
+- **Only paged requests.** `debug_accountRange` in pages of 8,192 accounts with storage and
+  code left out; `debug_storageRangeAt` in pages of 8,192 slots, at the state before block
+  `S + 1`'s first transaction, except for the two system contracts a block's start writes
+  (EIP-4788, EIP-2935), whose slots there already hold `S + 1`'s writes: theirs are read
+  after `S`'s last transaction; `eth_getCode` once per new code hash, checked against it. A
+  single request with a contract's whole storage inline (XEN) made that Erigon grow to
+  48 GB and be OOM-killed on 2026-12-09.
+- **Storage roots rebuilt.** With the storage left out, Erigon reports every storage root
+  as zero, so each contract's root is rebuilt from its slots, sorted by hashed key (on disk
+  past 4 Mi slots), with the streamed root of `ethswarm_verify::state1::trie`, in memory
+  bounded by the trie's depth. Storage is read for every account with code, and every
+  account without code is asked for one slot (32 requests in flight): mainnet has accounts
+  with storage and no code (created before EIP-161, a constructor that returned no code, an
+  EIP-7702 delegation cleared), 25 in a sample of 2.75 M accounts.
+- **Beside the account dump**, the work directory keeps `storage.bin` (per contract its key,
+  slot count and slots in key order) and `code.bin` (per new code hash its code) for the
+  storage tries and code of a later base.
+- **Resumes by design** (the checks below; that it meets `.claude/agent/long-jobs.md` is
+  the owner's to sign off). Checkpointed after every page, files cut back to the
+  checkpoint on a resume, which reads that page again; a run stops after `--hours` (at most
+  8, the default) and the next goes on. The work state names the tool's version and the
+  block's hash: a resume by a binary that reads pages otherwise, or on a node whose block
+  `S` changed, is refused. When every account is listed, the next run sorts them by key
+  into the dump file `state1-build` reads: a step of its own. A finished dump whose dump
+  file is missing or cut is sorted again; an `--out` that holds another dump, or whose
+  state cannot be read, is refused, not overwritten.
+- **Memory and disk.** Listing: under 1 GB. Sorting: runs of 4 Mi accounts (570 MB). For
+  mainnet's about 440 M accounts, `accounts.unsorted`, its runs and `accounts.sorted` are
+  60 GB each, up to 180 GB at once, beside `storage.bin` and `code.bin`.
+- **Checked on 2026-12-09** on mainnet block 26,592,312: a ten-minute step listed 16,384
+  accounts, 933 contracts with 77 M slots and 1,495 codes (130 k slots/s, under 1 GB of
+  memory), and all 1,911 checked accounts (every contract, every 50th other) matched
+  zbox's geth's `eth_getProof`: balance, nonce, code hash and storage root. On block
+  26,592,444, samples started below each of the four system contracts (EIP-4788, 2935,
+  7002, 7251) matched in all 3,912 accounts checked, the four included. On block
+  26,593,948, with accounts without code probed, a sample from `0x80…` listed 2.75 M
+  accounts in 144 s (19 k a second), found 25 accounts with storage and no code, and all
+  of them matched. On block 26,593,963, samples started at the accounts a block boundary
+  changes (the fee recipient, a withdrawal's recipient, the last transaction's sender and
+  recipient of `S`, the same of `S + 1`'s first) matched in all 5,614 accounts checked.
+  It has to run on the nuc: through the nuc's uplink a page takes 30 times longer.
+- **Resume checked on 2026-12-09** on the nuc, block 26,593,988, each stop a `kill -9`:
+  - *Listing*, stopped 45 s into the first page's large contracts, with 3 runs spilled to
+    disk and 8,192 accounts checkpointed: the resume removed the spill, cut the files back
+    and read that page again (the most a stop redoes: one page, at worst the 16,384
+    accounts and 77 M slots of the address space's first pages, about 10 minutes). Its
+    `accounts.unsorted`, `storage.bin` (3.8 GB) and `code.bin` were byte for byte the
+    uninterrupted run's.
+  - *Sort*, of a 3.39 M-account sample (50 accounts with storage and no code), stopped
+    with 8 MB of the 171 MB dump file written: its state said not done, the resume sorted
+    again, and the file was the uninterrupted one's. A stop between the dump file's state
+    and the work state's `done`, made by hand, sorted again into the same file. The
+    sort's time for mainnet's 440 M accounts is not measured yet; the full dump's sort
+    step will give it.
+  - These stops ran on e04e137's binary; e04e137 and 6ad1fa2 then changed the `--out`
+    refusals and the finished path, which the unit tests
+    `the_sort_writes_the_dump_in_key_order_and_again_after_a_stop` and
+    `another_dump_in_out_is_refused` now run (the cut dump file, the stop between the two
+    `done`s, and each refusal). The listing's resume has no unit test yet (issue 135).
+- **The whole state is not checked yet.** The samples above compare a few thousand
+  accounts each with geth; only `state1-build` rebuilding header `S`'s state root from a
+  complete dump shows that the listing reaches the last address, that no account is
+  missing between pages and that every storage root is right. The first full dump (block
+  26,476,544, the start of the 2^18 generation) runs on the nuc as the user unit
+  `e2s-mainnet-state1-dump` (`scripts/mainnet/state1-dump-erigon.sh`; docs/mainnet-run.md,
+  *What runs*). Its block, counts and the times of the listing and the sort go here once
+  it has passed the build. It runs beside the follower, two heavy clients on the nuc's
+  Erigon, against runbook.md's step 0 (written for 32 GB; the nuc has 62 GB now): Erigon
+  stayed within 15 s of the head, and the dump's unit is memory-limited.
+
+The builder:
 
 1. Streams the accounts, sorted by key, and checks the order.
 2. Builds each bucket's records (splitting where needed), and in the mainnet cut the path
@@ -300,7 +373,9 @@ off; it is put to the owner in the PR of M5's part 5 (#93), with the conditions 
 goes into `docs/runbook.md` with M9.
 
 ```sh
-# 1. The dump: geth stopped at S (mainnet), or from eth_getProof on a dev chain (Anvil)
+# 1. The dump: from an Erigon archive (mainnet, on its host), geth stopped at S, or from
+#    eth_getProof on a dev chain (Anvil)
+ethswarm --rpc http://127.0.0.1:8645 state1-dump-erigon --block <S> --work erigon --out dump.bin
 ethswarm state1-dump --datadir <geth datadir> --block <S> --out dump.bin --state-root <root>
 ethswarm --rpc <anvil> state1-dump-dev --addresses <file> --block <S> --out dump.bin
 # 2. The base, staged and checked against the state root (--flat on a dev chain)
@@ -311,8 +386,9 @@ ethswarm --rpc <rpc> --bee <bee> state1-upload base --batch <immutable batch the
 ethswarm --rpc <rpc> --bee <bee> state-get account <address> --owner <owner> --chain-id 1
 ```
 
-- **The dump** checkpoints every million accounts or minute (`<out>.state.json`), and resumes
-  geth at the key after the last one written. On a dev chain it takes seconds and is not
+- **The dump** from Erigon checkpoints every page (`<work>/state.json`), as above. From a
+  stopped geth it checkpoints every million accounts or minute (`<out>.state.json`), and
+  resumes geth at the key after the last one written. On a dev chain it takes seconds and is not
   resumable: a stopped one is removed and run again.
 - **The build** checkpoints its bucket pass every minute (`build.json`); the pass after it
   reads only the tops and takes minutes, and is redone whole.

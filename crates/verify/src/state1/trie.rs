@@ -183,6 +183,113 @@ fn build(leaves: &[([u8; 64], &[u8])], depth: usize) -> Option<Vec<u8>> {
     Some(branch_rlp(&children))
 }
 
+/// The root of a whole trie built from its leaves in strictly ascending key order, one at a
+/// time, in memory bounded by the depth: a storage trie of any size (XEN's has tens of
+/// millions of slots). The same nodes as [`subtree_rlp`], embedded children included.
+pub fn streamed_root<I>(leaves: I) -> Result<B256>
+where
+    I: IntoIterator<Item = Result<(B256, Vec<u8>)>>,
+{
+    let mut it = leaves.into_iter();
+    let first = match it.next() {
+        None => return Ok(super::account::EMPTY_ROOT),
+        Some(l) => checked(l?)?,
+    };
+    let mut s = Stream {
+        it: &mut it,
+        last: first.0,
+        ahead: None,
+    };
+    let node = s.node(0, first)?;
+    ensure!(s.ahead.is_none(), "trie: a leaf after the whole trie");
+    Ok(keccak256(node.rlp()))
+}
+
+fn checked((k, v): (B256, Vec<u8>)) -> Result<([u8; 64], Vec<u8>)> {
+    ensure!(!v.is_empty(), "trie: a leaf with an empty value");
+    Ok((nibbles(&k), v))
+}
+
+/// A node not yet encoded: a leaf or extension can still grow its path upwards.
+enum Pending {
+    Leaf(Vec<u8>, Vec<u8>),
+    Extension(Vec<u8>, NodeRef),
+    Branch(Vec<u8>),
+}
+
+impl Pending {
+    fn rlp(&self) -> Vec<u8> {
+        match self {
+            Self::Leaf(path, value) => leaf_rlp(path, value),
+            Self::Extension(path, child) => extension_rlp(path, child),
+            Self::Branch(rlp) => rlp.clone(),
+        }
+    }
+
+    /// The node one nibble higher, as the only child of a branch that is not one.
+    fn below(self, nib: u8) -> Self {
+        match self {
+            Self::Leaf(path, v) => Self::Leaf([&[nib][..], &path].concat(), v),
+            Self::Extension(path, c) => Self::Extension([&[nib][..], &path].concat(), c),
+            Self::Branch(rlp) => Self::Extension(vec![nib], NodeRef::of(&rlp)),
+        }
+    }
+}
+
+struct Stream<'a, I> {
+    it: &'a mut I,
+    /// The key of the last leaf read.
+    last: [u8; 64],
+    /// The next leaf, read but not yet placed.
+    ahead: Option<([u8; 64], Vec<u8>)>,
+}
+
+impl<I: Iterator<Item = Result<(B256, Vec<u8>)>>> Stream<'_, I> {
+    /// The next leaf if it shares the first `depth` nibbles with `key`, taken.
+    fn take_under(&mut self, key: &[u8; 64], depth: usize) -> Result<Option<([u8; 64], Vec<u8>)>> {
+        if self.ahead.is_none()
+            && let Some(l) = self.it.next()
+        {
+            let l = checked(l?)?;
+            ensure!(l.0 > self.last, "trie: keys not strictly ascending");
+            self.last = l.0;
+            self.ahead = Some(l);
+        }
+        match &self.ahead {
+            Some((k, _)) if k[..depth] == key[..depth] => Ok(self.ahead.take()),
+            _ => Ok(None),
+        }
+    }
+
+    /// The node at `depth` of every leaf that shares `first`'s first `depth` nibbles,
+    /// `first` among them, taken from the stream.
+    fn node(&mut self, depth: usize, first: ([u8; 64], Vec<u8>)) -> Result<Pending> {
+        let key = first.0;
+        let Some(second) = self.take_under(&key, depth)? else {
+            return Ok(Pending::Leaf(key[depth..].to_vec(), first.1));
+        };
+        // Two or more: their children at `depth`, by nibble. `second` is put back, so that
+        // the child of `first` takes it if it shares the nibble.
+        self.ahead = Some(second);
+        let mut children: Vec<(u8, Pending)> = Vec::new();
+        let mut lead = Some(first);
+        while let Some(l) = lead {
+            let nib = l.0[depth];
+            children.push((nib, self.node(depth + 1, l)?));
+            lead = self.take_under(&key, depth)?;
+        }
+        if children.len() == 1 {
+            let (nib, child) = children.pop().expect("one child");
+            return Ok(child.below(nib));
+        }
+        let mut refs: [NodeRef; 16] = Default::default();
+        for (nib, child) in children {
+            refs[nib as usize] = NodeRef::of(&child.rlp());
+        }
+        Ok(Pending::Branch(branch_rlp(&refs)))
+    }
+}
+
 /// A decoded node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Node {
@@ -405,6 +512,37 @@ mod tests {
             let ours = root_hash(subtree_rlp(&entries, 0).unwrap().as_deref());
             assert_eq!(ours, reference_root(&entries), "{n} keys");
         }
+    }
+
+    #[test]
+    fn the_streamed_root_is_alloy_tries_and_subtree_rlps() {
+        // Short values next to keys that share all but a nibble: embedded leaves and
+        // branches, as in a storage trie.
+        for (n, seed) in [(0, 0), (1, 1), (2, 2), (3, 3), (17, 4), (200, 5), (3000, 6)] {
+            let entries: Vec<(B256, Vec<u8>)> = keys(n, seed)
+                .into_iter()
+                .enumerate()
+                .map(|(i, k)| (k, vec![i as u8 | 1; 1 + i % 3]))
+                .collect();
+            let streamed = streamed_root(entries.iter().cloned().map(Ok)).unwrap();
+            assert_eq!(streamed, reference_root(&entries), "{n} keys");
+            assert_eq!(
+                streamed,
+                root_hash(subtree_rlp(&entries, 0).unwrap().as_deref()),
+                "{n} keys"
+            );
+        }
+        let two = keys(2, 9);
+        let back = [(two[1], vec![1]), (two[0], vec![1])];
+        assert!(streamed_root(back.iter().cloned().map(Ok)).is_err());
+        let three = keys(3, 10);
+        let mut sorted = three.clone();
+        sorted.sort();
+        let jumbled = [sorted[0], sorted[2], sorted[1]].map(|k| Ok((k, vec![1])));
+        assert!(streamed_root(jumbled).is_err());
+        let same = [(two[0], vec![1]), (two[0], vec![2])];
+        assert!(streamed_root(same.iter().cloned().map(Ok)).is_err());
+        assert!(streamed_root([Ok((two[0], vec![]))]).is_err());
     }
 
     #[test]

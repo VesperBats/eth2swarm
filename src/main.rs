@@ -210,10 +210,29 @@ enum Command {
         #[arg(long)]
         state_root: Option<B256>,
     },
+    /// Dump the full state of BLOCK (accounts, storage, code) from an Erigon archive node at
+    /// --rpc, with no node stopped, in paged requests only (docs/state1.md, *Publishing*):
+    /// the account dump file for state1-build, and storage and code beside it in WORK.
+    /// Resumes a dump of the same block; a step ends after --hours, and the next run goes on.
+    State1DumpErigon {
+        /// The block to dump: any block the archive node holds, with block + 1 after it.
+        #[arg(long)]
+        block: u64,
+        /// The work directory: storage.bin, code.bin and the dump's progress.
+        #[arg(long)]
+        work: std::path::PathBuf,
+        /// The account dump file (`state1-dump`'s format); its state goes to <out>.state.json.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// The longest a run lists before it stops at a checkpoint, at most 8. Once every
+        /// account is listed, the next run sorts them.
+        #[arg(long, default_value_t = 8.0)]
+        hours: f64,
+    },
     /// Dump the accounts of BLOCK of a dev chain (bee-factory's Anvil, chain 1337 or 31337)
     /// from --rpc, for a test base: eth_getProof of every address in --addresses, the dump
     /// rooted in the block's verified header. The build checks that they were all of the
-    /// trie. Mainnet takes `state1-dump`.
+    /// trie. Mainnet takes `state1-dump-erigon`.
     State1DumpDev {
         /// A file of addresses, one per line (`anvil_dumpState`'s accounts).
         #[arg(long)]
@@ -887,6 +906,28 @@ async fn main() -> Result<()> {
                 "dumped {} accounts of block {block} (state root {})",
                 s.accounts,
                 s.root.map_or("unknown".to_string(), |r| r.to_string())
+            );
+        }
+        Command::State1DumpErigon {
+            block,
+            work,
+            out,
+            hours,
+        } => {
+            let s = state1::erigon::run(&provider, block, &work, &out, hours).await?;
+            println!(
+                "{} the dump of block {block}: {} accounts, {} with storage ({} of them without code) with {} slots, {} codes{}",
+                if s.done { "finished" } else { "stopped" },
+                s.accounts,
+                s.contracts,
+                s.codeless_with_storage,
+                s.slots,
+                s.codes,
+                match (s.done, s.next) {
+                    (true, _) => String::new(),
+                    (false, Some(a)) => format!("; run again to go on from {a}"),
+                    (false, None) => "; run again to sort them".to_string(),
+                }
             );
         }
         Command::State1DumpDev {
