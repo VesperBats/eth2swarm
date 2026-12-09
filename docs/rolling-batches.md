@@ -46,7 +46,7 @@ low it buys the next, switches to it, and lets the old one expire with what it h
   hour left, two free chunks in its fullest bucket): the job warns and goes on. Once it
   does not, the short-lived records are dropped, with a warning each, until a batch can
   take them; the session reports that to the owner at once.
-- **A guard:** never two purchases within `--rolling-min-gap-hours` (6, at least 1):
+- **A guard:** never two purchases within `--rolling-min-gap-hours` (6, the least the rule allows):
   settings that do not fit, or a node that misreports its batches, cannot buy again and
   again. A refused purchase does not count.
 - It never tops up or dilutes. Every batch is immutable; a node that reports one as mutable

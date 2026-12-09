@@ -52,6 +52,8 @@ fn bzz(plur: u128) -> String {
 pub const DEEPEST: u8 = 20;
 /// The longest lifetime it buys, in days.
 pub const MAX_DAYS: f64 = 14.0;
+/// Never two purchases closer than this, in hours (`.claude/agent/postage.md`, rule 3).
+pub const MIN_GAP_HOURS: f64 = 6.0;
 /// xDAI (wei) the node wallet holds at least before a purchase: its two transactions'
 /// gas, with room (0.001 xDAI; a purchase costs some 0.0001 on Gnosis Chain).
 pub const MIN_GAS_WEI: u128 = 1_000_000_000_000_000;
@@ -129,8 +131,9 @@ impl Settings {
         );
         ensure!(self.block_secs > 0, "rolling batches: no block time");
         ensure!(
-            self.min_gap_hours >= 1.0 && self.min_gap_hours < self.days * 24.0,
-            "rolling batches: {} hours between purchases do not fit a {}-day batch",
+            self.min_gap_hours >= MIN_GAP_HOURS && self.min_gap_hours < self.days * 24.0,
+            "rolling batches: {} hours between purchases: at least {MIN_GAP_HOURS} (the rule), and \
+             less than a {}-day batch",
             self.min_gap_hours,
             self.days
         );
@@ -995,6 +998,10 @@ mod tests {
             },
             Settings {
                 label: String::new(),
+                ..settings()
+            },
+            Settings {
+                min_gap_hours: 5.0,
                 ..settings()
             },
         ] {

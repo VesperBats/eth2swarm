@@ -134,7 +134,7 @@ struct RollingArgs {
     /// Rolling batches: optional cap in xBZZ for the calendar month (UTC).
     #[arg(long, requires = "rolling_depth")]
     rolling_max_month: Option<String>,
-    /// Rolling batches: never two purchases closer than this, in hours.
+    /// Rolling batches: never two purchases closer than this, in hours (at least 6, the rule).
     #[arg(long, default_value_t = 6.0, requires = "rolling_depth")]
     rolling_min_gap_hours: f64,
     /// Rolling batches: seconds per block of the chain --bee buys on (5: Gnosis Chain; 1 on
