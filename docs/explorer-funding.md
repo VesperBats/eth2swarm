@@ -27,10 +27,12 @@ contract's `bzzToken()`. Checked on the live contract on 2026-12-08:
 - Time left = remaining / `lastPrice()` blocks of 5 s. The price oracle moves the price
   once per 152-block round by at most +0.080 % (about +9.5 % a day): the app's worst case.
 
-The numbers come from the visitor's own Gnosis RPC or a public one (`rpc.gnosischain.com`,
-then `gnosis-rpc.publicnode.com`, both allow CORS). The light client verifies Ethereum, not
-Gnosis, so the page marks them not verified. A Gnosis light client and `eth_getProof` of the
-contract's storage would prove them; that is a project of its own.
+The numbers come, verified, from the hourly postage records of a Gnosis light client on
+Swarm ([lc1-postage.md](lc1-postage.md)) when the release names one (`funding.proof`): read
+as soon as the settings open, like any other page, and checked in the worker. Otherwise, or
+when the visitor asks for newer figures, from the visitor's own Gnosis RPC or a public one
+(`rpc.gnosischain.com`, then `gnosis-rpc.publicnode.com`, both allow CORS), marked not
+verified.
 
 ## Built
 
