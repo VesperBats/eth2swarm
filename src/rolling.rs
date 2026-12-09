@@ -372,6 +372,8 @@ struct Inner {
     looked: Option<Instant>,
     /// When it was last found healthy.
     healthy_at: Option<Instant>,
+    /// The node's chain, once asked ([`BEE_FACTORY_ONLY`]).
+    chain: Option<u64>,
     /// The purchase under way: its number, and the task that asks the node.
     buying: Option<(u64, tokio::task::JoinHandle<Result<B256>>)>,
     /// A bought batch the node answered "not usable" for, and since when (this run).
@@ -406,6 +408,7 @@ impl Rolling {
                 ledger,
                 looked: None,
                 healthy_at: None,
+                chain: None,
                 buying: None,
                 waiting: None,
             }),
@@ -452,6 +455,8 @@ impl Rolling {
                 Ok(i) => i.map(|i| (b, i)),
                 // Found healthy a few minutes ago: still used.
                 Err(e) if inner.healthy_at.is_some_and(|t| t.elapsed() < GRACE) => {
+                    // Asked again after LOOK_EVERY, not once per record.
+                    inner.looked = Some(Instant::now());
                     warn!(
                         "rolling batches: the node could not be asked about {b} ({e:#}); \
                          still stamping with it"
@@ -473,6 +478,8 @@ impl Rolling {
             inner.healthy_at = inner.looked;
             return Ok(*b);
         }
+        // Found otherwise: no grace for it any more.
+        inner.healthy_at = None;
         // The current one may still take records while the next is bought or made usable.
         let fallback = current.filter(|(_, info)| usable_still(info));
         let (switched, why, expected) = if let Some(n) = unused(&inner.ledger) {
@@ -550,6 +557,8 @@ impl Rolling {
             }
             Err(e) if e.downcast_ref::<Refused>().is_some() => {
                 p.status = Status::Refused;
+                // The hold after a refusal counts from its answer.
+                p.at = now();
                 warn!("rolling batches: purchase {} {e:#}; nothing spent", p.label);
             }
             Err(e) => warn!(
@@ -569,7 +578,7 @@ impl Rolling {
             return Ok(());
         }
         let stamps = self.bee.stamps().await?;
-        let lifetime = (self.settings.days * 86_400.0 * 1.1) as i64;
+        let bought_for = (self.settings.days * 86_400.0) as i64;
         for i in 0..ledger.purchases.len() {
             if ledger.purchases[i].status != Status::Pending {
                 continue;
@@ -577,6 +586,11 @@ impl Rolling {
             let named: std::collections::HashSet<B256> =
                 ledger.purchases.iter().filter_map(|p| p.batch).collect();
             let p = &ledger.purchases[i];
+            // A batch of this purchase lives at most what it was bought for (10 % more for a
+            // falling price), and at least 70 % of what is left of it; one whose lifetime the
+            // node does not know (-1) is not taken.
+            let left = bought_for - now().saturating_sub(p.at) as i64;
+            let (lo, hi) = (left * 7 / 10, bought_for * 11 / 10);
             let by_label = stamps.iter().find(|s| s.label == p.label);
             let strays: Vec<_> = stamps
                 .iter()
@@ -584,8 +598,8 @@ impl Rolling {
                     !named.contains(&s.batch_id)
                         && s.depth == p.depth
                         && s.immutable == Some(true)
-                        && s.ttl <= lifetime
-                        && s.ttl >= lifetime * 7 / 10
+                        && s.ttl <= hi
+                        && s.ttl >= lo.max(1)
                         && !s.label.starts_with(&self.settings.label)
                 })
                 .collect();
@@ -624,7 +638,10 @@ impl Rolling {
     async fn buy(&self, inner: &mut Inner) -> Result<()> {
         let s = &self.settings;
         if BEE_FACTORY_ONLY {
-            let id = self.bee.wallet_chain().await?;
+            let id = match inner.chain {
+                Some(id) => id,
+                None => *inner.chain.insert(self.bee.wallet_chain().await?),
+            };
             ensure!(
                 id == crate::swarm::bee::BEE_FACTORY_CHAIN,
                 "rolling batches are bought on bee-factory only until the rule's exception \
