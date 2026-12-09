@@ -1,6 +1,6 @@
 # state1: the account trie on Swarm (spec, base only)
 
-Status: **built** (2026-12-05): the dump, the builder, the upload and `state-get account` are
+Status (2026-12-09): **built** on 2026-12-05: the dump, the builder, the upload and `state-get account` are
 in the tool, and the end-to-end test publishes the flat cut on bee-factory. On mainnet
 (M9, 2026-12-06/07) only nibble 0 of the base at block 26,573,507 is published
 ([mainnet-run.md](mainnet-run.md)); the whole base is not. Part 1 of milestone M5 of the

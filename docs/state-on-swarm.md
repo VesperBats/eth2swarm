@@ -1,7 +1,7 @@
 # State on Swarm (design sketch, base built)
 
-Status (2026-12-09): **the account trie's base is built**, as state1 (PRs 78 to 106,
-2026-12-05/06); everything else here is **planned**. The base's
+Status (2026-12-09): **the account trie's base is built**, as state1 (the PRs listed under
+*What is built*, 2026-12-05/06); everything else here is **planned**. The base's
 byte formats and identifiers are specified in [state1.md](state1.md), which is binding
 where it differs from this sketch, and the slices are designed further in
 [state1-versions.md](state1-versions.md) (for the owner's decision, nothing built). *What is
@@ -42,7 +42,7 @@ part in PR 106 (2026-12-06), is the **base of the account trie** at one block:
 
 | Part | State | Where |
 |---|---|---|
-| Account-trie base: crown, path records, leaf buckets, split buckets as node records | **built** | [state1.md](state1.md); `crates/verify/src/state1/` (formats, trie, reader), `src/state1/base.rs` |
+| Account-trie base: crown, path records, leaf buckets, split buckets holding their top nodes, with node records below | **built** | [state1.md](state1.md); `crates/verify/src/state1/` (formats, trie, reader), `src/state1/base.rs` |
 | Flat-state dump from a stopped geth (`geth snapshot dump`), resumable | **built** | `ethswarm state1-dump`, `src/state1/dump.rs`; `state1-dump-dev` from `eth_getProof` on a dev chain |
 | Build checked against the header's state root before anything past the bucket records is staged | **built** | `ethswarm state1-build` |
 | Resumable upload, origin record last | **built** | `ethswarm state1-upload`, `src/state1/upload.rs` |
@@ -179,9 +179,9 @@ cut, with records along the trie's paths, as in the base (its *Slices*, *Below t
 Accounts are stored in snap's slim form (an empty `storageRoot` or `codeHash` is left
 out). As built, each entry carries the whole 32-byte key, not only the bytes the prefix
 leaves, and a u8 length before the slim account. Interior trie nodes are stored nowhere,
-except at and below a split bucket: the reader rebuilds them, inside a bucket from the
-leaves, above it from the path record and the crown. A split bucket's record holds its two
-depth-6 nodes, and the node records below it hold further nodes where the accounts do not
+except at and below a split bucket: the reader rebuilds them, inside an unsplit bucket from
+the leaves, above it from the path record and the crown. A split bucket's record holds its
+two depth-6 nodes in the mainnet cut (the root in the flat cut), and the node records below it hold further nodes where the accounts do not
 fit one record.
 
 **Storage tries** (*planned*, not specified) are to be cut the same way, each with its own bucket depth, because their
