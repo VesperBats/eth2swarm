@@ -249,20 +249,29 @@ export async function head(e2s, src, client, { chainId, owner, now }) {
 /**
  * The newest postage record that verifies (docs/lc1-postage.md, *What a reader does*): from
  * the clock's interval of `interval` epochs (default: the chain's, an hour) back
- * `POSTAGE_LOOKBACK` more, `postage:<e>` named by each interval's first epoch `e`, each checked on a light client restored
+ * `POSTAGE_LOOKBACK` more, `postage:<e>` named by each interval's first epoch `e`; with `fast`,
+ * first the records of each of the `fast` epochs before the clock's (a publisher with a record
+ * every epoch, docs/lc1-postage.md, *Every epoch*). Each is checked on a light client restored
  * from `synced.walked` (the state after the period walk; dropped afterwards). Returns the
  * module's answer with `interval`, or `null` when none is within reach (the publisher is
  * behind). `batches` are the ids (hex) the record must prove; one it does not prove, or a
  * record that is not the owner's SOC, is thrown.
  */
-export async function postage(e2s, src, synced, { chainId, owner, now, batches, interval = null }) {
+export async function postage(e2s, src, synced, { chainId, owner, now, batches, interval = null, fast = 0 }) {
   const spec = e2s.chain(chainId);
   const t = clock(spec, now);
   const every = interval ?? spec.postageInterval;
   if (!Number.isSafeInteger(every) || every < 1) throw new Error(`not a postage interval: ${every}`);
+  if (!Number.isSafeInteger(fast) || fast < 0 || fast > 64) throw new Error(`not a number of epochs to look back: ${fast}`);
+  // A publisher with a record every epoch (docs/lc1-postage.md, *Every epoch*): the `fast`
+  // epochs before the clock's, newest first, then the intervals' records.
+  const keys = [];
+  for (let e = t.epoch; e >= 0 && e > t.epoch - fast; e--) keys.push(e);
   const first = Math.floor(t.epoch / every);
   for (let i = first; i >= 0 && i >= first - POSTAGE_LOOKBACK; i--) {
-    const h = i * every;
+    if (!keys.includes(i * every)) keys.push(i * every);
+  }
+  for (const h of keys) {
     let object;
     try {
       object = await readObject(e2s, src, { chainId, owner }, KIND.postage, h);

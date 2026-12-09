@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { shownAsData } from '../src/format.mjs';
-import { findWallets, connect, topUp, topUpAmount, topUpFailure, walletChanged, waitForBlock, ask, disconnect, Sent, GNOSIS_CHAIN } from '../src/wallet.mjs';
+import { findWallets, connect, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, walletChanged, waitForBlock, ask, disconnect, Sent, GNOSIS_CHAIN } from '../src/wallet.mjs';
 import { POSTAGE, DAY_BLOCKS } from '../src/funding.mjs';
 
 const TOKEN = '0xdbf3ea6f5bee45c02255b2c26a16f300502f68da';
@@ -676,4 +676,26 @@ test('a wallet that answers no transaction hash: Sent, nothing polled', async ()
   w.provider.request = async (a) => (a.method === 'eth_sendTransaction' ? { id: 'x'.repeat(500) } : req(a));
   await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} }), (e) => e.name === 'Sent' && e.hash === null && /no transaction hash/.test(e.message));
   assert.ok(!w.log.includes('eth_getTransactionReceipt'));
+});
+
+test('funding the rolling batches\' wallet sends one xBZZ transfer, after a balance check', async () => {
+  const node = '0x' + 'cd'.repeat(20);
+  const w = fakeWallet({ balance: 10n ** 17n, chain: '0x1' });
+  const steps = [];
+  const { hash, block } = await fundWallet(w.provider, { contract: POSTAGE, account: ACCOUNT, to: node, amount: 5n * 10n ** 16n }, { step: (t) => steps.push(t), sleep: async () => {} });
+  assert.match(hash, /^0x[0-9a-f]{64}$/);
+  assert.equal(block, 16);
+  assert.equal(w.state.chain, '0x64', 'switched to Gnosis first');
+  const sent = w.log.filter((l) => l.startsWith('eth_sendTransaction'));
+  assert.deepEqual(sent, [`eth_sendTransaction ${TOKEN} 0xa9059cbb`], 'a transfer on the token, no approval');
+  assert.ok(steps.includes('Confirm the transfer in your wallet…'));
+  // More than the account holds: nothing sent.
+  const poor = fakeWallet({ balance: 1n, chain: '0x64' });
+  await assert.rejects(fundWallet(poor.provider, { contract: POSTAGE, account: ACCOUNT, to: node, amount: 2n }), /holds 0.00 xBZZ, the transfer takes 0.00/);
+  assert.ok(!poor.log.some((l) => l.startsWith('eth_sendTransaction')));
+  await assert.rejects(fundWallet(poor.provider, { contract: POSTAGE, account: ACCOUNT, to: '0x12', amount: 2n }), /address/);
+  await assert.rejects(fundWallet(poor.provider, { contract: POSTAGE, account: ACCOUNT, to: node, amount: 0n }), /above 0/);
+  assert.equal(fundFailure(Object.assign(new Error('User rejected'), { code: 4001 })), 'Cancelled in the wallet.');
+  assert.equal(fundFailure(new Sent('the transfer was sent (0xab) but is not in a block: read the batches again', '0xab', 'the transfer')), 'Sent, outcome not known yet: the transfer was sent (0xab) but is not in a block: read its balance again.');
+  assert.match(fundFailure(new Error('insufficient funds for gas')), /^The transfer did not go through: insufficient funds/);
 });

@@ -272,6 +272,41 @@ impl Bee {
         })
     }
 
+    /// The node wallet's xBZZ in PLUR (`GET /wallet`, `bzzBalance`).
+    pub async fn wallet_bzz(&self) -> Result<u128> {
+        let v: serde_json::Value = self.get_json("wallet").await?;
+        big_number(&v["bzzBalance"], "wallet bzzBalance")
+    }
+
+    /// Buys an immutable batch of `depth` with `amount` PLUR per chunk, labelled `label`
+    /// (`POST /stamps/{amount}/{depth}`, the `immutable: true` header named, never left to
+    /// a default). Spends the node wallet's funds: only the rolling-batch manager calls it,
+    /// within the owner's budget (`crate::rolling`, `.claude/agent/postage.md`, rule 3).
+    /// Never retried: a request that fails after the node sent its transaction must not buy
+    /// twice; the caller looks the batch up by its label instead.
+    pub async fn buy_batch(&self, amount: u128, depth: u8, label: &str) -> Result<B256> {
+        #[derive(Deserialize)]
+        struct Bought {
+            #[serde(rename = "batchID")]
+            batch_id: B256,
+        }
+        let mut url = self.url(&format!("stamps/{amount}/{depth}"))?;
+        url.query_pairs_mut().append_pair("label", label);
+        let resp = self
+            .http
+            .post(url.clone())
+            .header("immutable", "true")
+            .timeout(Duration::from_secs(600))
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        if !resp.status().is_success() {
+            return Err(error_from(resp).await);
+        }
+        let b: Bought = resp.json().await.context("parsing the purchase's answer")?;
+        Ok(b.batch_id)
+    }
+
     /// First usable immutable postage batch owned by this node.
     pub async fn usable_batch(&self) -> Result<B256> {
         self.stamps()

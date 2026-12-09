@@ -38,6 +38,17 @@ const TOTAL_OUT = '0x51b17cd0'; // currentTotalOutPayment()
 export const BATCHES = '0xc81e25ab'; // batches(bytes32): owner, depth, bucketDepth, immutable, normalisedBalance, lastUpdatedBlockNumber
 
 const BATCH_ID = /^(0x)?[0-9a-fA-F]{64}$/;
+const BZZ_TOKEN = '0x420fc4db'; // bzzToken()
+const BALANCE_OF = '0x70a08231'; // balanceOf(address)
+/** The wallet warning: fewer days of rolling batches left than this. */
+export const WALLET_LOW_DAYS = 30;
+
+/** An amount of xBZZ in decimal ("0.19", "5") as PLUR; null when it is not one. */
+export function parseBzz(s) {
+  if (typeof s !== 'string' || !/^(\d+(\.\d{0,16})?|\.\d{1,16})$/.test(s.trim())) return null;
+  const [w, f = ''] = s.trim().split('.');
+  return BigInt(w || '0') * 10n ** 16n + BigInt((f + '0'.repeat(16)).slice(0, 16));
+}
 
 /** An RPC a page can read from: https, or http on this machine (Myotis, a test chain). */
 export function rpcUrl(u) {
@@ -56,8 +67,11 @@ export function rpcUrl(u) {
  * rpc?, contract?, proof?}`, `dataset` a label (`blocks1`, `webapp`), `batch` a postage
  * batch ID, `proof` the Gnosis light client whose postage records prove the batches:
  * `{owner, anchor: {period, root}, interval?}` (docs/lc1-postage.md; `interval` the
- * publisher's epochs between records, default an hour). Returns `{batches, rpc,
- * contract, proof}` with IDs as lowercase hex without `0x` (`proof` null when not given),
+ * publisher's epochs between records, default an hour; `fast` the epochs a reader looks
+ * back first, when the publisher writes a record every epoch), `wallet` the node wallet that
+ * pays the publisher's rolling batches: `{address, label, perDay}` (docs/rolling-batches.md;
+ * `perDay` its expected spend, xBZZ in decimal). Returns `{batches, rpc, contract, proof,
+ * wallet}` with IDs as lowercase hex without `0x` (`proof`, `wallet` null when not given),
  * or null when the config names no batch. Throws on anything else.
  */
 export function parseFunding(f) {
@@ -97,9 +111,32 @@ export function parseFunding(f) {
     }
     if (contract !== POSTAGE) throw new Error('config: funding: proof proves PostageStamp only, not another contract');
     if (p.interval !== undefined && !(Number.isSafeInteger(p.interval) && p.interval >= 1)) throw new Error('config: funding: proof: interval is not a number of epochs');
-    proof = { owner: p.owner.toLowerCase(), anchor: { period: a.period, root: a.root.toLowerCase() }, interval: p.interval ?? null };
+    // `fast`: the publisher writes a record every epoch too; the reader looks at this many
+    // epochs back first (docs/lc1-postage.md, *Every epoch*).
+    if (p.fast !== undefined && !(Number.isSafeInteger(p.fast) && p.fast >= 1 && p.fast <= 64)) throw new Error('config: funding: proof: fast is not a number of epochs from 1 to 64');
+    proof = { owner: p.owner.toLowerCase(), anchor: { period: a.period, root: a.root.toLowerCase() }, interval: p.interval ?? null, fast: p.fast ?? 0 };
   }
-  return { batches, rpc, contract, proof };
+  let wallet = null;
+  if (f.wallet !== undefined) {
+    const w = f.wallet;
+    if (typeof w !== 'object' || w === null) throw new Error('config: funding: wallet is not an object');
+    if (typeof w.address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(w.address)) throw new Error('config: funding: wallet: address is not an address');
+    if (typeof w.label !== 'string' || !/^[\w .-]{1,40}$/.test(w.label)) throw new Error('config: funding: wallet: label is not a short label');
+    const perDay = parseBzz(w.perDay);
+    if (!perDay) throw new Error('config: funding: wallet: perDay is not an amount of xBZZ above 0');
+    wallet = { address: w.address.toLowerCase(), label: w.label, perDay };
+  }
+  return { batches, rpc, contract, proof, wallet };
+}
+
+/**
+ * The node wallet's figures (`readFunding`'s `wallet`): its xBZZ (`bzz`, PLUR) and xDAI
+ * (`xdai`, wei), with the days its xBZZ lasts at `perDay` and its status (`low` under
+ * `WALLET_LOW_DAYS`, `empty` when it cannot pay a day).
+ */
+export function walletRow(wallet, read) {
+  const days = Number(read.bzz * 1000n / wallet.perDay) / 1000;
+  return { ...read, days, status: days < 1 ? 'empty' : days < WALLET_LOW_DAYS ? 'low' : 'ok' };
 }
 
 /**
@@ -203,7 +240,21 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
         if (ac.signal.aborted) own.abort(ac.signal.reason);
         else ac.signal.addEventListener('abort', () => own.abort(ac.signal.reason), { once: true });
         const call = (data) => rpcCall(fetchFn, url, 'eth_call', [{ to: funding.contract, data }, at], own.signal);
-        return Promise.all([call(LAST_PRICE), call(TOTAL_OUT), ...funding.batches.map((b) => call(BATCHES + b.id))]).finally(() => own.abort());
+        const rpc = (method, params) => rpcCall(fetchFn, url, method, params, own.signal);
+        // The node wallet of the rolling batches: its xBZZ (the contract's token) and xDAI.
+        const wallet = async () => {
+          if (!funding.wallet) return null;
+          const [t] = words(await call(BZZ_TOKEN), 1);
+          const token = '0x' + t.toString(16).padStart(40, '0');
+          const holder = funding.wallet.address.slice(2).padStart(64, '0');
+          const [b, x] = await Promise.all([
+            rpcCall(fetchFn, url, 'eth_call', [{ to: token, data: BALANCE_OF + holder }, at], own.signal),
+            rpc('eth_getBalance', [funding.wallet.address, at]),
+          ]);
+          if (typeof x !== 'string' || !/^0x[0-9a-fA-F]{1,64}$/.test(x)) throw new Error('no xDAI balance');
+          return { bzz: words(b, 1)[0], xdai: BigInt(x) };
+        };
+        return Promise.all([call(LAST_PRICE), call(TOTAL_OUT), wallet(), ...funding.batches.map((b) => call(BATCHES + b.id))]).finally(() => own.abort());
       };
       let block = parseInt(pinned, 16);
       let answers;
@@ -218,7 +269,7 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
         }
         block = null;
       }
-      const [price, paid, ...stored] = answers;
+      const [price, paid, wallet, ...stored] = answers;
       const p = words(price, 1)[0];
       if (!p) throw new Error('the contract reports no price');
       const out = words(paid, 1)[0];
@@ -231,7 +282,7 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
         if (depth > 64n) throw new Error(`batch ${b.id}: depth ${depth}`);
         return { ...b, exists: true, depth: Number(depth), immutable: immutable === 1n, remaining: normalised > out ? normalised - out : 0n };
       });
-      return { rpc: url, block, price: p, batches, at: now() };
+      return { rpc: url, block, price: p, batches, wallet, at: now() };
     } catch (e) {
       // A fetch that fails outright ("Failed to fetch") is a node that is not there or does
       // not allow this page's origin: say which origin it must allow. (An http RPC is one on

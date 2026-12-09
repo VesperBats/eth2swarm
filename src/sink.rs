@@ -233,6 +233,8 @@ pub struct Sink {
     signer: PrivateKeySigner,
     /// Objects one [`Writer`] has in flight on a Bee node.
     concurrency: usize,
+    /// Short-lived records' batches ([`Sink::with_rolling`]).
+    rolling: Option<Arc<crate::rolling::Rolling>>,
 }
 
 impl Sink {
@@ -252,6 +254,7 @@ impl Sink {
             }),
             signer,
             concurrency: concurrency.max(1),
+            rolling: None,
         }
     }
 
@@ -272,6 +275,7 @@ impl Sink {
             }),
             signer,
             concurrency: concurrency.max(1),
+            rolling: None,
         }
     }
 
@@ -281,6 +285,45 @@ impl Sink {
             target: Arc::new(Target::Dir(Mutex::new(log))),
             signer,
             concurrency: 1,
+            rolling: None,
+        }
+    }
+
+    /// Stamps short-lived records ([`Sink::stamp_short`], [`Sink::put_record_short`]) with
+    /// rolling batches (`crate::rolling`) instead of the dataset's own. Bee nodes only.
+    pub fn with_rolling(mut self, rolling: Arc<crate::rolling::Rolling>) -> Result<Self> {
+        ensure!(
+            !self.is_export(),
+            "rolling batches are bought on a Bee node; an export has none"
+        );
+        self.rolling = Some(rolling);
+        Ok(self)
+    }
+
+    /// The stamp for short-lived objects: the rolling batch of the moment (bought first if
+    /// the current one runs low).
+    pub async fn stamp_short(&self) -> Result<Stamp> {
+        let r = self
+            .rolling
+            .as_ref()
+            .context("a short-lived record without rolling batches")?;
+        Ok(Stamp(Kind::Batch(r.batch().await?)))
+    }
+
+    /// [`Sink::put_record`] for a short-lived record: on the rolling batch of the moment.
+    pub async fn put_record_short(&self, identifier: B256, payload: Vec<u8>) -> Result<()> {
+        ensure!(
+            payload.len() <= RECORD_MAX,
+            "a record of {} bytes, more than one SOC holds ({RECORD_MAX})",
+            payload.len()
+        );
+        let Stamp(Kind::Batch(batch)) = self.stamp_short().await? else {
+            bail!("a rolling stamp without a batch");
+        };
+        let soc = soc::sign(&self.signer, identifier, payload)?;
+        match &*self.target {
+            Target::Bee { bee, .. } => upload_soc(bee, batch, self.owner(), soc).await,
+            Target::Dir(_) => bail!("rolling batches on an export"),
         }
     }
 
@@ -449,7 +492,12 @@ impl Writer {
                 // A stamp of another dataset's sink: its batch would serve two indexes and
                 // go unrecorded here (`.claude/agent/postage.md`).
                 ensure!(
-                    stamps.holds(&batch),
+                    stamps.holds(&batch)
+                        || self
+                            .sink
+                            .rolling
+                            .as_ref()
+                            .is_some_and(|r| r.is_ours(&batch)),
                     "batch {batch} is not one of this dataset's batches"
                 );
                 if self.running.len() >= self.sink.concurrency {

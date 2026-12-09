@@ -14,8 +14,8 @@ import { absent } from './release.mjs';
 import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
-import { readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
-import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
+import { readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
+import { findWallets, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH, shownAsData } from './format.mjs';
 
 const app = {
@@ -572,6 +572,12 @@ function rpcChoice() {
     msg);
 }
 
+// When a top-up shows in the verified figures: with a record every epoch, once Gnosis
+// Chain finalizes it; otherwise with the next hourly one.
+const nextProof = () => (app.config?.funding?.proof?.fast
+  ? 'A top-up shows a few minutes after Gnosis Chain finalizes it: Read again.'
+  : 'A top-up shows in the next hourly proof.');
+
 function drawFunding() {
   const f = app.funding;
   const date = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -613,13 +619,14 @@ function drawFunding() {
         h('td', {}, r.status === 'expired' || sharedOrigin(location) ? null : h('button', { onclick: () => openTopUp(r), disabled: !!f.busy }, f.open === r.id ? 'Close' : 'Top up'))),
         f.open === r.id && r.status !== 'expired' ? topUpRow(r) : null])))));
     out.push(walletLine());
+    if (app.config.funding.wallet) out.push(...nodeWallet());
     out.push(h('p', {}, `Keeping every batch costs ${bzz(total)} a day at today's price (${f.read.price.toLocaleString('en')} PLUR per chunk and block). `,
       'The worst case assumes the price rises every round as fast as the contract allows (about +9.5 % a day); it has risen far slower so far. ',
       'A top-up adds time, not room: a batch that is full needs the owner to grow it.'));
     if (f.read.proven) {
       const ago = Math.max(0, Math.round((Date.now() - f.read.at) / 60000));
       out.push(h('p', { class: 'muted' }, h('strong', {}, 'Verified: '),
-        `Swarm's postage contract as of Gnosis block ${f.read.block.toLocaleString('en')} (${new Date(f.read.at).toLocaleTimeString()}, ${ago} min ago), proven against a header finalized by Gnosis Chain's sync committee. A top-up shows in the next hourly proof. `,
+        `Swarm's postage contract as of Gnosis block ${f.read.block.toLocaleString('en')} (${new Date(f.read.at).toLocaleTimeString()}, ${ago} min ago), proven against a header finalized by Gnosis Chain's sync committee. ${nextProof()} `,
         refresh(), ' ',
         h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep the proof' : 'Read newer figures through an RPC')));
     } else {
@@ -781,13 +788,83 @@ function dropDisconnectHint() {
 const watched = new WeakSet();
 
 async function walletBalance() {
-  const w = app.funding.wallet;
+  const f = app.funding;
+  const w = f.wallet;
   if (!w) return;
   try {
     w.balance = (await tokenState(w.provider, app.config.funding.contract, w.account)).balance;
   } catch {
     w.balance = null; // shown without it; a top-up reads it again
   }
+  // The rolling batches' wallet, read through the reader's wallet when no RPC read has it
+  // (a verified table): its xBZZ only.
+  const node = app.config.funding.wallet;
+  if (node) {
+    try {
+      f.nodeBzz = (await tokenState(w.provider, app.config.funding.contract, node.address)).balance;
+    } catch {
+      f.nodeBzz = null;
+    }
+  }
+}
+
+// ---- The node wallet that pays the rolling batches (docs/rolling-batches.md) ----
+// Its balance from the read (an RPC read has its xBZZ and xDAI) or, with a verified table,
+// through the reader's connected wallet; the days it lasts at the release's expected spend;
+// and a form to send it xBZZ from the reader's wallet: a plain transfer, to the node.
+function nodeWallet() {
+  const f = app.funding;
+  const node = app.config.funding.wallet;
+  const read = f.read?.wallet ?? (f.nodeBzz != null ? { bzz: f.nodeBzz, xdai: null } : null);
+  const out = [h('h3', {}, `Wallet of the ${node.label}`)];
+  const row = read ? walletRow(node, read) : null;
+  out.push(h('p', { class: row && row.status !== 'ok' ? 'warn' : null },
+    `The publisher buys small, short-lived batches by itself for its records of every epoch (the per-epoch postage proofs), paid from its node's wallet `,
+    h('code', { title: node.address }, short(node.address, 4)),
+    ` on Gnosis Chain, at about ${bzz(node.perDay)} a day. `,
+    row
+      ? [`It holds ${bzz(row.bzz)}${row.xdai !== null ? ` and ${(Number(row.xdai / 10n ** 14n) / 1e4).toFixed(4)} xDAI for gas` : ''}: `,
+        row.status === 'empty' ? 'not enough for another day. Without xBZZ it stops buying, and the per-epoch proofs stop (the hourly ones go on).'
+          : `about ${Math.floor(row.days)} days${row.status === 'low' ? `, less than ${WALLET_LOW_DAYS}` : ''}.`]
+      : 'Its balance shows once the batches are read through an RPC, or with a wallet connected.'));
+  if (sharedOrigin(location)) return out; // no wallet here (walletLine says why)
+  const msg = h('span', { class: f.fundErr ? 'warn' : null }, f.fundBusy ?? f.fundMsg ?? '');
+  const input = h('input', { type: 'text', inputmode: 'decimal', value: f.fundDraft ?? '', size: 8, disabled: !!(f.busy || f.fundBusy), 'aria-label': 'xBZZ to send', oninput: (e) => { f.fundDraft = e.target.value; } });
+  const go = async () => {
+    if (f.busy || f.fundBusy || f.disconnecting || !f.wallet) return;
+    const amount = parseBzz(f.fundDraft ?? '');
+    f.fundErr = false;
+    if (!amount) {
+      f.fundErr = true;
+      f.fundMsg = 'Enter an amount of xBZZ, such as 2.5.';
+      return void drawFunding();
+    }
+    f.fundMsg = '';
+    f.fundBusy = f.busy = 'Starting…';
+    drawFunding();
+    try {
+      const { hash } = await fundWallet(f.wallet.provider, { contract: app.config.funding.contract, account: f.wallet.account, to: node.address, amount },
+        { step: (t) => { f.fundBusy = f.busy = t; drawFunding(); } });
+      f.fundMsg = `Done: ${bzz(amount)} sent to the wallet of the ${node.label} (transaction ${short(hash, 4)}). Thank you! ${DISCONNECT_HINT}`;
+      f.fundDraft = '';
+    } catch (e) {
+      f.fundErr = true;
+      f.fundMsg = fundFailure(e);
+    } finally {
+      f.fundBusy = f.busy = null;
+      if (f.walletChanged) {
+        forgetChanged(f.walletChanged === 'gone');
+        f.walletChanged = false;
+      }
+      await walletBalance();
+      drawFunding();
+      if (f.source === 'rpc') void refreshFunding();
+    }
+  };
+  out.push(h('p', {}, 'Send it ', input, ' xBZZ ',
+    f.wallet ? h('button', { onclick: go, disabled: !!(f.busy || f.fundBusy || f.disconnecting) }, 'Send from my wallet') : '(connect a wallet above to send).',
+    ' Anyone can; it pays for these batches only. ', msg));
+  return out;
 }
 
 function openTopUp(r) {
@@ -839,7 +916,7 @@ function topUpRow(r) {
       f.topMsg = done = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you! ${DISCONNECT_HINT}`;
       // The verified table shows it only with a later hourly proof: no read to wait for.
       if (proven) {
-        f.topMsg = done += ' The verified table shows it with the next hourly proof, or now through an RPC.';
+        f.topMsg = done += ` ${app.config.funding.proof?.fast ? 'The verified table shows it a few minutes after Gnosis Chain finalizes it (Read again), or now through an RPC.' : 'The verified table shows it with the next hourly proof, or now through an RPC.'}`;
       }
     } catch (e) {
       // `stale`: the batch or the price moved since the read, which is read again for the next try.

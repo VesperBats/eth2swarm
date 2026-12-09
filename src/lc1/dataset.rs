@@ -54,6 +54,9 @@ pub struct Options {
     pub postage: Vec<B256>,
     /// `--lc1-postage-interval`: epochs between postage records; `None`, an hour.
     pub postage_interval: Option<u64>,
+    /// `--lc1-postage-every-epoch`: also a short-lived postage record every epoch, on
+    /// rolling batches (docs/lc1-postage.md, *Every epoch*).
+    pub postage_every_epoch: bool,
 }
 
 pub struct Lc1 {
@@ -115,6 +118,9 @@ impl Lc1 {
         let configure = |p: Publisher, summaries: bool| {
             let p = if summaries { p } else { p.without_summaries() };
             match postage.clone() {
+                Some(proofs) if options.postage_every_epoch => {
+                    p.with_postage(proofs, interval).with_fast_postage()
+                }
                 Some(proofs) => p.with_postage(proofs, interval),
                 None => p,
             }
@@ -216,10 +222,30 @@ impl Lc1 {
 
 /// Stores the files the publications name, all of them before any record is saved.
 async fn store_files(sink: &Sink, publications: &[publish::Publication]) -> Result<()> {
-    if publications.iter().all(|p| p.files.is_empty()) {
-        return Ok(());
+    for short in [false, true] {
+        let group: Vec<_> = publications
+            .iter()
+            .filter(|p| p.short == short && !p.files.is_empty())
+            .collect();
+        if group.is_empty() {
+            continue;
+        }
+        let stamp = if short {
+            sink.stamp_short().await?
+        } else {
+            sink.stamp(None).await?
+        };
+        store_group(sink, stamp, &group).await?;
     }
-    let mut writer = sink.writer(sink.stamp(None).await?);
+    Ok(())
+}
+
+async fn store_group(
+    sink: &Sink,
+    stamp: crate::sink::Stamp,
+    publications: &[&publish::Publication],
+) -> Result<()> {
+    let mut writer = sink.writer(stamp);
     for p in publications {
         for (reference, data) in &p.files {
             writer
@@ -285,6 +311,7 @@ fn prepared(p: publish::Publication) -> Prepared {
     Prepared {
         identifier: p.identifier,
         payload: p.payload,
+        short: p.short,
     }
 }
 

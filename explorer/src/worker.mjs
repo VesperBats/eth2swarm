@@ -384,7 +384,7 @@ const ops = {
       if (e?.name !== 'Stale') throw e;
       throw Object.assign(new Error(`this release's Gnosis anchor is older than the demo's two months (${e.message}): a newer release of the explorer is needed`), { name: 'Stale' });
     }
-    const r = await postage(state.e2s, state.source, g.synced, { chainId: GNOSIS, owner: p.owner, now, batches: funding.batches.map((b) => b.id), interval: p.interval });
+    const r = await postage(state.e2s, state.source, g.synced, { chainId: GNOSIS, owner: p.owner, now, batches: funding.batches.map((b) => b.id), interval: p.interval, fast: p.fast });
     if (!r) throw new Error('no postage record of the last hours verifies: the Gnosis publisher is behind');
     return r;
   },

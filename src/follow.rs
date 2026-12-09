@@ -45,6 +45,9 @@ pub struct Prepared {
     pub identifier: B256,
     #[serde(with = "alloy::hex::serde")]
     pub payload: Vec<u8>,
+    /// Short-lived: published on the sink's rolling batch ([`Sink::put_record_short`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub short: bool,
 }
 
 impl Prepared {
@@ -54,6 +57,7 @@ impl Prepared {
         let p = Self {
             identifier,
             payload,
+            short: false,
         };
         p.check()?;
         Ok(p)
@@ -320,7 +324,11 @@ async fn publish_prepared_except(
             .map(|d| d.prepared.clone())
             .unwrap_or_default();
         for r in records {
-            p.sink.put_record(r.identifier, r.payload).await?;
+            if r.short {
+                p.sink.put_record_short(r.identifier, r.payload).await?;
+            } else {
+                p.sink.put_record(r.identifier, r.payload).await?;
+            }
             any = true;
         }
     }
@@ -689,6 +697,8 @@ pub struct FollowArgs {
     pub lc1_anchor: Option<alloy::primitives::B256>,
     /// lc1: no summaries records, and postage records (docs/lc1-postage.md).
     pub lc1_options: crate::lc1::dataset::Options,
+    /// lc1's rolling batches, for its per-epoch postage records (docs/rolling-batches.md).
+    pub rolling: Option<crate::rolling::Settings>,
     /// blocks1, `--blocks1-codec`: how its files are stored from the next block on; `None`
     /// keeps its state's.
     pub blocks1_codec: Option<crate::blocks1::pack::Compression>,
@@ -848,13 +858,32 @@ async fn open_sink(
                 args.slot_secs,
             )
             .await?;
-            Ok(Sink::bee_with_fill_limit(
+            let sink = Sink::bee_with_fill_limit(
                 bee.clone(),
                 std::sync::Arc::new(stamps),
                 signer.clone(),
                 args.concurrency,
                 args.max_fill,
-            ))
+            );
+            // The rolling batches of lc1's per-epoch postage records (docs/rolling-batches.md),
+            // with their ledger in the state directory.
+            match (&args.rolling, name) {
+                (Some(settings), "lc1") => {
+                    let r = crate::rolling::Rolling::open(
+                        bee.clone(),
+                        &args.state_dir,
+                        name,
+                        settings.clone(),
+                    )?;
+                    tracing::info!(
+                        "{name}: rolling batches \"{}\", ledger {}",
+                        settings.label,
+                        r.ledger_path().display()
+                    );
+                    sink.with_rolling(std::sync::Arc::new(r))
+                }
+                _ => Ok(sink),
+            }
         }
     }
 }
@@ -1335,6 +1364,7 @@ mod tests {
         let big = Prepared {
             identifier: B256::ZERO,
             payload: vec![0; max + 1],
+            short: false,
         };
         let err = checked("lc1", vec![big]).unwrap_err();
         assert!(format!("{err:#}").contains("a record of lc1"), "{err:#}");
@@ -1398,6 +1428,7 @@ mod tests {
                     return Ok(vec![Prepared {
                         identifier: B256::repeat_byte(4),
                         payload: vec![0; crate::sink::RECORD_MAX + 1],
+                        short: false,
                     }]);
                 }
                 Ok(vec![Prepared::new(B256::repeat_byte(4), vec![1, 2, 3])?])
@@ -1673,6 +1704,7 @@ mod tests {
             .push(Prepared {
                 identifier: B256::ZERO,
                 payload: vec![1],
+                short: false,
             });
         let err = same_datasets(&s, &names(&["lc1"]), dir).unwrap_err();
         assert!(err.to_string().contains("not yet published"), "{err:#}");
@@ -1695,6 +1727,7 @@ mod tests {
                 prepared: vec![Prepared {
                     identifier: B256::repeat_byte(9),
                     payload: vec![1, 2, 3],
+                    short: false,
                 }],
                 export_len: Some(42),
                 batches: vec![],
