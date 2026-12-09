@@ -150,7 +150,9 @@ The functions are addr1's (`src/addr/slice.rs`, re-exporting
 `resolve_after`). They count in units, so `U` does not concern them, but `cover` and
 `new_slice` pass addr1's `L_MAX` = 16 to `cover_with` and `new_slice_with`, which are
 private: logs1 needs those (and whatever else stops at level 16) to take `L_max` = 22.
-`U` matters to the record codecs only (`UNIT_BLOCKS` in `crates/verify/src/addr/layout.rs`).
+`U` matters to `crates/verify/src/addr/layout.rs` only: its codecs and its block-number
+helpers (`first_block`, `last_block`, `held_first_block`, `MAX_UNITS`, the head's
+`first_block` and `last_block`), which multiply by `UNIT_BLOCKS`.
 
 A cover has at most `(N >> 22) + 22` slices: 6 complete top-level slices at mainnet's height
 in December 2026 plus up to 22 lower ones, 28 at most until block 29,360,128 (late 2027),
@@ -161,8 +163,8 @@ per block, read with logs1's parameters: `units` counts blocks, `last_block` is 
 `first_block` (`S`) may be any block, pending levels go up to 22, and `units` is bounded by
 2^32 (spill pages store blocks as u32), not addr1's 2^26 units. addr1's decoder checks
 `first_block` and `last_block` against 64-block units and the levels against 16, so it
-refuses a logs1 head as it stands; the decoder takes the namespace's `U` and `L_max`, as
-the slice functions do. A client finds the newest update from the newest
+refuses a logs1 head as it stands; the decoder takes the namespace's `U` and `L_max` (the
+slice functions take only `L_max`). A client finds the newest update from the newest
 finalized block number `F` its light client gives it (update `n` announces `N0 + n`
 blocks), so a miss means only that the importer is behind (address-index.md,
 *Identifiers*).
@@ -273,7 +275,8 @@ than one page at a time:
 - **Per page:** at most `P` candidate blocks verified (default 16) and at most `M` bytes of
   decoded receipts held (default 16 MiB). `M` is a soft bound: a page always takes at least
   one block, so a single block larger than `M` is held alone, and the hard bound is
-  max(`M`, 64 MiB), blocks1's limit for one decoded file. The
+  max(`M`, 64 MiB): a block's receipts are one file, and blocks1 refuses one that decodes
+  to more (`MAX_DECODED` in `crates/verify/src/blocks1/codec.rs`). The
   `count` of the entries tells the reader how many logs a block will give before it reads
   it.
 - **Requests:** at most `C` chunk requests in flight (default 16), paced the way the explorer
@@ -347,8 +350,8 @@ a client can check, from the cheapest to the strongest:
    a transaction or signature recovery.
 5. **Several importers.** logs1 has no optional roles (addr1's `TRACE`), so honest importers
    write the same descriptors and buckets byte for byte, for every slice whose grid start
-   `i·2^L` is at or after both importers' starts; a slice that contains either start differs
-   (its `first_block` is that importer's `S`) and is not compared. A client that compares the
+   `i·2^L` is at or after both importers' starts; a slice whose grid start is before either
+   start differs (its `first_block` is that importer's `S`) and is not compared. A client that compares the
    descriptor and the bucket it read across two importers has a complete answer unless both
    omit the same entry.
 6. **A public commitment, and validity proofs** (completeness-proofs.md, *Steps 1 and 3*).
@@ -552,13 +555,14 @@ In round trips to Swarm, a Bee node's retrieval of one or more chunks in paralle
 | Descriptors of the cover's slices in the range | 1 (0 when cached) | up to 28 per query |
 | Buckets, every value in parallel | 1 | up to 28 per value |
 | Spill file, newest pages first | 2 for a file of up to 128 pages, 3 up to 16,384 (1 for a one-chunk file) | root, intermediate, pages |
-| Spill file, a range deep inside it | binary search over pages: one round trip per probe once the upper chunks are read, about log2(pages), up to 7 for 128 pages and 14 for 16,384 | one page per probe |
+| Spill file, a range deep inside it | binary search over pages: about log2(pages) probes, one round trip each up to 128 pages (7), up to two each above, where a probe may need its intermediate chunk first (about 21 for 16,384 pages) | per probe a page, and an intermediate chunk at most once each |
 | Verify a candidate block: header record, receipts file | 2–3 | 1 + about 10 at the tip (1–5 before 2023) |
 | Header anchor (closed period: period record and proofs entry) | 0–3, once per period, then cached | 4 |
 
 - **First page, cold, newest first:** head 1, descriptors 1, buckets 1, spill 0–3,
   candidate blocks 2–3, header anchors 0–3: about 5–12 round trips, 3–8 s through a light
-  node. A range deep inside a long spill file adds its binary search.
+  node. A range deep inside a long spill file adds its binary search: up to about 30 round
+  trips, 10–25 s, for the first page of a range in the middle of a 16,384-page file.
 - **Next page:** 2–3 round trips (receipts only, plus spill pages when a page crosses into
   new ones).
 - **Data for a one-key lookup over all history:** about 56 chunks (28 descriptors and 28
