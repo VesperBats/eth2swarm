@@ -340,3 +340,100 @@ fn the_node_fixture_is_current() {
         "{path} is stale: E2S_REGENERATE=1 cargo test -p ethswarm-wasm"
     );
 }
+
+/// Gnosis Chain (testdata/lc1/gnosis, captured 2026-12-09): a postage record's object built
+/// from Caplin's finality update and Erigon's head proof, checked by `lc_check_postage` on a
+/// light client started from Caplin's bootstrap (docs/lc1-postage.md).
+#[test]
+fn checks_a_gnosis_postage_record() {
+    use ethswarm_verify::lc1::postage::{POSTAGE_STAMP, StorageProof};
+    let g = |name: &str| testdata(&format!("gnosis/{name}"));
+    let hex =
+        |v: &Value| ethswarm_verify::alloy_primitives::hex::decode(v.as_str().unwrap()).unwrap();
+    let p: Value = serde_json::from_slice(&g("proof.json")).unwrap();
+    let nodes = |v: &Value| v.as_array().unwrap().iter().map(hex).collect::<Vec<_>>();
+    let storage: Vec<(B256, Vec<Vec<u8>>)> = p["storageProof"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["key"].as_str().unwrap().parse().unwrap(),
+                nodes(&s["proof"]),
+            )
+        })
+        .collect();
+    let object = StorageProof::build(
+        g("finality.ssz"),
+        hex(&p["rawHeader"]),
+        POSTAGE_STAMP,
+        &nodes(&p["accountProof"]),
+        &storage,
+    )
+    .unwrap()
+    .encode()
+    .unwrap();
+    let f: Value = serde_json::from_slice(&g("finality.json")).unwrap();
+    let attested: u64 = f["data"]["attested_header"]["beacon"]["slot"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let key = attested / 16 / 45 * 45;
+    let ids: Vec<u8> = p["batches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|b| hex(b))
+        .collect();
+
+    let root: B256 = String::from_utf8(g("bootstrap.root"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let boot = g("bootstrap.ssz");
+    let h = call(unsafe { lc_bootstrap(100, root.as_ptr(), boot.as_ptr(), boot.len()) }).unwrap();
+    let h = u32::from_le_bytes(h.try_into().unwrap());
+    assert_eq!(json(e2s_chain(100))["postageInterval"], 45);
+
+    let check = |key: u64, ids: &[u8]| unsafe {
+        lc_check_postage(
+            h,
+            key,
+            attested + 2,
+            object.as_ptr(),
+            object.len(),
+            ids.as_ptr(),
+            ids.len(),
+        )
+    };
+    let r = json(check(key, &ids));
+    assert_eq!(r["blockNumber"], p["block"]);
+    assert_eq!(r["batches"].as_array().unwrap().len(), 8);
+    assert!(
+        r["batches"][0]["remaining"]
+            .as_str()
+            .unwrap()
+            .parse::<u128>()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        r["batches"][7]["owner"],
+        "0x0000000000000000000000000000000000000000"
+    );
+    // Under the next interval it is too old; a batch it does not prove is an error.
+    assert!(
+        call(check(key + 45, &ids))
+            .unwrap_err()
+            .contains("before epoch")
+    );
+    assert!(
+        call(check(key, &[7u8; 32]))
+            .unwrap_err()
+            .contains("not proven")
+    );
+    assert!(call(check(key, &ids[..31])).is_err());
+    call(lc_drop(h)).unwrap();
+}

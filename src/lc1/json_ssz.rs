@@ -31,7 +31,9 @@ fn uint64(v: &Value, name: &str) -> Result<[u8; 8]> {
     let s = field(v, name)?
         .as_str()
         .with_context(|| format!("{name} is not a string"))?;
-    let n: u64 = s.parse().with_context(|| format!("{name} is not a number"))?;
+    let n: u64 = s
+        .parse()
+        .with_context(|| format!("{name} is not a number"))?;
     Ok(n.to_le_bytes())
 }
 
@@ -39,7 +41,9 @@ fn uint256(v: &Value, name: &str) -> Result<[u8; 32]> {
     let s = field(v, name)?
         .as_str()
         .with_context(|| format!("{name} is not a string"))?;
-    let n: alloy::primitives::U256 = s.parse().with_context(|| format!("{name} is not a number"))?;
+    let n: alloy::primitives::U256 = s
+        .parse()
+        .with_context(|| format!("{name} is not a number"))?;
     Ok(n.to_le_bytes())
 }
 
@@ -49,7 +53,9 @@ fn branch(v: &Value, name: &str) -> Result<Vec<u8>> {
         .with_context(|| format!("{name} is not a list"))?;
     let mut out = Vec::with_capacity(32 * list.len());
     for (i, h) in list.iter().enumerate() {
-        let s = h.as_str().with_context(|| format!("{name}[{i}] is not a string"))?;
+        let s = h
+            .as_str()
+            .with_context(|| format!("{name}[{i}] is not a string"))?;
         let b = alloy::hex::decode(s).with_context(|| format!("{name}[{i}] is not hex"))?;
         ensure!(b.len() == 32, "{name}[{i}]: {} bytes", b.len());
         out.extend(b);
@@ -131,7 +137,12 @@ fn execution_header(v: &Value) -> Result<Vec<u8>> {
 fn lc_header(v: &Value) -> Result<Vec<u8>> {
     Ok(container(vec![
         Part::Fixed(beacon_header(field(v, "beacon")?)?),
-        Part::Variable(execution_header(field(v, "execution")?)?),
+        // Caplin names it `execution_payload_header`, the beacon API `execution`.
+        Part::Variable(execution_header(
+            v.get("execution")
+                .or_else(|| v.get("execution_payload_header"))
+                .context("execution missing")?,
+        )?),
         Part::Fixed(branch(v, "execution_branch")?),
     ]))
 }
@@ -193,4 +204,64 @@ pub fn updates(body: &Value) -> Result<Vec<Vec<u8>>> {
         .enumerate()
         .map(|(i, u)| update(field(u, "data")?).with_context(|| format!("update {i}")))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lc1::verify::Verifier;
+    use ethswarm_verify::chain::ChainSpec;
+
+    fn testdata(name: &str) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/testdata/lc1/gnosis/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    fn json(name: &str) -> Value {
+        serde_json::from_slice(&testdata(name)).unwrap()
+    }
+
+    /// Caplin's finality update in JSON encodes to the SSZ Caplin served for it.
+    #[test]
+    fn encodes_a_finality_update_as_caplin_does() {
+        let j = json("finality.json");
+        assert_eq!(
+            finality_update(&j["data"]).unwrap(),
+            testdata("finality.ssz")
+        );
+    }
+
+    /// Caplin's period update, served in JSON only, encodes to SSZ that a light client
+    /// started from Caplin's bootstrap accepts (a field out of place fails the signature).
+    #[test]
+    fn an_encoded_update_verifies() {
+        let spec = ChainSpec::known(100).unwrap();
+        let root: alloy::primitives::B256 = String::from_utf8(testdata("bootstrap.root"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut v = Verifier::from_bootstrap(&spec, &root, &testdata("bootstrap.ssz")).unwrap();
+        let updates = updates(&json("update.json")).unwrap();
+        assert_eq!(updates.len(), 1);
+        let p = v.period();
+        let slot = v.apply_update(p, &updates[0]).unwrap();
+        assert_eq!(spec.period_of(slot), p);
+        // A byte changed in the signature: refused.
+        let mut bad = updates[0].clone();
+        let n = bad.len();
+        bad[n - 20] ^= 1;
+        let mut v = Verifier::from_bootstrap(&spec, &root, &testdata("bootstrap.ssz")).unwrap();
+        assert!(v.apply_update(p, &bad).is_err());
+    }
+
+    #[test]
+    fn refuses_what_is_not_an_update() {
+        assert!(updates(&serde_json::json!({})).is_err());
+        assert!(updates(&serde_json::json!([{"data": {}}])).is_err());
+        assert!(updates(&serde_json::json!([])).unwrap().is_empty());
+    }
 }

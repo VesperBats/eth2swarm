@@ -558,7 +558,11 @@ pub unsafe extern "C" fn lc_check_postage(
     // SAFETY: the caller's inputs.
     let (bytes, ids) = unsafe { (input(ptr, len), input(ids, ids_len)) };
     finish(with_client(h, |v| {
-        anyhow::ensure!(ids.len().is_multiple_of(32), "batch ids of {} bytes", ids.len());
+        anyhow::ensure!(
+            ids.len().is_multiple_of(32),
+            "batch ids of {} bytes",
+            ids.len()
+        );
         let ids: Vec<B256> = ids.chunks(32).map(B256::from_slice).collect();
         let proof = StorageProof::decode(bytes)?;
         let mut trial = Verifier::restore(v.spec(), &v.save())?;

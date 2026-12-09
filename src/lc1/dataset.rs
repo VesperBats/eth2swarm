@@ -108,7 +108,10 @@ impl Lc1 {
             )
         };
         let interval = options.postage_interval.unwrap_or(spec.postage_interval());
-        ensure!(interval > 0, "--lc1-postage-interval must be at least one epoch");
+        ensure!(
+            interval > 0,
+            "--lc1-postage-interval must be at least one epoch"
+        );
         let configure = |p: Publisher, summaries: bool| {
             let p = if summaries { p } else { p.without_summaries() };
             match postage.clone() {

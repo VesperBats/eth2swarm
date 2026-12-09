@@ -154,7 +154,8 @@ impl BeaconApi {
             (1..=UPDATES_MAX).contains(&count),
             "{count} updates in one request, at most {UPDATES_MAX}"
         );
-        let path = format!("/eth/v1/beacon/light_client/updates?start_period={start}&count={count}");
+        let path =
+            format!("/eth/v1/beacon/light_client/updates?start_period={start}&count={count}");
         let resp = self.get(&path, SSZ).await?;
         let json = !content_type(&resp).starts_with(SSZ);
         // JSON is some 2.2 times the SSZ.
@@ -164,8 +165,8 @@ impl BeaconApi {
             .with_context(|| format!("GET {path}"))?;
         if json {
             // Caplin answers this route in JSON only (docs/lc1-postage.md, *Sources*).
-            let v: Value =
-                serde_json::from_slice(&body).with_context(|| format!("GET {path}: not SSZ, nor JSON"))?;
+            let v: Value = serde_json::from_slice(&body)
+                .with_context(|| format!("GET {path}: not SSZ, nor JSON"))?;
             let updates = super::json_ssz::updates(&v).with_context(|| format!("GET {path}"))?;
             ensure!(
                 updates.len() as u64 <= count,

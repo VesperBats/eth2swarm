@@ -258,9 +258,21 @@ pub async fn check_with(
     walk.finalized_root = r;
 
     if !options.postage.is_empty() {
-        let interval = options.postage_interval.unwrap_or(spec.postage_interval()).max(1);
+        let interval = options
+            .postage_interval
+            .unwrap_or(spec.postage_interval())
+            .max(1);
         walk.postage = Some(
-            postage(reader, spec, &walked, now_slot, interval, &options.postage, log).await?,
+            postage(
+                reader,
+                spec,
+                &walked,
+                now_slot,
+                interval,
+                &options.postage,
+                log,
+            )
+            .await?,
         );
     }
 
@@ -326,7 +338,10 @@ async fn postage(
     log: &mut dyn FnMut(String),
 ) -> Result<(u64, Funding)> {
     let now = spec.epoch_of(now_slot) / interval;
-    for h in (now.saturating_sub(POSTAGE_STEP_BACK)..=now).rev().map(|i| i * interval) {
+    for h in (now.saturating_sub(POSTAGE_STEP_BACK)..=now)
+        .rev()
+        .map(|i| i * interval)
+    {
         let found = async {
             let (record, data) = reader.object(Kind::Postage, h).await?;
             let proof = StorageProof::decode(&data)?;
