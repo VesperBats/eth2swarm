@@ -139,7 +139,7 @@ test('a bound handed to the Trust reaches the sync', async () => {
   await assert.rejects(strict.refresh(late), /weak-subjectivity/);
   strict.dispose();
   const open = new Trust(e2s, source([]), { chainId: 1, owner, anchor, store: memoryStore(), bound: Infinity });
-  await assert.rejects(open.refresh(late), (e) => !/weak-subjectivity/.test(e.message));
+  await assert.rejects(open.refresh(late), (e) => e.name === 'Missing' && /no update:1927/.test(e.message));
   open.dispose();
 });
 

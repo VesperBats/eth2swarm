@@ -204,6 +204,22 @@ test('an anchor past the weak-subjectivity bound is refused, and so is a clock t
   );
 });
 
+test('a long walk hands its progress over as it goes', async () => {
+  const states = [];
+  const r = await sync(e2s, source(), { ...opts, onWalked: (b) => states.push(b), saveEvery: 1 });
+  r.client.drop();
+  assert.equal(states.length, 2, 'one state after each of the two period updates');
+  // Each restores, and a sync from the last one reads no update again.
+  const c = e2s.restore(1, states[1]);
+  assert.ok(c.state().period >= 1925);
+  c.drop();
+  const again = await sync(e2s, source({ drop: [address(KIND.update, 1925), address(KIND.update, 1926)] }), { ...opts, saved: states[1] });
+  assert.equal(again.from, 'saved');
+  again.client.drop();
+  await assert.rejects(sync(e2s, source(), { ...opts, bound: NaN }), TypeError);
+  await assert.rejects(sync(e2s, source(), { ...opts, bound: -1 }), TypeError);
+});
+
 test('a file longer than an object of its kind is refused before it is fetched', () => {
   // A finality record (inline) is fine; a record naming a 1 MiB update file is not.
   const payload = new Uint8Array(22 + 32);

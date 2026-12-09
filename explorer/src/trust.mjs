@@ -162,10 +162,15 @@ export class Trust {
         // only a loading line
       }
     };
+    // A walked client's progress, stored as it goes (only where the walked state is what is
+    // kept): a long walk that fails part way resumes there next time.
+    const onWalked = this.keepWalked && !this.sessionAnchor
+      ? (bytes) => void this.store.put(key, { anchor: anchorId(this.anchor), saved: bytes }).catch(() => {})
+      : null;
     const onStart = (from, period) => tell({ from: from === 'saved' && before ? 'held' : from, period });
     let r;
     try {
-      r = await sync(this.e2s, this.#guarded(src), { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now, onStart, bound: this.bound ?? undefined });
+      r = await sync(this.e2s, this.#guarded(src), { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now, onStart, onWalked, bound: this.bound ?? undefined });
     } finally {
       tell({ end: true });
     }

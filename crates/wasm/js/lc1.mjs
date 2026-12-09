@@ -53,6 +53,9 @@ export function clock(spec, now) {
   };
 }
 
+/** Period updates between two states handed to `sync`'s `onWalked`. */
+export const WALK_SAVE_EVERY = 8;
+
 /**
  * Brings a light client to the newest finalized header lc1 holds.
  *
@@ -66,6 +69,10 @@ export function clock(spec, now) {
  *   (`Infinity`: none). Only for the Gnosis demo client (docs/lc1-postage.md, *Anchor age*):
  *   past the bound the walk from an old anchor still checks every committee handover, but
  *   an attacker holding old committees' keys could forge it.
+ * - `onWalked(saved)`: optional, handed the client's state every `saveEvery` (default
+ *   `WALK_SAVE_EVERY`) period
+ *   updates of the walk, so a long walk that fails part way is resumed, not redone (a
+ *   listener's failure is not the sync's).
  *
  * Returns `{client, state, from, finality, behind, walked}`: `from` says which start was
  * used (`saved` or `anchor`), `finality` the finality record applied (or null), `behind`
@@ -74,8 +81,11 @@ export function clock(spec, now) {
  * the state after the period walk, before the finality record: what `checkSummaries`
  * checks with.
  */
-export async function sync(e2s, src, { chainId, owner, anchor, saved, now, onStart = null, bound: given }) {
+export async function sync(e2s, src, { chainId, owner, anchor, saved, now, onStart = null, onWalked = null, saveEvery = WALK_SAVE_EVERY, bound: given }) {
   const spec = e2s.chain(chainId);
+  if (given != null && given !== Infinity && !(Number.isSafeInteger(given) && given >= 0)) {
+    throw new TypeError(`not a weak-subjectivity bound: ${given}`);
+  }
   const bound = given ?? spec.weakSubjectivityPeriods;
   if (bound === null) throw new Error(`no weak-subjectivity bound for chain ${chainId}`);
   const t = clock(spec, now);
@@ -132,15 +142,25 @@ export async function sync(e2s, src, { chainId, owner, anchor, saved, now, onSta
     // 2. Walk the periods up to P − 1. `update:<P − 1>` is written one epoch into P, so
     // only its absence may end the walk early.
     let s = client.state();
+    let walkedSince = 0;
     for (let p = s.nextKnown ? s.period + 1 : s.period; p < t.period; p++) {
       let u;
       try {
         u = await readObject(e2s, src, ctx, KIND.update, p);
       } catch (e) {
         if (e instanceof Missing && p === t.period - 1) break;
+        // A gap in the series: no walk from below it gets past, whatever the node.
+        if (e instanceof Missing) throw new Missing(`the publisher has no update:${p}, so the light client cannot walk past period ${p} (${e.message})`);
         throw e;
       }
       client.applyUpdate(p, u);
+      if (onWalked && ++walkedSince % saveEvery === 0) {
+        try {
+          onWalked(client.save());
+        } catch {
+          // only a head start for the next sync
+        }
+      }
     }
 
     // The summaries are checked on the store as the period walk left it: the newest

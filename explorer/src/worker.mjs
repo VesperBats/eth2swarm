@@ -367,7 +367,7 @@ const ops = {
     const funding = state.config.funding;
     const p = funding?.proof;
     if (!p) throw new Error('this release publishes no postage proofs');
-    if (!state.gnosis || state.gnosis.owner !== p.owner) {
+    if (!state.gnosis || state.gnosis.owner !== p.owner || state.gnosis.anchor.period !== p.anchor.period || state.gnosis.anchor.root !== p.anchor.root) {
       state.gnosis?.dispose();
       state.gnosis = new Trust(state.e2s, state.source, { chainId: GNOSIS, owner: p.owner, anchor: p.anchor, store: state.store, walked: true, bound: Infinity });
     }
