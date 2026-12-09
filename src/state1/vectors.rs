@@ -76,7 +76,7 @@ fn bucket_of(k: &B256) -> u32 {
 }
 
 /// Which record a refused read has changed, and how.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Tamper {
     /// The first account of the bucket record on the key's path gets one wei more.
     Bucket,
@@ -254,10 +254,17 @@ fn tamper(case: &Case, key: &B256, asked: &[B256], t: Tamper) -> (B256, Vec<u8>)
             (id, h.encode().unwrap())
         }
         Tamper::CrownPart => {
-            let part = if k[0] < 6 { 0 } else { 1 }; // the part that holds the key's nibble
+            // The part that holds the key's nibble, relabelled as the other of parts 0 and 1,
+            // which hold as many references (part 2 holds fewer).
+            let part = k[0] / 6;
+            assert!(
+                part < 2,
+                "{}: a CrownPart key's first nibble is below 12",
+                case.name
+            );
             let id = id::crown(CHAIN, S, part);
             let mut c = Crown::decode(&recs[&id]).unwrap();
-            c.part = 1 - part; // parts 0 and 1 hold as many references
+            c.part = 1 - part;
             (id, c.encode().unwrap())
         }
         Tamper::PathPrefix => {
@@ -558,11 +565,25 @@ fn render() -> String {
             );
             let mut bad = recs.clone();
             bad.insert(id, payload.clone());
-            assert!(
-                read(&bad, case.base.root, key).is_err(),
-                "{}: a changed record was accepted",
-                case.name
-            );
+            let err = read(&bad, case.base.root, key)
+                .err()
+                .unwrap_or_else(|| panic!("{}: a changed record was accepted", case.name));
+            // The check that refuses it is the one the change is for: the root check, or a
+            // format check with the root never rebuilt. A node record is refused by the
+            // hash its parent holds.
+            // The step API keeps an ended read's error as text, so `RootMismatch` is matched
+            // by its words.
+            let root = format!("{err:#}").contains("the records rebuild");
+            match t {
+                Tamper::Bucket | Tamper::TopLeaf | Tamper::Path | Tamper::Crown => {
+                    assert!(root, "{}: {t:?} refused by {err:#}", case.name)
+                }
+                Tamper::HeadBlock
+                | Tamper::CrownPart
+                | Tamper::PathPrefix
+                | Tamper::BucketPrefix
+                | Tamper::Node => assert!(!root, "{}: {t:?} refused by {err:#}", case.name),
+            }
             writeln!(s, "refuse {key:#x} {id:#x} {}", hex::encode(payload)).unwrap();
         }
     }
@@ -577,10 +598,24 @@ fn reader_vectors_are_what_the_builder_writes() {
         std::fs::write(&path, &text).unwrap();
         return;
     }
-    let stored = std::fs::read_to_string(&path).unwrap_or_default();
-    assert!(
-        stored == text,
-        "{PATH} differs from what the builder writes now: a format change? If intended, \
-         regenerate it with ETH2SWARM_WRITE_VECTORS=1"
+    let stored = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+    if let Some((n, (a, b))) = stored
+        .lines()
+        .zip(text.lines())
+        .enumerate()
+        .find(|(_, (a, b))| a != b)
+    {
+        panic!(
+            "{PATH} differs from what the builder writes now at line {}: a format change? If \
+             intended, regenerate it with ETH2SWARM_WRITE_VECTORS=1\n stored: {a:.200}\n now:    {b:.200}",
+            n + 1
+        );
+    }
+    assert_eq!(
+        stored.lines().count(),
+        text.lines().count(),
+        "{PATH} has another number of lines than the builder writes now: regenerate it with \
+         ETH2SWARM_WRITE_VECTORS=1 if intended"
     );
 }
