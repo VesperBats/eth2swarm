@@ -257,10 +257,35 @@ for the dataset's life.
 ## Publishing
 
 The base is built from a complete flat dump of the account trie at `S`, in key order
-(part 4 of M5). For mainnet the dump is `geth snapshot dump` on zbox's geth, stopped at
-`S` (owner's decision, 2026-12-05; explorer-state-options.md, *The flat-state source*):
-zbox carries a note saying why that geth is down while it runs, and it is restarted
-afterwards. The builder:
+(part 4 of M5). For mainnet the dump was first `geth snapshot dump` on zbox's geth, stopped
+at `S` (owner's decision, 2026-12-05; explorer-state-options.md, *The flat-state source*).
+Since 2026-12-09 no node that feeds Swarm may be stopped (owner's rule), so the dump is
+`state1-dump-erigon` on the nuc's Erigon archive node, which keeps running
+(issue 52, part 4):
+
+- **Only paged requests.** `debug_accountRange` in pages of 8,192 accounts with storage and
+  code left out; `debug_storageRangeAt` in pages of 8,192 slots, at the state before block
+  `S + 1`'s first transaction; `eth_getCode` once per new code hash, checked against it. A
+  single request with a contract's whole storage inline (XEN) made that Erigon grow to
+  48 GB and be OOM-killed on 2026-12-09.
+- **Storage roots rebuilt.** With the storage left out, Erigon reports every storage root
+  as zero, so each contract's root is rebuilt from its slots, sorted by hashed key (on disk
+  past 4 Mi slots), with the streamed root of `ethswarm_verify::state1::trie`, in memory
+  bounded by the trie's depth. Storage is read for accounts with code; one whose
+  constructor wrote storage and returned no code would fail the build's root check.
+- **Beside the account dump**, the work directory keeps `storage.bin` (per contract its key,
+  slot count and slots in key order) and `code.bin` (per new code hash its code) for the
+  storage tries and code of a later base.
+- **Resumable.** Checkpointed after every page, files cut back to the checkpoint on a
+  resume; a run stops after `--hours` (8) and the next goes on; when every account is
+  listed they are sorted by key into the dump file `state1-build` reads.
+- **Checked on 2026-12-09** on mainnet block 26,592,312: a three-minute step listed 16,384
+  accounts, 933 contracts with 77 M slots and 1,495 codes (130 k slots/s, under 1 GB of
+  memory), and all 1,911 checked accounts (every contract, every 50th other) matched
+  zbox's geth's `eth_getProof`: balance, nonce, code hash and storage root. It has to run
+  on the nuc: through the nuc's uplink a page takes 30 times longer.
+
+The builder:
 
 1. Streams the accounts, sorted by key, and checks the order.
 2. Builds each bucket's records (splitting where needed), and in the mainnet cut the path
@@ -300,7 +325,9 @@ off; it is put to the owner in the PR of M5's part 5 (#93), with the conditions 
 goes into `docs/runbook.md` with M9.
 
 ```sh
-# 1. The dump: geth stopped at S (mainnet), or from eth_getProof on a dev chain (Anvil)
+# 1. The dump: from an Erigon archive (mainnet, on its host), geth stopped at S, or from
+#    eth_getProof on a dev chain (Anvil)
+ethswarm --rpc http://127.0.0.1:8645 state1-dump-erigon --block <S> --work erigon --out dump.bin
 ethswarm state1-dump --datadir <geth datadir> --block <S> --out dump.bin --state-root <root>
 ethswarm --rpc <anvil> state1-dump-dev --addresses <file> --block <S> --out dump.bin
 # 2. The base, staged and checked against the state root (--flat on a dev chain)
