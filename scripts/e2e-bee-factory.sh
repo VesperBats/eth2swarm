@@ -975,8 +975,8 @@ for a in json.loads(raw)["accounts"]:
   GOT=$($BIN --bee "$READ_BEE" state-get account 0x$(printf '5a%.0s' {1..20}) --owner "$ST_OWNER" --chain-id "$CHAIN_ID") \
     || { echo "FAIL: state-get of an absent account"; echo "$GOT"; exit 1; }
   echo "$GOT" | grep -q "absent (proved)" || { echo "FAIL: an unknown account was not proved absent: $GOT"; exit 1; }
-  # Changed records, each copy of the base under a key of its own, must fail every read
-  # (issue 52, part 7): one child reference in the bucket's root node, so the records
+  # Changed records, each copy of the base under a key of its own, over which a read must
+  # be refused (issue 52, part 7): one child reference in the bucket's root node, so the records
   # rebuild another root; and a head that names another block than the origin.
   tampered() { # <name> <staged file> <python that changes the file at sys.argv[1]>
     local T K OUT
@@ -988,6 +988,7 @@ for a in json.loads(raw)["accounts"]:
     OUT=$($BIN --bee "$UPLOAD_BEE" state1-upload "$T" --key "$K" 2>&1) \
       || { echo "FAIL: uploading the base with $1"; echo "$OUT"; rm -rf "$T"; exit 1; }
     TAMPERED_OWNER=$(echo "$OUT" | awk '/uploaded under owner/ {print $9}')
+    [ -n "$TAMPERED_OWNER" ] || { echo "FAIL: no owner in the upload's output: $OUT"; rm -rf "$T"; exit 1; }
     rm -rf "$T"
   }
   refused() { # <name> <what the refusal says>
@@ -1004,13 +1005,14 @@ b = bytearray(open(sys.argv[1], "rb").read())
 i = 0
 while i < len(b):
     n, p = int.from_bytes(b[i + 32:i + 34], "big"), i + 34
-    # The bucket record (kind 25) in the split form: the root node from byte 12, a branch
-    # (an RLP list of 17 items, 0xf9 and two length bytes for over 255 bytes) whose first
-    # hashed child (0xa0 and 32 bytes) gets one bit flipped.
+    # The bucket record (kind 25) in the split form: the root node (its u16 length at byte
+    # 10, the node from byte 12), a branch: a long RLP list, 0xf8 or 0xf9 and one or two
+    # length bytes. Its first hashed child (0xa0 and 32 bytes) gets one bit flipped.
     if b[p + 4] == 25 and b[p + 9] == 1:
-        if b[p + 12] != 0xf9:
+        end = p + 12 + int.from_bytes(b[p + 10:p + 12], "big")
+        if b[p + 12] not in (0xf8, 0xf9):
             sys.exit("the root node is not a branch")
-        j = b.index(0xa0, p + 15, p + n)
+        j = b.index(0xa0, p + 13 + b[p + 12] - 0xf7, end)
         b[j + 1] ^= 1
         open(sys.argv[1], "wb").write(b)
         sys.exit(0)
