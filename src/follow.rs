@@ -325,7 +325,11 @@ async fn publish_prepared_except(
             .unwrap_or_default();
         for r in records {
             if r.short {
-                p.sink.put_record_short(r.identifier, r.payload).await?;
+                // Short-lived records are optional (a later epoch writes a newer one): one
+                // that cannot go out is dropped, never holding up the others.
+                if let Err(e) = p.sink.put_record_short(r.identifier, r.payload).await {
+                    tracing::warn!("{}: a short-lived record dropped: {e:#}", p.dataset.name());
+                }
             } else {
                 p.sink.put_record(r.identifier, r.payload).await?;
             }
@@ -821,6 +825,11 @@ async fn open_sink(
             ensure!(
                 batch.is_empty() && lower.is_empty(),
                 "--batch and --lower-batch are for uploading; an export takes them at its upload"
+            );
+            ensure!(
+                args.rolling.is_none() && !args.lc1_options.postage_every_epoch,
+                "--lc1-postage-every-epoch and rolling batches are bought on a Bee node; an \
+                 export has none"
             );
             ensure!(
                 !streamed,

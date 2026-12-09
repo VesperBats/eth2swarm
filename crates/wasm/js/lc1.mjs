@@ -266,7 +266,8 @@ export async function postage(e2s, src, synced, { chainId, owner, now, batches, 
   // A publisher with a record every epoch (docs/lc1-postage.md, *Every epoch*): the `fast`
   // epochs before the clock's, newest first, then the intervals' records.
   const keys = [];
-  for (let e = t.epoch; e >= 0 && e > t.epoch - fast; e--) keys.push(e);
+  // The clock's own epoch has no record yet (its finality comes later): from the one before.
+  for (let e = t.epoch - 1; e >= 0 && e >= t.epoch - fast; e--) keys.push(e);
   const first = Math.floor(t.epoch / every);
   for (let i = first; i >= 0 && i >= first - POSTAGE_LOOKBACK; i--) {
     if (!keys.includes(i * every)) keys.push(i * every);

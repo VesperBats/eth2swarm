@@ -207,37 +207,49 @@ impl Lc1 {
             && self.publisher.behind(slot);
         // Records go back only once their files are stored. If that fails, the publisher
         // is put back, so the same records come due again at the next step.
-        if let Err(e) = store_files(sink, &publications).await {
-            if let Err(reset) = self.publisher.reset(before) {
-                return Err(anyhow::Error::new(NotPutBack(format!(
-                    "lc1 could not be put back ({reset:#}) after: {e:#}"
-                ))));
+        let short_stored = match store_files(sink, &publications).await {
+            Ok(s) => s,
+            Err(e) => {
+                if let Err(reset) = self.publisher.reset(before) {
+                    return Err(anyhow::Error::new(NotPutBack(format!(
+                        "lc1 could not be put back ({reset:#}) after: {e:#}"
+                    ))));
+                }
+                self.backfilling = false;
+                return Err(e);
             }
-            self.backfilling = false;
-            return Err(e);
-        }
-        Ok(publications.into_iter().map(prepared).collect())
+        };
+        Ok(publications
+            .into_iter()
+            .filter(|p| short_stored || !p.short)
+            .map(prepared)
+            .collect())
     }
 }
 
 /// Stores the files the publications name, all of them before any record is saved.
-async fn store_files(sink: &Sink, publications: &[publish::Publication]) -> Result<()> {
-    for short in [false, true] {
-        let group: Vec<_> = publications
+/// Whether the short-lived ones' files were stored: they are optional (a later epoch writes
+/// a newer one), so a failure there drops them, and never holds up the others.
+async fn store_files(sink: &Sink, publications: &[publish::Publication]) -> Result<bool> {
+    let group = |short: bool| -> Vec<&publish::Publication> {
+        publications
             .iter()
             .filter(|p| p.short == short && !p.files.is_empty())
-            .collect();
-        if group.is_empty() {
-            continue;
-        }
-        let stamp = if short {
-            sink.stamp_short().await?
-        } else {
-            sink.stamp(None).await?
-        };
-        store_group(sink, stamp, &group).await?;
+            .collect()
+    };
+    let lasting = group(false);
+    if !lasting.is_empty() {
+        store_group(sink, sink.stamp(None).await?, &lasting).await?;
     }
-    Ok(())
+    let short = group(true);
+    if short.is_empty() {
+        return Ok(true);
+    }
+    let stored = async { store_group(sink, sink.stamp_short().await?, &short).await }.await;
+    if let Err(e) = &stored {
+        tracing::warn!("lc1: short-lived records dropped: {e:#}");
+    }
+    Ok(stored.is_ok())
 }
 
 async fn store_group(

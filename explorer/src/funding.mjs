@@ -242,7 +242,9 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
         const call = (data) => rpcCall(fetchFn, url, 'eth_call', [{ to: funding.contract, data }, at], own.signal);
         const rpc = (method, params) => rpcCall(fetchFn, url, method, params, own.signal);
         // The node wallet of the rolling batches: its xBZZ (the contract's token) and xDAI.
-        const wallet = async () => {
+        // A wallet that cannot be read leaves its line without a balance, never the table.
+        const wallet = () => readWallet().catch(() => null);
+        const readWallet = async () => {
           if (!funding.wallet) return null;
           const [t] = words(await call(BZZ_TOKEN), 1);
           const token = '0x' + t.toString(16).padStart(40, '0');

@@ -159,7 +159,6 @@ impl BeaconApi {
             format!("/eth/v1/beacon/light_client/updates?start_period={start}&count={count}");
         let resp = self.get(&path, SSZ).await?;
         let json = !content_type(&resp).starts_with(SSZ);
-        // JSON is some 2.2 times the SSZ.
         // JSON is some 2.2 times the SSZ; room for one update more than asked (`asked_for`).
         let cap = (OBJECT_MAX + 12) * (count as usize + 1) * if json { 3 } else { 1 };
         let body = read_capped(resp, cap)

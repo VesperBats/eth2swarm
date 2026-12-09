@@ -151,8 +151,11 @@ enum Status {
     /// Asked for; the answer was not recorded.
     Pending,
     Bought,
-    /// Pending, and the node holds no batch of its label: maybe paid, never usable.
+    /// Pending, and the node held no batch of its label within [`USABLE_WAIT`]: maybe
+    /// paid, never usable.
     Unknown,
+    /// Bought, and never usable within [`USABLE_WAIT`], or reported mutable: paid, not used.
+    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,6 +262,13 @@ fn refusal(
         ));
     }
     None
+}
+
+/// What a node says of a bought batch ([`Rolling::look`]).
+enum Look {
+    Usable,
+    NotYet,
+    Bad(String),
 }
 
 /// Why a purchase at `now` would come too soon after the last one, if it would.
@@ -406,17 +416,27 @@ impl Rolling {
             },
         };
         let out = match (next, fallback) {
-            (Ok(n), Some((b, _))) => {
-                // Bought: switched to as soon as the node finds it usable, without holding
-                // up the records in the meantime.
-                if self.usable_now(n).await? {
-                    self.make_current(&mut inner.ledger, n)
-                } else {
+            // Switched to as soon as the node finds it usable, without holding up the
+            // records in the meantime.
+            (Ok(n), Some((b, _))) => match self.switch(&mut inner.ledger, n, false).await {
+                Ok(Some(x)) => Ok(x),
+                Ok(None) => {
                     info!("rolling batches: {n} is not usable yet; stamping with {b} meanwhile");
                     Ok(b)
                 }
-            }
-            (Ok(n), None) => self.adopt(&mut inner.ledger, n).await,
+                Err(e) => {
+                    warn!("rolling batches: {e:#}; going on with {b}");
+                    Ok(b)
+                }
+            },
+            (Ok(n), None) => match self.switch(&mut inner.ledger, n, true).await {
+                Ok(Some(x)) => Ok(x),
+                Ok(None) => unreachable!("a switch that waits ends in a batch or an error"),
+                Err(e) => Err(e.context(format!(
+                    "rolling batches ({}): the current batch cannot take more records",
+                    self.settings.label
+                ))),
+            },
             (Err(e), Some((b, info))) => {
                 warn!(
                     "rolling batches ({}): no new batch ({e:#}); going on with {b}, \
@@ -460,6 +480,9 @@ impl Rolling {
                         p.label, s.batch_id
                     );
                 }
+                // A node lists a batch once it has seen its purchase on chain: looked for
+                // again until the wait for a new batch is over.
+                None if now().saturating_sub(p.at) < USABLE_WAIT.as_secs() => {}
                 None => {
                     p.status = Status::Unknown;
                     warn!(
@@ -473,8 +496,8 @@ impl Rolling {
         self.save(ledger)
     }
 
-    /// Buys the next batch within the budget, waits until it is usable, and makes it the
-    /// current one.
+    /// Buys the next batch within the budget and records it; [`Rolling::switch`] makes it
+    /// the current one once it is usable.
     async fn buy(&self, ledger: &mut Ledger) -> Result<B256> {
         let s = &self.settings;
         let chain = self.bee.chain_state().await?;
@@ -515,7 +538,8 @@ impl Rolling {
         let left = wallet - cost;
         if left < cost.saturating_mul(WARN_PURCHASES) {
             warn!(
-                "rolling batches ({}): the node wallet holds {} after this purchase, less                  than {WARN_PURCHASES} more batches: fund the node's wallet",
+                "rolling batches ({}): the node wallet holds {} after this purchase, less \
+                 than {WARN_PURCHASES} more batches: fund the node's wallet",
                 s.label,
                 bzz(left)
             );
@@ -543,17 +567,47 @@ impl Rolling {
         Ok(id)
     }
 
-    /// Whether bought batch `id` is usable now (a node that does not answer for it yet: not).
-    async fn usable_now(&self, id: B256) -> Result<bool> {
+    /// What the node says of bought batch `id` now.
+    async fn look(&self, id: B256) -> Look {
         match self.bee.batch(&id).await {
-            Ok(Some(info)) if info.usable => {
-                ensure!(
-                    info.immutable == Some(true),
-                    "rolling batches: the node bought {id} as a mutable batch"
-                );
-                Ok(true)
+            Ok(Some(info)) if info.usable && info.immutable != Some(true) => {
+                Look::Bad(format!("the node bought {id} as a mutable batch"))
             }
-            _ => Ok(false),
+            Ok(Some(info)) if info.usable => Look::Usable,
+            // Not seen yet (404, or 400 "batch not usable"), or not usable yet.
+            _ => Look::NotYet,
+        }
+    }
+
+    /// Makes bought batch `n` the current one once the node finds it usable: at once, or
+    /// with `wait` within [`USABLE_WAIT`] of its purchase (`None`: not yet, without
+    /// `wait`). One that is not usable by then, or is mutable, is marked failed, so that a
+    /// later purchase can follow it.
+    async fn switch(&self, ledger: &mut Ledger, n: B256, wait: bool) -> Result<Option<B256>> {
+        let at = ledger
+            .purchases
+            .iter()
+            .find(|p| p.batch == Some(n))
+            .map_or(0, |p| p.at);
+        loop {
+            let why = match self.look(n).await {
+                Look::Usable => return self.make_current(ledger, n).map(Some),
+                Look::Bad(why) => why,
+                Look::NotYet if now().saturating_sub(at) >= USABLE_WAIT.as_secs() => format!(
+                    "{n} is not usable {} minutes after its purchase",
+                    USABLE_WAIT.as_secs() / 60
+                ),
+                Look::NotYet if !wait => return Ok(None),
+                Look::NotYet => {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    continue;
+                }
+            };
+            if let Some(p) = ledger.purchases.iter_mut().find(|p| p.batch == Some(n)) {
+                p.status = Status::Failed;
+            }
+            self.save(ledger)?;
+            bail!("{why}; counted as spent, not used");
         }
     }
 
@@ -567,22 +621,6 @@ impl Rolling {
             .map_or("", |p| p.label.as_str());
         info!("rolling batches: now stamping with {id} ({label})");
         Ok(id)
-    }
-
-    /// Waits until bought batch `id` is usable, and makes it the current one. A node answers
-    /// for a new batch only once it has seen its purchase (404, or 400 "batch not usable"
-    /// until then): every answer short of usable is waited for, up to [`USABLE_WAIT`].
-    async fn adopt(&self, ledger: &mut Ledger, id: B256) -> Result<B256> {
-        let started = std::time::Instant::now();
-        while !self.usable_now(id).await? {
-            ensure!(
-                started.elapsed() < USABLE_WAIT,
-                "rolling batches: {id} is not usable after {} minutes",
-                USABLE_WAIT.as_secs() / 60
-            );
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        }
-        self.make_current(ledger, id)
     }
 }
 
@@ -640,6 +678,9 @@ mod tests {
         second.batch = Some(id(2));
         ledger.purchases.push(second);
         assert_eq!(unused(&ledger), Some(id(2)));
+        // One that never became usable: not waited for again.
+        ledger.purchases.last_mut().unwrap().status = Status::Failed;
+        assert_eq!(unused(&ledger), None);
     }
 
     #[test]
