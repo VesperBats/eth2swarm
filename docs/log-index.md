@@ -4,7 +4,7 @@ Status: **design, for the owner's decisions; nothing built.** Figures marked *me
 come from the nuc's Erigon v3.8.1 archive node on 2026-12-09 (*Measurements*); the others
 are estimates and say what they rest on. The decisions this document needs are under
 *Open decisions*; it is an architecture proposal, so it lands only with the owner's
-written answers to them.
+written answers to them. Decision 3 (coverage) is answered.
 
 `logs1` answers what `eth_getLogs` answers: **the logs of a block range, filtered by the
 emitting contract's address and by topics**, for Ethereum mainnet, from genesis and then
@@ -38,7 +38,7 @@ From the project's standing rules and this item's brief (2026-12-09):
 | Requirement | Where |
 |---|---|
 | Find logs by emitter address and by topics (topic 0, the event signature, and indexed topics such as `from` and `to`), over block ranges | *Keys and entries*, *Reading* |
-| Ethereum mainnet, full history, then following the chain | *Writing*, *Building the history* |
+| Ethereum mainnet, full history, then following the chain | *Writing*, *Building the history*; the range blocks1 holds, following blocks1 back (decision 3, *Extending the start back*) |
 | Verifiable by a light client (Myotis): every hit proven to a header's `receiptsRoot` | *Verifying a hit* |
 | A story for completeness or absence | *Completeness and absence* |
 | As few chunks as possible: postage is the cost | *Sizes*, *Options* |
@@ -150,6 +150,42 @@ As in `address-index.md`, *Slices and covers*, with a unit of one block:
   them; a backfill writes only what a cover can still reference; an index may start at a
   later block `S`; a client `d` blocks behind reads up to `⌈log2(d + 1)⌉` new slices.
 
+One rule differs from addr1's: **logs1's start can move back.** addr1's start is fixed for
+the life of the index, because the slices that hold its start are written from `S` and are
+immutable (address-index.md, *Starting at a later block*). logs1 starts where blocks1 starts
+(*Open decisions*, 3) and must follow blocks1 back when blocks1 reaches further, so it names
+those slices apart (*Extending the start back*, below).
+
+### Extending the start back
+
+A slice `(L, i)` is **whole** when it starts at or after the index's start
+(`i·2^L ≥ S`), and **partial** when the start falls inside it (`i·2^L < S ≤ (i+1)·2^L − 1`):
+it then holds the blocks `[S, (i+1)·2^L)`. A whole slice's bytes depend only on its blocks;
+a partial slice's depend on `S` as well, so its identifiers carry `S`
+(`slice:<L>:<i>:from:<S>`, *Identifiers*). There is at most one partial slice per level.
+
+When blocks1 holds blocks from an earlier block `S' < S` (a blocks1 dataset that starts
+earlier, built or extended to genesis), logs1 moves its start to `S'`:
+
+1. It builds, from `S'` on, every slice of the current cover that ends before `S` or is
+   partial at `S`: the slices before the old start, and the slices that held the old start,
+   which now hold from `S'` (whole, or partial at `S'` under `from:<S'>`). Whole slices after
+   `S` are not touched: they are the same bytes either way.
+2. Then it publishes the next head with `first_block = S'`. Heads before it keep `S` and
+   name the old partial slices, which stay readable while their batches last.
+
+Nothing is written twice in a second version: every slice it writes has an identifier no
+earlier slice had. It is resumable as a backfill is (*Building the history*), and the old
+index serves readers until the head with `S'` is out. The cost is the slices before `S`
+(for genesis, most of one copy of the history) plus the slices that held `S`. Those are
+cheap while the top-level slice holding `S` is still unwritten (lower slices of levels up to
+21), and dear once it is written: a top-level slice is about 5.5 M chunks at today's
+activity, so the partial one on the permanent batch would be paid twice. Extending back
+before the top-level slice that holds `S` closes (the next one at block 29,360,128, late
+2027) avoids that.
+
+The origin keeps the first head ever written; a reader takes `S` from the newest head.
+
 **Publishing per finalized epoch.** When the newest finalized block moves from `F'` to `F`,
 the importer writes every slice of the cover of `[0, F + 1)` that the cover of `[0, F' + 1)`
 did not hold, each built from the entry log (*Writing*), and then the head for `N = F + 1`.
@@ -209,11 +245,13 @@ chain ID and every number decimal.
 
 | Object | Identifier | Payload |
 |---|---|---|
-| Slice descriptor | `keccak256("eth:<chain>:logs1:slice:<L>:<i>")` | `LogSliceRecord` |
-| Bucket | `keccak256("eth:<chain>:logs1:bucket:<L>:<i>:<k>")` | `LogBucketRecord` |
+| Slice descriptor, whole slice | `keccak256("eth:<chain>:logs1:slice:<L>:<i>")` | `LogSliceRecord` |
+| Bucket, whole slice | `keccak256("eth:<chain>:logs1:bucket:<L>:<i>:<k>")` | `LogBucketRecord` |
+| Slice descriptor, partial slice from block `S` | `keccak256("eth:<chain>:logs1:slice:<L>:<i>:from:<S>")` | `LogSliceRecord` |
+| Bucket, partial slice from block `S` | `keccak256("eth:<chain>:logs1:bucket:<L>:<i>:<k>:from:<S>")` | `LogBucketRecord` |
 | Head for the finalized block `b` | `keccak256("eth:<chain>:logs1:head:<b>")` | `HeadRecord` (kind 6), `N = b + 1` |
 | Anchor `a` | `keccak256("eth:<chain>:logs1:anchor:<a>")` | `HeadRecord` (kind 6), `N = a · 2^16` |
-| Origin | `keccak256("eth:<chain>:logs1:origin")` | `HeadRecord`: a copy of the first head |
+| Origin | `keccak256("eth:<chain>:logs1:origin")` | `HeadRecord`: a copy of the first head ever written |
 | Spill file | Swarm file (`/bytes`), referenced from a bucket | spill pages |
 | Bucket pages | Swarm file (`/bytes`), referenced from a paged bucket | bucket pages |
 
@@ -233,7 +271,7 @@ record; the lists of kinds in `blocks1.md`, `lc1.md` and `tx-index.md` record th
 | `unit_blocks` | u32 | `U` (1) |
 | `level` | u8 | `L` |
 | `index` | u32 | `i` |
-| `first_block` | u64 | `i·2^L`, or `S` for the slice the index's start falls into |
+| `first_block` | u64 | `i·2^L`, or `S` for a partial slice (*Extending the start back*) |
 | `last_block` | u64 | `(i+1)·2^L − 1` |
 | `last_block_hash` | 32 bytes | hash of `last_block` |
 | `bucket_count` | u32 | `B ≥ 1`; all of `0 … B−1` exist |
@@ -727,7 +765,7 @@ In round trips to Swarm, a Bee node's retrieval of one or more chunks in paralle
 | F | **Tip index** for unfinalized blocks (addr1's design, by block hash) | of the order of addr1's tip estimate, about 40 chunks a block, on short batches | the newest 13–19 minutes cost one bucket per level and value, not 10 chunks per block | later, when a reader needs logs at the head |
 | G | **Reuse addr1** for address keys | logs1 keeps only non-address topics: less than half the entries | addr1 has no topic position, is per transaction, and mixes `FROM`, `TO`, `WORD`, `TRACE` into the same records; a filter on an emitter reads all of them | no |
 | H | **No index, bloom sweep only** (headers, then receipts where the bloom passes) | none for logs1 | complete and trustless, but about 4 chunks a block today per key: a day ≈ 30,000 chunks | as the completeness check (above), not as the index |
-| I | **Index from a later block** (the Merge, or blocks1's window) instead of genesis | from the Merge, about two thirds of the entries: a copy of ≈ 7.6 M chunks instead of 11.4 M | blocks before `S` not covered | depends on decision 3 |
+| I | **Index from a later block** (where blocks1 starts) instead of genesis | from the Merge, about two thirds of the entries: a copy of ≈ 7.6 M chunks instead of 11.4 M | blocks before `S` not covered until the start moves back with blocks1 | chosen (decision 3) |
 
 ## Open decisions
 
@@ -737,8 +775,11 @@ For the owner. Recommendations first. The design lands only with the owner's wri
 2. **Updates (Options B, C):** a unit of one block, published at every finalized epoch, about
    16 chunks a block. That is the freshest a finalized index can be: an update per block
    would cost about 9 chunks a block more and no reader would see it. Recommended.
-3. **Coverage:** the index can be built from genesis, but its hits can only be verified
-   where blocks1 holds headers and receipts, and bodies for transaction hashes. Choose:
+3. **Coverage. Decided by the owner on 2026-12-09: (b), index only what blocks1 holds.**
+   When blocks1 reaches further back, logs1 follows it (*Extending the start back*): a
+   blocks1 from genesis brings a logs1 from genesis. The options were: the index can be
+   built from genesis, but its hits can only be verified where blocks1 holds headers and
+   receipts, and bodies for transaction hashes:
    - (a) logs1 from genesis and blocks1 from genesis: about 143 M chunks (≈ 580 EUR a month)
      without bodies, which is a blocks1 variant, or 310–370 M (≈ 1,150 EUR) with them; and
      blocks1's anchor kinds 1 and 2 built;
@@ -747,8 +788,8 @@ For the owner. Recommendations first. The design lands only with the owner's wri
    - (c) logs1 from genesis now, with hits outside blocks1's range shown as **unverified**
      until blocks1 reaches them. Myotis would not show those (its data-sources rule).
 
-   Recommended: (b) now, and (a) as its own decision once the cost of blocks1's history is
-   put to you.
+   Recommended was (b) now, and (a) as its own decision once the cost of blocks1's history
+   is put to the owner.
 4. **Transaction hashes:** returned only when the caller asks, by reading the body (about
    18 chunks more per block at the tip). Recommended; the alternative is always reading it.
 5. **Completeness:** ship hits verified per block, the counts, signed absence, and the bloom
