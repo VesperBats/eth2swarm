@@ -19,8 +19,11 @@ commit=$(git rev-parse HEAD)
 nice -n 19 cargo build --locked -j 3 -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
 E2S_CONFIG=explorer/configs/mainnet.json explorer/build.sh "$DIR/site"
 cd "$DIR/site"
+# The members are named: a top-level entry build.sh adds later fails here, never left out.
+[ "$(ls -A | grep -vx .e2s-explorer-build | sort | tr '\n' ' ')" = "index.html src v " ] ||
+  { echo "$DIR/site holds $(ls -A | tr '\n' ' '), not index.html src v: update the tar list" >&2; exit 1; }
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-12-06 00:00Z' --exclude=.e2s-explorer-build \
-  -cf "$DIR/site.tar" index.html style.css src wasm
+  -cf "$DIR/site.tar" index.html src v
 ref=$(curl -sf -X POST -H "swarm-postage-batch-id: $B" -H 'content-type: application/x-tar' -H 'swarm-collection: true' \
   -H 'swarm-index-document: index.html' -H 'swarm-pin: true' -H 'swarm-deferred-upload: false' \
   --data-binary @"$DIR/site.tar" "$BEE/bzz" | python3 -c 'import json,sys;print(json.load(sys.stdin)["reference"])')

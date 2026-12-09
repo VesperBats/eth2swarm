@@ -6,8 +6,9 @@ Status: **built and run on bee-factory** (2026-12-09, PR 121): the record and it
 --postage <batch>`) and the app's verified funding read (`lc_check_postage`, `postage()` in
 `crates/wasm/js/lc1.mjs`, the worker's `postage` op). The trie proofs and the balance
 arithmetic are tested against the live contract (`testdata/lc1/postage-gnosis-49690831.json`),
-the whole chain against the owner's Gnosis nodes (`testdata/lc1/gnosis`, *Tested*). Not on
-Swarm mainnet yet.
+the whole chain against the owner's Gnosis nodes (`testdata/lc1/gnosis`, *Tested*). On Swarm
+mainnet since 2026-12-09: the unit `e2s-gnosis-lc1` on the nuc (docs/mainnet-run.md, *What
+runs*), read by the explorer's verified funding table since that day's release.
 
 The explorer's funding table (docs/explorer-funding.md) shows how long each postage batch
 is paid for and lets a visitor top one up. Its figures come from PostageStamp on Gnosis
@@ -211,9 +212,10 @@ means it is behind or the node could not retrieve one; another node or a later t
 
 1. Anchor: the newest finalized root of the Gnosis beacon node
    (`/eth/v1/beacon/headers/finalized`), checked against a second source the owner trusts.
-2. The writer, as a user unit so it outlives the session (`follow` resumes from `--state` by
-   itself, any number of times):
-   `systemd-run --user --unit lc1-gnosis ethswarm follow --key … --rpc http://127.0.0.1:8665
+2. The writer, as a user unit that restarts and comes back after a reboot (`follow`
+   resumes from `--state` by itself, any number of times; on mainnet
+   `scripts/mainnet/gnosis-lc1/`, a `systemd-run` unit would not come back):
+   `ethswarm follow --key … --rpc http://127.0.0.1:8665
    --beacon http://127.0.0.1:5657 --bee <node> --batch lc1=<batch> --state <dir>
    --datasets lc1 --slot-secs 5 --from <finalized block> --lc1-anchor <root>
    --lc1-no-summaries --lc1-postage <batch> …` (`--from` and `--lc1-anchor` only on the first

@@ -11,6 +11,7 @@ publishes and which batches it stamps with (`.claude/agent/postage.md`, rule 3).
 | Window | from block 26,570,380, the first block of beacon period 1930; follows the finalized chain, no end set (owner: follow as long as the batches are funded) |
 | lc1 | anchored at period 1929's first slot (root `0x5bd86b4d…69a9`), so it writes period 1930's bootstrap; the app's anchor is period 1930, root `0x53b26278…2c18` |
 | Head | `ethswarm head`, optimistic and tip records under the same key |
+| lc1 of Gnosis Chain | chain 100's lc1 records with hourly postage proofs of the eight batches, under the same key, from block 49,697,832; the release's `funding.proof.anchor` is period 3852, root `0x1271b27e…1461` (*What runs*, `e2s-gnosis-lc1`) |
 | state1 | the base at block 26,573,507 (state root `0xe88861ad…6cfd`), nibble 0 only (`state1-select --nibble 0`), 593,463 records; see *Departures from the plan* |
 | App | ENS `ethOnSwarm.eth` → the feed manifest `8a7201176f051d2cbb84ab7eccf4d940c9d4b13949fe7fba9f14dd0360e0b251` (topic `eth2swarm-webapp`, the owner key); each release updates the feed |
 
@@ -41,9 +42,13 @@ Both from the owner's instructions in the project thread on 2026-12-06:
 | addr1 | `2bdaae500511be0f9208fe39d7660ae96c1f974941c7cf5713de68eb10866844` | 21 | 14 days |
 | head | `63e65b3af48109b10d94409463101f76c21bac0c4455bdc54c0f232a78026402` | 22 | 5 days |
 | state1 nibble 0 | `e738451d4dfea6eada462bc9d2bdf63b94e91ea6c749dc8b7bdfeb9cdd5da301` | 22 | 14 days |
+| lc1 of Gnosis Chain, with the postage proofs (demo, bought 2026-12-09; permanent role, `--state ~/eth2swarm-gnosis/state`, mainnet Bee) | `3fab2fe6024704809635a537f02c8e7e82a9a2a84a843c6e26b72891ba13acc0` | 21 | 70 days |
 
 The explorer's settings show these batches' funding from `funding.batches` in
-`explorer/configs/mainnet.json`, a copy of this table: a batch added or replaced here needs
+`explorer/configs/mainnet.json`, a copy of this table, verified from the Gnosis writer's
+postage records (`funding.proof`: its owner, the period 3852 bootstrap block
+`0x1271b27edcf8f4227431b5e4218e41ef4ef8788d798913ec32e3e40308751461` at slot 31,563,344,
+interval 45 epochs): a batch added or replaced here needs
 that list changed and a release ([explorer-funding.md](explorer-funding.md)).
 
 Depths from `ethswarm stamps plan` on the export of the first 3,096 blocks (blocks1:
@@ -62,24 +67,49 @@ and receipts once more, about 0.53 M chunks a day.
   Erigon stalled under IO load), beacon updates from zbox's Nimbus; `e2s-mainnet-head-watch`
   restarts it after 3 minutes without a published slot.
 - `e2s-mainnet-batch-watch`: `scripts/mainnet/batch-watch.sh`, every 10 minutes the fill and
-  remaining days of all seven batches (`journalctl --user -u e2s-mainnet-batch-watch | grep WARN`).
+  remaining days of all eight batches (`journalctl --user -u e2s-mainnet-batch-watch | grep WARN`).
+- `e2s-gnosis-lc1` (since 2026-12-09): the Gnosis lc1 writer of
+  [lc1-postage.md](lc1-postage.md), *Running it*. Its script and unit are in
+  `scripts/mainnet/gnosis-lc1/`, installed by copying: `run.sh` to `~/eth2swarm-gnosis/`, the
+  unit to `~/.config/systemd/user/` (`systemctl --user enable --now e2s-gnosis-lc1`:
+  `Restart=always`, and it comes back after a reboot like the others). Unlike them it runs
+  from `~/eth2swarm-gnosis`, not from the units' checkout, with a binary of its own
+  (`~/eth2swarm-gnosis/ethswarm`, its commit in `ethswarm.commit` beside it), so no build
+  elsewhere changes what it runs; replacing that binary and restarting the unit is how it
+  is updated. `follow --datasets lc1 --lc1-no-summaries` from the nuc's Gnosis Erigon (RPC
+  8665, Caplin beacon API 5657, not zbox's Nimbus) to the mainnet Bee, under the webapp's
+  owner key (passed as `ETH2SWARM_KEY`, never on the command line), on the Gnosis demo
+  batch after `check-batch.sh`; it proves all eight batches above every 45 epochs (an
+  hour). Window from block 49,697,832, writer anchor (`--lc1-anchor`)
+  `0x2dcda999567892ae76ca735c0529f8cce8a68430e72b3ef349e6677975bebaeb` (slot 31,563,328,
+  checked against `rpc-gbc.gnosischain.com`). That is not the release's
+  `funding.proof.anchor`, which is the block of the first `bootstrap:<p>` record it
+  published (period 3852, `0x1271b27e…1461`; lc1-postage.md, *Running it*, step 3). The
+  batch is watched by `e2s-mainnet-batch-watch` through
+  `~/eth2swarm-mainnet/batch-gnosis-lc1`; whether records still go out is not watched yet
+  (`journalctl --user -u e2s-gnosis-lc1`): a writer more than a period behind after a Caplin
+  restart cannot walk forward (lc1-postage.md, *Running it*).
 - `e2s-mainnet-state1` (one-shot, finished 2026-12-07): `state1-upload` of the nibble.
 - The state1 dump ran on zbox through `scripts/mainnet/state1-dump-zbox.sh` (sudo, geth
   stopped for about 40 minutes).
 - A release: `scripts/mainnet/publish-webapp.sh` builds the wasm module and the app with
   `explorer/configs/mainnet.json`, uploads it on the webapp batch and updates the feed
-  (`feed-update.cjs`, bee-js from `BEE_JS`). Every script that stamps checks first that the
+  (`feed-update.cjs`, bee-js from `BEE_JS`; on the nuc
+  `~/tools/bee-factory-patched/node_modules/@ethersphere/bee-js`). Each release is logged in
+  `~/eth2swarm-mainnet/webapp-releases.log`; build it from a checkout of its own (such as
+  `~/eth2swarm-release`), never by switching the branch of the units' checkout. Every script that stamps checks first that the
   node reports chain 100 and the batch is usable and immutable: `check-batch.sh` in
   `scripts/mainnet/`, `chain_of` and `batch_state` in `mainnet-week.sh upload`.
 
-The units start at boot without a login (`loginctl enable-linger` is on for biafra). They
-run the scripts and `target/release/ethswarm` of the checkout `/home/biafra/eth2swarm`, so a
+The units start at boot without a login (`loginctl enable-linger` is on for biafra). Those
+of `scripts/mainnet/systemd/` run the scripts and `target/release/ethswarm` of the checkout
+`/home/biafra/eth2swarm`, so a
 build or branch switch there goes live at their next restart. Restarting a stamping unit or
 running `publish-webapp.sh` in a later conversation first asks the owner for the batches
 again (`postage.md`, rule 4).
 
 Bee (`bee-mainnet`) reads Gnosis from the nuc's Gnosis Erigon since 2026-12-07, when zbox
-was offline. Everything above depends on zbox's Nimbus for beacon data; after that outage
+was offline. Everything above but the Gnosis writer depends on zbox's Nimbus for beacon data; after that outage
 the follower and the head publisher recovered by themselves once zbox's Nimbus and geth had
 caught up.
 
@@ -87,7 +117,8 @@ caught up.
 
 - Feed-resolved files carry no cache headers: after a release, a browser that loaded the
   previous one may combine an old `worker.mjs` with the new `main.mjs` and hang at
-  "Connecting…" until a hard reload. The app needs versioned module URLs.
+  "Connecting…" until a hard reload. Fixed by versioned module URLs (`v/<version>/`), the
+  layout of every release since 2026-12-09.
 - Whether these jobs meet `.claude/agent/long-jobs.md` is not checked; `docs/runbook.md`,
   step 10, says so per job, and each resumes from its own record (the follower's state,
   `uploaded.json`, `head.json`, `upload.json`).
