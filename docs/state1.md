@@ -279,8 +279,10 @@ Since 2026-12-09 no node that feeds Swarm may be stopped (owner's rule), so the 
   slot count and slots in key order) and `code.bin` (per new code hash its code) for the
   storage tries and code of a later base.
 - **Resumable.** Checkpointed after every page, files cut back to the checkpoint on a
-  resume; a run stops after `--hours` (8) and the next goes on; when every account is
-  listed they are sorted by key into the dump file `state1-build` reads.
+  resume; a run stops after `--hours` (at most 8, the default) and the next goes on. When
+  every account is listed, the next run sorts them by key into the dump file
+  `state1-build` reads: a step of its own, about an hour for mainnet. A finished dump
+  whose dump file is missing or another's is sorted again.
 - **Checked on 2026-12-09** on mainnet block 26,592,312: a three-minute step listed 16,384
   accounts, 933 contracts with 77 M slots and 1,495 codes (130 k slots/s, under 1 GB of
   memory), and all 1,911 checked accounts (every contract, every 50th other) matched

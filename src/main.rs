@@ -184,7 +184,8 @@ enum Command {
         /// The account dump file (`state1-dump`'s format); its state goes to <out>.state.json.
         #[arg(long)]
         out: std::path::PathBuf,
-        /// The longest a run goes on before it stops at a checkpoint.
+        /// The longest a run lists before it stops at a checkpoint, at most 8. Once every
+        /// account is listed, the next run sorts them (about an hour for mainnet).
         #[arg(long, default_value_t = 8.0)]
         hours: f64,
     },

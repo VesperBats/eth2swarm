@@ -401,9 +401,11 @@ pub async fn run(
             // A test may start a new dump elsewhere than at the first address: a sample.
             let sample_from: Option<Address> = match std::env::var("ETH2SWARM_ERIGON_FROM") {
                 Ok(a) => {
-                    let a = a.parse().context("ETH2SWARM_ERIGON_FROM")?;
-                    eprintln!("state1-dump-erigon: a sample from {a}, not a dump of the state");
-                    Some(a)
+                    let a: Address = a.parse().context("ETH2SWARM_ERIGON_FROM")?;
+                    (a != Address::ZERO).then(|| {
+                        eprintln!("state1-dump-erigon: a sample from {a}, not a dump of the state");
+                        a
+                    })
                 }
                 Err(_) => None,
             };
@@ -418,7 +420,7 @@ pub async fn run(
                 next_hash: next.hash,
                 block_hash: header.hash,
                 txs,
-                sample_from: sample_from.filter(|a| *a != Address::ZERO),
+                sample_from,
                 next: Some(sample_from.unwrap_or(Address::ZERO)),
                 accounts: 0,
                 contracts: 0,
@@ -442,7 +444,7 @@ pub async fn run(
     if state.done {
         // Finished: the dump file is written again if it is missing or another's.
         let root = state.sample_from.is_none().then_some(state.state_root);
-        let written = DumpState::load(out)?.is_some_and(|d| {
+        let written = DumpState::load(out).ok().flatten().is_some_and(|d| {
             d.done
                 && d.block == state.block
                 && d.root == root
@@ -460,15 +462,10 @@ pub async fn run(
             std::fs::remove_dir_all(&spill)?;
         }
         list(provider, work, &mut state, stop).await?;
-        if state.next.is_some() {
-            return Ok(state);
+        if state.next.is_none() {
+            // The sort (about an hour for mainnet) is a step of its own.
+            eprintln!("state1-dump-erigon: every account is listed; run again to sort them");
         }
-    }
-    // The sort of mainnet's accounts takes about an hour: it starts in a step with two left.
-    if stop.saturating_duration_since(Instant::now()) < Duration::from_secs(2 * 3600)
-        && hours >= 2.0
-    {
-        eprintln!("state1-dump-erigon: every account is listed; run again to sort them");
         return Ok(state);
     }
     sort_accounts(work, out, &state)?;
