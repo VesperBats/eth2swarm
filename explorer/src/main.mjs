@@ -710,14 +710,23 @@ async function connectWallet() {
   }
   if (!found.length) {
     // A phone's browser has no wallet extension: the wallet app's own browser has one.
-    const mm = metamaskLink(location);
+    // Freedom's origin (a virtual one on Android) is no address for another app: there
+    // its own wallet is the way, switched off (its provider answers 4900) or not set up.
     f.walletMsg.textContent = '';
+    if (isFreedom(window.swarm)) {
+      f.walletMsg.textContent = 'No wallet answered: switch on Freedom Browser\'s wallet (Identity & Wallet), then Connect a wallet again.';
+      return;
+    }
+    const mm = metamaskLink(location);
+    const app = (open) => (mm ? [h('a', { href: mm }, `${open} the explorer in the MetaMask app`), ', then Settings and Connect a wallet there (choose an RPC or node of your own there again)']
+      : [`${open} the explorer in your wallet app's browser`]);
+    // A phone or tablet that asks for the desktop site looks like a desktop
+    // (isMobile): there the desktop advice comes first, and the app's after it.
     if (isMobile(navigator)) {
       f.walletMsg.append('No wallet in this browser: on a phone or tablet, a wallet works inside its own app. ',
-        ...(mm ? [h('a', { href: mm }, 'Open the explorer in the MetaMask app'), ', then Settings and Connect a wallet there (choose an RPC or node of your own there again); or open it in Freedom Browser with its wallet on.']
-          : ['Open the explorer in your wallet app\'s browser, or in Freedom Browser with its wallet on.']));
+        ...app('Open'), '; or open it in Freedom Browser with its wallet on.');
     } else {
-      f.walletMsg.textContent = 'No browser wallet found on this page: install MetaMask or Rabby, or open the explorer in Freedom Browser with its wallet on.';
+      f.walletMsg.append('No browser wallet found on this page: install MetaMask or Rabby, or open the explorer in Freedom Browser with its wallet on. On a phone or tablet, ', ...app('open'), '.');
     }
     return;
   }
