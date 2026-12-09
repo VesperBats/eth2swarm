@@ -265,7 +265,9 @@ Since 2026-12-09 no node that feeds Swarm may be stopped (owner's rule), so the 
 
 - **Only paged requests.** `debug_accountRange` in pages of 8,192 accounts with storage and
   code left out; `debug_storageRangeAt` in pages of 8,192 slots, at the state before block
-  `S + 1`'s first transaction; `eth_getCode` once per new code hash, checked against it. A
+  `S + 1`'s first transaction, except for the two system contracts a block's start writes
+  (EIP-4788, EIP-2935), whose slots there already hold `S + 1`'s writes: theirs are read
+  after `S`'s last transaction; `eth_getCode` once per new code hash, checked against it. A
   single request with a contract's whole storage inline (XEN) made that Erigon grow to
   48 GB and be OOM-killed on 2026-12-09.
 - **Storage roots rebuilt.** With the storage left out, Erigon reports every storage root

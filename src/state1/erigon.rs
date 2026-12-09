@@ -54,6 +54,16 @@ const CONCURRENCY: usize = 4;
 const SLOTS_IN_MEMORY: usize = 4 << 20;
 /// Accounts sorted in memory per run when the dump file is made.
 const ACCOUNTS_PER_RUN: usize = 16 << 20;
+/// The system contracts a block's start writes (EIP-4788 beacon roots, EIP-2935 block
+/// hashes): before block + 1's first transaction they already hold its writes, so their
+/// storage is read after `block`'s last transaction. (The ones a block's end writes,
+/// EIP-7002 and EIP-7251, are read before block + 1's first, like every other.) Checked
+/// against geth's `eth_getProof` on 2026-12-09.
+pub const START_OF_BLOCK: [Address; 2] = [
+    alloy::primitives::address!("0x000F3df6D732807Ef1319fB7B8bB8522d0Beac02"),
+    alloy::primitives::address!("0x0000F90827F1C53a10cb7A02335B175320002935"),
+];
+
 /// One account of `accounts.unsorted`.
 const ACCOUNT_LEN: usize = 32 + 8 + 32 + 32 + 32;
 /// One slot in a sort run: hashed key ‖ u8 length ‖ value padded to 32 bytes.
@@ -65,8 +75,12 @@ pub struct ErigonState {
     /// The block's state root, from its verified header.
     pub state_root: B256,
     /// The hash of block + 1: the storage of `block` is the one before its first
-    /// transaction.
+    /// transaction, except for [`START_OF_BLOCK`]'s.
     pub next_hash: B256,
+    /// The block's own hash and transaction count: the state after its last transaction,
+    /// where [`START_OF_BLOCK`]'s storage is read.
+    pub block_hash: B256,
+    pub txs: u64,
     /// The address to list from; `None` once every account is listed.
     pub next: Option<Address>,
     pub accounts: u64,
@@ -142,11 +156,11 @@ async fn call(provider: &impl Provider, method: &'static str, params: Value) -> 
     unreachable!()
 }
 
-/// The storage of `address` before the first transaction of the block `next_hash`, its
-/// root rebuilt from its slots.
+/// The storage of `address` before transaction `tx` of the block `at`, its root rebuilt
+/// from its slots.
 async fn storage(
     provider: &impl Provider,
-    next_hash: B256,
+    (at, tx): (B256, u64),
     address: Address,
     spill: &Path,
 ) -> Result<Storage> {
@@ -158,7 +172,7 @@ async fn storage(
         let r = call(
             provider,
             "debug_storageRangeAt",
-            serde_json::json!([next_hash, 0, address, start, SLOTS_PAGE]),
+            serde_json::json!([at, tx, address, start, SLOTS_PAGE]),
         )
         .await?;
         let map = r["storage"]
@@ -198,7 +212,11 @@ async fn storage(
         }
         match r["nextKey"].as_str() {
             None => break,
-            Some(k) => start = k.parse().context("nextKey")?,
+            Some(k) => {
+                let k: B256 = k.parse().context("nextKey")?;
+                ensure!(k > start, "storage of {address}: nextKey {k} after {start}");
+                start = k;
+            }
         }
     }
     let unpad = |p: &[u8; 33]| p[33 - p[0] as usize..].to_vec();
@@ -373,6 +391,7 @@ pub async fn run(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let header = crate::chain::fetch_verified_block(provider, block).await?;
             let next = crate::chain::fetch_verified_block(provider, block + 1).await?;
+            let txs = header.body.transactions.len() as u64;
             ensure!(
                 next.header.parent_hash == header.hash,
                 "block {} does not follow block {block}",
@@ -382,7 +401,14 @@ pub async fn run(
                 block,
                 state_root: header.header.state_root,
                 next_hash: next.hash,
-                next: Some(Address::ZERO),
+                block_hash: header.hash,
+                txs,
+                // A test may start a new dump elsewhere than at the first address; such a
+                // dump is a sample, which the build refuses (its root check).
+                next: Some(match std::env::var("ETH2SWARM_ERIGON_FROM") {
+                    Ok(a) => a.parse().context("ETH2SWARM_ERIGON_FROM")?,
+                    Err(_) => Address::ZERO,
+                }),
                 accounts: 0,
                 contracts: 0,
                 slots: 0,
@@ -397,15 +423,29 @@ pub async fn run(
         }
         Err(e) => return Err(e.into()),
     };
+    ensure!(
+        hours.is_finite() && hours > 0.0 && hours <= 24.0,
+        "--hours {hours}: a step of more than 0 and at most 24 hours"
+    );
+    let stop = Instant::now() + Duration::from_secs_f64(hours * 3600.0);
     if state.done {
-        return Ok(state);
+        // Finished: the dump file is written again if it is missing or another's.
+        let written = DumpState::load(out)?.is_some_and(|d| {
+            d.done && d.root == Some(state.state_root) && d.accounts == state.accounts
+        });
+        if written {
+            return Ok(state);
+        }
     }
     if state.next.is_some() {
-        let stop = Instant::now() + Duration::from_secs_f64(hours * 3600.0);
         list(provider, work, &mut state, stop).await?;
         if state.next.is_some() {
             return Ok(state);
         }
+    }
+    if Instant::now() >= stop {
+        eprintln!("state1-dump-erigon: every account is listed; run again to sort them");
+        return Ok(state);
     }
     sort_accounts(work, out, &state)?;
     state.done = true;
@@ -427,8 +467,12 @@ async fn list(
     };
     let mut seen = code_hashes(&work.join("code.bin"), state.code_len)?;
     let block = format!("{:#x}", state.block);
-    let next_hash = state.next_hash;
+    let (next_hash, block_at) = ((state.next_hash, 0), (state.block_hash, state.txs));
+    // A resume reads its page again from the start: what a stopped one spilled is waste.
     let spill_dir = work.join("spill");
+    if spill_dir.exists() {
+        std::fs::remove_dir_all(&spill_dir)?;
+    }
     std::fs::create_dir_all(&spill_dir)?;
     let (mut since, mut at) = (0u64, Instant::now());
     while let Some(from) = state.next {
@@ -480,18 +524,24 @@ async fn list(
             .filter(|(_, a)| a.code_hash != EMPTY_CODE)
             .map(|(i, a)| (i, a.address))
             .collect();
-        let read: Vec<(usize, Storage)> = futures::stream::iter(contracts)
-            .map(|(i, addr)| {
-                let spill = spill_dir.join(format!("{addr}"));
-                async move {
-                    Ok::<_, anyhow::Error>((i, storage(provider, next_hash, addr, &spill).await?))
-                }
-            })
-            .buffered(CONCURRENCY)
-            .try_collect()
-            .await?;
+        // Each contract's storage is written as it comes, in address order, so a page holds
+        // at most CONCURRENCY contracts in memory.
+        let mut read =
+            futures::stream::iter(contracts)
+                .map(|(i, addr)| {
+                    let spill = spill_dir.join(format!("{addr}"));
+                    let at = if START_OF_BLOCK.contains(&addr) {
+                        block_at
+                    } else {
+                        next_hash
+                    };
+                    async move {
+                        Ok::<_, anyhow::Error>((i, storage(provider, at, addr, &spill).await?))
+                    }
+                })
+                .buffered(CONCURRENCY);
         let mut roots = vec![EMPTY_ROOT; page.len()];
-        for (i, s) in read {
+        while let Some((i, s)) = read.try_next().await? {
             roots[i] = s.root;
             let n = match &s.slots {
                 Slots::Memory(v) => v.len() as u64,
@@ -565,12 +615,15 @@ async fn list(
             None | Some("") => None,
             Some(n) => Some(next_address(n)?),
         };
-        if let (Some(n), Some(last)) = (state.next, page.last()) {
-            ensure!(
-                n > last.address,
-                "the next page starts at {n}, after {}",
-                last.address
-            );
+        if let Some(n) = state.next {
+            ensure!(n > from, "the page from {from} names {n} next");
+            if let Some(last) = page.last() {
+                ensure!(
+                    n > last.address,
+                    "the next page starts at {n}, after {}",
+                    last.address
+                );
+            }
         }
         // Checkpoint: the files, then the state that names their lengths.
         for f in [&mut files.accounts, &mut files.storage, &mut files.code] {
@@ -627,6 +680,9 @@ fn base64_decode(s: &str) -> Result<Vec<u8>> {
 /// Sorts `accounts.unsorted` by key into the dump file `out` ([`super::dump`]'s format),
 /// with its state of `state_root`. Started over if a run of it stopped.
 fn sort_accounts(work: &Path, out: &Path, state: &ErigonState) -> Result<()> {
+    if state.accounts == 0 {
+        bail!("no account listed");
+    }
     let unsorted = work.join("accounts.unsorted");
     let mut r = BufReader::with_capacity(1 << 20, File::open(&unsorted)?).take(state.accounts_len);
     let mut runs = Vec::new();
@@ -688,9 +744,6 @@ fn sort_accounts(work: &Path, out: &Path, state: &ErigonState) -> Result<()> {
     std::fs::remove_file(&sorted)?;
     dump.done = true;
     dump.save_for(out)?;
-    if dump.accounts == 0 {
-        bail!("no account listed");
-    }
     Ok(())
 }
 
