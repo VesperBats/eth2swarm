@@ -7,14 +7,14 @@ per-slice averages for three entry encodings:
   E1 block-level: varint(block delta) | roles u8 | varint(count)
   E2 block-level: varint(block delta) | roles u8
   E3 log-level:   varint(block delta) | varint(log index delta) | roles u8
-Records: fp (8) | varint(n<<1|spill) | entries, spilled above SPILL bytes (default 256) into a file of
+Records: fp (8) | varint(n<<1|spill) | entries, spilled above SPILL bytes (default 1024) into a file of
 4096-byte pages (6-byte page header); buckets B = ceil(record bytes / 2816).
 """
 import gzip, math, sys
 from collections import defaultdict
 
 D, W = sys.argv[1], sys.argv[2]
-SPILL = int(__import__("os").environ.get("SPILL", "256"))
+SPILL = int(__import__("os").environ.get("SPILL", "1024"))
 FP = int(sys.argv[3]) if sys.argv[3].isdigit() else 8
 specs = sys.argv[4:] if sys.argv[3].isdigit() else sys.argv[3:]
 
@@ -27,8 +27,9 @@ def vl(x):
     return n
 
 
-def file_chunks(nbytes):
-    pages = max(1, math.ceil(nbytes / 4090))
+def file_chunks(entry_bytes):
+    # a page holds 4090 bytes of entries after its 6-byte header (count u16, first_block u32)
+    pages = max(1, math.ceil(entry_bytes / 4090))
     c, level = pages, pages
     while level > 1:
         level = math.ceil(level / 128)
@@ -58,7 +59,8 @@ with gzip.open(f"{D}/{W}.logs.gz", "rt") as f:
                 e[0] |= r
                 e[1] += 1
                 e[2].append((li, r))
-nblocks = max(blocks) + 1 if blocks else 0
+with open(f"{D}/{W}.blocks") as bf:
+    nblocks = sum(1 for _ in bf)  # every block of the window, with logs or not
 pairs = sum(len(v) for v in blocks.values())
 logent = sum(len(e[2]) for v in blocks.values() for e in v.values())
 print(f"window {W}: {nblocks} blocks, {nlogs/nblocks:.1f} logs/block, "
@@ -102,7 +104,7 @@ for spec in specs:
                 if eb > SPILL:
                     spilled += 1
                     inline += FP + vl(n << 1 | 1) + 32
-                    spill_chunks += file_chunks(eb + 6 * math.ceil(eb / 4090))
+                    spill_chunks += file_chunks(eb)
                 else:
                     inline += FP + vl(n << 1) + eb
             B = max(1, math.ceil(inline / 2816))

@@ -94,7 +94,7 @@ block. *Measured* over the 16,384 tip blocks, a block has 820 logs, 3,078 key oc
 them and 936 distinct keys, so per log takes about 2.8 times the chunks of per block in a
 16,384-block slice (*Measurements*, E3 against E2).
 
-**No log count.** A count of the block's logs per entry (E1) costs 26 % more chunks in a
+**No log count.** A count of the block's logs per entry (E1) costs 27 % more chunks in a
 16,384-block slice and would serve no check: a page is bounded by blocks and by the decoded
 size of their receipts, which blocks1's header record states before the file is read, and
 the descriptor's totals are recounted from receipts without it. *Options*, A.
@@ -380,11 +380,14 @@ a client can check, from the cheapest to the strongest:
    | 22 M (March 2025) | 45 % | 12 % | 3.2 % |
    | 26.6 M (today) | 70 % | 40 % | 22 % |
 
-   So a client can prove the absence of a key from a range by reading about 0.2–0.5 chunks
-   a block before 2023, about 0.8 in early 2025, and about 4 chunks a block today (0.17 for
-   headers plus 40 % of the blocks' 10-chunk receipts; 2.4 for a two-key filter). A day of
-   today's blocks then costs about 30,000 chunks for one key, 17,000 for two: affordable for
-   a range the user cares about, not for a whole history. It also checks the index: a block
+   The two-key column holds only when both keys are absent from the block. In the usual
+   filter, an address with a common event (`Transfer`), the event's signature is in nearly
+   every block and only the address can rule a block out: the one-key column applies. So a
+   client can prove the absence of such a filter's logs from a range by reading about
+   0.2–0.5 chunks a block before 2023, about 0.8 in early 2025, and about 4 chunks a block
+   today (0.17 for headers plus 40 % of the blocks' 10-chunk receipts; about 2.4 only when
+   two rare keys are both missing). A day of today's blocks then costs about 30,000 chunks:
+   affordable for a range the user cares about, not for a whole history. It also checks the index: a block
    that the bloom cannot rule out and whose receipts show a match the index did not name is
    evidence (item 4).
 3. **Counts.** A descriptor's `keys`, `entries` and `logs` can be recounted by anyone with
@@ -497,7 +500,9 @@ logs1 backfill is put to the owner, as addr1's is.
 
 As addr1's (*Lifetime*): a lower slice `(L, i)` stays in the cover for `2^L` blocks after it
 is written, plus the grace period of 7 days (addr1's), which covers the importer being
-stopped or behind, a long deferred merge and a backfill. Top-level slices, the origin and
+stopped or behind, a long deferred merge and a backfill. A slice of levels 0 to 4 stays named
+until the next head, about an epoch (32 blocks) later, so it lives max(2^L, one epoch) plus
+the grace period; the grace period absorbs the difference. Top-level slices, the origin and
 the anchors are permanent. Records go to batches by lifetime:
 
 | Records | Lifetime when written | Batches |
@@ -560,7 +565,10 @@ day.
 every block, the lean receipts (blocks1's encoding) compressed with `zstd -3` for every
 fourth block, and the header's `logsBloom`. `scripts/logs1-analyze.py` models the slices:
 exact record and spill bytes, buckets as `⌈record bytes / 2816⌉`, paged buckets not
-modelled, one descriptor per slice. `scripts/logs1-blocks.py` summarizes the blocks.
+modelled, one descriptor per slice, the spill threshold `SPILL` (default 1024 bytes).
+`scripts/logs1-blocks.py` summarizes the blocks. Erigon 3 drops the post-state root of
+receipts before Byzantium; the windows from 0.5 M to 3.5 M were measured without it, and
+with 33 bytes more per receipt they stay at one chunk a block (the script now counts them).
 
 **Sampled:** the 16,384 blocks 26,574,848 to 26,591,231 (the tip, 2026-12-08/09); 1,024
 blocks at 4.4 M, 10 M, 16 M and 22 M; 128 blocks at every million from 0.5 M to 26.5 M.
@@ -641,7 +649,7 @@ slices are denser; an assumption, on the high side for level 22.
 
 | | Chunks | Notes |
 |---|---|---|
-| **Written per block** | **≈ 16.2** | per finalized epoch (*Measurements*) |
+| **Written per block** | **≈ 16.1** | per finalized epoch (*Measurements*) |
 | of which levels 0–15 and heads (rolling) | ≈ 10.9 | short group 8.9, long group 2.0 |
 | of which levels 16–21 (lower batches) | ≈ 3.9 | |
 | of which permanent | ≈ 1.3 | stamped once the top slice is written, every 1.6 years |
@@ -711,7 +719,7 @@ In round trips to Swarm, a Bee node's retrieval of one or more chunks in paralle
 
 | | Option | Chunks | Reads | Verdict |
 |---|---|---|---|---|
-| A | **Entry:** per block (E2, proposed) / with a log count (E1) / per log (E3) | E1 +26 %, E3 about 2.8 × E2 (16,384-block slices) | E3 names the log, which saves no read: the receipts are read anyway. E1's count serves no bound or check of this design | E2 |
+| A | **Entry:** per block (E2, proposed) / with a log count (E1) / per log (E3) | E1 +27 %, E3 about 2.8 × E2 (16,384-block slices) | E3 names the log, which saves no read: the receipts are read anyway. E1's count serves no bound or check of this design | E2 |
 | B | **Updates:** per finalized epoch (proposed) / a head and slices per block | per block: about +9 a block written (24.0 + 1 against 16.1), all on rolling batches | none for a reader, which asks for the newest finalized block's head either way | per epoch |
 | C | **Unit:** 1 block (proposed) / 64 blocks, as addr1 | 64: no slices below 64 blocks, saving most of levels 0–5 | the index stops at the last 64-block boundary below `F` (13–32 minutes behind); the reader covers up to 63 more blocks from blocks1's receipts (about 640 chunks) | 1 block |
 | D | **Spill threshold** 256 / 1024 (proposed) | 1024: −27 % for long slices | none, if paging stays rare | 1024, after the builder measures paging |

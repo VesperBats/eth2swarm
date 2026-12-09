@@ -93,7 +93,8 @@ owned by the publisher's key (the explorer's key for the first publisher).
 | Bootstrap | `eth:<chain>:lc1:bootstrap:<p>` | 20 | `LightClientBootstrap` for the finalized header inside `summaries:<p>` | once, with `summaries:<p>` |
 
 Kinds share the byte space of the other datasets: block store 1–3, addr1 4–6 (7 and 8
-reserved by addr1's tip-index design), tx1 and blocks1 below 16, state1 21–26, and
+reserved by addr1's tip-index design), tx1 and blocks1 below 16, state1 21–26 (and 30,
+designed for state1-versions), and
 blocks1's tip record 27 and its records with codecs 28 and 29. Kind 31 is lc1's postage record ([lc1-postage.md](lc1-postage.md)); 32 and 33 are reserved by the log index's design ([log-index.md](log-index.md)).
 
 **Changes from the plan's table.** The plan names finality and summaries records by slot.

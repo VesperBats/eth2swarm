@@ -100,6 +100,10 @@ for spec in sys.argv[3:]:
                                           rlp_bytes(hb(lg["data"]))]))
                 st = r.get("root") or r.get("status") or "0x0"
                 stb = hb(st) if len(st) == 66 else rlp_len(int(st, 16))
+                if n < 4_370_000 and "root" not in r:
+                    # Erigon 3 drops the pre-Byzantium post-state root, which blocks1 keeps:
+                    # count 32 bytes in its place, so the size is blocks1's
+                    stb = bytes(32)
                 lean.append(rlp_list([rlp_int(int(r.get("type", "0x0"), 16)), rlp_bytes(stb),
                                       rlp_int(int(r["cumulativeGasUsed"], 16)), rlp_list(logs)]))
             leanb = rlp_list(lean)
