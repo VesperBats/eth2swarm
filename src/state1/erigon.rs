@@ -47,7 +47,7 @@ use super::dump::DumpState;
 /// Accounts per `debug_accountRange` (Erigon's own cap is 8192).
 pub const ACCOUNTS_PAGE: u64 = 8192;
 /// Slots per `debug_storageRangeAt`.
-pub const SLOTS_PAGE: u64 = 1024;
+pub const SLOTS_PAGE: u64 = 8192;
 /// Contracts read at once.
 const CONCURRENCY: usize = 4;
 /// Slots of one contract held in memory before they are sorted on disk.
@@ -153,6 +153,7 @@ async fn storage(
     let mut slots: Vec<(B256, [u8; 33])> = Vec::new();
     let mut runs: Vec<PathBuf> = Vec::new();
     let mut start = B256::ZERO;
+    let mut pages = 0u64;
     loop {
         let r = call(
             provider,
@@ -184,6 +185,13 @@ async fn storage(
             padded[0] = t.len() as u8;
             padded[33 - t.len()..].copy_from_slice(&t);
             slots.push((hashed, padded));
+        }
+        pages += 1;
+        if pages % 100 == 0 {
+            eprintln!(
+                "state1-dump-erigon: {address}: {} pages of slots so far",
+                pages
+            );
         }
         if slots.len() >= SLOTS_IN_MEMORY {
             runs.push(spill_run(spill, runs.len(), &mut slots)?);
