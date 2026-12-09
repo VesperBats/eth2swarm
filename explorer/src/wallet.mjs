@@ -104,6 +104,25 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
 }
 
 /**
+ * A link that opens this page in the MetaMask app's own browser, which has the wallet that
+ * a phone's Chrome, Firefox or Safari lacks (MetaMask's deeplink `link.metamask.io/dapp/`;
+ * without the app installed it leads to the app's download page). Only for a page served
+ * over https from a host of its own: the app's browser cannot reach this machine, and a
+ * Bee node's `/bzz/` origin gets no wallet (sharedOrigin). The route after `#` is left
+ * out, as the deeplink is not documented to keep it: the page opens at its start.
+ */
+export function metamaskLink(loc) {
+  if (loc?.protocol !== 'https:' || !loc.host) return null;
+  return `https://link.metamask.io/dapp/${loc.host}${loc.pathname ?? '/'}`;
+}
+
+/** Whether `nav` is a phone's or tablet's browser, where wallets come as apps, not extensions. */
+export function isMobile(nav) {
+  if (typeof nav?.userAgentData?.mobile === 'boolean') return nav.userAgentData.mobile;
+  return /Android|iPhone|iPad|iPod|Mobile/.test(String(nav?.userAgent ?? ''));
+}
+
+/**
  * Whether a wallet event changes what the app is connected to: `chainChanged` to another
  * chain than Gnosis (a hex string in either case, or a number from older wallets), or `accountsChanged` to
  * another first account than `account` (lowercase). The app's own switch to Gnosis is none.

@@ -15,7 +15,7 @@ import { h, clear, labelCells } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
-import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
+import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH, shownAsData } from './format.mjs';
 
 const app = {
@@ -709,7 +709,16 @@ async function connectWallet() {
     return void drawFunding();
   }
   if (!found.length) {
-    f.walletMsg.textContent = 'No browser wallet found on this page: install MetaMask or Rabby, or open the explorer in Freedom Browser with its wallet on.';
+    // A phone's browser has no wallet extension: the wallet app's own browser has one.
+    const mm = metamaskLink(location);
+    f.walletMsg.textContent = '';
+    if (isMobile(navigator)) {
+      f.walletMsg.append('No wallet in this browser: on a phone, a wallet works inside its own app. ',
+        ...(mm ? [h('a', { href: mm, rel: 'noopener' }, 'Open the explorer in the MetaMask app'), ', then Settings and Connect a wallet there; or open it in Freedom Browser with its wallet on.']
+          : ['Open the explorer in your wallet app\'s browser, or in Freedom Browser with its wallet on.']));
+    } else {
+      f.walletMsg.textContent = 'No browser wallet found on this page: install MetaMask or Rabby, or open the explorer in Freedom Browser with its wallet on.';
+    }
     return;
   }
   if (found.length > 1) {
