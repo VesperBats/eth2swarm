@@ -160,7 +160,8 @@ impl BeaconApi {
         let resp = self.get(&path, SSZ).await?;
         let json = !content_type(&resp).starts_with(SSZ);
         // JSON is some 2.2 times the SSZ.
-        let cap = (OBJECT_MAX + 12) * count as usize * if json { 3 } else { 1 };
+        // One more than asked is an answer `asked` takes.
+        let cap = (OBJECT_MAX + 12) * (count as usize + 1) * if json { 3 } else { 1 };
         let body = read_capped(resp, cap)
             .await
             .with_context(|| format!("GET {path}"))?;
