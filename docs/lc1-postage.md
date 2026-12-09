@@ -179,6 +179,34 @@ The owner's own nodes, no public RPC:
   anchor is recent, the publisher goes forward from there, and a Caplin restart in the
   middle of a period leaves that period's update to what it saw after the restart.
 
+## Anchor age
+
+Gnosis's weak-subjectivity bound is three periods, some 34 hours: a strict light client
+refuses a release's anchor a day and a half after it is cut. The explorer's Gnosis client
+takes a bound of 135 periods instead, about 64 days (the owner, 2026-12-09: the postage
+proofs serve a demo of at most two months; `GNOSIS_DEMO_BOUND` in the worker): it starts
+from the release's anchor and walks every period update since, each checked against the
+committee before it. Past 135 periods the settings say the release is too old for the demo.
+
+What that gives up: a forged chain of updates from an old committee needs two thirds of
+that committee's keys (from validators that have exited) and the publisher's key too, since
+every record is checked as the lc1 owner's SOC. So the reader trusts the publisher not to
+collude with holders of old committee keys, for committees up to 64 days old; nobody can do
+that for the Ethereum mainnet client, whose bound stays.
+
+What it costs: a first visit reads every update since the anchor, about two a day of age, one
+file of some 27 KB each (with its SOC): two months are about 128 updates, 3.4 MB. Over an HTTP
+node that is some seconds. In Freedom Browser, not connected, a site may read 512 KiB a
+minute (`FREEDOM_BUDGET`), 19 updates: the walk then takes about 7 minutes, during which the
+worker's one queue holds every other page's reads too (connected, 5 MiB a minute, about
+one). The walk stores its progress every 8 updates, so a failed or interrupted one resumes,
+and a returning visit reads only what is new. It runs when the settings open, with a
+spinner. Possible later steps, not built: the walk's reads at a lower queue priority than a
+page's, a progress line, and fetching the updates ahead in parallel on an HTTP node.
+
+It needs every `update:<p>` since the anchor. The publisher writes them in order, so a miss
+means it is behind or the node could not retrieve one; another node or a later try gets past.
+
 ## Running it
 
 1. Anchor: the newest finalized root of the Gnosis beacon node
@@ -223,9 +251,7 @@ uploaded later on it.
 2. The app (done in this change): a second light client (chain 100) in the worker beside
    mainnet's, its anchor in the release (`funding.proof`), and the funding table's figures
    from the newest postage record, with an RPC kept as an option the visitor turns on.
-3. Gnosis's weak-subjectivity bound is three periods, some 34 hours: a release's anchor is
-   too old for a strict light client a day and a half after it is cut. What the app does
-   then is the owner's decision (open, 2026-12-09).
+3. Gnosis's weak-subjectivity bound: decided, see *Anchor age*.
 
 ## Tested
 

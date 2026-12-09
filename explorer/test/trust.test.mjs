@@ -133,6 +133,45 @@ test('with `walked`, the state after the period walk is stored and resumed from,
   t.dispose();
 });
 
+test('a bound handed to the Trust reaches the sync', async () => {
+  const late = now + 14 * 8192 * 12;
+  const strict = new Trust(e2s, source([]), { chainId: 1, owner, anchor, store: memoryStore() });
+  await assert.rejects(strict.refresh(late), /weak-subjectivity/);
+  strict.dispose();
+  const open = new Trust(e2s, source([]), { chainId: 1, owner, anchor, store: memoryStore(), bound: Infinity });
+  await assert.rejects(open.refresh(late), (e) => e.name === 'Missing' && /did not return update:1927/.test(e.message));
+  open.dispose();
+});
+
+test('a walk that fails part way leaves its progress in the store, and the next visit resumes there', async () => {
+  const store = memoryStore();
+  const broken = source([]);
+  const failAt = address(KIND.update, 1926);
+  const failing = { ...broken, chunk: async (a) => { if (hex(a) === failAt) throw new Error('node down'); return broken.chunk(a); } };
+  const first = new Trust(e2s, failing, { chainId: 1, owner, anchor, store, walked: true, saveEvery: 1 });
+  await assert.rejects(first.refresh(now), /node down/);
+  first.dispose();
+  const kept = await store.get(trustKey(1, owner));
+  assert.equal(kept.anchor, `${anchor.period}:${anchor.root}`);
+  const c = e2s.restore(1, kept.saved);
+  assert.equal(c.state().period, 1925, 'the state after update:1925');
+  c.drop();
+  const drop = [address(KIND.bootstrap, 1925), address(KIND.update, 1925)];
+  const t = new Trust(e2s, source([], drop), { chainId: 1, owner, anchor, store, walked: true });
+  const r = await t.refresh(now);
+  assert.equal(r.from, 'saved');
+  assert.equal(r.state.finalizedRoot, ROOT_1927);
+  t.dispose();
+  // Without `walked`, or on a session anchor, nothing is stored during the walk.
+  for (const o of [{}, { walked: true, sessionAnchor: true }]) {
+    const s2 = memoryStore();
+    const x = new Trust(e2s, failing, { chainId: 1, owner, anchor, store: s2, saveEvery: 1, ...o });
+    await assert.rejects(x.refresh(now), /node down/);
+    x.dispose();
+    assert.equal(await s2.get(trustKey(1, owner)), undefined);
+  }
+});
+
 test('a session anchor neither uses nor writes the store', async () => {
   const store = memoryStore();
   const first = new Trust(e2s, source([]), { chainId: 1, owner, anchor, store });

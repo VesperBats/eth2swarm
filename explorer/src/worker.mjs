@@ -212,6 +212,10 @@ function newTrust(anchor, sessionAnchor) {
 
 // Gnosis Chain, whose PostageStamp the postage records prove.
 const GNOSIS = 100;
+// The Gnosis client's weak-subjectivity bound, in periods of 11.4 h: the demo's two months
+// and a few days (the owner, 2026-12-09: "it needs to work at most 2 months"), instead of
+// the chain's three (docs/lc1-postage.md, *Anchor age*). Past it the release says so.
+const GNOSIS_DEMO_BOUND = 135;
 
 const ops = {
   async init({ config, node, shared }) {
@@ -367,14 +371,19 @@ const ops = {
     const funding = state.config.funding;
     const p = funding?.proof;
     if (!p) throw new Error('this release publishes no postage proofs');
-    if (!state.gnosis || state.gnosis.owner !== p.owner) {
+    if (!state.gnosis || state.gnosis.owner !== p.owner || state.gnosis.anchor.period !== p.anchor.period || state.gnosis.anchor.root !== p.anchor.root) {
       state.gnosis?.dispose();
-      state.gnosis = new Trust(state.e2s, state.source, { chainId: GNOSIS, owner: p.owner, anchor: p.anchor, store: state.store, walked: true });
+      state.gnosis = new Trust(state.e2s, state.source, { chainId: GNOSIS, owner: p.owner, anchor: p.anchor, store: state.store, walked: true, bound: GNOSIS_DEMO_BOUND });
     }
     const g = state.gnosis;
     if (g.src !== state.source) g.setSource(state.source);
     const now = Date.now() / 1000;
-    await g.refresh(now);
+    try {
+      await g.refresh(now);
+    } catch (e) {
+      if (e?.name !== 'Stale') throw e;
+      throw Object.assign(new Error(`this release's Gnosis anchor is older than the demo's two months (${e.message}): a newer release of the explorer is needed`), { name: 'Stale' });
+    }
     const r = await postage(state.e2s, state.source, g.synced, { chainId: GNOSIS, owner: p.owner, now, batches: funding.batches.map((b) => b.id), interval: p.interval });
     if (!r) throw new Error('no postage record of the last hours verifies: the Gnosis publisher is behind');
     return r;

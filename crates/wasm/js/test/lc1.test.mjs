@@ -192,12 +192,35 @@ test('the head: the newest optimistic record that verifies, over missing and mis
 test('an anchor past the weak-subjectivity bound is refused, and so is a clock that is not one', async () => {
   const late = opts.now + 14 * 8192 * 12;
   await assert.rejects(sync(e2s, source(), { ...opts, now: late }), Stale);
+  // With no bound (the Gnosis demo client) the anchor is used and the walk goes on: here
+  // to the first period update the fixture lacks.
+  await assert.rejects(sync(e2s, source(), { ...opts, now: late, bound: Infinity }), Missing);
+  await assert.rejects(sync(e2s, source(), { ...opts, now: late, bound: 20 }), Missing);
   await assert.rejects(sync(e2s, source(), { ...opts, now: undefined }), TypeError);
   // An anchor whose period is not its block's: the age it was judged by would be wrong.
   await assert.rejects(
     sync(e2s, source(), { ...opts, anchor: { period: 1926, root: ROOT_1925 } }),
     /is for a block in period 1925/,
   );
+});
+
+test('a long walk hands its progress over as it goes', async () => {
+  const states = [];
+  const r = await sync(e2s, source(), { ...opts, onWalked: (b) => states.push(b), saveEvery: 1 });
+  r.client.drop();
+  assert.equal(states.length, 2, 'one state after each of the two period updates');
+  // Each restores, and a sync from the last one reads no update again.
+  const c = e2s.restore(1, states[1]);
+  assert.equal(c.state().period, 1926);
+  assert.equal(c.state().nextKnown, true);
+  c.drop();
+  const again = await sync(e2s, source({ drop: [address(KIND.update, 1925), address(KIND.update, 1926)] }), { ...opts, saved: states[1] });
+  assert.equal(again.from, 'saved');
+  assert.equal(again.behind, false);
+  assert.equal(again.state.finalizedRoot, ROOT_1927);
+  again.client.drop();
+  await assert.rejects(sync(e2s, source(), { ...opts, bound: NaN }), TypeError);
+  await assert.rejects(sync(e2s, source(), { ...opts, bound: -1 }), TypeError);
 });
 
 test('a file longer than an object of its kind is refused before it is fetched', () => {
