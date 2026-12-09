@@ -94,7 +94,7 @@ owned by the publisher's key (the explorer's key for the first publisher).
 
 Kinds share the byte space of the other datasets: block store 1–3, addr1 4–6 (7 and 8
 reserved by addr1's tip-index design), tx1 and blocks1 below 16, state1 21–26, and
-blocks1's tip record 27 and its records with codecs 28 and 29.
+blocks1's tip record 27 and its records with codecs 28 and 29. Kind 31 is lc1's postage record ([lc1-postage.md](lc1-postage.md)).
 
 **Changes from the plan's table.** The plan names finality and summaries records by slot.
 A finalized slot is not computable from the clock (finality can stall, and the checkpoint
@@ -277,7 +277,9 @@ Each step is a PR into the explorer's integration branch:
 
 1. The backfill's start: an anchor 16 periods before the run (proposed), not Altair.
 2. Gnosis: the same records with its parameters (16-slot epochs, Capella at period 1,267);
-   Myotis supports Gnosis's light client, but no Gnosis Lodestar source has been checked.
+   Myotis supports Gnosis's light client. Without a Lodestar source, a run publishes no
+   summaries records (`--lc1-no-summaries`), and postage records prove PostageStamp's
+   balances: [lc1-postage.md](lc1-postage.md).
 3. Gloas: its `BeaconState` is a progressive container (EIP-7688), so the branch of a
    Gloas state does not follow from field index 27 and a depth. The summaries record of a
    Gloas state needs its generalized index specified first; until then the publisher
