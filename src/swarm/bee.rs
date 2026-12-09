@@ -78,6 +78,9 @@ pub struct BatchInfo {
     /// The batch still exists on chain (Bee's `exists`; `true` when Bee did not say).
     #[serde(default = "yes")]
     pub exists: bool,
+    /// The block of its purchase (Bee's `blockNumber`), if Bee said.
+    #[serde(rename = "blockNumber", default)]
+    pub block_number: Option<u64>,
 }
 
 fn yes() -> bool {
@@ -90,6 +93,33 @@ impl BatchInfo {
         1u64 << self.depth.saturating_sub(self.bucket_depth).min(63)
     }
 }
+
+/// What a purchase may take, at most: the node answers once its transactions are mined.
+pub(crate) const BUY_WAIT: Duration = Duration::from_secs(600);
+
+/// A node wallet's funds ([`Bee::wallet_funds`]).
+#[derive(Debug, Clone, Copy)]
+pub struct WalletFunds {
+    /// xBZZ, PLUR.
+    pub bzz: u128,
+    /// xDAI, wei.
+    pub native: u128,
+    /// The chain the node buys on (`chainID`).
+    pub chain: u64,
+}
+
+/// A purchase the node answered 400 to 405 or 429 ([`Bee::buy_batch`]): refused before any
+/// transaction, nothing spent.
+#[derive(Debug)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "refused by the node: {}", self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 /// What `GET /chainstate` says: the storage price, in PLUR per chunk per block.
 #[derive(Debug, Clone)]
@@ -272,6 +302,73 @@ impl Bee {
         })
     }
 
+    /// The node wallet's funds (`GET /wallet`): xBZZ in PLUR (`bzzBalance`) and xDAI in wei
+    /// (`nativeTokenBalance`), which pays the gas of its transactions.
+    pub async fn wallet_funds(&self) -> Result<WalletFunds> {
+        let v: serde_json::Value = self.get_json("wallet").await?;
+        Ok(WalletFunds {
+            bzz: big_number(&v["bzzBalance"], "wallet bzzBalance")?,
+            native: big_number(&v["nativeTokenBalance"], "wallet nativeTokenBalance")?,
+            chain: v["chainID"]
+                .as_u64()
+                .context("GET /wallet answered without a chainID")?,
+        })
+    }
+
+    /// Buys an immutable batch of `depth` with `amount` PLUR per chunk, labelled `label`
+    /// (`POST /stamps/{amount}/{depth}`, the `immutable: true` header named, never left to
+    /// a default). Spends the node wallet's funds: only the rolling-batch manager calls it,
+    /// within the owner's budget (`crate::rolling`, `.claude/agent/postage.md`, rule 3).
+    /// Never retried: a request that fails after the node sent its transaction must not buy
+    /// twice; the caller looks the batch up by its label instead. A 4xx answer is a
+    /// [`Refused`]: the node sent nothing.
+    pub async fn buy_batch(&self, amount: u128, depth: u8, label: &str) -> Result<B256> {
+        self.buy_batch_within(amount, depth, label, BUY_WAIT).await
+    }
+
+    async fn buy_batch_within(
+        &self,
+        amount: u128,
+        depth: u8,
+        label: &str,
+        wait: Duration,
+    ) -> Result<B256> {
+        #[derive(Deserialize)]
+        struct Bought {
+            #[serde(rename = "batchID")]
+            batch_id: B256,
+        }
+        let mut url = self.url(&format!("stamps/{amount}/{depth}"))?;
+        url.query_pairs_mut().append_pair("label", label);
+        // The node answers once its transactions are in blocks: a client of its own, whose
+        // read timeout is that wait too (the shared one's 120 s would end it first).
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(wait)
+            .timeout(wait)
+            .build()
+            .context("building HTTP client")?;
+        let resp = http
+            .post(url.clone())
+            .header("immutable", "true")
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        // Answers that mean nothing was sent: Bee's own refusals before any transaction (a
+        // bad request: depth, amount, the minimum validity, out of funds; payment required;
+        // too many on-chain operations at once), and a request that never reached the
+        // handler (unauthorized, forbidden, no such path or method). Any other 4xx (a
+        // proxy's timeout, a conflict) may come after a transaction: left pending.
+        if matches!(resp.status().as_u16(), 400..=405 | 429) {
+            return Err(Refused(format!("{:#}", error_from(resp).await)).into());
+        }
+        if !resp.status().is_success() {
+            return Err(error_from(resp).await);
+        }
+        let b: Bought = resp.json().await.context("parsing the purchase's answer")?;
+        Ok(b.batch_id)
+    }
+
     /// First usable immutable postage batch owned by this node.
     pub async fn usable_batch(&self) -> Result<B256> {
         self.stamps()
@@ -301,6 +398,31 @@ impl Bee {
             }
         );
         Ok(info)
+    }
+
+    /// [`Bee::batch`], with Bee's 400 ("batch not usable") as `None` too: the node answered,
+    /// and has no usable batch of that ID. Any other answer than 200, 400 and 404 is an
+    /// error, as is a node that could not be asked: neither says anything of the batch.
+    pub async fn batch_answer(&self, id: &B256) -> Result<Option<BatchInfo>> {
+        let url = self.url(&format!("stamps/{}", hex::encode(id)))?;
+        let mut last = None;
+        for attempt in 0..self.retries {
+            backoff(attempt).await;
+            match self.http.get(url.clone()).send().await {
+                Ok(resp) if matches!(resp.status().as_u16(), 400 | 404) => return Ok(None),
+                Ok(resp) if resp.status().is_client_error() => return Err(error_from(resp).await),
+                Ok(resp) if resp.status().is_success() => {
+                    return resp
+                        .json()
+                        .await
+                        .map(Some)
+                        .context("parsing /stamps/{batch}");
+                }
+                Ok(resp) => last = Some(error_from(resp).await),
+                Err(e) => last = Some(e.into()),
+            }
+        }
+        Err(last.unwrap()).with_context(|| format!("GET {url} failed"))
     }
 
     /// A postage batch of this node: whether it is usable and how long it lives; `None` if
@@ -557,6 +679,52 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    /// A purchase answered after the shared client's read timeout would have ended it, and
+    /// a 4xx answer, which is a refusal.
+    #[tokio::test]
+    async fn a_purchase_waits_for_its_answer_and_tells_a_refusal() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (delay, status, body) in [
+                (
+                    1500,
+                    "201 Created",
+                    format!(r#"{{"batchID":"{}"}}"#, hex::encode([7u8; 32])),
+                ),
+                (
+                    0,
+                    "400 Bad Request",
+                    r#"{"message":"insufficient amount"}"#.to_string(),
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0u8; 8192]);
+                std::thread::sleep(Duration::from_millis(delay));
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: \
+                     {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let bee = Bee::new(url.parse().unwrap()).unwrap();
+        // The shared client would give up after its read timeout; this one waits.
+        let short = reqwest::Client::builder()
+            .read_timeout(Duration::from_millis(500))
+            .build()
+            .unwrap();
+        let bee = Bee { http: short, ..bee };
+        let id = bee
+            .buy_batch_within(1, 17, "t #1", Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(id, B256::repeat_byte(7));
+        let e = bee.buy_batch(1, 17, "t #2").await.unwrap_err();
+        assert!(e.downcast_ref::<Refused>().is_some(), "{e:#}");
+    }
 
     #[tokio::test]
     async fn only_bee_factory_has_a_default_batch() {

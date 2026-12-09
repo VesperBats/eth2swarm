@@ -54,6 +54,9 @@ pub struct Options {
     pub postage: Vec<B256>,
     /// `--lc1-postage-interval`: epochs between postage records; `None`, an hour.
     pub postage_interval: Option<u64>,
+    /// `--lc1-postage-every-epoch`: also a short-lived postage record every epoch, on
+    /// rolling batches (docs/lc1-postage.md, *Every epoch*).
+    pub postage_every_epoch: bool,
 }
 
 pub struct Lc1 {
@@ -115,6 +118,9 @@ impl Lc1 {
         let configure = |p: Publisher, summaries: bool| {
             let p = if summaries { p } else { p.without_summaries() };
             match postage.clone() {
+                Some(proofs) if options.postage_every_epoch => {
+                    p.with_postage(proofs, interval).with_fast_postage()
+                }
                 Some(proofs) => p.with_postage(proofs, interval),
                 None => p,
             }
@@ -201,25 +207,57 @@ impl Lc1 {
             && self.publisher.behind(slot);
         // Records go back only once their files are stored. If that fails, the publisher
         // is put back, so the same records come due again at the next step.
-        if let Err(e) = store_files(sink, &publications).await {
-            if let Err(reset) = self.publisher.reset(before) {
-                return Err(anyhow::Error::new(NotPutBack(format!(
-                    "lc1 could not be put back ({reset:#}) after: {e:#}"
-                ))));
+        let short_stored = match store_files(sink, &publications).await {
+            Ok(s) => s,
+            Err(e) => {
+                if let Err(reset) = self.publisher.reset(before) {
+                    return Err(anyhow::Error::new(NotPutBack(format!(
+                        "lc1 could not be put back ({reset:#}) after: {e:#}"
+                    ))));
+                }
+                self.backfilling = false;
+                return Err(e);
             }
-            self.backfilling = false;
-            return Err(e);
-        }
-        Ok(publications.into_iter().map(prepared).collect())
+        };
+        Ok(publications
+            .into_iter()
+            .filter(|p| short_stored || !p.short)
+            .map(prepared)
+            .collect())
     }
 }
 
 /// Stores the files the publications name, all of them before any record is saved.
-async fn store_files(sink: &Sink, publications: &[publish::Publication]) -> Result<()> {
-    if publications.iter().all(|p| p.files.is_empty()) {
-        return Ok(());
+/// Whether the short-lived ones' files were stored: they are optional (a later epoch writes
+/// a newer one), so a failure there drops them, and never holds up the others.
+async fn store_files(sink: &Sink, publications: &[publish::Publication]) -> Result<bool> {
+    let group = |short: bool| -> Vec<&publish::Publication> {
+        publications
+            .iter()
+            .filter(|p| p.short == short && !p.files.is_empty())
+            .collect()
+    };
+    let lasting = group(false);
+    if !lasting.is_empty() {
+        store_group(sink, sink.stamp(None).await?, &lasting).await?;
     }
-    let mut writer = sink.writer(sink.stamp(None).await?);
+    let short = group(true);
+    if short.is_empty() {
+        return Ok(true);
+    }
+    let stored = async { store_group(sink, sink.stamp_short().await?, &short).await }.await;
+    if let Err(e) = &stored {
+        tracing::warn!("lc1: short-lived records dropped: {e:#}");
+    }
+    Ok(stored.is_ok())
+}
+
+async fn store_group(
+    sink: &Sink,
+    stamp: crate::sink::Stamp,
+    publications: &[&publish::Publication],
+) -> Result<()> {
+    let mut writer = sink.writer(stamp);
     for p in publications {
         for (reference, data) in &p.files {
             writer
@@ -285,6 +323,7 @@ fn prepared(p: publish::Publication) -> Prepared {
     Prepared {
         identifier: p.identifier,
         payload: p.payload,
+        short: p.short,
     }
 }
 

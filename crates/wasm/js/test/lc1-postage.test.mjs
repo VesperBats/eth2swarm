@@ -137,3 +137,26 @@ test('the interval the release names is used: another one finds no record', asyn
   await assert.rejects(postage(e2s, src, s, { chainId: 100, owner, now, batches, interval: 0 }), /not a postage interval: 0/);
   s.client.drop();
 });
+
+test('with `fast`, the epochs before the clock come first, newest first, then the intervals', async () => {
+  const base = source();
+  const s = await synced(base);
+  const asked = [];
+  const src = { ...base, async chunk(a) { asked.push(hex(a)); return base.chunk(a); } };
+  const t = Math.floor((now - spec.genesisTime) / spec.secondsPerSlot / EPOCH);
+  // Two epochs: none has a record (the fixture's is under its interval's key), so the
+  // interval's record is found after them.
+  const r = await postage(e2s, src, s, { chainId: 100, owner, now, batches, fast: 2 });
+  assert.equal(r.interval, key);
+  assert.deepEqual(asked.slice(0, 3), [address(KIND.postage, t - 1), address(KIND.postage, t - 2), address(KIND.postage, key)]);
+  // Far enough back, the fast epochs reach the record's own key, before any interval's.
+  asked.length = 0;
+  const reach = t - key;
+  assert.ok(reach <= 64, `the fixture's record is ${reach} epochs back`);
+  assert.equal((await postage(e2s, src, s, { chainId: 100, owner, now, batches, fast: reach })).interval, key);
+  assert.equal(asked.length, reach);
+  for (const bad of [-1, 65, 1.5]) {
+    await assert.rejects(postage(e2s, src, s, { chainId: 100, owner, now, batches, fast: bad }), /look back/);
+  }
+  s.client.drop();
+});

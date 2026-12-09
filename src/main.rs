@@ -13,6 +13,7 @@ mod inspect;
 mod layout;
 mod lc1;
 mod node_view;
+mod rolling;
 mod sink;
 mod sort;
 mod stamps;
@@ -104,6 +105,45 @@ struct Source {
     /// publisher instead of verifying independently).
     #[arg(long, env = "ETH2SWARM_ANCHOR")]
     anchor: Option<B256>,
+}
+
+/// `follow`'s rolling batches (docs/rolling-batches.md).
+#[derive(clap::Args, Debug)]
+struct RollingArgs {
+    /// Rolling batches: their depth (17 to 20). Bought by the follower through --bee,
+    /// paid from the node's wallet, immutable, within the owner's approval
+    /// (.claude/agent/postage.md, rule 3). Their ledger: rolling-lc1.json in --state.
+    #[arg(long, requires_all = ["lc1_postage_every_epoch", "rolling_label", "rolling_days"])]
+    rolling_depth: Option<u8>,
+    /// Rolling batches: lifetime at purchase, in days (at most 14); named, like the depth
+    /// and the label, as the owner approved it.
+    #[arg(long, requires = "rolling_depth")]
+    rolling_days: Option<f64>,
+    /// Rolling batches: the label naming the job; each purchase adds ` #<n>`.
+    #[arg(long, requires = "rolling_depth")]
+    rolling_label: Option<String>,
+    /// Rolling batches: a new one is bought when the current one lives fewer days.
+    #[arg(long, default_value_t = 1.0, requires = "rolling_depth")]
+    rolling_renew_days: f64,
+    /// Rolling batches: … or when its fullest bucket is this full.
+    #[arg(long, default_value_t = 0.75, requires = "rolling_depth")]
+    rolling_renew_fill: f64,
+    /// Rolling batches: optional cap in xBZZ for 24 hours (none: the wallet is the budget).
+    #[arg(long, requires = "rolling_depth")]
+    rolling_max_day: Option<String>,
+    /// Rolling batches: optional cap in xBZZ for the calendar month (UTC).
+    #[arg(long, requires = "rolling_depth")]
+    rolling_max_month: Option<String>,
+    /// Rolling batches: never two purchases closer than this, in hours (at least 6, the rule).
+    #[arg(long, default_value_t = 6.0, requires = "rolling_depth")]
+    rolling_min_gap_hours: f64,
+    /// Rolling batches: seconds per block of the chain --bee buys on (5: Gnosis Chain; 1 on
+    /// bee-factory). Not the followed chain's --slot-secs.
+    #[arg(long, default_value_t = swarm::postage::GNOSIS_BLOCK_SECS, requires = "rolling_depth")]
+    rolling_block_secs: u64,
+    /// Rolling batches: xBZZ the node wallet keeps after a purchase.
+    #[arg(long, default_value = "0", requires = "rolling_depth")]
+    rolling_floor: String,
 }
 
 #[derive(Subcommand)]
@@ -427,6 +467,15 @@ enum Command {
         /// app's release names the interval it expects.
         #[arg(long, requires = "lc1_postage", value_parser = clap::value_parser!(u64).range(1..))]
         lc1_postage_interval: Option<u64>,
+        /// lc1: also a short-lived postage record every epoch, keyed by that epoch, on
+        /// rolling batches the follower buys itself (--rolling-depth; docs/lc1-postage.md,
+        /// *Every epoch*, and docs/rolling-batches.md). A top-up then shows once Gnosis
+        /// Chain finalizes it.
+        #[arg(long, requires_all = ["lc1_postage", "rolling_depth"])]
+        lc1_postage_every_epoch: bool,
+        /// Rolling batches (docs/rolling-batches.md).
+        #[command(flatten)]
+        rolling: Box<RollingArgs>,
         /// blocks1: how body and receipts files are stored (docs/blocks1.md, "Compression"),
         /// from the next block on; kept in --state. Without it, the state's (none for a new
         /// dataset, readable by every reader; zstd needs readers that know records of kind
@@ -1084,8 +1133,47 @@ async fn main() -> Result<()> {
             lc1_no_summaries,
             lc1_postage,
             lc1_postage_interval,
+            lc1_postage_every_epoch,
+            rolling,
             blocks1_codec,
         } => {
+            let RollingArgs {
+                rolling_depth,
+                rolling_days,
+                rolling_label,
+                rolling_renew_days,
+                rolling_renew_fill,
+                rolling_max_day,
+                rolling_max_month,
+                rolling_floor,
+                rolling_min_gap_hours,
+                rolling_block_secs,
+            } = *rolling;
+            let rolling = match rolling_depth {
+                None => None,
+                Some(depth) => {
+                    let settings = rolling::Settings {
+                        depth,
+                        days: rolling_days.context("--rolling-days")?,
+                        label: rolling_label.unwrap_or_default(),
+                        per_day: rolling_max_day
+                            .as_deref()
+                            .map(rolling::parse_bzz)
+                            .transpose()?,
+                        per_month: rolling_max_month
+                            .as_deref()
+                            .map(rolling::parse_bzz)
+                            .transpose()?,
+                        floor: rolling::parse_bzz(&rolling_floor)?,
+                        renew_days: rolling_renew_days,
+                        renew_fill: rolling_renew_fill,
+                        block_secs: rolling_block_secs,
+                        min_gap_hours: rolling_min_gap_hours,
+                    };
+                    settings.check()?;
+                    Some(settings)
+                }
+            };
             ensure!(
                 datasets.iter().any(|d| d == "lc1")
                     || (lc1_anchor.is_none() && !lc1_no_summaries && lc1_postage.is_empty()),
@@ -1116,7 +1204,9 @@ async fn main() -> Result<()> {
                     no_summaries: lc1_no_summaries,
                     postage: lc1_postage,
                     postage_interval: lc1_postage_interval,
+                    postage_every_epoch: lc1_postage_every_epoch,
                 },
+                rolling,
                 blocks1_codec,
             };
             let s = follow::cli(&provider, &bee, &key, args).await?;

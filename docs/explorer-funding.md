@@ -59,6 +59,12 @@ verified.
   page suggests disconnecting after a top-up. Not tested with a real wallet on chain yet,
   nor in Freedom Browser: the first real top-up is the owner's to make
   (`.claude/agent/postage.md`, rule 3), never a session's.
+- **The node wallet of the rolling batches** (`funding.wallet`, docs/rolling-batches.md,
+  *Funding the wallet*): its xBZZ and xDAI, the days it lasts, and a plain xBZZ transfer to
+  it from the visitor's wallet, with the same wallet code and the same limits as the
+  top-up. The page says what happens to it: it goes to the publisher's node wallet, a hot
+  key on the publisher's machine that pays whatever that node buys, the rolling batches
+  among it; nothing sets it aside for them.
 - **Phones** (2026-12-09, the owner's report): a phone's Chrome, Firefox or Safari has no
   wallet extension; a mobile wallet answers only inside its own app's browser. With no
   wallet found the page says so and links `https://link.metamask.io/dapp/<host><path>`,
@@ -78,6 +84,11 @@ Taken by the owner: the display, "first in the settings", and the top-up from a 
 
 Also by the owner, 2026-12-08: no RPC is contacted unasked, and the visitor can use their
 own Gnosis RPC (Myotis on localhost, for example).
+
+Also by the owner, 2026-12-09 (project thread): "Allow funding of the wallet that funds
+the rolling updates as well": the transfer to the node wallet above, a donation to an
+address the owner keeps on the publisher's node, not the Safe of open item 2, which stays
+open.
 
 Also by the owner, 2026-12-08 (plan, decision 8): the batch list stays in the release's
 config for now, with no funding feed; a new or replaced batch needs a release (today an

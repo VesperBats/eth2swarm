@@ -49,6 +49,30 @@ now, taking the blocks since the proven one off. A top-up after that block shows
 in the next record; the app may show "topped up, waiting for the next proof" from the
 wallet's own receipt, marked unverified.
 
+## Every epoch
+
+Added 2026-12-09 at the owner's request: a top-up should show within minutes, not with the
+next hourly record. With `--lc1-postage-every-epoch` the publisher also writes, for each
+epoch `e` whose finality update comes with a proof at hand, `postage:<e>`: the same object
+as an interval's record, checked the same way (attested in epoch `e` or later), keyed by
+that epoch. The interval's record of `h = ⌊e / I⌋ · I` is written as before, and an epoch
+`e = h` gets that one only, so keys never collide and each is written once (`last_postage`,
+`last_fast` in the state).
+
+The records of every epoch are short-lived: a reader wants the newest few, nobody the ones
+of last week. They are stamped on **rolling batches** (docs/rolling-batches.md), small
+immutable batches of a few days that the publisher buys itself, paid from its node's
+wallet; the interval's records stay on the dataset's own batch. When a rolling batch
+expires, its records go with it and readers fall back to the hourly ones.
+
+A reader told so (`funding.proof.fast` in the release's config, `fast` in lc1.mjs
+`postage()`) first reads `postage:<E − 1>`, `postage:<E − 2>`, … for the `fast` epochs
+before the clock's epoch E (E itself has no record yet), all at once, and takes the newest
+that verifies; then the interval keys as in *What a reader does*. With the
+publisher keeping up, the newest record is two to three epochs old: Gnosis Chain finalizes
+about two epochs back, 80 s each, so a top-up shows some three to four minutes after its
+block.
+
 ## Identifiers and layout
 
 A new kind in lc1's family, so that it shares the record layout, its inline-or-file rule and

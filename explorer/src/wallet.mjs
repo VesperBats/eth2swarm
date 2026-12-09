@@ -27,6 +27,7 @@ const BZZ_TOKEN = '0x420fc4db'; // bzzToken()
 const APPROVE = '0x095ea7b3'; // approve(address,uint256)
 const ALLOWANCE = '0xdd62ed3e'; // allowance(address,address)
 const BALANCE_OF = '0x70a08231'; // balanceOf(address)
+const TRANSFER = '0xa9059cbb'; // transfer(address,uint256)
 const REMAINING = '0xd71ba7c4'; // remainingBalance(bytes32)
 const MIN_VALIDITY = '0xdd483cfb'; // minimumValidityBlocks()
 const PAUSED = '0x5c975abb'; // paused()
@@ -253,6 +254,99 @@ export class Sent extends Error {
 }
 
 /**
+ * Sends one transaction from `account` through the wallet (`provider`) on Gnosis Chain and
+ * waits for it to be in a block: `{hash, block}`. `what` names it in the messages ("the
+ * top-up"). Refused before anything was signed: the wallet's error, thrown as is. Anything
+ * after which it may be out: a `Sent`. Mined and failed on a sure sign: an Error.
+ */
+export async function sendTx(provider, account, to, data, what, { step = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), timeoutMs = 300000 } = {}) {
+  if (!onGnosis(await ask(provider, { method: 'eth_chainId' }))) {
+    throw new Error(`the wallet is no longer on Gnosis Chain: ${what} was not sent`);
+  }
+  step(`Confirm ${what} in your wallet…`);
+  let hash;
+  try {
+    hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: account, to, data }] });
+  } catch (e) {
+    // Refused before anything was signed: a cancel, a provider error (not allowed, not
+    // supported, bad parameters), or the wallet's own check (a gas estimate that reverts:
+    // code 3, a -32015 with Nethermind's "Reverted 0x…", any data after it, or with plain
+    // revert data in whole bytes, a selector long at least, since a bare "0x" is no sure
+    // sign; or "execution reverted"; too little xDAI for gas). A disconnect (4900, 4901)
+    // is not among them: a remote wallet may have sent it before its link dropped.
+    // Where unsure, an error is a Sent: "may have been sent" when nothing was is a check
+    // in the wallet's activity, the other way round a second payment.
+    // Read from the error and the wrappers of the same request (its data, MetaMask's
+    // `originalError`, ethers' `error` and `info.error`), not from a `cause`, which may be
+    // of another request.
+    const near = [e, e?.data, e?.data?.originalError, e?.error, e?.info?.error].filter((x) => x && typeof x === 'object');
+    if (e?.code !== 4001 && (e?.code === 'ACTION_REJECTED' || near.some((x) => x.code === 4001))) {
+      throw Object.assign(new Error(String(e?.message ?? 'Cancelled'), { cause: e }), { code: 4001 });
+    }
+    const words = near.map((x) => `${x.message ?? ''}`).join(' ');
+    const estimateReverted = (x) => x.code === 3 || (x.code === -32015 && /^\s*(?:Reverted\s+0x[0-9a-f]*|0x(?:[0-9a-f]{2}){4,})\s*$/i.test(String(x.data ?? '')));
+    if (near.some((x) => BEFORE_SEND.has(x.code) || estimateReverted(x)) || /execution reverted|insufficient funds|gas required exceeds/i.test(words)) throw e;
+    // Any other error may come after the wallet sent it (a relay's timeout, an internal
+    // error): its outcome is not known.
+    const why = cut(plain(String(e?.message ?? (typeof e === 'string' ? e : ''))).replace(/[.\s]+$/, '') || (e?.code != null ? `error ${e.code}` : 'no reason given'), 300);
+    throw Object.assign(new Sent(`${what} may have been sent: the wallet answered "${why}" when asked to send it. Check your wallet's activity and read the batches again before another try`, null, what), { code: e?.code });
+  }
+  if (typeof hash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(hash)) {
+    throw new Sent(`${what} may have been sent, but the wallet gave no transaction hash to follow: check your wallet's activity and read the batches again before another try`, null, what);
+  }
+  step(`Waiting for ${what} to be in a block…`);
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    let r = null;
+    try {
+      r = await ask(provider, { method: 'eth_getTransactionReceipt', params: [hash] });
+    } catch {
+      // The transaction is out: a failed or unanswered poll says nothing about it. Ask again.
+    }
+    // A receipt that names no block (a pending one, as some nodes answer) is asked again,
+    // whatever status it carries. One that names a block in any form is mined.
+    if (r && pendingReceipt(r)) r = null;
+    if (r) {
+      // The receipt is mined (above), and its status does not change. Failed on a sure 0
+      // in a block this page can read: a failure is the one answer that lets the reader
+      // try again, so it rests on sure signs. A 0 in a block named in a form not read, or a
+      // status not read (none, or a form not known), is said at once as a Sent. Done on a
+      // sure 1 (its block, if read).
+      const st = typeof r.status === 'string' ? r.status.trim() : r.status;
+      const status = typeof st === 'boolean' || typeof st === 'bigint' || Number.isSafeInteger(st) ? BigInt(st)
+        : typeof st === 'string' && /^0x[0-9a-f]{1,64}$/i.test(st) ? BigInt(st) : null;
+      const at = blockOf(r.blockNumber);
+      if (status === 0n && at !== null) throw new Error(`${what} failed on chain (${hash})`);
+      if (status === 0n) {
+        throw new Sent(`${what} was sent (${hash}) and its receipt says it failed, but names its block in a form this page cannot read: check your wallet's activity and read the batches again before another try`, hash, what);
+      }
+      if (status !== 1n) {
+        throw new Sent(`${what} was sent (${hash}) and is in ${at !== null ? `block ${at}` : 'a block'}, but its receipt gives no status this page can read: check your wallet's activity and read the batches again before another try`, hash, what);
+      }
+      return { hash, block: at };
+    }
+    // A wallet may have replaced it (sped up or cancelled) under another hash.
+    if (Date.now() > end) throw new Sent(`${what} was sent (${hash}) but is not in a block after ${timeoutMs / 60000} min. It may still go through, or the wallet may have replaced it: check your wallet's activity and read the batches again before another try`, hash, what);
+    await sleep(2000);
+  }
+}
+
+/**
+ * Sends `amount` PLUR of xBZZ from `account` to `to`: the wallet that pays a publisher's
+ * rolling batches (docs/rolling-batches.md), a plain token transfer. Checks the balance
+ * first; returns `{hash, block}` as `sendTx` does.
+ */
+export async function fundWallet(provider, { contract, account, to, amount }, { step = () => {}, sleep, timeoutMs } = {}) {
+  if (typeof to !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(to)) throw new Error('not an address to send to');
+  if (typeof amount !== 'bigint' || amount <= 0n) throw new Error('enter an amount of xBZZ above 0');
+  await toGnosis(provider);
+  step('Reading your xBZZ…');
+  const { token, balance } = await tokenState(provider, contract, account);
+  if (balance < amount) throw new Error(`this account holds ${fmt(balance)} xBZZ, the transfer takes ${fmt(amount)}`);
+  return sendTx(provider, account, token, TRANSFER + addr(to) + word(amount), 'the transfer', { step, sleep, timeoutMs });
+}
+
+/**
  * Tops up batch `id` by `perChunk` from `account`, `total` PLUR in all, the amount computed
  * from `depth` and `price` as the page read them. First, before anything is signed, it
  * checks what the contract would refuse or what would differ from what the reader was
@@ -296,77 +390,7 @@ export async function topUp(provider, { contract, account, id, perChunk, total, 
   if (nowPrice * 100n > p * 101n || nowPrice * 101n < p * 100n) throw Object.assign(new Error(`the price is ${nowPrice} PLUR now, not ${p} as read: the batches are being read again: try once the table shows the change (it may take a minute)`), { stale: true });
   if (remaining === 0n) throw new Error('this batch has run out: a top-up cannot bring it back');
   if (remaining + perChunk < floor * nowPrice) throw new Error(`after this top-up the batch would hold less than the contract's minimum of ${floor} blocks: add more days`);
-  const send = async (to, data, what) => {
-    if (!onGnosis(await ask(provider, { method: 'eth_chainId' }))) {
-      throw new Error(`the wallet is no longer on Gnosis Chain: ${what} was not sent`);
-    }
-    step(`Confirm ${what} in your wallet…`);
-    let hash;
-    try {
-      hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: account, to, data }] });
-    } catch (e) {
-      // Refused before anything was signed: a cancel, a provider error (not allowed, not
-      // supported, bad parameters), or the wallet's own check (a gas estimate that reverts:
-      // code 3, a -32015 with Nethermind's "Reverted 0x…", any data after it, or with plain
-      // revert data in whole bytes, a selector long at least, since a bare "0x" is no sure
-      // sign; or "execution reverted"; too little xDAI for gas). A disconnect (4900, 4901)
-      // is not among them: a remote wallet may have sent it before its link dropped.
-      // Where unsure, an error is a Sent: "may have been sent" when nothing was is a check
-      // in the wallet's activity, the other way round a second payment.
-      // Read from the error and the wrappers of the same request (its data, MetaMask's
-      // `originalError`, ethers' `error` and `info.error`), not from a `cause`, which may be
-      // of another request.
-      const near = [e, e?.data, e?.data?.originalError, e?.error, e?.info?.error].filter((x) => x && typeof x === 'object');
-      if (e?.code !== 4001 && (e?.code === 'ACTION_REJECTED' || near.some((x) => x.code === 4001))) {
-        throw Object.assign(new Error(String(e?.message ?? 'Cancelled'), { cause: e }), { code: 4001 });
-      }
-      const words = near.map((x) => `${x.message ?? ''}`).join(' ');
-      const estimateReverted = (x) => x.code === 3 || (x.code === -32015 && /^\s*(?:Reverted\s+0x[0-9a-f]*|0x(?:[0-9a-f]{2}){4,})\s*$/i.test(String(x.data ?? '')));
-      if (near.some((x) => BEFORE_SEND.has(x.code) || estimateReverted(x)) || /execution reverted|insufficient funds|gas required exceeds/i.test(words)) throw e;
-      // Any other error may come after the wallet sent it (a relay's timeout, an internal
-      // error): its outcome is not known.
-      const why = cut(plain(String(e?.message ?? (typeof e === 'string' ? e : ''))).replace(/[.\s]+$/, '') || (e?.code != null ? `error ${e.code}` : 'no reason given'), 300);
-      throw Object.assign(new Sent(`${what} may have been sent: the wallet answered "${why}" when asked to send it. Check your wallet's activity and read the batches again before another try`, null, what), { code: e?.code });
-    }
-    if (typeof hash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(hash)) {
-      throw new Sent(`${what} may have been sent, but the wallet gave no transaction hash to follow: check your wallet's activity and read the batches again before another try`, null, what);
-    }
-    step(`Waiting for ${what} to be in a block…`);
-    const end = Date.now() + timeoutMs;
-    for (;;) {
-      let r = null;
-      try {
-        r = await ask(provider, { method: 'eth_getTransactionReceipt', params: [hash] });
-      } catch {
-        // The transaction is out: a failed or unanswered poll says nothing about it. Ask again.
-      }
-      // A receipt that names no block (a pending one, as some nodes answer) is asked again,
-      // whatever status it carries. One that names a block in any form is mined.
-      if (r && pendingReceipt(r)) r = null;
-      if (r) {
-        // The receipt is mined (above), and its status does not change. Failed on a sure 0
-        // in a block this page can read: a failure is the one answer that lets the reader
-        // try again, so it rests on sure signs. A 0 in a block named in a form not read, or a
-        // status not read (none, or a form not known), is said at once as a Sent. Done on a
-        // sure 1 (its block, if read).
-        const st = typeof r.status === 'string' ? r.status.trim() : r.status;
-        const status = typeof st === 'boolean' || typeof st === 'bigint' || Number.isSafeInteger(st) ? BigInt(st)
-          : typeof st === 'string' && /^0x[0-9a-f]{1,64}$/i.test(st) ? BigInt(st) : null;
-        const at = blockOf(r.blockNumber);
-        if (status === 0n && at !== null) throw new Error(`${what} failed on chain (${hash})`);
-        if (status === 0n) {
-          throw new Sent(`${what} was sent (${hash}) and its receipt says it failed, but names its block in a form this page cannot read: check your wallet's activity and read the batches again before another try`, hash, what);
-        }
-        if (status !== 1n) {
-          throw new Sent(`${what} was sent (${hash}) and is in ${at !== null ? `block ${at}` : 'a block'}, but its receipt gives no status this page can read: check your wallet's activity and read the batches again before another try`, hash, what);
-        }
-        return { hash, block: at };
-      }
-      // A wallet may have replaced it (sped up or cancelled) under another hash.
-      if (Date.now() > end) throw new Sent(`${what} was sent (${hash}) but is not in a block after ${timeoutMs / 60000} min. It may still go through, or the wallet may have replaced it: check your wallet's activity and read the batches again before another try`, hash, what);
-      await sleep(2000);
-    }
-  };
+  const send = (to, data, what) => sendTx(provider, account, to, data, what, { step, sleep, timeoutMs });
   if (allowance < total) {
     await send(token, APPROVE + addr(contract) + word(total), 'the approval');
     let now = null; // the allowance last read
@@ -553,6 +577,16 @@ export function topUpFailure(e) {
   if (!e?.approved || sentTopUp) return msg;
   const amount = typeof e.allowance === 'bigint' ? `up to ${fmt(e.allowance)} xBZZ` : 'the amount approved';
   return `${msg} The approval went through: it lets the postage contract take ${amount} from this account, and nothing more.`;
+}
+
+/** What the page says when a transfer to the rolling batches' wallet (`fundWallet`) failed. */
+export function fundFailure(e) {
+  const end = (t) => (/[.!?…]$/.test(t) ? t : `${t}.`);
+  const words = e?.message || e?.data?.message || (e?.code != null ? `error ${e.code}` : 'no reason given');
+  const said = (e?.name === 'Sent' ? plain(words) : cut(plain(words), 600)).replaceAll('read the batches again', 'read its balance again');
+  return e?.code === 4001 ? 'Cancelled in the wallet.'
+    : e?.name === 'Sent' ? end(`${e.hash ? 'Sent, outcome' : 'Outcome'} not known yet: ${said}`)
+      : end(`The transfer did not go through: ${said}`);
 }
 
 /**

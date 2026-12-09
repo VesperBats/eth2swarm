@@ -249,23 +249,44 @@ export async function head(e2s, src, client, { chainId, owner, now }) {
 /**
  * The newest postage record that verifies (docs/lc1-postage.md, *What a reader does*): from
  * the clock's interval of `interval` epochs (default: the chain's, an hour) back
- * `POSTAGE_LOOKBACK` more, `postage:<e>` named by each interval's first epoch `e`, each checked on a light client restored
+ * `POSTAGE_LOOKBACK` more, `postage:<e>` named by each interval's first epoch `e`; with `fast`,
+ * first the records of each of the `fast` epochs before the clock's (a publisher with a record
+ * every epoch, docs/lc1-postage.md, *Every epoch*). Each is checked on a light client restored
  * from `synced.walked` (the state after the period walk; dropped afterwards). Returns the
  * module's answer with `interval`, or `null` when none is within reach (the publisher is
  * behind). `batches` are the ids (hex) the record must prove; one it does not prove, or a
  * record that is not the owner's SOC, is thrown.
  */
-export async function postage(e2s, src, synced, { chainId, owner, now, batches, interval = null }) {
+export async function postage(e2s, src, synced, { chainId, owner, now, batches, interval = null, fast = 0 }) {
   const spec = e2s.chain(chainId);
   const t = clock(spec, now);
   const every = interval ?? spec.postageInterval;
   if (!Number.isSafeInteger(every) || every < 1) throw new Error(`not a postage interval: ${every}`);
+  if (!Number.isSafeInteger(fast) || fast < 0 || fast > 64) throw new Error(`not a number of epochs to look back: ${fast}`);
+  // A publisher with a record every epoch (docs/lc1-postage.md, *Every epoch*): the `fast`
+  // epochs before the clock's, newest first, then the intervals' records.
+  const keys = [];
+  // The clock's own epoch has no record yet (its finality comes later): from the one before.
+  for (let e = t.epoch - 1; e >= 0 && e >= t.epoch - fast; e--) keys.push(e);
+  const nFast = keys.length;
   const first = Math.floor(t.epoch / every);
   for (let i = first; i >= 0 && i >= first - POSTAGE_LOOKBACK; i--) {
-    const h = i * every;
+    if (!keys.includes(i * every)) keys.push(i * every);
+  }
+  const read = (h) => readObject(e2s, src, { chainId, owner }, KIND.postage, h);
+  // The per-epoch keys are asked for at once: once those records are gone (their batch
+  // expired), the misses then cost about one round trip, not `fast`. Checked newest first.
+  const early = keys.slice(0, nFast).map((h) => read(h).then((o) => ({ o }), (err) => ({ err })));
+  for (const [i, h] of keys.entries()) {
     let object;
     try {
-      object = await readObject(e2s, src, { chainId, owner }, KIND.postage, h);
+      if (i < nFast) {
+        const { o, err } = await early[i];
+        if (err) throw err;
+        object = o;
+      } else {
+        object = await read(h);
+      }
     } catch (err) {
       if (err instanceof Missing) continue;
       throw err;

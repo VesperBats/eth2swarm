@@ -27,6 +27,9 @@ pub struct Publication {
     pub payload: Vec<u8>,
     /// `update:1927` and the like, for logs.
     pub label: String,
+    /// Short-lived: stamped with the rolling batch of the moment (`crate::rolling`), not the
+    /// dataset's own. The per-epoch postage records (docs/lc1-postage.md, *Every epoch*).
+    pub short: bool,
 }
 
 impl Publication {
@@ -53,6 +56,7 @@ impl Publication {
             identifier: identifier(spec.chain_id, kind, key),
             payload: record.encode()?,
             label: format!("{}:{key}", kind.label()),
+            short: false,
         })
     }
 }
@@ -73,6 +77,9 @@ pub struct State {
     /// (docs/lc1-postage.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_postage: Option<u64>,
+    /// The epoch of the last per-epoch postage record ([`Publisher::with_fast_postage`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_fast: Option<u64>,
 }
 
 /// Period updates fetched in one step at most: a backfill of many periods is published, and
@@ -90,6 +97,9 @@ pub struct Publisher {
     /// The head proofs postage records are made from, and their interval in epochs
     /// ([`Self::with_postage`]).
     postage: Option<(HeadProofs, u64)>,
+    /// A short-lived postage record every epoch besides the interval's
+    /// ([`Self::with_fast_postage`]).
+    fast: bool,
 }
 
 impl Publisher {
@@ -105,6 +115,7 @@ impl Publisher {
             last_finality: None,
             last_summaries: None,
             last_postage: None,
+            last_fast: None,
         };
         Ok(Publisher {
             api,
@@ -113,6 +124,7 @@ impl Publisher {
             stall: None,
             summaries: true,
             postage: None,
+            fast: false,
         })
     }
 
@@ -127,6 +139,7 @@ impl Publisher {
             stall: None,
             summaries: true,
             postage: None,
+            fast: false,
         })
     }
 
@@ -143,6 +156,15 @@ impl Publisher {
     /// (docs/lc1-postage.md).
     pub fn with_postage(mut self, proofs: HeadProofs, interval: u64) -> Self {
         self.postage = Some((proofs, interval.max(1)));
+        self
+    }
+
+    /// Also publishes a short-lived postage record for every epoch whose finality update
+    /// comes with a proof, keyed by that epoch (docs/lc1-postage.md, *Every epoch*): a
+    /// top-up shows once Gnosis Chain finalizes it, not with the next interval's record.
+    /// The interval's records stay as they are, on the dataset's own batch.
+    pub fn with_fast_postage(mut self) -> Self {
+        self.fast = true;
         self
     }
 
@@ -272,8 +294,7 @@ impl Publisher {
                 // A postage record that cannot be made now is no reason to hold back the
                 // finality record: a later epoch of its interval tries again.
                 match self.postage_of(e, now, &update, &f) {
-                    Ok(Some(p)) => out.push(p),
-                    Ok(None) => {}
+                    Ok(p) => out.extend(p),
                     Err(err) => warn!("lc1: no postage record this epoch: {err:#}"),
                 }
                 Ok(out)
@@ -345,7 +366,8 @@ impl Publisher {
         Publication::new(spec, Kind::Bootstrap, period, slot, &bootstrap)
     }
 
-    /// The postage record of the interval of epoch `e`, if one is due and the proof of the
+    /// The postage record of the interval of epoch `e`, if one is due, and with
+    /// [`Self::with_fast_postage`] the short-lived one of `e` itself, if the proof of the
     /// block the epoch's finality update finalizes is at hand. A proof that is not there is
     /// no failure: a later epoch of the interval names another block (docs/lc1-postage.md).
     fn postage_of(
@@ -354,15 +376,20 @@ impl Publisher {
         now: u64,
         update: &[u8],
         f: &Finality,
-    ) -> Result<Option<Publication>> {
+    ) -> Result<Vec<Publication>> {
         let Some((proofs, interval)) = &self.postage else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let spec = self.spec().clone();
-        // The record's key: the first epoch of `e`'s interval.
-        let h = e / interval * interval;
-        if self.state.last_postage.is_some_and(|last| last >= h) {
-            return Ok(None);
+        let (h, interval_due, fast_due) = postage_due(
+            e,
+            *interval,
+            self.fast,
+            self.state.last_postage,
+            self.state.last_fast,
+        );
+        if !interval_due && !fast_due {
+            return Ok(Vec::new());
         }
         let block = f.finalized_execution.1;
         let Some(head) = proofs.get(&block) else {
@@ -372,30 +399,50 @@ impl Publisher {
                 "the head proof task stopped: no postage record can be made"
             );
             warn!(
-                "lc1: no postage record yet for interval {h}: no proof of finalized block \
-                 {block} at hand (kept: {:?})",
+                "lc1: no postage record yet for epoch {e} (interval {h}): no proof of \
+                 finalized block {block} at hand (kept: {:?})",
                 proofs.range()
             );
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let object = head.object(proofs.contract, update)?;
         let batches = proofs.batches.clone();
-        // Checked as a reader will: against the store, for this interval and clock.
-        let (_, proven) = self
-            .verifier
-            .check_postage(h, now, &object)
-            .with_context(|| format!("the postage record of interval {h}"))?;
-        let funding = ethswarm_verify::lc1::postage::stamp::funding(&proven, &batches)?;
-        info!(
-            "lc1: postage {h}, block {} ({} batches, price {})",
-            proven.block_number,
-            funding.batches.len(),
-            funding.last_price
-        );
-        let record = Publication::new(&spec, Kind::Postage, h, f.attested_slot, &object.encode()?)?;
-        // Only once the record exists: a failure leaves the interval to a later epoch.
-        self.state.last_postage = Some(h);
-        Ok(Some(record))
+        let encoded = object.encode()?;
+        let mut out = Vec::new();
+        // Each checked as a reader will: against the store, for its key and this clock.
+        for (key, short) in [(h, false), (e, true)] {
+            if (short && !fast_due) || (!short && !interval_due) {
+                continue;
+            }
+            let (_, proven) = self
+                .verifier
+                .check_postage(key, now, &object)
+                .with_context(|| format!("the postage record of epoch {key}"))?;
+            let funding = ethswarm_verify::lc1::postage::stamp::funding(&proven, &batches)?;
+            info!(
+                "lc1: postage {key}{}, block {} ({} batches, price {})",
+                if short {
+                    " (this epoch's, short-lived)"
+                } else {
+                    ""
+                },
+                proven.block_number,
+                funding.batches.len(),
+                funding.last_price
+            );
+            let mut record =
+                Publication::new(&spec, Kind::Postage, key, f.attested_slot, &encoded)?;
+            record.short = short;
+            out.push(record);
+        }
+        // Only once the records exist: a failure leaves them to a later epoch.
+        if interval_due {
+            self.state.last_postage = Some(h);
+        }
+        if fast_due {
+            self.state.last_fast = Some(e);
+        }
+        Ok(out)
     }
 
     async fn summaries(
@@ -446,6 +493,26 @@ impl Publisher {
     }
 }
 
+/// The postage records due at epoch `e`: the interval's key (its first epoch), whether its
+/// record is due, and whether `e`'s own short-lived one is (with `fast`, unless the
+/// interval's record has that key). Keys never collide: a short-lived record's key is never
+/// a multiple of the interval, and each kind's key only grows. An interval's key at or below
+/// the last short-lived one is not written: it may be one, under the interval of an earlier
+/// run (`--lc1-postage-interval` is not kept in the state), and records are write-once.
+fn postage_due(
+    e: u64,
+    interval: u64,
+    fast: bool,
+    last_postage: Option<u64>,
+    last_fast: Option<u64>,
+) -> (u64, bool, bool) {
+    let h = e / interval * interval;
+    let interval_due =
+        last_postage.is_none_or(|last| last < h) && last_fast.is_none_or(|last| last < h);
+    let fast_due = fast && e != h && last_fast.is_none_or(|last| last < e);
+    (h, interval_due, fast_due)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,6 +553,52 @@ mod tests {
     }
 
     #[test]
+    fn postage_records_every_epoch_beside_the_intervals() {
+        // Hourly only: the interval's first epoch with a proof, once.
+        assert_eq!(postage_due(90, 45, false, None, None), (90, true, false));
+        assert_eq!(
+            postage_due(91, 45, false, Some(90), None),
+            (90, false, false)
+        );
+        // A late proof: the interval's record comes at a later epoch, under its first.
+        assert_eq!(
+            postage_due(93, 45, false, Some(45), None),
+            (90, true, false)
+        );
+        // Every epoch: the interval's at its first epoch, each later one its own.
+        assert_eq!(
+            postage_due(90, 45, true, Some(45), Some(89)),
+            (90, true, false)
+        );
+        assert_eq!(
+            postage_due(91, 45, true, Some(90), Some(89)),
+            (90, false, true)
+        );
+        // Both at once when the interval's first epoch had no proof.
+        assert_eq!(
+            postage_due(92, 45, true, Some(45), Some(89)),
+            (90, true, true)
+        );
+        // An epoch done already is not written again (write-once).
+        assert_eq!(
+            postage_due(91, 45, true, Some(90), Some(91)),
+            (90, false, false)
+        );
+        // Interval 1: every record is the interval's; none short-lived.
+        assert_eq!(postage_due(91, 1, true, Some(90), None), (91, true, false));
+        // Restarted with interval 10 after epochs 91 to 100 went out as short-lived records
+        // under interval 45: key 100 is not written again; key 110 is.
+        assert_eq!(
+            postage_due(101, 10, true, Some(90), Some(100)),
+            (100, false, true)
+        );
+        assert_eq!(
+            postage_due(110, 10, true, Some(90), Some(109)),
+            (110, true, false)
+        );
+    }
+
+    #[test]
     fn state_round_trips_through_json() {
         let state = State {
             store: "00ff".into(),
@@ -493,6 +606,7 @@ mod tests {
             last_finality: Some(493_400),
             last_summaries: None,
             last_postage: Some(12),
+            last_fast: Some(13),
         };
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<State>(&json).unwrap(), state);

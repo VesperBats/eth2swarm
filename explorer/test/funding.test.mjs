@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseFunding, provenFunding, readFunding, fundingRows, fundingDue, worstBlocks, topUpHint, READ_AGAIN, NO_BLOCK, UNKNOWN, bzz, POSTAGE, GNOSIS_RPC, FRESH_MS } from '../src/funding.mjs';
+import { parseFunding, parseBzz, walletRow, provenFunding, readFunding, fundingRows, fundingDue, worstBlocks, topUpHint, READ_AGAIN, NO_BLOCK, UNKNOWN, bzz, POSTAGE, GNOSIS_RPC, FRESH_MS } from '../src/funding.mjs';
 import { parseConfig } from '../src/config.mjs';
 import { readdirSync, readFileSync } from 'node:fs';
 
@@ -59,7 +59,8 @@ test('every shipped config parses, its funding list included', () => {
 // A fake RPC: `price`, `out` (currentTotalOutPayment) and `batches` by ID: {depth,
 // remaining} or absent (expired, deleted). Every call must name the block it first gave.
 // `short`: batches() answers '0x'; `huge`: an answer far past the cap.
-function fakeRpc({ price, batches, out = 5_000_000n, fail = new Set(), short = false, huge = false, chain = '0x64', latestOnly = false }) {
+const TOKEN = '0xdbf3ea6f5bee45c02255b2c26a16f300502f68da';
+function fakeRpc({ price, batches, out = 5_000_000n, fail = new Set(), short = false, huge = false, chain = '0x64', latestOnly = false, wallet = null }) {
   const calls = [];
   const BLOCK = '0x2f61ce4';
   const answer = (body) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status: 200 });
@@ -69,7 +70,15 @@ function fakeRpc({ price, batches, out = 5_000_000n, fail = new Set(), short = f
     const { method, params } = JSON.parse(init.body);
     if (method === 'eth_chainId') return answer({ jsonrpc: '2.0', id: 1, result: chain });
     if (method === 'eth_blockNumber') return answer({ jsonrpc: '2.0', id: 1, result: BLOCK });
+    if (method === 'eth_getBalance') {
+      assert.deepEqual(params, [wallet.address, '0x' + (parseInt(BLOCK, 16) - 2).toString(16)]);
+      return answer({ jsonrpc: '2.0', id: 1, result: '0x' + wallet.xdai.toString(16) });
+    }
     assert.equal(method, 'eth_call');
+    if (params[0].to === TOKEN) {
+      assert.equal(params[0].data, '0x70a08231' + wallet.address.slice(2).padStart(64, '0'));
+      return answer({ jsonrpc: '2.0', id: 1, result: '0x' + word(wallet.bzz) });
+    }
     if (latestOnly && params[1] !== 'latest') return answer({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'historical state not available' } });
     if (!latestOnly) assert.equal(params[1], '0x' + (parseInt(BLOCK, 16) - 2).toString(16), 'every call at the same block, 2 behind the head');
     assert.equal(params[0].to, POSTAGE);
@@ -80,6 +89,7 @@ function fakeRpc({ price, batches, out = 5_000_000n, fail = new Set(), short = f
     if (short && data.startsWith('0xc81e25ab')) result = '0x';
     else if (data === '0x053f14da') result = '0x' + word(price);
     else if (data === '0x51b17cd0') result = '0x' + word(out);
+    else if (data === '0x420fc4db') result = '0x' + TOKEN.slice(2).padStart(64, '0');
     else if (data.startsWith('0xc81e25ab')) result = '0x' + (b ? word(1) + word(b.depth) + word(16) + word(1) + word(out + b.remaining) + word(9) : word(0).repeat(6));
     else throw new Error(`unexpected call ${data}`);
     return answer({ jsonrpc: '2.0', id: 1, result });
@@ -211,8 +221,13 @@ test('the config may name the postage records that prove the batches', () => {
   assert.equal(parseFunding(base).proof, null);
   const anchor = { period: 3852, root: '0x' + ID('C') };
   const f = parseFunding({ ...base, proof: { owner: '0x' + 'AB'.repeat(20), anchor } });
-  assert.deepEqual(f.proof, { owner: '0x' + 'ab'.repeat(20), anchor: { period: 3852, root: '0x' + ID('c') }, interval: null });
+  assert.deepEqual(f.proof, { owner: '0x' + 'ab'.repeat(20), anchor: { period: 3852, root: '0x' + ID('c') }, interval: null, fast: 0 });
+  assert.equal(f.wallet, null);
   assert.equal(parseFunding({ ...base, proof: { owner: '0x' + 'ab'.repeat(20), anchor, interval: 90 } }).proof.interval, 90);
+  assert.equal(parseFunding({ ...base, proof: { owner: '0x' + 'ab'.repeat(20), anchor, fast: 8 } }).proof.fast, 8);
+  for (const fast of [0, 65, 2.5, '8']) {
+    assert.throws(() => parseFunding({ ...base, proof: { owner: '0x' + 'ab'.repeat(20), anchor, fast } }), /fast/);
+  }
   assert.throws(() => parseFunding({ ...base, proof: { owner: '0x12', anchor } }), /owner/);
   assert.throws(() => parseFunding({ ...base, proof: { owner: '0x' + 'ab'.repeat(20), anchor: { period: -1, root: anchor.root } } }), /anchor/);
   assert.throws(() => parseFunding({ ...base, proof: { owner: '0x' + 'ab'.repeat(20), anchor, interval: 0 } }), /interval/);
@@ -251,4 +266,28 @@ test('a proven read takes the shape of an RPC read, timed by its block', () => {
   assert.equal(fundingRows(read, read.at + 13 * 86400_000).rows.find((r) => r.dataset === 'lc1').status, 'expired');
   assert.throws(() => provenFunding({ ...answer, batches: answer.batches.slice(0, 1) }, funding), /does not prove/);
   assert.throws(() => provenFunding({ ...answer, lastPrice: '0' }, funding), /no price/);
+});
+
+test('the node wallet of the rolling batches: its config, its read, and its days', async () => {
+  assert.equal(parseBzz('0.19'), 1_900_000_000_000_000n);
+  assert.equal(parseBzz('5'), 50_000_000_000_000_000n);
+  assert.equal(parseBzz('.5'), 5_000_000_000_000_000n);
+  for (const bad of ['', '.', '1e3', '-1', '0.00000000000000001', 5]) assert.equal(parseBzz(bad), null, String(bad));
+  const address = '0x' + 'Ab'.repeat(20);
+  const base = { batches: [{ dataset: 'lc1', batch: ID('1') }] };
+  const funding = parseFunding({ ...base, wallet: { address, label: 'rolling batches', perDay: '0.19' } });
+  assert.deepEqual(funding.wallet, { address: address.toLowerCase(), label: 'rolling batches', perDay: 1_900_000_000_000_000n });
+  for (const wallet of [{ address: '0x12', label: 'x', perDay: '1' }, { address, label: '', perDay: '1' }, { address, label: 'x', perDay: '0' }, { address, label: 'x', perDay: 1 }, 'x']) {
+    assert.throws(() => parseFunding({ ...base, wallet }), /wallet/);
+  }
+  const w = { address: address.toLowerCase(), bzz: 20_700_000_000_000_000_0n, xdai: 3n * 10n ** 17n };
+  const read = await readFunding(funding, { fetchFn: fakeRpc({ price: 10n, batches: { [ID('1')]: { depth: 20, remaining: 1n } }, wallet: w }).fetchFn });
+  assert.deepEqual(read.wallet, { bzz: w.bzz, xdai: w.xdai });
+  const row = walletRow(funding.wallet, read.wallet);
+  assert.equal(Math.round(row.days), 109);
+  assert.equal(row.status, 'ok');
+  assert.equal(walletRow(funding.wallet, { bzz: 19n * 10n ** 15n, xdai: 0n }).status, 'low');
+  assert.equal(walletRow(funding.wallet, { bzz: 10n ** 15n, xdai: 0n }).status, 'empty');
+  // No wallet in the config: none read.
+  assert.equal((await readFunding(parseFunding(base), { fetchFn: fakeRpc({ price: 10n, batches: { [ID('1')]: { depth: 20, remaining: 1n } } }).fetchFn })).wallet, null);
 });
