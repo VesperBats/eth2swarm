@@ -269,7 +269,8 @@ afterwards. The builder:
    their node records) and `tops.bin` as it goes; the flat cut checks the root before it
    writes anything. A mismatch stops it.
 4. Stages the remaining records in files, in upload order: paths, crown, head and origin
-   in the mainnet cut, head and origin in the flat cut.
+   in the mainnet cut; `buckets.bin` (the one bucket with its node records), head and
+   origin in the flat cut.
 
 All four steps are `state1-build`.
 
@@ -387,7 +388,8 @@ covered without a Bee node:
   this tests the crown, the path groups, the 23-bit prefix, the substitution up six
   levels, the all-zero group, split buckets and absence, with a few dozen records.
 - **Builder (part 4):** the builder checks the root it computes against header `S`'s
-  state root before writing anything (*Publishing*, step 3), on the real dump, so a
+  state root before anything past the bucket pass is staged, and before any upload
+  (*Publishing*, step 3), on the real dump, so a
   mainnet-cut build that is wrong stops offline, before any upload. It runs first on a
   mainnet dump written to a directory sink, where part 3's reader reads it back.
 

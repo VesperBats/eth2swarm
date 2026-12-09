@@ -335,8 +335,10 @@ reader walks its key's path through the node records, one fetch per level, each 
 checked against the reference its parent holds. It rebuilds up through the path record
 and the crown, and the result must equal `R`. A cold read is seven records when no split
 is in the way; the crown, path and bucket records never change, so a reader caches them.
-`ethswarm state-get account`, the wasm module and the explorer app read this way, through
-the step API `state1::step`.
+The wasm module and the explorer app read this way, through the step API `state1::step`.
+`ethswarm state-get account` runs the same steps, but takes header `S` from `--rpc` and
+checks its hash against the origin's (state1.md, *Running it*): its `R` rests on that
+node, not on blocks1.
 
 *Planned:* storage slots and code.
 
@@ -389,23 +391,24 @@ block that is already published.
 
 **As built, the base only** (state1.md, *Publishing*):
 
-1. `state1-dump`: a complete flat dump of the account trie at `S`, from `geth snapshot
-   dump` of block `S` on a stopped geth (zbox's, for mainnet: stopped for about 40
-   minutes), in key order and resumable. On a dev chain, `state1-dump-dev` reads the accounts through
-   `eth_getProof`. (Issue 52's plan named a helper over Erigon's database; geth's own dump
-   was chosen instead, owner's decision 2026-12-05, explorer-state-options.md, *The
-   flat-state source*.)
-2. `state1-build`: the bucket records, split where needed, the path records and the crown,
-   staged in files. The root they rebuild must equal header `S`'s state root before
-   anything past the buckets is staged; a mismatch stops it.
-3. `state1-upload`: through the chunk sink to a Bee node in a fixed order, buckets and
-   node records, path records, crown, head, and the origin last. Before the origin it
-   fetches every record back and sends one that cannot be fetched again. Every record is
-   deterministic, so a resumed upload rewrites byte-identical chunks.
-4. `state1-select --nibble <n>`: a sixteenth of a staged base, for a node that cannot hold
-   all of it. Every record is the whole base's, so a key in the part is proved exactly as
-   in the whole. Mainnet runs nibble 0 only, and the app names the nibble in its
-   configuration and shows no balance outside it.
+- `state1-dump`: a complete flat dump of the account trie at `S`, from `geth snapshot
+  dump` of block `S` on a stopped geth (zbox's, for mainnet: stopped for about 40
+  minutes), in key order and resumable. On a dev chain, `state1-dump-dev` reads the
+  accounts through `eth_getProof`. (Issue 52's plan named a helper over Erigon's
+  database; geth's own dump was chosen instead, owner's decision 2026-12-05,
+  explorer-state-options.md, *The flat-state source*.)
+- `state1-build`: the bucket records, split where needed, the path records and the crown,
+  staged in files. The root they rebuild must equal header `S`'s state root before
+  anything past the bucket pass is staged; a mismatch stops it.
+- `state1-select --nibble <n>`, optional: a sixteenth of the done build, for a node that
+  cannot hold all of it. Every record is the whole base's, so a key in the part is proved
+  exactly as in the whole. Mainnet runs nibble 0 only, and the app names the nibble in
+  its configuration and shows no balance outside it.
+- `state1-upload` of the base or the part: through the chunk sink to a Bee node in a
+  fixed order, buckets and node records, path records, crown, head, and the origin last.
+  Before the origin it fetches every record back and sends one that cannot be fetched
+  again. Every record is deterministic, so a resumed upload rewrites byte-identical
+  chunks. It locks the staged base, so no part is selected from it while it runs.
 
 `state1-dump`, the build's bucket pass and the upload resume after a stop (state1.md,
 *Running it*); a stopped `state1-dump-dev`, the build's pass after the buckets and a
