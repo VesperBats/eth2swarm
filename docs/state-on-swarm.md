@@ -1,7 +1,13 @@
 # State on Swarm (design sketch)
 
-Status: **design sketch, not implemented.** Figures are **estimates** unless marked
-*measured*. The measurements that would replace them are listed under *Open questions*.
+Status (2026-12-09): **the account trie's base is built**, as state1, on
+`feature/explorer-week` (not yet in `main`); everything else here is **planned**. The base's
+byte formats and identifiers are specified in [state1.md](state1.md), which is binding
+where it differs from this sketch, and the slices are designed further in
+[state1-versions.md](state1-versions.md) (for the owner's decision, nothing built). *What is
+built* below says which part is which, and each section marks what is not built yet.
+Figures are **estimates** unless marked *measured*. The measurements that would replace
+them are listed under *Open questions*.
 
 Ethereum's current state (accounts, storage slots, contract code) stored on Swarm, so that a
 light client can read it without a full-node peer and check every value against a state
@@ -28,6 +34,33 @@ complete state snapshot is about 15 times smaller than in the note's layout, and
 takes two or three round trips instead of 5–8. The price is several times more bytes per
 cold read.
 
+## What is built
+
+state1 is this design's dataset name (identifiers `eth:<chain>:state1:…`). What exists
+on `feature/explorer-week`, merged there through PRs 78, 81, 84, 85, 87, 93, 104 and 105
+(2026-12-05), is the **base of the account trie** at one block:
+
+| Part | State | Where |
+|---|---|---|
+| Account-trie base: crown, path records, leaf buckets, split buckets as node records | **built** | [state1.md](state1.md); `crates/verify/src/state1/` (formats, trie, reader), `src/state1/base.rs` |
+| Flat-state dump from a stopped geth (`geth snapshot dump`), resumable | **built** | `ethswarm state1-dump`, `src/state1/dump.rs`; `state1-dump-dev` from `eth_getProof` on a dev chain |
+| Build checked against the header's state root before anything is written | **built** | `ethswarm state1-build` |
+| Resumable upload, origin record last | **built** | `ethswarm state1-upload`, `src/state1/upload.rs` |
+| A sixteenth of the base (one first nibble of the key) | **built** | `ethswarm state1-select`, *A part of the base* in state1.md |
+| Reader: an account or its absence, proved against the state root | **built** | `ethswarm state-get account`, the step API `state1::step`, the wasm module and the explorer app |
+| End-to-end test on bee-factory (flat cut only) | **built** | `scripts/e2e-bee-factory.sh` |
+| On mainnet | **nibble 0 only**, block 26,573,507 (2026-12-06/07) | [mainnet-run.md](mainnet-run.md) |
+| Slices, the mountain range, a version every block | **planned**; designed in [state1-versions.md](state1-versions.md), keyed by state root | — |
+| Storage tries and contract code | **planned**; not specified | — |
+| Publisher that follows the chain (BALs or change sets), reorgs, handover | **planned** | — |
+| Reads at the head through BALs | **planned** | — |
+
+Where the built base departs from this sketch, the sections below say so: a split bucket
+holds the trie's own nodes and node records lie below it (*Cutting the trie*); an entry
+carries the whole 32-byte key; the base can sit at any block, not only on a 2^20 grid
+(*Base*); and an origin record names the one base a dataset has (*Head record*). All of it
+is SOCs under the publisher's one owner key; no feeds are used.
+
 ## Requirements
 
 - **No publisher trust.** Nothing a reader accepts may rest on the publisher's word, its
@@ -53,7 +86,7 @@ already holds from the beacon light client. Everything fetched from Swarm is a h
 | Storage slot, or proof that it is empty | the rebuilt storage root equals the `storageRoot` of the proven account |
 | Contract code | `keccak256(code)` equals the `codeHash` of the proven account |
 | Block access list (to reach the head) | `keccak256(BAL)` equals `block_access_list_hash` in a verified header |
-| Base buckets, slices, sibling hashes, head record | not accepted on their own: they are inputs to the first two rows |
+| Base buckets, node records, slices, sibling hashes, head and origin records | not accepted on their own: they are inputs to the first two rows |
 
 What follows from this:
 
@@ -97,18 +130,35 @@ that is not a branch is practically impossible. The cut for mainnet today:
 A reader needs one group of 16 hashes per level on its key's path, four groups in all,
 plus the crown and one leaf bucket.
 
+Built as state1's **mainnet cut** (`bucket_bits` 23, `crown_depth` 2, `path_depth` 5): the
+crown is three `CrownRecord`s, the four groups of a path are one `PathRecord` per 5-nibble
+prefix, and a leaf bucket is a `BucketRecord` per 23-bit prefix. The builder checks that
+every node down to depth 5 is a branch node and refuses a state that breaks it. A small
+chain whose root's children are leaves (bee-factory's Anvil) takes the **flat cut**
+instead: one bucket for the whole trie, no crown and no path records. The head record
+names the cut, and a reader accepts exactly these two (state1.md, *The cut*).
+
 **The depths are parameters of a chain and a generation**, and the head record names
 them. Sepolia's account trie has full branch nodes down to depth 5 as well, but only
 about 10 accounts below a depth-6 node (*measured*, below), so its buckets take a 22-bit
-prefix. On mainnet a bucket holds about 53 accounts and a chunk takes about 87, so about
-2 % of the buckets would be split once the account count has grown by a third. A later
-generation then cuts at 24 bits: every base is written anew anyway.
+prefix. On mainnet a bucket holds about 53 accounts and a record takes about 80 with the
+whole key in each entry (state1.md). For an even spread of keys that is about 0.02 % of
+the buckets split today and about 12 % once the account count has grown by a third
+(Poisson tails; this sketch first said 2 %, for 87 accounts a chunk). A later generation then cuts at 24 bits: every
+base is written anew anyway. As built, a reader accepts only the 23-bit mainnet cut and
+the flat cut; a 22- or 24-bit cut is a new cut in the format, *planned* with the chain or
+generation that needs it.
 
-**A bucket that does not fit in a chunk is split, not paged.** Its chunk then holds the
-hash group of the next level in place of the leaves, and the leaves go to sub-buckets
-with a longer prefix, which are split again if they must be. The reader learns this
-from the chunk it fetched, so it never asks for one that may not exist, and pays one more
-fetch per extra level.
+**A bucket that does not fit in a chunk is split, not paged.** As built (state1.md,
+*Split buckets*), its record then holds the RLP of the trie nodes at its top (the two
+depth-6 nodes) in place of the leaves, and every child of a node held in a record is a
+**node record** at the child's nibble path: a branch's children one nibble down, an
+extension's child at the end of its nibbles. A node record holds the accounts below its
+path if they fit, else the node itself, and so on down. The records follow the trie's own
+paths, extension nodes included, so the rule needs no assumption about the shape below
+the cut. (This sketch first proposed hash groups and sub-buckets with a longer prefix;
+state1.md replaced them.) The reader learns of a split from the record it fetched, so it
+never asks for one that may not exist, and pays one more fetch per extra level.
 
 Paging, as in the address index, would keep such a bucket writable but would not bound
 what a reader pays. A reader has to hold every leaf of the subtree it rebuilds, and anyone
@@ -119,19 +169,20 @@ them. In a split bucket they add two or three levels, because every further leve
 the attacker 16 times more hashes. The trie itself answers the same attack the same way,
 with a longer path.
 
-The same rule covers companion and storage buckets, where slot keys can be ground through
-token transfers to chosen addresses. A bucket that overflows within a generation is split
-in the slices: the slice carries the hash group of the new level, and a reader then takes
-only the leaf entries below its own sub-prefix. The buckets of a slice cover a key range
-and can overflow too. Those are paged, sorted by key, and the reader finds its narrow
-range by binary search.
+*Planned:* the same rule is to cover companion and storage buckets, where slot keys can be
+ground through token transfers to chosen addresses. A bucket that overflows within a
+generation is to be split in the slices too. This sketch had the slice carry the hash group
+of the new level and slice buckets paged by key; state1-versions.md instead cuts each
+slice section into ranges on group boundaries and takes an overflowing bucket below the
+cut, with records along the trie's paths, as in the base (its *Slices*, *Below the cut*).
 
-Accounts are stored in snap's slim form (an empty `storageRoot` or `codeHash` is left out)
-with the key bytes that the prefix does not already give. Interior trie nodes are stored
-nowhere. The reader rebuilds them: inside a bucket from the leaves, above it from the
-hash groups.
+Accounts are stored in snap's slim form (an empty `storageRoot` or `codeHash` is left
+out). As built, each entry carries the whole 32-byte key, not only the bytes the prefix
+leaves, and a u8 length before the slim account. Interior trie nodes above a bucket are
+stored nowhere: the reader rebuilds them, inside a bucket from the leaves, above it from
+the path record and the crown. Only below a split bucket are nodes stored, in node records.
 
-**Storage tries** are cut the same way, each with its own bucket depth, because their
+**Storage tries** (*planned*, not specified) are to be cut the same way, each with its own bucket depth, because their
 sizes differ by eight orders of magnitude. A small trie goes whole into a *companion
 bucket*, which it shares with the other small tries below the same account-key prefix. A
 large one gets leaf buckets at the depth that fills a chunk, and hash groups for every
@@ -139,31 +190,54 @@ level above. It has no crown: its root is the `storageRoot` in the account, whic
 reader has already proven. The bucket depth of a contract is recorded beside its account
 in the base.
 
-**Code** is stored once per code hash, as in the note: the code itself if it fits in a
+**Code** (*planned*) is to be stored once per code hash, as in the note: the code itself if it fits in a
 chunk, else a reference to a Swarm file.
 
 ### Base
 
 A *generation* `g` starts with a base: the complete flat state at one finalized block
-`S`, a multiple of 2^20. Every address is computed from the key alone:
+`S`. Every address is computed from the key alone. As built, every object is a SOC under
+the publisher's owner key, its identifier the keccak256 of a name under
+`eth:<chain>:state1:<S>:…` (state1.md, *Identifiers*):
 
-| Object | Found by | Content |
-|---|---|---|
-| Leaf bucket | generation, 23-bit key prefix | the accounts below the prefix, at block `S` |
-| Path chunk | generation, 5-nibble key prefix | the four hash groups on that path, at block `S` (2,048 bytes) |
-| Crown | generation | the 256 depth-2 hashes at block `S` (8,192 bytes; three chunks with their record headers) |
-| Companion bucket | generation, 23-bit key prefix | the whole storage of every small contract below the prefix |
-| Storage bucket, storage path chunk | generation, account hash, slot-key prefix | the same as the first two rows, for one large storage trie |
-| Code | code hash | the code |
+| Object | Found by | Content | State |
+|---|---|---|---|
+| Leaf bucket (`BucketRecord`) | `S`, 23-bit key prefix | the accounts below the prefix, at block `S`; or, split, the two depth-6 nodes | built |
+| Node record (`NodeRecord`) | `S`, nibble path | below a split bucket only: a trie node, or the accounts below it | built |
+| Path chunk (`PathRecord`) | `S`, 5-nibble key prefix | the four hash groups on that path, at block `S` (2,048 bytes) | built |
+| Crown (`CrownRecord` × 3) | `S`, part 0 to 2 | the 256 depth-2 hashes at block `S` (8,192 bytes in three chunks) | built |
+| Companion bucket | generation, 23-bit key prefix | the whole storage of every small contract below the prefix | planned |
+| Storage bucket, storage path chunk | generation, account hash, slot-key prefix | the same as the leaf bucket and path chunk, for one large storage trie | planned |
+| Code | code hash | the code | planned |
 
 A path chunk repeats the upper groups of its neighbours. That costs about a million
-half-full chunks, 2 % of the base, and saves the reader three fetches.
+half-full chunks, about a tenth of the accounts' base, and saves the reader three fetches.
 
-Nothing in a base is ever rewritten, and its addresses carry no block hash. A base is
-therefore built only after block `S` is final. The next generation's base is produced by
-the top merge of the slices (below), not by a second state dump.
+Nothing in a base is ever rewritten. Its identifiers carry `S`'s number, not its hash, so a
+base is built only after block `S` is final.
+
+**Where `S` sits.** This sketch put `S` on a grid, a multiple of 2^20. The built head
+record carries `generation_bits` and accepts 0, 16 or 20, with `S` a multiple of
+`2^generation_bits`; 0 is a one-off base at any block. The explorer's week and the
+mainnet run use 0 (owner's decision 6 of the [explorer plan](explorer-follower-plan.md),
+2026-12-05): the mainnet base is at block 26,573,507, the block zbox's geth had finalized
+when the dump ran ([mainnet-run.md](mainnet-run.md)). The generation length for a dataset
+that follows the chain is **open**: state1-versions.md (2026-12-07) recommends 2^18 blocks
+(about 36 days) and its `VersionRecord` allows 16, 18 or 20. A later run of the same
+model as `scripts/state1-cost.py` over generation lengths 2^13 to 2^20 (2026-12-09, at that
+day's postage price, one day of slack; the sweep is not in the repository) found 2^17
+(about 18 days) cheapest for accounts only, about 345 xBZZ a month, with 2^16 and 2^18
+within about 4 % of it and 2^20 about 16 % above. The owner has
+not decided. A length other than 0, 16 or 20 also needs the reader's check widened.
+
+*Planned:* the next generation's base is to be produced by the top merge of the slices
+(below), not by a second state dump. Until slices exist, every base comes from a dump.
 
 ### Slices
+
+*Planned, nothing built.* [state1-versions.md](state1-versions.md) (2026-12-07) fills this
+section in for the account trie: its sections, how they are cut into chunks, their
+identifiers and the overflow rule. Where the two differ, it is the later design.
 
 A slice holds what changed over a range of blocks, as of the range's last block:
 
@@ -185,6 +259,8 @@ average, but it differs from its predecessor in one child. The entry that says s
 about 36 bytes.
 
 ### The mountain range
+
+*Planned, nothing built.*
 
 The slice of one block is a leaf. Two neighbouring slices of equal length are merged into
 one of twice the length, latest value wins, exactly like the slices of the address
@@ -218,6 +294,19 @@ record for its hash and can then compute every other address.
 The record is a hint like the rest. A record that names the wrong slices leads to a read
 that fails.
 
+**As built** (state1.md, *`HeadRecord`*), the head record is found by the block hash and
+names the block, `S`, `generation_bits` and the cut's three depths; its `cover` must be 0,
+since there are no slices, and the base's one head is the head of `S` itself. Beside it
+the base writes an **origin record**, found by the chain alone, which names `S` and its
+hash: the one base a dataset has, so a reader knows which header to verify first. The
+origin is written last, so a reader that finds it may rely on the rest. A key publishes
+one base, and a new base takes a new key.
+
+*Planned:* for a dataset that follows the chain, state1-versions.md replaces the head
+record with a `VersionRecord` found by the **state root**, which names the cover, and adds
+a `ReadyRecord` per slot that names the newest stored version, so that a reader never
+probes (*Open questions*).
+
 ## Reading
 
 An account at block `N`, whose state root `R` the reader holds:
@@ -234,6 +323,19 @@ An account at block `N`, whose state root `R` the reader holds:
    failed and nothing is returned.
 
 That is two round trips: the head record, then the wave.
+
+**As built,** with no slices, the read is state1.md's *Reading an account*: the origin
+record (then header `S`, verified through blocks1, whose state root is `R`), the head
+record for `S`'s hash, and one wave of the three crown records, the path record of the
+key's first 20 bits and the bucket record of its first 23 bits. Below a split bucket the
+reader walks its key's path through the node records, one fetch per level, each node
+checked against the reference its parent holds. It rebuilds up through the path record
+and the crown, and the result must equal `R`. A cold read is seven records when no split
+is in the way; the crown, path and bucket records never change, so a reader caches them.
+`ethswarm state-get account`, the wasm module and the explorer app read this way, through
+the step API `state1::step`.
+
+*Planned:* storage slots and code.
 
 A storage slot repeats steps 2–5 inside the storage trie and compares with the account's
 `storageRoot`. That is a third round trip, unless the reader has cached the contract's
@@ -261,6 +363,8 @@ reader that cares runs its own Bee node, as with the address index.
 
 ### Reads at the head
 
+*Planned, nothing built.*
+
 Publishing lags the chain by the time it takes to upload a slice, and a reader must not
 probe for a head record that may not exist yet. So a head read takes two steps:
 
@@ -279,6 +383,29 @@ Before Amsterdam there are no BALs, so nothing carries a Swarm read up to the he
 block that is already published.
 
 ## Publishing
+
+**As built, the base only** (state1.md, *Publishing*):
+
+1. `state1-dump`: a complete flat dump of the account trie at `S`, from `geth snapshot
+   dump` of block `S` on a stopped geth (zbox's, for mainnet: stopped for about 40
+   minutes), in key order and resumable. On a dev chain, `state1-dump-dev` reads the accounts through
+   `eth_getProof`. (Issue 52's plan named a helper over Erigon's database; geth's own dump
+   was chosen instead, owner's decision 2026-12-05, explorer-state-options.md, *The
+   flat-state source*.)
+2. `state1-build`: the bucket records, split where needed, the path records and the crown,
+   staged in files. The root they rebuild must equal header `S`'s state root before
+   anything past the buckets is staged; a mismatch stops it.
+3. `state1-upload`: through the chunk sink to a Bee node in a fixed order, buckets and
+   node records, path records, crown, head, and the origin last. Before the origin it
+   fetches every record back and sends one that cannot be fetched again. Every record is
+   deterministic, so a resumed upload rewrites byte-identical chunks.
+4. `state1-select --nibble <n>`: a sixteenth of a staged base, for a node that cannot hold
+   all of it. Every record is the whole base's, so a key in the part is proved exactly as
+   in the whole. Mainnet runs nibble 0 only, and the app names the nibble in its
+   configuration and shows no balance outside it.
+
+Each step resumes after a stop (state1.md, *Running it*). The rest of this section, the
+publisher that follows the chain, is *planned*.
 
 From Amsterdam on, the publisher needs neither an execution client's database nor an EVM:
 
@@ -359,6 +486,27 @@ public RPC endpoint, 300 paths:
 - 98 paths ended at an account leaf: 60 have code, 12 have storage; 29.9 bytes in slim
   form on average.
 
+The built base's nibble 0 on mainnet, at block 26,573,507 (state root `0xe88861ad…6cfd`,
+2026-12-06/07; [mainnet-run.md](mainnet-run.md)): a sixteenth of the key space.
+
+| Records | Nibble 0 | Whole base (×16, estimate) |
+|---|---|---|
+| Bucket records | 524,288 (2^19) | 8.4 M (2^23) |
+| Node records, below split buckets | 3,634 | about 58,000 |
+| Path records | 65,536 (2^16) | 1.0 M (2^20) |
+| Crown records | 3 | 3 |
+| Head and origin | 2 | 2 |
+| **Total** | **593,463** | **about 9.5 M** |
+
+- The node records are about 0.6 % of the part. Times 16 that is somewhat more than
+  state1.md's estimate of about 50,000 for the whole base (some 1,800 split buckets for an
+  even spread of keys), which expected more where contracts with long slim accounts
+  cluster; one nibble need not be typical of the other fifteen.
+- The upload stored 589,362 chunks in 5,437 seconds, **108 chunks a second**, on the nuc's
+  Bee node beside the explorer's other uploads (state1-versions.md).
+- The part is on one immutable depth-22 batch. A whole base is sized at depth 25 by the
+  half-full rule (state1.md) or 24 at 90 % fill (state1-versions.md).
+
 Inputs taken from the note (measured there on 2026-11-05, or cited from ethPandaOps):
 
 | | Mainnet |
@@ -381,7 +529,8 @@ Amsterdam is not live on mainnet.
 
 | Part | Derivation | Chunks |
 |---|---|---|
-| Account buckets | 2^23 buckets of about 53 accounts, about 47 bytes each (30 of key, 16 of account, 1 of length): 2.5 KB | 8.4 M |
+| Account buckets | 2^23 buckets of about 53 accounts, about 49 bytes each as built (32 of key, 1 of length, 16 of account): 2.6 KB | 8.4 M |
+| Account node records | below split buckets; 3,634 measured in nibble 0 | about 0.06 M |
 | Account path chunks | 16^5 | 1.0 M |
 | Storage and companion buckets | 1.69 B slots × about 48 bytes, at 2.8 KB per chunk; more if the small tries pack badly | about 29–35 M |
 | Storage path chunks | one hash per bucket and level above it | about 2–3 M |
@@ -389,7 +538,11 @@ Amsterdam is not live on mainnet.
 | **Total** | | **about 45–55 M** |
 
 That is a little over 1 % of Swarm. The slot size and the split between small and large
-storage tries are guesses; the account figures follow from the sample above.
+storage tries are guesses. The account rows are what state1 builds (*measured* for
+nibble 0, above): about 9.5 M chunks, of which only these exist today.
+
+The slice and upload figures below are for the planned slices. state1-versions.md
+recomputes them for its own layout, accounts only and with storage, and prices them.
 
 **One block's slice.**
 
@@ -486,27 +639,35 @@ and on how much a reader keeps cached, both unmeasured.
   stops the publisher but cannot mislead a reader.
 - **Embedded nodes.** A child shorter than 32 bytes is embedded in its parent, not
   referenced by hash. It occurs in storage tries only. Hash entries must carry the child
-  reference exactly as the parent holds it.
+  reference exactly as the parent holds it. (Account-trie nodes are never shorter than 32
+  bytes; state1's reader refuses an embedded reference there.)
 - **Finding the newest published block without probing.** The reader asks for the head
   record of a block a few below the head. How many depends on the upload lag. A record
   found by block number would be overwritten on a reorg, which the write-once rule
-  forbids.
+  forbids. The built base sidesteps it with one origin record per dataset;
+  state1-versions.md proposes a `ReadyRecord` per slot naming the newest stored version
+  (*planned*, for the owner's decision).
 - **Reader cost.** A cold `eth_call` is far more expensive than with pages (above).
   Fewer slices per read, a warm cache and BAL following for watched accounts reduce it;
   by how much is open.
-- **Split buckets.** The rule is stated, not specified: the record for a split in the
-  base and in a slice, and what a reader pays below a prefix someone has ground keys
-  into, are still to be written down. For the base of the account trie,
-  [state1.md](state1.md) (2026-12-05) specifies them and supersedes the hash groups and
-  sub-buckets above: a split bucket holds the trie's own nodes, and node records hold
-  what lies below.
+- **Split buckets.** Settled and built for the base of the account trie
+  ([state1.md](state1.md), 2026-12-05): a split bucket holds the trie's own nodes, node
+  records hold what lies below, and a reader pays one record per extra level. In a slice
+  it is designed (state1-versions.md, *Below the cut*), except for a removal that
+  collapses a branch or a new extension node below the cut. Storage tries: open.
+- **Generation length.** 2^16 to 2^20 blocks; see *Base*. The owner's decision.
 - **Measure before building:**
   1. Entry sizes and bucket fill, from a full flat-state dump: accounts, slots, and the
-     size distribution of storage tries.
+     size distribution of storage tries. The account dump exists (`state1-dump` of block
+     26,573,507) and nibble 0's record counts are above; slots and storage tries are not
+     measured.
   2. How much merged slices shrink at 2^5 … 2^20 blocks, and the share of the state that
      changes within one generation. Both set the upload and the size of the live slices.
+     state1-versions.md fits the distinct written accounts up to a week (`494 · n^0.84`);
+     longer ranges are extrapolated.
   3. Upload throughput, and how soon a pushed chunk can be fetched from another node. This
-     decides how close to the head Swarm can serve.
+     decides how close to the head Swarm can serve. Throughput was measured once, 108
+     chunks a second (above); the fetch delay is not measured.
   4. Per-chunk latency and miss rate from a phone, as in the note.
 - **Proof of concept on Sepolia**, as the note proposes: Amsterdam is live there, so the
   BAL-driven publisher and the head reads can be tried end to end.
