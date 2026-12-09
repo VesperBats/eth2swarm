@@ -107,6 +107,37 @@ struct Source {
     anchor: Option<B256>,
 }
 
+/// `follow`'s rolling batches (docs/rolling-batches.md).
+#[derive(clap::Args, Debug)]
+struct RollingArgs {
+    /// Rolling batches: their depth (17 to 20). Bought by the follower through --bee,
+    /// paid from the node's wallet, immutable, within the owner's approval
+    /// (.claude/agent/postage.md, rule 3). Their ledger: rolling-lc1.json in --state.
+    #[arg(long, requires_all = ["lc1_postage_every_epoch", "rolling_label"])]
+    rolling_depth: Option<u8>,
+    /// Rolling batches: lifetime at purchase, in days (at most 14).
+    #[arg(long, default_value_t = 4.0)]
+    rolling_days: f64,
+    /// Rolling batches: the label naming the job; each purchase adds ` #<n>`.
+    #[arg(long)]
+    rolling_label: Option<String>,
+    /// Rolling batches: a new one is bought when the current one lives fewer days.
+    #[arg(long, default_value_t = 1.0)]
+    rolling_renew_days: f64,
+    /// Rolling batches: … or when its fullest bucket is this full.
+    #[arg(long, default_value_t = 0.75)]
+    rolling_renew_fill: f64,
+    /// Rolling batches: optional cap in xBZZ for 24 hours (none: the wallet is the budget).
+    #[arg(long)]
+    rolling_max_day: Option<String>,
+    /// Rolling batches: optional cap in xBZZ for the calendar month (UTC).
+    #[arg(long)]
+    rolling_max_month: Option<String>,
+    /// Rolling batches: xBZZ the node wallet keeps after a purchase.
+    #[arg(long, default_value = "0")]
+    rolling_floor: String,
+}
+
 #[derive(Subcommand)]
 enum StateGetCommand {
     /// An account's nonce, balance, storage root and code hash, or its absence.
@@ -415,32 +446,9 @@ enum Command {
         /// Chain finalizes it.
         #[arg(long, requires_all = ["lc1_postage", "rolling_depth"])]
         lc1_postage_every_epoch: bool,
-        /// Rolling batches: their depth (17 to 20). Bought by the follower through --bee,
-        /// paid from the node's wallet, immutable, within the owner's approval
-        /// (.claude/agent/postage.md, rule 3). Their ledger: rolling-lc1.json in --state.
-        #[arg(long, requires_all = ["lc1_postage_every_epoch", "rolling_label"])]
-        rolling_depth: Option<u8>,
-        /// Rolling batches: lifetime at purchase, in days (at most 14).
-        #[arg(long, default_value_t = 4.0)]
-        rolling_days: f64,
-        /// Rolling batches: the label naming the job; each purchase adds ` #<n>`.
-        #[arg(long)]
-        rolling_label: Option<String>,
-        /// Rolling batches: a new one is bought when the current one lives fewer days.
-        #[arg(long, default_value_t = 1.0)]
-        rolling_renew_days: f64,
-        /// Rolling batches: … or when its fullest bucket is this full.
-        #[arg(long, default_value_t = 0.75)]
-        rolling_renew_fill: f64,
-        /// Rolling batches: optional cap in xBZZ for 24 hours (none: the wallet is the budget).
-        #[arg(long)]
-        rolling_max_day: Option<String>,
-        /// Rolling batches: optional cap in xBZZ for the calendar month (UTC).
-        #[arg(long)]
-        rolling_max_month: Option<String>,
-        /// Rolling batches: xBZZ the node wallet keeps after a purchase.
-        #[arg(long, default_value = "0")]
-        rolling_floor: String,
+        /// Rolling batches (docs/rolling-batches.md).
+        #[command(flatten)]
+        rolling: Box<RollingArgs>,
         /// blocks1: how body and receipts files are stored (docs/blocks1.md, "Compression"),
         /// from the next block on; kept in --state. Without it, the state's (none for a new
         /// dataset, readable by every reader; zstd needs readers that know records of kind
@@ -1077,16 +1085,19 @@ async fn main() -> Result<()> {
             lc1_postage,
             lc1_postage_interval,
             lc1_postage_every_epoch,
-            rolling_depth,
-            rolling_days,
-            rolling_label,
-            rolling_renew_days,
-            rolling_renew_fill,
-            rolling_max_day,
-            rolling_max_month,
-            rolling_floor,
+            rolling,
             blocks1_codec,
         } => {
+            let RollingArgs {
+                rolling_depth,
+                rolling_days,
+                rolling_label,
+                rolling_renew_days,
+                rolling_renew_fill,
+                rolling_max_day,
+                rolling_max_month,
+                rolling_floor,
+            } = *rolling;
             let rolling = match rolling_depth {
                 None => None,
                 Some(depth) => {

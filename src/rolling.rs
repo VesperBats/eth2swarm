@@ -373,31 +373,45 @@ impl Rolling {
             inner.looked = Some(std::time::Instant::now());
             return Ok(*b);
         }
-        match self.buy(&mut inner.ledger).await {
-            Ok(b) => {
-                inner.looked = Some(std::time::Instant::now());
-                Ok(b)
-            }
-            Err(e) => match current {
-                Some((b, info)) if usable_still(&info) => {
-                    warn!(
-                        "rolling batches ({}): no new batch ({e:#}); going on with {b}, \
-                         {:.1} days and {} of {} chunks in its fullest bucket",
-                        self.settings.label,
-                        info.ttl as f64 / 86_400.0,
-                        info.utilization,
-                        info.bucket_capacity()
-                    );
-                    inner.looked = Some(std::time::Instant::now());
+        // The current one may still take records while the next becomes usable.
+        let fallback = current.filter(|(_, info)| usable_still(info));
+        let next = match unused(&inner.ledger) {
+            Some(n) => Ok(n),
+            None => self.buy(&mut inner.ledger).await,
+        };
+        let out = match (next, fallback) {
+            (Ok(n), Some((b, _))) => {
+                // Bought: switched to as soon as the node finds it usable, without holding
+                // up the records in the meantime.
+                if self.usable_now(n).await? {
+                    self.make_current(&mut inner.ledger, n)
+                } else {
+                    info!("rolling batches: {n} is not usable yet; stamping with {b} meanwhile");
                     Ok(b)
                 }
-                _ => Err(e.context(format!(
-                    "rolling batches ({}): the current batch cannot take more records and \
-                     no new one was bought",
-                    self.settings.label
-                ))),
-            },
+            }
+            (Ok(n), None) => self.adopt(&mut inner.ledger, n).await,
+            (Err(e), Some((b, info))) => {
+                warn!(
+                    "rolling batches ({}): no new batch ({e:#}); going on with {b}, \
+                     {:.1} days and {} of {} chunks in its fullest bucket",
+                    self.settings.label,
+                    info.ttl as f64 / 86_400.0,
+                    info.utilization,
+                    info.bucket_capacity()
+                );
+                Ok(b)
+            }
+            (Err(e), None) => Err(e.context(format!(
+                "rolling batches ({}): the current batch cannot take more records and no \
+                 new one was bought",
+                self.settings.label
+            ))),
+        };
+        if out.is_ok() {
+            inner.looked = Some(std::time::Instant::now());
         }
+        out
     }
 
     /// Settles purchases a crash left pending: by their label among the node's batches.
@@ -437,16 +451,6 @@ impl Rolling {
     /// current one.
     async fn buy(&self, ledger: &mut Ledger) -> Result<B256> {
         let s = &self.settings;
-        // Bought before and not in use yet (its wait was cut short: a restart, a node slow
-        // to see it): that one, never another.
-        if let Some(waiting) = unused(ledger) {
-            let label = ledger
-                .purchases
-                .last()
-                .map(|p| p.label.clone())
-                .unwrap_or_default();
-            return self.adopt(ledger, waiting, &label).await;
-        }
         let chain = self.bee.chain_state().await?;
         let blocks = (s.days * 86_400.0 / s.block_secs as f64).ceil() as u128;
         if let Some(min) = chain.minimum_validity_blocks {
@@ -510,44 +514,49 @@ impl Rolling {
             p.status = Status::Bought;
         }
         self.save(ledger)?;
-        self.adopt(ledger, id, &label).await
+        Ok(id)
+    }
+
+    /// Whether bought batch `id` is usable now (a node that does not answer for it yet: not).
+    async fn usable_now(&self, id: B256) -> Result<bool> {
+        match self.bee.batch(&id).await {
+            Ok(Some(info)) if info.usable => {
+                ensure!(
+                    info.immutable == Some(true),
+                    "rolling batches: the node bought {id} as a mutable batch"
+                );
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn make_current(&self, ledger: &mut Ledger, id: B256) -> Result<B256> {
+        ledger.current = Some(id);
+        self.save(ledger)?;
+        let label = ledger
+            .purchases
+            .iter()
+            .find(|p| p.batch == Some(id))
+            .map_or("", |p| p.label.as_str());
+        info!("rolling batches: now stamping with {id} ({label})");
+        Ok(id)
     }
 
     /// Waits until bought batch `id` is usable, and makes it the current one. A node answers
     /// for a new batch only once it has seen its purchase (404, or 400 "batch not usable"
     /// until then): every answer short of usable is waited for, up to [`USABLE_WAIT`].
-    async fn adopt(&self, ledger: &mut Ledger, id: B256, label: &str) -> Result<B256> {
+    async fn adopt(&self, ledger: &mut Ledger, id: B256) -> Result<B256> {
         let started = std::time::Instant::now();
-        loop {
-            match self.bee.batch(&id).await {
-                Ok(Some(info)) if info.usable => {
-                    ensure!(
-                        info.immutable == Some(true),
-                        "rolling batches: the node bought {id} as a mutable batch"
-                    );
-                    break;
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    if started.elapsed() >= USABLE_WAIT {
-                        return Err(e.context(format!(
-                            "rolling batches: {id} ({label}) is not usable after {} minutes",
-                            USABLE_WAIT.as_secs() / 60
-                        )));
-                    }
-                }
-            }
+        while !self.usable_now(id).await? {
             ensure!(
                 started.elapsed() < USABLE_WAIT,
-                "rolling batches: {id} ({label}) is not usable after {} minutes",
+                "rolling batches: {id} is not usable after {} minutes",
                 USABLE_WAIT.as_secs() / 60
             );
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
-        ledger.current = Some(id);
-        self.save(ledger)?;
-        info!("rolling batches: now stamping with {id} ({label})");
-        Ok(id)
+        self.make_current(ledger, id)
     }
 }
 
