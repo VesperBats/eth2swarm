@@ -381,6 +381,10 @@ pub async fn run(
     out: &Path,
     hours: f64,
 ) -> Result<ErigonState> {
+    ensure!(
+        hours.is_finite() && hours > 0.0 && hours <= 8.0,
+        "--hours {hours}: a step of more than 0 and at most 8 hours (.claude/agent/long-jobs.md)"
+    );
     std::fs::create_dir_all(work)?;
     let _lock = super::upload::lock(work, "dump.lock", "another state1-dump-erigon")?;
     let mut state = match std::fs::read(state_path(work)) {
@@ -436,10 +440,6 @@ pub async fn run(
         }
         Err(e) => return Err(e.into()),
     };
-    ensure!(
-        hours.is_finite() && hours > 0.0 && hours <= 8.0,
-        "--hours {hours}: a step of more than 0 and at most 8 hours (.claude/agent/long-jobs.md)"
-    );
     let stop = Instant::now() + Duration::from_secs_f64(hours * 3600.0);
     if state.done {
         // Finished: the dump file is written again if it is missing or another's.
