@@ -264,7 +264,8 @@ afterwards. The builder:
 1. Streams the accounts, sorted by key, and checks the order.
 2. Builds each bucket's records (splitting where needed), the path records and the crown,
    and computes the state root from them.
-3. Compares that root with header `S`'s state root **before anything is written**. A
+3. Compares that root with header `S`'s state root **before anything past the bucket
+   records is staged** (the bucket pass stages `buckets.bin` as it goes). A
    mismatch stops it.
 4. Stages the records in files, in upload order (`state1-build`).
 
@@ -332,8 +333,9 @@ path records under it), and the crown, head and origin unchanged, into a new sta
 directory. That is about 0.6 M of the 9.4 M records. `state1-upload` takes it like a whole
 base. Every record is the whole base's, so an account in the part is proved against the
 state root exactly as in the whole; an account outside it finds no path record, which a
-reader cannot tell from a record not yet stored. So the app is to name the part's nibble in
-its configuration and show no balance for an address outside it (M8, not built yet);
+reader cannot tell from a record not yet stored. So the app names the part's nibble in its
+configuration (`owners.state1` as `{owner, nibble}`, PR 106) and shows no balance for an
+address outside it;
 `state-get` does not know of parts and waits out the missing record. The select reads the
 staged base once and writes the part under temporary names, `build.json` last; a stopped
 one is run again whole.
