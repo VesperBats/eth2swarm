@@ -284,8 +284,11 @@ Since 2026-12-09 no node that feeds Swarm may be stopped (owner's rule), so the 
 - **Checked on 2026-12-09** on mainnet block 26,592,312: a three-minute step listed 16,384
   accounts, 933 contracts with 77 M slots and 1,495 codes (130 k slots/s, under 1 GB of
   memory), and all 1,911 checked accounts (every contract, every 50th other) matched
-  zbox's geth's `eth_getProof`: balance, nonce, code hash and storage root. It has to run
-  on the nuc: through the nuc's uplink a page takes 30 times longer.
+  zbox's geth's `eth_getProof`: balance, nonce, code hash and storage root. On block
+  26,592,444, samples started below each of the four system contracts (EIP-4788, 2935,
+  7002, 7251) matched in all 3,912 accounts checked, the four included. A step with few
+  large contracts listed 16 k accounts a second. It has to run on the nuc: through the
+  nuc's uplink a page takes 30 times longer.
 
 The builder:
 
