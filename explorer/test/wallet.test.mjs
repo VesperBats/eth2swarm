@@ -684,7 +684,10 @@ test('the MetaMask app link and the phone check', () => {
   assert.equal(metamaskLink({ protocol: 'http:', host: '127.0.0.1:8080', pathname: '/' }), null, 'not over plain http');
   assert.equal(metamaskLink(undefined), null);
   assert.equal(isMobile({ userAgentData: { mobile: true }, userAgent: 'X11; Linux' }), true, 'client hints first');
-  assert.equal(isMobile({ userAgentData: { mobile: false }, userAgent: 'Android' }), false);
+  assert.equal(isMobile({ userAgentData: { mobile: false }, userAgent: 'Mozilla/5.0 (Linux; Android 14; SM-X710)' }), true, 'an Android tablet');
+  assert.equal(isMobile({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', maxTouchPoints: 5 }), true, 'an iPad');
+  assert.equal(isMobile({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', maxTouchPoints: 0 }), false, 'a Mac');
+  assert.equal(isMobile({ userAgentData: { mobile: false }, userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }), false);
   assert.equal(isMobile({ userAgent: 'Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0' }), true);
   assert.equal(isMobile({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X)' }), true);
   assert.equal(isMobile({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }), false);

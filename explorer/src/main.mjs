@@ -714,7 +714,7 @@ async function connectWallet() {
     f.walletMsg.textContent = '';
     if (isMobile(navigator)) {
       f.walletMsg.append('No wallet in this browser: on a phone, a wallet works inside its own app. ',
-        ...(mm ? [h('a', { href: mm, rel: 'noopener' }, 'Open the explorer in the MetaMask app'), ', then Settings and Connect a wallet there; or open it in Freedom Browser with its wallet on.']
+        ...(mm ? [h('a', { href: mm, target: '_blank', rel: 'noopener' }, 'Open the explorer in the MetaMask app'), ', then Settings and Connect a wallet there (an RPC or node chosen here is chosen again there); or open it in Freedom Browser with its wallet on.']
           : ['Open the explorer in your wallet app\'s browser, or in Freedom Browser with its wallet on.']));
     } else {
       f.walletMsg.textContent = 'No browser wallet found on this page: install MetaMask or Rabby, or open the explorer in Freedom Browser with its wallet on.';

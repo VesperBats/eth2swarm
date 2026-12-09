@@ -107,19 +107,25 @@ export async function findWallets(win = globalThis.window, waitMs = 300) {
  * A link that opens this page in the MetaMask app's own browser, which has the wallet that
  * a phone's Chrome, Firefox or Safari lacks (MetaMask's deeplink `link.metamask.io/dapp/`;
  * without the app installed it leads to the app's download page). Only for a page served
- * over https from a host of its own: the app's browser cannot reach this machine, and a
- * Bee node's `/bzz/` origin gets no wallet (sharedOrigin). The route after `#` is left
- * out, as the deeplink is not documented to keep it: the page opens at its start.
+ * over https: the app's browser cannot reach a page on plain http (this machine's). The
+ * caller offers no wallet on a Bee node's shared `/bzz/` origin (walletLine), so it never
+ * asks for one there. The route after `#` is left out, as the deeplink is not documented
+ * to keep it: the page opens at its start.
  */
 export function metamaskLink(loc) {
   if (loc?.protocol !== 'https:' || !loc.host) return null;
   return `https://link.metamask.io/dapp/${loc.host}${loc.pathname ?? '/'}`;
 }
 
-/** Whether `nav` is a phone's or tablet's browser, where wallets come as apps, not extensions. */
+/**
+ * Whether `nav` is a phone's or tablet's browser, where wallets come as apps, not
+ * extensions. Either sign counts: Chrome on an Android tablet reports `mobile: false` in its
+ * client hints, and an iPad's Safari sends a Mac's user agent (told apart by its touch points).
+ */
 export function isMobile(nav) {
-  if (typeof nav?.userAgentData?.mobile === 'boolean') return nav.userAgentData.mobile;
-  return /Android|iPhone|iPad|iPod|Mobile/.test(String(nav?.userAgent ?? ''));
+  const ua = String(nav?.userAgent ?? '');
+  return nav?.userAgentData?.mobile === true || /Android|iPhone|iPad|iPod|Mobile/.test(ua)
+    || (/Macintosh/.test(ua) && (nav?.maxTouchPoints ?? 0) > 1);
 }
 
 /**
