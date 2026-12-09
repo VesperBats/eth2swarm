@@ -169,12 +169,7 @@ impl BeaconApi {
             let v: Value = serde_json::from_slice(&body)
                 .with_context(|| format!("GET {path}: not SSZ, nor JSON"))?;
             let updates = super::json_ssz::updates(&v).with_context(|| format!("GET {path}"))?;
-            ensure!(
-                updates.len() as u64 <= count,
-                "{path}: {} updates for {count} periods",
-                updates.len()
-            );
-            return Ok(updates);
+            return asked_for(updates, count).with_context(|| format!("GET {path}"));
         }
         split_updates(&body)
     }
@@ -252,9 +247,38 @@ impl HttpStatus {
     }
 }
 
+/// The updates of the `count` periods asked for, of a JSON answer. Caplin answers one period
+/// more than asked once the next period has begun (2026-12-09, Gnosis Chain, period 3852:
+/// the updates of 3852 and 3853 for `count=1`): the first `count` are the ones asked for.
+/// Each is checked for its period where it is applied (`Verifier::apply_update`).
+fn asked_for(mut updates: Vec<Vec<u8>>, count: u64) -> Result<Vec<Vec<u8>>> {
+    ensure!(
+        updates.len() as u64 <= count + 1,
+        "{} updates for {count} periods",
+        updates.len()
+    );
+    updates.truncate(count as usize);
+    Ok(updates)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caplins_extra_period_is_dropped() {
+        let u = |b: u8| vec![b];
+        assert_eq!(asked_for(vec![u(1)], 1).unwrap(), vec![u(1)]);
+        assert_eq!(asked_for(vec![], 1).unwrap(), Vec::<Vec<u8>>::new());
+        // The update of the next period too: dropped.
+        assert_eq!(asked_for(vec![u(1), u(2)], 1).unwrap(), vec![u(1)]);
+        assert_eq!(
+            asked_for(vec![u(1), u(2), u(3)], 2).unwrap(),
+            vec![u(1), u(2)]
+        );
+        // More than one extra is no such answer.
+        assert!(asked_for(vec![u(1), u(2), u(3)], 1).is_err());
+    }
 
     #[test]
     fn a_5xx_or_no_answer_is_transient() {
