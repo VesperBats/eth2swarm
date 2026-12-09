@@ -429,11 +429,12 @@ fn checks_a_gnosis_postage_record() {
             .unwrap_err()
             .contains("before epoch")
     );
-    assert!(
-        call(check(key, &[7u8; 32]))
-            .unwrap_err()
-            .contains("not proven")
-    );
+    // A batch the record does not prove: listed apart, the others still read.
+    let mut more = ids.clone();
+    more.extend([7u8; 32]);
+    let r = json(check(key, &more));
+    assert_eq!(r["batches"].as_array().unwrap().len(), 8);
+    assert_eq!(r["unproven"][0], format!("0x{}", "07".repeat(32)));
     assert!(call(check(key, &ids[..31])).is_err());
     call(lc_drop(h)).unwrap();
 }

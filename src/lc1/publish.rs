@@ -387,14 +387,10 @@ impl Publisher {
             funding.batches.len(),
             funding.last_price
         );
+        let record = Publication::new(&spec, Kind::Postage, h, f.attested_slot, &object.encode()?)?;
+        // Only once the record exists: a failure leaves the interval to a later epoch.
         self.state.last_postage = Some(h);
-        Ok(Some(Publication::new(
-            &spec,
-            Kind::Postage,
-            h,
-            f.attested_slot,
-            &object.encode()?,
-        )?))
+        Ok(Some(record))
     }
 
     async fn summaries(

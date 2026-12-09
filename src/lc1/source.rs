@@ -76,7 +76,7 @@ impl StateSummaries {
     }
 }
 
-/// A beacon node's REST API.
+/// A response's content type, `none` without one.
 fn content_type(resp: &reqwest::Response) -> String {
     resp.headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -85,6 +85,7 @@ fn content_type(resp: &reqwest::Response) -> String {
         .to_string()
 }
 
+/// A beacon node's REST API.
 pub struct BeaconApi {
     http: reqwest::Client,
     base: String,

@@ -324,6 +324,15 @@ pub mod stamp {
         pub batches: Vec<Batch>,
     }
 
+    /// Whether `p` proves batch `id`'s slots (a publisher's record proves the batches it
+    /// was told to, which may lag a release's list).
+    pub fn proves(p: &ProvenStorage, id: &B256) -> bool {
+        let base = batch_slot(id);
+        [base, base + U256::from(1)]
+            .iter()
+            .all(|s| p.get(&B256::from(*s)).is_some())
+    }
+
     /// Reads [`Funding`] from proven storage of PostageStamp. Every slot it needs must be
     /// in the record: a batch it does not prove is an error, not an expired batch.
     pub fn funding(p: &ProvenStorage, batches: &[B256]) -> Result<Funding> {
@@ -596,6 +605,8 @@ mod gnosis {
         let funding = funding(&proven, &batches).unwrap();
         // The seven batches of the release, and one that does not exist.
         assert_eq!(funding.batches.len(), 8);
+        assert!(batches.iter().all(|id| proves(&proven, id)));
+        assert!(!proves(&proven, &B256::repeat_byte(7)));
         assert_eq!(
             funding
                 .batches

@@ -819,6 +819,7 @@ function topUpRow(r) {
     let mined; // the top-up's block, once it is in one (null: the receipt named none)
     let done = null; // this top-up's message, while no later one replaced it
     let reread = false; // the top-up may be out, or the read is out of date (else no read)
+    const proven = f.source === 'swarm'; // the table is a verified postage record's
     f.topErr = false;
     f.topMsg = '';
     f.busy = 'Starting…';
@@ -834,11 +835,22 @@ function topUpRow(r) {
       drawFunding();
       if (block !== null) await waitForBlock(f.wallet.provider, block);
       f.topMsg = done = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you! ${DISCONNECT_HINT}`;
+      // The verified table shows it only with a later hourly proof: no read to wait for.
+      if (proven) {
+        f.topMsg = done += ' The verified table shows it with the next hourly proof, or now through an RPC.';
+      }
     } catch (e) {
       // `stale`: the batch or the price moved since the read, which is read again for the next try.
       reread = mined !== undefined || (e?.name === 'Sent' && e.what === 'the top-up') || e?.stale === true;
       f.topErr = true;
       f.topMsg = topUpFailure(e);
+      // A verified read is the newest postage record, up to some hours old: reading it
+      // again gives the same figures, so the visitor is sent to an RPC instead.
+      if (e?.stale === true && proven) {
+        reread = mined !== undefined;
+        const moved = String(e.message).split(':')[0];
+        f.topMsg = `${topUpFailure(Object.assign(new Error(moved), { approved: e.approved, allowance: e.allowance }))} The verified figures are from Gnosis block ${f.read.block}, an hourly proof: read newer figures through an RPC to top up now.`;
+      }
     } finally {
       f.busy = null;
       if (f.walletChanged) {
@@ -850,12 +862,12 @@ function topUpRow(r) {
       // one at once (its generation is raised before its first await), so no older read
       // decides the hint; later reads may change it (refreshFunding); a disconnect
       // meanwhile cuts both alike (dropDisconnectHint).
-      if (done !== null) f.mined = { block: mined, msg: f.topMsg }; // see refreshFunding
+      if (done !== null && !proven) f.mined = { block: mined, msg: f.topMsg }; // see refreshFunding
       // The read also after a failure once the top-up may be out: a replaced transaction may
       // have gone through. A try that sent no top-up (a failed check, a cancel, a failed
       // dry run) changed no batch, and asks the RPC nothing more, unless the check found the
       // read out of date.
-      const read = done !== null || reread ? refreshFunding() : null;
+      const read = (done !== null && !proven) || reread ? refreshFunding() : null;
       await walletBalance();
       drawFunding();
       await read;

@@ -541,7 +541,9 @@ pub unsafe extern "C" fn lc_check_summaries(
 /// fields as [`lc_apply_finality`], the proven block's `timestamp`, `paused`, `lastPrice`,
 /// `totalOutPayment` (`currentTotalOutPayment()` at that block, decimal), and `batches`:
 /// `{id, owner, depth, immutable, normalisedBalance, remaining}` each, balances decimal
-/// strings, `owner` zero for a batch the contract removed.
+/// strings, `owner` zero for a batch the contract removed. A batch of `ids` the record does
+/// not prove is left out of `batches` and listed in `unproven` (the publisher's list lags
+/// the caller's); the record itself still counts.
 ///
 /// # Safety
 /// See the module's calling convention.
@@ -567,6 +569,8 @@ pub unsafe extern "C" fn lc_check_postage(
         let proof = StorageProof::decode(bytes)?;
         let mut trial = Verifier::restore(v.spec(), &v.save())?;
         let (f, proven) = trial.check_postage(interval, now_slot, &proof)?;
+        let (ids, unproven): (Vec<B256>, Vec<B256>) =
+            ids.into_iter().partition(|id| stamp::proves(&proven, id));
         let funding = stamp::funding(&proven, &ids)?;
         *v = trial;
         let mut j = finality_json(&f);
@@ -588,6 +592,11 @@ pub unsafe extern "C" fn lc_check_postage(
                     "remaining": b.remaining.to_string(),
                 })
             })
+            .collect::<Vec<_>>()
+            .into();
+        j["unproven"] = unproven
+            .iter()
+            .map(|id| id.to_string())
             .collect::<Vec<_>>()
             .into();
         json_out(j)

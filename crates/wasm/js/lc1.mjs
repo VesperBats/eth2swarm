@@ -234,7 +234,7 @@ export async function postage(e2s, src, synced, { chainId, owner, now, batches, 
   const spec = e2s.chain(chainId);
   const t = clock(spec, now);
   const every = interval ?? spec.postageInterval;
-  if (!Number.isSafeInteger(every) || every < 1) throw new Error(`not a postage interval: ${interval}`);
+  if (!Number.isSafeInteger(every) || every < 1) throw new Error(`not a postage interval: ${every}`);
   const first = Math.floor(t.epoch / every);
   for (let i = first; i >= 0 && i >= first - POSTAGE_LOOKBACK; i--) {
     const h = i * every;
@@ -246,13 +246,21 @@ export async function postage(e2s, src, synced, { chainId, owner, now, batches, 
       throw err;
     }
     const walked = e2s.restore(chainId, synced.walked);
+    let answer;
     try {
-      return { interval: h, ...walked.checkPostage(h, t.slot, object, batches) };
+      answer = walked.checkPostage(h, t.slot, object, batches);
     } catch (err) {
       if (err.name !== 'VerifyError') throw err;
+      continue;
     } finally {
       walked.drop();
     }
+    // A verified record without a batch the release lists: the publisher's list lags the
+    // release's, which an older record will not mend.
+    if (answer.unproven.length) {
+      throw new Error(`the Gnosis publisher's postage records do not prove batch ${answer.unproven.join(', ')}`);
+    }
+    return { interval: h, ...answer };
   }
   return null;
 }
