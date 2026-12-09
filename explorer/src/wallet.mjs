@@ -307,6 +307,21 @@ export async function sendTx(provider, account, to, data, what, { step = () => {
 }
 
 /**
+ * Sends `amount` PLUR of xBZZ from `account` to `to`: the wallet that pays a publisher's
+ * rolling batches (docs/rolling-batches.md), a plain token transfer. Checks the balance
+ * first; returns `{hash, block}` as `sendTx` does.
+ */
+export async function fundWallet(provider, { contract, account, to, amount }, { step = () => {}, sleep, timeoutMs } = {}) {
+  if (typeof to !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(to)) throw new Error('not an address to send to');
+  if (typeof amount !== 'bigint' || amount <= 0n) throw new Error('enter an amount of xBZZ above 0');
+  await toGnosis(provider);
+  step('Reading your xBZZ…');
+  const { token, balance } = await tokenState(provider, contract, account);
+  if (balance < amount) throw new Error(`this account holds ${fmt(balance)} xBZZ, the transfer takes ${fmt(amount)}`);
+  return sendTx(provider, account, token, TRANSFER + addr(to) + word(amount), 'the transfer', { step, sleep, timeoutMs });
+}
+
+/**
  * Tops up batch `id` by `perChunk` from `account`, `total` PLUR in all, the amount computed
  * from `depth` and `price` as the page read them. First, before anything is signed, it
  * checks what the contract would refuse or what would differ from what the reader was
@@ -333,21 +348,6 @@ export async function sendTx(provider, account, to, data, what, { step = () => {
  * null if the receipt names none. A check that found the batch's depth or the price moved since the read throws with
  * `stale: true` (the caller reads the batches again).
  */
-/**
- * Sends `amount` PLUR of xBZZ from `account` to `to`: the wallet that pays a publisher's
- * rolling batches (docs/rolling-batches.md), a plain token transfer. Checks the balance
- * first; returns `{hash, block}` as `sendTx` does.
- */
-export async function fundWallet(provider, { contract, account, to, amount }, { step = () => {}, sleep, timeoutMs } = {}) {
-  if (typeof to !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(to)) throw new Error('not an address to send to');
-  if (typeof amount !== 'bigint' || amount <= 0n) throw new Error('enter an amount of xBZZ above 0');
-  await toGnosis(provider);
-  step('Reading your xBZZ…');
-  const { token, balance } = await tokenState(provider, contract, account);
-  if (balance < amount) throw new Error(`this account holds ${fmt(balance)} xBZZ, the transfer takes ${fmt(amount)}`);
-  return sendTx(provider, account, token, TRANSFER + addr(to) + word(amount), 'the transfer', { step, sleep, timeoutMs });
-}
-
 export async function topUp(provider, { contract, account, id, perChunk, total, depth, price }, { step = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), timeoutMs = 300000 } = {}) {
   await toGnosis(provider);
   step('Reading your xBZZ…');

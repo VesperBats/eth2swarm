@@ -1,7 +1,9 @@
 # Rolling batches
 
-Owner's decision, 2026-12-09 (`.claude/agent/postage.md`, rule 3, *Exception: rolling
-batches*). A job whose records are needed only for a while (lc1's per-epoch postage
+Owner's decision, 2026-12-09; the rule text is PR 130 (`.claude/agent/postage.md`, rule
+3, *Exception: rolling batches*), which `feature/explorer-week` gets once it is merged into
+`main` and `main` into it. Until then nothing here may buy on a node other than
+bee-factory. A job whose records are needed only for a while (lc1's per-epoch postage
 records, docs/lc1-postage.md, *Every epoch*; later state1's short slices and the head's
 records) stamps them on small, short-lived immutable batches that it buys by itself,
 instead of on a large batch the owner bought for the dataset. When the current batch runs
@@ -9,8 +11,11 @@ low it buys the next, switches to it, and lets the old one expire with what it h
 
 ## What the manager does (`src/rolling.rs`)
 
-- **Settings** the owner approves per job: depth (17 to 20), lifetime at purchase (days, at
-  most 14), label. The renewal margins have defaults: a new batch when the current one
+- **Settings** the owner approves per job, each named on the command line: depth (17 to
+  20, `--rolling-depth`), lifetime at purchase (days, at most 14, `--rolling-days`), label
+  (`--rolling-label`). The lifetime is turned into blocks of the chain the node buys on,
+  `--rolling-block-secs` (5, Gnosis Chain; 1 on bee-factory), never the followed chain's
+  `--slot-secs`. The renewal margins have defaults: a new batch when the current one
   lives less than `--rolling-renew-days` (1) or its fullest bucket is `--rolling-renew-fill`
   (0.75) full.
 - **Budget:** the node wallet (owner, 2026-12-09). It buys while the wallet holds the price
@@ -19,17 +24,29 @@ low it buys the next, switches to it, and lets the old one expire with what it h
   whose owner wants them (`--rolling-max-day`, `--rolling-max-month`, `--rolling-floor`).
 - **Ledger:** `rolling-<dataset>.json` in the job's `--state` directory: the current batch,
   and every purchase with its number, label (`<label> #<n>`), batch ID, depth, amount,
-  cost, time and status. The work item's PR or issue names this file.
+  cost, time and status. The work item's PR description or issue body names this file.
+- **Never waits:** the purchase runs in a task of its own; a new batch is switched to on a
+  later call, once the node finds it usable. While no batch can take records, a
+  short-lived record is dropped with a warning; the dataset's other records, and the
+  other datasets, never wait for a purchase.
 - **Resumable:** a purchase is recorded `pending` before the node is asked and `bought`
-  after. A run that finds a pending one looks its label up among the node's batches:
-  found, bought; not found, `unknown`, counted as spent, never asked for again. A crash
-  costs at most one batch more.
-- **Refusals:** a purchase the wallet or a cap refuses is no failure while the current
-  batch still takes records (an hour left, two free chunks in its fullest bucket): the job
-  warns and goes on. Once it does not, the job fails and says why.
-- **A guard:** never two purchases within `--rolling-min-gap-hours` (6): settings that do
-  not fit, or a node that misreports its batches, cannot buy again and again. A purchase it
-  holds back is a refusal like the others.
+  after; a 4xx answer makes it `refused`, which spends nothing and holds nothing back. No
+  purchase starts while one is pending. A run that finds a pending one looks for it among
+  the node's batches, by its label, or as the one batch of its depth and lifetime that no
+  purchase names (a node that learns of a purchase from the chain alone lists it under a
+  label of its own): found, bought; not found within 15 minutes, `unknown`, counted as
+  spent, never asked for again. A crash costs at most one batch more.
+- **A node that cannot be asked** says nothing of a batch: never a reason to buy, nor to
+  give up a bought batch. One the node answers "not usable" for over 15 minutes (from its
+  purchase and from the first such answer of the run), or reports mutable, is `failed`.
+- **Refusals:** a purchase the wallet (xBZZ, or under 0.001 xDAI for gas), a cap, a price
+  of 0 or the gap refuses is no failure while the current batch still takes records (an
+  hour left, two free chunks in its fullest bucket): the job warns and goes on. Once it
+  does not, the short-lived records are dropped, with a warning each, until a batch can
+  take them; the session reports that to the owner at once.
+- **A guard:** never two purchases within `--rolling-min-gap-hours` (6, at least 1):
+  settings that do not fit, or a node that misreports its batches, cannot buy again and
+  again. A refused purchase does not count.
 - It never tops up or dilutes. Every batch is immutable; a node that reports one as mutable
   is an error.
 
@@ -54,4 +71,6 @@ about 6 a month.
 The release's config names the wallet (`funding.wallet`: `address`, `label`, `perDay`).
 The explorer's settings show its xBZZ and xDAI and the days it lasts at `perDay` (through
 an RPC the visitor chose, or the visitor's connected wallet), and anyone can send it xBZZ
-from their wallet: a plain token transfer to the node.
+from their wallet: a plain token transfer to the node's wallet (owner's decision,
+2026-12-09; docs/explorer-funding.md). That wallet is a hot key on the publisher's machine
+and pays whatever the node buys: the page says so, and promises nothing more.

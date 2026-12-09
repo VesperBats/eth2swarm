@@ -91,6 +91,31 @@ impl BatchInfo {
     }
 }
 
+/// What a purchase may take, at most: the node answers once its transactions are mined.
+const BUY_WAIT: Duration = Duration::from_secs(600);
+
+/// A node wallet's funds ([`Bee::wallet_funds`]).
+#[derive(Debug, Clone, Copy)]
+pub struct WalletFunds {
+    /// xBZZ, PLUR.
+    pub bzz: u128,
+    /// xDAI, wei.
+    pub native: u128,
+}
+
+/// A purchase the node answered with a 4xx ([`Bee::buy_batch`]): refused before any
+/// transaction, nothing spent.
+#[derive(Debug)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "refused by the node: {}", self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// What `GET /chainstate` says: the storage price, in PLUR per chunk per block.
 #[derive(Debug, Clone)]
 pub struct ChainState {
@@ -272,10 +297,14 @@ impl Bee {
         })
     }
 
-    /// The node wallet's xBZZ in PLUR (`GET /wallet`, `bzzBalance`).
-    pub async fn wallet_bzz(&self) -> Result<u128> {
+    /// The node wallet's funds (`GET /wallet`): xBZZ in PLUR (`bzzBalance`) and xDAI in wei
+    /// (`nativeTokenBalance`), which pays the gas of its transactions.
+    pub async fn wallet_funds(&self) -> Result<WalletFunds> {
         let v: serde_json::Value = self.get_json("wallet").await?;
-        big_number(&v["bzzBalance"], "wallet bzzBalance")
+        Ok(WalletFunds {
+            bzz: big_number(&v["bzzBalance"], "wallet bzzBalance")?,
+            native: big_number(&v["nativeTokenBalance"], "wallet nativeTokenBalance")?,
+        })
     }
 
     /// Buys an immutable batch of `depth` with `amount` PLUR per chunk, labelled `label`
@@ -283,8 +312,19 @@ impl Bee {
     /// a default). Spends the node wallet's funds: only the rolling-batch manager calls it,
     /// within the owner's budget (`crate::rolling`, `.claude/agent/postage.md`, rule 3).
     /// Never retried: a request that fails after the node sent its transaction must not buy
-    /// twice; the caller looks the batch up by its label instead.
+    /// twice; the caller looks the batch up by its label instead. A 4xx answer is a
+    /// [`Refused`]: the node sent nothing.
     pub async fn buy_batch(&self, amount: u128, depth: u8, label: &str) -> Result<B256> {
+        self.buy_batch_within(amount, depth, label, BUY_WAIT).await
+    }
+
+    async fn buy_batch_within(
+        &self,
+        amount: u128,
+        depth: u8,
+        label: &str,
+        wait: Duration,
+    ) -> Result<B256> {
         #[derive(Deserialize)]
         struct Bought {
             #[serde(rename = "batchID")]
@@ -292,14 +332,23 @@ impl Bee {
         }
         let mut url = self.url(&format!("stamps/{amount}/{depth}"))?;
         url.query_pairs_mut().append_pair("label", label);
-        let resp = self
-            .http
+        // The node answers once its transactions are in blocks: a client of its own, whose
+        // read timeout is that wait too (the shared one's 120 s would end it first).
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(wait)
+            .timeout(wait)
+            .build()
+            .context("building HTTP client")?;
+        let resp = http
             .post(url.clone())
             .header("immutable", "true")
-            .timeout(Duration::from_secs(600))
             .send()
             .await
             .with_context(|| format!("POST {url}"))?;
+        if resp.status().is_client_error() {
+            return Err(Refused(format!("{:#}", error_from(resp).await)).into());
+        }
         if !resp.status().is_success() {
             return Err(error_from(resp).await);
         }
@@ -592,6 +641,52 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    /// A purchase answered after the shared client's read timeout would have ended it, and
+    /// a 4xx answer, which is a refusal.
+    #[tokio::test]
+    async fn a_purchase_waits_for_its_answer_and_tells_a_refusal() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (delay, status, body) in [
+                (
+                    1500,
+                    "201 Created",
+                    format!(r#"{{"batchID":"{}"}}"#, hex::encode([7u8; 32])),
+                ),
+                (
+                    0,
+                    "400 Bad Request",
+                    r#"{"message":"insufficient amount"}"#.to_string(),
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0u8; 8192]);
+                std::thread::sleep(Duration::from_millis(delay));
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: \
+                     {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let bee = Bee::new(url.parse().unwrap()).unwrap();
+        // The shared client would give up after its read timeout; this one waits.
+        let short = reqwest::Client::builder()
+            .read_timeout(Duration::from_millis(500))
+            .build()
+            .unwrap();
+        let bee = Bee { http: short, ..bee };
+        let id = bee
+            .buy_batch_within(1, 17, "t #1", Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(id, B256::repeat_byte(7));
+        let e = bee.buy_batch(1, 17, "t #2").await.unwrap_err();
+        assert!(e.downcast_ref::<Refused>().is_some(), "{e:#}");
+    }
 
     #[tokio::test]
     async fn only_bee_factory_has_a_default_batch() {

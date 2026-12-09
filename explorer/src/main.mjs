@@ -512,7 +512,7 @@ async function refreshFunding() {
   f.readAbort?.abort(new Error('superseded by a newer read'));
   const stopper = (f.readAbort = new AbortController());
   f.reading = true;
-  f.tried = Date.now();
+  const started = (f.tried = Date.now());
   f.error = null;
   drawFunding();
   let fresh = null; // this read, once it succeeded and was not superseded
@@ -520,7 +520,12 @@ async function refreshFunding() {
     const read = f.source === 'swarm'
       ? provenFunding(await askx('postage', {}), app.config.funding)
       : await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) }, { origin: location.origin, latest: !!f.rpc, signal: stopper.signal });
-    if (gen === f.gen) f.read = fresh = read;
+    if (gen === f.gen) {
+      f.read = fresh = read;
+      // The read has the transfer from this page once it shows the same balance, or was
+      // started a minute after it.
+      if (f.nodeFresh && read.wallet && (read.wallet.bzz === f.nodeBzz || started - f.nodeFreshAt > 60000)) f.nodeFresh = false;
+    }
   } catch (e) {
     if (gen === f.gen) f.error = shownAsData(e?.message ?? e, 600);
   } finally {
@@ -815,7 +820,11 @@ async function walletBalance() {
 function nodeWallet() {
   const f = app.funding;
   const node = app.config.funding.wallet;
-  const read = f.read?.wallet ?? (f.nodeBzz != null ? { bzz: f.nodeBzz, xdai: null } : null);
+  // After a transfer from this page, the balance read through the reader's wallet at the
+  // newest block (f.nodeFresh) wins over the RPC read until that read has the transfer's block.
+  const read = f.nodeFresh && f.nodeBzz != null
+    ? { bzz: f.nodeBzz, xdai: f.read?.wallet?.xdai ?? null }
+    : f.read?.wallet ?? (f.nodeBzz != null ? { bzz: f.nodeBzz, xdai: null } : null);
   const out = [h('h3', {}, `Wallet of the ${node.label}`)];
   const row = read ? walletRow(node, read) : null;
   out.push(h('p', { class: row && row.status !== 'ok' ? 'warn' : null },
@@ -843,10 +852,15 @@ function nodeWallet() {
     f.fundBusy = f.busy = 'Starting…';
     drawFunding();
     try {
-      const { hash } = await fundWallet(f.wallet.provider, { contract: app.config.funding.contract, account: f.wallet.account, to: node.address, amount },
+      const { hash, block } = await fundWallet(f.wallet.provider, { contract: app.config.funding.contract, account: f.wallet.account, to: node.address, amount },
         { step: (t) => { f.fundBusy = f.busy = t; drawFunding(); } });
       f.fundMsg = `Done: ${bzz(amount)} sent to the wallet of the ${node.label} (transaction ${short(hash, 4)}). Thank you! ${DISCONNECT_HINT}`;
       f.fundDraft = '';
+      f.fundBusy = f.busy = 'In a block. Waiting a few seconds until the balance can be read with it…';
+      drawFunding();
+      if (block !== null) await waitForBlock(f.wallet.provider, block);
+      f.nodeFresh = true;
+      f.nodeFreshAt = Date.now();
     } catch (e) {
       f.fundErr = true;
       f.fundMsg = fundFailure(e);
@@ -863,7 +877,7 @@ function nodeWallet() {
   };
   out.push(h('p', {}, 'Send it ', input, ' xBZZ ',
     f.wallet ? h('button', { onclick: go, disabled: !!(f.busy || f.fundBusy || f.disconnecting) }, 'Send from my wallet') : '(connect a wallet above to send).',
-    ' Anyone can; it pays for these batches only. ', msg));
+    ' Anyone can. It goes to the publisher\'s node wallet, which buys these batches from it. ', msg));
   return out;
 }
 
@@ -892,7 +906,7 @@ function topUpRow(r) {
   // Fixed while a top-up runs, so the row shows what the transaction carries.
   const input = h('input', { type: 'number', min: 1, step: 1, value: f.days, size: 5, disabled: !!f.busy, 'aria-label': 'Days to add', oninput: (e) => { f.days = e.target.value; show(); } });
   show();
-  const msg = h('span', { class: f.topErr ? 'warn' : null }, f.busy ?? f.topMsg ?? '');
+  const msg = h('span', { class: f.topErr ? 'warn' : null }, (f.fundBusy ? null : f.busy) ?? f.topMsg ?? '');
   const go = async () => {
     if (f.busy || f.disconnecting || !f.wallet) return;
     let mined; // the top-up's block, once it is in one (null: the receipt named none)

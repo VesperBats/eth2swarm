@@ -28,6 +28,10 @@
 //!   saved record again (signatures are deterministic), never a rebuilt one. A record is one
 //!   SOC: its payload is at most [`RECORD_MAX`] bytes, so a larger one is a file put first
 //!   and a record that names it.
+//! * **Short-lived records and files** ([`Sink::put_record_short`], [`Sink::stamp_short`])
+//!   go on the rolling batch of the moment (`crate::rolling`, Bee nodes only), which its
+//!   ledger counts, not [`Stamps`]: they are needed for a while, and dropped when no rolling
+//!   batch can take them, never holding up the dataset's other objects.
 //! * **Order.** Streaming stores everything in the order the calls return. An export carries
 //!   only one order to Swarm: everything appended before a record is stored before that
 //!   record, because `addr-upload` sends the objects between two `HEAD` records
@@ -79,7 +83,7 @@ pub enum Object {
 /// Where an object goes: a batch chosen on a Bee node, or for an export the lifetime the log
 /// records (units of 64 blocks, `None`: permanent). Opaque: only [`Sink::stamp`] makes one,
 /// so every batch an object is stamped with was chosen, and counted, by the sink's
-/// [`Stamps`].
+/// [`Stamps`]; and [`Sink::stamp_short`], whose rolling batch its ledger counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stamp(Kind);
 

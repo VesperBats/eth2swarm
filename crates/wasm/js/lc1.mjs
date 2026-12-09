@@ -268,14 +268,25 @@ export async function postage(e2s, src, synced, { chainId, owner, now, batches, 
   const keys = [];
   // The clock's own epoch has no record yet (its finality comes later): from the one before.
   for (let e = t.epoch - 1; e >= 0 && e >= t.epoch - fast; e--) keys.push(e);
+  const nFast = keys.length;
   const first = Math.floor(t.epoch / every);
   for (let i = first; i >= 0 && i >= first - POSTAGE_LOOKBACK; i--) {
     if (!keys.includes(i * every)) keys.push(i * every);
   }
-  for (const h of keys) {
+  const read = (h) => readObject(e2s, src, { chainId, owner }, KIND.postage, h);
+  // The per-epoch keys are asked for at once: once those records are gone (their batch
+  // expired), the misses then cost about one round trip, not `fast`. Checked newest first.
+  const early = keys.slice(0, nFast).map((h) => read(h).then((o) => ({ o }), (err) => ({ err })));
+  for (const [i, h] of keys.entries()) {
     let object;
     try {
-      object = await readObject(e2s, src, { chainId, owner }, KIND.postage, h);
+      if (i < nFast) {
+        const { o, err } = await early[i];
+        if (err) throw err;
+        object = o;
+      } else {
+        object = await read(h);
+      }
     } catch (err) {
       if (err instanceof Missing) continue;
       throw err;

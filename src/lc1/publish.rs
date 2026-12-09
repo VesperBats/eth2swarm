@@ -496,7 +496,9 @@ impl Publisher {
 /// The postage records due at epoch `e`: the interval's key (its first epoch), whether its
 /// record is due, and whether `e`'s own short-lived one is (with `fast`, unless the
 /// interval's record has that key). Keys never collide: a short-lived record's key is never
-/// a multiple of the interval, and each kind's key only grows.
+/// a multiple of the interval, and each kind's key only grows. An interval's key at or below
+/// the last short-lived one is not written: it may be one, under the interval of an earlier
+/// run (`--lc1-postage-interval` is not kept in the state), and records are write-once.
 fn postage_due(
     e: u64,
     interval: u64,
@@ -505,7 +507,8 @@ fn postage_due(
     last_fast: Option<u64>,
 ) -> (u64, bool, bool) {
     let h = e / interval * interval;
-    let interval_due = last_postage.is_none_or(|last| last < h);
+    let interval_due =
+        last_postage.is_none_or(|last| last < h) && last_fast.is_none_or(|last| last < h);
     let fast_due = fast && e != h && last_fast.is_none_or(|last| last < e);
     (h, interval_due, fast_due)
 }
@@ -583,6 +586,16 @@ mod tests {
         );
         // Interval 1: every record is the interval's; none short-lived.
         assert_eq!(postage_due(91, 1, true, Some(90), None), (91, true, false));
+        // Restarted with interval 10 after epochs 91 to 100 went out as short-lived records
+        // under interval 45: key 100 is not written again; key 110 is.
+        assert_eq!(
+            postage_due(101, 10, true, Some(90), Some(100)),
+            (100, false, true)
+        );
+        assert_eq!(
+            postage_due(110, 10, true, Some(90), Some(109)),
+            (110, true, false)
+        );
     }
 
     #[test]

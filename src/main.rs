@@ -113,31 +113,36 @@ struct RollingArgs {
     /// Rolling batches: their depth (17 to 20). Bought by the follower through --bee,
     /// paid from the node's wallet, immutable, within the owner's approval
     /// (.claude/agent/postage.md, rule 3). Their ledger: rolling-lc1.json in --state.
-    #[arg(long, requires_all = ["lc1_postage_every_epoch", "rolling_label"])]
+    #[arg(long, requires_all = ["lc1_postage_every_epoch", "rolling_label", "rolling_days"])]
     rolling_depth: Option<u8>,
-    /// Rolling batches: lifetime at purchase, in days (at most 14).
-    #[arg(long, default_value_t = 4.0)]
-    rolling_days: f64,
+    /// Rolling batches: lifetime at purchase, in days (at most 14); named, like the depth
+    /// and the label, as the owner approved it.
+    #[arg(long, requires = "rolling_depth")]
+    rolling_days: Option<f64>,
     /// Rolling batches: the label naming the job; each purchase adds ` #<n>`.
-    #[arg(long)]
+    #[arg(long, requires = "rolling_depth")]
     rolling_label: Option<String>,
     /// Rolling batches: a new one is bought when the current one lives fewer days.
-    #[arg(long, default_value_t = 1.0)]
+    #[arg(long, default_value_t = 1.0, requires = "rolling_depth")]
     rolling_renew_days: f64,
     /// Rolling batches: … or when its fullest bucket is this full.
-    #[arg(long, default_value_t = 0.75)]
+    #[arg(long, default_value_t = 0.75, requires = "rolling_depth")]
     rolling_renew_fill: f64,
     /// Rolling batches: optional cap in xBZZ for 24 hours (none: the wallet is the budget).
-    #[arg(long)]
+    #[arg(long, requires = "rolling_depth")]
     rolling_max_day: Option<String>,
     /// Rolling batches: optional cap in xBZZ for the calendar month (UTC).
-    #[arg(long)]
+    #[arg(long, requires = "rolling_depth")]
     rolling_max_month: Option<String>,
     /// Rolling batches: never two purchases closer than this, in hours.
-    #[arg(long, default_value_t = 6.0)]
+    #[arg(long, default_value_t = 6.0, requires = "rolling_depth")]
     rolling_min_gap_hours: f64,
+    /// Rolling batches: seconds per block of the chain --bee buys on (5: Gnosis Chain; 1 on
+    /// bee-factory). Not the followed chain's --slot-secs.
+    #[arg(long, default_value_t = swarm::postage::GNOSIS_BLOCK_SECS, requires = "rolling_depth")]
+    rolling_block_secs: u64,
     /// Rolling batches: xBZZ the node wallet keeps after a purchase.
-    #[arg(long, default_value = "0")]
+    #[arg(long, default_value = "0", requires = "rolling_depth")]
     rolling_floor: String,
 }
 
@@ -1101,13 +1106,14 @@ async fn main() -> Result<()> {
                 rolling_max_month,
                 rolling_floor,
                 rolling_min_gap_hours,
+                rolling_block_secs,
             } = *rolling;
             let rolling = match rolling_depth {
                 None => None,
                 Some(depth) => {
                     let settings = rolling::Settings {
                         depth,
-                        days: rolling_days,
+                        days: rolling_days.context("--rolling-days")?,
                         label: rolling_label.unwrap_or_default(),
                         per_day: rolling_max_day
                             .as_deref()
@@ -1120,7 +1126,7 @@ async fn main() -> Result<()> {
                         floor: rolling::parse_bzz(&rolling_floor)?,
                         renew_days: rolling_renew_days,
                         renew_fill: rolling_renew_fill,
-                        block_secs: slot_secs,
+                        block_secs: rolling_block_secs,
                         min_gap_hours: rolling_min_gap_hours,
                     };
                     settings.check()?;
