@@ -185,7 +185,7 @@ enum Command {
         #[arg(long)]
         out: std::path::PathBuf,
         /// The longest a run lists before it stops at a checkpoint, at most 8. Once every
-        /// account is listed, the next run sorts them (about an hour for mainnet).
+        /// account is listed, the next run sorts them.
         #[arg(long, default_value_t = 8.0)]
         hours: f64,
     },

@@ -10,9 +10,10 @@
 //! Erigon walks accounts by address and a contract's slots by their plain key, and with
 //! the storage left out it reports every storage root as zero. So each account's storage
 //! root is rebuilt here from its slots ([`streamed_root`]); the base's build then checks the
-//! state root over all of them. Storage is read for accounts with code only: an account
-//! whose constructor wrote storage and returned no code would get the empty root, and the
-//! build's root check would refuse the dump.
+//! state root over all of them. Storage is read for every account with code, and every
+//! account without code is asked for one slot: mainnet has accounts with storage and no
+//! code (created before EIP-161, a constructor that returned no code, an EIP-7702
+//! delegation cleared), 25 in a sample of 2.75 M on 2026-12-09.
 //!
 //! The work directory holds:
 //! - `accounts.unsorted`: one fixed record per account, in address order
@@ -518,7 +519,7 @@ pub async fn run(
         }
         list(provider, work, &mut state, stop).await?;
         if state.next.is_none() {
-            // The sort (about an hour for mainnet) is a step of its own.
+            // The sort is a step of its own.
             eprintln!("state1-dump-erigon: every account is listed; run again to sort them");
         }
         return Ok(state);

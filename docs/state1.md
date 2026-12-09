@@ -273,24 +273,50 @@ Since 2026-12-09 no node that feeds Swarm may be stopped (owner's rule), so the 
 - **Storage roots rebuilt.** With the storage left out, Erigon reports every storage root
   as zero, so each contract's root is rebuilt from its slots, sorted by hashed key (on disk
   past 4 Mi slots), with the streamed root of `ethswarm_verify::state1::trie`, in memory
-  bounded by the trie's depth. Storage is read for accounts with code; one whose
-  constructor wrote storage and returned no code would fail the build's root check.
+  bounded by the trie's depth. Storage is read for every account with code, and every
+  account without code is asked for one slot (32 requests in flight): mainnet has accounts
+  with storage and no code (created before EIP-161, a constructor that returned no code, an
+  EIP-7702 delegation cleared), 25 in a sample of 2.75 M accounts.
 - **Beside the account dump**, the work directory keeps `storage.bin` (per contract its key,
   slot count and slots in key order) and `code.bin` (per new code hash its code) for the
   storage tries and code of a later base.
-- **Resumable.** Checkpointed after every page, files cut back to the checkpoint on a
-  resume; a run stops after `--hours` (at most 8, the default) and the next goes on. When
-  every account is listed, the next run sorts them by key into the dump file
-  `state1-build` reads: a step of its own, about an hour for mainnet. A finished dump
-  whose dump file is missing or another's is sorted again.
-- **Checked on 2026-12-09** on mainnet block 26,592,312: a three-minute step listed 16,384
+- **Resumes by design** (the checks below; that it meets `.claude/agent/long-jobs.md` is
+  the owner's to sign off). Checkpointed after every page, files cut back to the
+  checkpoint on a resume, which reads that page again; a run stops after `--hours` (at most
+  8, the default) and the next goes on. The work state names the tool's version and the
+  block's hash: a resume by a binary that reads pages otherwise, or on a node whose block
+  `S` changed, is refused. When every account is listed, the next run sorts them by key
+  into the dump file `state1-build` reads: a step of its own. A finished dump whose dump
+  file is missing or cut is sorted again; an `--out` that holds another block's dump is
+  refused, not overwritten.
+- **Memory and disk.** Listing: under 1 GB. Sorting: runs of 4 Mi accounts (570 MB). For
+  mainnet's about 440 M accounts, `accounts.unsorted`, its runs and `accounts.sorted` are
+  60 GB each, up to 180 GB at once, beside `storage.bin` and `code.bin`.
+- **Checked on 2026-12-09** on mainnet block 26,592,312: a ten-minute step listed 16,384
   accounts, 933 contracts with 77 M slots and 1,495 codes (130 k slots/s, under 1 GB of
   memory), and all 1,911 checked accounts (every contract, every 50th other) matched
   zbox's geth's `eth_getProof`: balance, nonce, code hash and storage root. On block
   26,592,444, samples started below each of the four system contracts (EIP-4788, 2935,
-  7002, 7251) matched in all 3,912 accounts checked, the four included. A step with few
-  large contracts listed 16 k accounts a second. It has to run on the nuc: through the
-  nuc's uplink a page takes 30 times longer.
+  7002, 7251) matched in all 3,912 accounts checked, the four included. On block
+  26,593,948, with accounts without code probed, a sample from `0x80…` listed 2.75 M
+  accounts in 144 s (19 k a second), found 25 accounts with storage and no code, and all
+  of them matched. On block 26,593,963, samples started at the accounts a block boundary
+  changes (the fee recipient, a withdrawal's recipient, the last transaction's sender and
+  recipient of `S`, the same of `S + 1`'s first) matched in all 5,614 accounts checked.
+  It has to run on the nuc: through the nuc's uplink a page takes 30 times longer.
+- **Resume checked on 2026-12-09** on the nuc, block 26,593,988, each stop a `kill -9`:
+  - *Listing*, stopped 45 s into the first page's large contracts, with 3 runs spilled to
+    disk and 8,192 accounts checkpointed: the resume removed the spill, cut the files back
+    and read that page again (the most a stop redoes: one page, at worst the 16,384
+    accounts and 77 M slots of the address space's first pages, about 10 minutes). Its
+    `accounts.unsorted`, `storage.bin` (3.8 GB) and `code.bin` were byte for byte the
+    uninterrupted run's.
+  - *Sort*, of a 3.39 M-account sample (50 accounts with storage and no code), stopped
+    with 8 MB of the 171 MB dump file written: its state said not done, the resume sorted
+    again, and the file was the uninterrupted one's. A stop between the dump file's state
+    and the work state's `done`, made by hand, sorted again into the same file. The
+    sort's time for mainnet's 440 M accounts is not measured yet; the full dump's sort
+    step will give it.
 
 The builder:
 
@@ -345,8 +371,9 @@ ethswarm --rpc <rpc> --bee <bee> state1-upload base --batch <immutable batch the
 ethswarm --rpc <rpc> --bee <bee> state-get account <address> --owner <owner> --chain-id 1
 ```
 
-- **The dump** checkpoints every million accounts or minute (`<out>.state.json`), and resumes
-  geth at the key after the last one written. On a dev chain it takes seconds and is not
+- **The dump** from Erigon checkpoints every page (`<work>/state.json`), as above. From a
+  stopped geth it checkpoints every million accounts or minute (`<out>.state.json`), and
+  resumes geth at the key after the last one written. On a dev chain it takes seconds and is not
   resumable: a stopped one is removed and run again.
 - **The build** checkpoints its bucket pass every minute (`build.json`); the pass after it
   reads only the tops and takes minutes, and is redone whole.
