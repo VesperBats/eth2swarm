@@ -384,7 +384,7 @@ fn checks_a_gnosis_postage_record() {
         .as_array()
         .unwrap()
         .iter()
-        .flat_map(|b| hex(b))
+        .flat_map(hex)
         .collect();
 
     let root: B256 = String::from_utf8(g("bootstrap.root"))
