@@ -81,6 +81,10 @@ pub struct ErigonState {
     /// where [`START_OF_BLOCK`]'s storage is read.
     pub block_hash: B256,
     pub txs: u64,
+    /// Where a test sample started (`ETH2SWARM_ERIGON_FROM`); its dump file names no state
+    /// root, so `state1-build` refuses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_from: Option<Address>,
     /// The address to list from; `None` once every account is listed.
     pub next: Option<Address>,
     pub accounts: u64,
@@ -161,6 +165,8 @@ async fn call(provider: &impl Provider, method: &'static str, params: Value) -> 
 async fn storage(
     provider: &impl Provider,
     (at, tx): (B256, u64),
+    // Erigon's index: transaction `tx` not yet applied; `tx` = the count is after the last,
+    // before the block's end. Checked on Erigon 3.8.1 only.
     address: Address,
     spill: &Path,
 ) -> Result<Storage> {
@@ -392,6 +398,15 @@ pub async fn run(
             let header = crate::chain::fetch_verified_block(provider, block).await?;
             let next = crate::chain::fetch_verified_block(provider, block + 1).await?;
             let txs = header.body.transactions.len() as u64;
+            // A test may start a new dump elsewhere than at the first address: a sample.
+            let sample_from: Option<Address> = match std::env::var("ETH2SWARM_ERIGON_FROM") {
+                Ok(a) => {
+                    let a = a.parse().context("ETH2SWARM_ERIGON_FROM")?;
+                    eprintln!("state1-dump-erigon: a sample from {a}, not a dump of the state");
+                    Some(a)
+                }
+                Err(_) => None,
+            };
             ensure!(
                 next.header.parent_hash == header.hash,
                 "block {} does not follow block {block}",
@@ -403,12 +418,8 @@ pub async fn run(
                 next_hash: next.hash,
                 block_hash: header.hash,
                 txs,
-                // A test may start a new dump elsewhere than at the first address; such a
-                // dump is a sample, which the build refuses (its root check).
-                next: Some(match std::env::var("ETH2SWARM_ERIGON_FROM") {
-                    Ok(a) => a.parse().context("ETH2SWARM_ERIGON_FROM")?,
-                    Err(_) => Address::ZERO,
-                }),
+                sample_from: sample_from.filter(|a| *a != Address::ZERO),
+                next: Some(sample_from.unwrap_or(Address::ZERO)),
                 accounts: 0,
                 contracts: 0,
                 slots: 0,
@@ -424,26 +435,39 @@ pub async fn run(
         Err(e) => return Err(e.into()),
     };
     ensure!(
-        hours.is_finite() && hours > 0.0 && hours <= 24.0,
-        "--hours {hours}: a step of more than 0 and at most 24 hours"
+        hours.is_finite() && hours > 0.0 && hours <= 8.0,
+        "--hours {hours}: a step of more than 0 and at most 8 hours (.claude/agent/long-jobs.md)"
     );
     let stop = Instant::now() + Duration::from_secs_f64(hours * 3600.0);
     if state.done {
         // Finished: the dump file is written again if it is missing or another's.
+        let root = state.sample_from.is_none().then_some(state.state_root);
         let written = DumpState::load(out)?.is_some_and(|d| {
-            d.done && d.root == Some(state.state_root) && d.accounts == state.accounts
+            d.done
+                && d.block == state.block
+                && d.root == root
+                && d.accounts == state.accounts
+                && std::fs::metadata(out).is_ok_and(|m| m.len() == d.offset)
         });
         if written {
             return Ok(state);
         }
     }
     if state.next.is_some() {
+        // A resume reads its page again from the start: what a stopped run spilled is waste.
+        let spill = work.join("spill");
+        if spill.exists() {
+            std::fs::remove_dir_all(&spill)?;
+        }
         list(provider, work, &mut state, stop).await?;
         if state.next.is_some() {
             return Ok(state);
         }
     }
-    if Instant::now() >= stop {
+    // The sort of mainnet's accounts takes about an hour: it starts in a step with two left.
+    if stop.saturating_duration_since(Instant::now()) < Duration::from_secs(2 * 3600)
+        && hours >= 2.0
+    {
         eprintln!("state1-dump-erigon: every account is listed; run again to sort them");
         return Ok(state);
     }
@@ -468,11 +492,7 @@ async fn list(
     let mut seen = code_hashes(&work.join("code.bin"), state.code_len)?;
     let block = format!("{:#x}", state.block);
     let (next_hash, block_at) = ((state.next_hash, 0), (state.block_hash, state.txs));
-    // A resume reads its page again from the start: what a stopped one spilled is waste.
     let spill_dir = work.join("spill");
-    if spill_dir.exists() {
-        std::fs::remove_dir_all(&spill_dir)?;
-    }
     std::fs::create_dir_all(&spill_dir)?;
     let (mut since, mut at) = (0u64, Instant::now());
     while let Some(from) = state.next {
@@ -720,7 +740,7 @@ fn sort_accounts(work: &Path, out: &Path, state: &ErigonState) -> Result<()> {
     );
     // The dump file and its state, as `state1-dump` writes them.
     let mut dump = DumpState::new(state.block);
-    dump.root = Some(state.state_root);
+    dump.root = state.sample_from.is_none().then_some(state.state_root);
     let mut w = BufWriter::with_capacity(1 << 20, File::create(out)?);
     let mut rd = BufReader::with_capacity(1 << 20, File::open(&sorted)?);
     let mut rec = [0u8; ACCOUNT_LEN];
