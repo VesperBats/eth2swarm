@@ -82,6 +82,14 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
      its batch in no file (only its `importing` log line on stderr shows it).
    - For an embargoed security fix, the IDs go into the short report sent to the owner
      beside the patch, never into the patch or onto GitHub (`security-fixes.md`, step 5).
+   - **Exception: rolling batches (owner's decision, 2026-12-09).** A job's rolling-batch
+     manager may buy a batch by itself through that job's Bee node when the owner approved
+     the job's rolling settings (depth, lifetime, label) in a conversation, and each batch is
+     immutable, at most depth 20 and at most 14 days. Its budget is the node wallet: it buys
+     while the wallet holds the price, and warns in its log once the wallet holds less than
+     ten more purchases. Every batch it buys is logged with ID, depth, amount and time in the
+     job's state directory, and the work item's PR or issue names that log. It never tops up
+     or dilutes.
 4. **An answer covers what it names.** It covers the batches it names for that index in
    that work item: uploads in this conversation, further units of the same index in it,
    and every resume of those uploads, in any conversation.

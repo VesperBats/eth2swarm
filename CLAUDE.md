@@ -108,7 +108,8 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   (permanent or lower) and the uploads it serves (export or `--state` directory, or
   `import`'s imported chain ID, SOC owner address, `--epoch-size` and `--epochs`,
   and node; never a key or a URL with credentials), in the work item's PR
-  description or issue body.
+  description or issue body (one exception: a job's rolling-batch manager,
+  `postage.md` rule 3).
 - **An answer covers what it names**: those batches for that index in that work
   item, in this conversation (further units of the index included), and every resume
   of those uploads in any conversation, on the batches recorded in the PR description
