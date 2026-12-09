@@ -508,8 +508,9 @@ The built base's nibble 0 on mainnet, at block 26,573,507 (state root `0xe88861a
   even spread of keys), which expected more where contracts with long slim accounts
   cluster; one nibble need not be typical of the other fifteen.
 - The store phase ran at about **108 chunks a second** on the nuc's Bee node, beside the
-  explorer's other uploads: 589,362 records stored in 5,437 seconds (state1-versions.md),
-  a progress line of the unit's log, not its total. The log ends with all 593,463 records
+  explorer's other uploads: 589,362 chunks (one record is one chunk) stored in 5,437
+  seconds from the process's start (state1-versions.md), a progress line of the unit's
+  log, not its total, and before the RPC outage, which came during the fetch-back. The log ends with all 593,463 records
   stored and 593,462 fetched back, every one but the origin, which is written last. The
   whole run, fetch-back and an RPC outage included, took about 8 hours
   ([runbook.md](runbook.md)).
