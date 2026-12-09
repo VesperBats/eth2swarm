@@ -393,6 +393,20 @@ covered without a Bee node:
   mainnet-cut build that is wrong stops offline, before any upload. It runs first on a
   mainnet dump written to a directory sink, where part 3's reader reads it back.
 
+## Reader conformance vectors
+
+`testdata/state1-reader-vectors.txt` holds bases at the edges of this format, for a reader
+written elsewhere (Myotis's, issue 52, part 9) to read and compare: the flat cut empty, with
+one account and split; and the mainnet cut with a small bucket, empty buckets (one in an
+all-zero depth-5 group), a split bucket, a split whose top node is an extension, and a
+leaf-form node record below an extension. Each case lists every record by its SOC
+identifier, the state root, and reads: the account or its absence, with the identifiers the
+step API asked for in order, and reads that must fail with one record changed (a bucket, a
+node record, a path record, a crown part). The mainnet-cut bases are synthetic, as in
+*Testing the mainnet cut*. `src/state1/vectors.rs` writes the file and fails when the
+builder's output changes; `ETH2SWARM_WRITE_VECTORS=1 cargo test --locked state1::vectors`
+regenerates it.
+
 ## Out of this version
 
 - **Slices**, and a head record with a non-zero cover. A version every block, found by

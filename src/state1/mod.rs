@@ -9,3 +9,5 @@ pub mod get;
 mod node_fixture;
 pub mod select;
 pub mod upload;
+#[cfg(test)]
+mod vectors;
