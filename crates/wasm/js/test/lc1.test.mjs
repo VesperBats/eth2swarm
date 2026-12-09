@@ -211,10 +211,13 @@ test('a long walk hands its progress over as it goes', async () => {
   assert.equal(states.length, 2, 'one state after each of the two period updates');
   // Each restores, and a sync from the last one reads no update again.
   const c = e2s.restore(1, states[1]);
-  assert.ok(c.state().period >= 1925);
+  assert.equal(c.state().period, 1926);
+  assert.equal(c.state().nextKnown, true);
   c.drop();
   const again = await sync(e2s, source({ drop: [address(KIND.update, 1925), address(KIND.update, 1926)] }), { ...opts, saved: states[1] });
   assert.equal(again.from, 'saved');
+  assert.equal(again.behind, false);
+  assert.equal(again.state.finalizedRoot, ROOT_1927);
   again.client.drop();
   await assert.rejects(sync(e2s, source(), { ...opts, bound: NaN }), TypeError);
   await assert.rejects(sync(e2s, source(), { ...opts, bound: -1 }), TypeError);

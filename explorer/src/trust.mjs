@@ -49,7 +49,7 @@ export class Trust {
   // update, and the walked store keeps the committees of the period before and this one, so
   // a record signed before the period boundary still verifies on a later sync).
   // `bound`: the weak-subjectivity bound handed to lc1's `sync` (default: the chain's).
-  constructor(e2s, src, { chainId, owner, anchor, store, sessionAnchor = false, onSync = null, walked = false, bound = null }) {
+  constructor(e2s, src, { chainId, owner, anchor, store, sessionAnchor = false, onSync = null, walked = false, bound = null, saveEvery = undefined }) {
     this.e2s = e2s;
     this.src = src;
     this.chainId = chainId;
@@ -66,6 +66,7 @@ export class Trust {
     this.disposed = false;
     this.keepWalked = walked;
     this.bound = bound;
+    this.saveEvery = saveEvery; // period updates between progress saves (default: lc1's)
     this.onSync = onSync; // told where each sync starts, `{id, from: 'held' | 'saved' | 'anchor', period}`, and `{id, end: true}` when it ends
   }
 
@@ -170,7 +171,7 @@ export class Trust {
     const onStart = (from, period) => tell({ from: from === 'saved' && before ? 'held' : from, period });
     let r;
     try {
-      r = await sync(this.e2s, this.#guarded(src), { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now, onStart, onWalked, bound: this.bound ?? undefined });
+      r = await sync(this.e2s, this.#guarded(src), { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now, onStart, onWalked, saveEvery: this.saveEvery, bound: this.bound ?? undefined });
     } finally {
       tell({ end: true });
     }

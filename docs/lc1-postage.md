@@ -183,16 +183,29 @@ The owner's own nodes, no public RPC:
 
 Gnosis's weak-subjectivity bound is three periods, some 34 hours: a strict light client
 refuses a release's anchor a day and a half after it is cut. The explorer's Gnosis client
-has no bound (the owner, 2026-12-09: the postage proofs serve a demo of at most two months):
-it starts from the release's anchor whatever its age and walks every period update since,
-each checked against the committee before it (`sync(…, { bound: Infinity })`, the worker's
-`postage` op). What that gives up: an attacker holding the keys of an old sync committee
-(two thirds of it, after those validators exited) could forge a chain of updates from it;
-nobody can for the Ethereum mainnet client, whose bound stays. What it costs: a first visit
-reads every update since the anchor, about two a day of age (some 9 chunks each), so two
-months are about 120 updates, a few MB; a returning visit reads only what is new. It needs
-every `update:<p>` since the anchor, so the writer must not leave a period out. A release
-for longer than the demo sets a new anchor, or this goes back to the chain's bound.
+takes a bound of 135 periods instead, about 64 days (the owner, 2026-12-09: the postage
+proofs serve a demo of at most two months; `GNOSIS_DEMO_BOUND` in the worker): it starts
+from the release's anchor and walks every period update since, each checked against the
+committee before it. Past 135 periods the settings say the release is too old for the demo.
+
+What that gives up: a forged chain of updates from an old committee needs two thirds of
+that committee's keys (from validators that have exited) and the publisher's key too, since
+every record is checked as the lc1 owner's SOC. So the reader trusts the publisher not to
+collude with holders of old committee keys, for committees up to 64 days old; nobody can do
+that for the Ethereum mainnet client, whose bound stays.
+
+What it costs: a first visit reads every update since the anchor, about two a day of age, one
+file of some 27 KB each (with its SOC): two months are about 128 updates, 3.4 MB. Over an HTTP
+node that is some seconds. In Freedom Browser, not connected, a site may read 512 KiB a
+minute (`FREEDOM_BUDGET`), 19 updates: the walk then takes about 7 minutes, during which the
+worker's one queue holds every other page's reads too (connected, 5 MiB a minute, about
+one). The walk stores its progress every 8 updates, so a failed or interrupted one resumes,
+and a returning visit reads only what is new. It runs when the settings open, with a
+spinner. Possible later steps, not built: the walk's reads at a lower queue priority than a
+page's, a progress line, and fetching the updates ahead in parallel on an HTTP node.
+
+It needs every `update:<p>` since the anchor. The publisher writes them in order, so a miss
+means it is behind or the node could not retrieve one; another node or a later try gets past.
 
 ## Running it
 

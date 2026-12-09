@@ -149,8 +149,9 @@ export async function sync(e2s, src, { chainId, owner, anchor, saved, now, onSta
         u = await readObject(e2s, src, ctx, KIND.update, p);
       } catch (e) {
         if (e instanceof Missing && p === t.period - 1) break;
-        // A gap in the series: no walk from below it gets past, whatever the node.
-        if (e instanceof Missing) throw new Missing(`the publisher has no update:${p}, so the light client cannot walk past period ${p} (${e.message})`);
+        // Only this node's miss: the publisher writes the updates in order, so it is behind,
+        // or the node could not retrieve it; another node or a later try may get past.
+        if (e instanceof Missing) throw new Missing(`this node did not return update:${p} (the publisher is behind, or the node could not retrieve it): the light client cannot walk past period ${p} from it (${e.message})`);
         throw e;
       }
       client.applyUpdate(p, u);
