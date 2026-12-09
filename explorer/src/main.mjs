@@ -11,7 +11,7 @@ import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, L
 import { connectFreedom, freedomConnected, isFreedom, serveFreedom } from './freedom.mjs';
 import { FREEDOM_BUDGET } from './queue.mjs';
 import { absent } from './release.mjs';
-import { h, clear } from './dom.mjs';
+import { h, clear, labelCells } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
@@ -583,6 +583,9 @@ const nextProof = () => (app.config?.funding?.proof?.fast
   ? 'A top-up shows a few minutes after Gnosis Chain finalizes it: Read again.'
   : 'A top-up shows in the next hourly proof.');
 
+// A batch ID (no `0x`) as the funding table shows it, and names its copy button.
+const idShown = (id) => `${id.slice(0, 8)}…${id.slice(-4)}`;
+
 function drawFunding() {
   const f = app.funding;
   const date = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -609,11 +612,11 @@ function drawFunding() {
         ? `${needy.length} of ${rows.length} batches ${needy.length === 1 ? 'needs' : 'need'} a top-up: ${needy.map((r) => r.dataset).join(', ')}. `
         : gone.length ? '' : `At today's price every batch is paid for at least ${LOW_DAYS} more days.`,
       gone.length ? `Expired (a top-up cannot bring a batch back; its data is going or gone): ${gone.map((r) => r.dataset).join(', ')}.` : null));
-    out.push(h('div', { class: 'scroll' }, h('table', { class: 'funding' },
+    out.push(h('div', { class: 'scroll' }, labelCells(h('table', { class: 'funding cards' },
       h('thead', {}, h('tr', {}, ['Dataset', 'Batch', 'Depth', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`, ''].map((t) => h('th', {}, t)))),
       h('tbody', {}, rows.flatMap((r) => [h('tr', { class: `fund-${r.status}` },
         h('td', {}, r.dataset),
-        h('td', {}, h('code', { title: r.id }, `${r.id.slice(0, 8)}…${r.id.slice(-4)}`)),
+        h('td', {}, copyable(r.id, h('code', { title: r.id }, idShown(r.id)), idShown(r.id))),
         h('td', {}, r.depth ?? '–', r.exists && !r.immutable ? h('span', { class: 'warn', title: 'A mutable batch: its oldest chunks are overwritten when it is full. This release should use immutable ones only.' }, ' mutable') : null),
         h('td', {}, r.status === 'expired' ? 'expired' : days(r.days)),
         h('td', {}, r.until ? `about ${date(r.until)}` : '–'),
@@ -622,7 +625,7 @@ function drawFunding() {
         h('td', {}, r.topUp === null ? '–' : r.topUp === 0n ? 'none needed' : bzz(r.topUp)),
         // No wallet on a shared origin (walletLine), so no top-up there.
         h('td', {}, r.status === 'expired' || sharedOrigin(location) ? null : h('button', { onclick: () => openTopUp(r), disabled: !!f.busy }, f.open === r.id ? 'Close' : 'Top up'))),
-        f.open === r.id && r.status !== 'expired' ? topUpRow(r) : null])))));
+        f.open === r.id && r.status !== 'expired' ? topUpRow(r) : null]))))));
     out.push(walletLine());
     if (app.config.funding.wallet) out.push(...nodeWallet());
     out.push(h('p', {}, `Keeping every batch costs ${bzz(total)} a day at today's price (${f.read.price.toLocaleString('en')} PLUR per chunk and block). `,
@@ -1163,7 +1166,7 @@ function explain(e) {
   return e;
 }
 
-const addrLink = (a) => (a ? h('a', { href: href({ page: 'address', address: a.toLowerCase(), roles: 'tx', before: null }) }, h('code', {}, a)) : '—');
+const addrLink = (a) => (a ? copyable(a, h('a', { href: href({ page: 'address', address: a.toLowerCase(), roles: 'tx', before: null }) }, h('code', {}, a))) : '—');
 // In a table: shortened like the hash column, the whole address in the tooltip.
 const addrCell = (a) => (a ? h('a', { href: href({ page: 'address', address: a.toLowerCase(), roles: 'tx', before: null }), title: a }, h('code', {}, short(a, 4))) : '—');
 const blockLink = (n) => h('a', { href: href({ page: 'block', number: n }) }, count(n));
@@ -1259,8 +1262,40 @@ function skeletonTable(columns, rows) {
 
 const shownKey = (t) => `${t.epoch}:${t.state.finalizedSlot}:${t.refreshError?.message ?? ''}`;
 
+// A table whose rows become cards of labelled values on a phone (labelCells, style.css).
 function table(head, rows) {
-  return h('table', {}, h('thead', {}, h('tr', {}, head.map((x) => h('th', {}, x)))), h('tbody', {}, rows));
+  return labelCells(h('table', { class: 'cards' }, h('thead', {}, h('tr', {}, head.map((x) => h('th', {}, x)))), h('tbody', {}, rows)));
+}
+
+// A whole hash or address, with a button that copies it: on a phone it wraps over lines
+// and is hard to select. No button where the browser offers no clipboard (an insecure origin).
+function copyable(text, shown = h('code', {}, text), name = short(text, 4)) {
+  if (!navigator.clipboard?.writeText) return shown;
+  let timer;
+  let saying;
+  // Named by the value's ends (`name`, as it is shown when shortened; the default assumes
+  // a `0x` value), not the whole of it, which a screen reader spells out character by character.
+  const b = h('button', { type: 'button', class: 'copy', 'aria-label': `Copy ${name}` }, 'Copy');
+  // The button's label names the value, so a screen reader hears the outcome from here.
+  const said = h('span', { class: 'sr-only', 'aria-live': 'polite' });
+  b.addEventListener('click', async () => {
+    let out;
+    try {
+      await navigator.clipboard.writeText(text);
+      out = 'Copied';
+    } catch {
+      out = 'Not copied';
+    }
+    // Emptied first and filled 100 ms later, so a second click within the 1.5 s is
+    // announced again (Chrome with NVDA or JAWS skips a message refilled at once).
+    b.textContent = out;
+    said.textContent = '';
+    clearTimeout(saying);
+    saying = setTimeout(() => { said.textContent = out; }, 100);
+    clearTimeout(timer);
+    timer = setTimeout(() => { b.textContent = 'Copy'; said.textContent = ''; }, 1500);
+  });
+  return h('span', { class: 'copyable' }, shown, b, said);
 }
 
 function fields(pairs) {
@@ -1372,8 +1407,8 @@ const pages = {
       b.unfinal ? h('p', { class: 'warn' }, `Head block, not finalized: signed by ${b.unfinal.participants} of 512 sync committee members.`) : null,
       nav,
       fields([
-        ['Hash', h('code', {}, x.hash)],
-        ['Parent', x.number > b.firstBlock ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, h('code', {}, x.parentHash)) : h('code', {}, x.parentHash)],
+        ['Hash', copyable(x.hash)],
+        ['Parent', copyable(x.parentHash, x.number > b.firstBlock ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, h('code', {}, x.parentHash)) : undefined)],
         ['Time', `${new Date(x.timestamp * 1000).toISOString()} (${age(x.timestamp)})`],
         ['Fee recipient', addrLink(x.beneficiary)],
         ['Gas used', `${count(x.gasUsed)} of ${count(x.gasLimit)}`],
@@ -1381,7 +1416,7 @@ const pages = {
         x.blobGasUsed !== null && ['Blob gas used', count(x.blobGasUsed)],
         ['Transactions', count(b.transactions.length)],
         ['Withdrawals', count(b.withdrawals.length)],
-        ['State root', h('code', {}, x.stateRoot)],
+        ['State root', copyable(x.stateRoot)],
         ['Verified', b.unfinal
           ? h('span', { class: 'warn' }, `Not finalized: by its parent hashes down from block ${count(b.unfinal.blockNumber)}, signed by ${b.unfinal.participants} of 512 sync committee members. A reorg can still replace it.`)
           : x.by === 'period' ? "through its period's record and the light client's historical summaries" : 'by its parent hashes down from the finalized block'],
@@ -1402,7 +1437,7 @@ const pages = {
 
   async tx(r) {
     const a = await askx('tx', { hash: r.hash, hint: r.hint });
-    const out = [h('h1', {}, 'Transaction'), h('p', {}, h('code', {}, r.hash))];
+    const out = [h('h1', {}, 'Transaction'), h('p', {}, copyable(r.hash))];
     if (a.hintWrong) out.push(h('p', { class: 'warn' }, 'The link named a block and position that do not hold this transaction; it was looked up by its hash instead.'));
     if (a.unfinal) out.push(h('p', { class: 'warn' }, `In a head block, not finalized: signed by ${a.unfinal.participants} of 512 sync committee members. A reorg can still replace it.`));
     const window = a.window ? `blocks ${count(a.window.firstBlock)} to ${count(a.window.lastBlock)}` : '';
@@ -1451,7 +1486,7 @@ const pages = {
   },
 
   async address(r, seq) {
-    const out = [h('h1', {}, 'Address'), h('p', {}, h('code', {}, r.address))];
+    const out = [h('h1', {}, 'Address'), h('p', {}, copyable(r.address))];
     if (app.config.owners.state1) out.push(balanceLine(r.address));
     let a;
     try {
