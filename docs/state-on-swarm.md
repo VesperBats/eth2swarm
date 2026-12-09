@@ -38,13 +38,13 @@ cold read.
 
 state1 is this design's dataset name (identifiers `eth:<chain>:state1:…`). What exists
 on `feature/explorer-week`, merged there through PRs 78, 81, 84, 85, 87, 93, 104 and 105
-(2026-12-05), is the **base of the account trie** at one block:
+(2026-12-05), with the app's handling of a part in PR 106 (2026-12-06), is the **base of the account trie** at one block:
 
 | Part | State | Where |
 |---|---|---|
 | Account-trie base: crown, path records, leaf buckets, split buckets as node records | **built** | [state1.md](state1.md); `crates/verify/src/state1/` (formats, trie, reader), `src/state1/base.rs` |
 | Flat-state dump from a stopped geth (`geth snapshot dump`), resumable | **built** | `ethswarm state1-dump`, `src/state1/dump.rs`; `state1-dump-dev` from `eth_getProof` on a dev chain |
-| Build checked against the header's state root before anything is written | **built** | `ethswarm state1-build` |
+| Build checked against the header's state root before anything past the bucket records is staged | **built** | `ethswarm state1-build` |
 | Resumable upload, origin record last | **built** | `ethswarm state1-upload`, `src/state1/upload.rs` |
 | A sixteenth of the base (one first nibble of the key) | **built** | `ethswarm state1-select`, *A part of the base* in state1.md |
 | Reader: an account or its absence, proved against the state root | **built** | `ethswarm state-get account`, the step API `state1::step`, the wasm module and the explorer app |
@@ -227,8 +227,10 @@ that follows the chain is **open**: state1-versions.md (2026-12-07) recommends 2
 model as `scripts/state1-cost.py` over generation lengths 2^13 to 2^20 (2026-12-09, at that
 day's postage price, one day of slack; the sweep is not in the repository) found 2^17
 (about 18 days) cheapest for accounts only, about 345 xBZZ a month, with 2^16 and 2^18
-within about 4 % of it and 2^20 about 16 % above. The owner has
-not decided. A length other than 0, 16 or 20 also needs the reader's check widened.
+within about 4 % of it and 2^20 about 16 % above. That run postdates
+state1-versions.md's recommendation, whose own table already lists 2^16 at 167 xBZZ per
+14 days against 169 for 2^18; a sweep option in the script would make it reproducible. The
+owner has not decided. A length other than 0, 16 or 20 also needs the reader's check widened.
 
 *Planned:* the next generation's base is to be produced by the top merge of the slices
 (below), not by a second state dump. Until slices exist, every base comes from a dump.
@@ -404,7 +406,8 @@ block that is already published.
    in the whole. Mainnet runs nibble 0 only, and the app names the nibble in its
    configuration and shows no balance outside it.
 
-Each step resumes after a stop (state1.md, *Running it*). The rest of this section, the
+The dump, the build and the upload resume after a stop (state1.md, *Running it*); a
+stopped select is run again whole. The rest of this section, the
 publisher that follows the chain, is *planned*.
 
 From Amsterdam on, the publisher needs neither an execution client's database nor an EVM:
@@ -496,14 +499,15 @@ The built base's nibble 0 on mainnet, at block 26,573,507 (state root `0xe88861a
 | Path records | 65,536 (2^16) | 1.0 M (2^20) |
 | Crown records | 3 | 3 |
 | Head and origin | 2 | 2 |
-| **Total** | **593,463** | **about 9.5 M** |
+| **Total** | **593,463** | **about 9.5 M** (state1.md gives the same rows as about 9.4 M) |
 
 - The node records are about 0.6 % of the part. Times 16 that is somewhat more than
   state1.md's estimate of about 50,000 for the whole base (some 1,800 split buckets for an
   even spread of keys), which expected more where contracts with long slim accounts
   cluster; one nibble need not be typical of the other fifteen.
 - The upload stored 589,362 chunks in 5,437 seconds, **108 chunks a second**, on the nuc's
-  Bee node beside the explorer's other uploads (state1-versions.md).
+  Bee node beside the explorer's other uploads: the count and time state1-versions.md
+  gives for the run, which this document does not reconcile with the 593,463 records.
 - The part is on one immutable depth-22 batch. A whole base is sized at depth 25 by the
   half-full rule (state1.md) or 24 at 90 % fill (state1-versions.md).
 
