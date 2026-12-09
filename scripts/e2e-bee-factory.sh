@@ -983,10 +983,10 @@ for a in json.loads(raw)["accounts"]:
     T=$(mktemp -d)
     cp -r "$ST/base/." "$T/"
     rm -f "$T/upload.json" "$T/upload.lock"
-    python3 -c "$3" "$T/$2" || { echo "FAIL: changing $2 for $1"; exit 1; }
+    python3 -c "$3" "$T/$2" || { echo "FAIL: changing $2 for $1"; rm -rf "$T"; exit 1; }
     K=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
     OUT=$($BIN --bee "$UPLOAD_BEE" state1-upload "$T" --key "$K" 2>&1) \
-      || { echo "FAIL: uploading the base with $1"; echo "$OUT"; exit 1; }
+      || { echo "FAIL: uploading the base with $1"; echo "$OUT"; rm -rf "$T"; exit 1; }
     TAMPERED_OWNER=$(echo "$OUT" | awk '/uploaded under owner/ {print $9}')
     rm -rf "$T"
   }
@@ -1005,9 +1005,12 @@ i = 0
 while i < len(b):
     n, p = int.from_bytes(b[i + 32:i + 34], "big"), i + 34
     # The bucket record (kind 25) in the split form: the root node from byte 12, a branch
-    # whose first hashed child (0xa0 and 32 bytes) gets one bit flipped.
+    # (an RLP list of 17 items, 0xf9 and two length bytes for over 255 bytes) whose first
+    # hashed child (0xa0 and 32 bytes) gets one bit flipped.
     if b[p + 4] == 25 and b[p + 9] == 1:
-        j = b.index(0xa0, p + 12)
+        if b[p + 12] != 0xf9:
+            sys.exit("the root node is not a branch")
+        j = b.index(0xa0, p + 15, p + n)
         b[j + 1] ^= 1
         open(sys.argv[1], "wb").write(b)
         sys.exit(0)

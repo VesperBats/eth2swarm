@@ -21,7 +21,8 @@ use alloy::primitives::{B256, U256, keccak256};
 use anyhow::{Result, anyhow};
 use ethswarm_verify::state1::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use ethswarm_verify::state1::records::{
-    Body, Bucket, Crown, Cut, Head, KIND_BUCKET, KIND_CROWN, KIND_NODE, KIND_PATH, NodeRec, PathRec, id,
+    Body, Bucket, Crown, Cut, Head, KIND_BUCKET, KIND_CROWN, KIND_NODE, KIND_PATH, NodeRec,
+    PathRec, id,
 };
 use ethswarm_verify::state1::step::{Need, OpenBase, StateRead};
 use ethswarm_verify::state1::testkit::{self, Synthetic, keys_under, six_nibbles};
@@ -410,7 +411,11 @@ fn render() -> String {
     for case in cases() {
         let recs = &case.base.records;
         let head = Head::decode(&recs[&id::head(CHAIN, &hash())]).unwrap();
-        assert_eq!(head.cut, case.cut, "{}: the cut named is the base's", case.name);
+        assert_eq!(
+            head.cut, case.cut,
+            "{}: the cut named is the base's",
+            case.name
+        );
         writeln!(s, "case {} {}", case.name, case.about).unwrap();
         writeln!(s, "base {:#x}", case.base.root).unwrap();
         let mut ids: Vec<_> = recs.keys().collect();

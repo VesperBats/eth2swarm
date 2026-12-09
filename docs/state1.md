@@ -330,7 +330,7 @@ ethswarm --rpc <rpc> --bee <bee> state-get account <address> --owner <owner> --c
 - **State-get** fetches the records through the step API (`ethswarm_verify::state1::step`),
   as the wasm module does, and verifies header `S` from `--rpc` against the origin's hash.
   The end-to-end test reads every account of the dump and one absent account, and uploads
-  two changed copies of the base under keys of their own, which every read must refuse: one
+  two changed copies of the base under keys of their own, over which a read must be refused: one
   child reference flipped in the bucket's root node (the records rebuild another root), and
   a head naming another block than the origin.
 
