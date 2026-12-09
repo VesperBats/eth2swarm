@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DumpState {
     pub block: u64,
-    /// The state root geth reported for the block.
+    /// The state root of the block's header (`None` for a sample of Erigon's dump).
     pub root: Option<B256>,
     /// Bytes of the dump file that are complete.
     pub offset: u64,
@@ -59,6 +59,23 @@ impl DumpState {
 
     fn save(&self, out: &Path) -> Result<()> {
         write_atomic(&Self::path(out), &serde_json::to_vec_pretty(self)?)
+    }
+
+    /// A new dump of `block`, nothing written.
+    pub(crate) fn new(block: u64) -> Self {
+        Self {
+            block,
+            root: None,
+            offset: 0,
+            accounts: 0,
+            last_key: None,
+            done: false,
+        }
+    }
+
+    /// Saves the state beside the dump file `out` (`<out>.state.json`).
+    pub(crate) fn save_for(&self, out: &Path) -> Result<()> {
+        self.save(out)
     }
 
     /// The key to resume at: the one after the last key written.
@@ -332,7 +349,7 @@ pub async fn from_rpc(
         .context("reading the chain ID")?;
     ensure!(
         crate::devnet::DEV_CHAINS.contains(&chain),
-        "chain {chain} is not a dev chain ({:?}): dump a mainnet node with geth",
+        "chain {chain} is not a dev chain ({:?}): dump mainnet with state1-dump-erigon",
         crate::devnet::DEV_CHAINS
     );
     ensure!(

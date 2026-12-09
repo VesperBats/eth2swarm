@@ -92,6 +92,13 @@ and receipts once more, about 0.53 M chunks a day.
 - `e2s-mainnet-state1` (one-shot, finished 2026-12-07): `state1-upload` of the nibble.
 - The state1 dump ran on zbox through `scripts/mainnet/state1-dump-zbox.sh` (sudo, geth
   stopped for about 40 minutes).
+- `e2s-mainnet-state1-dump` (since 2026-12-09, no upload): `scripts/mainnet/state1-dump-erigon.sh`,
+  the full state of block 26,476,544 from the nuc's Erigon over paged RPC into
+  `~/state1-full`, step after step until it is finished; a failure that repeats 3 times in
+  3 hours leaves it failed. It runs the script and binary of its own checkout
+  `~/eth2swarm-erigon` (PR 132's branch, built there at the commit `git -C ~/eth2swarm-erigon
+  log -1` names), not the shared one, so a build in the shared checkout does not change it
+  between steps.
 - A release: `scripts/mainnet/publish-webapp.sh` builds the wasm module and the app with
   `explorer/configs/mainnet.json`, uploads it on the webapp batch and updates the feed
   (`feed-update.cjs`, bee-js from `BEE_JS`; on the nuc

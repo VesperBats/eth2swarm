@@ -1,0 +1,20 @@
+[Unit]
+Description=state1 full-state dump of a mainnet block from the nuc's Erigon archive (paged RPC, resumable; no upload)
+# A failure that repeats (3 in 3 hours) leaves the unit failed instead of reading the same
+# page for ever; `systemctl --user reset-failed` and a start resume it after a fix.
+StartLimitIntervalSec=3h
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=/home/biafra/eth2swarm-erigon/scripts/mainnet/state1-dump-erigon.sh
+Restart=on-failure
+RestartSec=600
+Nice=10
+IOSchedulingClass=idle
+# Bounded, like every long job on the nuc beside its Erigons.
+MemoryHigh=3G
+MemoryMax=4G
+
+[Install]
+WantedBy=default.target
