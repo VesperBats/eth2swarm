@@ -221,7 +221,7 @@ fn tamper(case: &Case, key: &B256, asked: &[B256], t: Tamper) -> (B256, Vec<u8>)
         }
         Tamper::Crown => {
             // The part that does not hold the key's depth-1 nibble.
-            let part = if k[0] < 6 { 1 } else { 0 };
+            let part = if k[0] / 6 == 0 { 1 } else { 0 };
             let id = *asked
                 .iter()
                 .find(|id| {
@@ -573,7 +573,9 @@ fn render() -> String {
             // hash its parent holds.
             // The step API keeps an ended read's error as text, so `RootMismatch` is matched
             // by its words.
-            let root = format!("{err:#}").contains("the records rebuild");
+            // Only a rebuilt root that differs counts: "the records rebuild no trie" wraps
+            // an error inside the rebuild, which may be a format check's.
+            let root = format!("{err:#}").contains("the records rebuild root");
             match t {
                 Tamper::Bucket | Tamper::TopLeaf | Tamper::Path | Tamper::Crown => {
                     assert!(root, "{}: {t:?} refused by {err:#}", case.name)
@@ -617,5 +619,9 @@ fn reader_vectors_are_what_the_builder_writes() {
         text.lines().count(),
         "{PATH} has another number of lines than the builder writes now: regenerate it with \
          ETH2SWARM_WRITE_VECTORS=1 if intended"
+    );
+    assert!(
+        stored == text,
+        "{PATH} has other line endings than the builder writes (\\n, and one at the end)"
     );
 }
