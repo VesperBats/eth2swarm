@@ -426,13 +426,13 @@ pub async fn run(
                 s.block
             );
             ensure!(
-                s.version == VERSION,
+                s.done || s.version == VERSION,
                 "{} holds a dump read by version {} of this tool, not {VERSION}: start it again",
                 work.display(),
                 s.version
             );
             // The block the dump continues from is still the node's.
-            if !s.done {
+            if s.next.is_some() {
                 let h = crate::chain::fetch_verified_block(provider, block).await?;
                 ensure!(
                     h.hash == s.block_hash,
@@ -463,15 +463,11 @@ pub async fn run(
                 "block {} does not follow block {block}",
                 block + 1
             );
-            // An out that holds another dump is refused, not overwritten.
-            if let Some(d) = DumpState::load(out)? {
-                ensure!(
-                    d.block == block && !d.done,
-                    "{} holds a dump of block {}; give another --out",
-                    out.display(),
-                    d.block
-                );
-            }
+            refuse_another(
+                out,
+                block,
+                sample_from.is_none().then_some(header.header.state_root),
+            )?;
             let s = ErigonState {
                 version: VERSION,
                 block,
@@ -498,7 +494,7 @@ pub async fn run(
     };
     let stop = Instant::now() + Duration::from_secs_f64(hours * 3600.0);
     if state.done {
-        // Finished: the dump file is written again if it is missing or another's.
+        // Finished: the dump file is written again if it is missing or cut.
         let root = state.sample_from.is_none().then_some(state.state_root);
         let written = DumpState::load(out).ok().flatten().is_some_and(|d| {
             d.done
@@ -610,10 +606,6 @@ async fn list(
                 contracts.push((i, a.address));
             }
         }
-        state.codeless_with_storage += contracts
-            .iter()
-            .filter(|(i, _)| page[*i].code_hash == EMPTY_CODE)
-            .count() as u64;
         // Each contract's storage is written as it comes, in address order, so a page holds
         // at most CONCURRENCY contracts in memory.
         let mut read =
@@ -665,6 +657,7 @@ async fn list(
                 }
             }
             state.contracts += 1;
+            state.codeless_with_storage += u64::from(page[i].code_hash == EMPTY_CODE);
             state.slots += n;
         }
         for (a, root) in page.iter().zip(&roots) {
@@ -771,18 +764,30 @@ fn base64_decode(s: &str) -> Result<Vec<u8>> {
 
 /// Sorts `accounts.unsorted` by key into the dump file `out` ([`super::dump`]'s format),
 /// with its state of `state_root`. Started over if a run of it stopped.
+/// Refuses an `out` whose state names another dump: another block, or a sample where a
+/// full dump is (or the other way round). An unreadable state is overwritten.
+fn refuse_another(out: &Path, block: u64, root: Option<B256>) -> Result<()> {
+    if let Some(d) = DumpState::load(out).ok().flatten() {
+        ensure!(
+            d.block == block && d.root == root,
+            "{} holds another dump (block {}, root {:?}); give another --out",
+            out.display(),
+            d.block,
+            d.root
+        );
+    }
+    Ok(())
+}
+
 fn sort_accounts(work: &Path, out: &Path, state: &ErigonState) -> Result<()> {
     if state.accounts == 0 {
         bail!("no account listed");
     }
-    if let Some(d) = DumpState::load(out)? {
-        ensure!(
-            d.block == state.block,
-            "{} holds a dump of block {}; give another --out",
-            out.display(),
-            d.block
-        );
-    }
+    refuse_another(
+        out,
+        state.block,
+        state.sample_from.is_none().then_some(state.state_root),
+    )?;
     let unsorted = work.join("accounts.unsorted");
     let mut r = BufReader::with_capacity(1 << 20, File::open(&unsorted)?).take(state.accounts_len);
     let mut runs = Vec::new();
