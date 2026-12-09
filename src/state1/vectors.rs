@@ -573,18 +573,21 @@ fn render() -> String {
             // hash its parent holds.
             // The step API keeps an ended read's error as text, so `RootMismatch` is matched
             // by its words.
-            // Only a rebuilt root that differs counts: "the records rebuild no trie" wraps
-            // an error inside the rebuild, which may be a format check's.
-            let root = format!("{err:#}").contains("the records rebuild root");
+            // The root check refuses with a rebuilt root that differs, or with no trie rebuilt
+            // (an all-zero group changed into a branch of one child); a format check never
+            // with a differing root.
+            let msg = format!("{err:#}");
+            let differs = msg.contains("the records rebuild root");
+            let rebuild = differs || msg.contains("the records rebuild no trie");
             match t {
                 Tamper::Bucket | Tamper::TopLeaf | Tamper::Path | Tamper::Crown => {
-                    assert!(root, "{}: {t:?} refused by {err:#}", case.name)
+                    assert!(rebuild, "{}: {t:?} refused by {err:#}", case.name)
                 }
                 Tamper::HeadBlock
                 | Tamper::CrownPart
                 | Tamper::PathPrefix
                 | Tamper::BucketPrefix
-                | Tamper::Node => assert!(!root, "{}: {t:?} refused by {err:#}", case.name),
+                | Tamper::Node => assert!(!differs, "{}: {t:?} refused by {err:#}", case.name),
             }
             writeln!(s, "refuse {key:#x} {id:#x} {}", hex::encode(payload)).unwrap();
         }
