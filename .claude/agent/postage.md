@@ -86,21 +86,25 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
      of a job or a follower may buy batches by itself through its own Bee node, with the
      settings the owner approved for it in a conversation (depth, lifetime, label, node,
      state directory), recorded with their date in the work item's PR description or issue
-     body; other settings need a new approval.
-     - Each batch is immutable, at most depth 20 and at most 14 days at the price of its
-       purchase, and no two are bought within 6 hours of each other.
+     body (for an embargoed fix, the report to the owner); other settings need a new
+     approval.
+     - Each batch is immutable, bought with the immutable flag sent explicitly, at most
+       depth 20 and at most 14 days at the price of its purchase, and no two are bought
+       within 6 hours of each other. It serves that job or follower only.
      - Its budget is the node wallet: it buys while the wallet holds the price, and warns in
        its log once the wallet holds less than ten more purchases. A manager that cannot buy
        while its current batch is full or expiring drops its short-lived records, and the
-       session reports that as a failed job (`long-jobs.md`).
+       session reports that at once, as it reports a failed job (`long-jobs.md`), for a
+       follower too.
      - Every batch it buys is logged with ID, depth, amount and time in its state
        directory: written before the purchase is sent, completed after it. That log is the
        record of these batches under rules 3 and 4, and the work item's PR description or
        issue body names it.
-     - The approval is the answer of rules 1 and 4 for these batches, and rule 2 does not
-       apply to them: their depth and lifetime are the approved settings. A restart of the
-       job or follower, in any conversation, goes on with its manager and that log without
-       asking.
+     - The approval is the answer of rules 1 and 4 for these batches, and rule 2's depth and
+       lifetime give way to the approved settings. A restart of the job or follower, in any
+       conversation, goes on with its manager and that log without asking: a rolling batch
+       that expired on schedule, or one the manager bought since, is no batch outside the
+       record (rule 4).
      - It never tops up or dilutes.
 4. **An answer covers what it names.** It covers the batches it names for that index in
    that work item: uploads in this conversation, further units of the same index in it,
@@ -116,7 +120,8 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
      `--batch` and every recorded `--lower-batch`. `import` does not resume (each run
      starts at block 0): every `import` run is a new upload.
    - A run with `--from-start`, or on a batch outside that record (a batch that replaces an
-     expired one included), is a new upload and asks. A resume that cannot go on as above
+     expired one included; a rolling batch in its manager's log is in the record, rule 3),
+     is a new upload and asks. A resume that cannot go on as above
      (no record of its batches, a recorded batch the node does not hold or that has
      expired, the permanent one included, a capacity check that refuses) does not start
      and is not changed to fit (no batch left out, none added, no `--no-capacity-check`,
