@@ -2,7 +2,7 @@
 # Regenerate: ETH2SWARM_WRITE_VECTORS=1 cargo test --locked state1::vectors
 # Every case is one base of chain 1 at block 21000000, block hash 0x5a…5a. Records are SOC
 # payloads (not signed here), by SOC identifier. A key is a 32-byte trie key, synthetic
-# except flat-one's, which is keccak256 of 20 bytes 0x42. The mainnet-cut bases are
+# except flat-one's account key, keccak256 of 20 bytes 0x42. The mainnet-cut bases are
 # synthetic: references off the tested paths are fillers, so the state root is no real
 # chain's. Every read below was run by eth2swarm's step API.
 #   case <name> <what it covers>
