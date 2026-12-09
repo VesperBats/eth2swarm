@@ -1,10 +1,11 @@
 # Log index `logs1` (design)
 
-Status: **design, for the owner's decisions; nothing built.** Figures marked *measured*
+Status: **design, decided by the owner on 2026-12-09; nothing built.** Figures marked *measured*
 come from the nuc's Erigon v3.8.1 archive node on 2026-12-09 (*Measurements*); the others
-are estimates and say what they rest on. The decisions this document needs are under
-*Open decisions*; it is an architecture proposal, so it lands only with the owner's
-written answers to them. Decision 3 (coverage) is answered.
+are estimates and say what they rest on. The owner's answers to its decisions are under
+*Decisions*: coverage on 2026-12-09 (index only what blocks1 holds), all others the same day
+as recommended. The rolling-batch settings and the spill threshold and fingerprint are
+fixed later, as decisions 7 and 8 say.
 
 `logs1` answers what `eth_getLogs` answers: **the logs of a block range, filtered by the
 emitting contract's address and by topics**, for Ethereum mainnet, from genesis and then
@@ -153,7 +154,7 @@ As in `address-index.md`, *Slices and covers*, with a unit of one block:
 One rule differs from addr1's: **logs1's start can move back.** addr1's start is fixed for
 the life of the index, because the slices that hold its start are written from `S` and are
 immutable (address-index.md, *Starting at a later block*). logs1 starts where blocks1 starts
-(*Open decisions*, 3) and must follow blocks1 back when blocks1 reaches further, so it names
+(*Decisions*, 3) and must follow blocks1 back when blocks1 reaches further, so it names
 those slices apart (*Extending the start back*, below).
 
 ### Extending the start back
@@ -408,7 +409,7 @@ hit can name, and the body as well for transaction hashes. A blocks1 header reco
 body (`body_ref`), and its existence means the body exists, so a blocks1 without bodies would
 be a variant of it, not today's dataset. blocks1 must cover every block logs1 covers; for
 full history that is blocks1 from genesis, which today holds only the explorer's window. Its
-size is the larger part of the bill: *Sizes*, and *Open decisions*, 3.
+size is the larger part of the bill: *Sizes*, and *Decisions*, 3.
 
 ## Completeness and absence
 
@@ -470,7 +471,7 @@ because their completeness would rest on the importer (completeness-proofs.md, *
 for readers*). With item 2 switched on, an answer over a range is complete without trusting
 anyone, at the costs above; with it off (items 3–5 only), completeness rests on the importer,
 which is the barred case. Which of the two Myotis would use, and any change to its
-data-sources rule, is Myotis's owner's decision (*Open decisions*, 5).
+data-sources rule, is Myotis's owner's decision (*Decisions*, 5).
 
 **Why not a filter or a tree from the publisher.** A per-block or per-range filter the
 publisher builds (a larger bloom, an exact key set) is only as trustworthy as the publisher:
@@ -481,7 +482,7 @@ value ranges. logs1 asks only for exact keys, and block ranges are the slices' j
 hash bucket with a path to `buckets_root` proves the same non-membership in about the same
 bytes (one bucket and about 20 hashes against one leaf and about 30). The root matters once
 something the client trusts commits to it (item 6); then a bucket needs its Merkle path,
-which logs1 does not store yet (*Open decisions*, 6). The indexed Merkle tree stays parked
+which logs1 does not store yet (*Decisions*, 6). The indexed Merkle tree stays parked
 for an index that needs value ranges.
 
 ## Writing
@@ -610,7 +611,7 @@ day.
   and cannot be dropped. So logs1 then publishes nothing further, no head included, and the
   session reports it at once as a failed job (`long-jobs.md`), unless the owner has named a
   lower batch that takes them (`--lower-batch`). That behaviour belongs to the manager's
-  approved settings (*Open decisions*, 7).
+  approved settings (*Decisions*, 7).
 - **A stop for good:** the follower stops at a multiple of 2^16 blocks, after that anchor.
   The anchor names the last block; its lower slices last as long as their batches, which the
   owner tops up if the index is to stay readable, as for addr1.
@@ -736,7 +737,7 @@ per BZZ; 518,400 Gnosis blocks a month, so a slot costs about 1.1 × 10⁻⁵ BZ
   per era (estimated, not measured here), about 170–225 M chunks more: 310–370 M in all, a
   depth-30 batch, about 11,800 BZZ ≈ 1,150 EUR a month.
 
-That is a decision about blocks1's coverage, not logs1's format (*Open decisions*, 3).
+That is a decision about blocks1's coverage, not logs1's format (*Decisions*, 3).
 
 ## Latency
 
@@ -786,9 +787,10 @@ In round trips to Swarm, a Bee node's retrieval of one or more chunks in paralle
 | H | **No index, bloom sweep only** (headers, then receipts where the bloom passes) | none for logs1 | complete and trustless, but about 4 chunks a block today per key: a day ≈ 30,000 chunks | as the completeness check (above), not as the index |
 | I | **Index from a later block** (where blocks1 starts) instead of genesis | from the Merge, about two thirds of the entries: a copy of ≈ 7.6 M chunks instead of 11.4 M | blocks before `S` not covered until the start moves back with blocks1 | chosen (decision 3) |
 
-## Open decisions
+## Decisions
 
-For the owner. Recommendations first. The design lands only with the owner's written answers.
+Put to the owner with a recommendation each, and answered in the project chat on 2026-12-09:
+decision 3 with (b), all others "as recommended".
 
 1. **Granularity (Option A):** one entry per block with roles, no count (E2). Recommended.
 2. **Updates (Options B, C):** a unit of one block, published at every finalized epoch, about
@@ -822,9 +824,10 @@ For the owner. Recommendations first. The design lands only with the owner's wri
    namespace. Recommended: store them from the start.
 7. **Rolling batches for logs1:** once PR 130's exception is in `postage.md`, the manager's
    settings for the two groups (depth 20 and 19, lifetimes of about 9–12 and 14 days, label,
-   node, state directory), and its behaviour when a purchase fails (logs1 stops publishing
-   and the failure is reported, or a named lower batch takes the records). Needed before the
-   first live run, not for this document.
+   node, state directory), and its behaviour when a purchase fails. Decided: a failed
+   purchase makes logs1 stop publishing and the failure is reported (`long-jobs.md`), not
+   a fallback to a lower batch. The settings are proposed to the owner before the first live
+   run.
 8. **Spill threshold (Option D) and fingerprint (Option E):** 1024 bytes and 8 bytes
    recommended, fixed when the builder has measured paging.
 
