@@ -179,6 +179,21 @@ The owner's own nodes, no public RPC:
   anchor is recent, the publisher goes forward from there, and a Caplin restart in the
   middle of a period leaves that period's update to what it saw after the restart.
 
+## Anchor age
+
+Gnosis's weak-subjectivity bound is three periods, some 34 hours: a strict light client
+refuses a release's anchor a day and a half after it is cut. The explorer's Gnosis client
+has no bound (the owner, 2026-12-09: the postage proofs serve a demo of at most two months):
+it starts from the release's anchor whatever its age and walks every period update since,
+each checked against the committee before it (`sync(…, { bound: Infinity })`, the worker's
+`postage` op). What that gives up: an attacker holding the keys of an old sync committee
+(two thirds of it, after those validators exited) could forge a chain of updates from it;
+nobody can for the Ethereum mainnet client, whose bound stays. What it costs: a first visit
+reads every update since the anchor, about two a day of age (some 9 chunks each), so two
+months are about 120 updates, a few MB; a returning visit reads only what is new. It needs
+every `update:<p>` since the anchor, so the writer must not leave a period out. A release
+for longer than the demo sets a new anchor, or this goes back to the chain's bound.
+
 ## Running it
 
 1. Anchor: the newest finalized root of the Gnosis beacon node
@@ -223,9 +238,7 @@ uploaded later on it.
 2. The app (done in this change): a second light client (chain 100) in the worker beside
    mainnet's, its anchor in the release (`funding.proof`), and the funding table's figures
    from the newest postage record, with an RPC kept as an option the visitor turns on.
-3. Gnosis's weak-subjectivity bound is three periods, some 34 hours: a release's anchor is
-   too old for a strict light client a day and a half after it is cut. What the app does
-   then is the owner's decision (open, 2026-12-09).
+3. Gnosis's weak-subjectivity bound: decided, see *Anchor age*.
 
 ## Tested
 

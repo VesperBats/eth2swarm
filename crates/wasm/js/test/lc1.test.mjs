@@ -192,6 +192,10 @@ test('the head: the newest optimistic record that verifies, over missing and mis
 test('an anchor past the weak-subjectivity bound is refused, and so is a clock that is not one', async () => {
   const late = opts.now + 14 * 8192 * 12;
   await assert.rejects(sync(e2s, source(), { ...opts, now: late }), Stale);
+  // With no bound (the Gnosis demo client) the anchor is used and the walk goes on: here
+  // to the first period update the fixture lacks.
+  await assert.rejects(sync(e2s, source(), { ...opts, now: late, bound: Infinity }), Missing);
+  await assert.rejects(sync(e2s, source(), { ...opts, now: late, bound: 20 }), Missing);
   await assert.rejects(sync(e2s, source(), { ...opts, now: undefined }), TypeError);
   // An anchor whose period is not its block's: the age it was judged by would be wrong.
   await assert.rejects(

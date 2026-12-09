@@ -48,7 +48,8 @@ export class Trust {
   // after the finality record (the Gnosis client: a postage record carries its own finality
   // update, and the walked store keeps the committees of the period before and this one, so
   // a record signed before the period boundary still verifies on a later sync).
-  constructor(e2s, src, { chainId, owner, anchor, store, sessionAnchor = false, onSync = null, walked = false }) {
+  // `bound`: the weak-subjectivity bound handed to lc1's `sync` (default: the chain's).
+  constructor(e2s, src, { chainId, owner, anchor, store, sessionAnchor = false, onSync = null, walked = false, bound = null }) {
     this.e2s = e2s;
     this.src = src;
     this.chainId = chainId;
@@ -64,6 +65,7 @@ export class Trust {
     this.failed = null; // {epoch, error, until}: a failed sync, not tried again in its epoch until `until`
     this.disposed = false;
     this.keepWalked = walked;
+    this.bound = bound;
     this.onSync = onSync; // told where each sync starts, `{id, from: 'held' | 'saved' | 'anchor', period}`, and `{id, end: true}` when it ends
   }
 
@@ -163,7 +165,7 @@ export class Trust {
     const onStart = (from, period) => tell({ from: from === 'saved' && before ? 'held' : from, period });
     let r;
     try {
-      r = await sync(this.e2s, this.#guarded(src), { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now, onStart });
+      r = await sync(this.e2s, this.#guarded(src), { chainId: this.chainId, owner: this.owner, anchor: this.anchor, saved, now, onStart, bound: this.bound ?? undefined });
     } finally {
       tell({ end: true });
     }

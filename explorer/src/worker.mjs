@@ -369,8 +369,11 @@ const ops = {
     if (!p) throw new Error('this release publishes no postage proofs');
     if (!state.gnosis || state.gnosis.owner !== p.owner) {
       state.gnosis?.dispose();
-      state.gnosis = new Trust(state.e2s, state.source, { chainId: GNOSIS, owner: p.owner, anchor: p.anchor, store: state.store, walked: true });
+      state.gnosis = new Trust(state.e2s, state.source, { chainId: GNOSIS, owner: p.owner, anchor: p.anchor, store: state.store, walked: true, bound: Infinity });
     }
+    // No weak-subjectivity bound (the owner, 2026-12-09: a demo of at most two months): a
+    // release's anchor stays usable, walked forward through every period update since
+    // (docs/lc1-postage.md, *Anchor age*).
     const g = state.gnosis;
     if (g.src !== state.source) g.setSource(state.source);
     const now = Date.now() / 1000;

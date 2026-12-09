@@ -62,6 +62,10 @@ export function clock(spec, now) {
  * - `now`: unix seconds.
  * - `onStart(from, period)`: optional, told the start picked (`saved` or `anchor`, and its
  *   period) before the first read; a loading line, nothing depends on it.
+ * - `bound`: optional, the weak-subjectivity bound in periods instead of the chain's
+ *   (`Infinity`: none). Only for the Gnosis demo client (docs/lc1-postage.md, *Anchor age*):
+ *   past the bound the walk from an old anchor still checks every committee handover, but
+ *   an attacker holding old committees' keys could forge it.
  *
  * Returns `{client, state, from, finality, behind, walked}`: `from` says which start was
  * used (`saved` or `anchor`), `finality` the finality record applied (or null), `behind`
@@ -70,9 +74,9 @@ export function clock(spec, now) {
  * the state after the period walk, before the finality record: what `checkSummaries`
  * checks with.
  */
-export async function sync(e2s, src, { chainId, owner, anchor, saved, now, onStart = null }) {
+export async function sync(e2s, src, { chainId, owner, anchor, saved, now, onStart = null, bound: given }) {
   const spec = e2s.chain(chainId);
-  const bound = spec.weakSubjectivityPeriods;
+  const bound = given ?? spec.weakSubjectivityPeriods;
   if (bound === null) throw new Error(`no weak-subjectivity bound for chain ${chainId}`);
   const t = clock(spec, now);
   const ctx = { chainId, owner };

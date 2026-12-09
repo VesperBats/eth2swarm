@@ -133,6 +133,16 @@ test('with `walked`, the state after the period walk is stored and resumed from,
   t.dispose();
 });
 
+test('a bound handed to the Trust reaches the sync', async () => {
+  const late = now + 14 * 8192 * 12;
+  const strict = new Trust(e2s, source([]), { chainId: 1, owner, anchor, store: memoryStore() });
+  await assert.rejects(strict.refresh(late), /weak-subjectivity/);
+  strict.dispose();
+  const open = new Trust(e2s, source([]), { chainId: 1, owner, anchor, store: memoryStore(), bound: Infinity });
+  await assert.rejects(open.refresh(late), (e) => !/weak-subjectivity/.test(e.message));
+  open.dispose();
+});
+
 test('a session anchor neither uses nor writes the store', async () => {
   const store = memoryStore();
   const first = new Trust(e2s, source([]), { chainId: 1, owner, anchor, store });
