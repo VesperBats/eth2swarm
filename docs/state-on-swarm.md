@@ -225,7 +225,8 @@ when the dump ran ([mainnet-run.md](mainnet-run.md)). The generation length for 
 that follows the chain is **open**: state1-versions.md (2026-12-07) recommends 2^18 blocks
 (about 36 days) and its `VersionRecord` allows 16, 18 or 20. A later run of the same
 model as `scripts/state1-cost.py` over generation lengths 2^13 to 2^20 (2026-12-09, at that
-day's postage price, one day of slack; the sweep is not in the repository) found 2^17
+day's postage price, one day of slack, per 30 days, where state1-versions.md gives xBZZ
+per 14 days at the price of 2026-12-07; the sweep is not in the repository) found 2^17
 (about 18 days) cheapest for accounts only, about 345 xBZZ a month, with 2^16 and 2^18
 within about 4 % of it and 2^20 about 16 % above. That run postdates
 state1-versions.md's recommendation, whose own table already lists 2^16 at 167 xBZZ per
@@ -406,8 +407,9 @@ block that is already published.
    in the whole. Mainnet runs nibble 0 only, and the app names the nibble in its
    configuration and shows no balance outside it.
 
-The dump, the build and the upload resume after a stop (state1.md, *Running it*); a
-stopped select is run again whole. The rest of this section, the
+`state1-dump`, the build's bucket pass and the upload resume after a stop (state1.md,
+*Running it*); a stopped `state1-dump-dev`, the build's pass after the buckets and a
+stopped select are run again whole. The rest of this section, the
 publisher that follows the chain, is *planned*.
 
 From Amsterdam on, the publisher needs neither an execution client's database nor an EVM:
@@ -499,15 +501,16 @@ The built base's nibble 0 on mainnet, at block 26,573,507 (state root `0xe88861a
 | Path records | 65,536 (2^16) | 1.0 M (2^20) |
 | Crown records | 3 | 3 |
 | Head and origin | 2 | 2 |
-| **Total** | **593,463** | **about 9.5 M** (state1.md gives the same rows as about 9.4 M) |
+| **Total** | **593,463** | **about 9.5 M** (state1.md: about 9.4 M, with 50,000 node records; its rows also sum to about 9.49 M) |
 
 - The node records are about 0.6 % of the part. Times 16 that is somewhat more than
   state1.md's estimate of about 50,000 for the whole base (some 1,800 split buckets for an
   even spread of keys), which expected more where contracts with long slim accounts
   cluster; one nibble need not be typical of the other fifteen.
 - The upload stored 589,362 chunks in 5,437 seconds, **108 chunks a second**, on the nuc's
-  Bee node beside the explorer's other uploads: the count and time state1-versions.md
-  gives for the run, which this document does not reconcile with the 593,463 records.
+  Bee node beside the explorer's other uploads (state1-versions.md). 589,362 is the
+  unit's progress line at that time, not the total: its log ends with all 593,463 records
+  stored and 593,462 fetched back, every one but the origin, which is written last.
 - The part is on one immutable depth-22 batch. A whole base is sized at depth 25 by the
   half-full rule (state1.md) or 24 at 90 % fill (state1-versions.md).
 
