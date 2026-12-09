@@ -99,12 +99,14 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   depth, fill, lifetime and current use. Pass the answer as `--batch` and
   `--lower-batch`, never leaving it out: today's tools then fall back to a node's
   "first usable batch".
-- **A new batch is proposed, never bought.** Propose its depth (`ethswarm stamps
+- **A new batch is proposed, never bought** (rolling batches aside). Propose its depth (`ethswarm stamps
   plan` once it exists, until then max(21, ⌈log₂(stamped chunks)⌉ + 2)), its
   lifetime and why, its cost and its label. Immutable, and serving one index
   only.
-- **Never buy, top up or dilute a batch yourself** (one exception: a job's rolling-batch
-  manager, `postage.md` rule 3): give the owner the command,
+- **Never buy, top up or dilute a batch yourself** (one exception, owner's decision,
+  2026-12-09: a rolling-batch manager buys small immutable batches within the settings
+  the owner approved for it, logged in its state directory, never tops up or dilutes;
+  `postage.md` rule 3): give the owner the command,
   with the immutable flag named. Record every batch ID an index uses, with its role
   (permanent or lower) and the uploads it serves (export or `--state` directory, or
   `import`'s imported chain ID, SOC owner address, `--epoch-size` and `--epochs`,

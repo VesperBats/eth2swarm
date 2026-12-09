@@ -40,7 +40,7 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
    - Pass the answer explicitly: `--batch`, plus `--lower-batch` for each lower batch.
      Today's tools still fall back to the node's first usable batch when `--batch` is
      left out, so never leave it out on such a node. Part 14 makes it required there.
-2. **A new batch is proposed, never bought.** The proposal names:
+2. **A new batch is proposed, never bought** (rolling batches aside, rule 3). The proposal names:
    - **The depth.** A batch is full when its fullest bucket is full: 2^(depth−16) chunks in
      each of 65,536 buckets, a bucket being a chunk address's first 16 bits. What counts
      is the **chunks the upload stamps**, not the export's records: a spill or pages file
@@ -82,17 +82,26 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
      its batch in no file (only its `importing` log line on stderr shows it).
    - For an embargoed security fix, the IDs go into the short report sent to the owner
      beside the patch, never into the patch or onto GitHub (`security-fixes.md`, step 5).
-   - **Exception: rolling batches (owner's decision, 2026-12-09).** A job's rolling-batch
-     manager may buy a batch by itself through that job's Bee node when the owner approved
-     the job's rolling settings (depth, lifetime, label) in a conversation, and each batch is
-     immutable, at most depth 20 and at most 14 days at the price of its purchase. Its budget
-     is the node wallet: it buys while the wallet holds the price, and warns in its log once
-     the wallet holds less than ten more purchases. Every batch it buys is logged with ID,
-     depth, amount and time in the job's state directory, and the work item's PR or issue
-     names that log and the approved settings with their date. Rules 2 and 4 do not apply to
-     the batches it buys: their depth and lifetime are the approved settings, and a restart
-     of the job, in any conversation, goes on with its manager and that log without asking.
-     It never tops up or dilutes.
+   - **Exception: rolling batches (owner's decision, 2026-12-09).** The rolling-batch manager
+     of a job or a follower may buy batches by itself through its own Bee node, with the
+     settings the owner approved for it in a conversation (depth, lifetime, label, node,
+     state directory), recorded with their date in the work item's PR description or issue
+     body; other settings need a new approval.
+     - Each batch is immutable, at most depth 20 and at most 14 days at the price of its
+       purchase, and no two are bought within 6 hours of each other.
+     - Its budget is the node wallet: it buys while the wallet holds the price, and warns in
+       its log once the wallet holds less than ten more purchases. A manager that cannot buy
+       while its current batch is full or expiring drops its short-lived records, and the
+       session reports that as a failed job (`long-jobs.md`).
+     - Every batch it buys is logged with ID, depth, amount and time in its state
+       directory: written before the purchase is sent, completed after it. That log is the
+       record of these batches under rules 3 and 4, and the work item's PR description or
+       issue body names it.
+     - The approval is the answer of rules 1 and 4 for these batches, and rule 2 does not
+       apply to them: their depth and lifetime are the approved settings. A restart of the
+       job or follower, in any conversation, goes on with its manager and that log without
+       asking.
+     - It never tops up or dilutes.
 4. **An answer covers what it names.** It covers the batches it names for that index in
    that work item: uploads in this conversation, further units of the same index in it,
    and every resume of those uploads, in any conversation.
