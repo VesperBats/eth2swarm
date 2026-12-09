@@ -21,3 +21,18 @@ export function h(tag, attrs = {}, ...children) {
 export function clear(el) {
   while (el.firstChild) el.firstChild.remove();
 }
+
+/**
+ * Gives every cell of `table`'s body the text of its column's header as `data-label`, so a
+ * narrow screen can show each row as a card of labelled values (style.css, *Phones*). A
+ * cell that spans several columns (a top-up form under its batch) gets none. Returns `table`.
+ */
+export function labelCells(table) {
+  const heads = [...table.querySelectorAll('thead th')].map((th) => th.textContent);
+  for (const tr of table.querySelectorAll('tbody tr')) {
+    [...tr.children].forEach((td, i) => {
+      if (td.colSpan === 1) td.setAttribute('data-label', heads[i] ?? '');
+    });
+  }
+  return table;
+}
