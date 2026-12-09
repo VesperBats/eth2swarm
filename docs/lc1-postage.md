@@ -194,6 +194,18 @@ uploaded later on it.
 1. Gloas: the light-client header then names the execution block's hash alone; the record's
    header still proves the number and state root, so nothing changes here, but lc1's own
    Gloas points apply (docs/lc1.md, open point 3).
-2. The app: a second light client (chain 100) in the wasm module beside mainnet's, its
-   anchor in the release, and the funding table's figures from the newest postage record
-   instead of an RPC, with the RPC kept as an option the visitor turns on.
+2. The app (done in this change): a second light client (chain 100) in the worker beside
+   mainnet's, its anchor in the release (`funding.proof`), and the funding table's figures
+   from the newest postage record, with an RPC kept as an option the visitor turns on.
+3. Gnosis's weak-subjectivity bound is three periods, some 34 hours: a release's anchor is
+   too old for a strict light client a day and a half after it is cut. What the app does
+   then is the owner's decision (open, 2026-12-09).
+
+## Tested
+
+On the nuc, 2026-12-09: `follow --datasets lc1 --lc1-no-summaries --lc1-postage <2 batches>
+--lc1-postage-interval 3` from the Gnosis Erigon and Caplin to bee-factory (chain 1337),
+then `lc1-check --no-summaries --postage … --postage-interval 3` read back the bootstrap,
+the finality record and the postage record, and gave the two batches' remaining balance
+(11.9 days, as the mainnet Bee node's `batchTTL`). The first proof came some four minutes
+after the start, once finality had reached a block the head cache had seen.
