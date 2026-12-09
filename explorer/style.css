@@ -39,6 +39,11 @@ code.data { display: block; max-height: 10rem; overflow: auto; white-space: pre-
 .log ol { margin: 0.2rem 0; padding-left: 1.6rem; }
 td code { white-space: nowrap; }
 tr.unfinal td { color: var(--muted); }
+/* No input wider than the page: a narrow screen shrinks a `size` attribute's width. */
+input { max-width: 100%; box-sizing: border-box; }
+/* A whole hash or address and its copy button (main.mjs, copyable). */
+.copyable { display: inline; }
+button.copy { font-size: 0.75em; padding: 0.05rem 0.45rem; margin-left: 0.4rem; vertical-align: 0.1em; }
 
 /* Loading steps (src/loading.mjs): what is being read and checked, one step after the other. */
 .loading { margin: 1.5rem 0; max-width: 44rem; }
@@ -116,3 +121,48 @@ tr.fund-low td { color: var(--warn); }
 tr.fund-critical td, tr.fund-expired td { color: var(--crit); font-weight: 600; }
 tr.topup td { white-space: normal; background: color-mix(in srgb, var(--accent) 6%, var(--bg)); padding: 0.5rem 0.6rem; }
 tr.topup input { width: 5em; font: inherit; }
+
+/* Phones (up to 40rem): the search box on a line of its own under the brand and the
+   settings link; forms as wide as the page; and each row of a table with class `cards`
+   (main.mjs, table) as a card of labelled values, two to a line, the labels from its
+   header (dom.mjs, labelCells), so no table is wider than the screen. */
+@media (max-width: 40rem) {
+  body { padding: 0 0.75rem; }
+  header { gap: 0.5rem 1rem; }
+  .brand { flex: 1; }
+  #search { order: 1; flex: 1 1 100%; min-width: 0; }
+  #search input { min-width: 0; }
+  h1 { font-size: 1.6em; margin: 0.8rem 0 0.6rem; }
+  h1 + p code { font-size: 0.85em; }
+  input { font: inherit; padding: 0.35rem 0.5rem; }
+  form input[type="url"], form input[type="text"] { width: 100%; margin-bottom: 0.3rem; }
+  button { min-height: 2.25rem; }
+  button.copy { min-height: 1.9rem; }
+  dl { grid-template-columns: 1fr; gap: 0; }
+  dt { margin-top: 0.5rem; font-size: 0.88em; }
+  dd { overflow-wrap: anywhere; }
+
+  .scroll { overflow-x: visible; }
+  table.cards, table.cards tbody { display: block; }
+  table.cards thead { display: none; }
+  table.cards tr {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.35rem 0.9rem;
+    padding: 0.6rem 0; border-bottom: 1px solid var(--line);
+  }
+  table.cards td { display: block; padding: 0; border: 0; min-width: 0; overflow-wrap: anywhere; }
+  table.cards td::before {
+    content: attr(data-label); display: block; color: var(--muted); font-size: 0.78em; line-height: 1.3;
+  }
+  table.cards td[data-label=""]::before, table.cards td:not([data-label])::before { content: none; }
+  table.cards td:empty { display: none; }
+  table.funding td { white-space: normal; }
+  /* A top-up form spans the card under its batch's, and its button the whole width. */
+  table.cards tr.topup { display: block; padding: 0.6rem; border-radius: 6px; margin: 0 0 0.4rem; }
+  table.cards tr.topup td { padding: 0; }
+  tr.topup button { width: 100%; margin-top: 0.4rem; }
+  table.cards tr.fund-low, table.cards tr.fund-critical, table.cards tr.fund-expired { border-left: 3px solid currentColor; padding-left: 0.6rem; }
+  tr.fund-low { color: var(--warn); }
+  tr.fund-critical, tr.fund-expired { color: var(--crit); }
+  table.cards td:has(> button:only-child) { grid-column: 1 / -1; }
+  table.cards td > button:only-child { width: 100%; }
+}
