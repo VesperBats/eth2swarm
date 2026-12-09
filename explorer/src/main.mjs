@@ -1178,7 +1178,9 @@ function table(head, rows) {
 function copyable(text, shown = h('code', {}, text)) {
   if (!navigator.clipboard?.writeText) return shown;
   let timer;
-  const b = h('button', { type: 'button', class: 'copy', 'aria-label': `Copy ${text}` }, 'Copy');
+  let saying;
+  // Named by the value's ends, as the tables show it: the whole of it is read out just before.
+  const b = h('button', { type: 'button', class: 'copy', 'aria-label': `Copy ${short(text, 4)}` }, 'Copy');
   // The button's label names the value, so a screen reader hears the outcome from here.
   const said = h('span', { class: 'sr-only', 'aria-live': 'polite' });
   b.addEventListener('click', async () => {
@@ -1189,10 +1191,12 @@ function copyable(text, shown = h('code', {}, text)) {
     } catch {
       out = 'Not copied';
     }
-    // Emptied first, so a second click within the 1.5 s is announced again.
+    // Emptied first and filled 100 ms later, so a second click within the 1.5 s is
+    // announced again (Chrome with NVDA or JAWS skips a message refilled at once).
     b.textContent = out;
     said.textContent = '';
-    setTimeout(() => { said.textContent = out; }, 0);
+    clearTimeout(saying);
+    saying = setTimeout(() => { said.textContent = out; }, 100);
     clearTimeout(timer);
     timer = setTimeout(() => { b.textContent = 'Copy'; said.textContent = ''; }, 1500);
   });

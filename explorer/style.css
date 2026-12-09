@@ -134,7 +134,8 @@ tr.topup input { width: 5em; font: inherit; }
   #search input { min-width: 0; }
   h1 { font-size: 1.6em; margin: 0.8rem 0 0.6rem; }
   h1 + p code { font-size: 0.85em; }
-  input { font: inherit; padding: 0.35rem 0.5rem; }
+  /* 16px at least: iOS zooms the page into a focused field whose text is smaller. */
+  input, #search input, tr.topup input { font: inherit; font-size: max(16px, 1em); padding: 0.35rem 0.5rem; }
   form input[type="url"], form input[type="text"] { width: 100%; margin-bottom: 0.3rem; }
   button { min-height: 2.25rem; }
   button.copy { min-height: 1.9rem; }
@@ -157,8 +158,8 @@ tr.topup input { width: 5em; font: inherit; }
   table.cards td:empty { display: none; }
   table.funding td { white-space: normal; }
   /* A top-up form spans the card under its batch's, and its button the whole width. */
-  table.cards tr.topup { display: block; padding: 0.6rem; border-radius: 6px; margin: 0 0 0.4rem; }
-  table.cards tr.topup td { padding: 0; }
+  table.cards tr.topup { display: block; padding: 0.6rem; border: 0; border-radius: 6px; margin: 0 0 0.4rem; background: color-mix(in srgb, var(--accent) 6%, var(--bg)); }
+  table.cards tr.topup td { padding: 0; background: none; }
   tr.topup button { width: 100%; margin-top: 0.4rem; }
   table.cards tr.fund-low, table.cards tr.fund-critical, table.cards tr.fund-expired { border-left: 3px solid currentColor; padding-left: 0.6rem; }
   tr.fund-low { color: var(--warn); }
