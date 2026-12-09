@@ -507,10 +507,12 @@ The built base's nibble 0 on mainnet, at block 26,573,507 (state root `0xe88861a
   state1.md's estimate of about 50,000 for the whole base (some 1,800 split buckets for an
   even spread of keys), which expected more where contracts with long slim accounts
   cluster; one nibble need not be typical of the other fifteen.
-- The upload stored 589,362 chunks in 5,437 seconds, **108 chunks a second**, on the nuc's
-  Bee node beside the explorer's other uploads (state1-versions.md). 589,362 is the
-  unit's progress line at that time, not the total: its log ends with all 593,463 records
-  stored and 593,462 fetched back, every one but the origin, which is written last.
+- The store phase ran at about **108 chunks a second** on the nuc's Bee node, beside the
+  explorer's other uploads: 589,362 records stored in 5,437 seconds (state1-versions.md),
+  a progress line of the unit's log, not its total. The log ends with all 593,463 records
+  stored and 593,462 fetched back, every one but the origin, which is written last. The
+  whole run, fetch-back and an RPC outage included, took about 8 hours
+  ([runbook.md](runbook.md)).
 - The part is on one immutable depth-22 batch. A whole base is sized at depth 25 by the
   half-full rule (state1.md) or 24 at 90 % fill (state1-versions.md).
 

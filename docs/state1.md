@@ -265,9 +265,10 @@ afterwards. The builder:
 2. Builds each bucket's records (splitting where needed), the path records and the crown,
    and computes the state root from them.
 3. Compares that root with header `S`'s state root **before anything past the bucket
-   records is staged** (the bucket pass stages `buckets.bin` as it goes). A
-   mismatch stops it.
-4. Stages the records in files, in upload order (`state1-build`).
+   pass is staged**: that pass stages `buckets.bin` (the buckets with their node records)
+   and `tops.bin` as it goes. A mismatch stops it.
+4. Stages the remaining records (paths, crown, head, origin) in files, in upload order
+   (`state1-build`).
 
 The upload (`state1-upload`) then writes them through the sink to a Bee node in that order:
 buckets and node records, path records, crown, the head record, and the origin last. The
