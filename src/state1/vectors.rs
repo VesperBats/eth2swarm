@@ -221,7 +221,7 @@ fn tamper(case: &Case, key: &B256, asked: &[B256], t: Tamper) -> (B256, Vec<u8>)
         }
         Tamper::Crown => {
             // The part that does not hold the key's depth-1 nibble.
-            let part = if k[0] / 6 == 0 { 1 } else { 0 };
+            let part = if k[0] < 6 { 1 } else { 0 };
             let id = *asked
                 .iter()
                 .find(|id| {
@@ -568,27 +568,23 @@ fn render() -> String {
             let err = read(&bad, case.base.root, key)
                 .err()
                 .unwrap_or_else(|| panic!("{}: a changed record was accepted", case.name));
-            // The check that refuses it is the one the change is for: the root check, or a
-            // format check with the root never rebuilt. A node record is refused by the
-            // hash its parent holds.
-            // The step API keeps an ended read's error as text, so `RootMismatch` is matched
-            // by its words.
-            // The root check refuses with a rebuilt root that differs, or with no trie rebuilt
-            // (an all-zero group changed into a branch of one child); a format check never
-            // with a differing root.
+            // The check that refuses it is the one the change is for. A changed account
+            // rebuilds a root that differs. A changed reference does too, or no trie at all
+            // (an all-zero group turned into a branch of one child). A format check, and the
+            // hash a node record's parent holds, refuse before any root is rebuilt.
             let msg = format!("{err:#}");
             let differs = msg.contains("the records rebuild root");
             let rebuild = differs || msg.contains("the records rebuild no trie");
-            match t {
-                Tamper::Bucket | Tamper::TopLeaf | Tamper::Path | Tamper::Crown => {
-                    assert!(rebuild, "{}: {t:?} refused by {err:#}", case.name)
-                }
+            let ok = match t {
+                Tamper::Bucket | Tamper::TopLeaf => differs,
+                Tamper::Path | Tamper::Crown => rebuild,
                 Tamper::HeadBlock
                 | Tamper::CrownPart
                 | Tamper::PathPrefix
                 | Tamper::BucketPrefix
-                | Tamper::Node => assert!(!differs, "{}: {t:?} refused by {err:#}", case.name),
-            }
+                | Tamper::Node => !rebuild,
+            };
+            assert!(ok, "{}: {t:?} refused by {err:#}", case.name);
             writeln!(s, "refuse {key:#x} {id:#x} {}", hex::encode(payload)).unwrap();
         }
     }
