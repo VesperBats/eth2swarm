@@ -341,11 +341,22 @@ fn the_node_fixture_is_current() {
     );
 }
 
-/// Gnosis Chain (testdata/lc1/gnosis, captured 2026-12-09): a postage record's object built
-/// from Caplin's finality update and Erigon's head proof, checked by `lc_check_postage` on a
-/// light client started from Caplin's bootstrap (docs/lc1-postage.md).
-#[test]
-fn checks_a_gnosis_postage_record() {
+/// Gnosis Chain's objects (testdata/lc1/gnosis, captured 2026-12-09 from the owner's
+/// nodes): Caplin's bootstrap and finality update, and the postage record's object built
+/// from that update and Erigon's head proof of the block it finalizes.
+struct Gnosis {
+    root: B256,
+    bootstrap: Vec<u8>,
+    finality: Vec<u8>,
+    postage: Vec<u8>,
+    /// The finality update's attested slot.
+    attested: u64,
+    /// The batch ids the record proves, concatenated.
+    ids: Vec<u8>,
+    block: Value,
+}
+
+fn gnosis() -> Gnosis {
     use ethswarm_verify::lc1::postage::{POSTAGE_STAMP, StorageProof};
     let g = |name: &str| testdata(&format!("gnosis/{name}"));
     let hex =
@@ -363,7 +374,7 @@ fn checks_a_gnosis_postage_record() {
             )
         })
         .collect();
-    let object = StorageProof::build(
+    let postage = StorageProof::build(
         g("finality.ssz"),
         hex(&p["rawHeader"]),
         POSTAGE_STAMP,
@@ -379,20 +390,79 @@ fn checks_a_gnosis_postage_record() {
         .unwrap()
         .parse()
         .unwrap();
-    let key = attested / 16 / 45 * 45;
-    let ids: Vec<u8> = p["batches"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(hex)
-        .collect();
+    Gnosis {
+        root: String::from_utf8(g("bootstrap.root"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap(),
+        bootstrap: g("bootstrap.ssz"),
+        finality: g("finality.ssz"),
+        postage,
+        attested,
+        ids: p["batches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(hex)
+            .collect(),
+        block: p["block"].clone(),
+    }
+}
 
-    let root: B256 = String::from_utf8(g("bootstrap.root"))
+/// The Gnosis records as SOCs signed by the test key: `bootstrap:<p>` of the anchor, the
+/// finality record of the update's attested epoch, and the postage record of its
+/// interval. The Node test's second fixture (`tests/lc1-gnosis-socs.bin`, the format of
+/// [`fixture`], then the postage object's length (u32 LE) and the object, which a reader
+/// fetches by its reference).
+fn gnosis_fixture() -> Vec<u8> {
+    let o = gnosis();
+    let period = o.attested / 8192;
+    let epoch = o.attested / 16;
+    let fork = ethswarm_verify::chain::ChainSpec::known(100)
         .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let boot = g("bootstrap.ssz");
+        .fork_version_at(o.attested);
+    let records = [
+        (Kind::Bootstrap, period, &o.bootstrap),
+        (Kind::Finality, epoch, &o.finality),
+        (Kind::Postage, epoch / 45 * 45, &o.postage),
+    ];
+    let mut out = Vec::new();
+    for (kind, key, object) in records {
+        let r = Record::build(kind, key, fork, object, &mut |_, _, _| Ok(())).unwrap();
+        let id = identifier(100, kind, key);
+        let wire = sign(id, &r.encode().unwrap());
+        out.extend(soc::soc_address(&id, &owner()).0);
+        out.extend((wire.len() as u32).to_le_bytes());
+        out.extend(wire);
+    }
+    out.extend(owner().0);
+    out.extend((o.postage.len() as u32).to_le_bytes());
+    out.extend(&o.postage);
+    out
+}
+
+#[test]
+fn the_gnosis_node_fixture_is_current() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/lc1-gnosis-socs.bin");
+    if std::env::var_os("E2S_REGENERATE").is_some() {
+        std::fs::write(path, gnosis_fixture()).unwrap();
+    }
+    assert!(
+        std::fs::read(path).unwrap() == gnosis_fixture(),
+        "{path} is stale: E2S_REGENERATE=1 cargo test -p ethswarm-wasm"
+    );
+}
+
+/// Gnosis Chain (testdata/lc1/gnosis, captured 2026-12-09): a postage record's object built
+/// from Caplin's finality update and Erigon's head proof, checked by `lc_check_postage` on a
+/// light client started from Caplin's bootstrap (docs/lc1-postage.md).
+#[test]
+fn checks_a_gnosis_postage_record() {
+    let o = gnosis();
+    let (object, attested, ids) = (&o.postage, o.attested, &o.ids);
+    let key = attested / 16 / 45 * 45;
+    let (root, boot) = (o.root, &o.bootstrap);
     let h = call(unsafe { lc_bootstrap(100, root.as_ptr(), boot.as_ptr(), boot.len()) }).unwrap();
     let h = u32::from_le_bytes(h.try_into().unwrap());
     assert_eq!(json(e2s_chain(100))["postageInterval"], 45);
@@ -408,8 +478,8 @@ fn checks_a_gnosis_postage_record() {
             ids.len(),
         )
     };
-    let r = json(check(key, &ids));
-    assert_eq!(r["blockNumber"], p["block"]);
+    let r = json(check(key, ids));
+    assert_eq!(r["blockNumber"], o.block);
     assert_eq!(r["batches"].as_array().unwrap().len(), 8);
     assert!(
         r["batches"][0]["remaining"]
@@ -425,7 +495,7 @@ fn checks_a_gnosis_postage_record() {
     );
     // Under the next interval it is too old; a batch it does not prove is an error.
     assert!(
-        call(check(key + 45, &ids))
+        call(check(key + 45, ids))
             .unwrap_err()
             .contains("before epoch")
     );

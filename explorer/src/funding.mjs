@@ -304,25 +304,29 @@ export function worstBlocks(remaining, price) {
  * out first on top. Each has `days` (at today's price), `worstDays`, `until` and
  * `worstUntil` (ms), `costPerDay` and `topUp` (PLUR for the whole batch: a day at today's
  * price, and what brings it to `TARGET_DAYS`) and `status`: 'expired', 'critical', 'low'
- * or 'ok'. `total` is the cost of a day of every live batch, in PLUR.
+ * or 'ok'. `total` is the cost of a day of every live batch, in PLUR. Days count from
+ * `now` (ms; default the read's time `at`): a proven read's block is up to some hours old,
+ * and the blocks since it are taken off (none left: expired).
  */
-export function fundingRows(read) {
+export function fundingRows(read, now = read.at) {
   const { price, at } = read;
+  const since = Math.max(0, Math.floor((now - at) / 1000 / BLOCK_SECONDS));
   const rows = read.batches.map((b) => {
-    if (!b.exists || b.remaining === 0n) {
+    const left = b.exists && b.remaining > 0n ? b.remaining / price - BigInt(since) : 0n;
+    if (left <= 0n) {
       return { ...b, status: 'expired', days: 0, worstDays: 0, until: null, worstUntil: null, costPerDay: null, topUp: null };
     }
     const chunks = 1n << BigInt(b.depth);
-    const blocks = b.remaining / price;
-    const worst = worstBlocks(b.remaining, price);
+    const blocks = left;
+    const worst = Math.max(0, worstBlocks(b.remaining, price) - since);
     const days = Number(blocks) / DAY_BLOCKS;
     const target = BigInt(TARGET_DAYS * DAY_BLOCKS);
     return {
       ...b,
       days,
       worstDays: worst / DAY_BLOCKS,
-      until: at + Number(blocks) * BLOCK_SECONDS * 1000,
-      worstUntil: at + worst * BLOCK_SECONDS * 1000,
+      until: at + (Number(blocks) + since) * BLOCK_SECONDS * 1000,
+      worstUntil: at + (worst + since) * BLOCK_SECONDS * 1000,
       costPerDay: price * BigInt(DAY_BLOCKS) * chunks,
       topUp: blocks >= target ? 0n : (target - blocks) * price * chunks,
       status: days < CRITICAL_DAYS ? 'critical' : days < LOW_DAYS ? 'low' : 'ok',

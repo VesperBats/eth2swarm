@@ -242,6 +242,12 @@ test('a proven read takes the shape of an RPC read, timed by its block', () => {
   // 206,382 blocks of 5 s at that price: 11.9 days from the proven block.
   assert.equal(rows.find((r) => r.dataset === 'lc1').status, 'ok');
   assert.ok(Math.abs(rows.find((r) => r.dataset === 'lc1').days - 11.94) < 0.01);
+  // Read three hours later: three hours fewer, the same end date.
+  const later = fundingRows(read, read.at + 3 * 3600_000).rows.find((r) => r.dataset === 'lc1');
+  assert.ok(Math.abs(later.days - (11.94 - 0.125)) < 0.01);
+  assert.equal(later.until, rows.find((r) => r.dataset === 'lc1').until);
+  // Past its end: expired, though the proven block still had balance.
+  assert.equal(fundingRows(read, read.at + 13 * 86400_000).rows.find((r) => r.dataset === 'lc1').status, 'expired');
   assert.throws(() => provenFunding({ ...answer, batches: answer.batches.slice(0, 1) }, funding), /does not prove/);
   assert.throws(() => provenFunding({ ...answer, lastPrice: '0' }, funding), /no price/);
 });

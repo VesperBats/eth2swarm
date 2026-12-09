@@ -44,7 +44,11 @@ const anchorId = (a) => `${a.period}:${a.root}`;
  * synced from a session anchor is not stored.
  */
 export class Trust {
-  constructor(e2s, src, { chainId, owner, anchor, store, sessionAnchor = false, onSync = null }) {
+  // `walked`: resume from, and store, the state after the period walk instead of the one
+  // after the finality record (the Gnosis client: a postage record carries its own finality
+  // update, and the walked store keeps the committees of the period before and this one, so
+  // a record signed before the period boundary still verifies on a later sync).
+  constructor(e2s, src, { chainId, owner, anchor, store, sessionAnchor = false, onSync = null, walked = false }) {
     this.e2s = e2s;
     this.src = src;
     this.chainId = chainId;
@@ -59,6 +63,7 @@ export class Trust {
     this.pending = null;
     this.failed = null; // {epoch, error, until}: a failed sync, not tried again in its epoch until `until`
     this.disposed = false;
+    this.keepWalked = walked;
     this.onSync = onSync; // told where each sync starts, `{id, from: 'held' | 'saved' | 'anchor', period}`, and `{id, end: true}` when it ends
   }
 
@@ -135,7 +140,7 @@ export class Trust {
     // A stored state is the light client's own earlier work; on a session anchor the user
     // asked to start from that checkpoint, so nothing stored is used or written.
     const before = this.synced;
-    let saved = before ? before.client.save() : null;
+    let saved = before ? (this.keepWalked ? before.walked : before.client.save()) : null;
     if (!saved && !this.sessionAnchor) {
       try {
         const kept = await this.store.get(key);
@@ -173,7 +178,7 @@ export class Trust {
     this.from = before && r.from === 'saved' ? this.from : r.from;
     if (!this.sessionAnchor) {
       try {
-        await this.store.put(key, { anchor: anchorId(this.anchor), saved: r.client.save(), period: r.state.period, finalizedSlot: r.state.finalizedSlot });
+        await this.store.put(key, { anchor: anchorId(this.anchor), saved: this.keepWalked ? r.walked : r.client.save(), period: r.state.period, finalizedSlot: r.state.finalizedSlot });
       } catch {
         // A full or evicted store loses the next visit's head start, not this answer.
       }

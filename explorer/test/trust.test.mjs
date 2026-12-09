@@ -112,6 +112,27 @@ test('a returning visit resumes from the store without the bootstrap', async () 
   t.synced.client.drop();
 });
 
+test('with `walked`, the state after the period walk is stored and resumed from, not the rotated one', async () => {
+  const store = memoryStore();
+  const first = new Trust(e2s, source([]), { chainId: 1, owner, anchor, store, walked: true });
+  const a = await first.refresh(now);
+  const kept = (await store.get(trustKey(1, owner))).saved;
+  assert.deepEqual(kept, first.synced.walked);
+  assert.notDeepEqual(kept, first.synced.client.save(), 'the finality record moved the client on');
+  // The next epoch carries on from the walked state in memory, and reaches the same head.
+  const b = await first.refresh(now + 32 * 12);
+  assert.equal(b.state.finalizedRoot, a.state.finalizedRoot);
+  assert.deepEqual((await store.get(trustKey(1, owner))).saved, kept, 'nothing new to walk: the same state');
+  first.dispose();
+  // A returning visit resumes from it without the bootstrap or the updates.
+  const drop = [address(KIND.bootstrap, 1925), address(KIND.update, 1925), address(KIND.update, 1926)];
+  const t = new Trust(e2s, source([], drop), { chainId: 1, owner, anchor, store, walked: true });
+  const r = await t.refresh(now);
+  assert.equal(r.from, 'saved');
+  assert.equal(r.state.finalizedRoot, ROOT_1927);
+  t.dispose();
+});
+
 test('a session anchor neither uses nor writes the store', async () => {
   const store = memoryStore();
   const first = new Trust(e2s, source([]), { chainId: 1, owner, anchor, store });

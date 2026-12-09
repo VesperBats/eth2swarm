@@ -1,7 +1,8 @@
 # Explorer: postage batch funding and top-ups
 
 Status: **first steps built** (2026-12-08, PR 118): the funding display in the settings
-and a top-up from the visitor's wallet. The rest is a design, not decided. Written from the
+and a top-up from the visitor's wallet; verified from Swarm (2026-12-09, PR 121) when a
+release names postage proofs. The rest is a design, not decided. Written from the
 design doc *Explorer: postage funding display and BZZ donations* (2026-12-08, owner's
 project thread), which holds the full research; this file keeps what the code relies on,
 the decisions and the steps still to come.
@@ -38,8 +39,10 @@ verified.
 
 - **Display** (`explorer/src/funding.mjs`, the settings): per batch the config's
   `funding.batches` lists, days left, worst case, cost a day and the top-up to 30 days;
-  amber under 7 days, red under 2, expired named apart. Read only once the visitor chose an
-  RPC: their own (Myotis on localhost, any https RPC) or the release's public ones.
+  amber under 7 days, red under 2, expired named apart. With `funding.proof` in the
+  release, read from Swarm's postage records as soon as the settings open, and verified
+  (docs/lc1-postage.md). Otherwise, or for newer figures, read only once the visitor chose
+  an RPC: their own (Myotis on localhost, any https RPC) or the release's public ones.
 - **Top-up** (`explorer/src/wallet.mjs`): a browser wallet through EIP-6963 or
   `window.ethereum` (MetaMask, Rabby, Freedom Browser), switched to Gnosis Chain. Before
   anything is signed the app checks the account's xBZZ, a paused contract, an expired batch
@@ -84,11 +87,10 @@ Open from the design doc:
 
 - A signed funding record on a feed (`eth2swarm-funding`), written from the nuc's batch
   records, so the list follows batches without a release: not now (owner, 2026-12-08),
-  only if releasing for each batch change causes trouble. With storage proofs it would also
-  spare the visitor an RPC, verified once a Gnosis light client exists.
+  only if releasing for each batch change causes trouble. (The postage records of PR 121
+  already spare the visitor an RPC; the list of batches still comes with the release.)
 - A banner above the search box ("Data funded until …"), once the read is decided for it.
 - Donations spread over several batches (the one that runs out first, first).
 - The BZZ price in USD from Uniswap v3 on Ethereum (never CoinGecko), later proven against
   the light client's header.
 - WalletConnect, the donation address and its QR code, if decided.
-- A Gnosis light client to verify the funding numbers.

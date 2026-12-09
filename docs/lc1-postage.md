@@ -1,17 +1,18 @@
 # lc1 on Gnosis Chain, and postage records (spec)
 
-Status: **built, not yet run** (2026-12-09): the record and its check
+Status: **built and run on bee-factory** (2026-12-09, PR 121): the record and its check
 (`crates/verify/src/lc1/postage.rs`), the publisher (`ethswarm follow --datasets lc1
---lc1-no-summaries --lc1-postage <batch>`) and the reader check (`lc1-check
---no-summaries --postage <batch>`). The trie proofs and the balance arithmetic are tested
-against the live contract (`testdata/lc1/postage-gnosis-49690831.json`). Not yet run
-against a Gnosis beacon node: none of the owner's nodes serves the beacon API today (see
-*Sources*).
+--lc1-no-summaries --lc1-postage <batch>`), the reader check (`lc1-check --no-summaries
+--postage <batch>`) and the app's verified funding read (`lc_check_postage`, `postage()` in
+`crates/wasm/js/lc1.mjs`, the worker's `postage` op). The trie proofs and the balance
+arithmetic are tested against the live contract (`testdata/lc1/postage-gnosis-49690831.json`),
+the whole chain against the owner's Gnosis nodes (`testdata/lc1/gnosis`, *Tested*). Not on
+Swarm mainnet yet.
 
 The explorer's funding table (docs/explorer-funding.md) shows how long each postage batch
 is paid for and lets a visitor top one up. Its figures come from PostageStamp on Gnosis
-Chain, read today through a JSON-RPC node the visitor chooses, and nothing checks them. This
-spec makes them verifiable without any RPC: lc1's light-client records for Gnosis Chain
+Chain, read before this spec only through a JSON-RPC node the visitor chooses, unchecked.
+This spec makes them verifiable without any RPC: lc1's light-client records for Gnosis Chain
 (chain `100`), and once an hour a **postage record** that proves PostageStamp's storage for
 the batches the explorer lists, at a finalized Gnosis block.
 
@@ -41,7 +42,9 @@ the state root the storage proofs end at.
    batch.
 
 **What it proves:** the contract's state at a block finalized by Gnosis Chain's sync
-committee, at most about an hour and a few minutes old. A top-up after that block shows only
+committee: about an hour and a few minutes old at most while the publisher keeps up, over
+three hours when the reader steps back two intervals. The app counts the days left from
+now, taking the blocks since the proven one off. A top-up after that block shows only
 in the next record; the app may show "topped up, waiting for the next proof" from the
 wallet's own receipt, marked unverified.
 
@@ -176,11 +179,34 @@ The owner's own nodes, no public RPC:
   anchor is recent, the publisher goes forward from there, and a Caplin restart in the
   middle of a period leaves that period's update to what it saw after the restart.
 
+## Running it
+
+1. Anchor: the newest finalized root of the Gnosis beacon node
+   (`/eth/v1/beacon/headers/finalized`), checked against a second source the owner trusts.
+2. The writer, as a user unit so it outlives the session (`follow` resumes from `--state` by
+   itself, any number of times):
+   `systemd-run --user --unit lc1-gnosis ethswarm follow --key … --rpc http://127.0.0.1:8665
+   --beacon http://127.0.0.1:5657 --bee <node> --batch lc1=<batch> --state <dir>
+   --datasets lc1 --slot-secs 5 --from <finalized block> --lc1-anchor <root>
+   --lc1-no-summaries --lc1-postage <batch> …` (`--from` and `--lc1-anchor` only on the first
+   run). Batches under `.claude/agent/postage.md`.
+3. The release's `funding.proof.anchor`: the period and block of a `bootstrap:<p>` record it
+   published, which `lc1-check --no-summaries` prints as the anchor candidate; compare that
+   block with the beacon node before shipping.
+4. Check: `lc1-check --owner <writer's address> --beacon … --bee … --anchor <p>:<root>
+   --no-summaries --postage <batch> …`.
+
+After a Caplin restart the node serves no update of a period before it (*Sources*): a
+writer more than a period behind then cannot walk forward and fails; it needs a new window
+from a fresh anchor (a new `--state`), and the release a new anchor.
+
 ## Volume
 
 Gnosis Chain, per day: 1,080 finality records (one chunk each), 24 postage records (about 9
 chunks each, 216), and two period updates and bootstraps (about 9 chunks each): some 1,330
-chunks a day, 490,000 a year. Depth 21 (2.1 M chunks) holds about four years, without bucket overflow taken into account. Every epoch instead of
+chunks a day, 490,000 a year. A batch is full when its fullest bucket is: by
+`.claude/agent/postage.md`'s rule, max(21, ⌈log₂(stamped chunks)⌉ + 2), depth 21 holds 2^19
+= 524,288 chunks, about 13 months; four years (1.9 M chunks) is depth 23. Every epoch instead of
 every hour would be some 9,700 postage chunks a day.
 
 ## Postage

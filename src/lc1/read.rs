@@ -258,10 +258,8 @@ pub async fn check_with(
     walk.finalized_root = r;
 
     if !options.postage.is_empty() {
-        let interval = options
-            .postage_interval
-            .unwrap_or(spec.postage_interval())
-            .max(1);
+        let interval = options.postage_interval.unwrap_or(spec.postage_interval());
+        anyhow::ensure!(interval > 0, "a postage interval of 0 epochs");
         walk.postage = Some(
             postage(
                 reader,
@@ -377,9 +375,10 @@ async fn postage(
         }
     }
     bail!(
-        "no postage record verifies in the {} intervals up to {now}: the publisher is \
+        "no postage record verifies in the {} intervals up to postage:{}: the publisher is \
          behind, or see the reasons above",
-        POSTAGE_STEP_BACK + 1
+        POSTAGE_STEP_BACK + 1,
+        now * interval
     )
 }
 

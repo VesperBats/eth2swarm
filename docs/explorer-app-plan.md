@@ -8,11 +8,13 @@ app). Figures are estimates unless marked *measured*.
 The explorer is a static site on Swarm. Nothing answers its requests but Bee nodes: the
 page computes every Swarm address it reads from the URL, the clock and records it has
 already verified, fetches chunks with bee-js, and checks every byte in a wasm module built
-from Myotis's light-client core and this repository's readers. One exception, only when
-the visitor asks: the settings' batch funding reads Swarm's postage contract on Gnosis
-Chain through an RPC the visitor chooses (their own, or the release's public ones) and shows
-it marked not verified, and a top-up of a batch goes
-through the visitor's own wallet ([explorer-funding.md](explorer-funding.md); decision 8).
+from Myotis's light-client core and this repository's readers. The settings' batch
+funding is verified the same way from the release's postage records on Swarm (a Gnosis
+light client, [lc1-postage.md](lc1-postage.md)) when the release names them; one exception,
+only when the visitor asks: it reads Swarm's postage contract on Gnosis Chain through an RPC
+the visitor chooses (their own, or the release's public ones) and shows that marked not
+verified. A top-up of a batch goes through the visitor's own wallet
+([explorer-funding.md](explorer-funding.md); decision 8).
 This document says how a
 URL becomes Swarm reads, how each read is tied back to the `lc1` trust anchor, and what the
 datasets do not cover yet.
@@ -533,7 +535,12 @@ release leaves it out.
 An optional `funding` lists the release's postage batches whose funding the settings show:
 `{"batches": [{"dataset": "blocks1", "batch": "<batch ID>"}, …]}`, with `rpc` (https Gnosis
 RPCs, http only on this machine) and `contract` (PostageStamp) optional
-([explorer-funding.md](explorer-funding.md); decision 8).
+([explorer-funding.md](explorer-funding.md); decision 8). With `proof`, `{"owner":
+"<lc1 publisher of chain 100>", "anchor": {"period": <p>, "root": "<block root>"},
+"interval": <epochs, optional>}` (PostageStamp only), the figures are read from that
+publisher's postage records and verified ([lc1-postage.md](lc1-postage.md)): the anchor is
+the block of its `bootstrap:<p>` record, compared with a Gnosis beacon node the release
+trusts.
 
 Chain parameters (genesis time, slot length, fork epochs, Capella's period) come from the
 wasm module's chain table, not from the config. A release with a fresh anchor is a new
@@ -577,7 +584,8 @@ transaction pages of the same block share the cached body and receipts.
   prompt, `navigator.storage.persist()`, and in Freedom Browser the `window.swarm`
   transport the worker's queue calls (*Freedom Browser*). In the settings, on the
   visitor's request, the batch funding's reads of Gnosis Chain (`funding.mjs`, answers
-  capped at 4 KB) and a top-up through the visitor's wallet (`wallet.mjs`).
+  capped at 4 KB) and a top-up through the visitor's wallet (`wallet.mjs`). The verified
+  funding read is the worker's (`postage`: a second light client, of Gnosis Chain).
 - **One Web Worker:** the reads (`/chunks`, `/bytes`, or Freedom's `window.swarm`
   through the main thread), a request queue with at most 16 in flight (in Freedom, as many
   as its read budget allows) and a byte budget: each response is read as a stream and dropped once
@@ -778,7 +786,11 @@ exists, and a clock slot more than 8 epochs past the newest finality record driv
    (b) No RPC is contacted unasked, and the visitor can name their own Gnosis RPC
    (Myotis on localhost, for example): the funding is read only once the visitor chose an
    RPC, theirs or the release's public ones, then at most once in 10 minutes in that
-   session.
+   session. *Extended 2026-12-09 (owner's request in the project thread: every visitor
+   can see and top up every batch, verified, with no RPC), PR 121:* a release with
+   `funding.proof` reads the figures from its postage records on Swarm as soon as the
+   settings open, like any other page, and verifies them; (b) still holds for every RPC
+   read, which stays the visitor's choice for newer figures.
 
 ## Sources
 

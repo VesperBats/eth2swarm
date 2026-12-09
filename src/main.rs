@@ -406,7 +406,7 @@ enum Command {
         /// lc1: epochs between postage records (default: an hour, 45 on Gnosis Chain). May
         /// change between runs: a record is named by the first epoch of its interval, and the
         /// app's release names the interval it expects.
-        #[arg(long, requires = "lc1_postage")]
+        #[arg(long, requires = "lc1_postage", value_parser = clap::value_parser!(u64).range(1..))]
         lc1_postage_interval: Option<u64>,
         /// blocks1: how body and receipts files are stored (docs/blocks1.md, "Compression"),
         /// from the next block on; kept in --state. Without it, the state's (none for a new
@@ -611,7 +611,7 @@ enum Command {
         postage: Vec<B256>,
         /// Epochs between postage records, as the publisher's --lc1-postage-interval
         /// (default: an hour).
-        #[arg(long, requires = "postage")]
+        #[arg(long, requires = "postage", value_parser = clap::value_parser!(u64).range(1..))]
         postage_interval: Option<u64>,
     },
     /// Read a published explorer window back the way a client does and verify it: lc1 from
@@ -1273,14 +1273,16 @@ async fn main() -> Result<()> {
                     println!("{line}")
                 })
                 .await?;
+            // Without summaries no closed period is checked: said so, not "0".
+            let closed = if no_summaries {
+                "no summaries checked".to_string()
+            } else {
+                format!("{} closed periods", walk.closed_periods)
+            };
             println!(
                 "lc1 of {owner} on chain {} verified: {} period updates, finalized slot {} \
-                 (block {}), {} closed periods",
-                spec.chain_id,
-                walk.updates,
-                walk.finalized_slot,
-                walk.finalized_root,
-                walk.closed_periods
+                 (block {}), {closed}",
+                spec.chain_id, walk.updates, walk.finalized_slot, walk.finalized_root,
             );
         }
         Command::ExplorerCheck {

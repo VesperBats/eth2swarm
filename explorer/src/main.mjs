@@ -2,7 +2,8 @@
 // routing, rendering, the settings panel, the data-node choice and, in Freedom Browser,
 // the `window.swarm` transport the worker's reads go through. It shows only what the
 // worker verified, but for the upload progress of a page that waits and the settings'
-// batch funding (read from Gnosis Chain, funding.mjs), both marked unverified.
+// batch funding when it is read through an RPC (funding.mjs), both marked unverified; read
+// from the release's postage records on Swarm, the funding is verified like the rest.
 
 import { parseConfig } from './config.mjs';
 import { parseRoute, parseAnchor, href, classifySearch } from './routes.mjs';
@@ -316,7 +317,7 @@ function renderFooter() {
     footer.append('Connecting…');
     return;
   }
-  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess${app.config?.funding ? ' and the batch funding in the settings, marked not verified' : ''}.`);
+  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess${app.config?.funding && (app.funding?.source ?? (app.config.funding.proof ? 'swarm' : 'rpc')) === 'rpc' ? ' and the batch funding in the settings, marked not verified' : ''}.`);
   if (app.node.kind === 'freedom') {
     footer.append(app.freedomConnected
       ? ` This site is connected in Freedom: ${budgetText(FREEDOM_BUDGET.connected)}.`
@@ -559,6 +560,7 @@ function rpcChoice() {
     f.asked = true;
     f.choosing = false;
     f.source = 'rpc';
+    renderFooter(); // its note on the funding follows the source
     refreshFunding();
   };
   const publicHosts = app.config.funding.rpc.map((u) => new URL(u).host).join(', or if it fails ');
@@ -588,7 +590,7 @@ function drawFunding() {
     out.push(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }),
       f.source === 'swarm' ? 'Verifying the batches from Swarm (a light client of Gnosis Chain)…' : 'Reading the batches from Gnosis Chain…'));
   } else if (f.read) {
-    const { rows, total } = fundingRows(f.read);
+    const { rows, total } = fundingRows(f.read, Date.now());
     const needy = rows.filter((r) => r.status === 'low' || r.status === 'critical');
     const gone = rows.filter((r) => r.status === 'expired');
     out.push(h('p', { class: needy.length || gone.length ? 'warn' : null },
@@ -624,7 +626,7 @@ function drawFunding() {
       out.push(h('p', { class: 'muted' }, `Read ${new Date(f.read.at).toLocaleTimeString()} from Swarm's postage contract on Gnosis Chain through ${new URL(f.read.rpc).host}. `,
         h('strong', {}, 'Not verified: '), 'these numbers come from that RPC, which the light client cannot check, so it could report them wrong. ', refresh(), ' ',
         h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep this RPC' : 'Use another RPC'),
-        app.config.funding.proof ? [' ', h('button', { onclick: () => { f.source = 'swarm'; f.read = null; f.choosing = false; refreshFunding(); }, disabled: f.reading || !!f.busy }, 'Back to the verified proof')] : null));
+        app.config.funding.proof ? [' ', h('button', { onclick: () => { f.source = 'swarm'; f.read = null; f.choosing = false; renderFooter(); refreshFunding(); }, disabled: f.reading || !!f.busy }, 'Back to the verified proof')] : null));
     }
   }
   // With no table shown (a read running, or one that failed): a connected wallet keeps its

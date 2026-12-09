@@ -287,6 +287,13 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   `Finality`) also return the execution block of the record's own finalized header,
   `blockNumber` (null in the Gloas shape) and `blockHash`, whether or not the record moved
   the store.
+- lc1 postage (docs/lc1-postage.md): `lc_check_postage`, behind `lc1.mjs`'s `postage(e2s,
+  src, synced, { chainId, owner, now, batches, interval })`: the newest `postage:<e>` record
+  that verifies on a client restored from `synced.walked`, within two intervals before the
+  clock's, or `null`; its `batches` and the PostageStamp figures, the batches it does not
+  prove in `unproven` (thrown by `postage()`). The explorer's Gnosis `Trust` keeps the
+  walked state (`walked: true`), so a record signed before a period boundary still verifies
+  on a later visit in the period. `e2s_chain` also gives `postageInterval`.
 
 Sizes, measured with part 2 (2026-12-05, the `wasm` profile): 799 KB raw, 270 KB gzip -9,
 against M7a's 420 KB and 151 KB: alloy-consensus, the transaction types and the receipt and

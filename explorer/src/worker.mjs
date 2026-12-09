@@ -369,7 +369,7 @@ const ops = {
     if (!p) throw new Error('this release publishes no postage proofs');
     if (!state.gnosis || state.gnosis.owner !== p.owner) {
       state.gnosis?.dispose();
-      state.gnosis = new Trust(state.e2s, state.source, { chainId: GNOSIS, owner: p.owner, anchor: p.anchor, store: state.store });
+      state.gnosis = new Trust(state.e2s, state.source, { chainId: GNOSIS, owner: p.owner, anchor: p.anchor, store: state.store, walked: true });
     }
     const g = state.gnosis;
     if (g.src !== state.source) g.setSource(state.source);

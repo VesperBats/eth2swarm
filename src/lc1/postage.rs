@@ -55,14 +55,16 @@ pub struct HeadProofs {
     kept: Arc<Mutex<VecDeque<HeadProof>>>,
     pub contract: Address,
     pub batches: Vec<B256>,
-    task: Arc<tokio::task::AbortHandle>,
+    /// Shared by the clones: the last one dropped stops the task.
+    task: Arc<AbortOnDrop>,
 }
 
-impl Drop for HeadProofs {
+/// The polling task, stopped when this is dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
     fn drop(&mut self) {
-        if Arc::strong_count(&self.task) == 1 {
-            self.task.abort();
-        }
+        self.0.abort();
     }
 }
 
@@ -89,7 +91,7 @@ impl HeadProofs {
             kept,
             contract,
             batches,
-            task: Arc::new(task.abort_handle()),
+            task: Arc::new(AbortOnDrop(task)),
         })
     }
 
@@ -97,6 +99,11 @@ impl HeadProofs {
     pub fn get(&self, hash: &B256) -> Option<HeadProof> {
         let kept = self.kept.lock().unwrap();
         kept.iter().find(|p| p.hash == *hash).cloned()
+    }
+
+    /// Whether the polling task still runs (it ends only by a panic).
+    pub fn running(&self) -> bool {
+        !self.task.0.is_finished()
     }
 
     /// The oldest and newest block kept, for logs.

@@ -366,6 +366,11 @@ impl Publisher {
         }
         let block = f.finalized_execution.1;
         let Some(head) = proofs.get(&block) else {
+            // Nothing will be kept any more: a failure of the run, not a late proof.
+            anyhow::ensure!(
+                proofs.running(),
+                "the head proof task stopped: no postage record can be made"
+            );
             warn!(
                 "lc1: no postage record yet for interval {h}: no proof of finalized block \
                  {block} at hand (kept: {:?})",
