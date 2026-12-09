@@ -65,8 +65,9 @@ verified.
   MetaMask's deeplink into its in-app browser (`metamaskLink`; only over https, without
   the route, followed only on a tap). On a phone or tablet (`isMobile`: client hints, the
   user agent, an iPad's touch points) that advice comes first; elsewhere, a tablet asking
-  for the desktop site included, after the desktop one. In Freedom Browser the page names
-  Freedom's own wallet instead (its origin is no address for another app). Tried in an
+  for the desktop site included, after the desktop one. In Freedom Browser with no wallet
+  provider the page names Freedom's own setting instead (its origin is no address for
+  another app). Tried in an
   emulated Pixel 7 only, not on a real phone. WalletConnect, for Punicus and other wallet
   apps, waits for the owner's decisions (relay, project ID, where reads go).
 

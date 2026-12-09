@@ -711,22 +711,24 @@ async function connectWallet() {
   if (!found.length) {
     // A phone's browser has no wallet extension: the wallet app's own browser has one.
     // Freedom's origin (a virtual one on Android) is no address for another app: there
-    // its own wallet is the way, switched off (its provider answers 4900) or not set up.
+    // its own wallet is the way. (A Freedom whose wallet is off but whose provider is
+    // there is found, and its connect fails with Freedom's own error.)
     f.walletMsg.textContent = '';
     if (isFreedom(window.swarm)) {
-      f.walletMsg.textContent = 'No wallet answered: switch on Freedom Browser\'s wallet (Identity & Wallet), then Connect a wallet again.';
+      f.walletMsg.textContent = 'No wallet in Freedom Browser: turn it on in Settings → Advanced → Enable Identity & Wallet, then Connect a wallet again.';
       return;
     }
     const mm = metamaskLink(location);
-    const app = (open) => (mm ? [h('a', { href: mm }, `${open} the explorer in the MetaMask app`), ', then Settings and Connect a wallet there (choose an RPC or node of your own there again)']
+    const openIn = (open, attrs = {}) => (mm ? [h('a', { href: mm, ...attrs }, `${open} the explorer in the MetaMask app`), ', then Settings and Connect a wallet there (choose an RPC or node of your own there again)']
       : [`${open} the explorer in your wallet app's browser`]);
     // A phone or tablet that asks for the desktop site looks like a desktop
-    // (isMobile): there the desktop advice comes first, and the app's after it.
+    // (isMobile): there the desktop advice comes first, and the app's after it, in a new
+    // tab (on a desktop the link leads to MetaMask's download page, not away from here).
     if (isMobile(navigator)) {
       f.walletMsg.append('No wallet in this browser: on a phone or tablet, a wallet works inside its own app. ',
-        ...app('Open'), '; or open it in Freedom Browser with its wallet on.');
+        ...openIn('Open'), '; or open it in Freedom Browser with its wallet on.');
     } else {
-      f.walletMsg.append('No browser wallet found on this page: install MetaMask or Rabby, or open the explorer in Freedom Browser with its wallet on. On a phone or tablet, ', ...app('open'), '.');
+      f.walletMsg.append('No browser wallet found on this page: install MetaMask or Rabby, or open the explorer in Freedom Browser with its wallet on. On a phone or tablet, ', ...openIn('open', { target: '_blank', rel: 'noopener' }), '.');
     }
     return;
   }
