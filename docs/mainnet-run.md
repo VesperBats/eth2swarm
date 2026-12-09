@@ -41,6 +41,7 @@ Both from the owner's instructions in the project thread on 2026-12-06:
 | addr1 | `2bdaae500511be0f9208fe39d7660ae96c1f974941c7cf5713de68eb10866844` | 21 | 14 days |
 | head | `63e65b3af48109b10d94409463101f76c21bac0c4455bdc54c0f232a78026402` | 22 | 5 days |
 | state1 nibble 0 | `e738451d4dfea6eada462bc9d2bdf63b94e91ea6c749dc8b7bdfeb9cdd5da301` | 22 | 14 days |
+| lc1 of Gnosis Chain, with the postage proofs (demo, bought 2026-12-09) | `3fab2fe6024704809635a537f02c8e7e82a9a2a84a843c6e26b72891ba13acc0` | 21 | 70 days |
 
 The explorer's settings show these batches' funding from `funding.batches` in
 `explorer/configs/mainnet.json`, a copy of this table: a batch added or replaced here needs
@@ -63,12 +64,23 @@ and receipts once more, about 0.53 M chunks a day.
   restarts it after 3 minutes without a published slot.
 - `e2s-mainnet-batch-watch`: `scripts/mainnet/batch-watch.sh`, every 10 minutes the fill and
   remaining days of all seven batches (`journalctl --user -u e2s-mainnet-batch-watch | grep WARN`).
+- `e2s-gnosis-lc1` (since 2026-12-09, not in `scripts/mainnet/systemd/`): the Gnosis lc1
+  writer of [lc1-postage.md](lc1-postage.md), *Running it*, from `~/eth2swarm-gnosis/run.sh`
+  on the nuc: `follow --datasets lc1 --lc1-no-summaries` from the nuc's Gnosis Erigon (RPC
+  8665, Caplin beacon API 5657) to the mainnet Bee, under the webapp's owner key, on the
+  Gnosis demo batch; it proves all eight batches above every 45 epochs (an hour). Window
+  from block 49,697,832, anchor `0x2dcda999…bebaeb` (slot 31,563,328, checked against
+  `rpc-gbc.gnosischain.com`). Binary from the `~/eth2swarm-release` checkout. Not in
+  `funding.batches` and no `funding.proof` yet: a later release names them.
 - `e2s-mainnet-state1` (one-shot, finished 2026-12-07): `state1-upload` of the nibble.
 - The state1 dump ran on zbox through `scripts/mainnet/state1-dump-zbox.sh` (sudo, geth
   stopped for about 40 minutes).
 - A release: `scripts/mainnet/publish-webapp.sh` builds the wasm module and the app with
   `explorer/configs/mainnet.json`, uploads it on the webapp batch and updates the feed
-  (`feed-update.cjs`, bee-js from `BEE_JS`). Every script that stamps checks first that the
+  (`feed-update.cjs`, bee-js from `BEE_JS`; on the nuc
+  `~/tools/bee-factory-patched/node_modules/@ethersphere/bee-js`). Each release is logged in
+  `~/eth2swarm-mainnet/webapp-releases.log`; build it from a checkout of its own (such as
+  `~/eth2swarm-release`), never by switching the branch of the units' checkout. Every script that stamps checks first that the
   node reports chain 100 and the batch is usable and immutable: `check-batch.sh` in
   `scripts/mainnet/`, `chain_of` and `batch_state` in `mainnet-week.sh upload`.
 
