@@ -67,6 +67,9 @@ pub struct Settings {
     pub renew_fill: f64,
     /// Seconds per block of the chain the node buys on (5 on Gnosis Chain).
     pub block_secs: u64,
+    /// Never two purchases closer than this, in hours: a guard against a job that buys
+    /// again and again (settings that do not fit, a node that misreports its batches).
+    pub min_gap_hours: f64,
 }
 
 impl Settings {
@@ -102,6 +105,12 @@ impl Settings {
             "rolling batches: a cap of 0 buys nothing"
         );
         ensure!(self.block_secs > 0, "rolling batches: no block time");
+        ensure!(
+            self.min_gap_hours >= 0.0 && self.min_gap_hours < self.days * 24.0,
+            "rolling batches: {} hours between purchases do not fit a {}-day batch",
+            self.min_gap_hours,
+            self.days
+        );
         Ok(())
     }
 }
@@ -252,6 +261,20 @@ fn refusal(
     None
 }
 
+/// Why a purchase at `now` would come too soon after the last one, if it would.
+fn too_soon(s: &Settings, ledger: &Ledger, now: u64) -> Option<String> {
+    let last = ledger.purchases.iter().map(|p| p.at).max()?;
+    let gap = (s.min_gap_hours * 3600.0) as u64;
+    (now.saturating_sub(last) < gap).then(|| {
+        format!(
+            "the last batch was bought {} minutes ago, and none is bought within {} hours of \
+             another: check the rolling settings (depth, --rolling-days, renewal) and the node",
+            now.saturating_sub(last) / 60,
+            s.min_gap_hours
+        )
+    })
+}
+
 /// The newest purchase, if it was bought and never made the current batch.
 fn unused(ledger: &Ledger) -> Option<B256> {
     let p = ledger.purchases.last()?;
@@ -377,7 +400,10 @@ impl Rolling {
         let fallback = current.filter(|(_, info)| usable_still(info));
         let next = match unused(&inner.ledger) {
             Some(n) => Ok(n),
-            None => self.buy(&mut inner.ledger).await,
+            None => match too_soon(&self.settings, &inner.ledger, now()) {
+                Some(why) => Err(anyhow::anyhow!(why)),
+                None => self.buy(&mut inner.ledger).await,
+            },
         };
         let out = match (next, fallback) {
             (Ok(n), Some((b, _))) => {
@@ -575,6 +601,7 @@ mod tests {
             renew_days: 1.0,
             renew_fill: 0.8,
             block_secs: 5,
+            min_gap_hours: 6.0,
         }
     }
 
@@ -613,6 +640,28 @@ mod tests {
         second.batch = Some(id(2));
         ledger.purchases.push(second);
         assert_eq!(unused(&ledger), Some(id(2)));
+    }
+
+    #[test]
+    fn never_two_purchases_within_the_gap() {
+        let s = settings();
+        let mut ledger = Ledger::default();
+        assert_eq!(too_soon(&s, &ledger, 100_000), None);
+        ledger.purchases.push(bought(100_000, 1));
+        assert!(
+            too_soon(&s, &ledger, 100_000 + 5 * 3600)
+                .unwrap()
+                .contains("300 minutes")
+        );
+        assert_eq!(too_soon(&s, &ledger, 100_000 + 6 * 3600), None);
+        assert!(
+            Settings {
+                min_gap_hours: 96.0,
+                ..settings()
+            }
+            .check()
+            .is_err()
+        );
     }
 
     #[test]

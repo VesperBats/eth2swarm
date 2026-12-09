@@ -133,6 +133,9 @@ struct RollingArgs {
     /// Rolling batches: optional cap in xBZZ for the calendar month (UTC).
     #[arg(long)]
     rolling_max_month: Option<String>,
+    /// Rolling batches: never two purchases closer than this, in hours.
+    #[arg(long, default_value_t = 6.0)]
+    rolling_min_gap_hours: f64,
     /// Rolling batches: xBZZ the node wallet keeps after a purchase.
     #[arg(long, default_value = "0")]
     rolling_floor: String,
@@ -1097,6 +1100,7 @@ async fn main() -> Result<()> {
                 rolling_max_day,
                 rolling_max_month,
                 rolling_floor,
+                rolling_min_gap_hours,
             } = *rolling;
             let rolling = match rolling_depth {
                 None => None,
@@ -1117,6 +1121,7 @@ async fn main() -> Result<()> {
                         renew_days: rolling_renew_days,
                         renew_fill: rolling_renew_fill,
                         block_secs: slot_secs,
+                        min_gap_hours: rolling_min_gap_hours,
                     };
                     settings.check()?;
                     Some(settings)

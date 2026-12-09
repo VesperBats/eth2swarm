@@ -27,6 +27,9 @@ low it buys the next, switches to it, and lets the old one expire with what it h
 - **Refusals:** a purchase the wallet or a cap refuses is no failure while the current
   batch still takes records (an hour left, two free chunks in its fullest bucket): the job
   warns and goes on. Once it does not, the job fails and says why.
+- **A guard:** never two purchases within `--rolling-min-gap-hours` (6): settings that do
+  not fit, or a node that misreports its batches, cannot buy again and again. A purchase it
+  holds back is a refusal like the others.
 - It never tops up or dilutes. Every batch is immutable; a node that reports one as mutable
   is an error.
 
