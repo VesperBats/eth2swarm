@@ -572,6 +572,9 @@ function rpcChoice() {
     msg);
 }
 
+// A batch ID (no `0x`) as the funding table shows it, and names its copy button.
+const idShown = (id) => `${id.slice(0, 8)}…${id.slice(-4)}`;
+
 function drawFunding() {
   const f = app.funding;
   const date = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -602,7 +605,7 @@ function drawFunding() {
       h('thead', {}, h('tr', {}, ['Dataset', 'Batch', 'Depth', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`, ''].map((t) => h('th', {}, t)))),
       h('tbody', {}, rows.flatMap((r) => [h('tr', { class: `fund-${r.status}` },
         h('td', {}, r.dataset),
-        h('td', {}, copyable(r.id, h('code', { title: r.id }, `${r.id.slice(0, 8)}…${r.id.slice(-4)}`), `${r.id.slice(0, 8)}…${r.id.slice(-4)}`)),
+        h('td', {}, copyable(r.id, h('code', { title: r.id }, idShown(r.id)), idShown(r.id))),
         h('td', {}, r.depth ?? '–', r.exists && !r.immutable ? h('span', { class: 'warn', title: 'A mutable batch: its oldest chunks are overwritten when it is full. This release should use immutable ones only.' }, ' mutable') : null),
         h('td', {}, r.status === 'expired' ? 'expired' : days(r.days)),
         h('td', {}, r.until ? `about ${date(r.until)}` : '–'),
@@ -1179,8 +1182,8 @@ function copyable(text, shown = h('code', {}, text), name = short(text, 4)) {
   if (!navigator.clipboard?.writeText) return shown;
   let timer;
   let saying;
-  // Named by the value's ends (`name`, as it is shown when shortened), not the whole of it,
-  // which a screen reader spells out character by character.
+  // Named by the value's ends (`name`, as it is shown when shortened; the default assumes
+  // a `0x` value), not the whole of it, which a screen reader spells out character by character.
   const b = h('button', { type: 'button', class: 'copy', 'aria-label': `Copy ${name}` }, 'Copy');
   // The button's label names the value, so a screen reader hears the outcome from here.
   const said = h('span', { class: 'sr-only', 'aria-live': 'polite' });
