@@ -44,8 +44,10 @@ Both from the owner's instructions in the project thread on 2026-12-06:
 | lc1 of Gnosis Chain, with the postage proofs (demo, bought 2026-12-09; permanent role, `--state ~/eth2swarm-gnosis/state`, mainnet Bee) | `3fab2fe6024704809635a537f02c8e7e82a9a2a84a843c6e26b72891ba13acc0` | 21 | 70 days |
 
 The explorer's settings show these batches' funding from `funding.batches` in
-`explorer/configs/mainnet.json`, a copy of this table except the Gnosis demo batch, which
-a later release adds together with its proofs (`funding.proof`): a batch added or replaced here needs
+`explorer/configs/mainnet.json`, a copy of this table, verified from the Gnosis writer's
+postage records (`funding.proof`: its owner, the period 3852 bootstrap block
+`0x1271b27edcf8f4227431b5e4218e41ef4ef8788d798913ec32e3e40308751461` at slot 31,563,344,
+interval 45 epochs): a batch added or replaced here needs
 that list changed and a release ([explorer-funding.md](explorer-funding.md)).
 
 Depths from `ethswarm stamps plan` on the export of the first 3,096 blocks (blocks1:

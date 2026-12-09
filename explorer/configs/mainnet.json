@@ -45,7 +45,19 @@
       {
         "dataset": "state1 nibble 0",
         "batch": "e738451d4dfea6eada462bc9d2bdf63b94e91ea6c749dc8b7bdfeb9cdd5da301"
+      },
+      {
+        "dataset": "lc1 Gnosis",
+        "batch": "3fab2fe6024704809635a537f02c8e7e82a9a2a84a843c6e26b72891ba13acc0"
       }
-    ]
+    ],
+    "proof": {
+      "owner": "0xf234bf24d08b794704a2ef11d60ffe967a904d16",
+      "anchor": {
+        "period": 3852,
+        "root": "0x1271b27edcf8f4227431b5e4218e41ef4ef8788d798913ec32e3e40308751461"
+      },
+      "interval": 45
+    }
   }
 }
