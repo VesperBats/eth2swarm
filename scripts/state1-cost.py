@@ -342,7 +342,7 @@ def main():
         ap.error("--generation-bits takes integers separated by commas")
     if any(not 13 <= g <= 24 for g in gens):
         ap.error("--generation-bits must be 13 to 24")
-    gens = sorted(set(gens), reverse=True)
+    gens = list(dict.fromkeys(gens))
     if not all(map(math.isfinite, (args.grace_days, args.upload_rate, args.price))) or \
             args.grace_days < 0 or args.upload_rate <= 0 or args.price <= 0:
         ap.error("--grace-days must be 0 or more, --upload-rate and --price above 0")
@@ -356,6 +356,7 @@ def main():
     full_lo = BASE_ACCOUNTS + BASE_STORAGE[0] + BASE_CODE
     full_hi = BASE_ACCOUNTS + BASE_STORAGE[1] + BASE_CODE
     acct = Rates(20, False, BASE_ACCOUNTS)
+    print("Levels for a generation of 2^20, whatever --generation-bits names:")
     print("level  blocks   chunks/slice (accounts / full)  uploaded/day  needed (days, accounts, 2^20)")
     for k in (0, 1, 2, 3, 5, 8, 10, 13, 16, 19):
         need = acct.life_of(k) + (acct.upload_days(k) if k > SHORT_TOP else 0)
