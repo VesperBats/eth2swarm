@@ -135,7 +135,7 @@ tr.topup input { width: 5em; font: inherit; }
   h1 { font-size: 1.6em; margin: 0.8rem 0 0.6rem; }
   h1 + p code { font-size: 0.85em; }
   /* 16px at least: iOS zooms the page into a focused field whose text is smaller. */
-  input, #search input, tr.topup input { font: inherit; font-size: max(16px, 1em); padding: 0.35rem 0.5rem; }
+  input:not([type="checkbox"]):not([type="radio"]), #search input, tr.topup input { font: inherit; font-size: max(16px, 1em); padding: 0.35rem 0.5rem; }
   form input[type="url"], form input[type="text"] { width: 100%; margin-bottom: 0.3rem; }
   button { min-height: 2.25rem; }
   button.copy { min-height: 1.9rem; }
