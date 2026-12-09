@@ -94,8 +94,9 @@ distinct keys, so per log is about 2.1 times the chunks of per block (*Measureme
 against E1).
 
 **Why `count`.** It lets a reader size a page before it reads a receipt (*Bounds*) and makes
-a slice's totals checkable against the receipts (*Completeness and absence*). It costs about
-a fifth of the chunks (E1 against E2); *Options* lists dropping it.
+a slice's totals checkable against the receipts (*Completeness and absence*). E1 takes
+about 6 % more chunks than E2 for a one-block slice and 30 % more for a 16,384-block slice
+(2.37 against 1.83 a block, so dropping it saves 23 %); *Options* lists dropping it.
 
 **What per block gives up.** A filter with two conditions (an emitter and a `topics[1]`,
 say) intersects **block** lists, so a block in which the two keys occur in different logs is
@@ -109,7 +110,7 @@ Namespace `logs1` fixes these values. A change of any of them is a new namespace
 | Name | Value | addr1's |
 |---|---|---|
 | `U` (unit length) | **1 block** | 64 blocks |
-| `L_max` (top level) | **22**: top slices of 2^22 = 4,194,304 blocks | 16 units of 64 blocks: the same blocks |
+| `L_max` (top level) | **22**: top slices of 2^22 = 4,194,304 blocks | 16: top slices of 2^16 units of 64 blocks, the same blocks |
 | bucket target `T` | 2816 bytes | the same |
 | spill threshold | **1024 bytes** of inline entries | 256 |
 | page size, bucket payload limit | 4096 bytes | the same |
@@ -144,15 +145,22 @@ As in `address-index.md`, *Slices and covers*, with a unit of one block:
   them; a backfill writes only what a cover can still reference; an index may start at a
   later block `S`; a client `d` blocks behind reads up to `⌈log2(d + 1)⌉` new slices.
 
-The code is addr1's (`src/addr/slice.rs`: `cover`, `new_slice`, `held`, `expansion`,
-`resolve`, `resolve_after`), with `U` = 1.
+The functions are addr1's (`src/addr/slice.rs`, re-exporting `crates/verify/src/addr/`:
+`cover`, `new_slice`, `held`, `expansion`, `resolve`, `resolve_after`), but they fix
+`L_max` = 16 and 64-block units as constants (`L_MAX`, `UNIT_BLOCKS` in
+`crates/verify/src/addr/layout.rs`). logs1 needs them to take `U` and `L_max` per namespace,
+and passes 1 and 22.
 
 A cover has at most `(N >> 22) + 22` slices: 6 complete top-level slices at mainnet's height
 in December 2026 plus up to 22 lower ones, 28 at most until block 29,360,128 (late 2027),
 and one more every 1.6 years after that.
 
-**The head is addr1's `HeadRecord` (kind 6), byte for byte,** under logs1's identifiers, one
-update per block; `last_block` is `N − 1`. A client finds the newest update from the newest
+**The head has addr1's `HeadRecord` layout (kind 6)** under logs1's identifiers, one update
+per block, read with logs1's parameters: `units` counts blocks, `last_block` is `N − 1`,
+pending levels go up to 22, and `units` is bounded by 2^32 (spill pages store blocks as
+u32), not addr1's 2^26 units. addr1's decoder checks the first two against 64-block units
+and the levels against 16, so it refuses a logs1 head as it stands; the decoder takes the
+namespace's `U` and `L_max`, as the slice functions do. A client finds the newest update from the newest
 finalized block number `F` its light client gives it (update `n` announces `N0 + n`
 blocks), so a miss means only that the importer is behind (address-index.md,
 *Identifiers*).
@@ -178,7 +186,7 @@ unless they are varints (unsigned LEB128, shortest form); encodings are canonica
 importers' slices are equal byte for byte (address-index.md, *Record formats*). Proposed
 kinds: **31 and 32**; 30 is state1-versions' `ReadyRecord` (designed).
 
-### `LogSliceRecord` (kind 31), 127 bytes
+### `LogSliceRecord` (kind 31), 118 bytes
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -261,7 +269,8 @@ than one page at a time:
   at, so that the pages of one query stay the same while the head moves (as the `upto`
   parameter proposed for the explorer's address history).
 - **Per page:** at most `P` candidate blocks verified (default 16) and at most `M` bytes of
-  decoded receipts held (default 16 MiB; blocks1 bounds one decoded file at 64 MiB). The
+  decoded receipts held (default 16 MiB; blocks1 bounds one decoded file at 64 MiB, so a
+  page always takes at least one block, whatever its size, and holds only that one). The
   `count` of the entries tells the reader how many logs a block will give before it reads
   it.
 - **Requests:** at most `C` chunk requests in flight (default 16), paced the way the explorer
@@ -333,7 +342,8 @@ a client can check, from the cheapest to the strongest:
    proof of completeness-proofs.md, *Step 2*, simpler for logs1 than for addr1: no role needs
    a transaction or signature recovery.
 5. **Several importers.** logs1 has no optional roles (addr1's `TRACE`), so honest importers
-   write the same descriptors and buckets byte for byte. A client that compares the
+   write the same descriptors and buckets byte for byte, for every slice that begins at or
+   after both importers' starts (a slice the start falls into begins at `S`). A client that compares the
    descriptor and the bucket it read across two importers has a complete answer unless both
    omit the same entry.
 6. **A public commitment, and validity proofs** (completeness-proofs.md, *Steps 1 and 3*).
@@ -410,20 +420,27 @@ Top-level slices and the origin are permanent. Records go to batches by lifetime
 
 | Records | Lifetime | Batches |
 |---|---|---|
-| Levels 0–16 and head updates | up to 2^16 blocks (9.1 days) + 2 days | **rolling batches** (postage.md, rule 3's exception of 2026-12-09): immutable, depth 20 at most, 14 days at most, bought by the follower's rolling-batch manager on settings the owner approves |
+| Levels 0–16 and head updates | up to 2^16 blocks (9.1 days) + 2 days | **rolling batches**: immutable, depth 20 at most, 14 days at most, bought by the follower's rolling-batch manager on settings the owner approves |
 | Levels 17–21 | 18 to 291 days + 2 days | lower batches the owner buys, staggered |
 | Level 22, origin | permanent | the permanent batch |
 
 A head update is needed only until a newer one is out, plus the grace period, so heads go to
 rolling batches as well.
 
+**Rolling batches are a rule change in progress.** The owner signed off on 2026-12-09 an
+exception to `postage.md` rule 3 that lets a job's or a follower's rolling-batch manager buy
+such batches by itself, on settings the owner approved for it (PR 130, into `main`, not
+merged yet; its code is PR 131). Until that exception is in `postage.md`, rule 3 holds: no
+batch is bought by anything but the owner, and logs1's lower levels go to lower batches the
+owner buys, as addr1's do.
+
 **Rolling batches suffice for the recent part.** *Measured* rates give about 163,000 chunks
 a day on levels 0–16 and heads (*Sizes*). A depth-20 batch takes about 130,000 chunks with
 its fullest bucket half full and about 370,000 with it full, so the manager buys one every
 one to two days. Grouped by lifetime, as addr1's lower batches are, the levels up to 12 (85 %
 of the volume, dead within 3 days) go to batches of about 3 days and the rest to batches of
-about 11; *Sizes* gives the cost. The owner's rule allows a purchase every 6 hours, so the
-rate has room.
+about 11; *Sizes* gives the cost. The exception allows a purchase every 6 hours, so the rate
+has room.
 
 ## Measurements
 
@@ -529,12 +546,12 @@ In round trips to Swarm, a Bee node's retrieval of one or more chunks in paralle
 | Newest head (`F` from the light client) | 1 (0 when the cached head is fresh enough) | 1 |
 | Descriptors of the cover's slices in the range | 1 (0 when cached) | up to 28 per query |
 | Buckets, every value in parallel | 1 | up to 28 per value |
-| Spill file, a range of pages | 1–2 for files of up to 128 or 16,384 pages | root, intermediate, pages |
+| Spill file, a range of pages | 2 for a file of up to 128 pages, 3 up to 16,384 (1 for a one-chunk file) | root, intermediate, pages |
 | Verify a candidate block: header record, receipts file | 2–3 | 1 + about 10 at the tip (1–5 before 2023) |
 | Header anchor (closed period: period record and proofs entry) | 0–3, once per period, then cached | 4 |
 
-- **First page, cold:** about 6–9 round trips: head, descriptors, buckets, spill, then the
-  page's receipts in parallel. About 3–6 s through a light node.
+- **First page, cold:** about 6–10 round trips: head, descriptors, buckets, spill (0–3),
+  then the page's receipts in parallel. About 3–7 s through a light node.
 - **Next page:** 2–3 round trips (receipts only, plus spill pages when a page crosses into
   new ones).
 - **Data for a one-key lookup over all history:** about 56 chunks (28 descriptors and 28
@@ -548,7 +565,7 @@ In round trips to Swarm, a Bee node's retrieval of one or more chunks in paralle
 
 | | Option | Chunks | Reads | Verdict |
 |---|---|---|---|---|
-| A | **Entry:** per block with count (E1, proposed) / without count (E2) / per log (E3) | E2 about −23 %, E3 about twice E1 | E3 names the log; it saves no read, since the receipts are read anyway | E1; E2 if the count is not wanted for paging and checks |
+| A | **Entry:** per block with count (E1, proposed) / without count (E2) / per log (E3) | E2 −6 % (one block) to −23 % (16,384 blocks), E3 about twice E1 | E3 names the log; it saves no read, since the receipts are read anyway | E1; E2 if the count is not wanted for paging and checks |
 | B | **Unit:** 1 block (proposed) / 64 blocks with no per-block levels | −12.6 a block written (levels 0–5 and the per-block head) | with 64: no update per block; the client reads up to 63 blocks of receipts (about 640 chunks) to reach the head | 1 block, as asked |
 | C | **Skip levels 1–5:** write level 0 per block and level 6 onwards | about −8.8 a block written | up to 63 level-0 slices in a cover, about 29 buckets more per value on average | only if rolling postage matters more than read cost |
 | D | **Spill threshold** 256 / 1024 (proposed) | 1024: −28 % permanent | none, if paging stays rare | 1024, after the builder measures paging |
