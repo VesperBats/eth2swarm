@@ -1,8 +1,9 @@
 # state1: the account trie on Swarm (spec, base only)
 
-Status: **built, not yet published on mainnet** (2026-12-05): the dump, the builder, the upload and
-`state-get account` are in the tool, and the end-to-end test publishes the flat cut on
-bee-factory. Mainnet's base is uploaded in M9. Part 1 of milestone M5 of the
+Status (2026-12-09): **built** on 2026-12-05: the dump, the builder, the upload and `state-get account` are
+in the tool, and the end-to-end test publishes the flat cut on bee-factory. On mainnet
+(M9, 2026-12-06/07) only nibble 0 of the base at block 26,573,507 is published
+([mainnet-run.md](mainnet-run.md)); the whole base is not. Part 1 of milestone M5 of the
 [explorer plan](explorer-follower-plan.md), option C of
 [explorer-state-options.md](explorer-state-options.md) (owner's choice, 2026-12-05): the
 account trie at one finalized block, with no slices, no storage tries and no contract code.
@@ -262,11 +263,17 @@ zbox carries a note saying why that geth is down while it runs, and it is restar
 afterwards. The builder:
 
 1. Streams the accounts, sorted by key, and checks the order.
-2. Builds each bucket's records (splitting where needed), the path records and the crown,
-   and computes the state root from them.
-3. Compares that root with header `S`'s state root **before anything is written**. A
-   mismatch stops it.
-4. Stages the records in files, in upload order (`state1-build`).
+2. Builds each bucket's records (splitting where needed), and in the mainnet cut the path
+   records and the crown, and computes the state root from them.
+3. Compares that root with header `S`'s state root **before anything past the bucket
+   pass is staged**: in the mainnet cut that pass stages `buckets.bin` (the buckets with
+   their node records) and `tops.bin` as it goes; the flat cut checks the root before it
+   writes anything. A mismatch stops it.
+4. Stages the remaining records in files, in upload order: paths, crown, head and origin
+   in the mainnet cut; `buckets.bin` (the one bucket with its node records), head and
+   origin in the flat cut.
+
+All four steps are `state1-build`.
 
 The upload (`state1-upload`) then writes them through the sink to a Bee node in that order:
 buckets and node records, path records, crown, the head record, and the origin last. The
@@ -332,8 +339,9 @@ path records under it), and the crown, head and origin unchanged, into a new sta
 directory. That is about 0.6 M of the 9.4 M records. `state1-upload` takes it like a whole
 base. Every record is the whole base's, so an account in the part is proved against the
 state root exactly as in the whole; an account outside it finds no path record, which a
-reader cannot tell from a record not yet stored. So the app is to name the part's nibble in
-its configuration and show no balance for an address outside it (M8, not built yet);
+reader cannot tell from a record not yet stored. So the app names the part's nibble in its
+configuration (`owners.state1` as `{owner, nibble}`, PR 106) and shows no balance for an
+address outside it;
 `state-get` does not know of parts and waits out the missing record. The select reads the
 staged base once and writes the part under temporary names, `build.json` last; a stopped
 one is run again whole.
@@ -381,7 +389,7 @@ covered without a Bee node:
   this tests the crown, the path groups, the 23-bit prefix, the substitution up six
   levels, the all-zero group, split buckets and absence, with a few dozen records.
 - **Builder (part 4):** the builder checks the root it computes against header `S`'s
-  state root before writing anything (*Publishing*, step 3), on the real dump, so a
+  state root before anything past the bucket pass is staged (*Publishing*, step 3), on the real dump, so a
   mainnet-cut build that is wrong stops offline, before any upload. It runs first on a
   mainnet dump written to a directory sink, where part 3's reader reads it back.
 

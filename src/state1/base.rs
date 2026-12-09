@@ -1,4 +1,4 @@
-//! Builds a state1 base from an account dump (docs/state1.md, *Publishing*, steps 1 to 3),
+//! Builds a state1 base from an account dump (docs/state1.md, *Publishing*, steps 1 to 4),
 //! into a staging directory that the upload (part 5) sends through the sink in order:
 //!
 //! - `buckets.bin`: every bucket record, 2^23 of them in the mainnet cut, with the node
@@ -10,7 +10,8 @@
 //! `origin.bin`. `super::upload` sends them.
 //!
 //! Each file is a sequence of `identifier (32 bytes) ‖ length (u16) ‖ payload`. Nothing is
-//! staged past `buckets.bin` until the root the records rebuild equals the state root, and
+//! staged past the bucket pass (`buckets.bin` and `tops.bin`; in the flat cut, nothing at
+//! all) until the root the records rebuild equals the state root, and
 //! the staged files count only once `build.json` says the build is done.
 //!
 //! The bucket pass is resumable (owner's rule, 2026-12-05): `build.json` records how far it

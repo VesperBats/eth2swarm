@@ -1,6 +1,7 @@
-//! Uploads a staged state1 base to a Bee node (docs/state1.md, *Publishing*, step 4): the
-//! bucket and node records, the path records and the crown through the sink, the head record,
-//! a check that every one of them can be fetched back, and the origin last.
+//! Uploads a staged state1 base to a Bee node (docs/state1.md, *Publishing*, the upload
+//! after the build's four steps): the bucket and node records, the path records and the
+//! crown through the sink, the head record, a check that every one of them can be fetched
+//! back, and the origin last.
 //!
 //! Before anything is sent, header `S` is fetched from the RPC node and verified, and its hash
 //! and state root must be the ones the base was built for (the builder checked the records
