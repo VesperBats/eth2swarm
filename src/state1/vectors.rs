@@ -21,7 +21,7 @@ use alloy::primitives::{B256, U256, keccak256};
 use anyhow::{Result, anyhow};
 use ethswarm_verify::state1::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use ethswarm_verify::state1::records::{
-    Body, Bucket, Crown, Cut, KIND_BUCKET, KIND_CROWN, KIND_NODE, KIND_PATH, NodeRec, PathRec, id,
+    Body, Bucket, Crown, Cut, Head, KIND_BUCKET, KIND_CROWN, KIND_NODE, KIND_PATH, NodeRec, PathRec, id,
 };
 use ethswarm_verify::state1::step::{Need, OpenBase, StateRead};
 use ethswarm_verify::state1::testkit::{self, Synthetic, keys_under, six_nibbles};
@@ -397,7 +397,7 @@ fn render() -> String {
          # Regenerate: ETH2SWARM_WRITE_VECTORS=1 cargo test --locked state1::vectors\n\
          # Every case is one base of chain 1 at block 21000000, block hash 0x5a…5a. Records are SOC\n\
          # payloads (not signed here), by SOC identifier. A key is a 32-byte trie key, synthetic\n\
-         # except flat-one's, which is keccak256 of 20 bytes 0x42. The mainnet-cut bases are\n\
+         # except flat-one's account key, keccak256 of 20 bytes 0x42. The mainnet-cut bases are\n\
          # synthetic: references off the tested paths are fillers, so the state root is no real\n\
          # chain's. Every read below was run by eth2swarm's step API.\n\
          #   case <name> <what it covers>\n\
@@ -409,6 +409,8 @@ fn render() -> String {
     );
     for case in cases() {
         let recs = &case.base.records;
+        let head = Head::decode(&recs[&id::head(CHAIN, &hash())]).unwrap();
+        assert_eq!(head.cut, case.cut, "{}: the cut named is the base's", case.name);
         writeln!(s, "case {} {}", case.name, case.about).unwrap();
         writeln!(s, "base {:#x}", case.base.root).unwrap();
         let mut ids: Vec<_> = recs.keys().collect();
