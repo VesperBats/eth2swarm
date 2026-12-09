@@ -28,13 +28,17 @@ low it buys the next, switches to it, and lets the old one expire with what it h
   short-lived record is dropped with a warning; the dataset's other records, and the
   other datasets, never wait for a purchase.
 - **Resumable:** a purchase is recorded `pending` before the node is asked and `bought`
-  after; Bee's refusals before any transaction (400, 402, 429) make it `refused`, which
-  spends nothing and holds the next purchase back 10 minutes only. No
-  purchase starts while one is pending. A run that finds a pending one looks for it among
-  the node's batches, by its label, or as the one batch of its depth and lifetime that no
-  purchase names (a node that learns of a purchase from the chain alone lists it under a
-  label of its own): found, bought; not found within 15 minutes, `unknown`, counted as
-  spent, never asked for again. A crash costs at most one batch more.
+  after; answers that mean nothing was sent (400 to 405, 429) make it `refused`, which
+  spends nothing and holds the next purchase back 10 minutes only. No purchase starts
+  while one is pending. A run that finds a pending one looks for it among the node's
+  batches: by its label, or as the one batch no purchase names, of its depth and lifetime,
+  labelled `recovered` or not at all (a node that learns of a purchase from the chain
+  alone), and bought at or after the block the node was at when asked. Not found within
+  the request's 10 minutes and 15 more, it is `unknown` and counted as spent; it is still
+  looked for during a day, so that a late transaction gets its ID into the ledger. A crash
+  costs at most one batch more.
+- **Block time:** the node's chain settles it: on Gnosis Chain (100) only 5 s is
+  accepted, on bee-factory (1337) any, and on any other chain nothing is bought.
 - **A node that cannot be asked** (transport, 5xx) says nothing of a batch: never a reason
   to buy, nor to give up a bought batch. A current batch found healthy in the last 10
   minutes is still used meanwhile. One the node answers "not usable" for over 15 minutes (from its
@@ -63,8 +67,11 @@ ethswarm follow … --datasets lc1 --lc1-postage <batch>… \
 A record of every epoch is about ten chunks (the postage object and its SOC), 1,080 epochs a
 day: some 10,000 chunks a day. A depth 17 batch has buckets of 2 chunks and would fill a bucket in
 hours; depth 19 has 8 per bucket, room for about five days. At 4 days a batch and the
-price of 2026-12-09 (211,554 PLUR) a batch costs about 0.77 xBZZ: about 0.19 xBZZ a day,
-about 6 a month.
+price of 2026-12-09 (211,554 PLUR) a batch costs about 0.77 xBZZ. With the default
+renewal a day before its end (and the 0.75 fill margin about as soon), a batch serves some
+three days: about 0.26 xBZZ a day, about 8 a month. That is the `perDay` for the release.
+Depth 17 and 18 renew within minutes or hours at that load, which the 6-hour gap turns into
+dropped records: use 19 or 20.
 
 ## Funding the wallet
 

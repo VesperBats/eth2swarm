@@ -23,8 +23,9 @@
 //! to give a bought batch up.
 //!
 //! **Resumable.** The ledger records a purchase as `pending` under a label unique to it
-//! (`<label> #<n>`) before the node is asked, and as `bought` with its ID after; a 4xx answer
-//! makes it `refused`, which spends nothing. No purchase starts while one is pending. A run
+//! (`<label> #<n>`) before the node is asked, and as `bought` with its ID after; a 400 to
+//! 405 or 429 answer makes it `refused`, which spends nothing and holds the next purchase
+//! back [`REFUSED_GAP`] seconds. No purchase starts while one is pending. A run
 //! that finds a pending purchase looks its label up among the node's batches (and a batch
 //! the node learned of from the chain alone, of its depth and lifetime, which it lists
 //! under another label): found, it is bought; not found within [`USABLE_WAIT`], it counts
@@ -50,6 +51,8 @@ fn bzz(plur: u128) -> String {
 /// The deepest batch the manager buys (`.claude/agent/postage.md`, rule 3), not to be
 /// confused with `swarm::postage::DEEPEST`, the deepest any batch can be.
 pub const DEEPEST: u8 = 20;
+/// Gnosis Chain, where Swarm mainnet's batches are bought.
+const GNOSIS_CHAIN: u64 = 100;
 /// The longest lifetime it buys, in days.
 pub const MAX_DAYS: f64 = 14.0;
 /// Never two purchases closer than this, in hours (`.claude/agent/postage.md`, rule 3).
@@ -172,8 +175,8 @@ enum Status {
     Unknown,
     /// Bought, and never usable within [`USABLE_WAIT`], or reported mutable: paid, not used.
     Failed,
-    /// Answered with a 4xx: the node sent no transaction. Spends nothing, holds back
-    /// nothing.
+    /// Answered 400 to 405 or 429: the node sent no transaction. Spends nothing; holds the
+    /// next purchase back [`REFUSED_GAP`] seconds.
     Refused,
 }
 
@@ -190,6 +193,10 @@ struct Purchase {
     cost: String,
     /// Unix seconds of the request.
     at: u64,
+    /// The node's block when it was asked: a batch it learned of from the chain alone is
+    /// taken for this purchase only if bought at or after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    block: Option<u64>,
     status: Status,
 }
 
@@ -571,13 +578,19 @@ impl Rolling {
     /// depth and no longer lived than they were bought for (a node that learns of its own
     /// purchase from the chain lists it under a label of its own).
     async fn settle_pending(&self, ledger: &mut Ledger) -> Result<()> {
-        if ledger.purchases.iter().all(|p| p.status != Status::Pending) {
+        // Pending purchases, and unknown ones of the last day: a create transaction mined
+        // late still gets its ID into the ledger (found, it is bought and taken up).
+        let open = |p: &Purchase| {
+            p.status == Status::Pending
+                || (p.status == Status::Unknown && now().saturating_sub(p.at) < 86_400)
+        };
+        if !ledger.purchases.iter().any(open) {
             return Ok(());
         }
         let stamps = self.bee.stamps().await?;
         let bought_for = (self.settings.days * 86_400.0) as i64;
         for i in 0..ledger.purchases.len() {
-            if ledger.purchases[i].status != Status::Pending {
+            if !open(&ledger.purchases[i]) {
                 continue;
             }
             let named: std::collections::HashSet<B256> =
@@ -597,7 +610,9 @@ impl Rolling {
                         && s.immutable == Some(true)
                         && s.ttl <= hi
                         && s.ttl >= lo.max(1)
-                        && !s.label.starts_with(&self.settings.label)
+                        // Bee's label for a batch it learned of from the chain alone.
+                        && (s.label.is_empty() || s.label == "recovered")
+                        && matches!((s.block_number, p.block), (Some(b), Some(a)) if b >= a)
                 })
                 .collect();
             let found = by_label.or(match strays.as_slice() {
@@ -615,13 +630,15 @@ impl Rolling {
                     );
                 }
                 // A node lists a batch once it has seen its purchase on chain: looked for
-                // again until the wait for a new batch is over.
-                None if now().saturating_sub(p.at) < USABLE_WAIT.as_secs() => {}
+                // again until the request's own wait and the wait for a new batch are over.
+                None if p.status == Status::Unknown => {}
+                None if now().saturating_sub(p.at)
+                    < crate::swarm::bee::BUY_WAIT.as_secs() + USABLE_WAIT.as_secs() => {}
                 None => {
                     p.status = Status::Unknown;
                     warn!(
                         "rolling batches: purchase {} was asked for and the node holds no \
-                         batch of it; counted as spent",
+                         batch of it; counted as spent, and looked for during a day",
                         p.label
                     );
                 }
@@ -653,6 +670,19 @@ impl Rolling {
         let amount = amount_for(chain.current_price, secs, s.block_secs);
         let cost = cost_plur(amount, s.depth);
         let funds = self.bee.wallet_funds().await?;
+        // The lifetime is right only with the chain's own block time.
+        match funds.chain {
+            crate::swarm::bee::BEE_FACTORY_CHAIN => {}
+            GNOSIS_CHAIN => ensure!(
+                s.block_secs == crate::swarm::postage::GNOSIS_BLOCK_SECS,
+                "--rolling-block-secs {} on Gnosis Chain, whose blocks are {} s: {} days \
+                 would buy another lifetime",
+                s.block_secs,
+                crate::swarm::postage::GNOSIS_BLOCK_SECS,
+                s.days
+            ),
+            other => bail!("the node buys on chain {other}, whose block time is not known here"),
+        }
         ensure!(
             funds.native >= MIN_GAS_WEI,
             "the node wallet holds {} wei of xDAI, less than the {MIN_GAS_WEI} kept for a \
@@ -680,9 +710,14 @@ impl Rolling {
             amount: amount.to_string(),
             cost: cost.to_string(),
             at: t,
+            block: Some(chain.block),
             status: Status::Pending,
         });
-        self.save(ledger)?;
+        // Not saved: never asked for, and not kept in memory either.
+        if let Err(e) = self.save(ledger) {
+            ledger.purchases.pop();
+            return Err(e);
+        }
         let left = wallet - cost;
         if left < cost.saturating_mul(WARN_PURCHASES) {
             warn!(
@@ -820,6 +855,7 @@ mod tests {
             amount: "1".into(),
             cost: cost.to_string(),
             at,
+            block: None,
             status: Status::Bought,
         }
     }
@@ -1005,6 +1041,7 @@ mod tests {
             utilization: used,
             label: String::new(),
             exists: true,
+            block_number: None,
         };
         assert!(healthy(&s, &info(3.0, 0)));
         assert!(!healthy(&s, &info(0.9, 0)), "under a day");
@@ -1056,9 +1093,12 @@ mod tests {
             serde_json::json!({
                 "batchID": alloy::hex::encode(id), "usable": true, "batchTTL": ttl,
                 "immutableFlag": immutable, "depth": 17, "bucketDepth": 16,
-                "utilization": 0, "label": label, "exists": true,
+                "utilization": 0, "label": label, "exists": true, "blockNumber": BLOCK,
             })
         }
+
+        /// The block the node is at, and buys at.
+        pub const BLOCK: u64 = 1000;
 
         pub async fn start(sale: Sale, batches: Vec<serde_json::Value>) -> (Bee, Shared) {
             let node = Arc::new(Mutex::new(Node {
@@ -1084,7 +1124,7 @@ mod tests {
             }
             async fn chainstate() -> Response {
                 axum::Json(serde_json::json!({
-                    "block": 1, "currentPrice": "10", "minimumValidityBlocks": 17280,
+                    "block": BLOCK, "currentPrice": "10", "minimumValidityBlocks": 17280,
                 }))
                 .into_response()
             }
@@ -1247,14 +1287,49 @@ mod tests {
     #[tokio::test]
     async fn a_lost_answer_is_found_on_the_node_and_never_bought_twice() {
         let dir = TempDir::new("4");
-        // A batch of the owner's, long-lived: never taken for the lost purchase.
+        // Batches that are not the lost purchase, never taken for it: the owner's long-lived
+        // one; another job's rolling batch, labelled; one of this lifetime bought before it.
         let owners = node::batch(B256::repeat_byte(9), "", 300 * 86_400, true);
-        let (bee, node) = node::start(node::Sale::LoseAnswer, vec![owners]).await;
+        let other = node::batch(B256::repeat_byte(8), "head rolling #1", 4 * 86_400, true);
+        let mut older = node::batch(B256::repeat_byte(7), "", 4 * 86_400 - 60, true);
+        older["blockNumber"] = serde_json::json!(node::BLOCK - 10);
+        let (bee, node) = node::start(node::Sale::LoseAnswer, vec![owners, other, older]).await;
         let r = Rolling::open(bee, dir.path(), "t", wallet_only()).unwrap();
         let b = until_a_batch(&r).await;
         assert_eq!(node.lock().unwrap().posts, 1, "pending: no second purchase");
         assert_eq!(b, B256::repeat_byte(0x41));
         assert_eq!(r.ledger().await.purchases[0].status, Status::Bought);
+    }
+
+    #[tokio::test]
+    async fn a_block_time_not_the_chains_buys_nothing() {
+        let dir = TempDir::new("blocks");
+        let (bee, node) = node::start(node::Sale::Sell, vec![]).await;
+        node.lock().unwrap().chain = 100;
+        let r = Rolling::open(
+            bee,
+            dir.path(),
+            "t",
+            Settings {
+                block_secs: 1,
+                ..wallet_only()
+            },
+        )
+        .unwrap();
+        let e = r.batch().await.unwrap_err();
+        assert!(
+            format!("{e:#}").contains("--rolling-block-secs 1 on Gnosis Chain"),
+            "{e:#}"
+        );
+        assert_eq!(node.lock().unwrap().posts, 0);
+        assert!(r.ledger().await.purchases.is_empty());
+        // Gnosis Chain's own 5 s buys.
+        let (bee, node) = node::start(node::Sale::Sell, vec![]).await;
+        node.lock().unwrap().chain = 100;
+        let dir5 = TempDir::new("blocks5");
+        let r = Rolling::open(bee, dir5.path(), "t", wallet_only()).unwrap();
+        until_a_batch(&r).await;
+        assert_eq!(node.lock().unwrap().posts, 1);
     }
 
     #[tokio::test]

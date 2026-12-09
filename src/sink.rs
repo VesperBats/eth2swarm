@@ -304,8 +304,8 @@ impl Sink {
         Ok(self)
     }
 
-    /// The stamp for short-lived objects: the rolling batch of the moment (bought first if
-    /// the current one runs low).
+    /// The stamp for short-lived objects: the rolling batch of the moment, or an error when
+    /// none can take records now (never waits for a purchase).
     pub async fn stamp_short(&self) -> Result<Stamp> {
         let r = self
             .rolling

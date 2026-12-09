@@ -78,6 +78,9 @@ pub struct BatchInfo {
     /// The batch still exists on chain (Bee's `exists`; `true` when Bee did not say).
     #[serde(default = "yes")]
     pub exists: bool,
+    /// The block of its purchase (Bee's `blockNumber`), if Bee said.
+    #[serde(rename = "blockNumber", default)]
+    pub block_number: Option<u64>,
 }
 
 fn yes() -> bool {
@@ -92,7 +95,7 @@ impl BatchInfo {
 }
 
 /// What a purchase may take, at most: the node answers once its transactions are mined.
-const BUY_WAIT: Duration = Duration::from_secs(600);
+pub(crate) const BUY_WAIT: Duration = Duration::from_secs(600);
 
 /// A node wallet's funds ([`Bee::wallet_funds`]).
 #[derive(Debug, Clone, Copy)]
@@ -101,9 +104,11 @@ pub struct WalletFunds {
     pub bzz: u128,
     /// xDAI, wei.
     pub native: u128,
+    /// The chain the node buys on (`chainID`).
+    pub chain: u64,
 }
 
-/// A purchase the node answered with a 4xx ([`Bee::buy_batch`]): refused before any
+/// A purchase the node answered 400 to 405 or 429 ([`Bee::buy_batch`]): refused before any
 /// transaction, nothing spent.
 #[derive(Debug)]
 pub struct Refused(pub String);
@@ -304,6 +309,9 @@ impl Bee {
         Ok(WalletFunds {
             bzz: big_number(&v["bzzBalance"], "wallet bzzBalance")?,
             native: big_number(&v["nativeTokenBalance"], "wallet nativeTokenBalance")?,
+            chain: v["chainID"]
+                .as_u64()
+                .context("GET /wallet answered without a chainID")?,
         })
     }
 

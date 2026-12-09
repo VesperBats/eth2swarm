@@ -880,7 +880,7 @@ function nodeWallet() {
   };
   out.push(h('p', {}, 'Send it ', input, ' xBZZ ',
     f.wallet ? h('button', { onclick: go, disabled: !!(f.busy || f.fundBusy || f.disconnecting) }, 'Send from my wallet') : '(connect a wallet above to send).',
-    ' Anyone can. It goes to the publisher\'s node wallet, which buys these batches from it. ', msg));
+    ' Anyone can. It goes to the publisher\'s node wallet, a key on the publisher\'s machine that pays whatever that node buys, these batches among it; nothing sets your xBZZ aside for them. ', msg));
   return out;
 }
 
