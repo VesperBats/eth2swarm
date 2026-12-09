@@ -252,6 +252,14 @@ fn refusal(
     None
 }
 
+/// The newest purchase, if it was bought and never made the current batch.
+fn unused(ledger: &Ledger) -> Option<B256> {
+    let p = ledger.purchases.last()?;
+    (p.status == Status::Bought && p.batch.is_some() && p.batch != ledger.current)
+        .then_some(p.batch)
+        .flatten()
+}
+
 /// Whether batch `info` still takes records under `s`: usable, immutable, living more than
 /// the renewal margin, and below the renewal fill.
 fn healthy(s: &Settings, info: &crate::swarm::bee::BatchInfo) -> bool {
@@ -348,8 +356,15 @@ impl Rolling {
             return Ok(b);
         }
         self.settle_pending(&mut inner.ledger).await?;
+        // The current batch as the node sees it; one it does not answer for is not usable.
         let current = match inner.ledger.current {
-            Some(b) => self.bee.batch(&b).await?.map(|i| (b, i)),
+            Some(b) => match self.bee.batch(&b).await {
+                Ok(i) => i.map(|i| (b, i)),
+                Err(e) => {
+                    warn!("rolling batches: the current batch {b}: {e:#}");
+                    None
+                }
+            },
             None => None,
         };
         if let Some((b, info)) = &current
@@ -422,6 +437,16 @@ impl Rolling {
     /// current one.
     async fn buy(&self, ledger: &mut Ledger) -> Result<B256> {
         let s = &self.settings;
+        // Bought before and not in use yet (its wait was cut short: a restart, a node slow
+        // to see it): that one, never another.
+        if let Some(waiting) = unused(ledger) {
+            let label = ledger
+                .purchases
+                .last()
+                .map(|p| p.label.clone())
+                .unwrap_or_default();
+            return self.adopt(ledger, waiting, &label).await;
+        }
         let chain = self.bee.chain_state().await?;
         let blocks = (s.days * 86_400.0 / s.block_secs as f64).ceil() as u128;
         if let Some(min) = chain.minimum_validity_blocks {
@@ -485,16 +510,32 @@ impl Rolling {
             p.status = Status::Bought;
         }
         self.save(ledger)?;
+        self.adopt(ledger, id, &label).await
+    }
+
+    /// Waits until bought batch `id` is usable, and makes it the current one. A node answers
+    /// for a new batch only once it has seen its purchase (404, or 400 "batch not usable"
+    /// until then): every answer short of usable is waited for, up to [`USABLE_WAIT`].
+    async fn adopt(&self, ledger: &mut Ledger, id: B256, label: &str) -> Result<B256> {
         let started = std::time::Instant::now();
         loop {
-            if let Some(info) = self.bee.batch(&id).await?
-                && info.usable
-            {
-                ensure!(
-                    info.immutable == Some(true),
-                    "rolling batches: the node bought {id} as a mutable batch"
-                );
-                break;
+            match self.bee.batch(&id).await {
+                Ok(Some(info)) if info.usable => {
+                    ensure!(
+                        info.immutable == Some(true),
+                        "rolling batches: the node bought {id} as a mutable batch"
+                    );
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    if started.elapsed() >= USABLE_WAIT {
+                        return Err(e.context(format!(
+                            "rolling batches: {id} ({label}) is not usable after {} minutes",
+                            USABLE_WAIT.as_secs() / 60
+                        )));
+                    }
+                }
             }
             ensure!(
                 started.elapsed() < USABLE_WAIT,
@@ -539,6 +580,30 @@ mod tests {
             at,
             status: Status::Bought,
         }
+    }
+
+    #[test]
+    fn a_bought_batch_not_in_use_is_waited_for_not_bought_again() {
+        let id = |b: u8| B256::repeat_byte(b);
+        let mut first = bought(1, 1);
+        first.batch = Some(id(1));
+        let mut ledger = Ledger {
+            current: None,
+            purchases: vec![first.clone()],
+        };
+        assert_eq!(unused(&ledger), Some(id(1)));
+        ledger.current = Some(id(1));
+        assert_eq!(unused(&ledger), None);
+        // Still pending, or unknown: settled first, never adopted.
+        let mut pending = first.clone();
+        pending.batch = None;
+        pending.status = Status::Pending;
+        ledger.purchases.push(pending.clone());
+        assert_eq!(unused(&ledger), None);
+        let mut second = first;
+        second.batch = Some(id(2));
+        ledger.purchases.push(second);
+        assert_eq!(unused(&ledger), Some(id(2)));
     }
 
     #[test]
