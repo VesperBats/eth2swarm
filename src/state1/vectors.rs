@@ -1,9 +1,12 @@
 //! Reader conformance vectors for state1's base (issue 52, part 9): bases at the edges of
-//! the format, written to `testdata/state1-reader-vectors.txt` for independent readers
-//! (Myotis, the wasm verifier) to read and compare. The flat cut empty, with one account
-//! and split; the mainnet cut with a small bucket, empty buckets (one in an all-zero
-//! group), a split bucket, a split whose top node is an extension, and a leaf-form node
-//! record below an extension; and reads that must fail, each with one record changed.
+//! the format, written to `testdata/state1-reader-vectors.txt` for readers written
+//! elsewhere (Myotis's is the first; nothing in this repository parses the file, and the
+//! wasm verifier runs the same step API that writes it). The flat cut empty, with one
+//! account and split; the mainnet cut with a small bucket, empty buckets (one in an all-zero
+//! group), a split bucket, a split whose top node is an extension (and whose other half is
+//! empty), a leaf-form node record below an extension, and a split whose one half is a
+//! leaf node and whose other is a branch with empty slots; and reads that must fail, each
+//! with one record changed: the root check catches some, a format check the others.
 //!
 //! The mainnet-cut bases are synthetic (docs/state1.md, *Testing the mainnet cut*): real
 //! records on the tested paths, a filler for every other reference, so their state roots
@@ -18,7 +21,7 @@ use std::fmt::Write as _;
 
 use alloy::hex;
 use alloy::primitives::{B256, U256, keccak256};
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use ethswarm_verify::state1::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use ethswarm_verify::state1::records::{
     Body, Bucket, Crown, Cut, Head, KIND_BUCKET, KIND_CROWN, KIND_NODE, KIND_PATH, NodeRec,
@@ -83,6 +86,17 @@ enum Tamper {
     Path,
     /// A crown reference off the key's path changes.
     Crown,
+    /// The leaf node on the key's half of its split bucket: its account gets one wei more.
+    TopLeaf,
+    /// The head names the block after the origin's (a format check: `Base::open`).
+    HeadBlock,
+    /// The key's crown part says it is another part, its references unchanged.
+    CrownPart,
+    /// The key's path record says it is another prefix, its groups unchanged.
+    PathPrefix,
+    /// The key's bucket record says it is another bucket, its body unchanged (its accounts
+    /// then lie outside the prefix it names).
+    BucketPrefix,
 }
 
 struct Case {
@@ -107,10 +121,12 @@ fn drive<T>(
         match next()? {
             Need::Record(id) => {
                 asked.push(id);
+                // An honest base holds every record a read asks for: a missing one is this
+                // harness's mistake, never a refusal, so an `Err` always is the reader's.
                 let p = records
                     .get(&id)
                     .cloned()
-                    .ok_or_else(|| anyhow!("no record {id}"))?;
+                    .unwrap_or_else(|| panic!("the base has no record {id}"));
                 feed(id, p)?;
             }
             Need::Done(out) => return Ok(out),
@@ -143,14 +159,20 @@ fn read(
     Ok((got, asked))
 }
 
-/// The depth-6 node on `key`'s half of its split mainnet-cut bucket.
-fn top_node(base: &Synthetic, key: &B256) -> TrieNode {
+/// The RLP of the depth-6 node on `key`'s half of its split mainnet-cut bucket, empty when
+/// that half holds no key.
+fn top_node_rlp(base: &Synthetic, key: &B256) -> Vec<u8> {
     let b = bucket_of(key);
     let rec = Bucket::decode(&base.records[&id::bucket(CHAIN, S, b)], Cut::Mainnet).unwrap();
     let Body::Nodes(tops) = rec.body else {
         panic!("bucket {b} is not split")
     };
-    TrieNode::decode(&tops[(nibbles(key)[5] & 1) as usize]).unwrap()
+    tops[(nibbles(key)[5] & 1) as usize].clone()
+}
+
+/// The depth-6 node on `key`'s half of its split mainnet-cut bucket.
+fn top_node(base: &Synthetic, key: &B256) -> TrieNode {
+    TrieNode::decode(&top_node_rlp(base, key)).unwrap()
 }
 
 fn one_wei_more(accounts: &mut [(B256, Account)]) {
@@ -209,6 +231,48 @@ fn tamper(case: &Case, key: &B256, asked: &[B256], t: Tamper) -> (B256, Vec<u8>)
             let mut c = Crown::decode(&recs[&id]).unwrap();
             c.refs[0] = keccak256(c.refs[0]);
             (id, c.encode().unwrap())
+        }
+        Tamper::TopLeaf => {
+            let id = pick(KIND_BUCKET);
+            let mut b = Bucket::decode(&recs[&id], case.cut).unwrap();
+            let Body::Nodes(tops) = &mut b.body else {
+                panic!("{}: the bucket is not split", case.name)
+            };
+            let top = &mut tops[(k[5] & 1) as usize];
+            let TrieNode::Leaf { path, value } = TrieNode::decode(top).unwrap() else {
+                panic!("{}: the key's top node is not a leaf", case.name)
+            };
+            let mut a = Account::from_full(&value).unwrap();
+            a.balance += U256::from(1u64);
+            *top = ethswarm_verify::state1::trie::leaf_rlp(&path, &a.full_rlp());
+            (id, b.encode(case.cut).unwrap())
+        }
+        Tamper::HeadBlock => {
+            let id = id::head(CHAIN, &hash());
+            let mut h = Head::decode(&recs[&id]).unwrap();
+            h.block += 1;
+            (id, h.encode().unwrap())
+        }
+        Tamper::CrownPart => {
+            let part = if k[0] < 6 { 0 } else { 1 }; // the part that holds the key's nibble
+            let id = id::crown(CHAIN, S, part);
+            let mut c = Crown::decode(&recs[&id]).unwrap();
+            c.part = 1 - part; // parts 0 and 1 hold as many references
+            (id, c.encode().unwrap())
+        }
+        Tamper::PathPrefix => {
+            let id = pick(KIND_PATH);
+            let mut p = PathRec::decode(&recs[&id]).unwrap();
+            p.prefix ^= 1;
+            (id, p.encode().unwrap())
+        }
+        Tamper::BucketPrefix => {
+            // Written by hand: the encoder refuses accounts outside the prefix. The prefix is
+            // the u32 after the 5-byte header.
+            let id = pick(KIND_BUCKET);
+            let mut p = recs[&id].clone();
+            p[8] ^= 1;
+            (id, p)
         }
     }
 }
@@ -275,6 +339,10 @@ fn cases() -> Vec<Case> {
             (small[0].0, Tamper::Bucket),
             (small[0].0, Tamper::Path),
             (small[0].0, Tamper::Crown),
+            (small[0].0, Tamper::HeadBlock),
+            (small[0].0, Tamper::CrownPart),
+            (small[0].0, Tamper::PathPrefix),
+            (small[0].0, Tamper::BucketPrefix),
         ],
         base,
     });
@@ -343,10 +411,16 @@ fn cases() -> Vec<Case> {
         reads.push((off, None));
         offs.push(off);
     }
+    // Bit 23: the bucket's other depth-6 node, which is empty.
+    let mut other = c;
+    other.0[2] ^= 0x01;
+    assert_eq!(bucket_of(&other), bucket_of(&c));
+    assert!(top_node_rlp(&base, &other).is_empty());
+    reads.push((other, None));
     out.push(Case {
         name: "mainnet-extension",
         cut: Cut::Mainnet,
-        about: "150 keys sharing 48 bits: a split whose top node is an extension to depth 12",
+        about: "150 keys sharing 48 bits: a split whose top node is an extension to depth 12, the other top node empty",
         reads,
         refused: vec![(offs[1], Tamper::Path), (offs[2], Tamper::Crown)],
         base,
@@ -387,6 +461,42 @@ fn cases() -> Vec<Case> {
             (accounts[0].0, Some(accounts[0].1.clone())),
         ],
         refused: vec![(few[0].0, Tamper::Node)],
+        base,
+    });
+
+    // 150 keys sharing 25 bits: nibble 6 takes 8 values only, so the depth-6 branch on
+    // their half has 8 empty slots; one key on the other half, whose top node is a leaf.
+    let f = keccak256(b"sparse branch");
+    let mut accounts = with_accounts(&keys_under(&f, 25, 150, 9), 2000);
+    let mut alone = f;
+    alone.0[2] ^= 0x01; // bit 23
+    let alone = (alone, account(2500));
+    accounts.push(alone.clone());
+    let base = testkit::mainnet(CHAIN, S, hash(), &accounts, &[], &[]);
+    assert_eq!(base.splits, 1);
+    assert!(matches!(top_node(&base, &alone.0), TrieNode::Leaf { .. }));
+    let TrieNode::Branch { children } = top_node(&base, &f) else {
+        panic!("the depth-6 node on the 150 keys' half is not a branch")
+    };
+    let mut gap = f;
+    gap.0[3] ^= 0x80; // bit 24: nibble 6 into the other 8 values
+    assert_eq!(bucket_of(&gap), bucket_of(&f));
+    assert_eq!(
+        children[nibbles(&gap)[6] as usize],
+        ethswarm_verify::state1::trie::NodeRef::Empty,
+        "the key's slot of the depth-6 branch is empty"
+    );
+    out.push(Case {
+        name: "mainnet-sparse",
+        cut: Cut::Mainnet,
+        about: "a split bucket: one half a leaf node of one account, the other a branch with empty slots",
+        reads: vec![
+            (alone.0, Some(alone.1.clone())),
+            (neighbour(&alone.0), None),
+            (gap, None),
+            (accounts[0].0, Some(accounts[0].1.clone())),
+        ],
+        refused: vec![(alone.0, Tamper::TopLeaf)],
         base,
     });
     out

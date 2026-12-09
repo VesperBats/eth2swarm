@@ -400,16 +400,21 @@ covered without a Bee node:
 ## Reader conformance vectors
 
 `testdata/state1-reader-vectors.txt` holds bases at the edges of this format, for a reader
-written elsewhere (Myotis's, issue 52, part 9) to read and compare: the flat cut empty, with
-one account and split; and the mainnet cut with a small bucket, empty buckets (one in an
-all-zero depth-5 group), a split bucket, a split whose top node is an extension, and a
-leaf-form node record below an extension. Each case lists every record by its SOC
-identifier, the state root, and reads: the account or its absence, with the identifiers the
-step API asked for in order, and reads that must fail with one record changed (a bucket, a
-node record, a path record, a crown part), absences included. The mainnet-cut bases are synthetic, as in
-*Testing the mainnet cut*. `src/state1/vectors.rs` writes the file and fails when the
-builder's output changes; `ETH2SWARM_WRITE_VECTORS=1 cargo test --locked state1::vectors`
-regenerates it.
+written elsewhere (Myotis's is the first, issue 52, part 9; nothing in this repository
+parses the file) to read and compare: the flat cut empty, with one account and split; and
+the mainnet cut with a small bucket, empty buckets (one in an all-zero depth-5 group), a
+split bucket, a split whose top node is an extension and whose other top node is empty, a
+leaf-form node record below an extension, and a split whose one top node is a leaf and whose
+other is a branch with empty slots. The reads end at every stop of step 4 of *Reading an
+account*. Each case lists every record by its SOC identifier, the state root, and reads: the
+account or its absence, with the identifiers the step API asked for in order, and reads that
+must fail with one record changed. The root check catches some of those changes (an account
+in a bucket, a node record, a top leaf node, a path group, a crown reference); a format check
+alone catches the others (a head of another block, a crown part, a path record or a bucket
+naming another prefix). Not covered: a slim account with the empty root or code hash written
+in full. The mainnet-cut bases are synthetic, as in *Testing the mainnet cut*.
+`src/state1/vectors.rs` writes the file and fails when the builder's output changes;
+`ETH2SWARM_WRITE_VECTORS=1 cargo test --locked state1::vectors` regenerates it.
 
 ## Out of this version
 
