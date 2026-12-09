@@ -346,7 +346,10 @@ impl Bee {
             .send()
             .await
             .with_context(|| format!("POST {url}"))?;
-        if resp.status().is_client_error() {
+        // Bee's own refusals before any transaction: a bad request (depth, amount, the
+        // minimum validity, out of funds), payment required, and too many on-chain
+        // operations at once. Any other 4xx (a proxy's, say) is not known to be one.
+        if matches!(resp.status().as_u16(), 400 | 402 | 429) {
             return Err(Refused(format!("{:#}", error_from(resp).await)).into());
         }
         if !resp.status().is_success() {
@@ -390,6 +393,30 @@ impl Bee {
     /// A postage batch of this node: whether it is usable and how long it lives; `None` if
     /// the node does not know it (never bought here, or expired and gone). Transport errors
     /// and server errors are retried.
+    /// [`Bee::batch`], with any 4xx answer as `None`: the node answered, and has no usable
+    /// batch of that ID (a 400 "batch not usable" included). An error is only a node that
+    /// could not be asked (transport, 5xx).
+    pub async fn batch_answer(&self, id: &B256) -> Result<Option<BatchInfo>> {
+        let url = self.url(&format!("stamps/{}", hex::encode(id)))?;
+        let mut last = None;
+        for attempt in 0..self.retries {
+            backoff(attempt).await;
+            match self.http.get(url.clone()).send().await {
+                Ok(resp) if resp.status().is_client_error() => return Ok(None),
+                Ok(resp) if resp.status().is_success() => {
+                    return resp
+                        .json()
+                        .await
+                        .map(Some)
+                        .context("parsing /stamps/{batch}");
+                }
+                Ok(resp) => last = Some(error_from(resp).await),
+                Err(e) => last = Some(e.into()),
+            }
+        }
+        Err(last.unwrap()).with_context(|| format!("GET {url} failed"))
+    }
+
     pub async fn batch(&self, id: &B256) -> Result<Option<BatchInfo>> {
         let url = self.url(&format!("stamps/{}", hex::encode(id)))?;
         let mut last = None;

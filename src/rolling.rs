@@ -40,7 +40,12 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 use crate::swarm::bee::{BatchInfo, Bee, Refused};
-use crate::swarm::postage::{PLUR_PER_BZZ, amount_for, cost_plur, format_bzz as bzz};
+use crate::swarm::postage::{PLUR_PER_BZZ, amount_for, cost_plur, format_bzz};
+
+/// PLUR as xBZZ, for messages ([`format_bzz`], rounded up).
+fn bzz(plur: u128) -> String {
+    format_bzz(plur).replace(" BZZ", " xBZZ")
+}
 
 /// The deepest batch the manager buys (`.claude/agent/postage.md`, rule 3), not to be
 /// confused with `swarm::postage::DEEPEST`, the deepest any batch can be.
@@ -56,6 +61,14 @@ pub const WARN_PURCHASES: u128 = 10;
 const USABLE_WAIT: Duration = Duration::from_secs(900);
 /// Between two looks at a batch, at most: the fill grows by one record at a time.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
+/// A current batch found healthy this recently is used while the node cannot be asked.
+const GRACE: Duration = Duration::from_secs(600);
+/// A refused purchase holds the next one back this long (seconds): a node that keeps
+/// refusing is not asked once per record.
+const REFUSED_GAP: u64 = 600;
+/// Until the rule's exception is in force on this branch (PR 130 merged into `main`, and
+/// `main` into `feature/explorer-week`), purchases are made on bee-factory only.
+const BEE_FACTORY_ONLY: bool = true;
 
 /// What the owner approved for a job.
 #[derive(Debug, Clone, PartialEq)]
@@ -283,6 +296,20 @@ enum Look {
 
 /// Why a purchase at `now` would come too soon after the last one, if it would.
 fn too_soon(s: &Settings, ledger: &Ledger, now: u64) -> Option<String> {
+    if let Some(r) = ledger
+        .purchases
+        .iter()
+        .filter(|p| p.status == Status::Refused)
+        .map(|p| p.at)
+        .max()
+        && now.saturating_sub(r) < REFUSED_GAP
+    {
+        return Some(format!(
+            "the node refused a purchase {} s ago; asked again {} minutes after a refusal",
+            now.saturating_sub(r),
+            REFUSED_GAP / 60
+        ));
+    }
     let last = ledger
         .purchases
         .iter()
@@ -341,8 +368,10 @@ pub struct Rolling {
 
 struct Inner {
     ledger: Ledger,
-    /// When the current batch was last found healthy.
+    /// When the current batch was last looked at, and found able to take records.
     looked: Option<Instant>,
+    /// When it was last found healthy.
+    healthy_at: Option<Instant>,
     /// The purchase under way: its number, and the task that asks the node.
     buying: Option<(u64, tokio::task::JoinHandle<Result<B256>>)>,
     /// A bought batch the node answered "not usable" for, and since when (this run).
@@ -376,6 +405,7 @@ impl Rolling {
             inner: tokio::sync::Mutex::new(Inner {
                 ledger,
                 looked: None,
+                healthy_at: None,
                 buying: None,
                 waiting: None,
             }),
@@ -418,8 +448,16 @@ impl Rolling {
         // The current batch as the node sees it. A node that cannot be asked says nothing of
         // it: never a reason to buy.
         let current = match inner.ledger.current {
-            Some(b) => match self.bee.batch(&b).await {
+            Some(b) => match self.bee.batch_answer(&b).await {
                 Ok(i) => i.map(|i| (b, i)),
+                // Found healthy a few minutes ago: still used.
+                Err(e) if inner.healthy_at.is_some_and(|t| t.elapsed() < GRACE) => {
+                    warn!(
+                        "rolling batches: the node could not be asked about {b} ({e:#}); \
+                         still stamping with it"
+                    );
+                    return Ok(b);
+                }
                 Err(e) => {
                     return Err(e.context(format!(
                         "rolling batches: the node could not be asked about the current batch {b}"
@@ -432,6 +470,7 @@ impl Rolling {
             && healthy(&self.settings, info)
         {
             inner.looked = Some(Instant::now());
+            inner.healthy_at = inner.looked;
             return Ok(*b);
         }
         // The current one may still take records while the next is bought or made usable.
@@ -546,6 +585,7 @@ impl Rolling {
                         && s.depth == p.depth
                         && s.immutable == Some(true)
                         && s.ttl <= lifetime
+                        && s.ttl >= lifetime * 7 / 10
                         && !s.label.starts_with(&self.settings.label)
                 })
                 .collect();
@@ -583,6 +623,14 @@ impl Rolling {
     /// [`Rolling::collect`] records its answer, [`Rolling::switch`] makes it current.
     async fn buy(&self, inner: &mut Inner) -> Result<()> {
         let s = &self.settings;
+        if BEE_FACTORY_ONLY {
+            let id = self.bee.wallet_chain().await?;
+            ensure!(
+                id == crate::swarm::bee::BEE_FACTORY_CHAIN,
+                "rolling batches are bought on bee-factory only until the rule's exception \
+                 is in force on this branch (PR 130); this node is on chain {id}"
+            );
+        }
         let chain = self.bee.chain_state().await?;
         ensure!(
             chain.current_price > 0,
@@ -657,13 +705,13 @@ impl Rolling {
 
     /// What the node says of bought batch `id` now.
     async fn look(&self, id: B256) -> Look {
-        match self.bee.batch(&id).await {
+        match self.bee.batch_answer(&id).await {
             Err(e) => Look::Unreachable(format!("{e:#}")),
             Ok(Some(info)) if info.usable && info.immutable != Some(true) => {
                 Look::Bad(format!("the node bought {id} as a mutable batch"))
             }
             Ok(Some(info)) if info.usable => Look::Usable,
-            // Not seen yet (404), or not usable yet.
+            // Not seen yet (404), or not usable yet (400, or `usable: false`).
             Ok(_) => Look::NotYet,
         }
     }
@@ -834,7 +882,7 @@ mod tests {
         for bad in ["", ".", "1e3", "-1", "1.00000000000000001", "1,5"] {
             assert!(parse_bzz(bad).is_err(), "{bad}");
         }
-        assert_eq!(bzz(PLUR_PER_BZZ * 3 / 2), "1.5000 BZZ");
+        assert_eq!(bzz(PLUR_PER_BZZ * 3 / 2), "1.5000 xBZZ");
     }
 
     #[test]
@@ -991,6 +1039,8 @@ mod tests {
             pub posts: u32,
             /// `GET /stamps/{id}` answers 500.
             pub down: bool,
+            /// `GET /wallet`'s chain.
+            pub chain: u64,
         }
 
         pub type Shared = Arc<Mutex<Node>>;
@@ -1009,6 +1059,7 @@ mod tests {
                 batches,
                 posts: 0,
                 down: false,
+                chain: 1337,
             }));
             async fn stamps(State(n): State<Shared>) -> Response {
                 let list = n.lock().unwrap().batches.clone();
@@ -1030,11 +1081,12 @@ mod tests {
                 }))
                 .into_response()
             }
-            async fn wallet() -> Response {
+            async fn wallet(State(n): State<Shared>) -> Response {
+                let chain = n.lock().unwrap().chain;
                 axum::Json(serde_json::json!({
                     "bzzBalance": "100000000000000000",
                     "nativeTokenBalance": "1000000000000000000",
-                    "chainID": 100,
+                    "chainID": chain,
                 }))
                 .into_response()
             }
@@ -1162,27 +1214,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_purchase_spends_nothing_and_holds_nothing_back() {
-        let dir = TempDir::new("3");
+    async fn a_refused_purchase_spends_nothing_and_holds_back_minutes_only() {
+        let dir = TempDir::new("refused");
         let (bee, node) = node::start(node::Sale::Refuse, vec![]).await;
         let r = Rolling::open(bee, dir.path(), "t", wallet_only()).unwrap();
         assert!(r.batch().await.is_err());
-        // Its answer is collected by a later call; the one after buys again, the gap
-        // notwithstanding.
-        for _ in 0..50 {
+        // Its answer is collected by a later call, which does not ask again at once.
+        for _ in 0..20 {
             tokio::time::sleep(Duration::from_millis(20)).await;
-            let _ = r.batch().await;
-            if node.lock().unwrap().posts >= 2 {
-                break;
-            }
+            assert!(r.batch().await.is_err());
         }
-        assert_eq!(node.lock().unwrap().posts, 2);
-        let l = r.ledger().await;
+        assert_eq!(node.lock().unwrap().posts, 1);
+        let mut l = r.ledger().await;
         assert_eq!(l.purchases[0].status, Status::Refused);
-        assert_eq!(spent(&l.purchases[..1], now()), (0, 0));
+        assert_eq!(spent(&l.purchases, now()), (0, 0));
+        // Ten minutes on, it asks again: the six hours' gap does not count a refusal.
+        l.purchases[0].at -= REFUSED_GAP;
+        r.inner.lock().await.ledger = l;
         node.lock().unwrap().sale = node::Sale::Sell;
         let b = until_a_batch(&r).await;
+        assert_eq!(node.lock().unwrap().posts, 2);
         assert_eq!(r.ledger().await.current, Some(b));
+    }
+
+    #[tokio::test]
+    async fn nothing_is_bought_off_bee_factory_until_the_rule_is_in_force() {
+        let dir = TempDir::new("gate");
+        let (bee, node) = node::start(node::Sale::Sell, vec![]).await;
+        node.lock().unwrap().chain = 100;
+        let r = Rolling::open(bee, dir.path(), "t", wallet_only()).unwrap();
+        let e = r.batch().await.unwrap_err();
+        assert!(format!("{e:#}").contains("bee-factory only"), "{e:#}");
+        assert_eq!(node.lock().unwrap().posts, 0);
+        assert!(r.ledger().await.purchases.is_empty());
     }
 
     #[tokio::test]

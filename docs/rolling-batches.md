@@ -2,8 +2,8 @@
 
 Owner's decision, 2026-12-09; the rule text is PR 130 (`.claude/agent/postage.md`, rule
 3, *Exception: rolling batches*), which `feature/explorer-week` gets once it is merged into
-`main` and `main` into it. Until then nothing here may buy on a node other than
-bee-factory. A job whose records are needed only for a while (lc1's per-epoch postage
+`main` and `main` into it. Until then the manager buys on bee-factory only (`GET /wallet`
+chain 1337, `BEE_FACTORY_ONLY` in `src/rolling.rs`), and refuses any other node. A job whose records are needed only for a while (lc1's per-epoch postage
 records, docs/lc1-postage.md, *Every epoch*; later state1's short slices and the head's
 records) stamps them on small, short-lived immutable batches that it buys by itself,
 instead of on a large batch the owner bought for the dataset. When the current batch runs
@@ -30,14 +30,16 @@ low it buys the next, switches to it, and lets the old one expire with what it h
   short-lived record is dropped with a warning; the dataset's other records, and the
   other datasets, never wait for a purchase.
 - **Resumable:** a purchase is recorded `pending` before the node is asked and `bought`
-  after; a 4xx answer makes it `refused`, which spends nothing and holds nothing back. No
+  after; Bee's refusals before any transaction (400, 402, 429) make it `refused`, which
+  spends nothing and holds the next purchase back 10 minutes only. No
   purchase starts while one is pending. A run that finds a pending one looks for it among
   the node's batches, by its label, or as the one batch of its depth and lifetime that no
   purchase names (a node that learns of a purchase from the chain alone lists it under a
   label of its own): found, bought; not found within 15 minutes, `unknown`, counted as
   spent, never asked for again. A crash costs at most one batch more.
-- **A node that cannot be asked** says nothing of a batch: never a reason to buy, nor to
-  give up a bought batch. One the node answers "not usable" for over 15 minutes (from its
+- **A node that cannot be asked** (transport, 5xx) says nothing of a batch: never a reason
+  to buy, nor to give up a bought batch. A current batch found healthy in the last 10
+  minutes is still used meanwhile. One the node answers "not usable" for over 15 minutes (from its
   purchase and from the first such answer of the run), or reports mutable, is `failed`.
 - **Refusals:** a purchase the wallet (xBZZ, or under 0.001 xDAI for gas), a cap, a price
   of 0 or the gap refuses is no failure while the current batch still takes records (an
