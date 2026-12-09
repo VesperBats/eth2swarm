@@ -403,6 +403,11 @@ enum Command {
         /// debug_getRawHeader (docs/lc1-postage.md).
         #[arg(long = "lc1-postage")]
         lc1_postage: Vec<B256>,
+        /// lc1: epochs between postage records (default: an hour, 45 on Gnosis Chain). May
+        /// change between runs: a record is named by the first epoch of its interval, and the
+        /// app's release names the interval it expects.
+        #[arg(long, requires = "lc1_postage")]
+        lc1_postage_interval: Option<u64>,
         /// blocks1: how body and receipts files are stored (docs/blocks1.md, "Compression"),
         /// from the next block on; kept in --state. Without it, the state's (none for a new
         /// dataset, readable by every reader; zstd needs readers that know records of kind
@@ -604,6 +609,10 @@ enum Command {
         /// this batch (repeatable).
         #[arg(long)]
         postage: Vec<B256>,
+        /// Epochs between postage records, as the publisher's --lc1-postage-interval
+        /// (default: an hour).
+        #[arg(long, requires = "postage")]
+        postage_interval: Option<u64>,
     },
     /// Read a published explorer window back the way a client does and verify it: lc1 from
     /// the anchor, blocks1's end and every --every-th block (header, body, receipts), and
@@ -1033,6 +1042,7 @@ async fn main() -> Result<()> {
             lc1_anchor,
             lc1_no_summaries,
             lc1_postage,
+            lc1_postage_interval,
             blocks1_codec,
         } => {
             ensure!(
@@ -1064,6 +1074,7 @@ async fn main() -> Result<()> {
                 lc1_options: lc1::dataset::Options {
                     no_summaries: lc1_no_summaries,
                     postage: lc1_postage,
+                    postage_interval: lc1_postage_interval,
                 },
                 blocks1_codec,
             };
@@ -1238,6 +1249,7 @@ async fn main() -> Result<()> {
             beacon,
             no_summaries,
             postage,
+            postage_interval,
         } => {
             let spec = lc1::source::BeaconApi::new(beacon.as_str())?
                 .chain_spec()
@@ -1254,6 +1266,7 @@ async fn main() -> Result<()> {
             let options = lc1::read::CheckOptions {
                 summaries: !no_summaries,
                 postage,
+                postage_interval,
             };
             let walk =
                 lc1::read::check_with(&reader, &spec, anchor, now_slot, &options, &mut |line| {

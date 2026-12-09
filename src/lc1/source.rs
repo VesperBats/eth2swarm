@@ -77,6 +77,14 @@ impl StateSummaries {
 }
 
 /// A beacon node's REST API.
+fn content_type(resp: &reqwest::Response) -> String {
+    resp.headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("none")
+        .to_string()
+}
+
 pub struct BeaconApi {
     http: reqwest::Client,
     base: String,
@@ -115,12 +123,7 @@ impl BeaconApi {
 
     async fn ssz(&self, path: &str, max: usize) -> Result<Vec<u8>> {
         let resp = self.get(path, SSZ).await?;
-        let kind = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("none")
-            .to_string();
+        let kind = content_type(&resp);
         ensure!(
             kind.starts_with(SSZ),
             "{path}: the node answered with {kind}, not SSZ"
@@ -151,12 +154,26 @@ impl BeaconApi {
             (1..=UPDATES_MAX).contains(&count),
             "{count} updates in one request, at most {UPDATES_MAX}"
         );
-        let body = self
-            .ssz(
-                &format!("/eth/v1/beacon/light_client/updates?start_period={start}&count={count}"),
-                (OBJECT_MAX + 12) * count as usize,
-            )
-            .await?;
+        let path = format!("/eth/v1/beacon/light_client/updates?start_period={start}&count={count}");
+        let resp = self.get(&path, SSZ).await?;
+        let json = !content_type(&resp).starts_with(SSZ);
+        // JSON is some 2.2 times the SSZ.
+        let cap = (OBJECT_MAX + 12) * count as usize * if json { 3 } else { 1 };
+        let body = read_capped(resp, cap)
+            .await
+            .with_context(|| format!("GET {path}"))?;
+        if json {
+            // Caplin answers this route in JSON only (docs/lc1-postage.md, *Sources*).
+            let v: Value =
+                serde_json::from_slice(&body).with_context(|| format!("GET {path}: not SSZ, nor JSON"))?;
+            let updates = super::json_ssz::updates(&v).with_context(|| format!("GET {path}"))?;
+            ensure!(
+                updates.len() as u64 <= count,
+                "{path}: {} updates for {count} periods",
+                updates.len()
+            );
+            return Ok(updates);
+        }
         split_updates(&body)
     }
 

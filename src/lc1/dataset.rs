@@ -52,6 +52,8 @@ pub struct Options {
     /// `--lc1-postage`: the postage batches whose PostageStamp slots a postage record
     /// proves, from --rpc's head proofs. Empty: no postage records.
     pub postage: Vec<B256>,
+    /// `--lc1-postage-interval`: epochs between postage records; `None`, an hour.
+    pub postage_interval: Option<u64>,
 }
 
 pub struct Lc1 {
@@ -105,10 +107,12 @@ impl Lc1 {
                     .await?,
             )
         };
+        let interval = options.postage_interval.unwrap_or(spec.postage_interval());
+        ensure!(interval > 0, "--lc1-postage-interval must be at least one epoch");
         let configure = |p: Publisher, summaries: bool| {
             let p = if summaries { p } else { p.without_summaries() };
             match postage.clone() {
-                Some(proofs) => p.with_postage(proofs),
+                Some(proofs) => p.with_postage(proofs, interval),
                 None => p,
             }
         };

@@ -1,8 +1,8 @@
 // How long the release's postage batches are paid for (docs/explorer-app.md, *Batch
-// funding*), read from Swarm's PostageStamp contract on Gnosis Chain through the RPC the
-// visitor chose: their own, or the release's public ones.
-// The light client does not check these numbers: they come from Gnosis, not Ethereum, and
-// the RPC could lie. Nothing here signs or sends a transaction.
+// funding*), from Swarm's PostageStamp contract on Gnosis Chain: verified, from the hourly
+// postage records of the release's Gnosis light client (docs/lc1-postage.md, the worker's
+// `postage`, `provenFunding` here), or through an RPC the visitor chose (their own, or the
+// release's public ones), which nothing checks. Nothing here signs or sends a transaction.
 
 import { readCapped } from './queue.mjs';
 import { isLoopback } from './node.mjs';
@@ -53,9 +53,12 @@ export function rpcUrl(u) {
 
 /**
  * The config's `funding` (index.html's `e2s-config`), checked: `{batches: [{dataset, batch}],
- * rpc?, contract?}`, `dataset` a label (`blocks1`, `webapp`), `batch` a postage batch ID.
- * Returns `{batches, rpc, contract}` with IDs as lowercase hex without `0x`, or null when
- * the config names none. Throws on anything else.
+ * rpc?, contract?, proof?}`, `dataset` a label (`blocks1`, `webapp`), `batch` a postage
+ * batch ID, `proof` the Gnosis light client whose postage records prove the batches:
+ * `{owner, anchor: {period, root}, interval?}` (docs/lc1-postage.md; `interval` the
+ * publisher's epochs between records, default an hour). Returns `{batches, rpc,
+ * contract, proof}` with IDs as lowercase hex without `0x` (`proof` null when not given),
+ * or null when the config names no batch. Throws on anything else.
  */
 export function parseFunding(f) {
   if (f === undefined || f === null) return null;
@@ -83,7 +86,38 @@ export function parseFunding(f) {
     if (typeof f.contract !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(f.contract)) throw new Error('config: funding: contract is not an address');
     contract = f.contract.toLowerCase();
   }
-  return { batches, rpc, contract };
+  let proof = null;
+  if (f.proof !== undefined) {
+    const p = f.proof;
+    if (typeof p !== 'object' || p === null) throw new Error('config: funding: proof is not an object');
+    if (typeof p.owner !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(p.owner)) throw new Error('config: funding: proof: owner is not an address');
+    const a = p.anchor;
+    if (typeof a !== 'object' || a === null || !Number.isSafeInteger(a.period) || a.period < 0 || typeof a.root !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(a.root)) {
+      throw new Error('config: funding: proof: the anchor needs a period and a 32-byte root');
+    }
+    if (contract !== POSTAGE) throw new Error('config: funding: proof proves PostageStamp only, not another contract');
+    if (p.interval !== undefined && !(Number.isSafeInteger(p.interval) && p.interval >= 1)) throw new Error('config: funding: proof: interval is not a number of epochs');
+    proof = { owner: p.owner.toLowerCase(), anchor: { period: a.period, root: a.root.toLowerCase() }, interval: p.interval ?? null };
+  }
+  return { batches, rpc, contract, proof };
+}
+
+/**
+ * A read from a verified postage record (the worker's `postage`: lc1.mjs `postage`, the
+ * module's `checkPostage`), in `readFunding`'s shape: `rpc` null, `proven` true, `block`
+ * the proven block, and `at` that block's time, so that the days left count from it.
+ */
+export function provenFunding(answer, funding) {
+  const byId = new Map(answer.batches.map((b) => [b.id.replace(/^0x/, '').toLowerCase(), b]));
+  const price = BigInt(answer.lastPrice);
+  if (!price) throw new Error('the proven contract reports no price');
+  const batches = funding.batches.map((b) => {
+    const p = byId.get(b.id);
+    if (!p) throw new Error(`the postage record does not prove batch ${b.id}`);
+    if (/^0x0{40}$/.test(p.owner)) return { ...b, exists: false, depth: null, immutable: false, remaining: 0n };
+    return { ...b, exists: true, depth: p.depth, immutable: p.immutable, remaining: BigInt(p.remaining) };
+  });
+  return { rpc: null, proven: true, interval: answer.interval, block: answer.blockNumber, price, batches, at: answer.timestamp * 1000 };
 }
 
 // The 32-byte words of an eth_call's result, at least `min` of them.

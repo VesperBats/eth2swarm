@@ -24,11 +24,11 @@ the state root the storage proofs end at.
 1. **Light client for chain 100.** As for mainnet (docs/lc1.md, steps 1 and 2): from an
    anchor `(period, root)` in the app's release, `bootstrap:<a>`, then `update:<p>` for each
    period up to the clock's. All under `eth:100:lc1:…`, signed by the publisher's key.
-2. **Postage.** From the clock's slot it computes the interval `h = epoch / I` (*Interval*)
-   and reads `postage:<h>`; if that is missing or does not verify, `h − 1`, then `h − 2`,
-   after which it reports the publisher as behind. A record verifies when:
+2. **Postage.** From the clock's epoch `E` and the interval `I` (*Interval*) it reads
+   `postage:<e>` for `e = ⌊E / I⌋ · I`; if that is missing or does not verify, `e − I`, then
+   `e − 2I`, after which it reports the publisher as behind. A record verifies when:
    - its finality update verifies against the light client, as a finality record does,
-     and is attested in epoch `h · I` or later and not after the reader's clock (so an old
+     and is attested in epoch `e` or later and not after the reader's clock (so an old
      proof cannot be put under a new interval);
    - the execution header in the record hashes to the block hash of the update's
      **finalized** header (and has its number, where the header names one);
@@ -52,10 +52,12 @@ the publisher's write-ahead:
 
 | Record | Identifier | Kind | Holds | Written |
 |---|---|---|---|---|
-| Postage proof | `eth:<chain>:lc1:postage:<h>` | 31 | a `StorageProof` (below) | once per interval `h`, at the first epoch of `h` whose finalized block the publisher has a proof of |
+| Postage proof | `eth:<chain>:lc1:postage:<e>` | 31 | a `StorageProof` (below) | once per interval, `<e>` its first epoch, at the first epoch of the interval whose finalized block the publisher has a proof of |
 
 The record's `fork_version` is the one of the finality update's attested slot (as for a
-finality record), and its `key` is `h`. Kinds 27 to 29 are blocks1's and 30 is reserved by
+finality record), and its `key` is `e`. Naming a record by its interval's first epoch, not by
+the interval's number, lets the interval change between runs without two intervals sharing
+a name. Kinds 27 to 29 are blocks1's and 30 is reserved by
 docs/state1-versions.md, so this takes 31.
 
 **`StorageProof`**, integers big-endian:
@@ -84,12 +86,16 @@ fetches at most 1 MiB (`POSTAGE_MAX`).
 
 ## Interval
 
-`I` is an hour of the chain's clock in whole epochs, at least one: `⌊3600 / (SLOTS_PER_EPOCH ·
-SECONDS_PER_SLOT)⌋`. Gnosis Chain: 16 slots of 5 s, `I = 45`. Interval `h` holds epochs
-`45h` to `45h + 44`, slots from `720h`.
+`I` is the publisher's `--lc1-postage-interval`, in epochs; by default an hour of the
+chain's clock in whole epochs, `⌊3600 / (SLOTS_PER_EPOCH · SECONDS_PER_SLOT)⌋`. Gnosis Chain:
+16 slots of 5 s, `I = 45`. The interval holding epoch `E` starts at `⌊E / I⌋ · I`. The app's
+release names `I` (`funding.proof.interval`, default the chain's hour), so a release must
+follow a change of the publisher's interval; a reader with the old `I` steps back over the
+missing names and finds no record.
 
-Hourly, not every epoch, as the cost (*Volume*) is 45 times lower for figures that change
-by about 0.4 % of a day's price per hour; proposed, the owner's to settle.
+Hourly, the owner's decision of 2026-12-09, with the interval kept configurable: 45 times
+cheaper than every epoch (*Volume*) for figures that change by some 4 % of a day's rent an
+hour. A top-up shows as verified with the next record, up to about an hour later.
 
 ## PostageStamp's storage
 
@@ -159,8 +165,16 @@ The owner's own nodes, no public RPC:
   (`bootstrap`, `updates`, `finality_update`; found in the 3.8.1 binary), but only with
   `--beacon.api=beacon,config` set, which the nuc's Gnosis Erigon does not have
   (2026-12-09): turning it on is a restart of the owner's node, the owner's to approve.
-  Caplin has no `historical_summaries` endpoint, hence `--lc1-no-summaries`. How far back
-  Caplin serves period updates is not yet known; the anchor may need to be recent.
+  Turned on with the owner's OK on 2026-12-09 (`~/erigon-data/erigon-gnosis.sh` on the nuc,
+  `--beacon.api=beacon,config --beacon.api.addr=127.0.0.1 --beacon.api.port=5657`).
+  Caplin has no `historical_summaries` endpoint, hence `--lc1-no-summaries`. It answers
+  `light_client/updates` in JSON whatever is asked for, which the publisher encodes to SSZ
+  itself (`src/lc1/json_ssz.rs`, checked byte for byte against Caplin's SSZ of the same
+  objects; the result is verified like any served object). After a restart it served no
+  update of a period before it (an empty list), and for the period before the current one
+  the current one's update (refused by the verifier: attested in the wrong period). So the
+  anchor is recent, the publisher goes forward from there, and a Caplin restart in the
+  middle of a period leaves that period's update to what it saw after the restart.
 
 ## Volume
 
@@ -177,10 +191,9 @@ uploaded later on it.
 
 ## Open points
 
-1. The interval (hourly, proposed above).
-2. Gloas: the light-client header then names the execution block's hash alone; the record's
+1. Gloas: the light-client header then names the execution block's hash alone; the record's
    header still proves the number and state root, so nothing changes here, but lc1's own
    Gloas points apply (docs/lc1.md, open point 3).
-3. The app: a second light client (chain 100) in the wasm module beside mainnet's, its
+2. The app: a second light client (chain 100) in the wasm module beside mainnet's, its
    anchor in the release, and the funding table's figures from the newest postage record
    instead of an RPC, with the RPC kept as an option the visitor turns on.

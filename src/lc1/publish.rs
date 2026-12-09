@@ -69,7 +69,8 @@ pub struct State {
     /// The last period summaries and bootstrap records were published for (without
     /// summaries, [`Publisher::without_summaries`], the bootstrap record alone).
     pub last_summaries: Option<u64>,
-    /// The last postage interval a postage record was published for (docs/lc1-postage.md).
+    /// The key of the last postage record published, the first epoch of its interval
+    /// (docs/lc1-postage.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_postage: Option<u64>,
 }
@@ -86,8 +87,9 @@ pub struct Publisher {
     stall: Option<String>,
     /// Whether summaries records are published ([`Self::without_summaries`]).
     summaries: bool,
-    /// The head proofs postage records are made from ([`Self::with_postage`]).
-    postage: Option<HeadProofs>,
+    /// The head proofs postage records are made from, and their interval in epochs
+    /// ([`Self::with_postage`]).
+    postage: Option<(HeadProofs, u64)>,
 }
 
 impl Publisher {
@@ -137,10 +139,10 @@ impl Publisher {
         self
     }
 
-    /// Also publishes a postage record each postage interval, from these head proofs
+    /// Also publishes a postage record every `interval` epochs, from these head proofs
     /// (docs/lc1-postage.md).
-    pub fn with_postage(mut self, proofs: HeadProofs) -> Self {
-        self.postage = Some(proofs);
+    pub fn with_postage(mut self, proofs: HeadProofs, interval: u64) -> Self {
+        self.postage = Some((proofs, interval.max(1)));
         self
     }
 
@@ -353,11 +355,12 @@ impl Publisher {
         update: &[u8],
         f: &Finality,
     ) -> Result<Option<Publication>> {
-        let Some(proofs) = &self.postage else {
+        let Some((proofs, interval)) = &self.postage else {
             return Ok(None);
         };
         let spec = self.spec().clone();
-        let h = e / spec.postage_interval();
+        // The record's key: the first epoch of `e`'s interval.
+        let h = e / interval * interval;
         if self.state.last_postage.is_some_and(|last| last >= h) {
             return Ok(None);
         }

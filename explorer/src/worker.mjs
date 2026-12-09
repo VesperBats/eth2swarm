@@ -9,7 +9,7 @@
 // `{type: 'freedom', …}` (freedom.mjs).
 
 import { load } from '../wasm/e2s.mjs';
-import { clock, checkSummaries, head, readObject, KIND, Missing } from '../wasm/lc1.mjs';
+import { clock, checkSummaries, head, postage, readObject, KIND, Missing } from '../wasm/lc1.mjs';
 import { absent, absentStatus } from './release.mjs';
 import { readSoc } from '../wasm/swarm.mjs';
 import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
@@ -93,12 +93,14 @@ function bootstrapSlot(ssz, period, slotsPerPeriod) {
   return null;
 }
 
-const state = { e2s: null, spec: null, config: null, source: null, store: null, cache: null, trust: null, readers: null, chain: null };
+const state = { e2s: null, spec: null, config: null, source: null, store: null, cache: null, trust: null, readers: null, chain: null, gnosis: null };
 
 // Every owner the release names, whose SOCs the cache keeps (cache.mjs).
 function owners(config) {
   const out = Object.values(config.owners);
   for (const list of Object.values(config.segments ?? {})) out.push(...list.map((g) => g.owner));
+  // The Gnosis light client's and postage records' publisher (docs/lc1-postage.md).
+  if (config.funding?.proof) out.push(config.funding.proof.owner);
   return out.filter(Boolean);
 }
 
@@ -207,6 +209,9 @@ function newTrust(anchor, sessionAnchor) {
     ? new Chain({ e2s: state.e2s, src: state.source, config: state.config, trust: state.trust, readers: state.readers })
     : null;
 }
+
+// Gnosis Chain, whose PostageStamp the postage records prove.
+const GNOSIS = 100;
 
 const ops = {
   async init({ config, node, shared }) {
@@ -349,6 +354,30 @@ const ops = {
   },
   setNode({ node }) {
     return setNode(node);
+  },
+
+  /**
+   * The release's batches as the newest postage record proves them (docs/lc1-postage.md):
+   * a light client of Gnosis Chain (chain 100) synced from the release's `funding.proof`
+   * anchor, kept for the worker's life, then lc1.mjs's `postage`. Throws when the release
+   * names none, or no record within reach verifies.
+   */
+  async postage() {
+    ready();
+    const funding = state.config.funding;
+    const p = funding?.proof;
+    if (!p) throw new Error('this release publishes no postage proofs');
+    if (!state.gnosis || state.gnosis.owner !== p.owner) {
+      state.gnosis?.dispose();
+      state.gnosis = new Trust(state.e2s, state.source, { chainId: GNOSIS, owner: p.owner, anchor: p.anchor, store: state.store });
+    }
+    const g = state.gnosis;
+    if (g.src !== state.source) g.setSource(state.source);
+    const now = Date.now() / 1000;
+    await g.refresh(now);
+    const r = await postage(state.e2s, state.source, g.synced, { chainId: GNOSIS, owner: p.owner, now, batches: funding.batches.map((b) => b.id), interval: p.interval });
+    if (!r) throw new Error('no postage record of the last hours verifies: the Gnosis publisher is behind');
+    return r;
   },
 
   /** The chain's clock now: `{slot, epoch, period}`. */

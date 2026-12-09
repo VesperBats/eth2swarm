@@ -13,7 +13,10 @@ import { Missing, readFile, readSoc } from './swarm.mjs';
 
 export { Missing };
 
-export const KIND = { update: 16, finality: 17, optimistic: 18, summaries: 19, bootstrap: 20 };
+export const KIND = { update: 16, finality: 17, optimistic: 18, summaries: 19, bootstrap: 20, postage: 31 };
+
+/** How many postage intervals `postage()` steps back from the clock's (docs/lc1-postage.md). */
+export const POSTAGE_LOOKBACK = 2;
 
 /** How many epochs the freshness step steps back over before calling the publisher behind. */
 export const FINALITY_LOOKBACK = 8;
@@ -213,6 +216,42 @@ export async function head(e2s, src, client, { chainId, owner, now }) {
       return client.checkOptimistic(s, t.slot, o);
     } catch (err) {
       if (err.name !== 'VerifyError') throw err;
+    }
+  }
+  return null;
+}
+
+/**
+ * The newest postage record that verifies (docs/lc1-postage.md, *What a reader does*): from
+ * the clock's interval of `interval` epochs (default: the chain's, an hour) back
+ * `POSTAGE_LOOKBACK` more, `postage:<e>` named by each interval's first epoch `e`, each checked on a light client restored
+ * from `synced.walked` (the state after the period walk; dropped afterwards). Returns the
+ * module's answer with `interval`, or `null` when none is within reach (the publisher is
+ * behind). `batches` are the ids (hex) the record must prove; one it does not prove, or a
+ * record that is not the owner's SOC, is thrown.
+ */
+export async function postage(e2s, src, synced, { chainId, owner, now, batches, interval = null }) {
+  const spec = e2s.chain(chainId);
+  const t = clock(spec, now);
+  const every = interval ?? spec.postageInterval;
+  if (!Number.isSafeInteger(every) || every < 1) throw new Error(`not a postage interval: ${interval}`);
+  const first = Math.floor(t.epoch / every);
+  for (let i = first; i >= 0 && i >= first - POSTAGE_LOOKBACK; i--) {
+    const h = i * every;
+    let object;
+    try {
+      object = await readObject(e2s, src, { chainId, owner }, KIND.postage, h);
+    } catch (err) {
+      if (err instanceof Missing) continue;
+      throw err;
+    }
+    const walked = e2s.restore(chainId, synced.walked);
+    try {
+      return { interval: h, ...walked.checkPostage(h, t.slot, object, batches) };
+    } catch (err) {
+      if (err.name !== 'VerifyError') throw err;
+    } finally {
+      walked.drop();
     }
   }
   return null;

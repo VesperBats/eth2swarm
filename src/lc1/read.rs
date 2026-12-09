@@ -126,6 +126,8 @@ pub struct CheckOptions {
     pub summaries: bool,
     /// Postage batches: the newest postage record is read and must prove each of them.
     pub postage: Vec<B256>,
+    /// Epochs between postage records; `None`, the chain's default (an hour).
+    pub postage_interval: Option<u64>,
 }
 
 impl Default for CheckOptions {
@@ -133,6 +135,7 @@ impl Default for CheckOptions {
         CheckOptions {
             summaries: true,
             postage: Vec::new(),
+            postage_interval: None,
         }
     }
 }
@@ -255,7 +258,10 @@ pub async fn check_with(
     walk.finalized_root = r;
 
     if !options.postage.is_empty() {
-        walk.postage = Some(postage(reader, spec, &walked, now_slot, &options.postage, log).await?);
+        let interval = options.postage_interval.unwrap_or(spec.postage_interval()).max(1);
+        walk.postage = Some(
+            postage(reader, spec, &walked, now_slot, interval, &options.postage, log).await?,
+        );
     }
 
     let p = spec.period_of(h.slot);
@@ -306,8 +312,8 @@ pub async fn check_with(
     Ok(walk)
 }
 
-/// The newest postage record that verifies, from the clock's interval back
-/// [`POSTAGE_STEP_BACK`] more, each tried on a copy of `walked` (the store after the period
+/// The newest postage record that verifies, from the clock's interval (of `interval`
+/// epochs) back [`POSTAGE_STEP_BACK`] more, each tried on a copy of `walked` (the store after the period
 /// walk). One that is missing, attested too early, or wrong is skipped with its reason; a
 /// record that verifies but lacks a batch fails the check.
 async fn postage(
@@ -315,11 +321,12 @@ async fn postage(
     spec: &ChainSpec,
     walked: &Verifier,
     now_slot: u64,
+    interval: u64,
     batches: &[B256],
     log: &mut dyn FnMut(String),
 ) -> Result<(u64, Funding)> {
-    let now = spec.postage_interval_of(now_slot);
-    for h in (now.saturating_sub(POSTAGE_STEP_BACK)..=now).rev() {
+    let now = spec.epoch_of(now_slot) / interval;
+    for h in (now.saturating_sub(POSTAGE_STEP_BACK)..=now).rev().map(|i| i * interval) {
         let found = async {
             let (record, data) = reader.object(Kind::Postage, h).await?;
             let proof = StorageProof::decode(&data)?;

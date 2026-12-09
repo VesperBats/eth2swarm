@@ -2,6 +2,7 @@
 //! milestone M6.
 
 pub mod dataset;
+pub mod json_ssz;
 pub mod postage;
 pub mod publish;
 pub mod read;
