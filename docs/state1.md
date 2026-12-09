@@ -287,8 +287,8 @@ Since 2026-12-09 no node that feeds Swarm may be stopped (owner's rule), so the 
   block's hash: a resume by a binary that reads pages otherwise, or on a node whose block
   `S` changed, is refused. When every account is listed, the next run sorts them by key
   into the dump file `state1-build` reads: a step of its own. A finished dump whose dump
-  file is missing or cut is sorted again; an `--out` that holds another block's dump is
-  refused, not overwritten.
+  file is missing or cut is sorted again; an `--out` that holds another dump, or whose
+  state cannot be read, is refused, not overwritten.
 - **Memory and disk.** Listing: under 1 GB. Sorting: runs of 4 Mi accounts (570 MB). For
   mainnet's about 440 M accounts, `accounts.unsorted`, its runs and `accounts.sorted` are
   60 GB each, up to 180 GB at once, beside `storage.bin` and `code.bin`.

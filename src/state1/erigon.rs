@@ -467,6 +467,7 @@ pub async fn run(
                 out,
                 block,
                 sample_from.is_none().then_some(header.header.state_root),
+                false,
             )?;
             let s = ErigonState {
                 version: VERSION,
@@ -506,6 +507,13 @@ pub async fn run(
         if written {
             return Ok(state);
         }
+        ensure!(
+            state.version == VERSION,
+            "{} holds a dump read by version {} of this tool, and {} is missing or cut: start it again",
+            work.display(),
+            state.version,
+            out.display()
+        );
     }
     if state.next.is_some() {
         // A resume reads its page again from the start: what a stopped run spilled is waste.
@@ -762,23 +770,31 @@ fn base64_decode(s: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Sorts `accounts.unsorted` by key into the dump file `out` ([`super::dump`]'s format),
-/// with its state of `state_root`. Started over if a run of it stopped.
-/// Refuses an `out` whose state names another dump: another block, or a sample where a
-/// full dump is (or the other way round). An unreadable state is overwritten.
-fn refuse_another(out: &Path, block: u64, root: Option<B256>) -> Result<()> {
-    if let Some(d) = DumpState::load(out).ok().flatten() {
+/// Refuses an `out` whose state names another dump (another block, or a sample where a
+/// full dump is, or the other way round), a finished one unless `own` (this work
+/// directory's sort writes it again), or cannot be read.
+fn refuse_another(out: &Path, block: u64, root: Option<B256>, own: bool) -> Result<()> {
+    let d = DumpState::load(out).with_context(|| {
+        format!(
+            "{}'s state cannot be read; remove it or give another --out",
+            out.display()
+        )
+    })?;
+    if let Some(d) = d {
         ensure!(
-            d.block == block && d.root == root,
-            "{} holds another dump (block {}, root {:?}); give another --out",
+            d.block == block && d.root == root && (own || !d.done),
+            "{} holds another dump (block {}, root {:?}, done {}); give another --out",
             out.display(),
             d.block,
-            d.root
+            d.root,
+            d.done
         );
     }
     Ok(())
 }
 
+/// Sorts `accounts.unsorted` by key into the dump file `out` ([`super::dump`]'s format),
+/// with its state of `state_root`. Started over if a run of it stopped.
 fn sort_accounts(work: &Path, out: &Path, state: &ErigonState) -> Result<()> {
     if state.accounts == 0 {
         bail!("no account listed");
@@ -787,6 +803,7 @@ fn sort_accounts(work: &Path, out: &Path, state: &ErigonState) -> Result<()> {
         out,
         state.block,
         state.sample_from.is_none().then_some(state.state_root),
+        true,
     )?;
     let unsorted = work.join("accounts.unsorted");
     let mut r = BufReader::with_capacity(1 << 20, File::open(&unsorted)?).take(state.accounts_len);
