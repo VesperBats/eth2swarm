@@ -609,9 +609,8 @@ day.
   written in a second version), as addr1's "importing again" is.
 - **A purchase that fails:** the records that were to go on it are named by the next head
   and cannot be dropped. So logs1 then publishes nothing further, no head included, and the
-  session reports it at once as a failed job (`long-jobs.md`), unless the owner has named a
-  lower batch that takes them (`--lower-batch`). That behaviour belongs to the manager's
-  approved settings (*Decisions*, 7).
+  session reports it at once as a failed job (`long-jobs.md`); no lower batch takes them
+  instead (*Decisions*, 7).
 - **A stop for good:** the follower stops at a multiple of 2^16 blocks, after that anchor.
   The anchor names the last block; its lower slices last as long as their batches, which the
   owner tops up if the index is to stay readable, as for addr1.
@@ -792,10 +791,10 @@ In round trips to Swarm, a Bee node's retrieval of one or more chunks in paralle
 Put to the owner with a recommendation each, and answered in the project chat on 2026-12-09:
 decision 3 with (b), all others "as recommended".
 
-1. **Granularity (Option A):** one entry per block with roles, no count (E2). Recommended.
+1. **Granularity (Option A):** one entry per block with roles, no count (E2). Decided (2026-12-09, as recommended).
 2. **Updates (Options B, C):** a unit of one block, published at every finalized epoch, about
    16 chunks a block. That is the freshest a finalized index can be: an update per block
-   would cost about 9 chunks a block more and no reader would see it. Recommended.
+   would cost about 9 chunks a block more and no reader would see it. Decided (2026-12-09, as recommended).
 3. **Coverage. Decided by the owner on 2026-12-09: (b), index only what blocks1 holds.**
    When blocks1 reaches further back, logs1 follows it (*Extending the start back*): a
    blocks1 from genesis brings a logs1 from genesis. The options were: the index can be
@@ -812,24 +811,24 @@ decision 3 with (b), all others "as recommended".
    Recommended was (b) now, and (a) as its own decision once the cost of blocks1's history
    is put to the owner.
 4. **Transaction hashes:** returned only when the caller asks, by reading the body (about
-   18 chunks more per block at the tip). Recommended; the alternative is always reading it.
+   18 chunks more per block at the tip), not always. Decided (2026-12-09, as recommended).
 5. **Completeness:** ship hits verified per block, the counts, signed absence, and the bloom
    sweep as an opt-in "prove absence for this range" in the reader; commitments and validity
-   proofs later (completeness-proofs.md). Recommended. Whether Myotis answers `eth_getLogs`
+   proofs later (completeness-proofs.md). Decided (2026-12-09, as recommended). Whether Myotis answers `eth_getLogs`
    from logs1 only with the sweep on, and any change to its data-sources rule, is Myotis's
    owner's decision.
 6. **Bucket paths:** store each slice's bucket hashes as a file (about 32 bytes per bucket,
    under 1 % of the chunks) so that a later on-chain commitment or fraud proof can check a
    bucket against `buckets_root`. Slices are immutable, so adding it later means a new
-   namespace. Recommended: store them from the start.
+   namespace. Store them from the start: Decided (2026-12-09, as recommended).
 7. **Rolling batches for logs1:** once PR 130's exception is in `postage.md`, the manager's
    settings for the two groups (depth 20 and 19, lifetimes of about 9–12 and 14 days, label,
-   node, state directory), and its behaviour when a purchase fails. Decided: a failed
-   purchase makes logs1 stop publishing and the failure is reported (`long-jobs.md`), not
-   a fallback to a lower batch. The settings are proposed to the owner before the first live
-   run.
-8. **Spill threshold (Option D) and fingerprint (Option E):** 1024 bytes and 8 bytes
-   recommended, fixed when the builder has measured paging.
+   node, state directory), and its behaviour when a purchase fails. Decided (2026-12-09, as
+   recommended in the project chat that day): a failed purchase makes logs1 stop publishing
+   and the failure is reported (`long-jobs.md`), with no fallback to a lower batch. The
+   settings are proposed to the owner before the first live run.
+8. **Spill threshold (Option D) and fingerprint (Option E):** 1024 bytes and 8 bytes,
+   fixed when the builder has measured paging. Decided (2026-12-09, as recommended).
 
 ## Open points
 
@@ -841,4 +840,5 @@ decision 3 with (b), all others "as recommended".
 4. **The tip index** (Option F) and the follower's order between blocks1, tx1, addr1 and
    logs1 for the same epoch.
 5. **Bodies' share of blocks1 from genesis**: measured per era, not estimated from
-   address-index.md's sizes, before decision 3(a).
+   address-index.md's sizes, before blocks1's history (decision 3, option (a)) is put to the
+   owner as its own decision.
