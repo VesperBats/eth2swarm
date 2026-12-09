@@ -179,6 +179,11 @@ The owner's own nodes, no public RPC:
   the current one's update (refused by the verifier: attested in the wrong period). So the
   anchor is recent, the publisher goes forward from there, and a Caplin restart in the
   middle of a period leaves that period's update to what it saw after the restart.
+  Once the next period has begun, it answers `count=1` with the update of the period asked
+  for and that of the next one (2026-12-09, period 3852): the publisher keeps the first
+  `count` (`asked_for` in `src/lc1/source.rs`). When Caplin has the update of the period
+  asked for, it comes first; the verifier checks each update's period, as for the lone
+  next-period update after a restart.
 
 ## Anchor age
 

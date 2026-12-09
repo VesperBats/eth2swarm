@@ -159,24 +159,27 @@ impl BeaconApi {
             format!("/eth/v1/beacon/light_client/updates?start_period={start}&count={count}");
         let resp = self.get(&path, SSZ).await?;
         let json = !content_type(&resp).starts_with(SSZ);
-        // JSON is some 2.2 times the SSZ.
-        let cap = (OBJECT_MAX + 12) * count as usize * if json { 3 } else { 1 };
+        // JSON is some 2.2 times the SSZ; room for one update more than asked (`asked_for`).
+        let cap = (OBJECT_MAX + 12) * (count as usize + 1) * if json { 3 } else { 1 };
         let body = read_capped(resp, cap)
             .await
             .with_context(|| format!("GET {path}"))?;
         if json {
             // Caplin answers this route in JSON only (docs/lc1-postage.md, *Sources*).
-            let v: Value = serde_json::from_slice(&body)
+            let mut v: Value = serde_json::from_slice(&body)
                 .with_context(|| format!("GET {path}: not SSZ, nor JSON"))?;
-            let updates = super::json_ssz::updates(&v).with_context(|| format!("GET {path}"))?;
-            ensure!(
-                updates.len() as u64 <= count,
-                "{path}: {} updates for {count} periods",
-                updates.len()
-            );
-            return Ok(updates);
+            // Only the first `count` are encoded: one extra update never fails the answer.
+            let list = v
+                .as_array_mut()
+                .with_context(|| format!("GET {path}: the updates answer is not a list"))?;
+            let n = asked_for(list.len(), count).with_context(|| format!("GET {path}"))?;
+            list.truncate(n);
+            return super::json_ssz::updates(&v).with_context(|| format!("GET {path}"));
         }
-        split_updates(&body)
+        let mut updates = split_updates(&body)?;
+        let n = asked_for(updates.len(), count).with_context(|| format!("GET {path}"))?;
+        updates.truncate(n);
+        Ok(updates)
     }
 
     pub async fn finality_update(&self) -> Result<Vec<u8>> {
@@ -252,9 +255,97 @@ impl HttpStatus {
     }
 }
 
+/// How many of `served` updates to keep for the `count` periods asked for. Caplin answers
+/// one period more than asked once the next period has begun (2026-12-09, Gnosis Chain,
+/// period 3852: the updates of 3852 and 3853 for `count=1`), and leaves out a period it has
+/// no update of (after a restart, the next period's update alone). So when it has the
+/// update of the period asked for, it comes first; position alone does not say which period
+/// an update is of, which `Verifier::apply_update` checks where it is applied.
+fn asked_for(served: usize, count: u64) -> Result<usize> {
+    ensure!(
+        served as u64 <= count + 1,
+        "{served} updates for {count} periods"
+    );
+    if served as u64 > count {
+        tracing::debug!("{served} updates served for {count} periods: the last one dropped");
+    }
+    Ok(served.min(count as usize))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A beacon node answering the updates route with `body` as `content_type`.
+    async fn answering(content_type: &'static str, body: Vec<u8>) -> BeaconApi {
+        use axum::http::header;
+        use axum::response::IntoResponse;
+        let app = axum::Router::new().route(
+            "/eth/v1/beacon/light_client/updates",
+            axum::routing::get(move || {
+                let body = body.clone();
+                async move { ([(header::CONTENT_TYPE, content_type)], body).into_response() }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        BeaconApi::new(&url).unwrap()
+    }
+
+    /// The answer that stalled the Gnosis writer on 2026-12-09: Caplin's JSON with the
+    /// update asked for and one more, here one that does not even encode.
+    #[tokio::test]
+    async fn caplins_answer_with_the_next_period_too() {
+        let file = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/testdata/lc1/gnosis/update.json"
+        ))
+        .unwrap();
+        let fixture: Value = serde_json::from_slice(&file).unwrap();
+        let want = super::super::json_ssz::updates(&fixture).unwrap();
+        let mut list = fixture.as_array().unwrap().clone();
+        list.push(serde_json::json!({ "data": {} }));
+        let two = serde_json::to_vec(&list).unwrap();
+        let api = answering("application/json", two).await;
+        assert_eq!(api.updates(3852, 1).await.unwrap(), want);
+        list.push(serde_json::json!({ "data": {} }));
+        let three = serde_json::to_vec(&list).unwrap();
+        let api = answering("application/json", three).await;
+        let err = api.updates(3852, 1).await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("3 updates for 1 periods"),
+            "{err:#}"
+        );
+    }
+
+    /// The same in SSZ: two framed updates for `count=1`, the first kept.
+    #[tokio::test]
+    async fn an_ssz_answer_with_one_more_keeps_the_first() {
+        let frame = |u: &[u8]| {
+            let mut b = ((u.len() + 4) as u64).to_le_bytes().to_vec();
+            b.extend_from_slice(&[0; 4]);
+            b.extend_from_slice(u);
+            b
+        };
+        let (a, b) = (vec![1u8; 40], vec![2u8; 40]);
+        let mut body = frame(&a);
+        body.extend(frame(&b));
+        let api = answering("application/octet-stream", body).await;
+        let got = api.updates(3852, 1).await.unwrap();
+        assert_eq!(got, vec![a]);
+    }
+
+    #[test]
+    fn caplins_extra_period_is_dropped() {
+        assert_eq!(asked_for(1, 1).unwrap(), 1);
+        assert_eq!(asked_for(0, 1).unwrap(), 0);
+        // The update of the next period too: dropped.
+        assert_eq!(asked_for(2, 1).unwrap(), 1);
+        assert_eq!(asked_for(3, 2).unwrap(), 2);
+        // More than one extra is no such answer.
+        assert!(asked_for(3, 1).is_err());
+    }
 
     #[test]
     fn a_5xx_or_no_answer_is_transient() {
