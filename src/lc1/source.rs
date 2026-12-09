@@ -168,12 +168,19 @@ impl BeaconApi {
             // Caplin answers this route in JSON only (docs/lc1-postage.md, *Sources*).
             let v: Value = serde_json::from_slice(&body)
                 .with_context(|| format!("GET {path}: not SSZ, nor JSON"))?;
-            let updates = super::json_ssz::updates(&v).with_context(|| format!("GET {path}"))?;
-            ensure!(
-                updates.len() as u64 <= count,
-                "{path}: {} updates for {count} periods",
-                updates.len()
-            );
+            let mut updates =
+                super::json_ssz::updates(&v).with_context(|| format!("GET {path}"))?;
+            // Caplin can answer one more than asked, in period order: after a restart,
+            // `start_period=3852&count=1` on Gnosis (2026-12-09) gave the updates of 3852 and
+            // 3853. The first `count` are the periods asked for; the verifier refuses one
+            // attested in another period.
+            if updates.len() as u64 > count {
+                tracing::warn!(
+                    "{path}: {} updates for {count} periods, the first {count} taken",
+                    updates.len()
+                );
+                updates.truncate(count as usize);
+            }
             return Ok(updates);
         }
         split_updates(&body)
