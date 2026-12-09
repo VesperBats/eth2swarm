@@ -225,15 +225,15 @@ mainnet run use 0 (owner's decision 6 of the [explorer plan](explorer-follower-p
 2026-12-05): the mainnet base is at block 26,573,507, the block zbox's geth had finalized
 when the dump ran ([mainnet-run.md](mainnet-run.md)). The generation length for a dataset
 that follows the chain is **open**: state1-versions.md (2026-12-07) recommends 2^18 blocks
-(about 36 days) and its `VersionRecord` allows 16, 18 or 20. A later run of the same
-model as `scripts/state1-cost.py` over generation lengths 2^13 to 2^20 (2026-12-09, at that
-day's postage price, one day of slack, per 30 days, where state1-versions.md gives xBZZ
-per 14 days at the price of 2026-12-07; the sweep is not in the repository) found 2^17
-(about 18 days) cheapest for accounts only, about 345 xBZZ a month, with 2^16 and 2^18
-within about 4 % of it and 2^20 about 16 % above. That run postdates
-state1-versions.md's recommendation, whose own table already lists 2^16 at 167 xBZZ per
-14 days against 169 for 2^18; a sweep option in the script would make it reproducible. The
-owner has not decided. A length other than 0, 16 or 20 also needs the reader's check widened.
+(about 36 days) and its `VersionRecord` allows 16, 18 or 20. A later run of
+`scripts/state1-cost.py --generation-bits 13,14,15,16,17,18,19,20 --price 212020
+--upload-rate 130` (2026-12-09: that day's postage price from the nuc's Bee, one day of
+slack; per 30 days, where state1-versions.md quotes xBZZ per 14 days at the price of
+2026-12-07) found 2^17 (about 18 days) cheapest for accounts only, about 345 xBZZ a month
+with a new batch at most daily, with 2^16 and 2^18 within about 4 % of it and 2^20 about
+16 % above. That run postdates state1-versions.md's recommendation, whose own table
+already lists 2^16 at 167 xBZZ per 14 days against 169 for 2^18. The owner has not
+decided. A length other than 0, 16 or 20 also needs the reader's check widened.
 
 *Planned:* the next generation's base is to be produced by the top merge of the slices
 (below), not by a second state dump. Until slices exist, every base comes from a dump.

@@ -328,7 +328,16 @@ def main():
     ap.add_argument("--two-batches", action="store_true",
                     help="let a base or large slice span two batches (the sink stamping "
                     "each chunk on the first with room in its bucket; not built)")
+    ap.add_argument("--generation-bits", default="20,18,16",
+                    help="comma-separated generation lengths, as powers of two (13 to 24), "
+                    "for the accounts-only scenarios")
     args = ap.parse_args()
+    try:
+        gens = [int(g) for g in args.generation_bits.split(",")]
+    except ValueError:
+        ap.error("--generation-bits takes integers separated by commas")
+    if not gens or any(not 13 <= g <= 24 for g in gens):
+        ap.error("--generation-bits must be 13 to 24")
     if not all(map(math.isfinite, (args.grace_days, args.upload_rate, args.price))) or \
             args.grace_days < 0 or args.upload_rate <= 0 or args.price <= 0:
         ap.error("--grace-days must be 0 or more, --upload-rate and --price above 0")
@@ -351,7 +360,7 @@ def main():
           f"  {per_day_uploaded(20, 20):12.4g}  {acct.top_need():8.2f} (top slice)")
     print()
     cases = []
-    for gen in (20, 18, 16):
+    for gen in gens:
         for mf in (1, 7):
             cases.append(scenario(f"accounts, 2^{gen}, new batch >= {mf} d", gen, False,
                                   BASE_ACCOUNTS, mf, p))
