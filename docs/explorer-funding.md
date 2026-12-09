@@ -59,6 +59,17 @@ verified.
   page suggests disconnecting after a top-up. Not tested with a real wallet on chain yet,
   nor in Freedom Browser: the first real top-up is the owner's to make
   (`.claude/agent/postage.md`, rule 3), never a session's.
+- **Phones** (2026-12-09, the owner's report): a phone's Chrome, Firefox or Safari has no
+  wallet extension; a mobile wallet answers only inside its own app's browser. With no
+  wallet found the page says so and links `https://link.metamask.io/dapp/<host><path>`,
+  MetaMask's deeplink into its in-app browser (`metamaskLink`; only over https, without
+  the route, followed only on a tap). On a phone or tablet (`isMobile`: client hints, the
+  user agent, an iPad's touch points) that advice comes first; elsewhere, a tablet asking
+  for the desktop site included, after the desktop one. In Freedom Browser with no wallet
+  provider the page names Freedom's own setting instead (its origin is no address for
+  another app). Tried in an
+  emulated Pixel 7 only, not on a real phone. WalletConnect, for Punicus and other wallet
+  apps, waits for the owner's decisions (relay, project ID, where reads go).
 
 ## Decisions
 

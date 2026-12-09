@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { shownAsData } from '../src/format.mjs';
-import { findWallets, connect, topUp, topUpAmount, topUpFailure, walletChanged, waitForBlock, ask, disconnect, Sent, GNOSIS_CHAIN } from '../src/wallet.mjs';
+import { findWallets, isMobile, metamaskLink, connect, topUp, topUpAmount, topUpFailure, walletChanged, waitForBlock, ask, disconnect, Sent, GNOSIS_CHAIN } from '../src/wallet.mjs';
 import { POSTAGE, DAY_BLOCKS } from '../src/funding.mjs';
 
 const TOKEN = '0xdbf3ea6f5bee45c02255b2c26a16f300502f68da';
@@ -676,4 +676,20 @@ test('a wallet that answers no transaction hash: Sent, nothing polled', async ()
   w.provider.request = async (a) => (a.method === 'eth_sendTransaction' ? { id: 'x'.repeat(500) } : req(a));
   await assert.rejects(topUp(w.provider, { contract: POSTAGE, account: ACCOUNT, id: ID, perChunk, total, depth: 16, price: 1000n }, { sleep: async () => {} }), (e) => e.name === 'Sent' && e.hash === null && /no transaction hash/.test(e.message));
   assert.ok(!w.log.includes('eth_getTransactionReceipt'));
+});
+
+test('the MetaMask app link and the phone check', () => {
+  assert.equal(metamaskLink({ protocol: 'https:', host: 'ethonswarm.eth.limo', pathname: '/', hash: '#/settings' }), 'https://link.metamask.io/dapp/ethonswarm.eth.limo/');
+  assert.equal(metamaskLink({ protocol: 'https:', host: 'example.org:8443', pathname: '/explorer/' }), 'https://link.metamask.io/dapp/example.org:8443/explorer/');
+  assert.equal(metamaskLink({ protocol: 'http:', host: '127.0.0.1:8080', pathname: '/' }), null, 'not over plain http');
+  assert.equal(metamaskLink(undefined), null);
+  assert.equal(isMobile({ userAgentData: { mobile: true }, userAgent: 'X11; Linux' }), true, 'client hints mobile: true counts');
+  assert.equal(isMobile({ userAgentData: { mobile: false }, userAgent: 'Mozilla/5.0 (Linux; Android 14; SM-X710)' }), true, 'an Android tablet');
+  assert.equal(isMobile({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', maxTouchPoints: 5 }), true, 'an iPad');
+  assert.equal(isMobile({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', maxTouchPoints: 0 }), false, 'a Mac');
+  assert.equal(isMobile({ userAgentData: { mobile: false }, userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }), false);
+  assert.equal(isMobile({ userAgent: 'Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0' }), true);
+  assert.equal(isMobile({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X)' }), true);
+  assert.equal(isMobile({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }), false);
+  assert.equal(isMobile(undefined), false);
 });

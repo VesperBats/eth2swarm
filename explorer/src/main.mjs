@@ -15,7 +15,7 @@ import { h, clear, labelCells } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
-import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
+import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH, shownAsData } from './format.mjs';
 
 const app = {
@@ -709,7 +709,27 @@ async function connectWallet() {
     return void drawFunding();
   }
   if (!found.length) {
-    f.walletMsg.textContent = 'No browser wallet found on this page: install MetaMask or Rabby, or open the explorer in Freedom Browser with its wallet on.';
+    // A phone's browser has no wallet extension: the wallet app's own browser has one.
+    // Freedom's origin (a virtual one on Android) is no address for another app: there
+    // its own wallet is the way. (A Freedom whose wallet is off but whose provider is
+    // there is found, and its connect fails with Freedom's own error.)
+    f.walletMsg.textContent = '';
+    if (isFreedom(window.swarm)) {
+      f.walletMsg.textContent = 'No wallet in Freedom Browser: turn it on in Settings → Advanced → Enable Identity & Wallet, then Connect a wallet again.';
+      return;
+    }
+    const mm = metamaskLink(location);
+    const openIn = (open, attrs = {}) => (mm ? [h('a', { href: mm, ...attrs }, `${open} the explorer in the MetaMask app`), ', then Settings and Connect a wallet there (choose an RPC or node of your own there again)']
+      : [`${open} the explorer in your wallet app's browser`]);
+    // A phone or tablet that asks for the desktop site looks like a desktop
+    // (isMobile): there the desktop advice comes first, and the app's after it, in a new
+    // tab (on a desktop the link leads to MetaMask's download page, not away from here).
+    if (isMobile(navigator)) {
+      f.walletMsg.append('No wallet in this browser: on a phone or tablet, a wallet works inside its own app. ',
+        ...openIn('Open'), '; or open it in Freedom Browser with its wallet on.');
+    } else {
+      f.walletMsg.append('No browser wallet found on this page: install MetaMask or Rabby, or open the explorer in Freedom Browser with its wallet on. On a phone or tablet, ', ...openIn('open', { target: '_blank', rel: 'noopener' }), '.');
+    }
     return;
   }
   if (found.length > 1) {
