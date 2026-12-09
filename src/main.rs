@@ -873,10 +873,10 @@ async fn main() -> Result<()> {
                 s.contracts,
                 s.slots,
                 s.codes,
-                if s.done {
-                    String::new()
-                } else {
-                    format!("; run again to go on from {:?}", s.next)
+                match (s.done, s.next) {
+                    (true, _) => String::new(),
+                    (false, Some(a)) => format!("; run again to go on from {a}"),
+                    (false, None) => "; run again to sort them".to_string(),
                 }
             );
         }
