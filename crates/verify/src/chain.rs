@@ -153,6 +153,12 @@ impl ChainSpec {
         slot / self.slots_per_period()
     }
 
+    /// The default epochs between two postage records (docs/lc1-postage.md): an hour of the
+    /// chain's clock, rounded down, at least one epoch. Gnosis Chain: 45 epochs of 80 s.
+    pub fn postage_interval(&self) -> u64 {
+        (3600 / (self.slots_per_epoch * self.seconds_per_slot).max(1)).max(1)
+    }
+
     /// Whether `slot` is in Gloas, whose summaries records are not specified yet.
     pub fn is_gloas(&self, slot: u64) -> bool {
         self.gloas_epoch

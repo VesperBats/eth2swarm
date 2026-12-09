@@ -217,6 +217,23 @@ export class LightClient {
     );
   }
 
+  /**
+   * Checks `postage:<epoch>`'s object (`interval`: that epoch) at the clock slot `nowSlot` and reads PostageStamp's
+   * figures for `ids` (batch ids, hex), docs/lc1-postage.md: the finality fields, the proven
+   * block's `blockNumber` and `timestamp`, `paused`, `lastPrice`, `totalOutPayment` and
+   * `batches` (`{id, owner, depth, immutable, normalisedBalance, remaining}`, balances as
+   * decimal strings). Applies the finality update inside if it is newer.
+   */
+  checkPostage(interval, nowSlot, object, ids) {
+    const joined = new Uint8Array(32 * ids.length);
+    ids.forEach((id, i) => joined.set(bytes(id, 32), 32 * i));
+    return this.e2s._json(
+      this.e2s._lc([bytes(object), joined], (p, n, q, m) =>
+        this.e2s.x.lc_check_postage(this.h, BigInt(interval), BigInt(nowSlot), p, n, q, m),
+      ),
+    );
+  }
+
   /** Checks `summaries:<period>`'s object and applies the finality update inside. */
   checkSummaries(period, object) {
     return this.e2s._json(

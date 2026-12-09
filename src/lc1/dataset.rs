@@ -15,6 +15,7 @@ use alloy::primitives::{Address, B256};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use super::postage::HeadProofs;
 use super::publish::{self, Publisher};
 use super::record::{Kind, identifier};
 use super::source::BeaconApi;
@@ -22,6 +23,7 @@ use crate::follow::{Block, BoxFuture, Dataset, NotPutBack, OpenDataset, Prepared
 use crate::sink::{Object, Sink};
 use crate::swarm::bee::Bee;
 use crate::swarm::soc::soc_address;
+use ethswarm_verify::lc1::postage::POSTAGE_STAMP;
 
 /// What the follower saves for lc1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,12 +33,34 @@ struct Saved {
     next_block: u64,
     /// The block root the store was started from.
     anchor: B256,
+    /// Whether summaries records are published (docs/lc1-postage.md): fixed for the
+    /// window. States written before the option have them.
+    #[serde(default = "yes")]
+    summaries: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// How lc1 runs beyond docs/lc1.md (docs/lc1-postage.md).
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// `--lc1-no-summaries`: no summaries records (a beacon node without Lodestar's
+    /// endpoint); bootstrap records still go out.
+    pub no_summaries: bool,
+    /// `--lc1-postage`: the postage batches whose PostageStamp slots a postage record
+    /// proves, from --rpc's head proofs. Empty: no postage records.
+    pub postage: Vec<B256>,
+    /// `--lc1-postage-interval`: epochs between postage records; `None`, an hour.
+    pub postage_interval: Option<u64>,
 }
 
 pub struct Lc1 {
     publisher: Publisher,
     next_block: u64,
     anchor: B256,
+    summaries: bool,
     /// The clock slot of the last step: lc1 steps at most once a slot.
     last_step: Option<u64>,
     /// The last step published period updates and more are due: the next one may come
@@ -51,7 +75,11 @@ impl Lc1 {
     /// Opens lc1 on the follower's beacon node (`--beacon`; Lodestar, for the summaries).
     /// `anchor`, on a first run: the trusted finalized block the light-client store starts
     /// from, whose period is the first one with a published update.
-    pub async fn open<P>(o: OpenDataset<'_, P>, anchor: Option<B256>) -> Result<Self> {
+    pub async fn open<P: alloy::providers::Provider + Clone + 'static>(
+        o: OpenDataset<'_, P>,
+        anchor: Option<B256>,
+        options: &Options,
+    ) -> Result<Self> {
         let beacon = o
             .beacon
             .context("lc1 needs --beacon <beacon node URL> (Lodestar)")?
@@ -65,11 +93,39 @@ impl Lc1 {
             spec.chain_id,
             o.chain_id
         );
+        let postage = if options.postage.is_empty() {
+            None
+        } else {
+            ensure!(
+                o.chain_id == 100,
+                "--lc1-postage proves PostageStamp on Gnosis Chain (100), the follower is on \
+                 chain {}",
+                o.chain_id
+            );
+            Some(
+                HeadProofs::start(o.provider.clone(), POSTAGE_STAMP, options.postage.clone())
+                    .await?,
+            )
+        };
+        let interval = options.postage_interval.unwrap_or(spec.postage_interval());
+        ensure!(
+            interval > 0,
+            "--lc1-postage-interval must be at least one epoch"
+        );
+        let configure = |p: Publisher, summaries: bool| {
+            let p = if summaries { p } else { p.without_summaries() };
+            match postage.clone() {
+                Some(proofs) => p.with_postage(proofs, interval),
+                None => p,
+            }
+        };
         match o.saved {
             None | Some(serde_json::Value::Null) => {
                 let anchor =
                     anchor.context("lc1's first run needs --lc1-anchor <finalized block root>")?;
-                let publisher = Publisher::start(api()?, &spec, anchor).await?;
+                let summaries = !options.no_summaries;
+                let publisher =
+                    configure(Publisher::start(api()?, &spec, anchor).await?, summaries);
                 if let Some(bee) = o.bee {
                     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
                     let first = publisher.state().next_update;
@@ -80,6 +136,7 @@ impl Lc1 {
                     publisher,
                     next_block: o.from,
                     anchor,
+                    summaries,
                     last_step: None,
                     backfilling: false,
                     stall: None,
@@ -94,10 +151,24 @@ impl Lc1 {
                      started dataset keeps its anchor",
                     saved.anchor
                 );
+                ensure!(
+                    saved.summaries || options.no_summaries,
+                    "lc1 was started without summaries records; a resumed run keeps that, so \
+                     it needs --lc1-no-summaries again"
+                );
+                ensure!(
+                    !saved.summaries || !options.no_summaries,
+                    "lc1 was started with summaries records; --lc1-no-summaries cannot turn \
+                     them off in a started window"
+                );
                 Ok(Lc1 {
-                    publisher: Publisher::resume(api()?, &spec, saved.publisher)?,
+                    publisher: configure(
+                        Publisher::resume(api()?, &spec, saved.publisher)?,
+                        saved.summaries,
+                    ),
                     next_block: saved.next_block,
                     anchor: saved.anchor,
+                    summaries: saved.summaries,
                     last_step: None,
                     backfilling: false,
                     stall: None,
@@ -185,12 +256,15 @@ async fn refuse_published(
     );
     // Summaries come with the period finality reaches, which lags the clock: an anchor's
     // own, and the newest three.
-    looked_for.push((Kind::Summaries, first));
-    looked_for.extend(
-        (due.saturating_sub(2)..=due)
-            .filter(|&p| p != first)
-            .map(|p| (Kind::Summaries, p)),
-    );
+    // A run without summaries publishes the bootstrap records alone: looked for alike.
+    for kind in [Kind::Summaries, Kind::Bootstrap] {
+        looked_for.push((kind, first));
+        looked_for.extend(
+            (due.saturating_sub(2)..=due)
+                .filter(|&p| p != first)
+                .map(|p| (kind, p)),
+        );
+    }
     let bee = bee.clone().with_retries(2);
     for (kind, p) in looked_for {
         let label = format!("{}:{p}", kind.label());
@@ -256,6 +330,7 @@ impl Dataset for Lc1 {
             publisher: self.publisher.state().clone(),
             next_block: self.next_block,
             anchor: self.anchor,
+            summaries: self.summaries,
         })
         .expect("lc1's state serializes")
     }

@@ -10,6 +10,8 @@ use super::verify::Verifier;
 use crate::swarm::bee::Bee;
 use crate::swarm::file::read_leaves;
 use crate::swarm::soc::{self, soc_address};
+use ethswarm_verify::lc1::postage::StorageProof;
+use ethswarm_verify::lc1::postage::stamp::{self, Funding};
 
 /// How many epochs a reader steps back from the clock for a finality record.
 pub const FINALITY_STEP_BACK: u64 = 8;
@@ -111,7 +113,35 @@ pub struct Walk {
     /// `block_summary_root` of every verified `historical_summaries` entry, from Capella's
     /// period on: what blocks1's period records are checked against.
     pub block_summary_roots: Vec<B256>,
+    /// The newest postage record that verified, with what it proves
+    /// ([`CheckOptions::postage`]).
+    pub postage: Option<(u64, Funding)>,
 }
+
+/// What `lc1-check` looks for beyond docs/lc1.md (docs/lc1-postage.md).
+#[derive(Debug, Clone)]
+pub struct CheckOptions {
+    /// The publisher writes summaries records (not with `--lc1-no-summaries`): the
+    /// summaries of the finalized header's period are checked. Without them, its bootstrap.
+    pub summaries: bool,
+    /// Postage batches: the newest postage record is read and must prove each of them.
+    pub postage: Vec<B256>,
+    /// Epochs between postage records; `None`, the chain's default (an hour).
+    pub postage_interval: Option<u64>,
+}
+
+impl Default for CheckOptions {
+    fn default() -> Self {
+        CheckOptions {
+            summaries: true,
+            postage: Vec::new(),
+            postage_interval: None,
+        }
+    }
+}
+
+/// How many postage intervals a reader steps back from the clock's.
+pub const POSTAGE_STEP_BACK: u64 = 2;
 
 /// Walks from the anchor `(period, root)` to the newest finality record before the clock
 /// slot `now_slot`, then checks the summaries and bootstrap records of its finalized
@@ -121,6 +151,26 @@ pub async fn check(
     spec: &ChainSpec,
     anchor: (u64, B256),
     now_slot: u64,
+    log: &mut dyn FnMut(String),
+) -> Result<Walk> {
+    check_with(
+        reader,
+        spec,
+        anchor,
+        now_slot,
+        &CheckOptions::default(),
+        log,
+    )
+    .await
+}
+
+/// [`check`], and what `options` asks for.
+pub async fn check_with(
+    reader: &Reader,
+    spec: &ChainSpec,
+    anchor: (u64, B256),
+    now_slot: u64,
+    options: &CheckOptions,
     log: &mut dyn FnMut(String),
 ) -> Result<Walk> {
     let (a, root) = anchor;
@@ -207,10 +257,43 @@ pub async fn check(
     walk.finalized_slot = h.slot;
     walk.finalized_root = r;
 
+    if !options.postage.is_empty() {
+        let interval = options.postage_interval.unwrap_or(spec.postage_interval());
+        anyhow::ensure!(interval > 0, "a postage interval of 0 epochs");
+        walk.postage = Some(
+            postage(
+                reader,
+                spec,
+                &walked,
+                now_slot,
+                interval,
+                &options.postage,
+                log,
+            )
+            .await?,
+        );
+    }
+
+    let p = spec.period_of(h.slot);
+    if !options.summaries {
+        // Without summaries, the bootstrap of the finalized header's period stands alone:
+        // a publisher writes it before any finality record that reaches the period.
+        let (record, bootstrap) = reader.object(Kind::Bootstrap, p).await?;
+        let (root, slot) = walked
+            .bootstrap_of(p, &bootstrap)
+            .with_context(|| format!("bootstrap:{p}"))?;
+        check_fork(spec, &record, slot)?;
+        log(format!(
+            "bootstrap {p}: block {root} at slot {slot} (not proven without summaries: an \
+             anchor candidate to compare with a beacon node you trust)"
+        ));
+        walk.bootstrap_slot = Some(slot);
+        return Ok(walk);
+    }
+
     // The summaries of the finalized header's period: a publisher writes them before any
     // finality record that reaches it, so a missing or wrong one fails the check. A Gloas
     // state's summaries record is not specified yet, and a publisher writes none.
-    let p = spec.period_of(h.slot);
     if spec.is_gloas(h.slot) {
         log("summaries: none for a Gloas state yet".to_string());
         return Ok(walk);
@@ -237,6 +320,66 @@ pub async fn check(
     walk.bootstrap_slot = Some(slot);
     walk.block_summary_roots = proof.summaries.iter().map(|(b, _)| *b).collect();
     Ok(walk)
+}
+
+/// The newest postage record that verifies, from the clock's interval (of `interval`
+/// epochs) back [`POSTAGE_STEP_BACK`] more, each tried on a copy of `walked` (the store after the period
+/// walk). One that is missing, attested too early, or wrong is skipped with its reason; a
+/// record that verifies but lacks a batch fails the check.
+async fn postage(
+    reader: &Reader,
+    spec: &ChainSpec,
+    walked: &Verifier,
+    now_slot: u64,
+    interval: u64,
+    batches: &[B256],
+    log: &mut dyn FnMut(String),
+) -> Result<(u64, Funding)> {
+    let now = spec.epoch_of(now_slot) / interval;
+    for h in (now.saturating_sub(POSTAGE_STEP_BACK)..=now)
+        .rev()
+        .map(|i| i * interval)
+    {
+        let found = async {
+            let (record, data) = reader.object(Kind::Postage, h).await?;
+            let proof = StorageProof::decode(&data)?;
+            let mut trial = Verifier::restore(spec, &walked.save())?;
+            let (f, proven) = trial.check_postage(h, now_slot, &proof)?;
+            check_fork(spec, &record, f.attested_slot)?;
+            anyhow::Ok(proven)
+        };
+        match found.await {
+            Ok(proven) => {
+                let funding =
+                    stamp::funding(&proven, batches).with_context(|| format!("postage:{h}"))?;
+                log(format!(
+                    "postage {h}: block {} ({}), price {}",
+                    proven.block_number, proven.block_hash, funding.last_price
+                ));
+                for b in &funding.batches {
+                    let days = if funding.last_price == 0 {
+                        f64::INFINITY
+                    } else {
+                        let blocks =
+                            b.remaining / alloy::primitives::U256::from(funding.last_price);
+                        blocks.saturating_to::<u64>() as f64 * 5.0 / 86_400.0
+                    };
+                    log(format!(
+                        "  batch {}: depth {}, remaining {} per chunk, {days:.1} days",
+                        b.id, b.depth, b.remaining
+                    ));
+                }
+                return Ok((h, funding));
+            }
+            Err(err) => log(format!("postage {h}: skipped, {err:#}")),
+        }
+    }
+    bail!(
+        "no postage record verifies in the {} intervals up to postage:{}: the publisher is \
+         behind, or see the reasons above",
+        POSTAGE_STEP_BACK + 1,
+        now * interval
+    )
 }
 
 #[cfg(test)]

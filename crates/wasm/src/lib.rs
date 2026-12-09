@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use ethswarm_verify::alloy_primitives::{Address, B256, keccak256};
 use ethswarm_verify::chain::ChainSpec;
 use ethswarm_verify::file::{checked_chunk, descend, file_reference};
+use ethswarm_verify::lc1::postage::{StorageProof, stamp};
 use ethswarm_verify::lc1::record::{Kind, Object, Record, SummariesProof, identifier, object_max};
 use ethswarm_verify::lc1::verify::{Finality, Verifier};
 use ethswarm_verify::soc;
@@ -173,6 +174,7 @@ pub extern "C" fn e2s_chain(chain_id: u64) -> i32 {
             "slotsPerPeriod": s.slots_per_period(),
             "capellaPeriod": s.capella_period(),
             "weakSubjectivityPeriods": s.weak_subjectivity_periods(),
+            "postageInterval": s.postage_interval(),
         }))
     }))
 }
@@ -524,6 +526,77 @@ pub unsafe extern "C" fn lc_check_summaries(
             .summaries
             .iter()
             .map(|(block, _)| block.to_string())
+            .collect::<Vec<_>>()
+            .into();
+        json_out(j)
+    }))
+}
+
+/// Checks `postage:<interval>`'s object (docs/lc1-postage.md; `interval` the first epoch of
+/// its interval, the record's key) at the clock slot `now_slot`
+/// and applies the finality update inside if it is newer, then reads PostageStamp's
+/// figures for the batches `ids` (32 bytes each, concatenated). Refused unless the update
+/// is attested in the interval's first epoch or later and not after `now_slot`, and the
+/// trie proofs reach the state root of the block it finalizes. Returns JSON: the finality
+/// fields as [`lc_apply_finality`], the proven block's `timestamp`, `paused`, `lastPrice`,
+/// `totalOutPayment` (`currentTotalOutPayment()` at that block, decimal), and `batches`:
+/// `{id, owner, depth, immutable, normalisedBalance, remaining}` each, balances decimal
+/// strings, `owner` zero for a batch the contract removed. A batch of `ids` the record does
+/// not prove is left out of `batches` and listed in `unproven` (the publisher's list lags
+/// the caller's); the record itself still counts.
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lc_check_postage(
+    h: u32,
+    interval: u64,
+    now_slot: u64,
+    ptr: *const u8,
+    len: usize,
+    ids: *const u8,
+    ids_len: usize,
+) -> i32 {
+    // SAFETY: the caller's inputs.
+    let (bytes, ids) = unsafe { (input(ptr, len), input(ids, ids_len)) };
+    finish(with_client(h, |v| {
+        anyhow::ensure!(
+            ids.len().is_multiple_of(32),
+            "batch ids of {} bytes",
+            ids.len()
+        );
+        let ids: Vec<B256> = ids.chunks(32).map(B256::from_slice).collect();
+        let proof = StorageProof::decode(bytes)?;
+        let mut trial = Verifier::restore(v.spec(), &v.save())?;
+        let (f, proven) = trial.check_postage(interval, now_slot, &proof)?;
+        let (ids, unproven): (Vec<B256>, Vec<B256>) =
+            ids.into_iter().partition(|id| stamp::proves(&proven, id));
+        let funding = stamp::funding(&proven, &ids)?;
+        *v = trial;
+        let mut j = finality_json(&f);
+        j["blockNumber"] = proven.block_number.into();
+        j["timestamp"] = proven.timestamp.into();
+        j["paused"] = funding.paused.into();
+        j["lastPrice"] = funding.last_price.to_string().into();
+        j["totalOutPayment"] = funding.total_out_payment.to_string().into();
+        j["batches"] = funding
+            .batches
+            .iter()
+            .map(|b| {
+                json!({
+                    "id": b.id.to_string(),
+                    "owner": b.owner.to_string(),
+                    "depth": b.depth,
+                    "immutable": b.immutable,
+                    "normalisedBalance": b.normalised_balance.to_string(),
+                    "remaining": b.remaining.to_string(),
+                })
+            })
+            .collect::<Vec<_>>()
+            .into();
+        j["unproven"] = unproven
+            .iter()
+            .map(|id| id.to_string())
             .collect::<Vec<_>>()
             .into();
         json_out(j)

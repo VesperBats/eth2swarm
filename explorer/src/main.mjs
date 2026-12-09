@@ -2,7 +2,8 @@
 // routing, rendering, the settings panel, the data-node choice and, in Freedom Browser,
 // the `window.swarm` transport the worker's reads go through. It shows only what the
 // worker verified, but for the upload progress of a page that waits and the settings'
-// batch funding (read from Gnosis Chain, funding.mjs), both marked unverified.
+// batch funding when it is read through an RPC (funding.mjs), both marked unverified; read
+// from the release's postage records on Swarm, the funding is verified like the rest.
 
 import { parseConfig } from './config.mjs';
 import { parseRoute, parseAnchor, href, classifySearch } from './routes.mjs';
@@ -13,7 +14,7 @@ import { absent } from './release.mjs';
 import { h, clear } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
-import { readFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
+import { readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS } from './funding.mjs';
 import { findWallets, walletChanged, connect as connectAccount, tokenState, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH, shownAsData } from './format.mjs';
 
@@ -316,7 +317,7 @@ function renderFooter() {
     footer.append('Connecting…');
     return;
   }
-  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess${app.config?.funding ? ' and the batch funding in the settings, marked not verified' : ''}.`);
+  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess${app.config?.funding && (app.funding?.source ?? (app.config.funding.proof ? 'swarm' : 'rpc')) === 'rpc' ? ' and the batch funding in the settings, marked not verified' : ''}.`);
   if (app.node.kind === 'freedom') {
     footer.append(app.freedomConnected
       ? ` This site is connected in Freedom: ${budgetText(FREEDOM_BUDGET.connected)}.`
@@ -473,11 +474,15 @@ async function setAnchor(a, from) {
 }
 
 // The settings' batch funding section (funding.mjs): how long each postage batch of this
-// release is paid for, read from Gnosis Chain only once the visitor chose an RPC in
-// `rpcChoice`, their own or the release's public ones (no RPC is contacted unasked: the
-// owner, 2026-12-08), then again at most once in 10 minutes while the settings are open
-// in this session (`fundingDue`). `f.asked` is set there and nowhere else. One element, kept
-// across renders and filled in place, so a redraw neither reads again nor loses the answer.
+// release is paid for. A release that publishes postage proofs (`funding.proof`,
+// docs/lc1-postage.md) has them read from Swarm, like every other page, and verified in
+// the worker (`f.source` 'swarm', read as soon as the settings open). Otherwise, or when the
+// visitor asks for a newer figure, they are read from Gnosis Chain only once the visitor
+// chose an RPC in `rpcChoice`, their own or the release's public ones (no RPC is
+// contacted unasked: the owner, 2026-12-08). Then again at most once in 10 minutes while
+// the settings are open in this session (`fundingDue`). `f.asked` is set there (and, for
+// Swarm, here) and nowhere else. One element, kept across renders and filled in place, so a
+// redraw neither reads again nor loses the answer.
 function fundingSettings() {
   const funding = app.config?.funding;
   if (app.config?.fundingError) {
@@ -486,7 +491,10 @@ function fundingSettings() {
   }
   if (!funding) return [];
   const f = (app.funding ??= { el: h('section', { class: 'funding' }), asked: false, rpc: null, choosing: false, gen: 0, read: null, error: null, reading: false, tried: 0, walletMsg: h('span', { class: 'muted' }), busy: null, disconnecting: false, walletChanged: false,
-    rpcDraft: null, mined: null, wallet: null, open: null, days: null, topMsg: '', topErr: false });
+    rpcDraft: null, mined: null, wallet: null, open: null, days: null, topMsg: '', topErr: false,
+    source: funding.proof ? 'swarm' : 'rpc' });
+  // Swarm is the explorer's own source: reading there contacts nothing new.
+  if (f.source === 'swarm') f.asked = true;
   if (fundingDue(f, Date.now())) void refreshFunding();
   else drawFunding();
   return [f.el];
@@ -509,7 +517,9 @@ async function refreshFunding() {
   drawFunding();
   let fresh = null; // this read, once it succeeded and was not superseded
   try {
-    const read = await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) }, { origin: location.origin, latest: !!f.rpc, signal: stopper.signal });
+    const read = f.source === 'swarm'
+      ? provenFunding(await askx('postage', {}), app.config.funding)
+      : await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) }, { origin: location.origin, latest: !!f.rpc, signal: stopper.signal });
     if (gen === f.gen) f.read = fresh = read;
   } catch (e) {
     if (gen === f.gen) f.error = shownAsData(e?.message ?? e, 600);
@@ -549,6 +559,8 @@ function rpcChoice() {
     if (!f.wallet && f.walletMsg.querySelector('button')) f.walletMsg.textContent = '';
     f.asked = true;
     f.choosing = false;
+    f.source = 'rpc';
+    renderFooter(); // its note on the funding follows the source
     refreshFunding();
   };
   const publicHosts = app.config.funding.rpc.map((u) => new URL(u).host).join(', or if it fails ');
@@ -568,14 +580,17 @@ function drawFunding() {
   const out = [h('h2', {}, 'Batch funding')];
   out.push(h('p', {}, 'The data of this explorer stays on Swarm while its postage batches are paid for. Each batch pays rent every block; a batch that runs out is deleted, and its data with it. ',
     `Batches with less than ${LOW_DAYS} days left need a top-up soon, those with less than ${CRITICAL_DAYS} days urgently. `,
-    'They are read from Gnosis Chain through an RPC you choose; nothing is read until you do.'));
+    f.source === 'swarm'
+      ? 'They are proven from Gnosis Chain once an hour, published on Swarm and verified in this browser; an RPC you choose gives newer, unverified figures.'
+      : 'They are read from Gnosis Chain through an RPC you choose; nothing is read until you do.'));
   // Before the first read, on request, and after a read that failed (a dead RPC of their
   // own, a typo; an older table stays below it). Not during a top-up, whose progress stays.
   if (!f.busy && (!f.asked || f.choosing || f.error)) out.push(rpcChoice());
   if (f.reading && !f.read) {
-    out.push(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the batches from Gnosis Chain…'));
+    out.push(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }),
+      f.source === 'swarm' ? 'Verifying the batches from Swarm (a light client of Gnosis Chain)…' : 'Reading the batches from Gnosis Chain…'));
   } else if (f.read) {
-    const { rows, total } = fundingRows(f.read);
+    const { rows, total } = fundingRows(f.read, Date.now());
     const needy = rows.filter((r) => r.status === 'low' || r.status === 'critical');
     const gone = rows.filter((r) => r.status === 'expired');
     out.push(h('p', { class: needy.length || gone.length ? 'warn' : null },
@@ -601,9 +616,18 @@ function drawFunding() {
     out.push(h('p', {}, `Keeping every batch costs ${bzz(total)} a day at today's price (${f.read.price.toLocaleString('en')} PLUR per chunk and block). `,
       'The worst case assumes the price rises every round as fast as the contract allows (about +9.5 % a day); it has risen far slower so far. ',
       'A top-up adds time, not room: a batch that is full needs the owner to grow it.'));
-    out.push(h('p', { class: 'muted' }, `Read ${new Date(f.read.at).toLocaleTimeString()} from Swarm's postage contract on Gnosis Chain through ${new URL(f.read.rpc).host}. `,
-      h('strong', {}, 'Not verified: '), 'these numbers come from that RPC, which the light client cannot check, so it could report them wrong. ', refresh(), ' ',
-      h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep this RPC' : 'Use another RPC')));
+    if (f.read.proven) {
+      const ago = Math.max(0, Math.round((Date.now() - f.read.at) / 60000));
+      out.push(h('p', { class: 'muted' }, h('strong', {}, 'Verified: '),
+        `Swarm's postage contract as of Gnosis block ${f.read.block.toLocaleString('en')} (${new Date(f.read.at).toLocaleTimeString()}, ${ago} min ago), proven against a header finalized by Gnosis Chain's sync committee. A top-up shows in the next hourly proof. `,
+        refresh(), ' ',
+        h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep the proof' : 'Read newer figures through an RPC')));
+    } else {
+      out.push(h('p', { class: 'muted' }, `Read ${new Date(f.read.at).toLocaleTimeString()} from Swarm's postage contract on Gnosis Chain through ${new URL(f.read.rpc).host}. `,
+        h('strong', {}, 'Not verified: '), 'these numbers come from that RPC, which the light client cannot check, so it could report them wrong. ', refresh(), ' ',
+        h('button', { onclick: () => { f.choosing = !f.choosing; drawFunding(); }, disabled: f.reading || !!f.busy }, f.choosing ? 'Keep this RPC' : 'Use another RPC'),
+        app.config.funding.proof ? [' ', h('button', { onclick: () => { f.source = 'swarm'; f.read = null; f.choosing = false; renderFooter(); refreshFunding(); }, disabled: f.reading || !!f.busy }, 'Back to the verified proof')] : null));
+    }
   }
   // With no table shown (a read running, or one that failed): a connected wallet keeps its
   // line, and "Disconnect", which needs no RPC. With none, only what the line says stays (a
@@ -797,6 +821,7 @@ function topUpRow(r) {
     let mined; // the top-up's block, once it is in one (null: the receipt named none)
     let done = null; // this top-up's message, while no later one replaced it
     let reread = false; // the top-up may be out, or the read is out of date (else no read)
+    const proven = f.source === 'swarm'; // the table is a verified postage record's
     f.topErr = false;
     f.topMsg = '';
     f.busy = 'Starting…';
@@ -812,11 +837,22 @@ function topUpRow(r) {
       drawFunding();
       if (block !== null) await waitForBlock(f.wallet.provider, block);
       f.topMsg = done = `Done: ${r.dataset} topped up by ${bzz(total)} (transaction ${short(hash, 4)}). Thank you! ${DISCONNECT_HINT}`;
+      // The verified table shows it only with a later hourly proof: no read to wait for.
+      if (proven) {
+        f.topMsg = done += ' The verified table shows it with the next hourly proof, or now through an RPC.';
+      }
     } catch (e) {
       // `stale`: the batch or the price moved since the read, which is read again for the next try.
       reread = mined !== undefined || (e?.name === 'Sent' && e.what === 'the top-up') || e?.stale === true;
       f.topErr = true;
       f.topMsg = topUpFailure(e);
+      // A verified read is the newest postage record, up to some hours old: reading it
+      // again gives the same figures, so the visitor is sent to an RPC instead.
+      if (e?.stale === true && proven) {
+        reread = mined !== undefined;
+        const moved = String(e.message).split(':')[0];
+        f.topMsg = `${topUpFailure(Object.assign(new Error(moved), { approved: e.approved, allowance: e.allowance }))} The verified figures are from Gnosis block ${f.read.block}, an hourly proof: read newer figures through an RPC to top up now.`;
+      }
     } finally {
       f.busy = null;
       if (f.walletChanged) {
@@ -828,12 +864,12 @@ function topUpRow(r) {
       // one at once (its generation is raised before its first await), so no older read
       // decides the hint; later reads may change it (refreshFunding); a disconnect
       // meanwhile cuts both alike (dropDisconnectHint).
-      if (done !== null) f.mined = { block: mined, msg: f.topMsg }; // see refreshFunding
+      if (done !== null && !proven) f.mined = { block: mined, msg: f.topMsg }; // see refreshFunding
       // The read also after a failure once the top-up may be out: a replaced transaction may
       // have gone through. A try that sent no top-up (a failed check, a cancel, a failed
       // dry run) changed no batch, and asks the RPC nothing more, unless the check found the
       // read out of date.
-      const read = done !== null || reread ? refreshFunding() : null;
+      const read = (done !== null && !proven) || reread ? refreshFunding() : null;
       await walletBalance();
       drawFunding();
       await read;
