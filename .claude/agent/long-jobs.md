@@ -10,7 +10,7 @@ second, different version of anything already written. Work that would take long
 A follower that runs until it is stopped is not a job; its catch-up is.
 
 A session starts and resumes jobs without asking the owner. A resume is never blocked
-waiting for the owner: an upload resumes on the batches the owner named for it, without
-asking again (`postage.md` still governs choosing and buying batches for a new upload).
+waiting for the owner: an upload resumes on the batches the owner named for it (or on
+those its rolling-batch manager buys, `postage.md` rule 3), without asking again (`postage.md` still governs choosing and buying batches for a new upload).
 When a job fails, the session tells the owner at once: which job, where it stopped, and
 the error.

@@ -85,11 +85,14 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
    - **Exception: rolling batches (owner's decision, 2026-12-09).** A job's rolling-batch
      manager may buy a batch by itself through that job's Bee node when the owner approved
      the job's rolling settings (depth, lifetime, label) in a conversation, and each batch is
-     immutable, at most depth 20 and at most 14 days. Its budget is the node wallet: it buys
-     while the wallet holds the price, and warns in its log once the wallet holds less than
-     ten more purchases. Every batch it buys is logged with ID, depth, amount and time in the
-     job's state directory, and the work item's PR or issue names that log. It never tops up
-     or dilutes.
+     immutable, at most depth 20 and at most 14 days at the price of its purchase. Its budget
+     is the node wallet: it buys while the wallet holds the price, and warns in its log once
+     the wallet holds less than ten more purchases. Every batch it buys is logged with ID,
+     depth, amount and time in the job's state directory, and the work item's PR or issue
+     names that log and the approved settings with their date. Rules 2 and 4 do not apply to
+     the batches it buys: their depth and lifetime are the approved settings, and a restart
+     of the job, in any conversation, goes on with its manager and that log without asking.
+     It never tops up or dilutes.
 4. **An answer covers what it names.** It covers the batches it names for that index in
    that work item: uploads in this conversation, further units of the same index in it,
    and every resume of those uploads, in any conversation.

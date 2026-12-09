@@ -103,13 +103,13 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   plan` once it exists, until then max(21, ⌈log₂(stamped chunks)⌉ + 2)), its
   lifetime and why, its cost and its label. Immutable, and serving one index
   only.
-- **Never buy, top up or dilute a batch yourself**: give the owner the command,
+- **Never buy, top up or dilute a batch yourself** (one exception: a job's rolling-batch
+  manager, `postage.md` rule 3): give the owner the command,
   with the immutable flag named. Record every batch ID an index uses, with its role
   (permanent or lower) and the uploads it serves (export or `--state` directory, or
   `import`'s imported chain ID, SOC owner address, `--epoch-size` and `--epochs`,
   and node; never a key or a URL with credentials), in the work item's PR
-  description or issue body (one exception: a job's rolling-batch manager,
-  `postage.md` rule 3).
+  description or issue body.
 - **An answer covers what it names**: those batches for that index in that work
   item, in this conversation (further units of the index included), and every resume
   of those uploads in any conversation, on the batches recorded in the PR description
@@ -129,7 +129,8 @@ already written. Work that would take longer than 8 hours is split into steps of
 hours, and the job finds its next step by itself. A follower that runs until it is
 stopped is not a job; its catch-up is. A session starts and resumes jobs without asking
 the owner. A resume is never blocked waiting for the owner: an upload resumes on the
-batches the owner named for it, without asking again (`postage.md` still governs choosing
+batches the owner named for it (or on those its rolling-batch manager buys, `postage.md`
+rule 3), without asking again (`postage.md` still governs choosing
 and buying batches for a new upload). When a job fails, the session tells the owner at
 once: which job, where it stopped, and the error.
 
