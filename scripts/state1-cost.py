@@ -18,7 +18,11 @@ most daily and at most weekly (the owner buys each one), and with three streams 
 everything instead (fewer purchases). Every batch lives its modelled need plus
 --grace-days, the only slack for a stopped publisher, a late purchase or a price rise.
 
+The accounts-only scenarios are run for each generation length in --generation-bits
+(2^20, 2^18 and 2^16 by default).
+
 Usage: scripts/state1-cost.py [--price PLUR] [--grace-days D] [--upload-rate R] [--two-batches]
+                              [--generation-bits B,B,...]
 """
 
 import argparse
@@ -268,7 +272,7 @@ def scenario(name, gen_bits, storage, base_chunks, min_fill_days, price):
     rows.append(("0-%d" % min(SHORT_TOP, gen_bits - 1), per_day, life, (d,), fill))
     written, stream_slots = per_day, slots
     # one slice at a time from level SHORT_TOP + 1 up, and the top slice
-    for k in range(SHORT_TOP + 1, gen_bits + 1):
+    for k in range(min(SHORT_TOP + 1, gen_bits), gen_bits + 1):
         chunks = slice_chunks(k, storage)
         need = rt.top_need() if k == gen_bits else rt.life_of(k) + rt.upload_days(k)
         every = 1 / per_day_uploaded(k, gen_bits)
@@ -336,8 +340,9 @@ def main():
         gens = [int(g) for g in args.generation_bits.split(",")]
     except ValueError:
         ap.error("--generation-bits takes integers separated by commas")
-    if not gens or any(not 13 <= g <= 24 for g in gens):
+    if any(not 13 <= g <= 24 for g in gens):
         ap.error("--generation-bits must be 13 to 24")
+    gens = sorted(set(gens), reverse=True)
     if not all(map(math.isfinite, (args.grace_days, args.upload_rate, args.price))) or \
             args.grace_days < 0 or args.upload_rate <= 0 or args.price <= 0:
         ap.error("--grace-days must be 0 or more, --upload-rate and --price above 0")
@@ -362,8 +367,12 @@ def main():
     cases = []
     for gen in gens:
         for mf in (1, 7):
-            cases.append(scenario(f"accounts, 2^{gen}, new batch >= {mf} d", gen, False,
-                                  BASE_ACCOUNTS, mf, p))
+            try:
+                cases.append(scenario(f"accounts, 2^{gen}, new batch >= {mf} d", gen, False,
+                                      BASE_ACCOUNTS, mf, p))
+            except ValueError as e:
+                print(f"accounts, 2^{gen}: {e}")
+                break
     for mf in (1, 7):
         for lab, b in ((f"{full_lo / 1e6:.0f} M", full_lo), (f"{full_hi / 1e6:.0f} M", full_hi)):
             try:
