@@ -99,22 +99,26 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   depth, fill, lifetime and current use. Pass the answer as `--batch` and
   `--lower-batch`, never leaving it out: today's tools then fall back to a node's
   "first usable batch".
-- **A new batch is proposed, never bought.** Propose its depth (`ethswarm stamps
-  plan` once it exists, until then max(21, ⌈log₂(stamped chunks)⌉ + 2)), its
+- **A new batch is proposed, never bought** (rolling batches aside, below). Propose
+  its depth (`ethswarm stamps plan` once it exists, until then max(21, ⌈log₂(stamped chunks)⌉ + 2)), its
   lifetime and why, its cost and its label. Immutable, and serving one index
   only.
-- **Never buy, top up or dilute a batch yourself**: give the owner the command,
-  with the immutable flag named. Record every batch ID an index uses, with its role
+- **Never buy, top up or dilute a batch yourself** (one exception, owner's decision,
+  2026-12-09: a rolling-batch manager buys small immutable batches within the settings
+  the owner approved for it, logged in its state directory, never tops up or dilutes;
+  `postage.md` rule 3): give the owner the command, with the immutable flag named.
+  Record every batch ID an index uses, with its role
   (permanent or lower) and the uploads it serves (export or `--state` directory, or
   `import`'s imported chain ID, SOC owner address, `--epoch-size` and `--epochs`,
   and node; never a key or a URL with credentials), in the work item's PR
-  description or issue body.
+  description or issue body (a rolling-batch manager's batches: in its log, which
+  that body names with the approved settings).
 - **An answer covers what it names**: those batches for that index in that work
   item, in this conversation (further units of the index included), and every resume
   of those uploads in any conversation, on the batches recorded in the PR description
   or the issue body (for an embargoed fix, the report to the owner; `postage.md`, rule
-  4); otherwise never
-  inferred from an earlier one.
+  4), a rolling-batch manager's included (its log is in the record, and an expired
+  rolling batch does not stop a resume); otherwise never inferred from an earlier one.
 
 Mutable batches are refused everywhere, bee-factory included.
 
@@ -128,7 +132,8 @@ already written. Work that would take longer than 8 hours is split into steps of
 hours, and the job finds its next step by itself. A follower that runs until it is
 stopped is not a job; its catch-up is. A session starts and resumes jobs without asking
 the owner. A resume is never blocked waiting for the owner: an upload resumes on the
-batches the owner named for it, without asking again (`postage.md` still governs choosing
+batches the owner named for it (or on those its rolling-batch manager buys, `postage.md`
+rule 3), without asking again (`postage.md` still governs choosing
 and buying batches for a new upload). When a job fails, the session tells the owner at
 once: which job, where it stopped, and the error.
 

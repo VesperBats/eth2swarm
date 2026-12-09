@@ -42,8 +42,8 @@ Replace them elsewhere.
   `systemctl --user reset-failed <unit>` before starting it again.
 
 **Postage:** `.claude/agent/postage.md` governs every upload to a real Bee node and every
-batch purchase. Ask before using a batch; propose a new one, never buy it yourself; use
-immutable batches only. bee-factory, which answers `GET /wallet` with `chainID` 1337, is
+batch purchase. Ask before using a batch; propose a new one, never buy it yourself (a rolling-batch
+manager within its approved settings aside, `postage.md` rule 3); use immutable batches only. bee-factory, which answers `GET /wallet` with `chainID` 1337, is
 exempt from asking and proposing, but not from the last rule: immutable batches there too.
 
 **Build the tools:**
