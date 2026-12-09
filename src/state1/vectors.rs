@@ -21,11 +21,11 @@ use alloy::primitives::{B256, U256, keccak256};
 use anyhow::{Result, anyhow};
 use ethswarm_verify::state1::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use ethswarm_verify::state1::records::{
-    Body, Bucket, Crown, Cut, KIND_BUCKET, KIND_CROWN, KIND_NODE, KIND_PATH, NodeRec, PathRec,
+    Body, Bucket, Crown, Cut, KIND_BUCKET, KIND_CROWN, KIND_NODE, KIND_PATH, NodeRec, PathRec, id,
 };
 use ethswarm_verify::state1::step::{Need, OpenBase, StateRead};
 use ethswarm_verify::state1::testkit::{self, Synthetic, keys_under, six_nibbles};
-use ethswarm_verify::state1::trie::nibbles;
+use ethswarm_verify::state1::trie::{Node as TrieNode, nibbles};
 
 const PATH: &str = "testdata/state1-reader-vectors.txt";
 const CHAIN: u64 = 1;
@@ -87,6 +87,7 @@ enum Tamper {
 struct Case {
     name: &'static str,
     about: &'static str,
+    cut: Cut,
     base: Synthetic,
     /// Keys read: the account each holds, or none.
     reads: Vec<(B256, Option<Account>)>,
@@ -141,6 +142,16 @@ fn read(
     Ok((got, asked))
 }
 
+/// The depth-6 node on `key`'s half of its split mainnet-cut bucket.
+fn top_node(base: &Synthetic, key: &B256) -> TrieNode {
+    let b = bucket_of(key);
+    let rec = Bucket::decode(&base.records[&id::bucket(CHAIN, S, b)], Cut::Mainnet).unwrap();
+    let Body::Nodes(tops) = rec.body else {
+        panic!("bucket {b} is not split")
+    };
+    TrieNode::decode(&tops[(nibbles(key)[5] & 1) as usize]).unwrap()
+}
+
 fn one_wei_more(accounts: &mut [(B256, Account)]) {
     accounts[0].1.balance += U256::from(1u64);
 }
@@ -161,11 +172,7 @@ fn tamper(case: &Case, key: &B256, asked: &[B256], t: Tamper) -> (B256, Vec<u8>)
     match t {
         Tamper::Bucket => {
             let id = pick(KIND_BUCKET);
-            let cut = if recs.keys().any(|i| kind(i) == KIND_PATH) {
-                Cut::Mainnet
-            } else {
-                Cut::Flat
-            };
+            let cut = case.cut;
             let mut b = Bucket::decode(&recs[&id], cut).unwrap();
             let Body::Leaves(a) = &mut b.body else {
                 panic!("{}: the bucket is split", case.name)
@@ -212,6 +219,7 @@ fn cases() -> Vec<Case> {
     assert_eq!(empty.root, EMPTY_ROOT);
     out.push(Case {
         name: "flat-empty",
+        cut: Cut::Flat,
         about: "the flat cut of an empty trie: the root is keccak256(0x80), every key absent",
         reads: vec![(keccak256(b"anyone"), None)],
         base: empty,
@@ -221,6 +229,7 @@ fn cases() -> Vec<Case> {
     let one = vec![(keccak256([0x42u8; 20]), account(5))];
     out.push(Case {
         name: "flat-one",
+        cut: Cut::Flat,
         about: "the flat cut with one contract account; its key is keccak256 of 20 bytes 0x42",
         reads: vec![
             (one[0].0, Some(one[0].1.clone())),
@@ -241,6 +250,7 @@ fn cases() -> Vec<Case> {
     reads.push((neighbour(&many[0].0), None));
     out.push(Case {
         name: "flat-split",
+        cut: Cut::Flat,
         about: "the flat cut with 300 accounts: the bucket holds the root, node records below",
         refused: vec![(many[0].0, Tamper::Node)],
         reads,
@@ -253,6 +263,7 @@ fn cases() -> Vec<Case> {
     assert_eq!(base.splits, 0);
     out.push(Case {
         name: "mainnet-small",
+        cut: Cut::Mainnet,
         about: "the mainnet cut, a bucket of five accounts in the leaf form",
         reads: vec![
             (small[0].0, Some(small[0].1.clone())),
@@ -280,13 +291,14 @@ fn cases() -> Vec<Case> {
     );
     out.push(Case {
         name: "mainnet-empty",
+        cut: Cut::Mainnet,
         about: "empty buckets: one among random siblings, one whose depth-5 group is all zero",
         reads: vec![
             (e1, None),
             (e2, None),
             (lonely[0].0, Some(lonely[0].1.clone())),
         ],
-        refused: vec![],
+        refused: vec![(e1, Tamper::Path), (e2, Tamper::Path), (e2, Tamper::Crown)],
         base,
     });
 
@@ -302,6 +314,7 @@ fn cases() -> Vec<Case> {
     reads.push((neighbour(&split[0].0), None));
     out.push(Case {
         name: "mainnet-split",
+        cut: Cut::Mainnet,
         about: "a bucket of 200 accounts: split, its two depth-6 nodes in the bucket record",
         refused: vec![(split[0].0, Tamper::Node)],
         reads,
@@ -312,22 +325,29 @@ fn cases() -> Vec<Case> {
     let ground = with_accounts(&keys_under(&c, 48, 150, 3), 1000);
     let base = testkit::mainnet(CHAIN, S, hash(), &ground, &[], &[]);
     assert_eq!(base.splits, 1);
+    assert!(
+        matches!(top_node(&base, &c), TrieNode::Extension { .. }),
+        "the top node on the ground keys' half is an extension"
+    );
     let mut reads = vec![
         (ground[0].0, Some(ground[0].1.clone())),
         (ground[149].0, Some(ground[149].1.clone())),
     ];
     // Keys that leave the extension at its first, a middle and its last nibble (6, 9, 11).
+    let mut offs = Vec::new();
     for (byte, mask) in [(3, 0x10), (4, 0x01), (5, 0x01)] {
         let mut off = c;
         off.0[byte] ^= mask;
         assert_eq!(bucket_of(&off), bucket_of(&c));
         reads.push((off, None));
+        offs.push(off);
     }
     out.push(Case {
         name: "mainnet-extension",
+        cut: Cut::Mainnet,
         about: "150 keys sharing 48 bits: a split whose top node is an extension to depth 12",
         reads,
-        refused: vec![],
+        refused: vec![(offs[1], Tamper::Path), (offs[2], Tamper::Crown)],
         base,
     });
 
@@ -342,10 +362,21 @@ fn cases() -> Vec<Case> {
     let few = with_accounts(&keys, 500);
     accounts.extend(few.clone());
     let base = testkit::mainnet(CHAIN, S, hash(), &accounts, &[], &[]);
+    assert_eq!(base.splits, 1);
+    assert!(matches!(top_node(&base, &e), TrieNode::Extension { .. }));
+    let below = id::node(CHAIN, S, &nibbles(&e)[..10]).unwrap();
+    assert!(
+        matches!(
+            NodeRec::decode(&base.records[&below]).unwrap().body,
+            Body::Leaves(_)
+        ),
+        "a leaf-form node record at depth 10"
+    );
     let mut off = e;
     off.0[3] ^= 0x10; // leaves the extension at nibble 6, its first
     out.push(Case {
         name: "mainnet-leaf-node",
+        cut: Cut::Mainnet,
         about: "a split bucket whose other half is an extension to a leaf-form node record at depth 10",
         reads: vec![
             (few[0].0, Some(few[0].1.clone())),
@@ -365,9 +396,10 @@ fn render() -> String {
         "# state1 reader conformance vectors (eth2swarm src/state1/vectors.rs; format: docs/state1.md).\n\
          # Regenerate: ETH2SWARM_WRITE_VECTORS=1 cargo test --locked state1::vectors\n\
          # Every case is one base of chain 1 at block 21000000, block hash 0x5a…5a. Records are SOC\n\
-         # payloads (not signed here), by SOC identifier. A key is keccak256 of an address. The\n\
-         # mainnet-cut bases are synthetic: references off the tested paths are fillers, so the\n\
-         # state root is no real chain's. Every read below was run by eth2swarm's step API.\n\
+         # payloads (not signed here), by SOC identifier. A key is a 32-byte trie key, synthetic\n\
+         # except flat-one's, which is keccak256 of 20 bytes 0x42. The mainnet-cut bases are\n\
+         # synthetic: references off the tested paths are fillers, so the state root is no real\n\
+         # chain's. Every read below was run by eth2swarm's step API.\n\
          #   case <name> <what it covers>\n\
          #   base <state root>\n\
          #   record <identifier> <payload>  (every record of the base)\n\

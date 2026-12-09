@@ -402,7 +402,7 @@ all-zero depth-5 group), a split bucket, a split whose top node is an extension,
 leaf-form node record below an extension. Each case lists every record by its SOC
 identifier, the state root, and reads: the account or its absence, with the identifiers the
 step API asked for in order, and reads that must fail with one record changed (a bucket, a
-node record, a path record, a crown part). The mainnet-cut bases are synthetic, as in
+node record, a path record, a crown part), absences included. The mainnet-cut bases are synthetic, as in
 *Testing the mainnet cut*. `src/state1/vectors.rs` writes the file and fails when the
 builder's output changes; `ETH2SWARM_WRITE_VECTORS=1 cargo test --locked state1::vectors`
 regenerates it.
