@@ -164,27 +164,40 @@ it then holds the blocks `[S, (i+1)·2^L)`. A whole slice's bytes depend only on
 a partial slice's depend on `S` as well, so its identifiers carry `S`
 (`slice:<L>:<i>:from:<S>`, *Identifiers*). There is at most one partial slice per level.
 
-When blocks1 holds blocks from an earlier block `S' < S` (a blocks1 dataset that starts
-earlier, built or extended to genesis), logs1 moves its start to `S'`:
+A blocks1 dataset's start never moves (blocks1.md, *`OriginRecord`*), so blocks1 reaches
+further back as **another dataset**: one that starts earlier, up to genesis. A logs1 reader
+is configured, as the explorer is, with the blocks1 datasets it trusts (each a feed owner and
+its first block) and reads each block from one that holds it (*Reading*, step 5). Once such
+a dataset holds the blocks from an earlier block `S' < S` and is complete up to `S`, logs1
+moves its start to `S'`. That is a job beside the follower, with a switch the follower makes:
 
-1. It builds, from `S'` on, every slice of the current cover that ends before `S` or is
-   partial at `S`: the slices before the old start, and the slices that held the old start,
-   which now hold from `S'` (whole, or partial at `S'` under `from:<S'>`). Whole slices after
-   `S` are not touched: they are the same bytes either way.
-2. Then it publishes the next head with `first_block = S'`. Heads before it keep `S` and
-   name the old partial slices, which stay readable while their batches last.
+1. **Recorded first.** The job records `S'` in the follower's state before it writes
+   anything. From then on, the follower builds every new slice that holds `S` twice: under
+   `from:<S>` for its own heads, and from `S'` (whole, or under `from:<S'>`) for the heads
+   after the switch. At most one slice a level holds `S`, so this costs little.
+2. **The job** builds from `S'` on every slice of the follower's resolved cover at the
+   moment of recording (pending merges expanded) that ends before `S` or holds `S`: the
+   slices before the old start, and the slices that held it. Whole slices after `S` are not
+   touched: they are the same bytes either way. Resumable as a backfill is (*Building the
+   history*), in steps of at most 8 hours.
+3. **The switch.** When the job has finished, the follower alone publishes its next head
+   with `first_block = S'`, after checking that every slice of that head's resolved cover
+   exists under the identifier `S'` gives it. Heads before it keep `S` and name the old
+   partial slices, which stay readable while their batches last. No head is written by the
+   job, so no `head:<b>` has two versions.
 
-Nothing is written twice in a second version: every slice it writes has an identifier no
-earlier slice had. It is resumable as a backfill is (*Building the history*), and the old
-index serves readers until the head with `S'` is out. The cost is the slices before `S`
-(for genesis, most of one copy of the history) plus the slices that held `S`. Those are
-cheap while the top-level slice holding `S` is still unwritten (lower slices of levels up to
-21), and dear once it is written: a top-level slice is about 5.5 M chunks at today's
-activity, so the partial one on the permanent batch would be paid twice. Extending back
-before the top-level slice that holds `S` closes (the next one at block 29,360,128, late
-2027) avoids that.
+Nothing is written twice in a second version: every slice the job or the follower writes
+has an identifier no earlier slice had. The old index serves readers until the switch. The
+cost is the slices before `S` (for genesis, most of one copy of the history) plus the slices
+that held `S`. Those are cheap while the top-level slice holding `S` is unwritten, that is
+while `S` is in the open top-level period (today from block 25,165,824, closing at block
+29,360,128 in late 2027): then they are lower slices of levels up to 21. Once that top-level
+slice is written (for any older `S`, such as the Merge, it already is when the index
+starts), it is about 5.5 M chunks at today's activity, and its partial version on the
+permanent batch is paid for twice.
 
-The origin keeps the first head ever written; a reader takes `S` from the newest head.
+The origin keeps the first head ever written and serves to find the index only: a reader
+takes `S`, and every slice it reads, from the newest head, never from the origin.
 
 **Publishing per finalized epoch.** When the newest finalized block moves from `F'` to `F`,
 the importer writes every slice of the cover of `[0, F + 1)` that the cover of `[0, F' + 1)`
@@ -202,7 +215,12 @@ a function for the difference of two covers. `U` matters wherever a unit becomes
 the codecs and block-number helpers of `crates/verify/src/addr/layout.rs` (`first_block`,
 `last_block`, `held_first_block`, `MAX_UNITS`, the head's `first_block` and `last_block`),
 the import schedule, the stamp lifetimes, and the browser reader
-(`crates/wasm/js/sliced.mjs`).
+(`crates/wasm/js/sliced.mjs`). A start that moves back (*Extending the start back*) needs
+three more changes: identifier functions with `from:<S>` beside `slice_id` and `bucket_id`
+in `layout.rs`; head checks that allow a start earlier than the origin's
+(`crates/verify/src/addr/read.rs`, `head`, and `same_start` in `src/addr/verify.rs` refuse
+it); and a descriptor cache keyed by identifier, not by `level:index`, in `sliced.mjs`, which
+assumes a descriptor is the same for every head.
 
 A cover has at most `(N >> 22) + 22` slices: 6 complete top-level slices at mainnet's height
 in December 2026 plus up to 22 lower ones, 28 at most until block 29,360,128 (late 2027),
@@ -326,8 +344,9 @@ A **condition** is the address set (role `EMITTER`) or one topic position's set 
    hold the fewest entries (`n` is in the bucket), reads its spill pages for the range, and
    reads the other conditions' pages only where they overlap the candidates (each page
    carries its `first_block`).
-5. **Verify and filter.** For each candidate block, newest first: its header from blocks1
-   (verified, blocks1.md, *Reading a header*), its lean receipts, checked against
+5. **Verify and filter.** For each candidate block, newest first: its header from a blocks1
+   dataset that holds the block (the reader's configured datasets, *Extending the start
+   back*; verified, blocks1.md, *Reading a header*), its lean receipts, checked against
    `receiptsRoot` and `logsBloom`, and the filter applied to its logs. Each log comes back
    with block number and hash, transaction index and log index, all verified. The
    **transaction hash** is not in the receipts: the reader gives it only when the caller
