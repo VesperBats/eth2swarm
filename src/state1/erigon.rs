@@ -187,7 +187,7 @@ async fn storage(
             slots.push((hashed, padded));
         }
         pages += 1;
-        if pages % 100 == 0 {
+        if pages.is_multiple_of(100) {
             eprintln!(
                 "state1-dump-erigon: {address}: {} pages of slots so far",
                 pages
