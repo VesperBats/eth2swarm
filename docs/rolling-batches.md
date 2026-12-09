@@ -34,11 +34,11 @@ low it buys the next, switches to it, and lets the old one expire with what it h
   batches: by its label, or as the one batch no purchase names, of its depth and lifetime,
   labelled `recovered` or not at all (a node that learns of a purchase from the chain
   alone), and bought at or after the block the node was at when asked. Not found within
-  the request's 10 minutes and 15 more, it is `unknown` and counted as spent; it is still
-  looked for during a day, so that a late transaction gets its ID into the ledger. A crash
-  costs at most one batch more.
+  the request's 10 minutes and 15 more, it is `unknown`, counted as spent, never looked for
+  again. A crash costs at most one batch more.
 - **Block time:** the node's chain settles it: on Gnosis Chain (100) only 5 s is
-  accepted, on bee-factory (1337) any, and on any other chain nothing is bought.
+  accepted, on bee-factory (1337) any, and on any other chain nothing is bought; checked
+  at the first call, not first at a purchase.
 - **A node that cannot be asked** (transport, 5xx) says nothing of a batch: never a reason
   to buy, nor to give up a bought batch. A current batch found healthy in the last 10
   minutes is still used meanwhile. One the node answers "not usable" for over 15 minutes (from its

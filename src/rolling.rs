@@ -27,8 +27,9 @@
 //! 405 or 429 answer makes it `refused`, which spends nothing and holds the next purchase
 //! back [`REFUSED_GAP`] seconds. No purchase starts while one is pending. A run
 //! that finds a pending purchase looks its label up among the node's batches (and a batch
-//! the node learned of from the chain alone, of its depth and lifetime, which it lists
-//! under another label): found, it is bought; not found within [`USABLE_WAIT`], it counts
+//! the node learned of from the chain alone, of its depth and lifetime, bought at or after
+//! the request, labelled `recovered` or not at all): found, it is bought; not found within
+//! the request's own wait and [`USABLE_WAIT`] more, it counts
 //! against the budget as spent (the node may still have sent its transaction) and is not
 //! looked for again. So a crash costs at most one batch more, never an unbounded number.
 
@@ -170,7 +171,8 @@ enum Status {
     /// Asked for; the answer was not recorded.
     Pending,
     Bought,
-    /// Pending, and the node held no batch of its label within [`USABLE_WAIT`]: maybe
+    /// Pending, and the node held no batch of it within the request's wait and
+    /// [`USABLE_WAIT`] more: maybe
     /// paid, never usable.
     Unknown,
     /// Bought, and never usable within [`USABLE_WAIT`], or reported mutable: paid, not used.
@@ -379,6 +381,8 @@ struct Inner {
     looked: Option<Instant>,
     /// When it was last found healthy.
     healthy_at: Option<Instant>,
+    /// The node's chain fits the block time ([`Rolling::check_chain`]).
+    chain_checked: bool,
     /// The purchase under way: its number, and the task that asks the node.
     buying: Option<(u64, tokio::task::JoinHandle<Result<B256>>)>,
     /// A bought batch the node answered "not usable" for, and since when (this run).
@@ -413,6 +417,7 @@ impl Rolling {
                 ledger,
                 looked: None,
                 healthy_at: None,
+                chain_checked: false,
                 buying: None,
                 waiting: None,
             }),
@@ -443,6 +448,10 @@ impl Rolling {
     pub async fn batch(&self) -> Result<B256> {
         let mut guard = self.inner.lock().await;
         let inner = &mut *guard;
+        if !inner.chain_checked {
+            self.check_chain().await?;
+            inner.chain_checked = true;
+        }
         self.collect(inner).await?;
         if let (Some(b), Some(t)) = (inner.ledger.current, inner.looked)
             && t.elapsed() < LOOK_EVERY
@@ -578,12 +587,7 @@ impl Rolling {
     /// depth and no longer lived than they were bought for (a node that learns of its own
     /// purchase from the chain lists it under a label of its own).
     async fn settle_pending(&self, ledger: &mut Ledger) -> Result<()> {
-        // Pending purchases, and unknown ones of the last day: a create transaction mined
-        // late still gets its ID into the ledger (found, it is bought and taken up).
-        let open = |p: &Purchase| {
-            p.status == Status::Pending
-                || (p.status == Status::Unknown && now().saturating_sub(p.at) < 86_400)
-        };
+        let open = |p: &Purchase| p.status == Status::Pending;
         if !ledger.purchases.iter().any(open) {
             return Ok(());
         }
@@ -612,7 +616,13 @@ impl Rolling {
                         && s.ttl >= lo.max(1)
                         // Bee's label for a batch it learned of from the chain alone.
                         && (s.label.is_empty() || s.label == "recovered")
-                        && matches!((s.block_number, p.block), (Some(b), Some(a)) if b >= a)
+                        // Bought at or after the request (a ledger from before the block was
+                        // recorded: by the lifetime alone).
+                        && match (s.block_number, p.block) {
+                            (Some(b), Some(a)) => b >= a,
+                            (_, None) => true,
+                            (None, Some(_)) => false,
+                        }
                 })
                 .collect();
             let found = by_label.or(match strays.as_slice() {
@@ -631,20 +641,39 @@ impl Rolling {
                 }
                 // A node lists a batch once it has seen its purchase on chain: looked for
                 // again until the request's own wait and the wait for a new batch are over.
-                None if p.status == Status::Unknown => {}
                 None if now().saturating_sub(p.at)
                     < crate::swarm::bee::BUY_WAIT.as_secs() + USABLE_WAIT.as_secs() => {}
                 None => {
                     p.status = Status::Unknown;
                     warn!(
                         "rolling batches: purchase {} was asked for and the node holds no \
-                         batch of it; counted as spent, and looked for during a day",
+                         batch of it; counted as spent",
                         p.label
                     );
                 }
             }
         }
         self.save(ledger)
+    }
+
+    /// The lifetime is right only with the chain's own block time: checked at the first
+    /// call, not first at a purchase days later.
+    async fn check_chain(&self) -> Result<()> {
+        let s = &self.settings;
+        let funds = self.bee.wallet_funds().await?;
+        match funds.chain {
+            crate::swarm::bee::BEE_FACTORY_CHAIN => {}
+            GNOSIS_CHAIN => ensure!(
+                s.block_secs == crate::swarm::postage::GNOSIS_BLOCK_SECS,
+                "--rolling-block-secs {} on Gnosis Chain, whose blocks are {} s: {} days \
+                 would buy another lifetime",
+                s.block_secs,
+                crate::swarm::postage::GNOSIS_BLOCK_SECS,
+                s.days
+            ),
+            other => bail!("the node buys on chain {other}, whose block time is not known here"),
+        }
+        Ok(())
     }
 
     /// Starts the purchase of the next batch within the budget, recorded as pending first;
@@ -670,19 +699,6 @@ impl Rolling {
         let amount = amount_for(chain.current_price, secs, s.block_secs);
         let cost = cost_plur(amount, s.depth);
         let funds = self.bee.wallet_funds().await?;
-        // The lifetime is right only with the chain's own block time.
-        match funds.chain {
-            crate::swarm::bee::BEE_FACTORY_CHAIN => {}
-            GNOSIS_CHAIN => ensure!(
-                s.block_secs == crate::swarm::postage::GNOSIS_BLOCK_SECS,
-                "--rolling-block-secs {} on Gnosis Chain, whose blocks are {} s: {} days \
-                 would buy another lifetime",
-                s.block_secs,
-                crate::swarm::postage::GNOSIS_BLOCK_SECS,
-                s.days
-            ),
-            other => bail!("the node buys on chain {other}, whose block time is not known here"),
-        }
         ensure!(
             funds.native >= MIN_GAS_WEI,
             "the node wallet holds {} wei of xDAI, less than the {MIN_GAS_WEI} kept for a \
