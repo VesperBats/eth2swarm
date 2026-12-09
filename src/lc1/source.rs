@@ -266,6 +266,9 @@ fn asked_for(served: usize, count: u64) -> Result<usize> {
         served as u64 <= count + 1,
         "{served} updates for {count} periods"
     );
+    if served as u64 > count {
+        tracing::debug!("{served} updates served for {count} periods: the last one dropped");
+    }
     Ok(served.min(count as usize))
 }
 
@@ -330,8 +333,7 @@ mod tests {
         body.extend(frame(&b));
         let api = answering("application/octet-stream", body).await;
         let got = api.updates(3852, 1).await.unwrap();
-        assert_eq!(got.len(), 1);
-        assert!(got[0].ends_with(&a));
+        assert_eq!(got, vec![a]);
     }
 
     #[test]
