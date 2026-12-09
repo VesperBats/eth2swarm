@@ -1179,17 +1179,19 @@ function copyable(text, shown = h('code', {}, text)) {
   if (!navigator.clipboard?.writeText) return shown;
   let timer;
   const b = h('button', { type: 'button', class: 'copy', 'aria-label': `Copy ${text}` }, 'Copy');
+  // The button's label names the value, so a screen reader hears the outcome from here.
+  const said = h('span', { class: 'sr-only', 'aria-live': 'polite' });
   b.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(text);
-      b.textContent = 'Copied';
+      b.textContent = said.textContent = 'Copied';
     } catch {
-      b.textContent = 'Not copied';
+      b.textContent = said.textContent = 'Not copied';
     }
     clearTimeout(timer);
-    timer = setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+    timer = setTimeout(() => { b.textContent = 'Copy'; said.textContent = ''; }, 1500);
   });
-  return h('span', { class: 'copyable' }, shown, b);
+  return h('span', { class: 'copyable' }, shown, b, said);
 }
 
 function fields(pairs) {
