@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseFunding, readFunding, fundingRows, fundingDue, worstBlocks, topUpHint, READ_AGAIN, NO_BLOCK, UNKNOWN, bzz, POSTAGE, GNOSIS_RPC, FRESH_MS } from '../src/funding.mjs';
+import { parseFunding, provenFunding, readFunding, fundingRows, fundingDue, worstBlocks, topUpHint, READ_AGAIN, NO_BLOCK, UNKNOWN, bzz, POSTAGE, GNOSIS_RPC, FRESH_MS } from '../src/funding.mjs';
 import { parseConfig } from '../src/config.mjs';
 import { readdirSync, readFileSync } from 'node:fs';
 
@@ -203,4 +203,45 @@ test('a top-up\'s hint follows the reads after it', () => {
   assert.deepEqual(topUpHint(u, msg, { block: null }), { msg: msg + UNKNOWN, again: false });
   // Another message since: left alone.
   assert.deepEqual(topUpHint(m, 'Not sent: the wallet refused.', { block: 120 }), { msg: 'Not sent: the wallet refused.', again: false });
+});
+
+test('the config may name the postage records that prove the batches', () => {
+  const base = { batches: [{ dataset: 'x', batch: ID('a') }] };
+  assert.equal(parseFunding(base).proof, null);
+  const anchor = { period: 3852, root: '0x' + ID('C') };
+  const f = parseFunding({ ...base, proof: { owner: '0x' + 'AB'.repeat(20), anchor } });
+  assert.deepEqual(f.proof, { owner: '0x' + 'ab'.repeat(20), anchor: { period: 3852, root: '0x' + ID('c') }, interval: null });
+  assert.equal(parseFunding({ ...base, proof: { owner: '0x' + 'ab'.repeat(20), anchor, interval: 90 } }).proof.interval, 90);
+  assert.throws(() => parseFunding({ ...base, proof: { owner: '0x12', anchor } }), /owner/);
+  assert.throws(() => parseFunding({ ...base, proof: { owner: '0x' + 'ab'.repeat(20), anchor: { period: -1, root: anchor.root } } }), /anchor/);
+  assert.throws(() => parseFunding({ ...base, proof: { owner: '0x' + 'ab'.repeat(20), anchor, interval: 0 } }), /interval/);
+  assert.throws(() => parseFunding({ ...base, contract: '0x' + '11'.repeat(20), proof: { owner: '0x' + 'ab'.repeat(20), anchor } }), /PostageStamp only/);
+});
+
+test('a proven read takes the shape of an RPC read, timed by its block', () => {
+  const funding = parseFunding({ batches: [{ dataset: 'lc1', batch: ID('a') }, { dataset: 'gone', batch: ID('b') }] });
+  const answer = {
+    interval: 693_360,
+    blockNumber: 49_690_831,
+    timestamp: 1_765_240_000,
+    lastPrice: '212488',
+    batches: [
+      { id: '0x' + ID('a'), owner: '0x' + '12'.repeat(20), depth: 22, immutable: true, remaining: '43853397473' },
+      { id: '0x' + ID('b'), owner: '0x' + '00'.repeat(20), depth: 0, immutable: false, remaining: '0' },
+    ],
+  };
+  const read = provenFunding(answer, funding);
+  assert.equal(read.proven, true);
+  assert.equal(read.rpc, null);
+  assert.equal(read.block, 49_690_831);
+  assert.equal(read.at, 1_765_240_000_000);
+  assert.equal(read.price, 212488n);
+  assert.deepEqual(read.batches[0], { dataset: 'lc1', id: ID('a'), exists: true, depth: 22, immutable: true, remaining: 43853397473n });
+  assert.equal(read.batches[1].exists, false);
+  const { rows } = fundingRows(read);
+  // 206,382 blocks of 5 s at that price: 11.9 days from the proven block.
+  assert.equal(rows.find((r) => r.dataset === 'lc1').status, 'ok');
+  assert.ok(Math.abs(rows.find((r) => r.dataset === 'lc1').days - 11.94) < 0.01);
+  assert.throws(() => provenFunding({ ...answer, batches: answer.batches.slice(0, 1) }, funding), /does not prove/);
+  assert.throws(() => provenFunding({ ...answer, lastPrice: '0' }, funding), /no price/);
 });
