@@ -317,6 +317,21 @@ Since 2026-12-09 no node that feeds Swarm may be stopped (owner's rule), so the 
     and the work state's `done`, made by hand, sorted again into the same file. The
     sort's time for mainnet's 440 M accounts is not measured yet; the full dump's sort
     step will give it.
+  - These stops ran on e04e137's binary; e04e137 and 6ad1fa2 then changed the `--out`
+    refusals and the finished path, which the unit tests
+    `the_sort_writes_the_dump_in_key_order_and_again_after_a_stop` and
+    `another_dump_in_out_is_refused` now run (the cut dump file, the stop between the two
+    `done`s, and each refusal). The listing's resume has no unit test yet (issue 135).
+- **The whole state is not checked yet.** The samples above compare a few thousand
+  accounts each with geth; only `state1-build` rebuilding header `S`'s state root from a
+  complete dump shows that the listing reaches the last address, that no account is
+  missing between pages and that every storage root is right. The first full dump (block
+  26,476,544, the start of the 2^18 generation) runs on the nuc as the user unit
+  `e2s-mainnet-state1-dump` (`scripts/mainnet/state1-dump-erigon.sh`; docs/mainnet-run.md,
+  *What runs*). Its block, counts and the times of the listing and the sort go here once
+  it has passed the build. It runs beside the follower, two heavy clients on the nuc's
+  Erigon, against runbook.md's step 0 (written for 32 GB; the nuc has 62 GB now): Erigon
+  stayed within 15 s of the head, and the dump's unit is memory-limited.
 
 The builder:
 

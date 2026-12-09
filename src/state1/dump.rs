@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DumpState {
     pub block: u64,
-    /// The state root geth reported for the block.
+    /// The state root of the block's header (`None` for a sample of Erigon's dump).
     pub root: Option<B256>,
     /// Bytes of the dump file that are complete.
     pub offset: u64,
@@ -349,7 +349,7 @@ pub async fn from_rpc(
         .context("reading the chain ID")?;
     ensure!(
         crate::devnet::DEV_CHAINS.contains(&chain),
-        "chain {chain} is not a dev chain ({:?}): dump a mainnet node with geth",
+        "chain {chain} is not a dev chain ({:?}): dump mainnet with state1-dump-erigon",
         crate::devnet::DEV_CHAINS
     );
     ensure!(

@@ -192,7 +192,7 @@ enum Command {
     /// Dump the accounts of BLOCK of a dev chain (bee-factory's Anvil, chain 1337 or 31337)
     /// from --rpc, for a test base: eth_getProof of every address in --addresses, the dump
     /// rooted in the block's verified header. The build checks that they were all of the
-    /// trie. Mainnet takes `state1-dump`.
+    /// trie. Mainnet takes `state1-dump-erigon`.
     State1DumpDev {
         /// A file of addresses, one per line (`anvil_dumpState`'s accounts).
         #[arg(long)]

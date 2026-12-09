@@ -740,13 +740,13 @@ async fn list(
 }
 
 /// The address `next` of `debug_accountRange` names: base64 of its 20 bytes, or hex.
+/// Erigon's `next`: base64 of the 20 bytes (always 28 characters; from `0xd310…` to
+/// `0xd31f…` it begins with `0x` too), or hex (`0x` and 40 digits).
 fn next_address(n: &str) -> Result<Address> {
-    if let Some(h) = n.strip_prefix("0x") {
-        let b = alloy::hex::decode(h)?;
-        ensure!(b.len() == 20, "next {n}: {} bytes", b.len());
-        return Ok(Address::from_slice(&b));
-    }
-    let b = base64_decode(n).with_context(|| format!("next {n}"))?;
+    let b = match n.strip_prefix("0x") {
+        Some(h) if h.len() == 40 => alloy::hex::decode(h).with_context(|| format!("next {n}"))?,
+        _ => base64_decode(n).with_context(|| format!("next {n}"))?,
+    };
     ensure!(b.len() == 20, "next {n}: {} bytes", b.len());
     Ok(Address::from_slice(&b))
 }
@@ -780,7 +780,15 @@ fn refuse_another(out: &Path, block: u64, root: Option<B256>, own: bool) -> Resu
             out.display()
         )
     })?;
-    if let Some(d) = d {
+    let Some(d) = d else {
+        ensure!(
+            !std::fs::metadata(out).is_ok_and(|m| m.len() > 0),
+            "{} exists without its state file: remove it or give another --out",
+            out.display()
+        );
+        return Ok(());
+    };
+    {
         ensure!(
             d.block == block && d.root == root && (own || !d.done),
             "{} holds another dump (block {}, root {:?}, done {}); give another --out",
@@ -891,6 +899,130 @@ mod tests {
                 .0[19],
             0xff
         );
+        // Base64 that begins with `0x` (claude-review on PR 132).
+        assert_eq!(
+            next_address("0xAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap(),
+            "0xd310000000000000000000000000000000000000"
+                .parse::<Address>()
+                .unwrap()
+        );
+        assert!(next_address("0x1234").is_err());
+        // Every value of the first 12 bits, in base64.
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let b64 = |b: &[u8]| {
+            let mut o = String::new();
+            for c in b.chunks(3) {
+                let n = (c[0] as u32) << 16
+                    | (*c.get(1).unwrap_or(&0) as u32) << 8
+                    | *c.get(2).unwrap_or(&0) as u32;
+                for i in 0..=c.len() {
+                    o.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+                }
+                o.extend(std::iter::repeat_n('=', 3 - c.len()));
+            }
+            o
+        };
+        for p in 0u16..4096 {
+            let mut a = [0x5au8; 20];
+            a[0] = (p >> 4) as u8;
+            a[1] = (p as u8) << 4 | 0x5;
+            let n = b64(&a);
+            assert_eq!(n.len(), 28);
+            assert_eq!(next_address(&n).unwrap(), Address::from(a), "{n}");
+        }
+    }
+
+    fn sort_case(name: &str) -> (PathBuf, PathBuf, ErigonState) {
+        let dir = std::env::temp_dir().join(format!("e2s-erigon-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Five accounts, out of key order.
+        let mut recs = Vec::new();
+        for k in [9u8, 3, 7, 1, 5] {
+            let mut r = [0u8; ACCOUNT_LEN];
+            r[0] = k;
+            r[39] = k; // nonce
+            r[71] = k * 10; // balance
+            r[72..104].copy_from_slice(EMPTY_ROOT.as_slice());
+            r[104..136].copy_from_slice(EMPTY_CODE.as_slice());
+            recs.extend_from_slice(&r);
+        }
+        std::fs::write(dir.join("accounts.unsorted"), &recs).unwrap();
+        let state = ErigonState {
+            version: VERSION,
+            block: 7,
+            state_root: B256::repeat_byte(0xab),
+            next_hash: B256::ZERO,
+            block_hash: B256::ZERO,
+            txs: 0,
+            sample_from: None,
+            next: None,
+            accounts: 5,
+            contracts: 0,
+            slots: 0,
+            codes: 0,
+            codeless_with_storage: 0,
+            accounts_len: recs.len() as u64,
+            storage_len: 0,
+            code_len: 0,
+            done: false,
+        };
+        let out = dir.join("dump.bin");
+        (dir, out, state)
+    }
+
+    #[test]
+    fn the_sort_writes_the_dump_in_key_order_and_again_after_a_stop() {
+        let (dir, out, state) = sort_case("sort");
+        sort_accounts(&dir, &out, &state).unwrap();
+        let mut r = super::super::dump::DumpReader::open(&out, state.state_root).unwrap();
+        let mut keys = Vec::new();
+        while let Some(a) = r.next_sized() {
+            let (k, account, _) = a.unwrap();
+            assert_eq!(account.nonce, k[0] as u64);
+            assert_eq!(account.balance, U256::from(k[0] as u64 * 10));
+            keys.push(k[0]);
+        }
+        assert_eq!(keys, [1, 3, 5, 7, 9]);
+        let whole = std::fs::read(&out).unwrap();
+        // A stop while the file is written: its state says not done, the file is cut.
+        let mut d = DumpState::load(&out).unwrap().unwrap();
+        d.done = false;
+        d.save_for(&out).unwrap();
+        std::fs::write(&out, &whole[..10]).unwrap();
+        sort_accounts(&dir, &out, &state).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), whole);
+        // A stop between the dump's state and the work state's `done`: sorted again.
+        sort_accounts(&dir, &out, &state).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), whole);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn another_dump_in_out_is_refused() {
+        let (dir, out, state) = sort_case("refuse");
+        let root = Some(state.state_root);
+        // Nothing there: a new dump and the sort go on.
+        refuse_another(&out, 7, root, false).unwrap();
+        // A file without its state.
+        std::fs::write(&out, b"x").unwrap();
+        assert!(refuse_another(&out, 7, root, true).is_err());
+        std::fs::remove_file(&out).unwrap();
+        sort_accounts(&dir, &out, &state).unwrap();
+        // Another block; a sample against a full dump; a finished one for a new dump.
+        assert!(refuse_another(&out, 8, root, true).is_err());
+        assert!(refuse_another(&out, 7, None, true).is_err());
+        assert!(refuse_another(&out, 7, root, false).is_err());
+        refuse_another(&out, 7, root, true).unwrap();
+        let mut sample = state.clone();
+        sample.sample_from = Some(Address::repeat_byte(1));
+        assert!(sort_accounts(&dir, &out, &sample).is_err());
+        // An unreadable state.
+        let sp = dir.join("dump.bin.state.json");
+        assert!(sp.exists());
+        std::fs::write(&sp, b"{").unwrap();
+        assert!(refuse_another(&out, 7, root, true).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
