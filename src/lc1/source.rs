@@ -160,18 +160,27 @@ impl BeaconApi {
         let resp = self.get(&path, SSZ).await?;
         let json = !content_type(&resp).starts_with(SSZ);
         // JSON is some 2.2 times the SSZ.
-        let cap = (OBJECT_MAX + 12) * count as usize * if json { 3 } else { 1 };
+        // JSON is some 2.2 times the SSZ; room for one update more than asked (`asked_for`).
+        let cap = (OBJECT_MAX + 12) * (count as usize + 1) * if json { 3 } else { 1 };
         let body = read_capped(resp, cap)
             .await
             .with_context(|| format!("GET {path}"))?;
         if json {
             // Caplin answers this route in JSON only (docs/lc1-postage.md, *Sources*).
-            let v: Value = serde_json::from_slice(&body)
+            let mut v: Value = serde_json::from_slice(&body)
                 .with_context(|| format!("GET {path}: not SSZ, nor JSON"))?;
-            let updates = super::json_ssz::updates(&v).with_context(|| format!("GET {path}"))?;
-            return asked_for(updates, count).with_context(|| format!("GET {path}"));
+            // Only the asked-for ones are encoded: an extra update is never a failure.
+            let list = v
+                .as_array_mut()
+                .with_context(|| format!("GET {path}: the updates answer is not a list"))?;
+            let n = asked_for(list.len(), count).with_context(|| format!("GET {path}"))?;
+            list.truncate(n);
+            return super::json_ssz::updates(&v).with_context(|| format!("GET {path}"));
         }
-        split_updates(&body)
+        let mut updates = split_updates(&body)?;
+        let n = asked_for(updates.len(), count).with_context(|| format!("GET {path}"))?;
+        updates.truncate(n);
+        Ok(updates)
     }
 
     pub async fn finality_update(&self) -> Result<Vec<u8>> {
@@ -247,18 +256,16 @@ impl HttpStatus {
     }
 }
 
-/// The updates of the `count` periods asked for, of a JSON answer. Caplin answers one period
+/// How many of `served` updates are the `count` periods asked for. Caplin answers one period
 /// more than asked once the next period has begun (2026-12-09, Gnosis Chain, period 3852:
 /// the updates of 3852 and 3853 for `count=1`): the first `count` are the ones asked for.
 /// Each is checked for its period where it is applied (`Verifier::apply_update`).
-fn asked_for(mut updates: Vec<Vec<u8>>, count: u64) -> Result<Vec<Vec<u8>>> {
+fn asked_for(served: usize, count: u64) -> Result<usize> {
     ensure!(
-        updates.len() as u64 <= count + 1,
-        "{} updates for {count} periods",
-        updates.len()
+        served as u64 <= count + 1,
+        "{served} updates for {count} periods"
     );
-    updates.truncate(count as usize);
-    Ok(updates)
+    Ok(served.min(count as usize))
 }
 
 #[cfg(test)]
@@ -267,17 +274,13 @@ mod tests {
 
     #[test]
     fn caplins_extra_period_is_dropped() {
-        let u = |b: u8| vec![b];
-        assert_eq!(asked_for(vec![u(1)], 1).unwrap(), vec![u(1)]);
-        assert_eq!(asked_for(vec![], 1).unwrap(), Vec::<Vec<u8>>::new());
+        assert_eq!(asked_for(1, 1).unwrap(), 1);
+        assert_eq!(asked_for(0, 1).unwrap(), 0);
         // The update of the next period too: dropped.
-        assert_eq!(asked_for(vec![u(1), u(2)], 1).unwrap(), vec![u(1)]);
-        assert_eq!(
-            asked_for(vec![u(1), u(2), u(3)], 2).unwrap(),
-            vec![u(1), u(2)]
-        );
+        assert_eq!(asked_for(2, 1).unwrap(), 1);
+        assert_eq!(asked_for(3, 2).unwrap(), 2);
         // More than one extra is no such answer.
-        assert!(asked_for(vec![u(1), u(2), u(3)], 1).is_err());
+        assert!(asked_for(3, 1).is_err());
     }
 
     #[test]
