@@ -68,9 +68,6 @@ const GRACE: Duration = Duration::from_secs(600);
 /// A refused purchase holds the next one back this long (seconds): a node that keeps
 /// refusing is not asked once per record.
 const REFUSED_GAP: u64 = 600;
-/// Until the rule's exception is in force on this branch (PR 130 merged into `main`, and
-/// `main` into `feature/explorer-week`), purchases are made on bee-factory only.
-const BEE_FACTORY_ONLY: bool = true;
 
 /// What the owner approved for a job.
 #[derive(Debug, Clone, PartialEq)]
@@ -375,8 +372,6 @@ struct Inner {
     looked: Option<Instant>,
     /// When it was last found healthy.
     healthy_at: Option<Instant>,
-    /// The node's chain, once asked ([`BEE_FACTORY_ONLY`]).
-    chain: Option<u64>,
     /// The purchase under way: its number, and the task that asks the node.
     buying: Option<(u64, tokio::task::JoinHandle<Result<B256>>)>,
     /// A bought batch the node answered "not usable" for, and since when (this run).
@@ -411,7 +406,6 @@ impl Rolling {
                 ledger,
                 looked: None,
                 healthy_at: None,
-                chain: None,
                 buying: None,
                 waiting: None,
             }),
@@ -640,17 +634,6 @@ impl Rolling {
     /// [`Rolling::collect`] records its answer, [`Rolling::switch`] makes it current.
     async fn buy(&self, inner: &mut Inner) -> Result<()> {
         let s = &self.settings;
-        if BEE_FACTORY_ONLY {
-            let id = match inner.chain {
-                Some(id) => id,
-                None => *inner.chain.insert(self.bee.wallet_chain().await?),
-            };
-            ensure!(
-                id == crate::swarm::bee::BEE_FACTORY_CHAIN,
-                "rolling batches are bought on bee-factory only until the rule's exception \
-                 is in force on this branch (PR 130); this node is on chain {id}"
-            );
-        }
         let chain = self.bee.chain_state().await?;
         ensure!(
             chain.current_price > 0,
@@ -1259,18 +1242,6 @@ mod tests {
         let b = until_a_batch(&r).await;
         assert_eq!(node.lock().unwrap().posts, 2);
         assert_eq!(r.ledger().await.current, Some(b));
-    }
-
-    #[tokio::test]
-    async fn nothing_is_bought_off_bee_factory_until_the_rule_is_in_force() {
-        let dir = TempDir::new("gate");
-        let (bee, node) = node::start(node::Sale::Sell, vec![]).await;
-        node.lock().unwrap().chain = 100;
-        let r = Rolling::open(bee, dir.path(), "t", wallet_only()).unwrap();
-        let e = r.batch().await.unwrap_err();
-        assert!(format!("{e:#}").contains("bee-factory only"), "{e:#}");
-        assert_eq!(node.lock().unwrap().posts, 0);
-        assert!(r.ledger().await.purchases.is_empty());
     }
 
     #[tokio::test]

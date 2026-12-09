@@ -1,9 +1,7 @@
 # Rolling batches
 
-Owner's decision, 2026-12-09; the rule text is PR 130 (`.claude/agent/postage.md`, rule
-3, *Exception: rolling batches*), which `feature/explorer-week` gets once it is merged into
-`main` and `main` into it. Until then the manager buys on bee-factory only (`GET /wallet`
-chain 1337, `BEE_FACTORY_ONLY` in `src/rolling.rs`), and refuses any other node. A job whose records are needed only for a while (lc1's per-epoch postage
+Owner's decision, 2026-12-09 (`.claude/agent/postage.md`, rule 3, *Exception: rolling
+batches*, PR 130). A job whose records are needed only for a while (lc1's per-epoch postage
 records, docs/lc1-postage.md, *Every epoch*; later state1's short slices and the head's
 records) stamps them on small, short-lived immutable batches that it buys by itself,
 instead of on a large batch the owner bought for the dataset. When the current batch runs
