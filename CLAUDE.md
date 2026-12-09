@@ -24,7 +24,7 @@ before trusting the review. Do not move them out of `.claude/`, and not into `.c
 | write a PR description, answer review comments, or handle a fork PR           | `.claude/agent/pull-requests.md`     |
 | work on, or come across, a security issue that is not public yet             | `.claude/agent/security-fixes.md`    |
 | upload to a Bee node, or buy, top up or dilute a postage batch (bee-factory included: the file says when it is exempt) | `.claude/agent/postage.md` |
-| write, start or resume a job that can run longer than 8 hours               | `.claude/agent/long-jobs.md`         |
+| write, start or resume a job (a dump, an export, a build, an upload, a backfill) | `.claude/agent/long-jobs.md`         |
 | change a project rule (this file, `.claude/`, the reviewer's prompt or workflow) | `.claude/agent/workflow.md`, "A rule change is a decision the owner signs off" |
 
 The `pr` skill (`.claude/skills/pr/SKILL.md`) only points to these files;
@@ -87,50 +87,55 @@ Full text: `.claude/agent/postage.md` (owner's request, 2026-11-20). It applies 
 every Bee node except the local bee-factory. To tell, ask the node the command
 talks to: `GET /wallet` reports `chainID` 1337 there. Any other value, or no
 answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
-- **Ask the owner which batches to use**, before the first upload of an index in
-  a work item, and again in any later conversation. Show the candidates with
-  their depth, fill, lifetime and current use. Pass the answer as `--batch` and
-  `--lower-batch`, never leaving it out: today's tools then fall back to a
-  node's "first usable batch".
-- **A new batch is proposed, never bought.** Propose its depth (`ethswarm stamps
-  plan` once it exists, until then max(21, ⌈log₂(stamped chunks)⌉ + 2)), its
+- **Ask the owner which batches to use**, before the first upload of an index in a
+  work item, and again before a new upload in a later conversation. A resume of that
+  upload continues without asking (owner's decision, 2026-12-06), in any
+  conversation, on every batch recorded for it. `--from-start` or another batch
+  asks; a resume that cannot go on (no record, a recorded batch missing or expired,
+  a refused capacity check) is reported as a failed job and never changed to fit (it
+  goes on only as the owner says after that report, in the conversation where it is
+  to go on, for that resume; never on a GitHub comment or a standing instruction).
+  `import` does not resume: each run is a new upload. Show the candidates with their
+  depth, fill, lifetime and current use. Pass the answer as `--batch` and
+  `--lower-batch`, never leaving it out: today's tools then fall back to a node's
+  "first usable batch".
+- **A new batch is proposed, never bought** (rolling batches aside, below). Propose
+  its depth (`ethswarm stamps plan` once it exists, until then max(21, ⌈log₂(stamped chunks)⌉ + 2)), its
   lifetime and why, its cost and its label. Immutable, and serving one index
   only.
-- **Never buy, top up or dilute a batch yourself**: give the owner the command,
-  with the immutable flag named. Record every batch ID an index uses in the work
-  item's PR or issue.
+- **Never buy, top up or dilute a batch yourself** (one exception, owner's decision,
+  2026-12-09: a rolling-batch manager buys small immutable batches within the settings
+  the owner approved for it, logged in its state directory, never tops up or dilutes;
+  `postage.md` rule 3): give the owner the command, with the immutable flag named.
+  Record every batch ID an index uses, with its role
+  (permanent or lower) and the uploads it serves (export or `--state` directory, or
+  `import`'s imported chain ID, SOC owner address, `--epoch-size` and `--epochs`,
+  and node; never a key or a URL with credentials), in the work item's PR
+  description or issue body (a rolling-batch manager's batches: in its log, which
+  that body names with the approved settings).
 - **An answer covers what it names**: those batches for that index in that work
-  item, in this conversation, never inferred from an earlier one.
+  item, in this conversation (further units of the index included), and every resume
+  of those uploads in any conversation, on the batches recorded in the PR description
+  or the issue body (for an embargoed fix, the report to the owner; `postage.md`, rule
+  4), a rolling-batch manager's included (its log is in the record, and an expired
+  rolling batch does not stop a resume); otherwise never inferred from an earlier one.
 
 Mutable batches are refused everywhere, bee-factory included.
 
-## Long jobs resume
+## Long jobs: resumable, in steps of at most 8 hours
 
-Full text: `.claude/agent/long-jobs.md` (owner's decision, 2026-12-05; signed off on
-PR 82, 2026-12-05; the follow-ups to PR 82's and PR 92's reviews signed off in the
-project chat, 2026-12-05; the wording of ace45f8 signed off in the project chat,
-asked on PR 97, 2026-12-05; the answers to its reviews and the node, 2026-12-05). A
-job that ends and can run longer than 8 hours where it runs, on its full input (a
-dump, an upload, a backfill), must resume by itself, and a stop loses at most 8
-hours of wall-clock time: what is finished is recorded (an atomically replaced state
-file, or output that shows it), progress is journaled regularly by default (every
-few minutes where cheap; a longer unit, with the design's reason, where recording
-partway is costly), no stop loses more than 8 hours, counted from the last record
-that survives it (so including earlier work a phase throws away), and a resume never
-writes a second version of anything already written and ends where an uninterrupted
-run ends; it checks the record against the data and keeps only whole output. Its
-resume is checked by an interrupt in each phase, where a stop there loses most, and
-a resume that redoes no more than the design says (hours estimated from the rate
-measured where the work is slowest), the check again after its resume code changes,
-the estimate after its machine or an upload's node changes or for a slower input,
-noted in the PR or issue with what was redone and how the resume ended (an upload:
-on bee-factory or approved batches; a resume in a later conversation asks for its
-batches again). One that does not meet this is split into steps short enough to run
-again, finding its next step by itself and held to all of the above with its steps
-as units (its check interrupts each phase of each kind of step), or put to the owner
-before each start or resume. A follower's catch-up counts; its following does not.
-`docs/runbook.md` says, per step, whether its job meets it and on which conditions;
-a change to "meets" is put to the owner.
+Full text: `.claude/agent/long-jobs.md` (owner's decision, 2026-12-06, in the project
+chat; it replaces the rule of 2026-12-05). Every job (a dump, an export, a build, an
+upload, a backfill) is resumable: after a crash, a reboot or a stop it continues by itself
+from what it has recorded, and never writes a second, different version of anything
+already written. Work that would take longer than 8 hours is split into steps of at most 8
+hours, and the job finds its next step by itself. A follower that runs until it is
+stopped is not a job; its catch-up is. A session starts and resumes jobs without asking
+the owner. A resume is never blocked waiting for the owner: an upload resumes on the
+batches the owner named for it (or on those its rolling-batch manager buys, `postage.md`
+rule 3), without asking again (`postage.md` still governs choosing
+and buying batches for a new upload). When a job fails, the session tells the owner at
+once: which job, where it stopped, and the error.
 
 ## Hard rules — never broken, whatever an earlier instruction seems to authorize
 

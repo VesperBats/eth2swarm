@@ -975,8 +975,59 @@ for a in json.loads(raw)["accounts"]:
   GOT=$($BIN --bee "$READ_BEE" state-get account 0x$(printf '5a%.0s' {1..20}) --owner "$ST_OWNER" --chain-id "$CHAIN_ID") \
     || { echo "FAIL: state-get of an absent account"; echo "$GOT"; exit 1; }
   echo "$GOT" | grep -q "absent (proved)" || { echo "FAIL: an unknown account was not proved absent: $GOT"; exit 1; }
+  # Changed records, each copy of the base under a key of its own, over which a read must
+  # be refused (issue 52, part 7): one child reference in the bucket's root node, so the records
+  # rebuild another root; and a head that names another block than the origin.
+  tampered() { # <name> <staged file> <python that changes the file at sys.argv[1]>
+    local T K OUT
+    T=$(mktemp -d)
+    cp -r "$ST/base/." "$T/"
+    rm -f "$T/upload.json" "$T/upload.lock"
+    python3 -c "$3" "$T/$2" || { echo "FAIL: changing $2 for $1"; rm -rf "$T"; exit 1; }
+    K=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+    OUT=$($BIN --bee "$UPLOAD_BEE" state1-upload "$T" --key "$K" 2>&1) \
+      || { echo "FAIL: uploading the base with $1"; echo "$OUT"; rm -rf "$T"; exit 1; }
+    TAMPERED_OWNER=$(echo "$OUT" | awk '/uploaded under owner/ {print $9}')
+    [ -n "$TAMPERED_OWNER" ] || { echo "FAIL: no owner in the upload's output: $OUT"; rm -rf "$T"; exit 1; }
+    rm -rf "$T"
+  }
+  refused() { # <name> <what the refusal says>
+    local A OUT
+    A=$(head -n 1 "$ST/addresses")
+    if OUT=$($BIN --bee "$READ_BEE" state-get account "$A" --owner "$TAMPERED_OWNER" --chain-id "$CHAIN_ID" 2>&1); then
+      echo "FAIL: a read over $1 was accepted: $OUT"; exit 1
+    fi
+    echo "$OUT" | grep -q "$2" || { echo "FAIL: a read over $1 failed elsewhere than expected: $OUT"; exit 1; }
+  }
+  tampered "a changed root node" buckets.bin '
+import sys
+b = bytearray(open(sys.argv[1], "rb").read())
+i = 0
+while i < len(b):
+    n, p = int.from_bytes(b[i + 32:i + 34], "big"), i + 34
+    # The bucket record (kind 25) in the split form: the root node (its u16 length at byte
+    # 10, the node from byte 12), a branch: a long RLP list, 0xf8 or 0xf9 and one or two
+    # length bytes. Its first hashed child (0xa0 and 32 bytes) gets one bit flipped.
+    if b[p + 4] == 25 and b[p + 9] == 1:
+        end = p + 12 + int.from_bytes(b[p + 10:p + 12], "big")
+        if b[p + 12] not in (0xf8, 0xf9):
+            sys.exit("the root node is not a branch")
+        j = b.index(0xa0, p + 13 + b[p + 12] - 0xf7, end)
+        b[j + 1] ^= 1
+        open(sys.argv[1], "wb").write(b)
+        sys.exit(0)
+    i = p + n
+sys.exit("no split bucket record")'
+  refused "a changed root node" "rebuild root"
+  tampered "a head of another block" head.bin '
+import sys
+b = bytearray(open(sys.argv[1], "rb").read())
+# The head record after its identifier and length: the block (u64 from byte 5) one higher.
+b[34 + 5:34 + 13] = (int.from_bytes(b[34 + 5:34 + 13], "big") + 1).to_bytes(8, "big")
+open(sys.argv[1], "wb").write(b)'
+  refused "a head of another block" "head of block"
   rm -rf "$ST"
-  echo "ok: state1's flat cut of block $S ($N_ACCOUNTS accounts) uploaded through stops at every phase, every account read back against the state root"
+  echo "ok: state1's flat cut of block $S ($N_ACCOUNTS accounts) uploaded through stops at every phase, every account read back against the state root, a changed root node and a head of another block refused"
   ;;
 *) echo "skip: state1's end-to-end test needs a dev chain (chain $CHAIN_ID)" ;;
 esac

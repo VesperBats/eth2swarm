@@ -48,7 +48,8 @@ test('every shipped config parses, its funding list included', () => {
     const c = parseConfig(readFileSync(new URL(n, dir), 'utf8'));
     assert.equal(c.fundingError, null, n);
   }
-  assert.equal(parseConfig(readFileSync(new URL('mainnet.json', dir), 'utf8')).funding.batches.length, 7);
+  assert.equal(parseConfig(readFileSync(new URL('mainnet.json', dir), 'utf8')).funding.batches.length, 8);
+  assert.equal(parseConfig(readFileSync(new URL('mainnet.json', dir), 'utf8')).funding.proof.anchor.period, 3852);
   // And the one in index.html, which a build without E2S_CONFIG ships.
   const page = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const m = page.match(/<script type="application\/json" id="e2s-config">([\s\S]*?)<\/script>/);

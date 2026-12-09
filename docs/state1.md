@@ -329,6 +329,10 @@ ethswarm --rpc <rpc> --bee <bee> state-get account <address> --owner <owner> --c
   from one staged file to the next is not covered there: the flat cut has one file.
 - **State-get** fetches the records through the step API (`ethswarm_verify::state1::step`),
   as the wasm module does, and verifies header `S` from `--rpc` against the origin's hash.
+  The end-to-end test reads every account of the dump and one absent account, and uploads
+  two changed copies of the base under keys of their own, over which a read must be refused: one
+  child reference flipped in the bucket's root node (the records rebuild another root), and
+  a head naming another block than the origin.
 
 **A part of the base.** A node that cannot hold the whole base (bee-factory's demo, about
 8 M chunks in all, already holding the explorer's other datasets) takes a sixteenth of it:
@@ -392,6 +396,25 @@ covered without a Bee node:
   state root before anything past the bucket pass is staged (*Publishing*, step 3), on the real dump, so a
   mainnet-cut build that is wrong stops offline, before any upload. It runs first on a
   mainnet dump written to a directory sink, where part 3's reader reads it back.
+
+## Reader conformance vectors
+
+`testdata/state1-reader-vectors.txt` holds bases at the edges of this format, for a reader
+written elsewhere (Myotis's is the first, issue 52, part 9; nothing in this repository
+parses the file) to read and compare: the flat cut empty, with one account and split; and
+the mainnet cut with a small bucket, empty buckets (one in an all-zero depth-5 group), a
+split bucket, a split whose top node is an extension and whose other top node is empty, a
+leaf-form node record below an extension, and a split whose one top node is a leaf and whose
+other is a branch with empty slots. The reads end at every stop of step 4 of *Reading an
+account*. Each case lists every record by its SOC identifier, the state root, and reads: the
+account or its absence, with the identifiers the step API asked for in order, and reads that
+must fail with one record changed. The root check catches some of those changes (an account
+in a bucket, a node record, a top leaf node, a path group, a crown reference); a format check
+alone catches the others (a head of another block, a crown part, a path record or a bucket
+naming another prefix). Not covered: a slim account with the empty root or code hash written
+in full. The mainnet-cut bases are synthetic, as in *Testing the mainnet cut*.
+`src/state1/vectors.rs` writes the file and fails when the builder's output changes;
+`ETH2SWARM_WRITE_VECTORS=1 cargo test --locked state1::vectors` regenerates it.
 
 ## Out of this version
 
