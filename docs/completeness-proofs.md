@@ -47,8 +47,10 @@ gap this note is about.
   guarantee. It costs the receipts of the whole range: about 200 KB per block at the tip,
   roughly 0.5 TB for a year.
 - **`logsBloom`** is a lossy filter per block. A negative bloom proves a block has no
-  match, but mainnet blooms have been nearly saturated for years, so they almost never
-  rule a block out.
+  match. Measured on mainnet (2026-12-09, [log-index.md](log-index.md), *Completeness and
+  absence*), it rules a missing key out in over 99 % of blocks in 2017, about 88 % in early
+  2025 and about 60 % today: cheap proofs of absence for logs in older ranges, a weak
+  filter at the tip.
 - **Internal calls (`TRACE`)** have no commitment at all. They exist only as a result of
   executing the block.
 - **Old block hashes on chain:**
