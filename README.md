@@ -22,7 +22,8 @@ Importer of Ethereum blocks into Ethereum Swarm.
   [docs/runbook.md](docs/runbook.md); `appearances`, `addr-stats`, `addr-import`,
   `addr-upload`, `addr-verify`, `addr-lookup`, `stamps` and `stamps plan` for postage batches
   (and `devnet-activity` for test traffic).
-- State on Swarm (design sketch, not implemented): accounts, storage and code on Swarm,
+- State on Swarm (design sketch; the account trie's base is built as state1, see
+  [docs/state1.md](docs/state1.md)): accounts, storage and code on Swarm,
   read by a light client and checked against the state root, with no trust in the
   publisher — see [docs/state-on-swarm.md](docs/state-on-swarm.md).
 - One-week explorer dataset with a block follower (in progress): one `ethswarm follow`

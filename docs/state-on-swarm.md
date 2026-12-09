@@ -1,7 +1,7 @@
-# State on Swarm (design sketch)
+# State on Swarm (design sketch, base built)
 
-Status (2026-12-09): **the account trie's base is built**, as state1, on
-`feature/explorer-week` (not yet in `main`); everything else here is **planned**. The base's
+Status (2026-12-09): **the account trie's base is built**, as state1 (PRs 78 to 106,
+2026-12-05/06); everything else here is **planned**. The base's
 byte formats and identifiers are specified in [state1.md](state1.md), which is binding
 where it differs from this sketch, and the slices are designed further in
 [state1-versions.md](state1-versions.md) (for the owner's decision, nothing built). *What is
@@ -36,9 +36,9 @@ cold read.
 
 ## What is built
 
-state1 is this design's dataset name (identifiers `eth:<chain>:state1:…`). What exists
-on `feature/explorer-week`, merged there through PRs 78, 81, 84, 85, 87, 93, 104 and 105
-(2026-12-05), with the app's handling of a part in PR 106 (2026-12-06), is the **base of the account trie** at one block:
+state1 is this design's dataset name (identifiers `eth:<chain>:state1:…`). What is built,
+through PRs 78, 81, 84, 85, 87, 93, 104 and 105 (2026-12-05), with the app's handling of a
+part in PR 106 (2026-12-06), is the **base of the account trie** at one block:
 
 | Part | State | Where |
 |---|---|---|
@@ -178,9 +178,11 @@ cut, with records along the trie's paths, as in the base (its *Slices*, *Below t
 
 Accounts are stored in snap's slim form (an empty `storageRoot` or `codeHash` is left
 out). As built, each entry carries the whole 32-byte key, not only the bytes the prefix
-leaves, and a u8 length before the slim account. Interior trie nodes above a bucket are
-stored nowhere: the reader rebuilds them, inside a bucket from the leaves, above it from
-the path record and the crown. Only below a split bucket are nodes stored, in node records.
+leaves, and a u8 length before the slim account. Interior trie nodes are stored nowhere,
+except at and below a split bucket: the reader rebuilds them, inside a bucket from the
+leaves, above it from the path record and the crown. A split bucket's record holds its two
+depth-6 nodes, and the node records below it hold further nodes where the accounts do not
+fit one record.
 
 **Storage tries** (*planned*, not specified) are to be cut the same way, each with its own bucket depth, because their
 sizes differ by eight orders of magnitude. A small trie goes whole into a *companion
@@ -552,8 +554,8 @@ Amsterdam is not live on mainnet.
 | **Total** | | **about 45–55 M** |
 
 That is a little over 1 % of Swarm. The slot size and the split between small and large
-storage tries are guesses. The account rows are what state1 builds (*measured* for
-nibble 0, above): about 9.5 M chunks, of which only these exist today.
+storage tries are guesses. The account rows are what state1 builds: about 9.5 M chunks,
+extrapolated from nibble 0 (*measured*, above). Only nibble 0's 593,463 are on Swarm today.
 
 The slice and upload figures below are for the planned slices. state1-versions.md
 recomputes them for its own layout, accounts only and with storage, and prices them.
