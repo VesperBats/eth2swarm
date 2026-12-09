@@ -1182,12 +1182,17 @@ function copyable(text, shown = h('code', {}, text)) {
   // The button's label names the value, so a screen reader hears the outcome from here.
   const said = h('span', { class: 'sr-only', 'aria-live': 'polite' });
   b.addEventListener('click', async () => {
+    let out;
     try {
       await navigator.clipboard.writeText(text);
-      b.textContent = said.textContent = 'Copied';
+      out = 'Copied';
     } catch {
-      b.textContent = said.textContent = 'Not copied';
+      out = 'Not copied';
     }
+    // Emptied first, so a second click within the 1.5 s is announced again.
+    b.textContent = out;
+    said.textContent = '';
+    setTimeout(() => { said.textContent = out; }, 0);
     clearTimeout(timer);
     timer = setTimeout(() => { b.textContent = 'Copy'; said.textContent = ''; }, 1500);
   });
