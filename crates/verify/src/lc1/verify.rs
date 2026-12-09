@@ -552,6 +552,24 @@ impl Verifier {
         check_bootstrap(&self.processor, &b, root)?;
         Ok(b.header.beacon.slot)
     }
+
+    /// A bootstrap record of `period` without a summaries record (docs/lc1-postage.md):
+    /// the bootstrap is consistent (its committee branch reaches its own header's state
+    /// root) and its header is in `period`. Its block is not proven by the store: it is an
+    /// anchor candidate, which a release compares with a beacon node it trusts. Returns the
+    /// header's root and slot.
+    pub fn bootstrap_of(&self, period: u64, ssz: &[u8]) -> Result<(B256, u64)> {
+        let b = decode_bootstrap(&self.schedule, ssz)?;
+        let root = B256::from(b.header.beacon.hash_tree_root());
+        check_bootstrap(&self.processor, &b, &root)?;
+        let slot = b.header.beacon.slot;
+        ensure!(
+            self.spec.period_of(slot) == period,
+            "the bootstrap of period {period} is of slot {slot}, in period {}",
+            self.spec.period_of(slot)
+        );
+        Ok((root, slot))
+    }
 }
 
 fn decode_bootstrap(schedule: &ForkSchedule, ssz: &[u8]) -> Result<LightClientBootstrap> {

@@ -12,6 +12,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 
+use super::postage::HeadProofs;
 use super::record::{Kind, Object, Record, SummariesProof, identifier};
 use super::source::{BeaconApi, ChainSpec};
 use super::verify::{Finality, NotNewEnough, Verifier};
@@ -65,8 +66,12 @@ pub struct State {
     pub next_update: u64,
     /// The last epoch a finality record was published for.
     pub last_finality: Option<u64>,
-    /// The last period summaries and bootstrap records were published for.
+    /// The last period summaries and bootstrap records were published for (without
+    /// summaries, [`Publisher::without_summaries`], the bootstrap record alone).
     pub last_summaries: Option<u64>,
+    /// The last postage interval a postage record was published for (docs/lc1-postage.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_postage: Option<u64>,
 }
 
 /// Period updates fetched in one step at most: a backfill of many periods is published, and
@@ -79,6 +84,10 @@ pub struct Publisher {
     state: State,
     /// Why the last step published nothing although something held it up.
     stall: Option<String>,
+    /// Whether summaries records are published ([`Self::without_summaries`]).
+    summaries: bool,
+    /// The head proofs postage records are made from ([`Self::with_postage`]).
+    postage: Option<HeadProofs>,
 }
 
 impl Publisher {
@@ -93,12 +102,15 @@ impl Publisher {
             next_update: verifier.period(),
             last_finality: None,
             last_summaries: None,
+            last_postage: None,
         };
         Ok(Publisher {
             api,
             verifier,
             state,
             stall: None,
+            summaries: true,
+            postage: None,
         })
     }
 
@@ -111,7 +123,25 @@ impl Publisher {
             verifier,
             state,
             stall: None,
+            summaries: true,
+            postage: None,
         })
+    }
+
+    /// Publishes no summaries records: a beacon node without Lodestar's
+    /// `historical_summaries` endpoint (Erigon's Caplin, on Gnosis Chain). The bootstrap
+    /// record of a period finality newly reaches still goes out, before its finality
+    /// records, so that a reader can anchor there (docs/lc1-postage.md).
+    pub fn without_summaries(mut self) -> Self {
+        self.summaries = false;
+        self
+    }
+
+    /// Also publishes a postage record each postage interval, from these head proofs
+    /// (docs/lc1-postage.md).
+    pub fn with_postage(mut self, proofs: HeadProofs) -> Self {
+        self.postage = Some(proofs);
+        self
     }
 
     /// Set when the last [`Self::step`] published nothing and was held up: a period update
@@ -233,9 +263,16 @@ impl Publisher {
     async fn finality(&mut self, e: u64, now: u64) -> Result<Vec<Publication>> {
         let saved = self.verifier.save();
         match self.finality_inner(e, now).await {
-            Ok((out, summaries)) => {
+            Ok((mut out, summaries, update, f)) => {
                 if summaries.is_some() {
                     self.state.last_summaries = summaries;
+                }
+                // A postage record that cannot be made now is no reason to hold back the
+                // finality record: a later epoch of its interval tries again.
+                match self.postage_of(e, now, &update, &f) {
+                    Ok(Some(p)) => out.push(p),
+                    Ok(None) => {}
+                    Err(err) => warn!("lc1: no postage record this epoch: {err:#}"),
                 }
                 Ok(out)
             }
@@ -252,7 +289,7 @@ impl Publisher {
         &mut self,
         e: u64,
         now: u64,
-    ) -> Result<(Vec<Publication>, Option<u64>)> {
+    ) -> Result<(Vec<Publication>, Option<u64>, Vec<u8>, Finality)> {
         let update = self.api.finality_update().await?;
         // An update attested before epoch `e`: the beacon node is behind.
         let f = self.verifier.apply_finality_of(e, now, &update)?;
@@ -263,7 +300,16 @@ impl Publisher {
         let period = spec.period_of(f.finalized.slot);
         // A Gloas state's summaries record is not specified yet (docs/lc1.md): none is
         // written, and a reader would refuse one.
-        if !spec.is_gloas(f.finalized.slot)
+        if !self.summaries {
+            if self.state.last_summaries.is_none_or(|last| last < period) {
+                out.push(
+                    self.bootstrap(f.finalized_root)
+                        .await
+                        .with_context(|| format!("the bootstrap of period {period}"))?,
+                );
+                summaries = Some(period);
+            }
+        } else if !spec.is_gloas(f.finalized.slot)
             && self.state.last_summaries.is_none_or(|last| last < period)
         {
             out = self
@@ -272,6 +318,7 @@ impl Publisher {
                 .with_context(|| format!("the summaries of period {period}"))?;
             summaries = Some(period);
         }
+
         out.push(Publication::new(
             &spec,
             Kind::Finality,
@@ -283,7 +330,68 @@ impl Publisher {
             "lc1: finality {e}, finalized slot {} attested at {}",
             f.finalized.slot, f.attested_slot
         );
-        Ok((out, summaries))
+        Ok((out, summaries, update, f))
+    }
+
+    /// The bootstrap record of the finalized block `block`, under its period.
+    async fn bootstrap(&mut self, block: B256) -> Result<Publication> {
+        let bootstrap = self.api.bootstrap(&block).await?;
+        let slot = self.verifier.check_bootstrap(&block, &bootstrap)?;
+        let spec = self.spec();
+        let period = spec.period_of(slot);
+        info!("lc1: bootstrap {period}, block {block}");
+        Publication::new(spec, Kind::Bootstrap, period, slot, &bootstrap)
+    }
+
+    /// The postage record of the interval of epoch `e`, if one is due and the proof of the
+    /// block the epoch's finality update finalizes is at hand. A proof that is not there is
+    /// no failure: a later epoch of the interval names another block (docs/lc1-postage.md).
+    fn postage_of(
+        &mut self,
+        e: u64,
+        now: u64,
+        update: &[u8],
+        f: &Finality,
+    ) -> Result<Option<Publication>> {
+        let Some(proofs) = &self.postage else {
+            return Ok(None);
+        };
+        let spec = self.spec().clone();
+        let h = e / spec.postage_interval();
+        if self.state.last_postage.is_some_and(|last| last >= h) {
+            return Ok(None);
+        }
+        let block = f.finalized_execution.1;
+        let Some(head) = proofs.get(&block) else {
+            warn!(
+                "lc1: no postage record yet for interval {h}: no proof of finalized block \
+                 {block} at hand (kept: {:?})",
+                proofs.range()
+            );
+            return Ok(None);
+        };
+        let object = head.object(proofs.contract, update)?;
+        let batches = proofs.batches.clone();
+        // Checked as a reader will: against the store, for this interval and clock.
+        let (_, proven) = self
+            .verifier
+            .check_postage(h, now, &object)
+            .with_context(|| format!("the postage record of interval {h}"))?;
+        let funding = ethswarm_verify::lc1::postage::stamp::funding(&proven, &batches)?;
+        info!(
+            "lc1: postage {h}, block {} ({} batches, price {})",
+            proven.block_number,
+            funding.batches.len(),
+            funding.last_price
+        );
+        self.state.last_postage = Some(h);
+        Ok(Some(Publication::new(
+            &spec,
+            Kind::Postage,
+            h,
+            f.attested_slot,
+            &object.encode()?,
+        )?))
     }
 
     async fn summaries(
@@ -380,6 +488,7 @@ mod tests {
             next_update: 1927,
             last_finality: Some(493_400),
             last_summaries: None,
+            last_postage: Some(12),
         };
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<State>(&json).unwrap(), state);

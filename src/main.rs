@@ -393,6 +393,16 @@ enum Command {
         /// store starts from; updates are published from its period on (docs/lc1.md).
         #[arg(long)]
         lc1_anchor: Option<B256>,
+        /// lc1: publish no summaries records, for a beacon node without Lodestar's
+        /// historical_summaries endpoint (Erigon's Caplin on Gnosis Chain); bootstrap records
+        /// still go out. Fixed for the window (docs/lc1-postage.md).
+        #[arg(long)]
+        lc1_no_summaries: bool,
+        /// lc1 on Gnosis Chain: a postage batch whose PostageStamp balance an hourly postage
+        /// record proves (repeatable). --rpc must answer eth_getProof at its head and
+        /// debug_getRawHeader (docs/lc1-postage.md).
+        #[arg(long = "lc1-postage")]
+        lc1_postage: Vec<B256>,
         /// blocks1: how body and receipts files are stored (docs/blocks1.md, "Compression"),
         /// from the next block on; kept in --state. Without it, the state's (none for a new
         /// dataset, readable by every reader; zstd needs readers that know records of kind
@@ -586,6 +596,14 @@ enum Command {
         /// time or slot length moves which finality records count as current.
         #[arg(long, env = "ETH2SWARM_BEACON")]
         beacon: Url,
+        /// The publisher writes no summaries records (`follow --lc1-no-summaries`): check
+        /// the bootstrap record of the finalized header's period instead.
+        #[arg(long)]
+        no_summaries: bool,
+        /// Also read the newest postage record (docs/lc1-postage.md) and check that it proves
+        /// this batch (repeatable).
+        #[arg(long)]
+        postage: Vec<B256>,
     },
     /// Read a published explorer window back the way a client does and verify it: lc1 from
     /// the anchor, blocks1's end and every --every-th block (header, body, receipts), and
@@ -1013,11 +1031,15 @@ async fn main() -> Result<()> {
             beacon,
             end,
             lc1_anchor,
+            lc1_no_summaries,
+            lc1_postage,
             blocks1_codec,
         } => {
             ensure!(
-                datasets.iter().any(|d| d == "lc1") || lc1_anchor.is_none(),
-                "--lc1-anchor is for the lc1 dataset, which --datasets does not name"
+                datasets.iter().any(|d| d == "lc1")
+                    || (lc1_anchor.is_none() && !lc1_no_summaries && lc1_postage.is_empty()),
+                "--lc1-anchor, --lc1-no-summaries and --lc1-postage are for the lc1 dataset, \
+                 which --datasets does not name"
             );
             ensure!(
                 datasets.iter().any(|d| d == "blocks1") || blocks1_codec.is_none(),
@@ -1039,6 +1061,10 @@ async fn main() -> Result<()> {
                 max_fill,
                 beacon,
                 lc1_anchor,
+                lc1_options: lc1::dataset::Options {
+                    no_summaries: lc1_no_summaries,
+                    postage: lc1_postage,
+                },
                 blocks1_codec,
             };
             let s = follow::cli(&provider, &bee, &key, args).await?;
@@ -1210,6 +1236,8 @@ async fn main() -> Result<()> {
             owner,
             anchor,
             beacon,
+            no_summaries,
+            postage,
         } => {
             let spec = lc1::source::BeaconApi::new(beacon.as_str())?
                 .chain_spec()
@@ -1223,10 +1251,15 @@ async fn main() -> Result<()> {
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_secs();
             let now_slot = spec.slot_at(now).context("the chain has not started")?;
-            let walk = lc1::read::check(&reader, &spec, anchor, now_slot, &mut |line| {
-                println!("{line}")
-            })
-            .await?;
+            let options = lc1::read::CheckOptions {
+                summaries: !no_summaries,
+                postage,
+            };
+            let walk =
+                lc1::read::check_with(&reader, &spec, anchor, now_slot, &options, &mut |line| {
+                    println!("{line}")
+                })
+                .await?;
             println!(
                 "lc1 of {owner} on chain {} verified: {} period updates, finalized slot {} \
                  (block {}), {} closed periods",

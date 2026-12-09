@@ -23,8 +23,8 @@
 //! that block, is the light-client verifier's part.
 
 use alloy_consensus::Header;
-use alloy_rlp::Decodable;
 use alloy_primitives::{Address, B256, U256, keccak256};
+use alloy_rlp::Decodable;
 use anyhow::{Context, Result, ensure};
 
 use crate::format::Reader;
@@ -95,7 +95,11 @@ impl StorageProof {
                         return Ok(*i);
                     }
                     ensure!(nodes.len() < NODES_MAX, "more than {NODES_MAX} trie nodes");
-                    ensure!(n.len() <= u16::MAX as usize, "a trie node of {} bytes", n.len());
+                    ensure!(
+                        n.len() <= u16::MAX as usize,
+                        "a trie node of {} bytes",
+                        n.len()
+                    );
                     let i = nodes.len() as u16;
                     nodes.push(n.clone());
                     index.insert(h, i);
@@ -122,7 +126,11 @@ impl StorageProof {
     pub fn encode(&self) -> Result<Vec<u8>> {
         ensure!(!self.finality_update.is_empty(), "no finality update");
         ensure!(!self.header.is_empty(), "no execution header");
-        ensure!(self.nodes.len() <= NODES_MAX, "{} trie nodes", self.nodes.len());
+        ensure!(
+            self.nodes.len() <= NODES_MAX,
+            "{} trie nodes",
+            self.nodes.len()
+        );
         ensure!(self.slots.len() <= SLOTS_MAX, "{} slots", self.slots.len());
         let mut out = Vec::new();
         out.extend_from_slice(&u32::try_from(self.finality_update.len())?.to_be_bytes());
@@ -140,7 +148,10 @@ impl StorageProof {
             ensure!(p.len() <= PATH_MAX, "a path of {} nodes", p.len());
             out.push(p.len() as u8);
             for i in p {
-                ensure!((*i as usize) < self.nodes.len(), "path index {i} out of range");
+                ensure!(
+                    (*i as usize) < self.nodes.len(),
+                    "path index {i} out of range"
+                );
                 out.extend_from_slice(&i.to_be_bytes());
             }
             Ok(())
@@ -158,10 +169,16 @@ impl StorageProof {
         let mut r = Reader(buf);
         let n = r.u32()? as usize;
         let finality_update = r.take(n)?.to_vec();
-        ensure!(!finality_update.is_empty(), "postage record without a finality update");
+        ensure!(
+            !finality_update.is_empty(),
+            "postage record without a finality update"
+        );
         let n = r.u32()? as usize;
         let header = r.take(n)?.to_vec();
-        ensure!(!header.is_empty(), "postage record without an execution header");
+        ensure!(
+            !header.is_empty(),
+            "postage record without an execution header"
+        );
         let contract = Address::from_slice(r.take(20)?);
         let count = r.u16()? as usize;
         ensure!(count <= NODES_MAX, "{count} trie nodes");
@@ -310,7 +327,11 @@ pub mod stamp {
     /// Reads [`Funding`] from proven storage of PostageStamp. Every slot it needs must be
     /// in the record: a batch it does not prove is an error, not an expired batch.
     pub fn funding(p: &ProvenStorage, batches: &[B256]) -> Result<Funding> {
-        ensure!(p.contract == POSTAGE_STAMP, "the record proves {}, not PostageStamp", p.contract);
+        ensure!(
+            p.contract == POSTAGE_STAMP,
+            "the record proves {}, not PostageStamp",
+            p.contract
+        );
         let get = |s: B256| p.get(&s).with_context(|| format!("slot {s} is not proven"));
         let packed = get(slot(SLOT_PRICE))?;
         let word = |v: U256, i: usize| -> u64 { v.as_limbs()[i] };
@@ -379,7 +400,12 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .map(|s| (s["key"].as_str().unwrap().parse().unwrap(), nodes(&s["proof"])))
+            .map(|s| {
+                (
+                    s["key"].as_str().unwrap().parse().unwrap(),
+                    nodes(&s["proof"]),
+                )
+            })
             .collect();
         StorageProof::build(
             vec![1, 2, 3],
@@ -422,7 +448,10 @@ mod tests {
         let funding = funding(&proven, &batches(&f)).unwrap();
         let word = |v: &Value| U256::from_be_slice(&hex(v));
         assert_eq!(U256::from(funding.last_price), word(&f["lastPrice"]));
-        assert_eq!(funding.total_out_payment, word(&f["currentTotalOutPayment"]));
+        assert_eq!(
+            funding.total_out_payment,
+            word(&f["currentTotalOutPayment"])
+        );
         assert!(!funding.paused);
         for b in &funding.batches {
             match &f["remaining"][alloy_primitives::hex::encode(b.id)] {

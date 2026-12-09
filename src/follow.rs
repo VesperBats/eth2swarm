@@ -687,6 +687,8 @@ pub struct FollowArgs {
     pub beacon: Option<alloy::transports::http::reqwest::Url>,
     /// lc1, first run: the trusted finalized block its light-client store starts from.
     pub lc1_anchor: Option<alloy::primitives::B256>,
+    /// lc1: no summaries records, and postage records (docs/lc1-postage.md).
+    pub lc1_options: crate::lc1::dataset::Options,
     /// blocks1, `--blocks1-codec`: how its files are stored from the next block on; `None`
     /// keeps its state's.
     pub blocks1_codec: Option<crate::blocks1::pack::Compression>,
@@ -777,7 +779,7 @@ async fn open_dataset<P: Provider + Clone + 'static>(
             crate::addr::dataset::Addr1::open(o, sink, args.traces).await?,
         )),
         "lc1" => Ok(Box::new(
-            crate::lc1::dataset::Lc1::open(o, args.lc1_anchor).await?,
+            crate::lc1::dataset::Lc1::open(o, args.lc1_anchor, &args.lc1_options).await?,
         )),
         "tx1" => Ok(Box::new(crate::tx::dataset::Tx1::open(o).await?)),
         _ => bail!("dataset {name} is not in this build yet"),
