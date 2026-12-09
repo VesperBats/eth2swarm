@@ -61,6 +61,23 @@ impl DumpState {
         write_atomic(&Self::path(out), &serde_json::to_vec_pretty(self)?)
     }
 
+    /// A new dump of `block`, nothing written.
+    pub(crate) fn new(block: u64) -> Self {
+        Self {
+            block,
+            root: None,
+            offset: 0,
+            accounts: 0,
+            last_key: None,
+            done: false,
+        }
+    }
+
+    /// Saves the state beside the dump file `out` (`<out>.state.json`).
+    pub(crate) fn save_for(&self, out: &Path) -> Result<()> {
+        self.save(out)
+    }
+
     /// The key to resume at: the one after the last key written.
     fn next_key(&self) -> Option<B256> {
         self.last_key
