@@ -399,7 +399,8 @@ block that is already published.
   explorer-state-options.md, *The flat-state source*.)
 - `state1-build`: the bucket records, split where needed, the path records and the crown,
   staged in files. The root they rebuild must equal header `S`'s state root before
-  anything past the bucket pass is staged; a mismatch stops it.
+  anything past the bucket pass is staged (the flat cut: before anything is written); a
+  mismatch stops it.
 - `state1-select --nibble <n>`, optional: a sixteenth of the done build, for a node that
   cannot hold all of it. Every record is the whole base's, so a key in the part is proved
   exactly as in the whole. Mainnet runs nibble 0 only, and the app names the nibble in

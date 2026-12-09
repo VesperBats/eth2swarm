@@ -262,8 +262,8 @@ zbox carries a note saying why that geth is down while it runs, and it is restar
 afterwards. The builder:
 
 1. Streams the accounts, sorted by key, and checks the order.
-2. Builds each bucket's records (splitting where needed), the path records and the crown,
-   and computes the state root from them.
+2. Builds each bucket's records (splitting where needed), and in the mainnet cut the path
+   records and the crown, and computes the state root from them.
 3. Compares that root with header `S`'s state root **before anything past the bucket
    pass is staged**: in the mainnet cut that pass stages `buckets.bin` (the buckets with
    their node records) and `tops.bin` as it goes; the flat cut checks the root before it
@@ -388,8 +388,7 @@ covered without a Bee node:
   this tests the crown, the path groups, the 23-bit prefix, the substitution up six
   levels, the all-zero group, split buckets and absence, with a few dozen records.
 - **Builder (part 4):** the builder checks the root it computes against header `S`'s
-  state root before anything past the bucket pass is staged, and before any upload
-  (*Publishing*, step 3), on the real dump, so a
+  state root before anything past the bucket pass is staged (*Publishing*, step 3), on the real dump, so a
   mainnet-cut build that is wrong stops offline, before any upload. It runs first on a
   mainnet dump written to a directory sink, where part 3's reader reads it back.
 
