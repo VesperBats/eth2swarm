@@ -238,8 +238,10 @@ struct App {
 struct Disk {
     path: PathBuf,
     min_free_percent: f64,
-    /// When it was last checked, and what it found then.
-    last: std::sync::Mutex<Option<(std::time::Instant, Space)>>,
+    /// When it was last checked, what it found then, and whether the last check that could
+    /// read the free space found it low (a failed check keeps that, so that a flapping read
+    /// does not repeat the warning).
+    last: std::sync::Mutex<Option<(std::time::Instant, Space, bool)>>,
 }
 
 /// What a free-space check found.
@@ -265,16 +267,19 @@ impl Disk {
         if self.min_free_percent <= 0.0 {
             return Space::Enough;
         }
-        let mut last = self.last.lock().unwrap();
-        if let Some((at, space)) = *last
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, space, _)) = *last
             && at.elapsed() < Duration::from_secs(1)
         {
             return space;
         }
-        let was = last.map_or(Space::Enough, |(_, space)| space);
+        let was = last.map_or(Space::Enough, |(_, space, _)| space);
+        let was_low = last.is_some_and(|(_, _, low)| low);
+        let mut low = was_low;
         let space = match free_percent(&self.path) {
             Ok(free) if free < self.min_free_percent => {
-                if was != Space::Low {
+                low = true;
+                if !was_low {
                     tracing::warn!(
                         "{free:.1}% of the disk is free, below --min-free-percent {}: refusing writes",
                         self.min_free_percent
@@ -283,6 +288,7 @@ impl Disk {
                 Space::Low
             }
             Ok(free) => {
+                low = false;
                 if was != Space::Enough {
                     tracing::info!("{free:.1}% of the disk is free: taking writes again");
                 }
@@ -298,7 +304,7 @@ impl Disk {
                 Space::Unknown
             }
         };
-        *last = Some((std::time::Instant::now(), space));
+        *last = Some((std::time::Instant::now(), space, low));
         space
     }
 }
@@ -599,7 +605,10 @@ async fn guard_writes(State(app): State<Shared>, req: Request, next: Next) -> Re
     let disk = app.clone();
     let space = tokio::task::spawn_blocking(move || disk.disk.space())
         .await
-        .unwrap_or(Space::Unknown);
+        .unwrap_or_else(|e| {
+            tracing::error!("checking the free disk space: {e}");
+            Space::Unknown
+        });
     match space {
         Space::Enough => {}
         Space::Low => {

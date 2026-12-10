@@ -484,3 +484,11 @@ async fn refused(opts: Options) -> anyhow::Error {
         .expect("run was not refused")
         .unwrap_err()
 }
+
+#[test]
+fn disk_space_unknown_when_unreadable() {
+    let dir = tempdir();
+    let disk = Disk::new(dir.join("missing"), 10.0);
+    assert_eq!(disk.space(), Space::Unknown);
+    assert_eq!(Disk::new(dir.to_path_buf(), 0.0).space(), Space::Enough);
+}

@@ -150,7 +150,9 @@ impl Bee {
     /// counts as none.
     pub fn with_token(mut self, token: Option<&str>) -> Result<Self> {
         match token.map(str::trim) {
-            Some("") => tracing::warn!("the Bee token is blank: sending none"),
+            Some("") => tracing::warn!(
+                "the Bee token (--bee-token, ETH2SWARM_BEE_TOKEN) is blank: Bee requests carry none"
+            ),
             Some(t) => self.http = http_client(Some(t))?,
             None => {}
         }

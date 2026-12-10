@@ -42,7 +42,8 @@ ETH2SWARM_BEE_TOKEN=<the same token> ethswarm --bee http://<tailnet name>:1833 a
   `ETH2SWARM_BEE_TOKEN`). Both ends drop surrounding whitespace. Wasp refuses a blank token at start; ethswarm warns and sends none. Plain HTTP: on the tailnet the transport is WireGuard; elsewhere put TLS
   in front.
 - `--min-free-percent 10` (the default) refuses writes with `507` while less than 10 % of the data
-  directory's file system is free (checked at most once a second). Reads go on. `0` turns it
+  directory's file system is free (checked at most once a second), and also while the free space cannot be read ("cannot read
+  the free disk space"). Reads go on. `0` turns it
   off.
 
 Publishers cannot be told apart otherwise: only SOCs carry an owner; the content-addressed
