@@ -1,6 +1,7 @@
 // The explorer's worker (docs/explorer-app-plan.md, *Code layout in the browser*): it
 // holds the wasm module and the read queue, does every read, and hands the page verified
-// values only, but for the upload progress of a page that waits (chain.mjs, `#progress`).
+// values only, but for the upload progress of a page that waits (chain.mjs, `#progress`)
+// and the batches' fill (the `fill` op), which the publisher reports and nothing proves.
 //
 // Messages from the page: `{type: 'call', id, op, args}`, answered with
 // `{type: 'reply', id, ok, value}` or `{…, ok: false, error: {name, message, progress}}`
@@ -9,7 +10,7 @@
 // `{type: 'freedom', …}` (freedom.mjs).
 
 import { load } from '../wasm/e2s.mjs';
-import { clock, checkSummaries, head, postage, readObject, KIND, Missing } from '../wasm/lc1.mjs';
+import { clock, checkSummaries, head, postage, fill, readObject, KIND, Missing } from '../wasm/lc1.mjs';
 import { absent, absentStatus } from './release.mjs';
 import { readSoc } from '../wasm/swarm.mjs';
 import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
@@ -387,6 +388,19 @@ const ops = {
     const r = await postage(state.e2s, state.source, g.synced, { chainId: GNOSIS, owner: p.owner, now, batches: funding.batches.map((b) => b.id), interval: p.interval, fast: p.fast });
     if (!r) throw new Error('no postage record of the last hours verifies: the Gnosis publisher is behind');
     return r;
+  },
+
+  /**
+   * How full each batch is, from the newest fill record of the release's postage publisher
+   * (docs/lc1-postage.md, *Fill records*): its word, signed, not proven. Needs no light
+   * client: only the SOC's owner is checked. `null` when no record is within reach (a
+   * publisher that writes none).
+   */
+  async fill() {
+    ready();
+    const p = state.config.funding?.proof;
+    if (!p) throw new Error('this release publishes no postage proofs');
+    return fill(state.e2s, state.source, { chainId: GNOSIS, owner: p.owner, now: Date.now() / 1000, interval: p.interval });
   },
 
   /** The chain's clock now: `{slot, epoch, period}`. */

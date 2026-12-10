@@ -18,11 +18,12 @@ use serde::{Deserialize, Serialize};
 use super::postage::HeadProofs;
 use super::publish::{self, Publisher};
 use super::record::{Kind, identifier};
-use super::source::BeaconApi;
+use super::source::{BeaconApi, ChainSpec};
 use crate::follow::{Block, BoxFuture, Dataset, NotPutBack, OpenDataset, Prepared};
 use crate::sink::{Object, Sink};
 use crate::swarm::bee::Bee;
 use crate::swarm::soc::soc_address;
+use ethswarm_verify::lc1::fill::{BatchFill, Fill};
 use ethswarm_verify::lc1::postage::POSTAGE_STAMP;
 
 /// What the follower saves for lc1.
@@ -57,6 +58,9 @@ pub struct Options {
     /// `--lc1-postage-every-epoch`: also a short-lived postage record every epoch, on
     /// rolling batches (docs/lc1-postage.md, *Every epoch*).
     pub postage_every_epoch: bool,
+    /// `--lc1-postage-fill`: with each interval's postage record, a fill record of the
+    /// same batches from the follower's Bee node (docs/lc1-postage.md, *Fill records*).
+    pub postage_fill: bool,
 }
 
 pub struct Lc1 {
@@ -72,6 +76,8 @@ pub struct Lc1 {
     /// The last call's step published nothing and was held up ([`Publisher::stalled`]);
     /// `None` after a call that did not step.
     stall: Option<String>,
+    /// The Bee node fill records are read from, and their batches (`--lc1-postage-fill`).
+    fill: Option<(Bee, Vec<B256>)>,
 }
 
 impl Lc1 {
@@ -115,6 +121,14 @@ impl Lc1 {
             interval > 0,
             "--lc1-postage-interval must be at least one epoch"
         );
+        let fill = if options.postage_fill {
+            let bee = o
+                .bee
+                .context("--lc1-postage-fill reads the batches' fill from --bee, not --out")?;
+            Some((bee.clone(), options.postage.clone()))
+        } else {
+            None
+        };
         let configure = |p: Publisher, summaries: bool| {
             let p = if summaries { p } else { p.without_summaries() };
             match postage.clone() {
@@ -146,6 +160,7 @@ impl Lc1 {
                     last_step: None,
                     backfilling: false,
                     stall: None,
+                    fill,
                 })
             }
             Some(v) => {
@@ -178,6 +193,7 @@ impl Lc1 {
                     last_step: None,
                     backfilling: false,
                     stall: None,
+                    fill,
                 })
             }
         }
@@ -199,8 +215,23 @@ impl Lc1 {
         }
         self.last_step = Some(slot);
         let before = self.publisher.state().clone();
-        let publications = self.publisher.step(slot).await?;
+        let mut publications = self.publisher.step(slot).await?;
         self.stall = self.publisher.stalled().map(str::to_owned);
+        // With an interval's postage record, its fill record, under the same key: written
+        // ahead with it, so once, like it. A step has at most one (one finality epoch a
+        // step, `Publisher::postage_of`). One that cannot be read now (within `FILL_WAIT`)
+        // is skipped, not retried: the next interval's comes an interval later.
+        if let Some((bee, batches)) = &self.fill
+            && let Some(h) = publications
+                .iter()
+                .find(|p| p.kind == Kind::Postage && !p.short)
+                .map(|p| p.key)
+        {
+            match fill_publication(self.publisher.spec(), bee, batches, h, slot, FILL_WAIT).await {
+                Ok(p) => publications.push(p),
+                Err(e) => tracing::warn!("lc1: no fill record for postage:{h}: {e:#}"),
+            }
+        }
         // Moving: a whole batch went out and more is due (a batch cut short is stuck).
         self.backfilling = self.publisher.state().next_update - before.next_update
             == publish::UPDATES_PER_STEP
@@ -225,6 +256,70 @@ impl Lc1 {
             .map(prepared)
             .collect())
     }
+}
+
+/// How long a step waits for --bee's `/stamps` before it writes no fill record. The whole
+/// follower step waits with it (this step's records, and every dataset of the follower),
+/// once an interval: two Gnosis slots at most. A node that answers slower loses its fill
+/// records, which the log says once an interval.
+const FILL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The fill record `fill:<h>` for the step at `slot`, from `bee` within `wait`.
+async fn fill_publication(
+    spec: &ChainSpec,
+    bee: &Bee,
+    batches: &[B256],
+    h: u64,
+    slot: u64,
+    wait: std::time::Duration,
+) -> Result<publish::Publication> {
+    let fill = tokio::time::timeout(wait, fill_record(bee, batches))
+        .await
+        .map_err(|_| anyhow::anyhow!("--bee did not answer within {wait:?}"))??;
+    publish::Publication::new(spec, Kind::Fill, h, slot, &fill.encode()?)
+}
+
+/// How full each of `batches` is, as `bee` reports it now (docs/lc1-postage.md, *Fill
+/// records*). A batch the node does not list, or lists with figures the record cannot
+/// hold, is left out and logged. None of them: an error, and no record that says nothing.
+async fn fill_record(bee: &Bee, batches: &[B256]) -> Result<Fill> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let stamps = bee
+        .stamps()
+        .await
+        .context("reading the batches' fill (GET /stamps)")?;
+    let mut out = Vec::new();
+    for id in batches {
+        let Some(s) = stamps.iter().find(|s| s.batch_id == *id) else {
+            tracing::warn!("lc1: batch {id} is not on the Bee node: not in the fill record");
+            continue;
+        };
+        let entry = BatchFill {
+            id: *id,
+            depth: s.depth,
+            bucket_depth: s.bucket_depth,
+            immutable: s.immutable.unwrap_or(false),
+            utilization: u32::try_from(s.utilization).unwrap_or(u32::MAX),
+        };
+        // Checked as a reader will, one batch at a time.
+        match (Fill {
+            at: now,
+            batches: vec![entry],
+        })
+        .encode()
+        {
+            Ok(_) => out.push(entry),
+            Err(e) => tracing::warn!("lc1: batch {id} left out of the fill record: {e:#}"),
+        }
+    }
+    ensure!(
+        !out.is_empty(),
+        "the Bee node lists none of the --lc1-postage batches (is --bee the node that owns them?)"
+    );
+    Ok(Fill {
+        at: now,
+        batches: out,
+    })
 }
 
 /// Stores the files the publications name, all of them before any record is saved.
@@ -382,6 +477,102 @@ mod tests {
 
     use super::*;
     use crate::lc1::read::tests::serve;
+
+    /// The fill record lists the batches asked for that the node has, in the order asked,
+    /// with Bee's fullest bucket; one the node lacks, or one whose figures the record cannot
+    /// hold, is left out.
+    #[tokio::test]
+    async fn fill_record_reads_the_node() {
+        let list = serde_json::json!({ "stamps": [
+            {"batchID": "63".repeat(32), "usable": true, "batchTTL": 86400, "immutableFlag": true,
+             "depth": 22, "bucketDepth": 16, "utilization": 49},
+            {"batchID": "e0".repeat(32), "usable": true, "batchTTL": 86400, "immutableFlag": false,
+             "depth": 20, "bucketDepth": 16, "utilization": 3},
+            {"batchID": "bb".repeat(32), "usable": true, "batchTTL": 86400,
+             "depth": 20, "bucketDepth": 16, "utilization": 99},
+        ]});
+        let app = axum::Router::new().route(
+            "/stamps",
+            axum::routing::get(move || {
+                let list = list.clone();
+                async move { axum::Json(list) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let bee = Bee::new(url.parse().unwrap()).unwrap();
+        let ids = [
+            B256::repeat_byte(0xe0),
+            B256::repeat_byte(0x11),
+            B256::repeat_byte(0x63),
+            B256::repeat_byte(0xbb),
+        ];
+        let secs = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        let before = secs();
+        let fill = fill_record(&bee, &ids).await.unwrap();
+        assert!((before..=secs()).contains(&fill.at));
+        assert_eq!(
+            fill.batches,
+            vec![
+                BatchFill {
+                    id: ids[0],
+                    depth: 20,
+                    bucket_depth: 16,
+                    immutable: false,
+                    utilization: 3
+                },
+                BatchFill {
+                    id: ids[2],
+                    depth: 22,
+                    bucket_depth: 16,
+                    immutable: true,
+                    utilization: 49
+                },
+            ]
+        );
+        assert_eq!(Fill::decode(&fill.encode().unwrap()).unwrap(), fill);
+
+        // None of the batches on the node: no record.
+        let none = fill_record(&bee, &[B256::repeat_byte(0x11)]).await;
+        assert!(none.unwrap_err().to_string().contains("lists none"));
+
+        // The publication: kind, key, identifier and the object inline.
+        let spec = crate::lc1::read::tests::mainnet();
+        let p = fill_publication(&spec, &bee, &ids, 45 * 7, 9_000_000, FILL_WAIT)
+            .await
+            .unwrap();
+        assert_eq!((p.kind, p.key, p.short), (Kind::Fill, 315, false));
+        assert_eq!(p.identifier, identifier(spec.chain_id, Kind::Fill, 315));
+        assert!(p.files.is_empty());
+        assert_eq!(p.label, "fill:315");
+    }
+
+    #[tokio::test]
+    async fn fill_publication_gives_up_on_a_silent_node() {
+        let app = axum::Router::new().route(
+            "/stamps",
+            axum::routing::get(|| async {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                "late"
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let bee = Bee::new(url.parse().unwrap()).unwrap();
+        let spec = crate::lc1::read::tests::mainnet();
+        let wait = std::time::Duration::from_millis(200);
+        let e = fill_publication(&spec, &bee, &[B256::repeat_byte(1)], 45, 1, wait)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("did not answer"), "{e:#}");
+    }
 
     /// The chunk of record `kind:p` of `owner`, as any content: its address is what counts.
     fn published(owner: &Address, kind: Kind, p: u64) -> (String, Vec<u8>) {

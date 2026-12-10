@@ -294,6 +294,11 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   prove in `unproven` (thrown by `postage()`). The explorer's Gnosis `Trust` keeps the
   walked state (`walked: true`), so a record signed before a period boundary still verifies
   on a later visit in the period. `e2s_chain` also gives `postageInterval`.
+- lc1 fill records (docs/lc1-postage.md, *Fill records*): `lc1.mjs`'s `fill(e2s,
+  src, { chainId, owner, now, interval })` and `decodeFill(bytes)`, in JavaScript with no
+  wasm call: the newest `fill:<h>` record of the publisher `owner` within two intervals
+  before the clock's, or `null`; `{ interval, at, batches }`, each batch with its fullest
+  bucket's `utilization` and `capacity`. Reported by the publisher, not proven.
 
 Sizes, measured with part 2 (2026-12-05, the `wasm` profile): 799 KB raw, 270 KB gzip -9,
 against M7a's 420 KB and 151 KB: alloy-consensus, the transaction types and the receipt and

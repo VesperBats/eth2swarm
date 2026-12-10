@@ -2,7 +2,8 @@
 // routing, rendering, the settings panel, the data-node choice and, in Freedom Browser,
 // the `window.swarm` transport the worker's reads go through. It shows only what the
 // worker verified, but for the upload progress of a page that waits and the settings'
-// batch funding when it is read through an RPC (funding.mjs), both marked unverified; read
+// batch funding when it is read through an RPC (funding.mjs), both marked unverified, and
+// the batches' fill, the publisher's word (fill records, marked reported, not proven); read
 // from the release's postage records on Swarm, the funding is verified like the rest.
 
 import { parseConfig } from './config.mjs';
@@ -14,7 +15,7 @@ import { absent } from './release.mjs';
 import { h, clear, labelCells } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
-import { readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
+import { fillStatus, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH, shownAsData } from './format.mjs';
 
@@ -311,13 +312,23 @@ function guarded(fn, where) {
   };
 }
 
+// What the footer names as not verified: the upload progress, and in the settings the
+// funding read through an RPC and the batches' fill, the publisher's word.
+function unverified() {
+  const f = app.config?.funding;
+  const list = ['the upload progress marked as a guess'];
+  if (f && (app.funding?.source ?? (f.proof ? 'swarm' : 'rpc')) === 'rpc') list.push('the batch funding in the settings, marked not verified');
+  if (app.funding?.fill?.batches?.length) list.push("the batches' fill in the settings, marked reported, not proven");
+  return list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : list[0];
+}
+
 function renderFooter() {
   clear(footer);
   if (!app.node) {
     footer.append('Connecting…');
     return;
   }
-  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess${app.config?.funding && (app.funding?.source ?? (app.config.funding.proof ? 'swarm' : 'rpc')) === 'rpc' ? ' and the batch funding in the settings, marked not verified' : ''}.`);
+  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except ${unverified()}.`);
   if (app.node.kind === 'freedom') {
     footer.append(app.freedomConnected
       ? ` This site is connected in Freedom: ${budgetText(FREEDOM_BUDGET.connected)}.`
@@ -516,6 +527,13 @@ async function refreshFunding() {
   f.error = null;
   drawFunding();
   let fresh = null; // this read, once it succeeded and was not superseded
+  // The batches' fill, from the publisher's fill record on Swarm (no RPC), with every read.
+  if (app.config.funding.proof) {
+    askx('fill', {}).then(
+      (r) => { if (gen === f.gen) { f.fill = r; renderFooter(); } },
+      (e) => { if (gen === f.gen) { f.fill = { error: shownAsData(e?.message ?? e, 200) }; renderFooter(); } },
+    ).finally(() => { if (gen === f.gen && !f.reading) drawFunding(); });
+  }
   try {
     const read = f.source === 'swarm'
       ? provenFunding(await askx('postage', {}), app.config.funding)
@@ -586,6 +604,9 @@ const nextProof = () => (app.config?.funding?.proof?.fast
 // A batch ID (no `0x`) as the funding table shows it, and names its copy button.
 const idShown = (id) => `${id.slice(0, 8)}…${id.slice(-4)}`;
 
+// The funding table's columns: the top-up form spans them all (topUpRow).
+const FUNDING_COLUMNS = ['Dataset', 'Batch', 'Depth', 'Fullest bucket', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`, ''];
+
 function drawFunding() {
   const f = app.funding;
   const date = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -613,11 +634,12 @@ function drawFunding() {
         : gone.length ? '' : `At today's price every batch is paid for at least ${LOW_DAYS} more days.`,
       gone.length ? `Expired (a top-up cannot bring a batch back; its data is going or gone): ${gone.map((r) => r.dataset).join(', ')}.` : null));
     out.push(h('div', { class: 'scroll' }, labelCells(h('table', { class: 'funding cards' },
-      h('thead', {}, h('tr', {}, ['Dataset', 'Batch', 'Depth', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`, ''].map((t) => h('th', {}, t)))),
+      h('thead', {}, h('tr', {}, FUNDING_COLUMNS.map((t) => h('th', {}, t)))),
       h('tbody', {}, rows.flatMap((r) => [h('tr', { class: `fund-${r.status}` },
         h('td', {}, r.dataset),
         h('td', {}, copyable(r.id, h('code', { title: r.id }, idShown(r.id)), idShown(r.id))),
         h('td', {}, r.depth ?? '–', r.exists && !r.immutable ? h('span', { class: 'warn', title: 'A mutable batch: its oldest chunks are overwritten when it is full. This release should use immutable ones only.' }, ' mutable') : null),
+        fillCell(r.status === 'expired' ? null : fillOf(r.id)), // an expired batch takes nothing
         h('td', {}, r.status === 'expired' ? 'expired' : days(r.days)),
         h('td', {}, r.until ? `about ${date(r.until)}` : '–'),
         h('td', {}, r.worstUntil ? date(r.worstUntil) : '–'),
@@ -626,6 +648,7 @@ function drawFunding() {
         // No wallet on a shared origin (walletLine), so no top-up there.
         h('td', {}, r.status === 'expired' || sharedOrigin(location) ? null : h('button', { onclick: () => openTopUp(r), disabled: !!f.busy }, f.open === r.id ? 'Close' : 'Top up'))),
         f.open === r.id && r.status !== 'expired' ? topUpRow(r) : null]))))));
+    out.push(...fillLines(rows));
     out.push(walletLine());
     if (app.config.funding.wallet) out.push(...nodeWallet());
     out.push(h('p', {}, `Keeping every batch costs ${bzz(total)} a day at today's price (${f.read.price.toLocaleString('en')} PLUR per chunk and block). `,
@@ -659,6 +682,60 @@ function drawFunding() {
   }
   clear(f.el);
   f.el.append(...out);
+}
+
+// ---- How full the batches are (docs/lc1-postage.md, *Fill records*) ----
+// `app.funding.fill`: the newest fill record (`{at, batches}`), null when none is within
+// reach, `{error}` when it could not be read, undefined before it is.
+
+/** The fill record's entry for batch `id`, or null. */
+function fillOf(id) {
+  return app.funding.fill?.batches?.find((b) => b.id === id) ?? null;
+}
+
+// The table's cell: the fullest bucket's chunks of what a bucket holds, with a warning from
+// 70 % and "full" where the streaming publishers stop by default (fillStatus). No percentage: an average of the buckets says nothing, uploads stop
+// when one bucket is full.
+function fillCell(b) {
+  if (!b) return h('td', {}, '–');
+  const s = fillStatus(b);
+  return h('td', { title: `Chunks in this batch's fullest bucket, of the ${b.capacity} a bucket holds (2^(depth ${b.depth} − bucket depth ${b.bucketDepth})).` },
+    `${b.utilization} of ${b.capacity}`,
+    s === 'full' ? h('span', { class: 'warn' }, ' full') : s === 'nearly' ? h('span', { class: 'warn' }, ' nearly full') : null);
+}
+
+// Under the table: which batches are (nearly) full and what that means, and where the
+// figures come from.
+function fillLines(rows) {
+  const f = app.funding;
+  if (!app.config.funding.proof || f.fill === undefined) return [];
+  if (f.fill === null) return [h('p', { class: 'muted' }, 'Fullest bucket: no fill record in the last hours (the publisher does not write them, could not read its Bee node, or that node holds none of these batches).')];
+  if (f.fill.error) return [h('p', { class: 'muted' }, `Fullest bucket: not shown, the publisher's fill record could not be read (${f.fill.error}).`)];
+  if (!rows.some((r) => fillOf(r.id))) return [h('p', { class: 'muted' }, 'Fullest bucket: the publisher\'s fill record lists none of these batches.')];
+  const out = [];
+  // An expired batch takes nothing any more: named apart above the table, not here.
+  const full = rows.map((r) => ({ r, b: fillOf(r.id) })).filter(({ r, b }) => b && r.status !== 'expired' && fillStatus(b) !== 'room');
+  const listed = (list) => list.map(({ r, b }) => `${r.dataset} (fullest bucket ${b.utilization} of ${b.capacity})`).join(', ');
+  // Mutable or not as the chain says it (the row's, as the Depth column): a row here is
+  // never expired, so the chain holds it.
+  const immutable = ({ r }) => r.immutable;
+  const stopped = full.filter(({ b }) => fillStatus(b) === 'full');
+  const nearly = full.filter(({ b }) => fillStatus(b) === 'nearly');
+  const grow = 'the owner can grow the batch (a dilute: twice the room, half the time left) or name a new one. A top-up adds time, not room.';
+  if (stopped.length) {
+    out.push(h('p', { class: 'warn' }, `Full: ${listed(stopped)}. `,
+      'This project\'s streaming publishers stop stamping on a batch here by default, a little before a bucket is full, to keep room. ',
+      stopped.some((x) => immutable(x)) ? 'An immutable batch takes no more uploads once any one of its buckets is full, however empty the others are. ' : '',
+      stopped.some((x) => !immutable(x)) ? 'A mutable batch takes more, but once a bucket is full each new chunk overwrites that bucket\'s oldest one, and that data is lost. ' : '',
+      `For more data ${grow}`));
+  }
+  if (nearly.length) {
+    out.push(h('p', { class: 'warn' }, `Nearly full: ${listed(nearly)}. `,
+      'The fullest bucket is at 70 % or more; this project\'s streaming publishers still stamp, and by default stop once the table says full. ', `Before then ${grow}`));
+  }
+  out.push(h('p', { class: 'muted' }, h('strong', {}, 'Reported, not proven: '),
+    `the fullest bucket is what the publisher's Bee node counted at ${new Date(f.fill.at * 1000).toLocaleString()}, in a record signed with the publisher's key. No contract holds it, so nothing can check it.`));
+  return out;
 }
 
 // ---- Topping up a batch from the reader's wallet (wallet.mjs) ----
@@ -989,7 +1066,7 @@ function topUpRow(r) {
       await read;
     }
   };
-  return h('tr', { class: 'topup' }, h('td', { colspan: 9 },
+  return h('tr', { class: 'topup' }, h('td', { colspan: FUNDING_COLUMNS.length },
     'Add ', input, cost, ' ',
     f.wallet ? h('button', { onclick: go, disabled: !!(f.busy || f.disconnecting) }, `Top up ${r.dataset}`) : 'Connect a wallet below to top up.',
     ' ', msg));

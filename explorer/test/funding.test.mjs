@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseFunding, parseBzz, walletRow, provenFunding, readFunding, fundingRows, fundingDue, worstBlocks, topUpHint, READ_AGAIN, NO_BLOCK, UNKNOWN, bzz, POSTAGE, GNOSIS_RPC, FRESH_MS } from '../src/funding.mjs';
+import { fillStatus, publisherReserve, parseFunding, parseBzz, walletRow, provenFunding, readFunding, fundingRows, fundingDue, worstBlocks, topUpHint, READ_AGAIN, NO_BLOCK, UNKNOWN, bzz, POSTAGE, GNOSIS_RPC, FRESH_MS } from '../src/funding.mjs';
 import { parseConfig } from '../src/config.mjs';
 import { readdirSync, readFileSync } from 'node:fs';
 
@@ -290,4 +290,25 @@ test('the node wallet of the rolling batches: its config, its read, and its days
   assert.equal(walletRow(funding.wallet, { bzz: 10n ** 15n, xdai: 0n }).status, 'empty');
   // No wallet in the config: none read.
   assert.equal((await readFunding(parseFunding(base), { fetchFn: fakeRpc({ price: 10n, batches: { [ID('1')]: { depth: 20, remaining: 1n } } }).fetchFn })).wallet, null);
+});
+
+test('a batch is full where the streaming publishers stop by default, nearly full from 70 %', () => {
+  // The publishers keep max(⌈cap/10⌉, min(16, cap/2)) free (src/sink.rs, FillCheck).
+  assert.equal(publisherReserve(32), 16);
+  assert.equal(publisherReserve(64), 16);
+  assert.equal(publisherReserve(256), 26);
+  assert.equal(publisherReserve(2), 1);
+  // Depth 22 (64 a bucket): the publisher stops at 49.
+  assert.equal(fillStatus({ utilization: 44, capacity: 64 }), 'room');
+  assert.equal(fillStatus({ utilization: 45, capacity: 64 }), 'nearly');
+  assert.equal(fillStatus({ utilization: 48, capacity: 64 }), 'nearly');
+  assert.equal(fillStatus({ utilization: 49, capacity: 64 }), 'full');
+  assert.equal(fillStatus({ utilization: 64, capacity: 64 }), 'full');
+  // Depth 21 (32 a bucket): the publisher stops at 17, before 70 %.
+  assert.equal(fillStatus({ utilization: 16, capacity: 32 }), 'room');
+  assert.equal(fillStatus({ utilization: 17, capacity: 32 }), 'full');
+  // Depth 23 (128): nearly from 90, full from 113.
+  assert.equal(fillStatus({ utilization: 89, capacity: 128 }), 'room');
+  assert.equal(fillStatus({ utilization: 90, capacity: 128 }), 'nearly');
+  assert.equal(fillStatus({ utilization: 113, capacity: 128 }), 'full');
 });

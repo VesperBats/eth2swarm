@@ -43,6 +43,17 @@ verified.
   release, read from Swarm's postage records as soon as the settings open, and verified
   (docs/lc1-postage.md). Otherwise, or for newer figures, read only once the visitor chose
   an RPC: their own (Myotis on localhost, any https RPC) or the release's public ones.
+- **Fill** (2026-12-10, the owner's request): per batch its fullest bucket, "49 of 64",
+  flagged nearly full from 70 % of that bucket (where the operator's scripts warn) and full
+  where this project's streaming publishers (`follow`, `head`) stop stamping at the default
+  `--max-fill` (they keep a tenth, at least 16 chunks, of a bucket free: `FillCheck`,
+  src/sink.rs; `state1-upload` and `addr import` have no such check), with a line saying that
+  an immutable batch then takes no more uploads, that the owner can grow it (`increaseDepth`,
+  which PostageStamp allows on an immutable batch too) or name a new one, and that a top-up
+  does not help.
+  Never a percentage: uploads stop when any one bucket is full. From the publisher's fill
+  record on Swarm, one a postage interval (an hour by default) (docs/lc1-postage.md, *Fill records*), read with the funding and
+  shown as reported, not proven: no contract holds it. Only with `funding.proof`.
 - **Top-up** (`explorer/src/wallet.mjs`): a browser wallet through EIP-6963 or
   `window.ethereum` (MetaMask, Rabby, Freedom Browser), switched to Gnosis Chain. Before
   anything is signed the app checks the account's xBZZ, a paused contract, an expired batch

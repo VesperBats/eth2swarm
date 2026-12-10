@@ -13,7 +13,7 @@ import { Missing, readFile, readSoc } from './swarm.mjs';
 
 export { Missing };
 
-export const KIND = { update: 16, finality: 17, optimistic: 18, summaries: 19, bootstrap: 20, postage: 31 };
+export const KIND = { update: 16, finality: 17, optimistic: 18, summaries: 19, bootstrap: 20, postage: 31, fill: 34 };
 
 /** How many postage intervals `postage()` steps back from the clock's (docs/lc1-postage.md). */
 export const POSTAGE_LOOKBACK = 2;
@@ -307,6 +307,66 @@ export async function postage(e2s, src, synced, { chainId, owner, now, batches, 
       throw new Error(`the Gnosis publisher's postage records do not prove batch ${answer.unproven.join(', ')}`);
     }
     return { interval: h, ...answer };
+  }
+  return null;
+}
+
+/** The most batches a fill record lists (crates/verify/src/lc1/fill.rs, `BATCHES_MAX`). */
+const FILL_BATCHES_MAX = 100;
+
+/**
+ * Decodes the object of a fill record (kind 34, docs/lc1-postage.md, *Fill records*):
+ * `at (8) ‖ count (2) ‖ (id (32) ‖ depth (1) ‖ bucket depth (1) ‖ immutable (1) ‖
+ * utilization (4)) · count`, big-endian. Returns `{at, batches: [{id, depth, bucketDepth,
+ * immutable, utilization, capacity}]}`, `id` lowercase hex, `utilization` the chunks in the
+ * fullest bucket and `capacity` what a bucket holds. Throws on anything the format does not
+ * allow, as the Rust decoder does.
+ */
+export function decodeFill(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 10) throw new Error('a fill object too short');
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const at = Number(view.getBigUint64(0));
+  const count = view.getUint16(8);
+  if (count > FILL_BATCHES_MAX) throw new Error(`a fill record of ${count} batches, at most ${FILL_BATCHES_MAX}`);
+  if (bytes.length !== 10 + 39 * count) throw new Error(`a fill record of ${count} batches in ${bytes.length - 10} bytes`);
+  const batches = [];
+  for (let i = 0; i < count; i++) {
+    const o = 10 + 39 * i;
+    const id = Array.from(bytes.subarray(o, o + 32), (b) => b.toString(16).padStart(2, '0')).join('');
+    const [depth, bucketDepth, flag] = [bytes[o + 32], bytes[o + 33], bytes[o + 34]];
+    const utilization = view.getUint32(o + 35);
+    if (flag > 1) throw new Error(`batch ${id}: an immutable flag of ${flag}`);
+    if (!(bucketDepth < depth && depth - bucketDepth <= 32)) throw new Error(`batch ${id}: depth ${depth} with bucket depth ${bucketDepth}`);
+    const capacity = 2 ** (depth - bucketDepth);
+    if (utilization > capacity) throw new Error(`batch ${id}: ${utilization} chunks in a bucket of ${capacity}`);
+    batches.push({ id, depth, bucketDepth, immutable: flag === 1, utilization, capacity });
+  }
+  return { at, batches };
+}
+
+/**
+ * The newest fill record of `owner` (docs/lc1-postage.md, *Fill records*): how full each
+ * postage batch is, as the publisher's Bee node reported it. Not proven, only signed: no
+ * contract holds it. Read under the postage intervals' keys, from the clock's back over
+ * `POSTAGE_LOOKBACK` more. Returns `{interval, at, batches}` (`decodeFill`), or `null` when
+ * none is within reach. A record that is there but not the owner's or not well formed is
+ * thrown. `read` is `readObject`'s shape, for tests.
+ */
+export async function fill(e2s, src, { chainId, owner, now, interval = null }, read = readObject) {
+  const spec = e2s.chain(chainId);
+  const t = clock(spec, now);
+  const every = interval ?? spec.postageInterval;
+  if (!Number.isSafeInteger(every) || every < 1) throw new Error(`not a postage interval: ${every}`);
+  const first = Math.floor(t.epoch / every);
+  for (let i = first; i >= 0 && i >= first - POSTAGE_LOOKBACK; i--) {
+    let object;
+    try {
+      object = await read(e2s, src, { chainId, owner }, KIND.fill, i * every);
+    } catch (err) {
+      if (err instanceof Missing) continue;
+      throw err;
+    }
+    return { interval: i * every, ...decodeFill(object) };
   }
   return null;
 }
