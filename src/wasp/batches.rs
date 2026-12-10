@@ -62,6 +62,10 @@ struct Record {
 struct State {
     /// When block 0 of the simulated chain was.
     genesis_unix: u64,
+    /// The chain's price and block time, fixed for the store: they price every block since
+    /// the genesis, so other values at a restart would rewrite the chain's past.
+    price: String,
+    block_secs: u64,
     /// The counts files were written at the last shutdown, and nothing was stamped since.
     clean: bool,
     batches: Vec<Record>,
@@ -157,11 +161,23 @@ impl Batches {
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => State {
                 genesis_unix: now(),
+                price: chain.price.to_string(),
+                block_secs: chain.block_secs,
                 clean: true,
                 batches: Vec::new(),
             },
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
+        ensure!(
+            state.price == chain.price.to_string() && state.block_secs == chain.block_secs,
+            "{} was made with --price {} --block-secs {}, not {} and {}: they price every block \
+             since its genesis, so they cannot change for a store (start a new one to change them)",
+            dir.display(),
+            state.price,
+            state.block_secs,
+            chain.price,
+            chain.block_secs
+        );
         let mut batches = Vec::with_capacity(state.batches.len());
         for rec in state.batches {
             let amount = rec.amount.parse().context("batch amount")?;
@@ -469,6 +485,8 @@ impl Batches {
     fn state(&self, inner: &Inner, clean: bool) -> Vec<u8> {
         serde_json::to_vec_pretty(&State {
             genesis_unix: inner.genesis_unix,
+            price: self.chain.price.to_string(),
+            block_secs: self.chain.block_secs,
             clean,
             batches: inner.batches.iter().map(|b| b.rec.clone()).collect(),
         })
@@ -575,6 +593,18 @@ mod tests {
         drop(batches);
         let batches = Batches::open(&dir, chain(), &store, Some((20, 1))).unwrap();
         assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
+        let e = Batches::open(
+            &dir,
+            Chain {
+                price: 48_000,
+                ..chain()
+            },
+            &store,
+            None,
+        )
+        .err()
+        .unwrap();
+        assert!(format!("{e:#}").contains("--price 24000"), "{e:#}");
         assert_eq!(
             batches.list()["stamps"].as_array().unwrap().len(),
             1,
@@ -632,7 +662,11 @@ mod tests {
         }
         assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
         drop(batches);
-        let batches = Batches::open(&dir, chain(), &store, None).unwrap();
+        let slow = Chain {
+            block_secs: 1_000_000,
+            ..chain()
+        };
+        let batches = Batches::open(&dir, slow, &store, None).unwrap();
         assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
         batches.unstamp(slot, 0);
         assert_eq!(batches.get(&id).unwrap()["utilization"], 1);

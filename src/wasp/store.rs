@@ -4,7 +4,8 @@
 //! `swarm::postage::bucket`), so the store has 65,536 shards; at 200 million chunks each holds
 //! about 3,000. A shard is two append-only files under `chunks/<ab>/<abcd>`:
 //!
-//! * `.dat`: records `len (u32 LE) ‖ chunk`, the chunk as `GET /chunks` returns it.
+//! * `.dat`: records `len (u32 LE) ‖ address(32) ‖ chunk`, the chunk as `GET /chunks` returns
+//!   it. A record names its address, so an entry never returns another chunk's data.
 //! * `.idx`: entries of [`ENTRY`] bytes, `address(32) ‖ offset in .dat (u64 LE) ‖ batch slot
 //!   (u16 LE)`. An entry says that the batch in that slot stamped the chunk, and where its
 //!   data is.
@@ -32,6 +33,8 @@ use crate::swarm::postage::bucket;
 
 /// Bytes per index entry.
 pub const ENTRY: usize = 32 + 8 + 2;
+/// Bytes before a record's chunk: its length (u32 LE) and its address.
+const RECORD_HEAD: usize = 4 + 32;
 /// Shards: one per postage bucket.
 pub const SHARDS: usize = 1 << 16;
 /// The largest chunk stored: a SOC (`id(32) ‖ sig(65) ‖ span(8) ‖ payload(4096)`).
@@ -95,20 +98,23 @@ impl Store {
             .join(format!("{shard:04x}.{ext}"))
     }
 
-    /// Reads the record at `offset` of a shard's data file.
-    fn read_record(&self, data: &File, offset: u64) -> io::Result<Option<Vec<u8>>> {
+    /// Reads the record at `offset` of a shard's data file, if it is the record of `address`
+    /// (an entry left pointing past the data by a crash may later find another chunk's record,
+    /// or the middle of one, at its offset).
+    fn read_record(&self, data: &File, offset: u64, address: &B256) -> io::Result<Option<Vec<u8>>> {
         let size = data.metadata()?.len();
-        let mut len = [0u8; 4];
-        if offset.saturating_add(4) > size {
+        let mut head = [0u8; RECORD_HEAD];
+        if offset.saturating_add(RECORD_HEAD as u64) > size {
             return Ok(None);
         }
-        data.read_exact_at(&mut len, offset)?;
-        let len = u32::from_le_bytes(len) as usize;
-        if len > MAX_CHUNK || offset + 4 + len as u64 > size {
+        data.read_exact_at(&mut head, offset)?;
+        let len = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
+        if head[4..] != address[..] || len > MAX_CHUNK || offset + (RECORD_HEAD + len) as u64 > size
+        {
             return Ok(None);
         }
         let mut chunk = vec![0u8; len];
-        data.read_exact_at(&mut chunk, offset + 4)?;
+        data.read_exact_at(&mut chunk, offset + RECORD_HEAD as u64)?;
         Ok(Some(chunk))
     }
 
@@ -123,7 +129,7 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             r => r?,
         };
-        self.read_record(&data, last.offset)
+        self.read_record(&data, last.offset, address)
     }
 
     /// Stores `chunk` at `address`, stamped by the batch in `slot`. When that batch has not
@@ -159,9 +165,8 @@ impl Store {
             .create(true)
             .open(self.shard_path(shard, "dat"))?;
         let same = match last {
-            Some(offset) => {
-                (self.read_record(&data, offset)?.as_deref() == Some(chunk)).then_some(offset)
-            }
+            Some(offset) => (self.read_record(&data, offset, address)?.as_deref() == Some(chunk))
+                .then_some(offset),
             None => None,
         };
         if same.is_some() && stamped_before {
@@ -209,8 +214,9 @@ impl Store {
             Some(offset) => offset,
             None => {
                 let offset = data.seek(SeekFrom::End(0))?;
-                let mut record = Vec::with_capacity(4 + chunk.len());
+                let mut record = Vec::with_capacity(RECORD_HEAD + chunk.len());
                 record.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+                record.extend_from_slice(address.as_slice());
                 record.extend_from_slice(chunk);
                 data.write_all(&record)?;
                 if self.sync {
@@ -367,9 +373,15 @@ pub(crate) mod tests {
             .write(true)
             .open(&dat)
             .unwrap()
-            .set_len(5)
+            .set_len(0)
             .unwrap();
         assert_eq!(store.get(&a).unwrap(), None);
+        // Another chunk's record is written exactly where the lost one was: still not `a`'s.
+        let mut b = a;
+        b.0[31] = 9;
+        store.put(&b, 0, b"data", ok, none).unwrap();
+        assert_eq!(store.get(&a).unwrap(), None);
+        assert_eq!(store.get(&b).unwrap().as_deref(), Some(&b"data"[..]));
     }
 
     pub(crate) fn tempdir() -> PathBuf {

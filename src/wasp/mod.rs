@@ -234,6 +234,23 @@ pub async fn run(opts: Options) -> Result<()> {
         (0.0..=1.0).contains(&opts.error_rate),
         "--error-rate must be between 0 and 1"
     );
+    // One process per directory: the shard and batch locks are per process.
+    std::fs::create_dir_all(&opts.data)
+        .with_context(|| format!("creating {}", opts.data.display()))?;
+    let lock_path = opts.data.join("LOCK");
+    let lock = std::fs::File::create(&lock_path)
+        .with_context(|| format!("creating {}", lock_path.display()))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!(
+            "{} is in use by another wasp process (it holds {})",
+            opts.data.display(),
+            lock_path.display()
+        ),
+        Err(std::fs::TryLockError::Error(e)) => {
+            return Err(e).with_context(|| format!("locking {}", lock_path.display()));
+        }
+    }
     let store = Arc::new(Store::open(&opts.data, opts.sync).context("opening the chunk store")?);
     let chain = Chain {
         block_secs: opts.block_secs,
@@ -315,6 +332,7 @@ pub async fn run(opts: Options) -> Result<()> {
     let saved = app.clone();
     tokio::task::spawn_blocking(move || saved.batches.save(true)).await??;
     tracing::info!("wasp stopped; batch counts saved");
+    drop(lock);
     Ok(())
 }
 

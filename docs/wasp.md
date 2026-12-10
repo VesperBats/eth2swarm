@@ -67,13 +67,14 @@ handling them (nothing is stored). `--seed` makes both repeatable.
 
 ## The store
 
-`--data` holds `state.json` (the batches and the simulated chain's genesis), `batches/` (each
-batch's bucket counts) and `chunks/`, 65,536 shards, one per postage bucket (a chunk address's
-first 16 bits), in 256 directories. A shard is an append-only data file (`len ‖ chunk`
-records) and an append-only index of 42-byte entries (address, offset, batch). A lookup reads the
-shard's index; at 200 million chunks that is some 3,000 entries, about 130 KB. Nothing is held in
-memory per chunk, so RAM does not grow with the store; the disk holds the chunks plus 42 bytes
-of index each, about 8.4 GB of index at 200 million.
+`--data` holds `LOCK`, `state.json` (the batches, and the simulated chain's genesis, price and
+block time), `batches/` (each batch's bucket counts) and `chunks/`: 65,536 shards, one per
+postage bucket (a chunk address's first 16 bits), in 256 directories. A shard is an append-only
+data file of `len ‖ address ‖ chunk` records and an append-only index of 42-byte entries
+(address, offset, batch). A lookup reads the shard's index; at 200 million chunks that is some
+3,000 entries, about 130 KB. Nothing is held in memory per chunk, so RAM does not grow with the
+store. The disk holds the chunks plus 78 bytes each (42 of index, 36 of record head): about
+15.6 GB on top of the chunks at 200 million.
 
 - A chunk uploaded again with the same data and batch writes nothing; with another batch only
   an index entry; with other data (a SOC replaced) a new record, and the newest wins.
@@ -82,13 +83,17 @@ of index each, about 8.4 GB of index at 200 million.
   last writes. A torn entry at the end of an index is ignored and cut off by the next write.
 - The bucket counts live in memory and are saved on Ctrl-C or SIGTERM, once the requests and
   uploads still running have ended (at most a minute after the signal; past that, or at a second
-  signal, Wasp exits with status 1 without saving them). After a
-  crash, a kill or such a stop, the next start counts them again from the indexes (it reads all
-  of them once, and logs that it does).
+  signal, Wasp exits with status 1 without saving them). After a crash, a kill or such a stop,
+  the next start counts them again from the indexes (it reads all of them once, and logs that
+  it does).
 - Throughput, one thread, 1 million 4 KiB chunks on this machine's SSD (`wasp_store_bench`):
   about 69,000 writes and 121,000 reads a second. Lookups scan a shard's index, so they slow
   down as shards grow: at 200 million chunks expect a few tens of thousands a second, more
   over parallel requests. Not measured at that scale yet.
 - Nothing is ever deleted: Wasp collects no garbage.
+- One Wasp process per directory: it holds an exclusive lock on `LOCK` in it, and a second
+  one refuses to start.
+- `--price` and `--block-secs` are fixed for a store (they are in `state.json`): a start with
+  others is refused, since they price every block since the store's genesis.
 
 To start over, stop Wasp and remove the directory.
