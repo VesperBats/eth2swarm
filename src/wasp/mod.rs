@@ -735,7 +735,7 @@ async fn put(
             app.store.put(&address, slot, &chunk, stamp, unstamp)
         } else {
             app.store
-                .put_content(&address, slot, &chunk, replaces, stamp, unstamp)
+                .put_content(&address, slot, &chunk, replaces(&address), stamp, unstamp)
         }
         .map(|_| ())
     })
@@ -743,12 +743,21 @@ async fn put(
     .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
 
-/// Whether new bytes for a stored content-addressed chunk replace the stored ones: only when
-/// the stored chunk is a plain chunk whose span and payload disagree (which readers refuse)
-/// and the new one is a plain chunk whose agree. Encrypted or erasure-coded chunks, whose span
-/// says nothing here, are never replaced. Lengths only: both already hash to the address.
-fn replaces(stored: &[u8], new: &[u8]) -> bool {
-    plain_well_formed(stored) == Some(false) && plain_well_formed(new) == Some(true)
+/// Whether new bytes for a stored content-addressed chunk replace the stored ones (the new ones
+/// hash to `address`): when the stored bytes no longer do (damaged on disk), or when the stored
+/// chunk is a plain chunk whose span and payload disagree (which readers refuse) and the new one
+/// a plain chunk whose agree. A chunk whose span has its top byte set (a redundancy level, or
+/// encrypted noise) is never replaced by the length rule.
+fn replaces(address: &B256) -> impl FnOnce(&[u8], &[u8]) -> bool + '_ {
+    move |stored, new| {
+        let hashes = stored.len() >= SPAN
+            && cac_address(
+                u64::from_le_bytes(stored[..SPAN].try_into().unwrap()),
+                &stored[SPAN..],
+            ) == *address;
+        !hashes
+            || (plain_well_formed(stored) == Some(false) && plain_well_formed(new) == Some(true))
+    }
 }
 
 /// Whether a chunk `span ‖ payload` has the payload its span states, if it is a plain chunk
@@ -1053,7 +1062,7 @@ async fn post_bytes(
                     &address,
                     slot,
                     &chunk_wire(span, payload),
-                    replaces,
+                    replaces(&address),
                     || app2.batches.stamp(slot, bucket(&address)),
                     || app2.batches.unstamp(slot, bucket(&address)),
                 )

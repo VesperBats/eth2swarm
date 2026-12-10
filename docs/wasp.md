@@ -113,8 +113,9 @@ store. The disk holds the chunks plus 78 bytes each (42 of index, 36 of record h
   an index entry. A SOC uploaded again with other data gets a new record, and the newest
   wins. A content-addressed chunk keeps its record: other bytes with the same address (the
   payload with zeros added or cut off) only add the stamp. They replace it only when the stored
-  chunk's span and payload disagree and theirs agree (plain chunks; encrypted or
-  erasure-coded ones are never replaced).
+  bytes no longer hash to the address (damaged on disk), or when the stored chunk's span and
+  payload disagree and theirs agree (not for a span with its top byte set: a redundancy level,
+  or encrypted noise).
 - Writes append the data before the index entry. Without `--sync` the OS decides when they
   reach the disk: a process crash loses nothing that was answered, a power loss may lose the
   last writes. A torn entry at the end of an index is ignored and cut off by the next write.

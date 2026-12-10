@@ -590,16 +590,22 @@ async fn stopping_refuses_writes_and_readiness() {
 
 #[test]
 fn content_chunks_replace_only_malformed_ones() {
+    let address_of =
+        |w: &[u8]| cac_address(u64::from_le_bytes(w[..8].try_into().unwrap()), &w[8..]);
+    let r = |stored: &[u8], new: &[u8]| replaces(&address_of(new))(stored, new);
     let good = chunk_wire(4, b"leaf");
     let padded = chunk_wire(4, b"leaf\0");
-    assert!(!replaces(&good, &padded));
-    assert!(replaces(&padded, &good));
-    assert!(!replaces(&padded, &chunk_wire(4, b"leaf\0\0")));
+    assert!(!r(&good, &padded));
+    assert!(r(&padded, &good));
+    assert!(!r(&padded, &chunk_wire(4, b"leaf\0\0")));
     // An intermediate chunk of two leaves holds two references.
-    assert!(replaces(
-        &chunk_wire(5000, &[0; 96]),
-        &chunk_wire(5000, &[0; 64])
-    ));
-    // A span with a redundancy byte or encrypted noise: never replaced.
-    assert!(!replaces(&chunk_wire(1 << 60, b"x"), &good));
+    let (three, two) = (chunk_wire(5000, &[0; 96]), chunk_wire(5000, &[0; 64]));
+    assert!(r(&three, &two) && !r(&two, &three));
+    // A span with its top byte set: not by the length rule.
+    let (odd, odd_padded) = (chunk_wire(1 << 60, b"x"), chunk_wire(1 << 60, b"x\0"));
+    assert!(!r(&odd, &odd_padded));
+    // Stored bytes damaged on disk: any good copy replaces them.
+    let mut damaged = good.clone();
+    damaged[9] ^= 1;
+    assert!(r(&damaged, &good));
 }
