@@ -279,7 +279,7 @@ impl Disk {
         let space = match free_percent(&self.path) {
             Ok(free) if free < self.min_free_percent => {
                 low = true;
-                if !was_low {
+                if !was_low || was == Space::Unknown {
                     tracing::warn!(
                         "{free:.1}% of the disk is free, below --min-free-percent {}: refusing writes",
                         self.min_free_percent
