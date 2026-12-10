@@ -342,4 +342,7 @@ async fn injected_failures_and_delays() {
     assert_eq!(parse_delay("5..9"), Ok((5, 9)));
     assert_eq!(parse_delay("5"), Ok((5, 5)));
     assert!(parse_delay("9..5").is_err());
+    assert!(parse_delay("0..18446744073709551615").is_err());
+    assert_eq!(parse_price("24000"), Ok(24_000));
+    assert!(parse_price("0").is_err() && parse_price(&(1u128 << 81).to_string()).is_err());
 }

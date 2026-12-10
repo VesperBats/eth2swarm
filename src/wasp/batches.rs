@@ -217,9 +217,10 @@ impl Batches {
                 .saturating_mul(86_400)
                 .div_ceil(this.chain.block_secs)
                 .max(this.chain.minimum_validity_blocks);
-            // Headroom for the blocks that pass before `buy` reads the chain again.
-            let room = (u128::MAX - this.total_amount(this.block()))
-                .saturating_sub(this.chain.price.saturating_mul(1 << 20));
+            // Room up to u128::MAX, less headroom (at most half of it) for the blocks that pass
+            // before `buy` reads the chain again.
+            let room = u128::MAX - this.total_amount(this.block());
+            let room = room - this.chain.price.saturating_mul(1 << 20).min(room / 2);
             let amount = this
                 .chain
                 .price

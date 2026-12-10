@@ -71,8 +71,8 @@ pub struct Options {
     /// Seconds per block of the simulated chain (bee-factory's Anvil: 1).
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
     pub block_secs: u64,
-    /// Storage price, PLUR per chunk per block.
-    #[arg(long, default_value_t = 24_000)]
+    /// Storage price, PLUR per chunk per block (1 to 2^80).
+    #[arg(long, default_value_t = 24_000, value_parser = parse_price)]
     pub price: u128,
     /// Blocks a new batch must outlive, as Bee's 24 h minimum validity (Bee derives it from a
     /// 5 s block, also on bee-factory).
@@ -94,6 +94,16 @@ pub struct Options {
     /// The largest request body (`POST /bytes`), and the largest file `GET /bytes` returns.
     #[arg(long, default_value_t = 256 << 20)]
     pub max_body_bytes: usize,
+}
+
+fn parse_price(s: &str) -> Result<u128, String> {
+    match s.parse::<u128>() {
+        Ok(0) => Err("the price must be positive".into()),
+        // Leaves room in a u128 amount for lifetimes of millions of years.
+        Ok(p) if p > 1 << 80 => Err(format!("{p} is above 2^80")),
+        Ok(p) => Ok(p),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn parse_delay(s: &str) -> Result<(u64, u64), String> {
@@ -265,24 +275,42 @@ pub async fn run(opts: Options) -> Result<()> {
         opts.delay_ms,
         opts.error_rate
     );
-    axum::serve(listener, router(app.clone()))
-        .with_graceful_shutdown(shutdown())
-        .await?;
-    // A write whose client went away still runs; its stamps must be in the saved counts. One
-    // that does not end within a minute makes Wasp exit (status 1) with the store marked
-    // unclean, and the next start counts the stamps again.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    while app.writes.load(Ordering::SeqCst) > 0 {
-        if tokio::time::Instant::now() > deadline {
+    // Requests in flight, and writes whose client went away (they still run), end before the
+    // counts are saved. Whatever has not ended a minute after the signal makes Wasp exit with
+    // status 1, leaving the store unclean: the next start counts the stamps again.
+    let (signalled, mut on_signal) = tokio::sync::watch::channel(false);
+    let serve = axum::serve(listener, router(app.clone())).with_graceful_shutdown(async move {
+        shutdown().await;
+        let _ = signalled.send(true);
+    });
+    let give_up = async {
+        let _ = on_signal.wait_for(|s| *s).await;
+        // A second signal does not wait out the minute.
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs(60)) => {}
+            () = shutdown() => {}
+        }
+    };
+    let drained = async {
+        serve.await?;
+        while app.writes.load(Ordering::SeqCst) > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        r = drained => r?,
+        () = give_up => {
             tracing::warn!(
-                "{} writes still running after a minute: exiting without saving the counts; \
-                 the next start counts them from the store",
+                "requests or writes still running a minute after the signal, or a second signal \
+                 ({} writes on blocking threads): \
+                 exiting with status 1 without saving the counts; the next start counts them \
+                 from the store",
                 app.writes.load(Ordering::SeqCst)
             );
-            // Returning would wait for those writes: the runtime joins its blocking tasks.
+            // Returning would wait for the writes: the runtime joins its blocking tasks.
             std::process::exit(1);
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let saved = app.clone();
     tokio::task::spawn_blocking(move || saved.batches.save(true)).await??;
@@ -508,10 +536,13 @@ async fn buy(
     };
     let label = q.label.unwrap_or_default();
     let app2 = app.clone();
-    let id =
-        tokio::task::spawn_blocking(move || app2.batches.buy(amount, depth, immutable, &label))
-            .await
-            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    let writing = Writing::start(&app);
+    let id = tokio::task::spawn_blocking(move || {
+        let _writing = writing;
+        app2.batches.buy(amount, depth, immutable, &label)
+    })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     tracing::info!(
         "bought batch {} (depth {depth}, amount {amount}, immutable {immutable})",
         hex::encode(id)
