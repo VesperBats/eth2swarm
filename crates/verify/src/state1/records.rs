@@ -88,7 +88,7 @@ pub mod id {
     }
 }
 
-fn finish(buf: Vec<u8>) -> Result<Vec<u8>> {
+pub(crate) fn finish(buf: Vec<u8>) -> Result<Vec<u8>> {
     ensure!(
         buf.len() <= MAX_RECORD,
         "state1: record of {} bytes",
@@ -97,7 +97,7 @@ fn finish(buf: Vec<u8>) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn reader(buf: &[u8], kind: u8) -> Result<Reader<'_>> {
+pub(crate) fn reader(buf: &[u8], kind: u8) -> Result<Reader<'_>> {
     ensure!(
         buf.len() <= MAX_RECORD,
         "state1: record of {} bytes",
@@ -114,12 +114,12 @@ fn u64_(r: &mut Reader) -> Result<u64> {
     Ok(u64::from_be_bytes(r.take(8)?.try_into()?))
 }
 
-fn end(r: &Reader) -> Result<()> {
+pub(crate) fn end(r: &Reader) -> Result<()> {
     ensure!(r.0.is_empty(), "state1: trailing bytes in a record");
     Ok(())
 }
 
-fn put_bytes(buf: &mut Vec<u8>, b: &[u8]) -> Result<()> {
+pub(crate) fn put_bytes(buf: &mut Vec<u8>, b: &[u8]) -> Result<()> {
     let len = u16::try_from(b.len())?;
     buf.extend(len.to_be_bytes());
     buf.extend(b);
@@ -291,6 +291,12 @@ pub enum Body {
 
 fn put_leaves(buf: &mut Vec<u8>, accounts: &[(B256, Account)]) -> Result<()> {
     buf.push(0);
+    put_accounts(buf, accounts)
+}
+
+/// A count, then each account as its key, a length and its slim encoding: the accounts of
+/// every leaf form, here and in state1-versions' slices.
+pub(crate) fn put_accounts(buf: &mut Vec<u8>, accounts: &[(B256, Account)]) -> Result<()> {
     buf.extend(u16::try_from(accounts.len())?.to_be_bytes());
     for (k, a) in accounts {
         let slim = a.slim_rlp();
@@ -301,8 +307,11 @@ fn put_leaves(buf: &mut Vec<u8>, accounts: &[(B256, Account)]) -> Result<()> {
     Ok(())
 }
 
-/// Reads form 0's accounts, refusing keys out of order or outside `starts`.
-fn leaves(r: &mut Reader, starts: impl Fn(&B256) -> bool) -> Result<Vec<(B256, Account)>> {
+/// Reads the accounts [`put_accounts`] writes, refusing keys out of order or outside `starts`.
+pub(crate) fn leaves(
+    r: &mut Reader,
+    starts: impl Fn(&B256) -> bool,
+) -> Result<Vec<(B256, Account)>> {
     let count = u16_(r)? as usize;
     // A count the record's bytes cannot hold allocates no more than they could.
     let mut out: Vec<(B256, Account)> = Vec::with_capacity(count.min(r.0.len() / 34));
@@ -384,7 +393,7 @@ impl Bucket {
     }
 }
 
-fn top_nodes(cut: Cut) -> usize {
+pub(crate) fn top_nodes(cut: Cut) -> usize {
     match cut {
         Cut::Mainnet => 2,
         Cut::Flat => 1,

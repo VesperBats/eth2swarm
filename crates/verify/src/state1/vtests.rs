@@ -49,7 +49,9 @@ type State = BTreeMap<B256, Account>;
 /// A base and the states after it, with every record written so far.
 struct History {
     cut: Cut,
-    /// `states[i]` is the state at block `S + i`.
+    /// The base block.
+    s: u64,
+    /// `states[i]` is the state at block `s + i`.
     states: Vec<State>,
     /// Every bucket any state has (the flat cut: just 0), so that fillers agree.
     prefixes: BTreeSet<u32>,
@@ -62,6 +64,10 @@ struct History {
 
 impl History {
     fn new(cut: Cut, states: Vec<State>) -> Self {
+        Self::at(cut, S, states)
+    }
+
+    fn at(cut: Cut, s: u64, states: Vec<State>) -> Self {
         let prefixes: BTreeSet<u32> = match cut {
             Cut::Flat => [0].into(),
             Cut::Mainnet => states
@@ -77,13 +83,14 @@ impl History {
                     .copied()
                     .filter(|p| !states[0].keys().any(|k| prefix_of(k) == *p))
                     .collect();
-                testkit::mainnet(CHAIN, S, block_hash(S), &base_accounts, &empty, &[])
+                testkit::mainnet(CHAIN, s, block_hash(s), &base_accounts, &empty, &[])
             }
-            Cut::Flat => testkit::flat(CHAIN, S, block_hash(S), &base_accounts),
+            Cut::Flat => testkit::flat(CHAIN, s, block_hash(s), &base_accounts),
         };
         let records = base.records.clone();
         let mut h = Self {
             cut,
+            s,
             states,
             prefixes,
             base,
@@ -140,8 +147,8 @@ impl History {
     /// The level-`level` slice ending at block `last`.
     fn slice(&mut self, level: u8, last: u64) -> CoverEntry {
         let (first, end) = (
-            (last + 1 - (1 << level) - 1 - S) as usize,
-            (last - S) as usize,
+            (last + 1 - (1 << level) - 1 - self.s) as usize,
+            (last - self.s) as usize,
         );
         if !self.slices.contains_key(&(level, last)) {
             let (a, b) = (self.buckets(first), self.buckets(end));
@@ -197,9 +204,9 @@ impl History {
             .iter()
             .map(|(l, last)| self.slice(*l, *last))
             .collect();
-        let up = self.upper((n - S) as usize).clone();
+        let up = self.upper((n - self.s) as usize).clone();
         let v = Version {
-            generation_start: S,
+            generation_start: self.s,
             generation_bits: 18,
             cut: self.cut,
             cover: entries,
@@ -245,7 +252,7 @@ impl History {
     /// The keys of [`Self::keys`] (every `stride`-th), and a neighbour of every fourth, read at
     /// the version of block `n`.
     fn check(&self, n: u64, root: B256, cover: &[(u8, u64)], stride: usize) {
-        let state = &self.states[(n - S) as usize];
+        let state = &self.states[(n - self.s) as usize];
         for (i, k) in self.keys().into_iter().enumerate().step_by(stride) {
             assert_eq!(
                 self.read(root, &k)
@@ -282,9 +289,9 @@ fn read_in(records: &HashMap<B256, Vec<u8>>, root: B256, key: &B256) -> Result<O
 /// Every tiling of `(S, n]` this test reads at: the greedy one (largest aligned slice first,
 /// as a publisher with every merge stored), every block a slice of its own (every merge
 /// pending), and the greedy one with its newest slice of level 1 or more split in two.
-fn tilings(n: u64) -> Vec<Vec<(u8, u64)>> {
+fn tilings(s: u64, n: u64) -> Vec<Vec<(u8, u64)>> {
     let mut greedy = Vec::new();
-    let mut at = S;
+    let mut at = s;
     while at < n {
         let mut level = 0u8;
         while at.is_multiple_of(1 << (level + 1)) && at + (1 << (level + 1)) <= n {
@@ -294,7 +301,7 @@ fn tilings(n: u64) -> Vec<Vec<(u8, u64)>> {
         greedy.push((level, at));
     }
     greedy.reverse();
-    let ones: Vec<(u8, u64)> = (S + 1..=n).rev().map(|b| (0, b)).collect();
+    let ones: Vec<(u8, u64)> = (s + 1..=n).rev().map(|b| (0, b)).collect();
     let mut out = vec![greedy.clone(), ones];
     if let Some(i) = greedy.iter().position(|(l, _)| *l > 0) {
         let (l, last) = greedy[i];
@@ -307,14 +314,18 @@ fn tilings(n: u64) -> Vec<Vec<(u8, u64)>> {
 
 /// Runs the history: every block's version under every tiling, each read in full.
 fn run(cut: Cut, states: Vec<State>) -> History {
-    let mut h = History::new(cut, states);
-    let n_max = S + h.states.len() as u64 - 1;
+    run_at(cut, S, states)
+}
+
+fn run_at(cut: Cut, s: u64, states: Vec<State>) -> History {
+    let mut h = History::at(cut, s, states);
+    let n_max = s + h.states.len() as u64 - 1;
     // The base block's own version: an empty cover.
-    let root = h.version(S, &[]);
-    h.check(S, root, &[], 1);
-    for n in S + 1..=n_max {
+    let root = h.version(s, &[]);
+    h.check(s, root, &[], 1);
+    for n in s + 1..=n_max {
         // Every key under the first tiling, a quarter of them under the others.
-        for (j, t) in tilings(n).into_iter().enumerate() {
+        for (j, t) in tilings(s, n).into_iter().enumerate() {
             let root = h.version(n, &t);
             h.check(n, root, &t, if j == 0 { 1 } else { 4 });
         }
@@ -456,6 +467,35 @@ fn the_flat_cut_follows_too() {
 }
 
 #[test]
+fn an_off_grid_base_reads_through_aligned_covers() {
+    // A base at 99 (as the mainnet base at 26,573,507 is off the 2^18 grid): the covers start
+    // with slices of 1 and 4 blocks (100, 101..=104) before the grid's larger ones.
+    let a = keccak256(b"off grid");
+    let ka = keys_under(&a, 23, 12, 7);
+    let kb = keys_under(&keccak256(b"off grid big"), 23, 110, 8);
+    let s0: State = ka
+        .iter()
+        .chain(&kb)
+        .enumerate()
+        .map(|(i, k)| (*k, account(i as u64)))
+        .collect();
+    let mut states = vec![s0];
+    for i in 0..7u64 {
+        let last = states.last().unwrap();
+        states.push(with(
+            last,
+            &[
+                (ka[i as usize], Some(account(700 + i))),
+                (kb[(3 * i) as usize], Some(account(800 + i))),
+                (kb[(3 * i + 1) as usize], None),
+            ],
+        ));
+    }
+    assert_eq!(tilings(99, 106)[0], vec![(1, 106), (2, 104), (0, 100)]);
+    run_at(Cut::Mainnet, 99, states);
+}
+
+#[test]
 fn a_changed_record_fails_the_read() {
     let a = keccak256(b"a");
     let ka = keys_under(&a, 23, 8, 1);
@@ -489,7 +529,8 @@ fn a_changed_record_fails_the_read() {
             let v = OpenVersion::open(CHAIN, root, &mut fetch).unwrap();
             assert_eq!(v.account(&key, &mut fetch).unwrap().as_ref(), s2.get(&key));
         }
-        for id in asked.iter().skip(1) {
+        // The version record too: a changed `m`, level or base takes other records.
+        for id in &asked {
             let orig = h.records[id].clone();
             // Every byte past the header, one at a time, in records small enough to try all.
             let step = (orig.len() / 64).max(1);

@@ -82,7 +82,12 @@ below, this section holds:
   group key, nothing else. A reader computes the chunk from `m` and refuses a group outside
   it. Group keys are those of the design: the 23-bit bucket prefix in section 0 (0 in the
   flat cut), the parent's `4(t − 1)`-bit position in section `t`. Every chunk of `m` is
-  written, empty ones too.
+  written, empty ones too. `m` is the first count, in this search, at which every chunk
+  fits a record: from `⌈(bytes of all groups) / 4,091⌉`, in steps of `max(1, ⌊m / 64⌋)`, up
+  to the section's number of groups (which always fits, each group fitting alone). The
+  search is part of the format, since `m` places every group and names every record below
+  the cut; it can pass over the smallest fitting `m` by under 1.6 % (`slice::choose_m`,
+  pinned by a test).
   - A **hash group**: `parent` (u32), a u16 mask of the changed children, and their
     references in nibble order (zero for a child now empty).
   - A **bucket group**: `prefix` (u32) and a form:
@@ -107,11 +112,17 @@ below, this section holds:
   naming the bucket: the nibble path `P` (u16 length, one nibble a byte), then form 0 (the
   accounts below `P` at the slice's last block, as the base's leaf-form `NodeRecord`, so the
   same accounts fit both or neither) or form 1 (the node's RLP and the mask of its children
-  this slice holds). A slice writes a record of every node below a top that the bucket's
+  this slice holds). A slice writes the records below a top that the bucket's
   representation before it does not already hold: all of them when the bucket was a list
-  before; otherwise each node whose reference changed or whose parent held no node record
-  before. A node whose shape changed (a branch collapsed, an extension split) has a new
-  reference, so it is simply written again.
+  before. Otherwise, going down from the tops, a child of a written node is skipped only
+  when that node's own node before the slice (at the same path, held in node form) named
+  the child by the same step and reference; below a node written with no node at its path
+  before, everything is written, even a subtree held before at the same paths through
+  another parent. A node whose shape changed (a branch collapsed, an extension split) has a
+  new reference, so it is simply written again, and so is what lies below it when its path
+  is new: one account that splits or joins an extension above a split subtree rewrites
+  that subtree. Extensions below depth 6 are rare in the account trie, so the rule is kept
+  simple.
 - **Reading an account at a version** (`vread::OpenVersion`): fetch the version record of the
   root, then the base's path and bucket records of the key, the version's three crown
   records, and from each slice of the cover the one chunk of each section that holds the
@@ -145,6 +156,9 @@ from a verified header reads the **version record** for `R`, which names the cov
 then fetches the rest in one wave.
 
 ### Identifiers
+
+*As built* above replaces the kinds in this section's tables: `VersionRecord` is 35, a
+slice section chunk 36 and a record below the cut 37.
 
 New, beside state1.md's (`<R>` and `<h>` as `0x` and 64 lower-case hex digits; every number
 in decimal):
@@ -246,7 +260,7 @@ let one transfer per ground account weigh on every reader of the bucket until th
 handover; state-on-swarm.md, *Cutting the trie*). A split base bucket's reader takes the
 base's node records on its own path and replaces every reference the cover changed. A
 removal that collapses a branch, or a new extension node below the cut, changes a node's
-shape and not only a reference: that case is not specified yet (*Open questions*).
+shape and not only a reference: *As built* settles it by writing whole nodes (kind 37).
 
 Storage's sections 7 and 8 need their own group key and overflow rule, written with the
 storage tries: one contract can change more slots in a block than a chunk holds.
@@ -477,10 +491,9 @@ stream, so it saves roughly 20 xBZZ per 14 days, and loses the head versions.
   full state), the top slice's, and a catch-up after a stop are jobs under
   `.claude/agent/long-jobs.md`; their resume is designed with the publisher, and a stop
   that redoes up to 8 hours comes out of the slack.
-- **Below the cut:** the slice rule for a removal that collapses a branch, or an extension
-  node below depth 6, in a bucket taken below the cut; and what a reader of a split base
-  bucket fetches when the cover changed several accounts in it (one node record per
-  changed path, which `6 + 5 × (cover length)` does not count).
+- **Below the cut:** settled by *As built* (whole nodes, kind 37; a reader takes about
+  one record a level of the key's path below the cut, beyond `5 + 5 × (cover length)`),
+  for the owner to sign off with the PR that brings it (PR 140).
 - **Storage tries** are not specified (state-on-swarm.md, *Open questions*), so the full
   state figures stand on its rough storage numbers: 1.6 hash entries per changed slot and
   31 to 38 M base chunks.

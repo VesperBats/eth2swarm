@@ -6,9 +6,12 @@
 //! A bucket's entry follows from those two states alone, so every slice that ends at the
 //! same block from the same start is byte for byte the same, however it was computed:
 //! - Its accounts at `end` do not fit one record (the base's rule): form 1, its top nodes at
-//!   `end`, and below them a record of every node that the representation at `start` does
-//!   not already hold: all of them when the bucket was a list at `start`; otherwise those
-//!   whose node changed, or whose parent held no node record at `start`.
+//!   `end`, and below them the records the representation at `start` does not already hold.
+//!   All of them when the bucket was a list at `start`. Otherwise a child of a written node
+//!   is skipped only when that node's own node at `start` (the same path, held in node form)
+//!   named the child by the same step and reference; below a node written with no node at
+//!   `start` at its path, everything is written, even a subtree `start` holds at the same
+//!   paths through another parent (an extension split or joined above it).
 //! - They fit, the bucket was a list at `start`, and its changes fit a chunk alone: form 0,
 //!   the changes.
 //! - Otherwise form 2, every account.
@@ -72,8 +75,11 @@ fn under<'a>(accounts: &'a [Entry], path: &[u8]) -> &'a [Entry] {
     &accounts[a..b]
 }
 
-/// The smallest number of chunks, from a lower bound up, in which every chunk of groups
-/// `(key, size)` (sorted) fits a record. Each group fits alone, so `2^bits` always does.
+/// The number of chunks for groups `(key, size)` (sorted): the first, in the search below,
+/// in which every chunk fits a record. The search is part of the format (it decides each
+/// group's chunk and so every identifier of the slice): from `⌈total / 4,091⌉`, in steps of
+/// `max(1, ⌊m / 64⌋)`, up to `2^bits`, which always fits as each group fits alone. Not
+/// always the smallest `m` that fits: a step can pass over it, by under 1.6 %.
 pub fn choose_m(groups: &[(u32, usize)], bits: u32) -> u32 {
     let max = 1u64 << bits;
     let total: usize = groups.iter().map(|(_, s)| s).sum();
@@ -404,4 +410,33 @@ fn children(
         out.push((child.clone(), SliceNode { path: child, body }));
     }
     Ok(mask)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The search is part of the format (it decides `m`, so the chunk of every group and the
+    /// identifier of every record below the cut): from `⌈total / 4,091⌉`, steps of
+    /// `max(1, ⌊m / 64⌋)`, up to `2^bits`. These numbers pin it.
+    #[test]
+    fn the_chunk_count_search_is_pinned() {
+        // 20,000 groups of 300 bytes, packed four times as densely in the lower half of the
+        // key space: the lower bound (1,467) is too few, and the search steps by 22 and up.
+        let mut groups = Vec::new();
+        for i in 0..20_000u32 {
+            let g = if i < 16_000 {
+                i * 262
+            } else {
+                (1 << 22) + (i - 16_000) * 1048
+            };
+            groups.push((g, 300));
+        }
+        let m = choose_m(&groups, 23);
+        assert_eq!(m, 2464);
+        assert!(fits(&groups, m, 23));
+        // Each group alone fits: the count never passes 2^bits.
+        assert_eq!(choose_m(&[(0, 4000), (1, 4000)], 1), 2);
+        assert_eq!(choose_m(&[], 23), 1);
+    }
 }

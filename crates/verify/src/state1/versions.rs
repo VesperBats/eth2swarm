@@ -5,7 +5,7 @@
 //! at a version and [`super::slice`] builds slices.
 
 use super::account::Account;
-use super::records::{Cut, MAX_RECORD};
+use super::records::{Cut, end, finish, leaves, put_accounts, put_bytes, reader, top_nodes};
 use crate::format::{Reader, header};
 use alloy_primitives::{B256, keccak256};
 use anyhow::{Result, bail, ensure};
@@ -87,36 +87,6 @@ pub mod id {
     }
 }
 
-fn reader(buf: &[u8], kind: u8) -> Result<Reader<'_>> {
-    ensure!(
-        buf.len() <= MAX_RECORD,
-        "state1: record of {} bytes",
-        buf.len()
-    );
-    Reader::new(buf, kind)
-}
-
-fn finish(buf: Vec<u8>) -> Result<Vec<u8>> {
-    ensure!(
-        buf.len() <= MAX_RECORD,
-        "state1: record of {} bytes",
-        buf.len()
-    );
-    Ok(buf)
-}
-
-fn end(r: &Reader) -> Result<()> {
-    ensure!(r.0.is_empty(), "state1: trailing bytes in a record");
-    Ok(())
-}
-
-fn put_bytes(buf: &mut Vec<u8>, b: &[u8]) -> Result<()> {
-    buf.extend(u16::try_from(b.len())?.to_be_bytes());
-    buf.extend(b);
-    Ok(())
-}
-
-/// One slice of a cover: the `2^level` blocks that end at `last`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverEntry {
     pub level: u8,
@@ -130,7 +100,7 @@ pub struct CoverEntry {
 impl CoverEntry {
     /// The first block the slice holds.
     pub fn first(&self) -> u64 {
-        self.last + 1 - (1u64 << self.level)
+        self.last - ((1u64 << self.level) - 1)
     }
 }
 
@@ -212,10 +182,11 @@ impl Version {
             });
         }
         end(&r)?;
+        // Without additions: a crafted `u64::MAX` is refused, never an overflow.
         let mut start = generation_start;
         for e in cover.iter().rev() {
             ensure!(
-                e.first() == start + 1,
+                e.last - (1u64 << e.level) == start,
                 "state1: the cover leaves a gap or overlaps at block {start}"
             );
             start = e.last;
@@ -329,10 +300,7 @@ pub fn bucket_group_bytes(g: &BucketGroup) -> Result<Vec<u8>> {
         }
         BucketEntry::Complete(accounts) => {
             buf.push(2);
-            buf.extend(u16::try_from(accounts.len())?.to_be_bytes());
-            for (k, a) in accounts {
-                put_account(&mut buf, k, Some(a))?;
-            }
+            put_accounts(&mut buf, accounts)?;
         }
         BucketEntry::Nodes(tops) => {
             buf.push(1);
@@ -381,13 +349,6 @@ pub fn chunk_size(group_sizes: impl IntoIterator<Item = usize>) -> usize {
 /// Whether `key` lies in the 23-bit bucket `prefix` (or anywhere, in the flat cut).
 fn in_bucket(cut: Cut, key: &B256, prefix: u32) -> bool {
     cut == Cut::Flat || super::records::in_bucket(key, prefix)
-}
-
-fn top_nodes(cut: Cut) -> usize {
-    match cut {
-        Cut::Mainnet => 2,
-        Cut::Flat => 1,
-    }
 }
 
 impl Chunk {
@@ -444,27 +405,8 @@ impl Chunk {
                         }
                         BucketEntry::Diff(changes)
                     }
-                    2 => {
-                        let n = r.u16()? as usize;
-                        let mut accounts: Vec<(B256, Account)> =
-                            Vec::with_capacity(n.min(r.0.len() / 34));
-                        for _ in 0..n {
-                            let k = r.hash()?;
-                            let len = r.u8()? as usize;
-                            ensure!(len > 0, "state1: a removal in a complete bucket");
-                            let a = Account::from_slim(r.take(len)?)?;
-                            ensure!(
-                                in_bucket(cut, &k, prefix),
-                                "state1: key {k} outside its bucket"
-                            );
-                            ensure!(
-                                accounts.last().is_none_or(|(l, _)| *l < k),
-                                "state1: keys out of order"
-                            );
-                            accounts.push((k, a));
-                        }
-                        BucketEntry::Complete(accounts)
-                    }
+                    2 => BucketEntry::Complete(leaves(&mut r, |k| in_bucket(cut, k, prefix))?),
+
                     1 => {
                         let mut tops = Vec::new();
                         for _ in 0..top_nodes(cut) {
@@ -536,10 +478,7 @@ impl SliceNode {
                     "state1: a node record with no account"
                 );
                 buf.push(0);
-                buf.extend(u16::try_from(accounts.len())?.to_be_bytes());
-                for (k, a) in accounts {
-                    put_account(&mut buf, k, Some(a))?;
-                }
+                put_accounts(&mut buf, accounts)?;
             }
             SliceNodeBody::Node(node, mask) => {
                 ensure!(!node.is_empty(), "state1: an empty node in a node record");
@@ -563,24 +502,11 @@ impl SliceNode {
         );
         let body = match r.u8()? {
             0 => {
-                let n = r.u16()? as usize;
-                ensure!(n > 0, "state1: a node record with no account");
-                let mut accounts: Vec<(B256, Account)> = Vec::with_capacity(n.min(r.0.len() / 34));
-                for _ in 0..n {
-                    let k = r.hash()?;
-                    let len = r.u8()? as usize;
-                    ensure!(len > 0, "state1: a removal in a node record");
-                    let a = Account::from_slim(r.take(len)?)?;
-                    ensure!(
-                        super::records::under(&k, &path),
-                        "state1: key {k} outside its record"
-                    );
-                    ensure!(
-                        accounts.last().is_none_or(|(l, _)| *l < k),
-                        "state1: keys out of order"
-                    );
-                    accounts.push((k, a));
-                }
+                let accounts = leaves(&mut r, |k| super::records::under(k, &path))?;
+                ensure!(
+                    !accounts.is_empty(),
+                    "state1: a node record with no account"
+                );
                 SliceNodeBody::Leaves(accounts)
             }
             1 => {
@@ -690,5 +616,130 @@ mod tests {
             Chunk::decode(&chunk_record(&[]).unwrap(), Cut::Mainnet, 3, 2, 4).unwrap(),
             Chunk::Hashes(vec![])
         );
+    }
+
+    fn accounts(n: u64) -> Vec<(B256, Account)> {
+        let mut v: Vec<(B256, Account)> = (0..n)
+            .map(|i| {
+                (
+                    keccak256(i.to_be_bytes()),
+                    Account {
+                        nonce: i,
+                        balance: alloy_primitives::U256::from(i) << 64,
+                        storage_root: super::super::account::EMPTY_ROOT,
+                        code_hash: super::super::account::EMPTY_CODE,
+                    },
+                )
+            })
+            .collect();
+        v.sort_by_key(|e| e.0);
+        v
+    }
+
+    #[test]
+    fn leaf_forms_are_as_large_as_the_base_records() {
+        use super::super::records::leaves_size;
+        for n in [1, 7, 40] {
+            let a = accounts(n);
+            // A chunk holding one complete group, against the base's leaf-form bucket.
+            let g = bucket_group_bytes(&BucketGroup {
+                prefix: 0,
+                entry: BucketEntry::Complete(a.clone()),
+            })
+            .unwrap();
+            assert_eq!(chunk_record(&[g]).unwrap().len(), leaves_size(4, &a));
+            // A leaf-form record below the cut, against the base's leaf-form node record.
+            for path in [vec![], vec![3, 4, 5, 6, 7, 8, 9]] {
+                let rec = SliceNode {
+                    path: path.clone(),
+                    body: SliceNodeBody::Leaves(
+                        a.iter()
+                            .filter(|(k, _)| super::super::records::under(k, &path))
+                            .cloned()
+                            .collect(),
+                    ),
+                };
+                if let SliceNodeBody::Leaves(l) = &rec.body
+                    && !l.is_empty()
+                {
+                    assert_eq!(rec.encode().unwrap().len(), leaves_size(2 + path.len(), l));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn identifiers_are_the_spec_strings() {
+        let h = B256::repeat_byte(0xab);
+        let hx = format!("0x{}", "ab".repeat(32));
+        assert_eq!(
+            id::version(1, &h),
+            keccak256(format!("eth:1:state1:version:{hx}"))
+        );
+        assert_eq!(
+            id::crown(1, &h, 2),
+            keccak256(format!("eth:1:state1:crown:{hx}:2"))
+        );
+        assert_eq!(id::ready(1, 77), keccak256(b"eth:1:state1:ready:77"));
+        assert_eq!(
+            id::slice(1, 3, &h, 6, 12),
+            keccak256(format!("eth:1:state1:slice:3:{hx}:6:12"))
+        );
+        assert_eq!(
+            id::slice_node(1, 3, &h, 12, &[0, 10, 15]).unwrap(),
+            keccak256(format!("eth:1:state1:slice:3:{hx}:0:12:0af"))
+        );
+        assert!(id::slice_node(1, 3, &h, 12, &[16]).is_err());
+    }
+
+    #[test]
+    fn a_ready_record_reads_back() {
+        let r = Ready {
+            block: 26_573_600,
+            block_hash: B256::repeat_byte(1),
+            state_root: B256::repeat_byte(2),
+        };
+        let rec = r.encode().unwrap();
+        assert_eq!(rec[4], KIND_READY);
+        assert_eq!(Ready::decode(&rec).unwrap(), r);
+        assert!(Ready::decode(&rec[..rec.len() - 1]).is_err());
+        let mut long = rec.clone();
+        long.push(0);
+        assert!(Ready::decode(&long).is_err());
+        assert!(Version::decode(&rec).is_err());
+    }
+
+    #[test]
+    fn a_cover_at_the_end_of_u64_is_refused_without_overflow() {
+        // Encode by hand: `encode` checks the same rules.
+        let raw = |s: u64, cover: &[(u8, u64)]| {
+            let mut buf = header(KIND_VERSION);
+            buf.extend(s.to_be_bytes());
+            let (b, c, p) = Cut::Mainnet.depths();
+            buf.extend([18, b, c, p]);
+            buf.push(cover.len() as u8);
+            for (level, last) in cover {
+                buf.push(*level);
+                buf.extend(last.to_be_bytes());
+                buf.extend([0u8; 32]);
+                for m in [1u32, 1, 1, 1, 1] {
+                    buf.extend(m.to_be_bytes());
+                }
+            }
+            buf
+        };
+        // The layout `raw` writes is the one `encode` writes.
+        let ok = raw(100, &[(0, 101)]);
+        assert_eq!(Version::decode(&ok).unwrap().encode().unwrap(), ok);
+        // The last block there is.
+        let v = Version::decode(&raw(u64::MAX - 1, &[(0, u64::MAX)])).unwrap();
+        assert_eq!(v.cover[0].first(), u64::MAX);
+        for bad in [
+            raw(u64::MAX, &[(0, 1)]),
+            raw(u64::MAX, &[(0, u64::MAX)]),
+            raw(100, &[(0, u64::MAX), (0, 101)]),
+        ] {
+            assert!(Version::decode(&bad).is_err());
+        }
     }
 }

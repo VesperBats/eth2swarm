@@ -76,8 +76,9 @@ given. `<S>` is the base block's number.
 Reserved for later sections, not written by the base: `eth:<chain>:state1:slice:…`,
 `eth:<chain>:state1:<S>:storage:…` and `eth:<chain>:state1:code:…`.
 
-Record kinds 21 to 26 belong to state1 (block store 1–3, addr1 4–8, tx1 9–10, blocks1
-11–15 and 27–29, `lc1` 16–20).
+Record kinds 21 to 26 belong to state1, and 30 and 35 to 37 to its versions
+([state1-versions.md](state1-versions.md), *As built*) (block store 1–3, addr1 4–8, tx1
+9–10, blocks1 11–15 and 27–29, `lc1` 16–20, 31 and 34, logs1 32–33).
 
 As with the other datasets, one owner key publishes one state1 dataset per chain. A new
 dataset takes a new key.
