@@ -397,15 +397,20 @@ pub(crate) mod tests {
 
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-    /// Throughput of the store: `WASP_BENCH_CHUNKS` (default 1,000,000) random 4 KiB chunks
-    /// written, then read back. `cargo test --release wasp_store_bench -- --ignored --nocapture`
+    /// Throughput of the store: `WASP_BENCH_CHUNKS` 4 KiB chunks (4.1 GB in the temp directory
+    /// at a million) written, then read back. Without the variable it does nothing, so that
+    /// `cargo test --release -- --ignored` stays harmless:
+    /// `WASP_BENCH_CHUNKS=1000000 cargo test --release wasp_store_bench -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn wasp_store_bench() {
-        let n: u64 = std::env::var("WASP_BENCH_CHUNKS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1_000_000);
+        let Ok(n) = std::env::var("WASP_BENCH_CHUNKS") else {
+            println!("WASP_BENCH_CHUNKS is not set: nothing to measure");
+            return;
+        };
+        let n: u64 = n
+            .parse()
+            .expect("WASP_BENCH_CHUNKS: a whole number of chunks");
         let dir = tempdir();
         let store = Store::open(&dir, false).unwrap();
         let addr = |i: u64| alloy::primitives::keccak256(i.to_le_bytes());

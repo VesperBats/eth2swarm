@@ -6,9 +6,13 @@ Bee's status codes and error bodies, and keeps the chunks in plain files on disk
 network, no chain and no erasure coding behind it: one process, one directory.
 
 ```bash
-ethswarm wasp --data /srv/wasp --listen 127.0.0.1:1633
-ethswarm --bee http://127.0.0.1:1633 import ...      # or any other command
+ethswarm wasp --data /srv/wasp                       # listens on 127.0.0.1:1833
+ethswarm --bee http://127.0.0.1:1833 import ...      # or any other command
 ```
+
+The default port, 1833, is outside Bee's (1633 and up) and the patched bee-factory's (1733 and
+up): on the nuc the unpatched ports belong to the mainnet Bee, so a URL meant for Wasp should
+never be one of theirs.
 
 It is a test double. It checks what Bee checks on upload (chunk addresses, SOC signatures,
 batches), so a client that works against it sends what Bee takes, but it cannot show that a
@@ -86,7 +90,9 @@ store. The disk holds the chunks plus 78 bytes each (42 of index, 36 of record h
   signal, Wasp exits with status 1 without saving them). After a crash, a kill or such a stop,
   the next start counts them again from the indexes (it reads all of them once, and logs that
   it does).
-- Throughput, one thread, 1 million 4 KiB chunks on this machine's SSD (`wasp_store_bench`):
+- Throughput, one thread, 1 million 4 KiB chunks on an SSD (`WASP_BENCH_CHUNKS=1000000 cargo
+  test --release wasp_store_bench -- --ignored --nocapture`, which writes 4.1 GB to the temp
+  directory):
   about 69,000 writes and 121,000 reads a second. Lookups scan a shard's index, so they slow
   down as shards grow: at 200 million chunks expect a few tens of thousands a second, more
   over parallel requests. Not measured at that scale yet.

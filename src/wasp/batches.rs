@@ -179,6 +179,7 @@ impl Batches {
             chain.block_secs
         );
         let mut batches = Vec::with_capacity(state.batches.len());
+        let mut missing = Vec::new();
         for rec in state.batches {
             let amount = rec.amount.parse().context("batch amount")?;
             let value = rec.value.parse().context("batch value")?;
@@ -189,7 +190,13 @@ impl Batches {
                     .iter()
                     .map(|c| u32::from_le_bytes(*c))
                     .collect(),
-                _ => vec![0; SHARDS],
+                _ => {
+                    // A clean state whose counts file is missing or short is counted again.
+                    if state.clean {
+                        missing.push(hex::encode(rec.id));
+                    }
+                    vec![0; SHARDS]
+                }
             };
             batches.push(Batch {
                 rec,
@@ -199,10 +206,17 @@ impl Batches {
                 counts,
             });
         }
-        if !state.clean && !batches.is_empty() {
-            tracing::warn!(
-                "the last run did not shut down cleanly: counting stamps from the store"
-            );
+        if (!state.clean || !missing.is_empty()) && !batches.is_empty() {
+            if state.clean {
+                tracing::warn!(
+                    "counts files missing or short for batches {}: counting stamps from the store",
+                    missing.join(", ")
+                );
+            } else {
+                tracing::warn!(
+                    "the last run did not shut down cleanly: counting stamps from the store"
+                );
+            }
             let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
             let counted = store.count_stamps(threads).context("counting stamps")?;
             for (slot, b) in batches.iter_mut().enumerate() {
@@ -592,6 +606,12 @@ mod tests {
         batches.save(true).unwrap();
         drop(batches);
         let batches = Batches::open(&dir, chain(), &store, Some((20, 1))).unwrap();
+        assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
+        // A clean state whose counts file is gone is counted again.
+        batches.save(true).unwrap();
+        drop(batches);
+        std::fs::remove_file(counts_path(&dir, &id)).unwrap();
+        let batches = Batches::open(&dir, chain(), &store, None).unwrap();
         assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
         let e = Batches::open(
             &dir,

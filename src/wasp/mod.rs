@@ -43,8 +43,10 @@ const SOC_HEADER: usize = 32 + 65;
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct Options {
-    /// Address to listen on (Bee's API port by default). Wasp has no authentication.
-    #[arg(long, default_value = "127.0.0.1:1633")]
+    /// Address to listen on. Wasp has no authentication. The default port is outside Bee's
+    /// (1633 and up) and the patched bee-factory's (1733 and up), so that a URL meant for Wasp
+    /// never reaches a real node.
+    #[arg(long, default_value = "127.0.0.1:1833")]
     pub listen: SocketAddr,
     /// Directory of the chunk store and the batches (created if missing).
     #[arg(long)]
@@ -251,6 +253,14 @@ pub async fn run(opts: Options) -> Result<()> {
             return Err(e).with_context(|| format!("locking {}", lock_path.display()));
         }
     }
+    // The address is tried before the batches mark the store unclean, so that a start that
+    // cannot listen costs the next one no recount; it is let go meanwhile, so that a client
+    // finds it refused, not hanging, while a recount runs.
+    drop(
+        tokio::net::TcpListener::bind(opts.listen)
+            .await
+            .with_context(|| format!("listening on {}", opts.listen))?,
+    );
     let store = Arc::new(Store::open(&opts.data, opts.sync).context("opening the chunk store")?);
     let chain = Chain {
         block_secs: opts.block_secs,
@@ -264,6 +274,9 @@ pub async fn run(opts: Options) -> Result<()> {
         let (data, store) = (opts.data.clone(), store.clone());
         tokio::task::spawn_blocking(move || Batches::open(&data, chain, &store, initial)).await??
     };
+    let listener = tokio::net::TcpListener::bind(opts.listen)
+        .await
+        .with_context(|| format!("listening on {}", opts.listen))?;
     let seed = opts.seed.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -281,9 +294,6 @@ pub async fn run(opts: Options) -> Result<()> {
         max_body: opts.max_body_bytes,
         writes: Arc::default(),
     });
-    let listener = tokio::net::TcpListener::bind(opts.listen)
-        .await
-        .with_context(|| format!("listening on {}", opts.listen))?;
     tracing::info!(
         "wasp listening on http://{} (data {}, chain {}, delay {:?} ms, error rate {})",
         listener.local_addr()?,
