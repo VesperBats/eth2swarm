@@ -608,4 +608,11 @@ fn content_chunks_replace_only_malformed_ones() {
     let mut damaged = good.clone();
     damaged[9] ^= 1;
     assert!(r(&damaged, &good));
+    // Also by a padded copy, and when the damage made the record too long to hash.
+    let mut damaged_padded = padded.clone();
+    damaged_padded[9] ^= 1;
+    assert!(r(&damaged_padded, &good));
+    let mut oversized = good.clone();
+    oversized.resize(8 + 4096 + 50, 0);
+    assert!(r(&oversized, &good));
 }

@@ -716,8 +716,8 @@ fn reference(address: B256) -> Response {
 }
 
 /// Stores one chunk, stamping it with the batch in `slot`. A SOC replaces what is stored under
-/// its address; a content-addressed chunk keeps it, unless the stored one is malformed and the
-/// new one is not ([`replaces`]).
+/// its address; a content-addressed chunk keeps it, unless the stored bytes no longer hash to
+/// the address, or are malformed where the new ones are not ([`replaces`]).
 async fn put(
     app: &Shared,
     address: B256,
@@ -750,7 +750,7 @@ async fn put(
 /// encrypted noise) is never replaced by the length rule.
 fn replaces(address: &B256) -> impl FnOnce(&[u8], &[u8]) -> bool + '_ {
     move |stored, new| {
-        let hashes = stored.len() >= SPAN
+        let hashes = (SPAN..=SPAN + CHUNK_SIZE).contains(&stored.len())
             && cac_address(
                 u64::from_le_bytes(stored[..SPAN].try_into().unwrap()),
                 &stored[SPAN..],
