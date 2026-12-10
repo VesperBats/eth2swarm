@@ -1621,7 +1621,7 @@ const pages = {
     const last = a.entries.at(-1);
     if (a.more && last) out.push(h('p', {}, h('a', { href: href({ ...r, before: { block: last.block, slot: last.slot } }) }, 'older →')));
     if (r.before) out.push(h('p', {}, h('a', { href: href({ ...r, before: null }) }, '← newest')));
-    out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block${all || shown.some((e) => e.roles & TRACE) ? '; trace entries stay the importer\'s claim' : ''}, and the index cannot prove that no appearance is missing. `, gapsLink()));
+    out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block; log topic and word in data roles are not checked yet${all || shown.some((e) => e.roles & TRACE) ? ', and trace entries stay the importer\'s claim' : ''}; the index cannot prove that no appearance is missing. `, gapsLink()));
     return out;
   },
   settings() {
@@ -1684,8 +1684,9 @@ const pages = {
       h('p', {}, 'Every value shown as a fact (a header, a transaction, a receipt, a log, an account or a balance proven from state) is checked in this browser against a hash chain that ends at a sync committee signature the light client accepted. That makes the value right. It does not show that nothing was left out, that it is the newest, or that the code checking it is the code you meant to run. This page lists those gaps.'),
       ...part('Starting trust and availability', null, [
         'The release: the page code, the wasm verifier, the anchor checkpoint and the datasets\' owner keys come with it, named by the ENS contenthash. Through a public gateway (eth.limo), the gateway could serve other code; a local Bee node or Freedom Browser checks the content address.',
-        'The clock: the device\'s clock picks the current slot. A wrong clock can make the light client wait or refuse records, never accept a wrong value.',
+        'The clock: the device\'s clock picks the current slot and measures the anchor\'s age. A clock that is ahead only makes the light client wait or refuse; one that is behind shows an older block as the newest and no longer bounds the anchor\'s age, so a stale anchor passes as fresh.',
         'Availability: Swarm keeps data only while its postage is paid, and a publisher can stop or withhold its newest records. The explorer then shows less, never something wrong, and says the publisher is behind or finality has stalled.',
+        'The upload progress: how far blocks1 is published, and when it gets to the light client\'s block, is the publisher\'s signed word, not checked against the chain, and marked as a guess.',
       ]),
       ...part('Light client (lc1)', 'the sync committee\'s BLS signatures, chained from the anchor.', [
         'Whether a newer record was withheld, or finality really stalled: both look like no new record.',
@@ -1701,7 +1702,8 @@ const pages = {
         '"Not found": the index\'s publisher could leave a hash out, so a miss is not proven.',
         'Head blocks: the index reaches the finalized block; a transaction in a newer block is found only from a link that names its block.',
       ], 'a count check of each slice against its verified blocks, a second importer, a public commitment, or zero-knowledge validity proofs.'),
-      ...part('Address history (addr1)', 'each listed entry, against its transaction, receipt or header. Entries the explorer cannot check yet stay marked as the index\'s claim.', [
+      ...part('Address history (addr1)', 'each listed entry\'s from, to, log emitter, authorization and block roles, against its transaction, receipt or header. Entries the explorer cannot check yet stay marked as the index\'s claim.', [
+        'Log topic and word in data roles: not checked yet (the row says so). An entry with only these roles rests on the importer\'s word.',
         'Trace entries (internal calls): the importer\'s word, marked so.',
         'Completeness: an appearance the importer left out.',
         'A dropped role: a check confirms the roles an entry claims, not that it claims all of them. An entry left with none of its from, to and authorization roles is hidden from "Only transactions", though it still shows under "Every appearance".',
@@ -1709,14 +1711,15 @@ const pages = {
         'Head blocks: like tx1, the index reaches the finalized block. Nothing before the index\'s first block is claimed.',
       ], 'a Merkle path per bucket plus a daily on-chain commitment (one view for everyone), fraud proofs, zero-knowledge validity proofs (complete for every role but traces), or a second importer.'),
       ...part('State (state1)', 'an account, and an account\'s absence, against the block\'s state root.', [
-        'Whether a newer state was withheld: an older one is then shown, labelled with its block.',
+        'Not current: the balance is as of one fixed block, named on the page, which does not follow the chain.',
         'Coverage: one sixteenth of the accounts at the base block; an address outside it is said to be outside, not absent. Storage and contract code are not published yet.',
       ]),
       ...part('Postage funding (settings)', 'the batches\' balances and the storage price, proven from Gnosis Chain (its light client and storage proofs, hourly).', [
         'Fill (how full a batch is): the publisher\'s Bee node\'s report, signed but not provable, since it is not on chain. Marked "reported, not proven".',
         'Which batches are listed: the release\'s and publisher\'s choice.',
         'The Gnosis light client accepts anchors up to about 64 days old instead of about 34 hours, trusting that old sync committees do not collude with the publisher.',
-        'Funding read through an RPC you configure: not verified, and marked so.',
+        'Funding read through an RPC you choose (your own or the release\'s public ones): not verified, and marked so.',
+        'The publisher\'s node wallet balance, and your own in the wallet line: read through the wallet you connected, not verified and not marked.',
       ]),
       h('p', { class: 'muted' }, 'The full text, with the designs that would close these gaps, is docs/verification-gaps.md in the eth2swarm repository.'),
     ];

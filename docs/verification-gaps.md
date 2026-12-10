@@ -1,6 +1,6 @@
 # What the explorer verifies, and what it cannot
 
-Status: describes the explorer on `feature/explorer-week` as of 2026-12-10. The app's
+Status: describes the explorer as of 2026-12-10. The app's
 page `#/verification` is a shorter, readable version of this note; this note is the
 source, and a change to what the app verifies changes both.
 
@@ -19,11 +19,19 @@ note lists those gaps, dataset by dataset, and the ways they could be closed.
   gateway could serve other code; a local Bee node or Freedom Browser checks the content
   address of what it serves. Everything below assumes the release is the one you meant.
 - **The clock.** The device's clock picks the current slot and sync-committee period
-  (`clock` in `crates/wasm/js/lc1.mjs`). A clock that is far off makes the light client wait for, or
-  reject, records it should take; it cannot make a wrong value verify.
+  (`clock` in `crates/wasm/js/lc1.mjs`), and the same clock measures the anchor's age and
+  that of a light-client state kept in the browser against the weak-subjectivity bound
+  (`sync()` in that file). A clock that is ahead only makes the light client wait or
+  refuse. One that is behind shows an older finalized block as the newest, with ages
+  counted from it, and no longer bounds the anchor's age: a stale anchor then passes as
+  fresh, which is the assumption listed under *Old committees* for Gnosis below.
 - **Availability.** Swarm keeps data only while its postage batches are paid. A publisher
   can stop, or withhold its newest records. The explorer then shows less, never something
   wrong, and says so: "the publisher is behind, or finality has stalled".
+- **The upload progress.** While blocks1 has not reached the light client's block, the
+  home page shows how far it is published, the rate and when it gets there. That is read
+  from the publisher's signed records, not checked against the chain, and marked as a
+  guess (`#progress` in `explorer/src/chain.mjs`).
 
 ## Light client (lc1)
 
@@ -68,9 +76,13 @@ validity proofs ([completeness-proofs.md](completeness-proofs.md)).
 
 ## Address history (addr1)
 
-Verified: each listed entry, against its transaction, receipt or header
-([address-index.md](address-index.md)), except `TRACE` entries (internal calls), which
-rest on the importer's word and are marked so. An entry newer than the verified block, or
+Verified: each listed entry's `FROM`, `TO`, `EMITTER`, `AUTH` and `BLOCK` roles, against
+its transaction, receipt or header ([address-index.md](address-index.md)). Not checked
+yet: the `TOPIC` (log topic) and `WORD` (word in data) roles, which addr1's `verify`
+(part 4b, not built) is to check; the row says "not checked" (`detectRoles` in
+`explorer/src/chain.mjs`). Never checkable: `TRACE` entries (internal calls), which rest
+on the importer's word and are marked so. An entry whose only roles are unchecked ones
+rests on the importer as a trace entry does. An entry newer than the verified block, or
 older than the explorer's blocks, stays marked as the index's claim. Like tx1, the index
 reaches only the finalized block.
 
@@ -94,7 +106,7 @@ Not in the app yet ([log-index.md](log-index.md) is a design). When it is: every
 verified against the block's `receiptsRoot`. The index alone cannot prove a log absent;
 the headers' blooms can, but only by reading in full every block whose bloom lets the key
 through, and at today's tip a missing key passes the bloom in about 40 % of blocks
-(*Measured* in log-index.md), so a proven absence over a long range is costly.
+(*Completeness and absence* in log-index.md), so a proven absence over a long range is costly.
 
 ## State (state1)
 
@@ -102,8 +114,11 @@ Verified: an account, and an account's absence, against the block's state root
 ([state1.md](state1.md)). Unlike the indexes, an absence is proven here too: a proof
 that the key is not in the trie.
 
-Not provable: whether a newer version of the state was withheld. An older one is then
-shown, labelled with its block.
+Not current: the explorer reads one base, at a fixed block that does not follow the
+chain, so a balance is as of that block, days behind the head, and the page names the
+block. When newer versions are read ([state1-versions.md](state1-versions.md)), whether
+one was withheld will not be provable: an older one would be shown, labelled with its
+block.
 
 Not covered yet: the explorer reads one sixteenth of the accounts at the base block (one
 first nibble of the key); an address outside it is said to be outside, not absent. Storage
@@ -122,4 +137,8 @@ Not provable:
   instead of the weak-subjectivity bound of about 34 hours, trusting that old
   sync committees do not collude with the publisher (*Anchor age* in
   lc1-postage.md).
-- Funding read from an RPC you configure is not verified, and is marked so.
+- Funding read through an RPC you choose (your own, or the release's public RPCs) is
+  not verified, and is marked so.
+- The publisher's node wallet: its balance, shown beside a verified table, is read
+  through the wallet you connected, as is your own balance in the wallet line. Neither is
+  verified, and neither is marked.
