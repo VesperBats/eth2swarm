@@ -130,7 +130,7 @@ With `--lc1-postage-fill`, each time the publisher writes an interval's postage 
 for the `--lc1-postage` batches that node lists (a batch it does not list, or lists with
 figures the record cannot hold, is left out and logged). Written ahead with the postage
 record, so once, like it. If the node cannot be read then, that interval has no fill record
-and the next one, an hour later, does. No per-epoch fill records: fill moves with uploads,
+and the next one, an interval later (an hour by default), does. No per-epoch fill records: fill moves with uploads,
 not with the chain's clock.
 
 | Record | Identifier | Kind | Holds |
