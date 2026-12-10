@@ -701,7 +701,8 @@ function fillLines(rows) {
   if (f.fill === null) return [h('p', { class: 'muted' }, 'Fullest bucket: the publisher has written no fill record in the last hours.')];
   if (f.fill.error) return [h('p', { class: 'muted' }, `Fullest bucket: not shown, the publisher's fill record could not be read (${f.fill.error}).`)];
   const out = [];
-  const full = rows.map((r) => ({ r, b: fillOf(r.id) })).filter(({ b }) => b && fillStatus(b) !== 'room');
+  // An expired batch takes nothing any more: named apart above the table, not here.
+  const full = rows.map((r) => ({ r, b: fillOf(r.id) })).filter(({ r, b }) => b && r.status !== 'expired' && fillStatus(b) !== 'room');
   const listed = (list) => list.map(({ r, b }) => `${r.dataset} (fullest bucket ${b.utilization} of ${b.capacity})`).join(', ');
   // Mutable or not as the chain says it (the row's, as the Depth column), the record's flag
   // only where the chain's is not known.

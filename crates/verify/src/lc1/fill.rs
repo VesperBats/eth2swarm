@@ -7,7 +7,7 @@
 //!
 //! | Field | Size | Meaning |
 //! |---|---|---|
-//! | `at` | 8 | unix seconds when the publisher's Bee node was asked |
+//! | `at` | 8 | unix seconds when the publisher's Bee node was asked (its figures are no older) |
 //! | `count` | 2 | batches that follow, at most [`BATCHES_MAX`] |
 //! | `batches` | 39 each | `id (32) ‖ depth (1) ‖ bucket_depth (1) ‖ immutable (1) ‖ utilization (4)` |
 //!

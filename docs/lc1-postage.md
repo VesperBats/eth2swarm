@@ -141,7 +141,7 @@ not with the chain's clock.
 
 | Field | Size | Meaning |
 |---|---|---|
-| `at` | 8 | unix seconds when the publisher's Bee node was asked |
+| `at` | 8 | unix seconds when the publisher's Bee node was asked (its figures are no older; it answers within 10 s or the record is not written) |
 | `count` | 2 | batches that follow, at most 100 (so the object is always inline) |
 | `batches` | 39 each | `id (32) ‖ depth (1) ‖ bucket_depth (1) ‖ immutable (1) ‖ utilization (4)` |
 

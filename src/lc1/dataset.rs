@@ -272,9 +272,11 @@ impl Lc1 {
     }
 }
 
-/// How long a step waits for --bee's `/stamps` before it writes no fill record: the
-/// finality and postage records of the step wait with it.
-const FILL_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a step waits for --bee's `/stamps` before it writes no fill record. The whole
+/// follower step waits with it (this step's records, and every dataset of the follower),
+/// once an interval: two Gnosis slots at most. A node that answers slower loses its fill
+/// records, which the log says each hour.
+const FILL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How full each of `batches` is, as `bee` reports it now (docs/lc1-postage.md, *Fill
 /// records*). A batch the node does not list, or lists with figures the record cannot
