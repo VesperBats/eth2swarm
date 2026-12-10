@@ -577,10 +577,8 @@ pub const MAX_STORAGE_COVER: usize = 62;
 /// The bits of section 7's group key: the account bucket's prefix (23, or 0 in the flat
 /// cut).
 pub fn section7_bits(cut: Cut) -> u32 {
-    match cut {
-        Cut::Mainnet => 23,
-        Cut::Flat => 0,
-    }
+    // Section 7 is grouped as section 0 is: by the account bucket.
+    group_bits(cut, 0).expect("every cut has a section 0")
 }
 
 /// `VersionRecord` with storage (kind 43).

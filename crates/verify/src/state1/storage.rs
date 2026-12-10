@@ -399,15 +399,10 @@ pub fn top_depth(b: u8) -> usize {
     (b as usize).div_ceil(4)
 }
 
-/// The `b`-bit storage bucket of slot key `k`, for bucket bits already checked
-/// ([`check_bucket_bits`]).
-fn bucket_of(k: &B256, b: u8) -> u32 {
-    debug_assert!(b <= MAX_BUCKET_BITS);
-    if b == 0 {
-        0
-    } else {
-        u32::from_be_bytes(k[..4].try_into().expect("4 bytes")) >> (32 - b as u32)
-    }
+/// Whether slot key `k` lies in the `b`-bit storage bucket `prefix`: one prefix rule,
+/// [`key_prefix`]'s, and false for any `b` it refuses.
+fn in_bucket(k: &B256, b: u8, prefix: u32) -> bool {
+    key_prefix(k, b.into()).is_ok_and(|p| p == prefix)
 }
 
 /// The first `bits` bits of `key` (at most 32), as a number.
@@ -515,7 +510,7 @@ impl StorageBucket {
         );
         let body = match r.u8()? {
             0 => {
-                let sl = slots(&mut r, |k| bucket_of(k, b) == prefix)?;
+                let sl = slots(&mut r, |k| in_bucket(k, b, prefix))?;
                 ensure!(
                     storage_bucket_fits(&sl),
                     "state1: a storage bucket of {} bytes of slots, over {MAX_BUCKET_ENTRIES}",
@@ -1170,11 +1165,11 @@ impl StorageChunk {
                     let entry = match r.u8()? {
                         0 => StorageBucketEntry::Diff(changes(
                             &mut r,
-                            |k| bucket_of(k, b) == prefix,
+                            |k| in_bucket(k, b, prefix),
                             false,
                         )?),
                         2 => StorageBucketEntry::Complete(slots(&mut r, |k| {
-                            bucket_of(k, b) == prefix
+                            in_bucket(k, b, prefix)
                         })?),
                         1 => {
                             let mut nodes = Vec::with_capacity(tops);
