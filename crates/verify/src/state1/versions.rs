@@ -87,6 +87,7 @@ pub mod id {
     }
 }
 
+/// One slice of a cover: the `2^level` blocks that end at `last`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverEntry {
     pub level: u8,
@@ -406,7 +407,6 @@ impl Chunk {
                         BucketEntry::Diff(changes)
                     }
                     2 => BucketEntry::Complete(leaves(&mut r, |k| in_bucket(cut, k, prefix))?),
-
                     1 => {
                         let mut tops = Vec::new();
                         for _ in 0..top_nodes(cut) {
@@ -648,22 +648,26 @@ mod tests {
             })
             .unwrap();
             assert_eq!(chunk_record(&[g]).unwrap().len(), leaves_size(4, &a));
-            // A leaf-form record below the cut, against the base's leaf-form node record.
-            for path in [vec![], vec![3, 4, 5, 6, 7, 8, 9]] {
+            // A leaf-form record below the cut, against the base's leaf-form node record: the
+            // same accounts at the root, and moved under a path of seven nibbles.
+            let path = vec![3, 4, 5, 6, 7, 8, 9];
+            let mut moved: Vec<(B256, Account)> = a
+                .iter()
+                .map(|(k, x)| {
+                    let mut k = *k;
+                    k.0[..3].copy_from_slice(&[0x34, 0x56, 0x78]);
+                    k.0[3] = 0x90 | (k.0[3] & 0x0f);
+                    (k, x.clone())
+                })
+                .collect();
+            moved.sort_by_key(|e| e.0);
+            moved.dedup_by_key(|e| e.0);
+            for (path, l) in [(vec![], a.clone()), (path, moved)] {
                 let rec = SliceNode {
                     path: path.clone(),
-                    body: SliceNodeBody::Leaves(
-                        a.iter()
-                            .filter(|(k, _)| super::super::records::under(k, &path))
-                            .cloned()
-                            .collect(),
-                    ),
+                    body: SliceNodeBody::Leaves(l.clone()),
                 };
-                if let SliceNodeBody::Leaves(l) = &rec.body
-                    && !l.is_empty()
-                {
-                    assert_eq!(rec.encode().unwrap().len(), leaves_size(2 + path.len(), l));
-                }
+                assert_eq!(rec.encode().unwrap().len(), leaves_size(2 + path.len(), &l));
             }
         }
     }
@@ -738,6 +742,8 @@ mod tests {
             raw(u64::MAX, &[(0, 1)]),
             raw(u64::MAX, &[(0, u64::MAX)]),
             raw(100, &[(0, u64::MAX), (0, 101)]),
+            // A slice ending below its own length (the subtraction's guard).
+            raw(0, &[(3, 4)]),
         ] {
             assert!(Version::decode(&bad).is_err());
         }

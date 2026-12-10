@@ -86,8 +86,8 @@ below, this section holds:
   fits a record: from `⌈(bytes of all groups) / 4,091⌉`, in steps of `max(1, ⌊m / 64⌋)`, up
   to the section's number of groups (which always fits, each group fitting alone). The
   search is part of the format, since `m` places every group and names every record below
-  the cut; it can pass over the smallest fitting `m` by under 1.6 % (`slice::choose_m`,
-  pinned by a test).
+  the cut; it can pass over the smallest fitting `m` (`slice::choose_m`, pinned by a
+  test).
   - A **hash group**: `parent` (u32), a u16 mask of the changed children, and their
     references in nibble order (zero for a child now empty).
   - A **bucket group**: `prefix` (u32) and a form:

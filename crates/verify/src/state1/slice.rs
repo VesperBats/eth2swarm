@@ -79,7 +79,8 @@ fn under<'a>(accounts: &'a [Entry], path: &[u8]) -> &'a [Entry] {
 /// in which every chunk fits a record. The search is part of the format (it decides each
 /// group's chunk and so every identifier of the slice): from `⌈total / 4,091⌉`, in steps of
 /// `max(1, ⌊m / 64⌋)`, up to `2^bits`, which always fits as each group fits alone. Not
-/// always the smallest `m` that fits: a step can pass over it, by under 1.6 %.
+/// always the smallest `m` that fits: a step can pass over it (fitting is not monotone in
+/// `m`, as the chunk boundaries move).
 pub fn choose_m(groups: &[(u32, usize)], bits: u32) -> u32 {
     let max = 1u64 << bits;
     let total: usize = groups.iter().map(|(_, s)| s).sum();
