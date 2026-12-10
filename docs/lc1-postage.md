@@ -112,6 +112,49 @@ proof shows it absent has value 0.
 batches the release lists: a file of 7 leaves and a root, 9 chunks with the SOC. A reader
 fetches at most 1 MiB (`POSTAGE_MAX`).
 
+## Fill records
+
+Added 2026-12-10 at the owner's request: the funding table also shows how full each batch
+is. An immutable batch takes no more chunks once **any one** of its buckets is full, however
+empty the others are, so the figure is the fullest bucket's chunks of what a bucket holds
+(`2^(depth − bucket depth)`, 64 for depth 22 with Bee's bucket depth 16), never an average
+or a percentage of the batch (the owner, 2026-12-10).
+
+Fill is not on chain: PostageStamp keeps no count of stamped chunks, the node that stamps
+them does. So a fill record is the publisher's **word**, not a proof: its Bee node's
+`GET /stamps` (`utilization`, the fullest bucket), signed with the publisher's key like
+every record. The app says so beside the figures.
+
+With `--lc1-postage-fill`, each time the publisher writes an interval's postage record
+`postage:<h>` it also writes `fill:<h>` under the same key, from its `--bee` at that moment,
+for the `--lc1-postage` batches that node lists (a batch it does not list, or lists with
+figures the record cannot hold, is left out and logged). Written ahead with the postage
+record, so once, like it. If the node cannot be read then, that interval has no fill record
+and the next one, an hour later, does. No per-epoch fill records: fill moves with uploads,
+not with the chain's clock.
+
+| Record | Identifier | Kind | Holds |
+|---|---|---|---|
+| Fill | `eth:<chain>:lc1:fill:<h>` | 34 | a `Fill` (below), inline |
+
+**`Fill`**, integers big-endian (`crates/verify/src/lc1/fill.rs`):
+
+| Field | Size | Meaning |
+|---|---|---|
+| `at` | 8 | unix seconds when the publisher's Bee node was asked |
+| `count` | 2 | batches that follow, at most 100 (so the object is always inline) |
+| `batches` | 39 each | `id (32) ‖ depth (1) ‖ bucket_depth (1) ‖ immutable (1) ‖ utilization (4)` |
+
+A reader refuses a bucket depth not below the depth, an immutable flag other than 0 or 1,
+and more chunks than a bucket holds. The app (`fill()` in `crates/wasm/js/lc1.mjs`, the
+worker's `fill` op) reads `fill:<h>` for the clock's interval and the two before it, checks
+only that the SOC is the release's publisher's (`funding.proof.owner`; no light client is
+needed), and shows each batch's fullest bucket, marking a batch with at most an eighth of
+its fullest bucket left as nearly full. Kind 34: 32 and 33 are reserved by the log index
+(docs/log-index.md).
+
+**Volume:** one chunk an hour, 24 a day, on the dataset's own batch.
+
 ## Interval
 
 `I` is the publisher's `--lc1-postage-interval`, in epochs; by default an hour of the
@@ -247,8 +290,9 @@ means it is behind or the node could not retrieve one; another node or a later t
    `ethswarm follow --key … --rpc http://127.0.0.1:8665
    --beacon http://127.0.0.1:5657 --bee <node> --batch lc1=<batch> --state <dir>
    --datasets lc1 --slot-secs 5 --from <finalized block> --lc1-anchor <root>
-   --lc1-no-summaries --lc1-postage <batch> …` (`--from` and `--lc1-anchor` only on the first
-   run). Batches under `.claude/agent/postage.md`.
+   --lc1-no-summaries --lc1-postage <batch> … [--lc1-postage-fill]` (`--from` and
+   `--lc1-anchor` only on the first run; `--lc1-postage-fill` needs `--bee` to be the node
+   that owns the batches, *Fill records*). Batches under `.claude/agent/postage.md`.
 3. The release's `funding.proof.anchor`: the period and block of a `bootstrap:<p>` record it
    published, which `lc1-check --no-summaries` prints as the anchor candidate; compare that
    block with the beacon node before shipping.
@@ -263,7 +307,7 @@ from a fresh anchor (a new `--state`), and the release a new anchor.
 
 Gnosis Chain, per day: 1,080 finality records (one chunk each), 24 postage records (about 9
 chunks each, 216), and two period updates and bootstraps (about 9 chunks each): some 1,330
-chunks a day, 490,000 a year. A batch is full when its fullest bucket is: by
+chunks a day, 490,000 a year; fill records add 24 chunks a day. A batch is full when its fullest bucket is: by
 `.claude/agent/postage.md`'s rule, max(21, ⌈log₂(stamped chunks)⌉ + 2), depth 21 holds 2^19
 = 524,288 chunks, about 13 months; four years (1.9 M chunks) is depth 23. Every epoch instead of
 every hour would be some 9,700 postage chunks a day.

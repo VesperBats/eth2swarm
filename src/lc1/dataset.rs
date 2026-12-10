@@ -23,6 +23,7 @@ use crate::follow::{Block, BoxFuture, Dataset, NotPutBack, OpenDataset, Prepared
 use crate::sink::{Object, Sink};
 use crate::swarm::bee::Bee;
 use crate::swarm::soc::soc_address;
+use ethswarm_verify::lc1::fill::{BatchFill, Fill};
 use ethswarm_verify::lc1::postage::POSTAGE_STAMP;
 
 /// What the follower saves for lc1.
@@ -57,6 +58,9 @@ pub struct Options {
     /// `--lc1-postage-every-epoch`: also a short-lived postage record every epoch, on
     /// rolling batches (docs/lc1-postage.md, *Every epoch*).
     pub postage_every_epoch: bool,
+    /// `--lc1-postage-fill`: with each interval's postage record, a fill record of the
+    /// same batches from the follower's Bee node (docs/lc1-postage.md, *Fill records*).
+    pub postage_fill: bool,
 }
 
 pub struct Lc1 {
@@ -72,6 +76,8 @@ pub struct Lc1 {
     /// The last call's step published nothing and was held up ([`Publisher::stalled`]);
     /// `None` after a call that did not step.
     stall: Option<String>,
+    /// The Bee node fill records are read from, and their batches (`--lc1-postage-fill`).
+    fill: Option<(Bee, Vec<B256>)>,
 }
 
 impl Lc1 {
@@ -115,6 +121,14 @@ impl Lc1 {
             interval > 0,
             "--lc1-postage-interval must be at least one epoch"
         );
+        let fill = if options.postage_fill {
+            let bee = o
+                .bee
+                .context("--lc1-postage-fill reads the batches' fill from --bee, not --out")?;
+            Some((bee.clone(), options.postage.clone()))
+        } else {
+            None
+        };
         let configure = |p: Publisher, summaries: bool| {
             let p = if summaries { p } else { p.without_summaries() };
             match postage.clone() {
@@ -146,6 +160,7 @@ impl Lc1 {
                     last_step: None,
                     backfilling: false,
                     stall: None,
+                    fill,
                 })
             }
             Some(v) => {
@@ -178,6 +193,7 @@ impl Lc1 {
                     last_step: None,
                     backfilling: false,
                     stall: None,
+                    fill,
                 })
             }
         }
@@ -199,8 +215,25 @@ impl Lc1 {
         }
         self.last_step = Some(slot);
         let before = self.publisher.state().clone();
-        let publications = self.publisher.step(slot).await?;
+        let mut publications = self.publisher.step(slot).await?;
         self.stall = self.publisher.stalled().map(str::to_owned);
+        // With an interval's postage record, its fill record, under the same key: written
+        // ahead with it, so once, like it. One that cannot be read now is skipped, not
+        // retried: the next interval's comes within the hour.
+        if let Some((bee, batches)) = &self.fill
+            && let Some(h) = publications
+                .iter()
+                .find(|p| p.kind == Kind::Postage && !p.short)
+                .map(|p| p.key)
+        {
+            match fill_record(bee, batches, now).await.and_then(|fill| {
+                let spec = self.publisher.spec();
+                publish::Publication::new(spec, Kind::Fill, h, slot, &fill.encode()?)
+            }) {
+                Ok(p) => publications.push(p),
+                Err(e) => tracing::warn!("lc1: no fill record for postage:{h}: {e:#}"),
+            }
+        }
         // Moving: a whole batch went out and more is due (a batch cut short is stuck).
         self.backfilling = self.publisher.state().next_update - before.next_update
             == publish::UPDATES_PER_STEP
@@ -225,6 +258,44 @@ impl Lc1 {
             .map(prepared)
             .collect())
     }
+}
+
+/// How full each of `batches` is, as `bee` reports it now (docs/lc1-postage.md, *Fill
+/// records*). A batch the node does not list, or lists with figures the record cannot
+/// hold, is left out and logged.
+async fn fill_record(bee: &Bee, batches: &[B256], now: u64) -> Result<Fill> {
+    let stamps = bee
+        .stamps()
+        .await
+        .context("reading the batches' fill (GET /stamps)")?;
+    let mut out = Vec::new();
+    for id in batches {
+        let Some(s) = stamps.iter().find(|s| s.batch_id == *id) else {
+            tracing::warn!("lc1: batch {id} is not on the Bee node: not in the fill record");
+            continue;
+        };
+        let entry = BatchFill {
+            id: *id,
+            depth: s.depth,
+            bucket_depth: s.bucket_depth,
+            immutable: s.immutable.unwrap_or(false),
+            utilization: u32::try_from(s.utilization).unwrap_or(u32::MAX),
+        };
+        // Checked as a reader will, one batch at a time.
+        match (Fill {
+            at: now,
+            batches: vec![entry],
+        })
+        .encode()
+        {
+            Ok(_) => out.push(entry),
+            Err(e) => tracing::warn!("lc1: batch {id} left out of the fill record: {e:#}"),
+        }
+    }
+    Ok(Fill {
+        at: now,
+        batches: out,
+    })
 }
 
 /// Stores the files the publications name, all of them before any record is saved.
@@ -382,6 +453,60 @@ mod tests {
 
     use super::*;
     use crate::lc1::read::tests::serve;
+
+    /// The fill record lists the batches asked for that the node has, in the order asked,
+    /// with Bee's fullest bucket; one the node lacks, or one whose figures the record cannot
+    /// hold, is left out.
+    #[tokio::test]
+    async fn fill_record_reads_the_node() {
+        let list = serde_json::json!({ "stamps": [
+            {"batchID": "63".repeat(32), "usable": true, "batchTTL": 86400, "immutableFlag": true,
+             "depth": 22, "bucketDepth": 16, "utilization": 49},
+            {"batchID": "e0".repeat(32), "usable": true, "batchTTL": 86400, "immutableFlag": false,
+             "depth": 20, "bucketDepth": 16, "utilization": 3},
+            {"batchID": "bb".repeat(32), "usable": true, "batchTTL": 86400,
+             "depth": 20, "bucketDepth": 16, "utilization": 99},
+        ]});
+        let app = axum::Router::new().route(
+            "/stamps",
+            axum::routing::get(move || {
+                let list = list.clone();
+                async move { axum::Json(list) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let bee = Bee::new(url.parse().unwrap()).unwrap();
+        let ids = [
+            B256::repeat_byte(0xe0),
+            B256::repeat_byte(0x11),
+            B256::repeat_byte(0x63),
+            B256::repeat_byte(0xbb),
+        ];
+        let fill = fill_record(&bee, &ids, 1_765_350_000).await.unwrap();
+        assert_eq!(fill.at, 1_765_350_000);
+        assert_eq!(
+            fill.batches,
+            vec![
+                BatchFill {
+                    id: ids[0],
+                    depth: 20,
+                    bucket_depth: 16,
+                    immutable: false,
+                    utilization: 3
+                },
+                BatchFill {
+                    id: ids[2],
+                    depth: 22,
+                    bucket_depth: 16,
+                    immutable: true,
+                    utilization: 49
+                },
+            ]
+        );
+        assert_eq!(Fill::decode(&fill.encode().unwrap()).unwrap(), fill);
+    }
 
     /// The chunk of record `kind:p` of `owner`, as any content: its address is what counts.
     fn published(owner: &Address, kind: Kind, p: u64) -> (String, Vec<u8>) {

@@ -473,6 +473,11 @@ enum Command {
         /// Chain finalizes it.
         #[arg(long, requires_all = ["lc1_postage", "rolling_depth"])]
         lc1_postage_every_epoch: bool,
+        /// lc1: with each interval's postage record, a fill record: how full each
+        /// --lc1-postage batch is, as --bee reports it (its fullest bucket;
+        /// docs/lc1-postage.md, *Fill records*). The publisher's word, not a proof.
+        #[arg(long, requires = "lc1_postage")]
+        lc1_postage_fill: bool,
         /// Rolling batches (docs/rolling-batches.md).
         #[command(flatten)]
         rolling: Box<RollingArgs>,
@@ -1134,6 +1139,7 @@ async fn main() -> Result<()> {
             lc1_postage,
             lc1_postage_interval,
             lc1_postage_every_epoch,
+            lc1_postage_fill,
             rolling,
             blocks1_codec,
         } => {
@@ -1205,6 +1211,7 @@ async fn main() -> Result<()> {
                     postage: lc1_postage,
                     postage_interval: lc1_postage_interval,
                     postage_every_epoch: lc1_postage_every_epoch,
+                    postage_fill: lc1_postage_fill,
                 },
                 rolling,
                 blocks1_codec,

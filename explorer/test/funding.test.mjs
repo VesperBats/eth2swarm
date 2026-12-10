@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseFunding, parseBzz, walletRow, provenFunding, readFunding, fundingRows, fundingDue, worstBlocks, topUpHint, READ_AGAIN, NO_BLOCK, UNKNOWN, bzz, POSTAGE, GNOSIS_RPC, FRESH_MS } from '../src/funding.mjs';
+import { fillStatus, parseFunding, parseBzz, walletRow, provenFunding, readFunding, fundingRows, fundingDue, worstBlocks, topUpHint, READ_AGAIN, NO_BLOCK, UNKNOWN, bzz, POSTAGE, GNOSIS_RPC, FRESH_MS } from '../src/funding.mjs';
 import { parseConfig } from '../src/config.mjs';
 import { readdirSync, readFileSync } from 'node:fs';
 
@@ -290,4 +290,15 @@ test('the node wallet of the rolling batches: its config, its read, and its days
   assert.equal(walletRow(funding.wallet, { bzz: 10n ** 15n, xdai: 0n }).status, 'empty');
   // No wallet in the config: none read.
   assert.equal((await readFunding(parseFunding(base), { fetchFn: fakeRpc({ price: 10n, batches: { [ID('1')]: { depth: 20, remaining: 1n } } }).fetchFn })).wallet, null);
+});
+
+test('a batch is nearly full once an eighth of its fullest bucket is left', () => {
+  assert.equal(fillStatus({ utilization: 49, capacity: 64 }), 'room');
+  assert.equal(fillStatus({ utilization: 55, capacity: 64 }), 'room');
+  assert.equal(fillStatus({ utilization: 56, capacity: 64 }), 'nearly');
+  assert.equal(fillStatus({ utilization: 63, capacity: 64 }), 'nearly');
+  assert.equal(fillStatus({ utilization: 64, capacity: 64 }), 'full');
+  assert.equal(fillStatus({ utilization: 0, capacity: 2 }), 'room');
+  assert.equal(fillStatus({ utilization: 1, capacity: 2 }), 'room');
+  assert.equal(fillStatus({ utilization: 2, capacity: 2 }), 'full');
 });

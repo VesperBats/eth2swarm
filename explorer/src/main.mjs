@@ -14,7 +14,7 @@ import { absent } from './release.mjs';
 import { h, clear, labelCells } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
-import { readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
+import { fillStatus, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TX_ROLES, verdict, MISMATCH, shownAsData } from './format.mjs';
 
@@ -516,6 +516,13 @@ async function refreshFunding() {
   f.error = null;
   drawFunding();
   let fresh = null; // this read, once it succeeded and was not superseded
+  // The batches' fill, from the publisher's fill record on Swarm (no RPC), with every read.
+  if (app.config.funding.proof) {
+    askx('fill', {}).then(
+      (r) => { if (gen === f.gen) f.fill = r; },
+      (e) => { if (gen === f.gen) f.fill = { error: shownAsData(e?.message ?? e, 200) }; },
+    ).finally(() => { if (gen === f.gen && !f.reading) drawFunding(); });
+  }
   try {
     const read = f.source === 'swarm'
       ? provenFunding(await askx('postage', {}), app.config.funding)
@@ -613,11 +620,12 @@ function drawFunding() {
         : gone.length ? '' : `At today's price every batch is paid for at least ${LOW_DAYS} more days.`,
       gone.length ? `Expired (a top-up cannot bring a batch back; its data is going or gone): ${gone.map((r) => r.dataset).join(', ')}.` : null));
     out.push(h('div', { class: 'scroll' }, labelCells(h('table', { class: 'funding cards' },
-      h('thead', {}, h('tr', {}, ['Dataset', 'Batch', 'Depth', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`, ''].map((t) => h('th', {}, t)))),
+      h('thead', {}, h('tr', {}, ['Dataset', 'Batch', 'Depth', 'Fullest bucket', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`, ''].map((t) => h('th', {}, t)))),
       h('tbody', {}, rows.flatMap((r) => [h('tr', { class: `fund-${r.status}` },
         h('td', {}, r.dataset),
         h('td', {}, copyable(r.id, h('code', { title: r.id }, idShown(r.id)), idShown(r.id))),
         h('td', {}, r.depth ?? '–', r.exists && !r.immutable ? h('span', { class: 'warn', title: 'A mutable batch: its oldest chunks are overwritten when it is full. This release should use immutable ones only.' }, ' mutable') : null),
+        fillCell(fillOf(r.id)),
         h('td', {}, r.status === 'expired' ? 'expired' : days(r.days)),
         h('td', {}, r.until ? `about ${date(r.until)}` : '–'),
         h('td', {}, r.worstUntil ? date(r.worstUntil) : '–'),
@@ -626,6 +634,7 @@ function drawFunding() {
         // No wallet on a shared origin (walletLine), so no top-up there.
         h('td', {}, r.status === 'expired' || sharedOrigin(location) ? null : h('button', { onclick: () => openTopUp(r), disabled: !!f.busy }, f.open === r.id ? 'Close' : 'Top up'))),
         f.open === r.id && r.status !== 'expired' ? topUpRow(r) : null]))))));
+    out.push(...fillLines(rows));
     out.push(walletLine());
     if (app.config.funding.wallet) out.push(...nodeWallet());
     out.push(h('p', {}, `Keeping every batch costs ${bzz(total)} a day at today's price (${f.read.price.toLocaleString('en')} PLUR per chunk and block). `,
@@ -659,6 +668,44 @@ function drawFunding() {
   }
   clear(f.el);
   f.el.append(...out);
+}
+
+// ---- How full the batches are (docs/lc1-postage.md, *Fill records*) ----
+// `app.funding.fill`: the newest fill record (`{at, batches}`), null when none is within
+// reach, `{error}` when it could not be read, undefined before it is.
+
+/** The fill record's entry for batch `id`, or null. */
+function fillOf(id) {
+  return app.funding.fill?.batches?.find((b) => b.id === id) ?? null;
+}
+
+// The table's cell: the fullest bucket's chunks of what a bucket holds, with a warning once
+// it is nearly full. No percentage: an average of the buckets says nothing, uploads stop
+// when one bucket is full.
+function fillCell(b) {
+  if (!b) return h('td', {}, '–');
+  const s = fillStatus(b);
+  return h('td', { title: `Chunks in this batch's fullest bucket, of the ${b.capacity} a bucket holds (2^(depth ${b.depth} − bucket depth ${b.bucketDepth})).` },
+    `${b.utilization} of ${b.capacity}`,
+    s === 'full' ? h('span', { class: 'warn' }, ' full') : s === 'nearly' ? h('span', { class: 'warn' }, ' nearly full') : null);
+}
+
+// Under the table: which batches are (nearly) full and what that means, and where the
+// figures come from.
+function fillLines(rows) {
+  const f = app.funding;
+  if (!app.config.funding.proof || f.fill === undefined) return [];
+  if (f.fill === null) return [h('p', { class: 'muted' }, 'Fullest bucket: the publisher has written no fill record in the last hours.')];
+  if (f.fill.error) return [h('p', { class: 'muted' }, `Fullest bucket: not shown, the publisher's fill record could not be read (${f.fill.error}).`)];
+  const out = [];
+  const full = rows.map((r) => ({ r, b: fillOf(r.id) })).filter(({ b }) => b && fillStatus(b) !== 'room');
+  if (full.length) {
+    out.push(h('p', { class: 'warn' }, `${full.map(({ r, b }) => `${r.dataset} (fullest bucket ${b.utilization} of ${b.capacity})`).join(', ')} ${full.length === 1 ? 'is' : 'are'} full or nearly full. `,
+      'An immutable batch takes no more uploads once any one of its buckets is full, however empty the others are: new data then needs a new batch. A top-up does not help.'));
+  }
+  out.push(h('p', { class: 'muted' }, h('strong', {}, 'Reported, not proven: '),
+    `the fullest bucket is what the publisher's Bee node counted at ${new Date(f.fill.at * 1000).toLocaleString()}, in a record signed with the publisher's key. No contract holds it, so nothing can check it.`));
+  return out;
 }
 
 // ---- Topping up a batch from the reader's wallet (wallet.mjs) ----

@@ -8,6 +8,7 @@
 //! | `keccak256("eth:<chain>:lc1:summaries:<p>")`  | 19 | [`SummariesProof`]              |
 //! | `keccak256("eth:<chain>:lc1:bootstrap:<p>")`  | 20 | `LightClientBootstrap`          |
 //! | `keccak256("eth:<chain>:lc1:postage:<h>")`    | 31 | [`StorageProof`](super::postage::StorageProof) |
+//! | `keccak256("eth:<chain>:lc1:fill:<h>")`       | 34 | [`Fill`](super::fill::Fill)     |
 //!
 //! Every payload is `"E2S" ‖ 0x01 ‖ kind ‖ key ‖ fork_version ‖ storage ‖ length ‖ object`,
 //! integers big-endian. The object is inline when it fits in the SOC, else the reference of
@@ -80,6 +81,9 @@ pub enum Kind {
     /// Storage slots of a contract proven at a finalized execution block, with the finality
     /// update that finalizes it (docs/lc1-postage.md).
     Postage = 31,
+    /// How full each postage batch is, as the publisher's Bee node reports it: its word,
+    /// not a proof (docs/lc1-postage.md, *Fill records*).
+    Fill = 34,
 }
 
 impl Kind {
@@ -91,6 +95,7 @@ impl Kind {
             19 => Kind::Summaries,
             20 => Kind::Bootstrap,
             31 => Kind::Postage,
+            34 => Kind::Fill,
             _ => bail!("not an lc1 record kind: {b}"),
         })
     }
@@ -104,6 +109,7 @@ impl Kind {
             Kind::Summaries => "summaries",
             Kind::Bootstrap => "bootstrap",
             Kind::Postage => "postage",
+            Kind::Fill => "fill",
         }
     }
 }

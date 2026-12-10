@@ -3,6 +3,7 @@
 
 use anyhow::{Result, ensure};
 
+pub mod fill;
 pub mod postage;
 pub mod record;
 pub mod verify;

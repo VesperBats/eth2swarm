@@ -29,6 +29,19 @@ const MAX_RISE = 1049417 / 1048576;
 export const LOW_DAYS = 7;
 export const CRITICAL_DAYS = 2;
 
+/**
+ * A batch's fullest bucket from the publisher's fill record (docs/lc1-postage.md, *Fill
+ * records*): `{utilization, capacity, immutable}`. 'full': it holds no more chunks, and an
+ * immutable batch takes no more uploads (a mutable one overwrites its oldest); 'nearly': at
+ * most an eighth of the bucket is left; else 'room'. The fullest bucket decides, not an
+ * average: uploads stop when any one bucket is full.
+ */
+export function fillStatus({ utilization, capacity }) {
+  if (utilization >= capacity) return 'full';
+  if ((capacity - utilization) * 8 <= capacity) return 'nearly';
+  return 'room';
+}
+
 /** The lifetime the "top up to" column reaches. */
 export const TARGET_DAYS = 30;
 

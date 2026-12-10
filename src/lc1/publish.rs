@@ -30,6 +30,9 @@ pub struct Publication {
     /// Short-lived: stamped with the rolling batch of the moment (`crate::rolling`), not the
     /// dataset's own. The per-epoch postage records (docs/lc1-postage.md, *Every epoch*).
     pub short: bool,
+    /// The record's kind and key.
+    pub kind: Kind,
+    pub key: u64,
 }
 
 impl Publication {
@@ -57,6 +60,8 @@ impl Publication {
             payload: record.encode()?,
             label: format!("{}:{key}", kind.label()),
             short: false,
+            kind,
+            key,
         })
     }
 }
