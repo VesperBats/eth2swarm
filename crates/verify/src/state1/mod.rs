@@ -7,8 +7,11 @@ pub mod build;
 pub mod read;
 pub mod records;
 pub mod rlp;
+pub mod slice;
 pub mod step;
 pub mod trie;
+pub mod versions;
+pub mod vread;
 
 #[cfg(test)]
 mod proofs;
@@ -16,3 +19,5 @@ mod proofs;
 mod synthetic;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
+#[cfg(test)]
+mod vtests;

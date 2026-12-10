@@ -88,17 +88,7 @@ pub fn mainnet(
             .or_default()
             .push((*k, a.clone()));
     }
-    // The children of each node at depths 2 to 5 that lies on a built bucket's path.
-    let mut groups: BTreeMap<Vec<u8>, [B256; 16]> = BTreeMap::new();
-    let group = |groups: &mut BTreeMap<Vec<u8>, [B256; 16]>, p: &[u8]| -> [B256; 16] {
-        *groups.entry(p.to_vec()).or_insert_with(|| {
-            if zero_groups.iter().any(|z| z[..] == *p) {
-                [B256::ZERO; 16]
-            } else {
-                std::array::from_fn(|i| filler("g", p, i))
-            }
-        })
-    };
+    let mut tops = BTreeMap::new();
     for (b, mut accts) in by_bucket {
         accts.sort_by_key(|(k, _)| *k);
         let built = bucket(chain, s, Cut::Mainnet, b, &accts).unwrap();
@@ -106,26 +96,19 @@ pub fn mainnet(
         for (id, rec) in built.records {
             base.put(id, rec);
         }
-        let p6 = six_nibbles(b);
-        let mut g = group(&mut groups, &p6[..5]);
-        g[p6[5] as usize] = ref_bytes(&built.tops[0]).unwrap();
-        g[p6[5] as usize + 1] = ref_bytes(&built.tops[1]).unwrap();
-        groups.insert(p6[..5].to_vec(), g);
+        tops.insert(
+            b,
+            [
+                ref_bytes(&built.tops[0]).unwrap(),
+                ref_bytes(&built.tops[1]).unwrap(),
+            ],
+        );
     }
-    // Upwards: each group's reference into its parent's group, deepest first.
-    for len in (3..=5).rev() {
-        let at: Vec<Vec<u8>> = groups.keys().filter(|p| p.len() == len).cloned().collect();
-        for p in at {
-            let r = group_ref(&groups[&p]).unwrap();
-            let mut parent = group(&mut groups, &p[..len - 1]);
-            parent[p[len - 1] as usize] = r;
-            groups.insert(p[..len - 1].to_vec(), parent);
-        }
-    }
-    let mut crown: Vec<B256> = (0..256).map(|i| filler("c", &[], i)).collect();
-    for p in groups.keys().filter(|p| p.len() == 2) {
-        crown[16 * p[0] as usize + p[1] as usize] = group_ref(&groups[p]).unwrap();
-    }
+    let Upper {
+        groups,
+        crown,
+        root,
+    } = upper(&tops, zero_groups);
     for part in 0..3u8 {
         let r = crown_nibbles(part);
         let refs = crown[16 * r.start..16 * r.end].to_vec();
@@ -146,11 +129,63 @@ pub fn mainnet(
         };
         base.put(id::path(chain, s, rec.prefix), rec.encode().unwrap());
     }
+    base.root = root;
+    base
+}
+
+/// The trie above the buckets of a synthetic state: the groups at depths 2 to 5 on the
+/// paths of the given buckets (by 23-bit prefix, their two top references), the crown and
+/// the root, with a filler everywhere else. The same buckets with other references give the
+/// same fillers, so two states differ only on the buckets' paths.
+#[derive(Debug, Clone)]
+pub struct Upper {
+    /// The children of each node at depths 2 to 5 on a bucket's path, by the node's path.
+    pub groups: BTreeMap<Vec<u8>, [B256; 16]>,
+    pub crown: Vec<B256>,
+    pub root: B256,
+}
+
+pub fn upper(tops: &BTreeMap<u32, [B256; 2]>, zero_groups: &[Vec<u8>]) -> Upper {
+    let mut groups: BTreeMap<Vec<u8>, [B256; 16]> = BTreeMap::new();
+    let group = |groups: &mut BTreeMap<Vec<u8>, [B256; 16]>, p: &[u8]| -> [B256; 16] {
+        *groups.entry(p.to_vec()).or_insert_with(|| {
+            if zero_groups.iter().any(|z| z[..] == *p) {
+                [B256::ZERO; 16]
+            } else {
+                std::array::from_fn(|i| filler("g", p, i))
+            }
+        })
+    };
+    for (b, t) in tops {
+        let p6 = six_nibbles(*b);
+        let mut g = group(&mut groups, &p6[..5]);
+        g[p6[5] as usize] = t[0];
+        g[p6[5] as usize + 1] = t[1];
+        groups.insert(p6[..5].to_vec(), g);
+    }
+    // Upwards: each group's reference into its parent's group, deepest first.
+    for len in (3..=5).rev() {
+        let at: Vec<Vec<u8>> = groups.keys().filter(|p| p.len() == len).cloned().collect();
+        for p in at {
+            let r = group_ref(&groups[&p]).unwrap();
+            let mut parent = group(&mut groups, &p[..len - 1]);
+            parent[p[len - 1] as usize] = r;
+            groups.insert(p[..len - 1].to_vec(), parent);
+        }
+    }
+    let mut crown: Vec<B256> = (0..256).map(|i| filler("c", &[], i)).collect();
+    for p in groups.keys().filter(|p| p.len() == 2) {
+        crown[16 * p[0] as usize + p[1] as usize] = group_ref(&groups[p]).unwrap();
+    }
     let depth1: Vec<B256> = (0..16)
         .map(|n| group_ref(crown[16 * n..16 * n + 16].try_into().unwrap()).unwrap())
         .collect();
-    base.root = group_ref(depth1.as_slice().try_into().unwrap()).unwrap();
-    base
+    let root = group_ref(depth1.as_slice().try_into().unwrap()).unwrap();
+    Upper {
+        groups,
+        crown,
+        root,
+    }
 }
 
 /// The first six nibbles of the keys in bucket `b`, the sixth even.
