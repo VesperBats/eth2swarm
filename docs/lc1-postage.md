@@ -132,9 +132,10 @@ With `--lc1-postage-fill`, each time the publisher writes an interval's postage 
 `postage:<h>` it also writes `fill:<h>` under the same key, from its `--bee` at that moment,
 for the `--lc1-postage` batches that node lists (a batch it does not list, or lists with
 figures the record cannot hold, is left out and logged). Written ahead with the postage
-record, so once, like it. If the node cannot be read then, that interval has no fill record
-and the next one, an interval later (an hour by default), does. No per-epoch fill records: fill moves with uploads,
-not with the chain's clock.
+record, so once, like it. If the node cannot be read then, or lists none of the batches (a
+`--bee` that does not own them), that interval has no fill record and the log says why; the
+next one, an interval later (an hour by default), is tried again. No per-epoch fill records:
+fill moves with uploads, not with the chain's clock.
 
 | Record | Identifier | Kind | Holds |
 |---|---|---|---|

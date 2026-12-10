@@ -709,7 +709,7 @@ function fillCell(b) {
 function fillLines(rows) {
   const f = app.funding;
   if (!app.config.funding.proof || f.fill === undefined) return [];
-  if (f.fill === null) return [h('p', { class: 'muted' }, 'Fullest bucket: the publisher has written no fill record in the last hours.')];
+  if (f.fill === null) return [h('p', { class: 'muted' }, 'Fullest bucket: no fill record in the last hours (the publisher does not write them, could not read its Bee node, or that node holds none of these batches).')];
   if (f.fill.error) return [h('p', { class: 'muted' }, `Fullest bucket: not shown, the publisher's fill record could not be read (${f.fill.error}).`)];
   if (!rows.some((r) => fillOf(r.id))) return [h('p', { class: 'muted' }, 'Fullest bucket: the publisher\'s fill record lists none of these batches.')];
   const out = [];
