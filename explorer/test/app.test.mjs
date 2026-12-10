@@ -20,6 +20,8 @@ test('routes', () => {
   assert.deepEqual(parseRoute(''), { page: 'home', node: null, anchor: null });
   assert.equal(parseRoute('#/').page, 'home');
   assert.equal(parseRoute('#/settings').page, 'settings');
+  assert.equal(parseRoute('#/verification').page, 'verification');
+  assert.ok(parseRoute('#/verification/x').error);
   assert.equal(parseRoute('#/block/123').number, 123);
   assert.ok(parseRoute('#/block/0123').error);
   assert.ok(parseRoute('#/block/99999999999999999999').error);
@@ -51,6 +53,7 @@ test('links round-trip through the parser', () => {
   for (const r of [
     { page: 'home' },
     { page: 'settings' },
+    { page: 'verification' },
     { page: 'block', number: 42 },
     { page: 'tx', hash: H, hint: { block: 9, index: 0 } },
     { page: 'tx', hash: H, hint: null },
