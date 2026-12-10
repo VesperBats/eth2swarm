@@ -318,7 +318,7 @@ function unverified() {
   const f = app.config?.funding;
   const list = ['the upload progress marked as a guess'];
   if (f && (app.funding?.source ?? (f.proof ? 'swarm' : 'rpc')) === 'rpc') list.push('the batch funding in the settings, marked not verified');
-  if (app.funding?.fill?.batches) list.push("the batches' fill in the settings, marked reported, not proven");
+  if (app.funding?.fill?.batches?.length) list.push("the batches' fill in the settings, marked reported, not proven");
   return list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : list[0];
 }
 
@@ -531,7 +531,7 @@ async function refreshFunding() {
   if (app.config.funding.proof) {
     askx('fill', {}).then(
       (r) => { if (gen === f.gen) { f.fill = r; renderFooter(); } },
-      (e) => { if (gen === f.gen) f.fill = { error: shownAsData(e?.message ?? e, 200) }; },
+      (e) => { if (gen === f.gen) { f.fill = { error: shownAsData(e?.message ?? e, 200) }; renderFooter(); } },
     ).finally(() => { if (gen === f.gen && !f.reading) drawFunding(); });
   }
   try {
@@ -722,12 +722,12 @@ function fillLines(rows) {
   const mutable = full.filter((x) => !immutable(x));
   if (fixed.length) {
     out.push(h('p', { class: 'warn' }, `Full or nearly full: ${listed(fixed)}. `,
-      'An immutable batch takes no more uploads once any one of its buckets is full, however empty the others are, and the publishers stop a little before, to keep room. ',
+      'An immutable batch takes no more uploads once any one of its buckets is full, however empty the others are, and this project\'s publishers stop a little before, by default, to keep room. ',
       'New data then needs the owner to grow the batch (a dilute: twice the room, half the time left) or to name a new one. A top-up adds time, not room.'));
   }
   if (mutable.length) {
     out.push(h('p', { class: 'warn' }, `Full or nearly full, and mutable: ${listed(mutable)}. `,
-      'A mutable batch keeps taking uploads, but once a bucket is full each new chunk overwrites that bucket\'s oldest one, and that data is lost. A top-up adds time, not room.'));
+      'This project\'s publishers stop there by default as for any batch; an upload that goes on is taken, but once a bucket is full each new chunk overwrites that bucket\'s oldest one, and that data is lost. A top-up adds time, not room.'));
   }
   out.push(h('p', { class: 'muted' }, h('strong', {}, 'Reported, not proven: '),
     `the fullest bucket is what the publisher's Bee node counted at ${new Date(f.fill.at * 1000).toLocaleString()}, in a record signed with the publisher's key. No contract holds it, so nothing can check it.`));
