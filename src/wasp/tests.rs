@@ -63,7 +63,8 @@ async fn start(opts: Options) -> (Bee, Shared) {
 
 #[tokio::test]
 async fn the_client_uploads_and_reads_back_through_wasp() {
-    let (bee, _app) = start(options(tempdir())).await;
+    let dir = tempdir();
+    let (bee, _app) = start(options(dir.to_path_buf())).await;
     assert_eq!(bee.wallet_chain().await.unwrap(), BEE_FACTORY_CHAIN);
     let batch = bee.default_batch("test").await.unwrap();
     let info = bee.immutable_batch(&batch, "batch").await.unwrap();
@@ -137,7 +138,8 @@ async fn raw(
 
 #[tokio::test]
 async fn errors_are_bees() {
-    let (bee, _app) = start(options(tempdir())).await;
+    let dir = tempdir();
+    let (bee, _app) = start(options(dir.to_path_buf())).await;
     let batch = hex::encode(bee.default_batch("t").await.unwrap());
     let unknown = hex::encode(B256::repeat_byte(1));
     use reqwest::Method as M;
@@ -293,7 +295,7 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
     drop(app);
     let (bee, _app) = start(Options {
         no_initial_batch: true,
-        ..options(dir)
+        ..options(dir.to_path_buf())
     })
     .await;
     assert_eq!(bee.batch(&id).await.unwrap().unwrap().utilization, 2);
@@ -306,9 +308,10 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
 
 #[tokio::test]
 async fn injected_failures_and_delays() {
+    let (dir, dir2) = (tempdir(), tempdir());
     let (bee, _app) = start(Options {
         error_rate: 1.0,
-        ..options(tempdir())
+        ..options(dir.to_path_buf())
     })
     .await;
     let e = format!("{:#}", bee.wallet_chain().await.unwrap_err());
@@ -319,7 +322,7 @@ async fn injected_failures_and_delays() {
 
     let (bee, _app) = start(Options {
         delay_ms: (150, 150),
-        ..options(tempdir())
+        ..options(dir2.to_path_buf())
     })
     .await;
     let t = std::time::Instant::now();

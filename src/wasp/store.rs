@@ -84,6 +84,17 @@ impl Store {
     /// disk before it is acknowledged.
     pub fn open(root: &Path, sync: bool) -> io::Result<Self> {
         fs::create_dir_all(root.join("chunks"))?;
+        if sync {
+            // The 256 shard directories, made and flushed once with the path down to them.
+            for d in 0..256 {
+                fs::create_dir_all(root.join("chunks").join(format!("{d:02x}")))?;
+            }
+            File::open(root.join("chunks"))?.sync_all()?;
+            File::open(root)?.sync_all()?;
+            if let Some(parent) = root.parent().filter(|p| !p.as_os_str().is_empty()) {
+                File::open(parent)?.sync_all()?;
+            }
+        }
         Ok(Self {
             root: root.to_path_buf(),
             locks: (0..SHARDS).map(|_| Mutex::new(())).collect(),
@@ -158,12 +169,13 @@ impl Store {
             stamped_before |= e.slot == slot;
             last = Some(e.offset);
         }
+        let dat_path = self.shard_path(shard, "dat");
         fs::create_dir_all(idx_path.parent().unwrap())?;
         let mut data = OpenOptions::new()
             .read(true)
             .append(true)
             .create(true)
-            .open(self.shard_path(shard, "dat"))?;
+            .open(&dat_path)?;
         let same = match last {
             Some(offset) => (self.read_record(&data, offset, address)?.as_deref() == Some(chunk))
                 .then_some(offset),
@@ -234,6 +246,11 @@ impl Store {
         let whole = (index.len() - index.len() % ENTRY) as u64;
         if whole != index.len() as u64 {
             idx.set_len(whole)?;
+        }
+        // With `sync`, a shard's first entry waits until the shard's files are in their
+        // directory (tried again at each put while the index is empty).
+        if self.sync && whole == 0 {
+            File::open(idx_path.parent().unwrap())?.sync_all()?;
         }
         let mut entry = [0u8; ENTRY];
         entry[..32].copy_from_slice(address.as_slice());
@@ -384,7 +401,23 @@ pub(crate) mod tests {
         assert_eq!(store.get(&b).unwrap().as_deref(), Some(&b"data"[..]));
     }
 
-    pub(crate) fn tempdir() -> PathBuf {
+    /// A fresh directory in the temp directory, removed when dropped.
+    pub(crate) struct TempDir(PathBuf);
+
+    impl std::ops::Deref for TempDir {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub(crate) fn tempdir() -> TempDir {
         let dir = std::env::temp_dir().join(format!(
             "wasp-test-{}-{}",
             std::process::id(),
@@ -392,7 +425,7 @@ pub(crate) mod tests {
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        dir
+        TempDir(dir)
     }
 
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -430,6 +463,5 @@ pub(crate) mod tests {
             n as f64 / w.as_secs_f64(),
             (n / 7) as f64 / r.as_secs_f64()
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 }
