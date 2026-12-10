@@ -29,6 +29,16 @@ pub const MAX_STORAGE_COVER: usize = 62;
 
 /// The most bucket bits a large contract's trie is cut at.
 pub const MAX_BUCKET_BITS: u8 = 28;
+/// Checks bucket bits `b`: at most [`MAX_BUCKET_BITS`], and never `4D - 3` (one more than a
+/// multiple of 4), whose eight top nodes could not fit one record.
+pub fn check_bucket_bits(b: u8) -> Result<()> {
+    ensure!(
+        b <= MAX_BUCKET_BITS && b % 4 != 1,
+        "state1: a storage trie cut at {b} bits"
+    );
+    Ok(())
+}
+
 /// The longest code a code record holds inline.
 pub const MAX_INLINE_CODE: usize = 4088;
 /// The longest code (EIP-170).
@@ -197,6 +207,79 @@ fn slots(r: &mut Reader, starts: impl Fn(&B256) -> bool) -> Result<Vec<Slot>> {
     Ok(out)
 }
 
+/// Where a companion record, a section-7 group or a record below a section-7 group's cut
+/// sits: at the account bucket `prefix` (23 bits; 0 in the flat cut), or below it at an
+/// account-key nibble path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place<'a> {
+    /// The bucket's own record or group. Split, its children are its two 6-nibble paths in
+    /// the mainnet cut (mask bits 0 and 1, sixth nibbles 2t and 2t + 1), the 16 first
+    /// nibbles in the flat cut.
+    Bucket { cut: Cut, prefix: u32 },
+    /// Below the bucket, at `path`: at least 6 nibbles inside the bucket in the mainnet cut,
+    /// at least 1 in the flat cut. Split, its children are at one nibble more.
+    Below {
+        cut: Cut,
+        prefix: u32,
+        path: &'a [u8],
+    },
+}
+
+impl Place<'_> {
+    fn check(&self) -> Result<()> {
+        let (cut, prefix) = match *self {
+            Place::Bucket { cut, prefix } | Place::Below { cut, prefix, .. } => (cut, prefix),
+        };
+        match cut {
+            Cut::Mainnet => ensure!(prefix < 1 << 23, "state1: bucket prefix {prefix}"),
+            Cut::Flat => ensure!(prefix == 0, "state1: flat bucket prefix {prefix}"),
+        }
+        if let Place::Below { path, .. } = *self {
+            ensure!(
+                path.len() <= 64 && path.iter().all(|n| *n < 16),
+                "state1: an account path of {} nibbles",
+                path.len()
+            );
+            match cut {
+                Cut::Mainnet => {
+                    ensure!(path.len() >= 6, "state1: a path above its bucket");
+                    let six = path[..6].iter().fold(0u32, |a, n| (a << 4) | *n as u32);
+                    ensure!(six >> 1 == prefix, "state1: a path outside its bucket");
+                }
+                Cut::Flat => ensure!(!path.is_empty(), "state1: a path above its bucket"),
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the account key `a` belongs here.
+    fn holds(&self, a: &B256) -> bool {
+        match *self {
+            Place::Bucket { cut: Cut::Flat, .. } => true,
+            Place::Bucket { prefix, .. } => super::records::in_bucket(a, prefix),
+            Place::Below { path, .. } => nibbles(a).starts_with(path),
+        }
+    }
+
+    /// Checks a split's mask: some child, and only children that exist.
+    fn check_mask(&self, mask: u16) -> Result<()> {
+        ensure!(mask != 0, "state1: a split with no child");
+        match *self {
+            Place::Bucket {
+                cut: Cut::Mainnet, ..
+            } => ensure!(
+                mask < 4,
+                "state1: a split bucket record with mask {mask:#x}"
+            ),
+            Place::Below { path, .. } => {
+                ensure!(path.len() < 64, "state1: a split past the key")
+            }
+            Place::Bucket { .. } => {}
+        }
+        Ok(())
+    }
+}
+
 /// One contract in a companion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Contract {
@@ -217,7 +300,8 @@ pub enum Companion {
 }
 
 impl Companion {
-    pub fn encode(&self) -> Result<Vec<u8>> {
+    /// Encodes the companion at `place`, and decodes it back.
+    pub fn encode(&self, place: Place) -> Result<Vec<u8>> {
         let mut buf = header(KIND_COMPANION);
         match self {
             Self::List(contracts) => {
@@ -242,14 +326,16 @@ impl Companion {
             }
         }
         let rec = finish(buf)?;
-        Self::decode(&rec, |_| true)?;
+        Self::decode(&rec, place)?;
         Ok(rec)
     }
 
-    /// Decodes a companion record whose account keys must satisfy `starts` (start with the
-    /// record's prefix or path). A small contract needs at least one slot (a contract with
-    /// no storage is not listed), a large one at most [`MAX_BUCKET_BITS`].
-    pub fn decode(buf: &[u8], starts: impl Fn(&B256) -> bool) -> Result<Self> {
+    /// Decodes the companion record at `place`: every account key below it, a split's
+    /// children only where they can be. A small contract needs at least one slot (a contract
+    /// with no storage is not listed), a large one cut as [`check_bucket_bits`] allows.
+    pub fn decode(buf: &[u8], place: Place) -> Result<Self> {
+        place.check()?;
+        let starts = |a: &B256| place.holds(a);
         let mut r = reader(buf, KIND_COMPANION)?;
         let c = match r.u8()? {
             0 => {
@@ -269,7 +355,7 @@ impl Companion {
                         }
                         1 => {
                             let b = r.u8()?;
-                            ensure!(b <= MAX_BUCKET_BITS, "state1: contract {a} cut at {b} bits");
+                            check_bucket_bits(b)?;
                             Contract::Large(b)
                         }
                         f => bail!("state1: companion contract form {f}"),
@@ -280,7 +366,7 @@ impl Companion {
             }
             1 => {
                 let mask = u16_(&mut r)?;
-                ensure!(mask != 0, "state1: a split companion with no child");
+                place.check_mask(mask)?;
                 Self::Split(mask)
             }
             f => bail!("state1: companion form {f}"),
@@ -297,6 +383,7 @@ pub fn top_depth(b: u8) -> usize {
 
 /// The first `bits` bits of `key`, as a number.
 pub fn key_prefix(key: &B256, bits: u32) -> u32 {
+    assert!(bits <= 32, "a prefix of {bits} bits");
     if bits == 0 {
         return 0;
     }
@@ -381,7 +468,7 @@ impl StorageBucket {
 
     /// Decodes a bucket record of a trie cut at `b` bits: form 1 holds `2^(4D - b)` nodes.
     pub fn decode(buf: &[u8], b: u8) -> Result<Self> {
-        ensure!(b <= MAX_BUCKET_BITS, "state1: storage cut at {b} bits");
+        check_bucket_bits(b)?;
         let mut r = reader(buf, KIND_STORAGE_BUCKET)?;
         let prefix = r.u32()?;
         ensure!(
@@ -392,11 +479,15 @@ impl StorageBucket {
             0 => SBody::Slots(slots(&mut r, |k| key_prefix(k, b as u32) == prefix)?),
             1 => {
                 let tops = 1usize << (4 * top_depth(b) - b as usize);
-                SBody::Nodes(
-                    (0..tops)
-                        .map(|_| bytes(&mut r).map(<[u8]>::to_vec))
-                        .collect::<Result<_>>()?,
-                )
+                let nodes: Vec<Vec<u8>> = (0..tops)
+                    .map(|_| bytes(&mut r).map(<[u8]>::to_vec))
+                    .collect::<Result<_>>()?;
+                // An empty bucket is form 0 with no slot: one bucket, one encoding.
+                ensure!(
+                    nodes.iter().any(|n| !n.is_empty()),
+                    "state1: a split storage bucket with no node"
+                );
+                SBody::Nodes(nodes)
             }
             f => bail!("state1: storage bucket form {f}"),
         };
@@ -462,14 +553,23 @@ impl StorageNode {
     }
 }
 
+/// The bytes of a code data chunk: every chunk of a long code but its last is full.
+pub const CODE_CHUNK: usize = 4096;
+
 /// A code record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodeRec {
     /// Form 0: the code, 1 to [`MAX_INLINE_CODE`] bytes.
     Inline(Vec<u8>),
-    /// Form 1: a Swarm file holding the code, longer than [`MAX_INLINE_CODE`] and at most
-    /// [`MAX_CODE`] bytes.
-    File { length: u32, root: B256 },
+    /// Form 1: code longer than [`MAX_INLINE_CODE`] and at most [`MAX_CODE`] bytes, in
+    /// content-addressed chunks of [`CODE_CHUNK`] bytes but the last, named by their
+    /// addresses: `⌈length / 4096⌉` of them, 1 to 6.
+    Chunks { length: u32, chunks: Vec<B256> },
+}
+
+/// The number of data chunks of code of `length` bytes.
+pub fn code_chunks(length: usize) -> usize {
+    length.div_ceil(CODE_CHUNK)
 }
 
 impl CodeRec {
@@ -480,10 +580,12 @@ impl CodeRec {
                 buf.push(0);
                 put_bytes(&mut buf, code)?;
             }
-            Self::File { length, root } => {
+            Self::Chunks { length, chunks } => {
                 buf.push(1);
                 buf.extend(length.to_be_bytes());
-                buf.extend(root.as_slice());
+                for c in chunks {
+                    buf.extend(c.as_slice());
+                }
             }
         }
         let rec = finish(buf)?;
@@ -492,8 +594,9 @@ impl CodeRec {
     }
 
     /// Decodes a code record, refusing what has another form: empty code (an account with
-    /// none has the empty code hash and no record), inline code over
-    /// [`MAX_INLINE_CODE`], and a file that would fit inline or passes [`MAX_CODE`].
+    /// none has the empty code hash and no record), inline code over [`MAX_INLINE_CODE`],
+    /// chunked code that would fit inline or passes [`MAX_CODE`], and a chunk count other
+    /// than the length's.
     pub fn decode(buf: &[u8]) -> Result<Self> {
         let mut r = reader(buf, KIND_CODE)?;
         let c = match r.u8()? {
@@ -510,12 +613,12 @@ impl CodeRec {
                 let length = r.u32()?;
                 ensure!(
                     (MAX_INLINE_CODE + 1..=MAX_CODE).contains(&(length as usize)),
-                    "state1: code file of {length} bytes"
+                    "state1: chunked code of {length} bytes"
                 );
-                Self::File {
-                    length,
-                    root: r.hash()?,
-                }
+                let chunks = (0..code_chunks(length as usize))
+                    .map(|_| r.hash())
+                    .collect::<Result<_>>()?;
+                Self::Chunks { length, chunks }
             }
             f => bail!("state1: code form {f}"),
         };
@@ -571,8 +674,14 @@ pub fn decode_any_version(buf: &[u8]) -> Result<(Version, Option<Vec<u32>>)> {
 /// (written as an empty value).
 pub type SlotChange = (B256, U256);
 
-fn put_changes(buf: &mut Vec<u8>, changes: &[SlotChange]) -> Result<()> {
-    ensure!(!changes.is_empty(), "state1: an empty slot diff");
+fn put_changes(buf: &mut Vec<u8>, changes: &[SlotChange], may_be_empty: bool) -> Result<()> {
+    ensure!(
+        may_be_empty || !changes.is_empty(),
+        "state1: an empty slot diff"
+    );
+    for w in changes.windows(2) {
+        ensure!(w[0].0 < w[1].0, "state1: slot keys out of order");
+    }
     buf.extend(u16::try_from(changes.len())?.to_be_bytes());
     for (k, v) in changes {
         let be = v.to_be_bytes::<32>();
@@ -584,9 +693,13 @@ fn put_changes(buf: &mut Vec<u8>, changes: &[SlotChange]) -> Result<()> {
     Ok(())
 }
 
-fn changes(r: &mut Reader, starts: impl Fn(&B256) -> bool) -> Result<Vec<SlotChange>> {
+fn changes(
+    r: &mut Reader,
+    starts: impl Fn(&B256) -> bool,
+    may_be_empty: bool,
+) -> Result<Vec<SlotChange>> {
     let count = u16_(r)? as usize;
-    ensure!(count > 0, "state1: an empty slot diff");
+    ensure!(may_be_empty || count > 0, "state1: an empty slot diff");
     let mut out: Vec<SlotChange> = Vec::with_capacity(count.min(r.0.len() / 33));
     for _ in 0..count {
         let key = r.hash()?;
@@ -606,6 +719,19 @@ fn changes(r: &mut Reader, starts: impl Fn(&B256) -> bool) -> Result<Vec<SlotCha
     Ok(out)
 }
 
+/// The most bytes a form-4 entry's changes take, after its `b`.
+pub const MAX_INLINE_CHANGES: usize = 512;
+
+/// Changed children of one node above a large contract's cut, in a form-4 entry: the
+/// parent's depth (0 to `D - 1`), its position (its first `4 · depth` key bits), and each
+/// changed child's nibble and reference (zero for a child that is now empty).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildChange {
+    pub depth: u8,
+    pub position: u32,
+    pub children: Vec<(u8, B256)>,
+}
+
 /// What a slice's section 7 holds for one contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContractChange {
@@ -613,21 +739,31 @@ pub enum ContractChange {
     /// block and at its last.
     SmallDiff(Vec<SlotChange>),
     /// Form 1: large, cut at `b` bits, with the chunk count of each of its own sections 0
-    /// to `D`.
-    Large { b: u8, m: Vec<u32> },
+    /// to `D`; `complete` in the slice of a re-cut, whose sections then hold the whole trie.
+    Large { b: u8, complete: bool, m: Vec<u32> },
     /// Form 2: every slot at the slice's last block.
     SmallComplete(Vec<Slot>),
     /// Form 3: the account was removed, and its storage with it.
     Gone,
+    /// Form 4: large, cut at `b` bits, its changes inline: the changed slots (a zero for one
+    /// set to zero) and the changed children above the cut, at most
+    /// [`MAX_INLINE_CHANGES`] bytes together.
+    LargeInline {
+        b: u8,
+        slots: Vec<SlotChange>,
+        children: Vec<ChildChange>,
+    },
 }
 
-/// What a section-7 group, or a record below its cut, holds.
+/// What a section-7 group, or a record below a split one, holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Section7Body {
-    /// Form 0: one entry per contract that changed, sorted by account key.
+    /// One entry per contract that changed, sorted by account key: form 0 of a group, part 2
+    /// of a record below one.
     List(Vec<(B256, ContractChange)>),
-    /// Form 1: split along the account key's nibbles, as a companion is; bit `i` of the mask
-    /// says child `i` has a record (`id::section7_at`).
+    /// Split along the account key's nibbles, as a companion is: form 1 of a group, part 3 of
+    /// a record below one. Bit `i` of the mask says child `i` has a record
+    /// (`id::section7_at`).
     Split(u16),
 }
 
@@ -638,37 +774,179 @@ pub struct Section7Group {
     pub body: Section7Body,
 }
 
-fn put_section7_body(buf: &mut Vec<u8>, body: &Section7Body) -> Result<()> {
-    match body {
-        Section7Body::List(contracts) => {
-            ensure!(!contracts.is_empty(), "state1: an empty section-7 group");
-            buf.push(0);
-            buf.extend(u16::try_from(contracts.len())?.to_be_bytes());
-            for (a, c) in contracts {
-                buf.extend(a.as_slice());
-                match c {
-                    ContractChange::SmallDiff(ch) => {
-                        buf.push(0);
-                        put_changes(buf, ch)?;
-                    }
-                    ContractChange::Large { b, m } => {
-                        ensure!(
-                            m.len() == top_depth(*b) + 1,
-                            "state1: {} section counts for a cut at {b} bits",
-                            m.len()
-                        );
-                        buf.extend([1, *b]);
-                        for x in m {
-                            buf.extend(x.to_be_bytes());
-                        }
-                    }
-                    ContractChange::SmallComplete(sl) => {
-                        buf.push(2);
-                        put_slots(buf, sl)?;
-                    }
-                    ContractChange::Gone => buf.push(3),
+fn put_inline(
+    buf: &mut Vec<u8>,
+    b: u8,
+    slots: &[SlotChange],
+    children: &[ChildChange],
+) -> Result<()> {
+    let start = buf.len();
+    put_changes(buf, slots, true)?;
+    buf.extend(u16::try_from(children.len())?.to_be_bytes());
+    for c in children {
+        let mut mask = 0u16;
+        for (n, _) in &c.children {
+            ensure!(*n < 16, "state1: child nibble {n}");
+            mask |= 1 << n;
+        }
+        buf.push(c.depth);
+        buf.extend(c.position.to_be_bytes());
+        buf.extend(mask.to_be_bytes());
+        for (_, h) in &c.children {
+            buf.extend(h.as_slice());
+        }
+    }
+    ensure!(
+        buf.len() - start <= MAX_INLINE_CHANGES,
+        "state1: {} bytes of inline changes for a contract cut at {b} bits",
+        buf.len() - start
+    );
+    Ok(())
+}
+
+fn inline(r: &mut Reader, b: u8) -> Result<ContractChange> {
+    let before = r.0.len();
+    let slots = changes(r, |_| true, true)?;
+    let count = u16_(r)? as usize;
+    let d = top_depth(b);
+    let mut children: Vec<ChildChange> = Vec::with_capacity(count.min(r.0.len() / 39));
+    for _ in 0..count {
+        let depth = r.u8()?;
+        let position = r.u32()?;
+        let mask = u16_(r)?;
+        ensure!(
+            (depth as usize) < d,
+            "state1: changed children at depth {depth} above a cut at {b} bits"
+        );
+        ensure!(
+            (position as u64) < 1u64 << (4 * depth as u32),
+            "state1: position {position} at depth {depth}"
+        );
+        ensure!(mask != 0, "state1: an empty child change");
+        ensure!(
+            children
+                .last()
+                .is_none_or(|l| (l.depth, l.position) < (depth, position)),
+            "state1: changed children out of order"
+        );
+        let mut kids = Vec::new();
+        for n in 0..16u8 {
+            if mask & (1 << n) != 0 {
+                kids.push((n, r.hash()?));
+            }
+        }
+        children.push(ChildChange {
+            depth,
+            position,
+            children: kids,
+        });
+    }
+    ensure!(
+        !slots.is_empty() || !children.is_empty(),
+        "state1: a form-4 entry with no change"
+    );
+    ensure!(
+        before - r.0.len() <= MAX_INLINE_CHANGES,
+        "state1: {} bytes of inline changes",
+        before - r.0.len()
+    );
+    Ok(ContractChange::LargeInline { b, slots, children })
+}
+
+fn put_contracts(buf: &mut Vec<u8>, contracts: &[(B256, ContractChange)]) -> Result<()> {
+    ensure!(!contracts.is_empty(), "state1: an empty section-7 list");
+    buf.extend(u16::try_from(contracts.len())?.to_be_bytes());
+    for (a, c) in contracts {
+        buf.extend(a.as_slice());
+        match c {
+            ContractChange::SmallDiff(ch) => {
+                buf.push(0);
+                put_changes(buf, ch, false)?;
+            }
+            ContractChange::Large { b, complete, m } => {
+                ensure!(
+                    m.len() == top_depth(*b) + 1,
+                    "state1: {} section counts for a cut at {b} bits",
+                    m.len()
+                );
+                buf.extend([1, *b, *complete as u8]);
+                for x in m {
+                    buf.extend(x.to_be_bytes());
                 }
             }
+            ContractChange::SmallComplete(sl) => {
+                buf.push(2);
+                put_slots(buf, sl)?;
+            }
+            ContractChange::Gone => buf.push(3),
+            ContractChange::LargeInline { b, slots, children } => {
+                buf.extend([4, *b]);
+                put_inline(buf, *b, slots, children)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn contracts(r: &mut Reader, place: Place) -> Result<Vec<(B256, ContractChange)>> {
+    let count = u16_(r)? as usize;
+    ensure!(count > 0, "state1: an empty section-7 list");
+    let mut out: Vec<(B256, ContractChange)> = Vec::with_capacity(count.min(r.0.len() / 33));
+    for _ in 0..count {
+        let a = r.hash()?;
+        ensure!(
+            place.holds(&a),
+            "state1: contract {a} outside its section-7 group"
+        );
+        if let Some((last, _)) = out.last() {
+            ensure!(*last < a, "state1: section-7 contracts out of order");
+        }
+        let c = match r.u8()? {
+            0 => ContractChange::SmallDiff(changes(r, |_| true, false)?),
+            1 => {
+                let b = r.u8()?;
+                check_bucket_bits(b)?;
+                let complete = match r.u8()? {
+                    0 => false,
+                    1 => true,
+                    f => bail!("state1: contract {a}'s complete flag {f}"),
+                };
+                let mut m = Vec::with_capacity(top_depth(b) + 1);
+                for t in 0..=top_depth(b) {
+                    let x = r.u32()?;
+                    let bits = contract_group_bits(b, t as u8)?;
+                    ensure!(
+                        x >= 1 && x as u64 <= 1u64 << bits,
+                        "state1: contract {a}'s section {t} in {x} chunks"
+                    );
+                    m.push(x);
+                }
+                ContractChange::Large { b, complete, m }
+            }
+            2 => {
+                let sl = slots(r, |_| true)?;
+                ensure!(!sl.is_empty(), "state1: small contract {a} with no slot");
+                ContractChange::SmallComplete(sl)
+            }
+            3 => ContractChange::Gone,
+            4 => {
+                let b = r.u8()?;
+                check_bucket_bits(b)?;
+                inline(r, b)?
+            }
+            f => bail!("state1: section-7 contract form {f}"),
+        };
+        out.push((a, c));
+    }
+    Ok(out)
+}
+
+/// A section-7 group's body in a chunk: form 0 a list, form 1 a split.
+fn put_section7_body(buf: &mut Vec<u8>, body: &Section7Body) -> Result<()> {
+    match body {
+        Section7Body::List(c) => {
+            buf.push(0);
+            put_contracts(buf, c)?;
         }
         Section7Body::Split(mask) => {
             buf.push(1);
@@ -678,54 +956,13 @@ fn put_section7_body(buf: &mut Vec<u8>, body: &Section7Body) -> Result<()> {
     Ok(())
 }
 
-fn section7_body(r: &mut Reader, starts: impl Fn(&B256) -> bool) -> Result<Section7Body> {
+fn section7_body(r: &mut Reader, place: Place) -> Result<Section7Body> {
+    place.check()?;
     Ok(match r.u8()? {
-        0 => {
-            let count = u16_(r)? as usize;
-            ensure!(count > 0, "state1: an empty section-7 group");
-            let mut out: Vec<(B256, ContractChange)> =
-                Vec::with_capacity(count.min(r.0.len() / 33));
-            for _ in 0..count {
-                let a = r.hash()?;
-                ensure!(
-                    starts(&a),
-                    "state1: contract {a} outside its section-7 group"
-                );
-                if let Some((last, _)) = out.last() {
-                    ensure!(*last < a, "state1: section-7 contracts out of order");
-                }
-                let c = match r.u8()? {
-                    0 => ContractChange::SmallDiff(changes(r, |_| true)?),
-                    1 => {
-                        let b = r.u8()?;
-                        ensure!(b <= MAX_BUCKET_BITS, "state1: contract {a} cut at {b} bits");
-                        let mut m = Vec::with_capacity(top_depth(b) + 1);
-                        for t in 0..=top_depth(b) {
-                            let x = r.u32()?;
-                            let bits = contract_group_bits(b, t as u8)?;
-                            ensure!(
-                                x >= 1 && x as u64 <= 1u64 << bits,
-                                "state1: contract {a}'s section {t} in {x} chunks"
-                            );
-                            m.push(x);
-                        }
-                        ContractChange::Large { b, m }
-                    }
-                    2 => {
-                        let sl = slots(r, |_| true)?;
-                        ensure!(!sl.is_empty(), "state1: small contract {a} with no slot");
-                        ContractChange::SmallComplete(sl)
-                    }
-                    3 => ContractChange::Gone,
-                    f => bail!("state1: section-7 contract form {f}"),
-                };
-                out.push((a, c));
-            }
-            Section7Body::List(out)
-        }
+        0 => Section7Body::List(contracts(r, place)?),
         1 => {
             let mask = u16_(r)?;
-            ensure!(mask != 0, "state1: a split section-7 group with no child");
+            place.check_mask(mask)?;
             Section7Body::Split(mask)
         }
         f => bail!("state1: section-7 group form {f}"),
@@ -796,7 +1033,7 @@ pub fn storage_bucket_group_bytes(g: &StorageBucketGroup) -> Result<Vec<u8>> {
     match &g.entry {
         StorageBucketEntry::Diff(ch) => {
             buf.push(0);
-            put_changes(&mut buf, ch)?;
+            put_changes(&mut buf, ch, false)?;
         }
         StorageBucketEntry::Complete(sl) => {
             buf.push(2);
@@ -813,40 +1050,43 @@ pub fn storage_bucket_group_bytes(g: &StorageBucketGroup) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// A kind-44 chunk record from its part (0 section 7, 1 a contract's own section) and its
-/// groups' bytes, in group order.
-pub fn storage_chunk_record(part: u8, groups: &[Vec<u8>]) -> Result<Vec<u8>> {
-    ensure!(part <= 1, "state1: storage chunk part {part}");
+/// The kind-44 record of the chunk `of` names, from its groups' bytes in group order,
+/// decoded back before it is returned.
+pub fn storage_chunk_record(of: ChunkOf, groups: &[Vec<u8>]) -> Result<Vec<u8>> {
     let mut buf = header(KIND_STORAGE_SLICE);
-    buf.push(part);
+    buf.push(match of {
+        ChunkOf::Section7 { .. } => 0,
+        ChunkOf::Contract { .. } => 1,
+    });
     for g in groups {
         buf.extend(g);
     }
-    finish(buf)
+    let rec = finish(buf)?;
+    StorageChunk::decode(&rec, of)?;
+    Ok(rec)
+}
+
+/// The size of a kind-44 chunk record holding groups of these sizes: the header and the
+/// part byte, then the groups.
+pub fn storage_chunk_size(group_sizes: impl IntoIterator<Item = usize>) -> usize {
+    crate::format::HEADER_LEN + 1 + group_sizes.into_iter().sum::<usize>()
 }
 
 impl StorageChunk {
     /// Encodes the chunk `of` names, and decodes it back.
     pub fn encode(&self, of: ChunkOf) -> Result<Vec<u8>> {
-        let (part, groups) = match self {
-            Self::Section7(g) => (
-                0,
-                g.iter()
-                    .map(section7_group_bytes)
-                    .collect::<Result<Vec<_>>>()?,
-            ),
-            Self::Buckets(g) => (
-                1,
-                g.iter()
-                    .map(storage_bucket_group_bytes)
-                    .collect::<Result<Vec<_>>>()?,
-            ),
-            Self::Hashes(g) => (
-                1,
-                g.iter().map(hash_group_bytes).collect::<Result<Vec<_>>>()?,
-            ),
+        let groups = match self {
+            Self::Section7(g) => g
+                .iter()
+                .map(section7_group_bytes)
+                .collect::<Result<Vec<_>>>()?,
+            Self::Buckets(g) => g
+                .iter()
+                .map(storage_bucket_group_bytes)
+                .collect::<Result<Vec<_>>>()?,
+            Self::Hashes(g) => g.iter().map(hash_group_bytes).collect::<Result<Vec<_>>>()?,
         };
-        let rec = storage_chunk_record(part, &groups)?;
+        let rec = storage_chunk_record(of, &groups)?;
         ensure!(
             Self::decode(&rec, of)? == *self,
             "state1: a storage chunk that is not the one `of` names"
@@ -862,7 +1102,7 @@ impl StorageChunk {
         let (want, bits, i, m) = match of {
             ChunkOf::Section7 { cut, i, m } => (0, section7_bits(cut), i, m),
             ChunkOf::Contract { b, t, i, m } => {
-                ensure!(b <= MAX_BUCKET_BITS, "state1: storage cut at {b} bits");
+                check_bucket_bits(b)?;
                 (1, contract_group_bits(b, t)?, i, m)
             }
         };
@@ -897,9 +1137,7 @@ impl StorageChunk {
                 let mut groups = Vec::new();
                 while !r.0.is_empty() {
                     let prefix = key(&mut r)?;
-                    let body = section7_body(&mut r, |a| {
-                        cut == Cut::Flat || super::records::in_bucket(a, prefix)
-                    })?;
+                    let body = section7_body(&mut r, Place::Bucket { cut, prefix })?;
                     groups.push(Section7Group { prefix, body });
                 }
                 Self::Section7(groups)
@@ -910,9 +1148,11 @@ impl StorageChunk {
                 while !r.0.is_empty() {
                     let prefix = key(&mut r)?;
                     let entry = match r.u8()? {
-                        0 => StorageBucketEntry::Diff(changes(&mut r, |k| {
-                            key_prefix(k, b as u32) == prefix
-                        })?),
+                        0 => StorageBucketEntry::Diff(changes(
+                            &mut r,
+                            |k| key_prefix(k, b as u32) == prefix,
+                            false,
+                        )?),
                         2 => StorageBucketEntry::Complete(slots(&mut r, |k| {
                             key_prefix(k, b as u32) == prefix
                         })?),
@@ -957,28 +1197,55 @@ impl StorageChunk {
     }
 }
 
-/// A kind-44 record below the cut of a section-7 group, at account-key nibble path `path`
-/// (`id::section7_at`): part 0, then the group's body for the contracts below the path.
-pub fn section7_below_record(body: &Section7Body, path: &[u8]) -> Result<Vec<u8>> {
+/// A kind-44 record below a split section-7 group (`id::section7_at`), at `place` (a
+/// [`Place::Below`]): part 2, its path and the entries of the contracts below it; or part
+/// 3, its path and the mask of its children that hold a record.
+pub fn section7_below_record(body: &Section7Body, place: Place) -> Result<Vec<u8>> {
+    let Place::Below { path, .. } = place else {
+        bail!("state1: a record below a section-7 group needs its path")
+    };
     let mut buf = header(KIND_STORAGE_SLICE);
-    buf.push(0);
-    put_section7_body(&mut buf, body)?;
+    match body {
+        Section7Body::List(c) => {
+            buf.push(2);
+            put_bytes(&mut buf, path)?;
+            put_contracts(&mut buf, c)?;
+        }
+        Section7Body::Split(mask) => {
+            buf.push(3);
+            put_bytes(&mut buf, path)?;
+            buf.extend(mask.to_be_bytes());
+        }
+    }
     let rec = finish(buf)?;
-    decode_section7_below(&rec, path)?;
+    decode_section7_below(&rec, place)?;
     Ok(rec)
 }
 
-/// Decodes a record below the cut of a section-7 group at `path`.
-pub fn decode_section7_below(buf: &[u8], path: &[u8]) -> Result<Section7Body> {
-    ensure!(
-        (1..=64).contains(&path.len()) && path.iter().all(|n| *n < 16),
-        "state1: section-7 path of {} nibbles",
-        path.len()
-    );
+/// Decodes a record below a split section-7 group, at `place` (a [`Place::Below`]), whose
+/// path the record repeats.
+pub fn decode_section7_below(buf: &[u8], place: Place) -> Result<Section7Body> {
+    let Place::Below { path, .. } = place else {
+        bail!("state1: a record below a section-7 group needs its path")
+    };
+    place.check()?;
     let mut r = reader(buf, KIND_STORAGE_SLICE)?;
     let part = r.u8()?;
-    ensure!(part == 0, "state1: storage chunk part {part}, expected 0");
-    let body = section7_body(&mut r, |a| nibbles(a).starts_with(path))?;
+    ensure!(
+        part == 2 || part == 3,
+        "state1: storage chunk part {part} below a section-7 group"
+    );
+    ensure!(
+        bytes(&mut r)? == path,
+        "state1: a section-7 record for another path"
+    );
+    let body = if part == 2 {
+        Section7Body::List(contracts(&mut r, place)?)
+    } else {
+        let mask = u16_(&mut r)?;
+        place.check_mask(mask)?;
+        Section7Body::Split(mask)
+    };
     end(&r)?;
     Ok(body)
 }
@@ -1027,7 +1294,7 @@ impl StorageSliceNode {
         let mut r = reader(buf, KIND_STORAGE_SLICE_NODE)?;
         let path = bytes(&mut r)?.to_vec();
         ensure!(
-            path.len() <= 64 && path.iter().all(|n| *n < 16),
+            (1..=64).contains(&path.len()) && path.iter().all(|n| *n < 16),
             "state1: storage node path of {} nibbles",
             path.len()
         );
@@ -1053,6 +1320,11 @@ impl StorageSliceNode {
 mod tests {
     use super::*;
     use crate::state1::versions::CoverEntry;
+
+    const FLAT: Place<'static> = Place::Bucket {
+        cut: Cut::Flat,
+        prefix: 0,
+    };
 
     fn slot(k: u8, v: u64) -> Slot {
         (B256::repeat_byte(k), U256::from(v))
@@ -1128,30 +1400,79 @@ mod tests {
             ),
             (B256::repeat_byte(2), Contract::Large(12)),
         ]);
-        let rec = list.encode().unwrap();
-        assert_eq!(Companion::decode(&rec, |_| true).unwrap(), list);
+        let rec = list.encode(FLAT).unwrap();
+        assert_eq!(Companion::decode(&rec, FLAT).unwrap(), list);
         // Every bucket has one, an empty list where no contract has storage.
         let empty = Companion::List(vec![]);
         assert_eq!(
-            Companion::decode(&empty.encode().unwrap(), |_| true).unwrap(),
+            Companion::decode(&empty.encode(FLAT).unwrap(), FLAT).unwrap(),
             empty
         );
         let split = Companion::Split(0b11);
         assert_eq!(
-            Companion::decode(&split.encode().unwrap(), |_| true).unwrap(),
+            Companion::decode(&split.encode(FLAT).unwrap(), FLAT).unwrap(),
             split
         );
-        // A contract outside the record's prefix.
-        assert!(Companion::decode(&rec, |a| a[0] == 1).is_err());
+        // A contract outside the record's place: keys 0x01.. and 0x02.. lie in different
+        // mainnet buckets, and below different paths.
+        let first = Place::Bucket {
+            cut: Cut::Mainnet,
+            prefix: super::key_prefix(&B256::repeat_byte(1), 23),
+        };
+        assert!(Companion::decode(&rec, first).is_err());
+        let below = Place::Below {
+            cut: Cut::Flat,
+            prefix: 0,
+            path: &[0, 1],
+        };
+        assert!(Companion::decode(&rec, below).is_err());
+        // A mainnet bucket's own split has two children; below it, a child per nibble.
+        let bucket = Place::Bucket {
+            cut: Cut::Mainnet,
+            prefix: 7,
+        };
+        assert!(Companion::Split(0b11).encode(bucket).is_ok());
+        assert!(Companion::Split(0b100).encode(bucket).is_err());
+        let six = [0, 0, 0, 0, 0, 0xe];
+        let under = Place::Below {
+            cut: Cut::Mainnet,
+            prefix: 7,
+            path: &six,
+        };
+        assert!(Companion::Split(0xffff).encode(under).is_ok());
+        // A path above its bucket, outside it, or a split at a full key.
+        for path in [&six[..5], &[0, 0, 0, 0, 0, 0xc][..]] {
+            let p = Place::Below {
+                cut: Cut::Mainnet,
+                prefix: 7,
+                path,
+            };
+            assert!(Companion::Split(1).encode(p).is_err(), "{path:?}");
+        }
+        let full = [0u8; 64];
+        let at_key = Place::Below {
+            cut: Cut::Flat,
+            prefix: 0,
+            path: &full,
+        };
+        assert!(Companion::Split(1).encode(at_key).is_err());
+        assert!(
+            Companion::List(vec![])
+                .encode(Place::Bucket {
+                    cut: Cut::Flat,
+                    prefix: 1
+                })
+                .is_err()
+        );
         for bad in [
             // Out of order, or twice.
             Companion::List(vec![
-                (B256::repeat_byte(2), Contract::Large(1)),
-                (B256::repeat_byte(1), Contract::Large(1)),
+                (B256::repeat_byte(2), Contract::Large(2)),
+                (B256::repeat_byte(1), Contract::Large(2)),
             ]),
             Companion::List(vec![
-                (B256::repeat_byte(1), Contract::Large(1)),
-                (B256::repeat_byte(1), Contract::Large(1)),
+                (B256::repeat_byte(1), Contract::Large(2)),
+                (B256::repeat_byte(1), Contract::Large(2)),
             ]),
             // A small contract with no slot, a slot holding zero, slots out of order.
             Companion::List(vec![(B256::ZERO, Contract::Small(vec![]))]),
@@ -1162,9 +1483,10 @@ mod tests {
             )]),
             // A cut past 28 bits, a split with no child.
             Companion::List(vec![(B256::ZERO, Contract::Large(29))]),
+            Companion::List(vec![(B256::ZERO, Contract::Large(9))]),
             Companion::Split(0),
         ] {
-            assert!(bad.encode().is_err(), "{bad:?}");
+            assert!(bad.encode(FLAT).is_err(), "{bad:?}");
         }
         // A value with a leading zero, and one of 33 bytes, written by hand.
         let mut rec = header(KIND_COMPANION);
@@ -1174,19 +1496,19 @@ mod tests {
         rec.extend([7u8; 32]);
         let mut lead = rec.clone();
         lead.extend([2, 0, 5]);
-        assert!(Companion::decode(&lead, |_| true).is_err());
+        assert!(Companion::decode(&lead, FLAT).is_err());
         let mut long = rec.clone();
         long.push(33);
         long.extend([1u8; 33]);
-        assert!(Companion::decode(&long, |_| true).is_err());
+        assert!(Companion::decode(&long, FLAT).is_err());
         let mut ok = rec;
         ok.extend([1, 5]);
-        assert!(Companion::decode(&ok, |_| true).is_ok());
+        assert!(Companion::decode(&ok, FLAT).is_ok());
         // Trailing bytes, another kind.
         let mut trailing = ok.clone();
         trailing.push(0);
-        assert!(Companion::decode(&trailing, |_| true).is_err());
-        assert!(Companion::decode(&with_kind_byte(ok, 4, KIND_CODE), |_| true).is_err());
+        assert!(Companion::decode(&trailing, FLAT).is_err());
+        assert!(Companion::decode(&with_kind_byte(ok, 4, KIND_CODE), FLAT).is_err());
     }
 
     #[test]
@@ -1239,7 +1561,15 @@ mod tests {
             nodes
         );
         assert!(nodes.encode(8).is_err(), "b = 8 has one top node");
+        let empty_split = StorageBucket {
+            prefix: q,
+            body: SBody::Nodes(vec![vec![]; 4]),
+        };
+        assert!(empty_split.encode(6).is_err(), "an empty bucket is form 0");
         assert!(bucket.encode(29).is_err());
+        assert!(bucket.encode(5).is_err(), "4D - 3 bits: eight top nodes");
+        assert!(check_bucket_bits(1).is_err() && check_bucket_bits(0).is_ok());
+        assert!(check_bucket_bits(28).is_ok() && check_bucket_bits(25).is_err());
         assert!(
             StorageBucket {
                 prefix: 64,
@@ -1301,21 +1631,42 @@ mod tests {
         let rec = inline.encode().unwrap();
         assert_eq!(rec.len(), MAX_RECORD);
         assert_eq!(CodeRec::decode(&rec).unwrap(), inline);
-        let file = CodeRec::File {
-            length: MAX_CODE as u32,
-            root: B256::repeat_byte(4),
-        };
-        assert_eq!(CodeRec::decode(&file.encode().unwrap()).unwrap(), file);
+        for (length, n) in [
+            (MAX_INLINE_CODE + 1, 1),
+            (4097, 2),
+            (8192, 2),
+            (8193, 3),
+            (MAX_CODE, 6),
+        ] {
+            let c = CodeRec::Chunks {
+                length: length as u32,
+                chunks: vec![B256::repeat_byte(4); n],
+            };
+            assert_eq!(
+                CodeRec::decode(&c.encode().unwrap()).unwrap(),
+                c,
+                "{length}"
+            );
+        }
         for bad in [
             CodeRec::Inline(vec![]),
             CodeRec::Inline(vec![0; MAX_INLINE_CODE + 1]),
-            CodeRec::File {
+            CodeRec::Chunks {
                 length: MAX_INLINE_CODE as u32,
-                root: B256::ZERO,
+                chunks: vec![B256::ZERO],
             },
-            CodeRec::File {
+            CodeRec::Chunks {
                 length: MAX_CODE as u32 + 1,
-                root: B256::ZERO,
+                chunks: vec![B256::ZERO; 7],
+            },
+            // A chunk count other than the length's.
+            CodeRec::Chunks {
+                length: 8193,
+                chunks: vec![B256::ZERO; 2],
+            },
+            CodeRec::Chunks {
+                length: 8192,
+                chunks: vec![B256::ZERO; 3],
             },
         ] {
             assert!(bad.encode().is_err(), "{bad:?}");
@@ -1435,6 +1786,7 @@ mod tests {
                         b,
                         ContractChange::Large {
                             b: 6,
+                            complete: true,
                             m: vec![3, 1, 2],
                         },
                     ),
@@ -1503,6 +1855,7 @@ mod tests {
                     a,
                     ContractChange::Large {
                         b: 6,
+                        complete: false,
                         m: vec![3, 1],
                     },
                 )]),
@@ -1513,6 +1866,7 @@ mod tests {
                     a,
                     ContractChange::Large {
                         b: 6,
+                        complete: false,
                         m: vec![65, 1, 1],
                     },
                 )]),
@@ -1523,6 +1877,7 @@ mod tests {
                     a,
                     ContractChange::Large {
                         b: 6,
+                        complete: false,
                         m: vec![1, 2, 1],
                     },
                 )]),
@@ -1563,12 +1918,127 @@ mod tests {
             .is_ok()
         );
 
-        // Below the cut of a split group.
+        // Form 4: a large contract's few changes inline.
+        let few = ContractChange::LargeInline {
+            b: 6,
+            slots: vec![slot(1, 0), slot(2, 3)],
+            children: vec![
+                ChildChange {
+                    depth: 0,
+                    position: 0,
+                    children: vec![(0xb, B256::repeat_byte(5))],
+                },
+                ChildChange {
+                    depth: 1,
+                    position: 0xb,
+                    children: vec![(4, B256::ZERO), (5, B256::repeat_byte(6))],
+                },
+            ],
+        };
+        let inline = StorageChunk::Section7(vec![Section7Group {
+            prefix: 1,
+            body: Section7Body::List(vec![(a, few)]),
+        }]);
+        assert_eq!(
+            StorageChunk::decode(&inline.encode(of).unwrap(), of).unwrap(),
+            inline
+        );
+        let child = |depth, position| ChildChange {
+            depth,
+            position,
+            children: vec![(1, B256::ZERO)],
+        };
+        for bad in [
+            // Nothing changed; a child at the cut's depth or past its position's bits; out of
+            // order; more than 512 bytes; a cut of 4D - 3 bits.
+            ContractChange::LargeInline {
+                b: 6,
+                slots: vec![],
+                children: vec![],
+            },
+            ContractChange::LargeInline {
+                b: 6,
+                slots: vec![],
+                children: vec![child(2, 0)],
+            },
+            ContractChange::LargeInline {
+                b: 6,
+                slots: vec![],
+                children: vec![child(1, 16)],
+            },
+            ContractChange::LargeInline {
+                b: 6,
+                slots: vec![],
+                children: vec![child(1, 2), child(1, 1)],
+            },
+            ContractChange::LargeInline {
+                b: 6,
+                slots: (0..16).map(|i| slot(i, u64::MAX)).collect(),
+                children: vec![],
+            },
+            ContractChange::LargeInline {
+                b: 5,
+                slots: vec![slot(1, 1)],
+                children: vec![],
+            },
+            ContractChange::Large {
+                b: 5,
+                complete: false,
+                m: vec![1, 1, 1],
+            },
+        ] {
+            let chunk = StorageChunk::Section7(vec![Section7Group {
+                prefix: 1,
+                body: Section7Body::List(vec![(a, bad.clone())]),
+            }]);
+            assert!(chunk.encode(of).is_err(), "{bad:?}");
+        }
+
+        // Below a split group: part 2 a list, part 3 a split, each with its path.
         let below = Section7Body::List(vec![(a, ContractChange::Gone)]);
+        let at = |path| Place::Below {
+            cut: Cut::Mainnet,
+            prefix: 1,
+            path,
+        };
         let path = [0, 0, 0, 0, 0, 2];
-        let rec = section7_below_record(&below, &path).unwrap();
-        assert_eq!(decode_section7_below(&rec, &path).unwrap(), below);
-        assert!(decode_section7_below(&rec, &[0, 0, 0, 0, 0, 3]).is_err());
+        let rec = section7_below_record(&below, at(&path)).unwrap();
+        assert_eq!(decode_section7_below(&rec, at(&path)).unwrap(), below);
+        assert_eq!(rec[5], 2, "part 2");
+        assert!(decode_section7_below(&rec, at(&[0, 0, 0, 0, 0, 3])).is_err());
+        let split = section7_below_record(&Section7Body::Split(0xffff), at(&path)).unwrap();
+        assert_eq!(split[5], 3, "part 3");
+        assert_eq!(
+            decode_section7_below(&split, at(&path)).unwrap(),
+            Section7Body::Split(0xffff)
+        );
+        // A record that names another path than the one it is fetched for.
+        let deeper = [0, 0, 0, 0, 0, 2, 7];
+        let other = section7_below_record(&Section7Body::Split(1), at(&deeper)).unwrap();
+        assert!(decode_section7_below(&other, at(&path)).is_err());
+        assert!(
+            decode_section7_below(&rec, at(&[0])).is_err(),
+            "above its bucket"
+        );
+        assert!(decode_section7_below(&rec, FLAT).is_err(), "no path");
+        // A section-7 group's own split has two children in the mainnet cut.
+        let wide = StorageChunk::Section7(vec![Section7Group {
+            prefix: 1,
+            body: Section7Body::Split(0b100),
+        }]);
+        assert!(wide.encode(of).is_err());
+        // The chunk builder checks what it builds, and sizes count the part byte.
+        let g = section7_group_bytes(&Section7Group {
+            prefix: 2,
+            body: Section7Body::Split(1),
+        })
+        .unwrap();
+        let rec = storage_chunk_record(of, std::slice::from_ref(&g)).unwrap();
+        assert_eq!(rec.len(), storage_chunk_size([g.len()]));
+        assert!(
+            storage_chunk_record(of, &[g.clone(), g]).is_err(),
+            "a group twice"
+        );
     }
 
     #[test]
@@ -1680,6 +2150,10 @@ mod tests {
             StorageSliceNode {
                 path: path.clone(),
                 body: StorageSliceNodeBody::Node(vec![], 0),
+            },
+            StorageSliceNode {
+                path: vec![],
+                body: StorageSliceNodeBody::Node(vec![1], 0),
             },
             StorageSliceNode {
                 path: vec![16],
