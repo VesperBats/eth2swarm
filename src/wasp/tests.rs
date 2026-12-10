@@ -454,7 +454,12 @@ async fn run_refuses_an_empty_token_and_colliding_listeners() {
     })
     .await;
     assert!(format!("{e:#}").contains("empty"), "{e:#}");
-    for read in ["0.0.0.0:1833", "127.0.0.1:1833"] {
+    for read in [
+        "0.0.0.0:1833",
+        "127.0.0.1:1833",
+        "[::ffff:127.0.0.1]:1833",
+        "[::ffff:0.0.0.0]:1833",
+    ] {
         let e = refused(Options {
             read_listen: Some(read.parse().unwrap()),
             listen: "127.0.0.1:1833".parse().unwrap(),

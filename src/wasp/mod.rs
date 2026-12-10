@@ -239,7 +239,8 @@ struct Disk {
     path: PathBuf,
     min_free_percent: f64,
     /// When it was last checked, whether writes were allowed then, and whether the disk was
-    /// below the floor (the warning is logged when that starts).
+    /// last measured below the floor (a failed check keeps the earlier measurement). Each
+    /// change is logged once.
     last: std::sync::Mutex<Option<(std::time::Instant, bool, bool)>>,
 }
 
@@ -282,7 +283,9 @@ impl Disk {
                 free >= self.min_free_percent
             }
             Err(e) => {
-                tracing::error!("reading the free space of {}: {e}", self.path.display());
+                if was_ok {
+                    tracing::error!("reading the free space of {}: {e}", self.path.display());
+                }
                 false
             }
         };
@@ -345,7 +348,7 @@ pub async fn run(opts: Options) -> Result<()> {
     );
     if opts.tailscale {
         anyhow::ensure!(
-            opts.listen.ip() == std::net::IpAddr::from([127, 0, 0, 1]),
+            opts.listen.ip().to_canonical() == std::net::IpAddr::from([127, 0, 0, 1]),
             "--tailscale picks --listen's address itself; give it only a port, as --listen 127.0.0.1:<port>"
         );
         let (ip, _) = crate::inspect::tailscale_identity()?;
