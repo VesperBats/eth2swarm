@@ -4,10 +4,12 @@
 //! its payload, until the step is done. The module keeps the records a step was fed, so a
 //! handle lives until [`s1_drop`].
 //!
-//! Two kinds of step, one handle space: an open ([`s1_open`]: the origin, the head and the
-//! crown, giving the base) and a read ([`s1_read`]: one account, or its absence, proved
-//! against the state root of the base's block, from an open that is done). Numbers that can
-//! pass 2^53 (a nonce, a balance) are written as `0x` hex strings.
+//! Three kinds of step, one handle space: an open ([`s1_open`]: the origin, the head and the
+//! crown, giving the base), a read ([`s1_read`]: one account, or its absence, proved
+//! against the state root of the base's block, from an open that is done) and a read at a
+//! version ([`s1v_read`]: the same at any block from the base up, docs/state1-versions.md,
+//! *Reading an account at a version*). Numbers that can pass 2^53 (a nonce, a balance) are
+//! written as `0x` hex strings.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -16,7 +18,8 @@ use ethswarm_verify::alloy_primitives::{B256, keccak256};
 use ethswarm_verify::state1::account::Account;
 use ethswarm_verify::state1::read::Base;
 use ethswarm_verify::state1::records::{Cut, id};
-use ethswarm_verify::state1::step::{Need, OpenBase, StateRead, read_over};
+use ethswarm_verify::state1::step::{Need, OpenBase, StateRead, VersionRead, read_over};
+use ethswarm_verify::state1::versions::{self, Ready};
 use serde_json::{Value, json};
 
 use crate::blocks1::header_rlp;
@@ -25,6 +28,7 @@ use crate::{finish, fixed, input, json_out};
 enum Step {
     Open(OpenBase),
     Read(StateRead),
+    Version(VersionRead),
 }
 
 thread_local! {
@@ -134,7 +138,7 @@ pub unsafe extern "C" fn s1_read(open: u32, ptr: *const u8, len: usize, key: *co
                     "state1 step {open}: the base is not open yet"
                 )),
             },
-            Step::Read(_) => Err(anyhow::anyhow!("state1 step {open} is a read, not an open")),
+            _ => Err(anyhow::anyhow!("state1 step {open} is not an open")),
         })?;
         let o = &base.origin;
         anyhow::ensure!(
@@ -175,6 +179,7 @@ pub extern "C" fn s1_next(h: u32) -> i32 {
         json_out(match s {
             Step::Open(o) => need_json(o.next()?, base_json),
             Step::Read(r) => need_json(r.next()?, account_json),
+            Step::Version(v) => need_json(v.next()?, account_json),
         })
     }))
 }
@@ -193,6 +198,7 @@ pub unsafe extern "C" fn s1_feed(h: u32, id: *const u8, ptr: *const u8, len: usi
         with_step(h, |s| match s {
             Step::Open(o) => o.feed(id, payload),
             Step::Read(r) => r.feed(id, payload),
+            Step::Version(v) => v.feed(id, payload),
         })?;
         Ok(Vec::new())
     })())
@@ -207,6 +213,7 @@ pub extern "C" fn s1_over(h: u32) -> i32 {
         let next = match s {
             Step::Open(o) => o.next().map(|_| ()),
             Step::Read(r) => r.next().map(|_| ()),
+            Step::Version(v) => v.next().map(|_| ()),
         };
         Ok(vec![matches!(next, Err(e) if read_over(&e)) as u8])
     }))
@@ -223,7 +230,7 @@ pub extern "C" fn s1_origin(h: u32) -> i32 {
             Value::Null,
             |o| json!({ "block": o.block, "blockHash": o.block_hash.to_string() }),
         )),
-        Step::Read(_) => Err(anyhow::anyhow!("state1 step {h} is a read, not an open")),
+        _ => Err(anyhow::anyhow!("state1 step {h} is not an open")),
     }))
 }
 
@@ -236,5 +243,82 @@ pub extern "C" fn s1_drop(h: u32) -> i32 {
             .remove(&h)
             .map(|_| Vec::new())
             .ok_or_else(|| anyhow::anyhow!("no state1 step {h}"))
+    }))
+}
+
+/// The SOC identifier of the ready record of beacon slot `slot` (docs/state1-versions.md,
+/// *Which versions exist*). 32 bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn s1v_ready_id(chain_id: u64, slot: u64) -> i32 {
+    finish(Ok(versions::id::ready(chain_id, slot).to_vec()))
+}
+
+/// A ready record's payload (of a SOC the caller checked against the owner), as JSON
+/// `{block, blockHash, stateRoot}`: the newest block whose version is stored, every
+/// version from the base up to it included. Not proved: the caller reads the version of a
+/// block at or below it from a header it verified.
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn s1v_ready(ptr: *const u8, len: usize) -> i32 {
+    finish((|| {
+        // SAFETY: the caller's input.
+        let r = Ready::decode(unsafe { input(ptr, len) })?;
+        json_out(json!({
+            "block": r.block,
+            "blockHash": r.block_hash.to_string(),
+            "stateRoot": r.state_root.to_string(),
+        }))
+    })())
+}
+
+/// A new read at a version: the account whose key (keccak256 of the address) is `key` (32
+/// bytes), proved against the state root of the header whose RLP is the input, a header
+/// the caller verified (as `blocks1_body` takes it), of block `number` (RLP of another
+/// block is refused). Returns the handle (`u32` LE). Its
+/// first record is the block's version record; then [`s1v_wave`] names the records the
+/// read asks for whatever they hold.
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn s1v_read(
+    chain_id: u64,
+    number: u64,
+    ptr: *const u8,
+    len: usize,
+    key: *const u8,
+) -> i32 {
+    finish((|| {
+        // SAFETY: the caller's inputs.
+        let (rlp, key) = unsafe { (input(ptr, len), B256::from(fixed::<32>(key)?)) };
+        let header = header_rlp(rlp)?;
+        anyhow::ensure!(
+            header.number == number,
+            "state1: a header of block {}, not {number}",
+            header.number
+        );
+        Ok(keep(Step::Version(VersionRead::new(
+            chain_id,
+            header.state_root,
+            key,
+        ))))
+    })())
+}
+
+/// The records version read `h` asks for whatever they hold, as a JSON list of `0x` hex
+/// identifiers: the version record until it is fed, then the wave (the base's path record
+/// and bucket, the version's crown, a chunk of each section of each slice of its cover).
+/// The caller may fetch them at once; it still feeds each when [`s1_next`] asks for it.
+#[unsafe(no_mangle)]
+pub extern "C" fn s1v_wave(h: u32) -> i32 {
+    finish(with_step(h, |s| match s {
+        Step::Version(v) => json_out(Value::from(
+            v.wave().iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+        )),
+        _ => Err(anyhow::anyhow!(
+            "state1 step {h} is not a read at a version"
+        )),
     }))
 }

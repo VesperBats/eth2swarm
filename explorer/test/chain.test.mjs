@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+const EMPTY_CODE_HASH = '0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470';
 import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips, needsReceipts } from '../src/chain.mjs';
 import { eip55, units, eth, gwei, short, count, age, size, progressText, duration, roleNames, verdict, anchorBroken, anchorRefused } from '../src/format.mjs';
 
@@ -734,7 +735,7 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   };
   const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Nibble: 4 }, trust: trust(), readers: r });
   const b = await c.balance(addr(7));
-  assert.deepEqual(b, { block: 90, blockHash: hash(90), account: { nonce: 3n, balance: 10n ** 18n, contract: true } });
+  assert.deepEqual(b, { block: 90, blockHash: hash(90), head: false, account: { nonce: 3n, balance: 10n ** 18n, contract: true } });
   assert.deepEqual(log.find((x) => x[0] === 'state1'), ['state1', addr(0x51), 4]);
   assert.deepEqual(log.find((x) => x[0] === 'header'), ['header', 90], 'S\'s header, read through blocks1');
   assert.equal((await c.balance(addr(0xe))).account, null, 'proved absent');
@@ -751,6 +752,72 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   const late = c.balance(addr(7));
   c.dispose();
   assert.equal((await late.catch((e) => e)).name, 'Replaced');
+});
+
+test('balance: at the newest block with a stored version, finalized or from the head; else at the base', async () => {
+  const log = [];
+  const r = readers({ log });
+  let ready = { slot: 897, block: 102, blockHash: hash(102), stateRoot: hash(0) };
+  r.State1 = class {
+    close() {}
+    async base() { return { block: 90, blockHash: hash(90), cut: 'test' }; }
+    covers() { return true; }
+    async ready(slot) { log.push(['ready', slot]); return ready; }
+    async accountAt(a, header) {
+      log.push(['accountAt', a, header.number, header.by]);
+      if (header.number === 101) throw Object.assign(new Error('no version'), { name: 'Missing' });
+      return { block: header.number, blockHash: hash(header.number), account: { nonce: 4n, balance: 5n, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH } };
+    }
+    async account(a, header) {
+      log.push(['account', a, header.number]);
+      return { block: 90, blockHash: hash(90), account: { nonce: 3n, balance: 1n, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH } };
+    }
+  };
+  r.Blocks1.prototype.tips = async function (t, count) {
+    log.push(['tips', t.blockNumber, count]);
+    return { headers: [103, 102, 101].slice(0, count).map((n) => ({ ...header(n), by: 'tip' })), reaches: true };
+  };
+  r.head = async () => ({ signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 });
+  const t = trust();
+  t.synced.client = {};
+  let clock = 1000;
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) } }, trust: t, readers: r, now: () => clock });
+  // Above the finalized block (100): its header from the head, walked down by parent hash.
+  assert.deepEqual(await c.balance(addr(7)), { block: 102, blockHash: hash(102), head: true, account: { nonce: 4n, balance: 5n, contract: false } });
+  assert.deepEqual(log.find((x) => x[0] === 'ready'), ['ready', 900], 'from the head\'s slot');
+  assert.deepEqual(log.find((x) => x[0] === 'accountAt'), ['accountAt', addr(7), 102, 'tip']);
+  // At or below the finalized block: its header from blocks1.
+  ready = { ...ready, block: 99, blockHash: hash(99) };
+  assert.deepEqual(await c.balance(addr(7)), { block: 99, blockHash: hash(99), head: false, account: { nonce: 4n, balance: 5n, contract: false } });
+  assert.notEqual(log.filter((x) => x[0] === 'accountAt').at(-1)[3], 'tip', 'blocks1\'s header, not a tip');
+  // A version not there, or no ready record: the base.
+  ready = { ...ready, block: 101, blockHash: hash(101) };
+  assert.equal((await c.balance(addr(7))).block, 90);
+  ready = null;
+  assert.equal((await c.balance(addr(7))).block, 90);
+  // No ready record: not asked again for a minute.
+  const asked = log.filter((x) => x[0] === 'ready').length;
+  assert.equal((await c.balance(addr(7))).block, 90);
+  assert.equal(log.filter((x) => x[0] === 'ready').length, asked, 'no ready read within the minute');
+  clock += 61;
+  // A ready record above the head (the head publisher behind): the head's block.
+  ready = { slot: 897, block: 110, blockHash: hash(110), stateRoot: hash(0) };
+  assert.equal((await c.balance(addr(7))).block, 103);
+  // A head walk that fails, or a ready record that does not decode: the base, as without
+  // a follower.
+  ready = { slot: 897, block: 102, blockHash: hash(102), stateRoot: hash(0) };
+  const tips = r.Blocks1.prototype.tips;
+  r.Blocks1.prototype.tips = async () => { throw Object.assign(new Error('a tip that does not verify'), { name: 'VerifyError' }); };
+  assert.equal((await c.balance(addr(7))).block, 90);
+  r.Blocks1.prototype.tips = tips;
+  r.State1.prototype.ready = async () => { throw new Error('not a ready record'); };
+  assert.equal((await c.balance(addr(7))).block, 90);
+  // A part of a base never has versions: no ready record is read.
+  let partRead = false;
+  r.State1.prototype.ready = async () => { partRead = true; return null; };
+  const part = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Nibble: 0 }, trust: t, readers: r });
+  assert.equal((await part.balance(addr(7))).block, 90);
+  assert.equal(partRead, false);
 });
 
 test('an address row reads its block\'s receipts only when its roles need them', async () => {

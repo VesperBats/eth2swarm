@@ -15,6 +15,11 @@
 //! with a head of another block (the open is refused after the origin), and the flat base
 //! at another block hash (its origin names a hash the chain does not have).
 //!
+//! Above the mainnet-cut base, under its owner, the versions a follower publishes for
+//! blocks 24,000,051 to 24,000,054 (`follow_tests::fixture_records`): an account changed,
+//! an absent one created in its empty bucket, a block that changes nothing, and an account
+//! in the split bucket changed while another is removed; their state roots in the headers.
+//!
 //! Format: as `src/tx/node_fixture.rs`: `count (u32 LE)`, then per chunk `address ‖ length
 //! (u32 LE) ‖ wire`, then `length (u32 LE) ‖` JSON with the owners, the blocks' hashes and
 //! the accounts the test reads.
@@ -28,6 +33,8 @@ use ethswarm_verify::state1::records::{Body, Crown, Cut, Head, NodeRec, id, unde
 use ethswarm_verify::state1::testkit::{self, Synthetic, keys_under};
 use serde_json::{Value, json};
 
+use super::follow::Header;
+use super::follow_tests::{fixture_records, fixture_roots};
 use crate::blocks1::publish::tests::{SLOT0, block};
 use crate::blocks1::publish::{Planned, Publisher, State};
 use crate::swarm::file::{chunk_wire, file_tree};
@@ -147,6 +154,33 @@ fn fixture() -> Vec<u8> {
     );
     assert!(accounts.iter().all(|(k, _)| bucket_of(k) != empty[0]));
 
+    // The versions above it: each block's changes, and the state after it.
+    let base_state: BTreeMap<B256, Account> = accounts.iter().cloned().collect();
+    let version_changes: Vec<Vec<(B256, Option<Account>)>> = vec![
+        vec![(key(&small[0]), Some(account(500)))],
+        vec![(key(&absent), Some(account(501)))],
+        vec![],
+        vec![(key(&split), Some(account(502))), (key(&small[1]), None)],
+    ];
+    let version_roots = fixture_roots(&base_state, &empty, &version_changes);
+    let mut versions = Vec::new();
+    let mut st = base_state.clone();
+    for (i, c) in version_changes.iter().enumerate() {
+        for (k, a) in c {
+            match a {
+                Some(a) => st.insert(*k, a.clone()),
+                None => st.remove(k),
+            };
+        }
+        for a in [small[0], small[1], absent, split, deep] {
+            versions.push(json!({
+                "block": MAINNET_AT + 1 + i as u64,
+                "address": a.to_string().to_lowercase(),
+                "account": st.get(&key(&a)).map(|x| account_json("version", &a, x)),
+            }));
+        }
+    }
+
     // The flat base's.
     let flat_addresses: Vec<Address> = (0x11..=0x13u8).map(Address::repeat_byte).collect();
     let flat_absent = Address::repeat_byte(0x1f);
@@ -161,18 +195,24 @@ fn fixture() -> Vec<u8> {
     // known only once its header is, so a base is built twice: for its root, then for
     // its origin.
     let main_root = testkit::mainnet(1, MAINNET_AT, B256::ZERO, &accounts, &empty, &[]).root;
+    assert_eq!(fixture_roots(&base_state, &empty, &[vec![]])[0], main_root);
     let flat_root = testkit::flat(1, FLAT_AT, B256::ZERO, &flat_accounts).root;
     let mut store = Store::default();
     let mut p = Publisher::new(1, State::default()).unwrap();
     let mut parent = B256::repeat_byte(0xaa);
     let mut hashes: BTreeMap<u64, B256> = BTreeMap::new();
+    let mut roots: BTreeMap<u64, B256> = BTreeMap::new();
     for n in FIRST..=LAST {
         let (mut h, b) = block(n, SLOT0 + (n - FIRST), parent);
         h.state_root = match n {
             MAINNET_AT => main_root,
             FLAT_AT => flat_root,
+            _ if n > MAINNET_AT && n <= MAINNET_AT + version_roots.len() as u64 => {
+                version_roots[(n - MAINNET_AT - 1) as usize]
+            }
             _ => keccak256(format!("state {n}")),
         };
+        roots.insert(n, h.state_root);
         let planned = p.block(&h, &b, &[]).unwrap();
         p.commit(planned.state.clone());
         store.blocks1(&b1, planned);
@@ -184,6 +224,28 @@ fn fixture() -> Vec<u8> {
     assert_eq!(main.root, main_root);
     assert_eq!(main.splits, 2);
     store.base(&s1, &main);
+    let header = |n: u64| Header {
+        number: n,
+        hash: hashes[&n],
+        parent: hashes[&(n - 1)],
+        state_root: roots[&n],
+        slot: SLOT0 + (n - FIRST),
+    };
+    let follow = fixture_records(
+        &header(MAINNET_AT),
+        &base_state,
+        &empty,
+        version_changes
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (header(MAINNET_AT + 1 + i as u64), c.clone()))
+            .collect(),
+    );
+    let mut follow: Vec<_> = follow.into_iter().collect();
+    follow.sort();
+    for (i, p) in follow {
+        store.soc(&s1, i, p);
+    }
     let flat = testkit::flat(1, FLAT_AT, hashes[&FLAT_AT], &flat_accounts);
     assert_eq!(flat.root, flat_root);
     store.base(&flat_owner, &flat);
@@ -247,6 +309,8 @@ fn fixture() -> Vec<u8> {
         "split": split.to_string().to_lowercase(),
         "deep": deep.to_string().to_lowercase(),
         "absent": { "mainnet": absent.to_string().to_lowercase(), "flat": flat_absent.to_string().to_lowercase() },
+        "versions": versions,
+        "slot0": SLOT0,
     });
 
     let mut out = Vec::new();

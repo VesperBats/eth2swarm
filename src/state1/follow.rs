@@ -142,6 +142,10 @@ pub struct FollowState {
     pub versions: BTreeMap<(u64, B256), Vec<u8>>,
     /// The last slot a ready record was written for, and its bytes.
     pub ready: Option<(u64, Vec<u8>)>,
+    /// The newest finalized block's version, by state root: a head block on top of it
+    /// that changes nothing has the same root, and gets these bytes.
+    #[serde(default)]
+    pub finalized_version: Option<(B256, Vec<u8>)>,
 }
 
 /// A map with tuple keys as a JSON list of pairs.
@@ -381,8 +385,24 @@ impl<C: WorkCopy> Follower<C> {
         }
         // A version is sent only after everything it names is stored.
         out.flush()?;
-        let bytes = match self.state.versions.get(&(n, h.state_root)) {
-            Some(b) => b.clone(),
+        // A version is keyed by its state root: a block whose root an earlier head block
+        // already has (a block that changed nothing) gets that version's bytes, never a
+        // second version under the same identifier.
+        let kept = self
+            .state
+            .versions
+            .iter()
+            .find(|((_, root), _)| *root == h.state_root)
+            .map(|(_, b)| b.clone())
+            .or_else(|| {
+                self.state
+                    .finalized_version
+                    .as_ref()
+                    .filter(|(root, _)| *root == h.state_root)
+                    .map(|(_, b)| b.clone())
+            });
+        let bytes = match kept {
+            Some(b) => b,
             None => match self.version_bytes(n)? {
                 Some(b) => b,
                 None => {
@@ -528,6 +548,13 @@ impl<C: WorkCopy> Follower<C> {
                 .any(|(tl, tlast)| tl > l && *tlast >= *last && *tlast - (1u64 << tl) < *last)
         });
         self.state.merged = n;
+        // The final block's own version: after a reorganization at `n` the versions hold
+        // an orphan's too, under another root.
+        if let Some(d) = self.window.back().filter(|d| d.number == n)
+            && let Some(b) = self.state.versions.get(&(n, d.state_root))
+        {
+            self.state.finalized_version = Some((d.state_root, b.clone()));
+        }
         self.state.versions.retain(|(b, _), _| *b > n);
         self.save()?;
         // The halves merged into a slice above.

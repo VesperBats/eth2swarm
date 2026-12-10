@@ -11,6 +11,11 @@
 //!   ([`OpenBase::origin`] gives it), or once the base is open. That header's state root is
 //!   what the read proves against.
 //! - [`StateRead`]: one account, or its absence, at that state root.
+//! - [`VersionRead`]: one account, or its absence, at a version (docs/state1-versions.md,
+//!   *Reading an account at a version*): the state root of any block from the base up,
+//!   taken from a header the caller verified. Its first record is the version record; once
+//!   that is fed, [`VersionRead::wave`] names the records the read asks for whatever they
+//!   hold, which a caller may fetch at once and feed as `next` asks for them.
 //!
 //! A step keeps only the records it asked for, and runs the reader of [`super::read`] over
 //! them: each run stops at the first record not fed yet, which is what `next` asks for.
@@ -249,4 +254,66 @@ impl StateRead {
 
 fn read(base: &Base, root: B256, key: &B256, fed: &Fed) -> Result<Need<Option<Account>>> {
     fed.run(|fetch| base.account(root, key, fetch))
+}
+
+/// Reading an account at a version, step by step ([`super::vread::OpenVersion`]).
+#[derive(Debug, Clone)]
+pub struct VersionRead {
+    chain: u64,
+    state_root: B256,
+    key: B256,
+    fed: Fed,
+}
+
+impl VersionRead {
+    /// A read of the account with this key hash at the version of `state_root`: the state
+    /// root of a header the caller has verified.
+    pub fn new(chain: u64, state_root: B256, key: B256) -> Self {
+        Self {
+            chain,
+            state_root,
+            key,
+            fed: Fed::default(),
+        }
+    }
+
+    /// The next record to fetch, or the account (`None`: proved absent).
+    pub fn next(&self) -> Result<Need<Option<Account>>> {
+        vread(self.chain, self.state_root, &self.key, &self.fed)
+    }
+
+    /// The records the read will ask for whatever they hold, once the version record is
+    /// fed ([`super::vread::OpenVersion::wave`]); before that, the version record alone.
+    pub fn wave(&self) -> Vec<B256> {
+        let id = super::versions::id::version(self.chain, &self.state_root);
+        match self
+            .fed
+            .records
+            .get(&id)
+            .and_then(|p| super::versions::Version::decode(p).ok())
+        {
+            Some(version) => super::vread::OpenVersion {
+                chain: self.chain,
+                state_root: self.state_root,
+                version,
+            }
+            .wave(&self.key),
+            None => vec![id],
+        }
+    }
+
+    /// Hands over the payload of the record `next` asked for, as [`StateRead::feed`] does.
+    pub fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()> {
+        let (chain, root, key) = (self.chain, self.state_root, self.key);
+        self.fed.feed(
+            id,
+            payload,
+            |fed| vread(chain, root, &key, fed),
+            |e| e.is::<RootMismatch>(),
+        )
+    }
+}
+
+fn vread(chain: u64, root: B256, key: &B256, fed: &Fed) -> Result<Need<Option<Account>>> {
+    fed.run(|fetch| super::vread::OpenVersion::open(chain, root, fetch)?.account(key, fetch))
 }

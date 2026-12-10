@@ -487,3 +487,49 @@ test('after a trap, close() leaves nothing unhandled', async () => {
     process.off('unhandledRejection', onRejection);
   }
 });
+
+test('versions: the newest ready record, and every account at every version, proved against its header', async () => {
+  const seen = [];
+  const { state, blocks, trusted } = await setup('mainnet', { seen }, 0);
+  const last = Math.max(...meta.versions.map((v) => v.block));
+  // A few slots past the newest ready record: stepped back to it.
+  const ready = await state.ready(meta.slot0 + (last - meta.first) + 3);
+  assert.deepEqual(
+    { slot: ready.slot, block: ready.block, blockHash: ready.blockHash },
+    { slot: meta.slot0 + (last - meta.first), block: last, blockHash: hashOf(last) },
+  );
+  // Before any record: none within reach.
+  assert.equal(await state.ready(meta.slot0 - 20), null);
+  for (const v of meta.versions) {
+    const header = await blocks.header(v.block, trusted);
+    seen.length = 0;
+    const got = await state.accountAt(v.address, header);
+    assert.equal(got.block, v.block);
+    assert.equal(got.blockHash, hashOf(v.block));
+    assert.deepEqual(got.account, v.account && expected(v.account), `${v.address} at ${v.block}`);
+    // Every address, whatever the part says: versions stand on the whole base.
+    assert.ok(seen.length > 0);
+  }
+  // The base's own block has no version (the follower publishes the blocks after it):
+  // `account()` reads it.
+  await assert.rejects(state.accountAt(meta.split, await blocks.header(meta.mainnetAt, trusted)), Missing);
+  state.close();
+});
+
+test('versions: a block without a version is Missing, a header that is not one refused', async () => {
+  const { state, blocks, trusted } = await setup('mainnet');
+  // A block past the versions: its version record was never published.
+  const past = Math.max(...meta.versions.map((v) => v.block)) + 2;
+  await assert.rejects(state.accountAt(meta.split, await blocks.header(past, trusted)), Missing);
+  // A header of another block (the flat base's) names a root no version has.
+  await assert.rejects(state.accountAt(meta.split, await blocks.header(meta.flatAt, trusted)), Missing);
+  // RLP that is not a header.
+  await assert.rejects(state.accountAt(meta.split, { number: 1, rlp: '0x01' }), VerifyError);
+  // A header object whose number or hash is not its RLP's: refused before any read.
+  const v = meta.versions[0];
+  const h = await blocks.header(v.block, trusted);
+  await assert.rejects(state.accountAt(meta.split, { ...h, number: v.block + 1 }), /a header of block/);
+  await assert.rejects(state.accountAt(meta.split, { ...h, hash: hashOf(v.block + 1) }), TypeError);
+  await assert.rejects(state.accountAt(meta.split, { number: 1 }), TypeError);
+  state.close();
+});

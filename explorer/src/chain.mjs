@@ -692,10 +692,14 @@ export class Chain {
   }
 
   /**
-   * The address page's account from state1 (docs/wasm-readers.md, *state1*): at the base's
-   * block S, proved against S's verified header. `{block, blockHash, account}` (`account`
-   * `{nonce, balance}` as bigints, or null: proved absent), `{block, outside: true}` for an
-   * address the base does not hold (a part), or null when the release names no state1.
+   * The address page's account from state1 (docs/wasm-readers.md, *state1*): at the newest
+   * block whose version is stored (a follower's ready record within 8 slots of the head),
+   * proved against that block's verified header, finalized or reached from the head by
+   * parent hash; else at the base's block S, proved against S's verified header.
+   * `{block, blockHash, account, head}` (`account` `{nonce, balance}` as bigints, or null:
+   * proved absent; `head` true for a block above the newest finalized one), `{block,
+   * outside: true}` for an address the base does not hold (a part, at S), or null when the
+   * release names no state1.
    */
   async balance(address, retried = false) {
     const state = this.state1;
@@ -718,6 +722,15 @@ export class Chain {
   }
 
   async #balance(state, address) {
+    // The base read starts beside the version read. A release whose state1 is a part, or
+    // that had no ready record within the last minute, reads no version at all.
+    const base = this.#baseBalance(state, address);
+    base.catch(() => {});
+    const v = await this.#versionBalance(state, address);
+    return v ?? base;
+  }
+
+  async #baseBalance(state, address) {
     // The origin record names the block at once (state1.mjs, `origin()`): its header is read
     // while the rest of the base opens. The header goes in as the reader returned it.
     const base = state.origin ? await state.origin() : await state.base();
@@ -725,7 +738,51 @@ export class Chain {
     const header = await this.#header(base.block);
     const r = await state.account(address, header);
     if (r.outside) return { block: r.block, blockHash: r.blockHash, outside: true };
-    return { block: r.block, blockHash: r.blockHash, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE } };
+    return { block: r.block, blockHash: r.blockHash, head: false, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE } };
+  }
+
+  // The account at the newest block with a stored version, or null: no head publisher, no
+  // ready record within 8 slots of the head, a head, ready record or header that cannot be
+  // read, or a version or record not there (the base is read then). A version's record
+  // that does not verify is thrown, as for the base.
+  async #versionBalance(state, address) {
+    // A part of a base never has versions (a follower starts from a whole base), and a
+    // release that had no ready record a minute ago is not asked again yet: no misses on
+    // every page.
+    if (!this.headReader || typeof state.ready !== 'function' || this.config.state1Nibble != null) return null;
+    if (this.noVersionsUntil > this.now()) return null;
+    let header, n, finalized;
+    try {
+      // The light client synced first (`#use`): the head is read only from a synced one.
+      finalized = await this.#use(({ head }) => head.trusted.number);
+      const top = await this.#optimistic();
+      if (!top || top.blockNumber === null) return null;
+      const ready = await state.ready(top.signatureSlot);
+      if (!ready) {
+        this.noVersionsUntil = this.now() + 60;
+        return null;
+      }
+      n = Math.min(ready.block, top.blockNumber);
+      if (n <= finalized) {
+        header = await this.#header(n);
+      } else {
+        const { headers } = await this.headReader.tips(top, top.blockNumber - n + 1, null);
+        header = headers.find((x) => x.number === n);
+        if (!header) return null;
+      }
+    } catch (e) {
+      // The head, a ready record or a header that cannot be read: the base, which never
+      // needed them. A replaced light client is handed on.
+      if (e?.name === 'Replaced' || this.disposed) throw e;
+      return null;
+    }
+    try {
+      const r = await state.accountAt(address, header);
+      return { block: r.block, blockHash: r.blockHash, head: n > finalized, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE } };
+    } catch (e) {
+      if (e?.name === 'Missing') return null;
+      throw e;
+    }
   }
 
   // A verified header alone, from the block cache or the segment that holds it.
