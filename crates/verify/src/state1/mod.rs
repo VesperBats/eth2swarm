@@ -1,6 +1,7 @@
 //! state1: the account state at a block, cut into records (docs/state1.md). This module
 //! holds what a reader needs without I/O: strict RLP, the slim and full account encodings,
-//! and the trie that rebuilds a bucket's subtree and its path up to the state root.
+//! the trie that rebuilds a bucket's subtree and its path up to the state root, and the
+//! records of storage and code (`storage`).
 
 pub mod account;
 pub mod build;
@@ -9,6 +10,7 @@ pub mod records;
 pub mod rlp;
 pub mod slice;
 pub mod step;
+pub mod storage;
 pub mod trie;
 pub mod versions;
 pub mod vread;

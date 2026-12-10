@@ -1,0 +1,1692 @@
+//! state1's storage and code records (docs/state1-storage.md, *Records*, kinds 38 to 45),
+//! encoded and decoded: the base's companion of an account bucket (38), a large contract's
+//! storage path, bucket and node records (39 to 41), the code record (42), the version
+//! record with storage (43), and the slices' storage chunks and records below their cut
+//! (44, 45). Each encoder decodes what it wrote, so the publisher writes nothing its readers
+//! refuse.
+
+use super::records::{Cut, MAX_RECORD, end, finish, put_bytes, reader};
+use super::trie::nibbles;
+use super::versions::{HashGroup, Version, chunk_of, hash_group_bytes};
+use crate::format::{Reader, header};
+use alloy_primitives::{B256, U256, keccak256};
+use anyhow::{Result, bail, ensure};
+
+pub const KIND_COMPANION: u8 = 38;
+pub const KIND_STORAGE_PATH: u8 = 39;
+pub const KIND_STORAGE_BUCKET: u8 = 40;
+pub const KIND_STORAGE_NODE: u8 = 41;
+pub const KIND_CODE: u8 = 42;
+/// `VersionRecord` with storage: kind 35 with section 7's chunk count per cover entry.
+pub const KIND_STORAGE_VERSION: u8 = 43;
+/// `StorageSliceRecord`: a chunk of a slice's section 7 or of a contract's own section.
+pub const KIND_STORAGE_SLICE: u8 = 44;
+/// `StorageSliceNodeRecord`: below the cut of a contract's section-0 chunk in a slice.
+pub const KIND_STORAGE_SLICE_NODE: u8 = 45;
+
+/// The most entries a kind-43 cover has: 65 bytes an entry.
+pub const MAX_STORAGE_COVER: usize = 62;
+
+/// The most bucket bits a large contract's trie is cut at.
+pub const MAX_BUCKET_BITS: u8 = 28;
+/// The longest code a code record holds inline.
+pub const MAX_INLINE_CODE: usize = 4088;
+/// The longest code (EIP-170).
+pub const MAX_CODE: usize = 24_576;
+
+/// The identifiers of the storage and code records.
+pub mod id {
+    use super::*;
+
+    fn named(s: String) -> B256 {
+        keccak256(s.as_bytes())
+    }
+
+    fn hex_path(path: &[u8]) -> Result<String> {
+        path.iter()
+            .map(|n| {
+                char::from_digit(*n as u32, 16)
+                    .ok_or_else(|| anyhow::anyhow!("state1: a path that is not nibbles"))
+            })
+            .collect()
+    }
+
+    /// The companion of the account bucket `bucket` (its 23-bit prefix; 0 in the flat cut).
+    pub fn companion(chain: u64, s: u64, bucket: u32) -> B256 {
+        named(format!("eth:{chain}:state1:{s}:storage:companion:{bucket}"))
+    }
+
+    /// The companion below a split one, at account-key nibble path `path`.
+    pub fn companion_at(chain: u64, s: u64, bucket: u32, path: &[u8]) -> Result<B256> {
+        ensure!(
+            (1..=64).contains(&path.len()),
+            "state1: companion path of {}",
+            path.len()
+        );
+        Ok(named(format!(
+            "eth:{chain}:state1:{s}:storage:companion:{bucket}:{}",
+            hex_path(path)?
+        )))
+    }
+
+    /// The storage path record of contract `account` (its account key) for the
+    /// `(D - 1)`-nibble prefix `prefix`.
+    pub fn path(chain: u64, s: u64, account: &B256, prefix: u32) -> B256 {
+        named(format!(
+            "eth:{chain}:state1:{s}:storage:{account:#x}:path:{prefix}"
+        ))
+    }
+
+    /// The storage bucket record of contract `account` for the `b`-bit prefix `prefix`.
+    pub fn bucket(chain: u64, s: u64, account: &B256, prefix: u32) -> B256 {
+        named(format!(
+            "eth:{chain}:state1:{s}:storage:{account:#x}:bucket:{prefix}"
+        ))
+    }
+
+    /// The storage node record of contract `account` at slot-key nibble path `path`.
+    pub fn node(chain: u64, s: u64, account: &B256, path: &[u8]) -> Result<B256> {
+        ensure!(
+            (1..=64).contains(&path.len()),
+            "state1: storage node path of {}",
+            path.len()
+        );
+        Ok(named(format!(
+            "eth:{chain}:state1:{s}:storage:{account:#x}:node:{}",
+            hex_path(path)?
+        )))
+    }
+
+    /// The code record of the code whose hash is `code_hash`: the same in every base.
+    pub fn code(chain: u64, code_hash: &B256) -> B256 {
+        named(format!("eth:{chain}:state1:code:{code_hash:#x}"))
+    }
+
+    /// Chunk `i` of section 7 of the level-`k` slice whose last block has hash `h`.
+    pub fn section7(chain: u64, k: u8, h: &B256, i: u32) -> B256 {
+        named(format!("eth:{chain}:state1:slice:{k}:{h:#x}:7:{i}"))
+    }
+
+    /// Below the cut of a section-7 group of chunk `i`, at account-key nibble path `path`.
+    pub fn section7_at(chain: u64, k: u8, h: &B256, i: u32, path: &[u8]) -> Result<B256> {
+        ensure!(
+            (1..=64).contains(&path.len()),
+            "state1: section-7 path of {}",
+            path.len()
+        );
+        Ok(named(format!(
+            "eth:{chain}:state1:slice:{k}:{h:#x}:7:{i}:{}",
+            hex_path(path)?
+        )))
+    }
+
+    /// Chunk `i` of section `t` (0 to `D`) of contract `account`'s own sections in the
+    /// level-`k` slice whose last block has hash `h`.
+    pub fn contract_section(chain: u64, k: u8, h: &B256, account: &B256, t: u8, i: u32) -> B256 {
+        named(format!(
+            "eth:{chain}:state1:slice:{k}:{h:#x}:storage:{account:#x}:{t}:{i}"
+        ))
+    }
+
+    /// Below the cut of contract `account`'s section-0 chunk `i`, at slot-key nibble path
+    /// `path`.
+    pub fn contract_node(
+        chain: u64,
+        k: u8,
+        h: &B256,
+        account: &B256,
+        i: u32,
+        path: &[u8],
+    ) -> Result<B256> {
+        ensure!(
+            (1..=64).contains(&path.len()),
+            "state1: storage node path of {}",
+            path.len()
+        );
+        Ok(named(format!(
+            "eth:{chain}:state1:slice:{k}:{h:#x}:storage:{account:#x}:0:{i}:{}",
+            hex_path(path)?
+        )))
+    }
+}
+
+fn u16_(r: &mut Reader) -> Result<u16> {
+    Ok(u16::from_be_bytes(r.take(2)?.try_into()?))
+}
+
+fn bytes<'a>(r: &mut Reader<'a>) -> Result<&'a [u8]> {
+    let len = u16_(r)? as usize;
+    r.take(len)
+}
+
+/// A slot under its key (`keccak256(slot)`), with its value, never zero.
+pub type Slot = (B256, U256);
+
+/// Writes a count, then each slot as its key, a u8 length and its value big-endian with no
+/// leading zero.
+fn put_slots(buf: &mut Vec<u8>, slots: &[Slot]) -> Result<()> {
+    buf.extend(u16::try_from(slots.len())?.to_be_bytes());
+    for (k, v) in slots {
+        ensure!(!v.is_zero(), "state1: slot {k} holding zero");
+        let be = v.to_be_bytes::<32>();
+        let first = be.iter().position(|b| *b != 0).unwrap_or(32);
+        buf.extend(k.as_slice());
+        buf.push((32 - first) as u8);
+        buf.extend(&be[first..]);
+    }
+    Ok(())
+}
+
+/// Reads the slots [`put_slots`] writes, refusing a zero, a leading zero, a value over 32
+/// bytes, keys out of order or outside `starts`.
+fn slots(r: &mut Reader, starts: impl Fn(&B256) -> bool) -> Result<Vec<Slot>> {
+    let count = u16_(r)? as usize;
+    let mut out: Vec<Slot> = Vec::with_capacity(count.min(r.0.len() / 34));
+    for _ in 0..count {
+        let key = r.hash()?;
+        let len = r.u8()? as usize;
+        ensure!((1..=32).contains(&len), "state1: slot value of {len} bytes");
+        let be = r.take(len)?;
+        ensure!(be[0] != 0, "state1: slot value with a leading zero");
+        ensure!(starts(&key), "state1: slot key {key} outside its record");
+        if let Some((last, _)) = out.last() {
+            ensure!(*last < key, "state1: slot keys out of order");
+        }
+        out.push((key, U256::from_be_slice(be)));
+    }
+    Ok(out)
+}
+
+/// One contract in a companion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Contract {
+    /// Form 0: every slot, sorted by key.
+    Small(Vec<Slot>),
+    /// Form 1: its trie is cut at these bucket bits, in its own records.
+    Large(u8),
+}
+
+/// What a companion record holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Companion {
+    /// Form 0: every contract with storage below the record's prefix or path, sorted by
+    /// account key.
+    List(Vec<(B256, Contract)>),
+    /// Form 1: split; bit `i` of the mask says child `i` has a companion record.
+    Split(u16),
+}
+
+impl Companion {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let mut buf = header(KIND_COMPANION);
+        match self {
+            Self::List(contracts) => {
+                buf.push(0);
+                buf.extend(u16::try_from(contracts.len())?.to_be_bytes());
+                for (a, c) in contracts {
+                    buf.extend(a.as_slice());
+                    match c {
+                        Contract::Small(s) => {
+                            buf.push(0);
+                            put_slots(&mut buf, s)?;
+                        }
+                        Contract::Large(b) => {
+                            buf.extend([1, *b]);
+                        }
+                    }
+                }
+            }
+            Self::Split(mask) => {
+                buf.push(1);
+                buf.extend(mask.to_be_bytes());
+            }
+        }
+        let rec = finish(buf)?;
+        Self::decode(&rec, |_| true)?;
+        Ok(rec)
+    }
+
+    /// Decodes a companion record whose account keys must satisfy `starts` (start with the
+    /// record's prefix or path). A small contract needs at least one slot (a contract with
+    /// no storage is not listed), a large one at most [`MAX_BUCKET_BITS`].
+    pub fn decode(buf: &[u8], starts: impl Fn(&B256) -> bool) -> Result<Self> {
+        let mut r = reader(buf, KIND_COMPANION)?;
+        let c = match r.u8()? {
+            0 => {
+                let count = u16_(&mut r)? as usize;
+                let mut out: Vec<(B256, Contract)> = Vec::with_capacity(count.min(r.0.len() / 34));
+                for _ in 0..count {
+                    let a = r.hash()?;
+                    ensure!(starts(&a), "state1: contract {a} outside its companion");
+                    if let Some((last, _)) = out.last() {
+                        ensure!(*last < a, "state1: companion contracts out of order");
+                    }
+                    let c = match r.u8()? {
+                        0 => {
+                            let s = slots(&mut r, |_| true)?;
+                            ensure!(!s.is_empty(), "state1: small contract {a} with no slot");
+                            Contract::Small(s)
+                        }
+                        1 => {
+                            let b = r.u8()?;
+                            ensure!(b <= MAX_BUCKET_BITS, "state1: contract {a} cut at {b} bits");
+                            Contract::Large(b)
+                        }
+                        f => bail!("state1: companion contract form {f}"),
+                    };
+                    out.push((a, c));
+                }
+                Self::List(out)
+            }
+            1 => {
+                let mask = u16_(&mut r)?;
+                ensure!(mask != 0, "state1: a split companion with no child");
+                Self::Split(mask)
+            }
+            f => bail!("state1: companion form {f}"),
+        };
+        end(&r)?;
+        Ok(c)
+    }
+}
+
+/// `D`, the depth of a storage bucket's top nodes: `⌈b / 4⌉`.
+pub fn top_depth(b: u8) -> usize {
+    (b as usize).div_ceil(4)
+}
+
+/// The first `bits` bits of `key`, as a number.
+pub fn key_prefix(key: &B256, bits: u32) -> u32 {
+    if bits == 0 {
+        return 0;
+    }
+    u32::from_be_bytes(key[..4].try_into().expect("4 bytes")) >> (32 - bits)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoragePath {
+    /// The slot key's first `4(D - 1)` bits.
+    pub prefix: u32,
+    /// The child references of the branch nodes at depths 0 to `D - 1` on the path, zero
+    /// for an empty slot.
+    pub groups: Vec<[B256; 16]>,
+}
+
+impl StoragePath {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let mut buf = header(KIND_STORAGE_PATH);
+        buf.extend(self.prefix.to_be_bytes());
+        for h in self.groups.iter().flatten() {
+            buf.extend(h.as_slice());
+        }
+        let rec = finish(buf)?;
+        Self::decode(&rec, self.groups.len())?;
+        Ok(rec)
+    }
+
+    /// Decodes the path record of a trie cut with top depth `d` (1 to 7).
+    pub fn decode(buf: &[u8], d: usize) -> Result<Self> {
+        ensure!((1..=7).contains(&d), "state1: storage path of depth {d}");
+        let mut r = reader(buf, KIND_STORAGE_PATH)?;
+        let prefix = r.u32()?;
+        ensure!(
+            (prefix as u64) < 1u64 << (4 * (d - 1)),
+            "state1: storage path prefix {prefix} at depth {d}"
+        );
+        let mut groups = vec![[B256::ZERO; 16]; d];
+        for h in groups.iter_mut().flatten() {
+            *h = r.hash()?;
+        }
+        end(&r)?;
+        Ok(Self { prefix, groups })
+    }
+}
+
+/// What a storage bucket or node record holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SBody {
+    /// Form 0: every slot below the record's prefix or path, sorted by key.
+    Slots(Vec<Slot>),
+    /// Form 1: the RLP of the node or nodes at the record's top; empty for an empty slot.
+    Nodes(Vec<Vec<u8>>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageBucket {
+    /// The slot key's first `b` bits.
+    pub prefix: u32,
+    pub body: SBody,
+}
+
+impl StorageBucket {
+    pub fn encode(&self, b: u8) -> Result<Vec<u8>> {
+        let mut buf = header(KIND_STORAGE_BUCKET);
+        buf.extend(self.prefix.to_be_bytes());
+        match &self.body {
+            SBody::Slots(s) => {
+                buf.push(0);
+                put_slots(&mut buf, s)?;
+            }
+            SBody::Nodes(n) => {
+                buf.push(1);
+                for node in n {
+                    put_bytes(&mut buf, node)?;
+                }
+            }
+        }
+        let rec = finish(buf)?;
+        Self::decode(&rec, b)?;
+        Ok(rec)
+    }
+
+    /// Decodes a bucket record of a trie cut at `b` bits: form 1 holds `2^(4D - b)` nodes.
+    pub fn decode(buf: &[u8], b: u8) -> Result<Self> {
+        ensure!(b <= MAX_BUCKET_BITS, "state1: storage cut at {b} bits");
+        let mut r = reader(buf, KIND_STORAGE_BUCKET)?;
+        let prefix = r.u32()?;
+        ensure!(
+            (prefix as u64) < 1u64 << b,
+            "state1: storage bucket prefix {prefix} at {b} bits"
+        );
+        let body = match r.u8()? {
+            0 => SBody::Slots(slots(&mut r, |k| key_prefix(k, b as u32) == prefix)?),
+            1 => {
+                let tops = 1usize << (4 * top_depth(b) - b as usize);
+                SBody::Nodes(
+                    (0..tops)
+                        .map(|_| bytes(&mut r).map(<[u8]>::to_vec))
+                        .collect::<Result<_>>()?,
+                )
+            }
+            f => bail!("state1: storage bucket form {f}"),
+        };
+        end(&r)?;
+        Ok(Self { prefix, body })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageNode {
+    /// The slot-key nibble path, 1 to 64 nibbles.
+    pub path: Vec<u8>,
+    /// Slots, or exactly one node.
+    pub body: SBody,
+}
+
+impl StorageNode {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let mut buf = header(KIND_STORAGE_NODE);
+        put_bytes(&mut buf, &self.path)?;
+        match &self.body {
+            SBody::Slots(s) => {
+                buf.push(0);
+                put_slots(&mut buf, s)?;
+            }
+            SBody::Nodes(n) => {
+                ensure!(
+                    n.len() == 1 && !n[0].is_empty(),
+                    "state1: a storage node record holds one node"
+                );
+                buf.push(1);
+                put_bytes(&mut buf, &n[0])?;
+            }
+        }
+        let rec = finish(buf)?;
+        Self::decode(&rec)?;
+        Ok(rec)
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self> {
+        let mut r = reader(buf, KIND_STORAGE_NODE)?;
+        let path = bytes(&mut r)?.to_vec();
+        ensure!(
+            (1..=64).contains(&path.len()) && path.iter().all(|n| *n < 16),
+            "state1: storage node path of {} nibbles",
+            path.len()
+        );
+        let body = match r.u8()? {
+            0 => {
+                let s = slots(&mut r, |k| nibbles(k).starts_with(&path))?;
+                ensure!(!s.is_empty(), "state1: storage node record with no slot");
+                SBody::Slots(s)
+            }
+            1 => {
+                let node = bytes(&mut r)?.to_vec();
+                ensure!(!node.is_empty(), "state1: storage node record with no node");
+                SBody::Nodes(vec![node])
+            }
+            f => bail!("state1: storage node form {f}"),
+        };
+        end(&r)?;
+        Ok(Self { path, body })
+    }
+}
+
+/// A code record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodeRec {
+    /// Form 0: the code, 1 to [`MAX_INLINE_CODE`] bytes.
+    Inline(Vec<u8>),
+    /// Form 1: a Swarm file holding the code, longer than [`MAX_INLINE_CODE`] and at most
+    /// [`MAX_CODE`] bytes.
+    File { length: u32, root: B256 },
+}
+
+impl CodeRec {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let mut buf = header(KIND_CODE);
+        match self {
+            Self::Inline(code) => {
+                buf.push(0);
+                put_bytes(&mut buf, code)?;
+            }
+            Self::File { length, root } => {
+                buf.push(1);
+                buf.extend(length.to_be_bytes());
+                buf.extend(root.as_slice());
+            }
+        }
+        let rec = finish(buf)?;
+        Self::decode(&rec)?;
+        Ok(rec)
+    }
+
+    /// Decodes a code record, refusing what has another form: empty code (an account with
+    /// none has the empty code hash and no record), inline code over
+    /// [`MAX_INLINE_CODE`], and a file that would fit inline or passes [`MAX_CODE`].
+    pub fn decode(buf: &[u8]) -> Result<Self> {
+        let mut r = reader(buf, KIND_CODE)?;
+        let c = match r.u8()? {
+            0 => {
+                let code = bytes(&mut r)?;
+                ensure!(
+                    (1..=MAX_INLINE_CODE).contains(&code.len()),
+                    "state1: inline code of {} bytes",
+                    code.len()
+                );
+                Self::Inline(code.to_vec())
+            }
+            1 => {
+                let length = r.u32()?;
+                ensure!(
+                    (MAX_INLINE_CODE + 1..=MAX_CODE).contains(&(length as usize)),
+                    "state1: code file of {length} bytes"
+                );
+                Self::File {
+                    length,
+                    root: r.hash()?,
+                }
+            }
+            f => bail!("state1: code form {f}"),
+        };
+        end(&r)?;
+        Ok(c)
+    }
+}
+
+const _: () = assert!(MAX_INLINE_CODE + 8 == MAX_RECORD);
+
+/// The bits of section 7's group key: the account bucket's prefix (23, or 0 in the flat
+/// cut).
+pub fn section7_bits(cut: Cut) -> u32 {
+    match cut {
+        Cut::Mainnet => 23,
+        Cut::Flat => 0,
+    }
+}
+
+/// `VersionRecord` with storage (kind 43).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageVersion {
+    pub version: Version,
+    /// Section 7's chunk count, one per cover entry, in cover order.
+    pub m7: Vec<u32>,
+}
+
+impl StorageVersion {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        self.version
+            .encode_kind(KIND_STORAGE_VERSION, Some(&self.m7))
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self> {
+        let (version, m7) = Version::decode_kind(buf, KIND_STORAGE_VERSION)?;
+        Ok(Self { version, m7 })
+    }
+}
+
+/// Decodes a version record of either kind, as an account reader must (docs/state1-storage.md,
+/// *`VersionRecord` (kind 43)*): the version, and section 7's chunk counts for kind 43.
+pub fn decode_any_version(buf: &[u8]) -> Result<(Version, Option<Vec<u32>>)> {
+    match buf.get(crate::format::HEADER_LEN - 1) {
+        Some(&KIND_STORAGE_VERSION) => {
+            let v = StorageVersion::decode(buf)?;
+            Ok((v.version, Some(v.m7)))
+        }
+        _ => Ok((Version::decode(buf)?, None)),
+    }
+}
+
+/// A slot change in a slice: the slot's key and its new value, zero for a slot set to zero
+/// (written as an empty value).
+pub type SlotChange = (B256, U256);
+
+fn put_changes(buf: &mut Vec<u8>, changes: &[SlotChange]) -> Result<()> {
+    ensure!(!changes.is_empty(), "state1: an empty slot diff");
+    buf.extend(u16::try_from(changes.len())?.to_be_bytes());
+    for (k, v) in changes {
+        let be = v.to_be_bytes::<32>();
+        let first = be.iter().position(|b| *b != 0).unwrap_or(32);
+        buf.extend(k.as_slice());
+        buf.push((32 - first) as u8);
+        buf.extend(&be[first..]);
+    }
+    Ok(())
+}
+
+fn changes(r: &mut Reader, starts: impl Fn(&B256) -> bool) -> Result<Vec<SlotChange>> {
+    let count = u16_(r)? as usize;
+    ensure!(count > 0, "state1: an empty slot diff");
+    let mut out: Vec<SlotChange> = Vec::with_capacity(count.min(r.0.len() / 33));
+    for _ in 0..count {
+        let key = r.hash()?;
+        let len = r.u8()? as usize;
+        ensure!(len <= 32, "state1: slot value of {len} bytes");
+        let be = r.take(len)?;
+        ensure!(
+            be.first() != Some(&0),
+            "state1: slot value with a leading zero"
+        );
+        ensure!(starts(&key), "state1: slot key {key} outside its group");
+        if let Some((last, _)) = out.last() {
+            ensure!(*last < key, "state1: slot keys out of order");
+        }
+        out.push((key, U256::from_be_slice(be)));
+    }
+    Ok(out)
+}
+
+/// What a slice's section 7 holds for one contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContractChange {
+    /// Form 0: the slots that changed, a zero for one set to zero; small at the slice's first
+    /// block and at its last.
+    SmallDiff(Vec<SlotChange>),
+    /// Form 1: large, cut at `b` bits, with the chunk count of each of its own sections 0
+    /// to `D`.
+    Large { b: u8, m: Vec<u32> },
+    /// Form 2: every slot at the slice's last block.
+    SmallComplete(Vec<Slot>),
+    /// Form 3: the account was removed, and its storage with it.
+    Gone,
+}
+
+/// What a section-7 group, or a record below its cut, holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Section7Body {
+    /// Form 0: one entry per contract that changed, sorted by account key.
+    List(Vec<(B256, ContractChange)>),
+    /// Form 1: split along the account key's nibbles, as a companion is; bit `i` of the mask
+    /// says child `i` has a record (`id::section7_at`).
+    Split(u16),
+}
+
+/// A group of section 7: the storage changes of the contracts below one account bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section7Group {
+    pub prefix: u32,
+    pub body: Section7Body,
+}
+
+fn put_section7_body(buf: &mut Vec<u8>, body: &Section7Body) -> Result<()> {
+    match body {
+        Section7Body::List(contracts) => {
+            ensure!(!contracts.is_empty(), "state1: an empty section-7 group");
+            buf.push(0);
+            buf.extend(u16::try_from(contracts.len())?.to_be_bytes());
+            for (a, c) in contracts {
+                buf.extend(a.as_slice());
+                match c {
+                    ContractChange::SmallDiff(ch) => {
+                        buf.push(0);
+                        put_changes(buf, ch)?;
+                    }
+                    ContractChange::Large { b, m } => {
+                        ensure!(
+                            m.len() == top_depth(*b) + 1,
+                            "state1: {} section counts for a cut at {b} bits",
+                            m.len()
+                        );
+                        buf.extend([1, *b]);
+                        for x in m {
+                            buf.extend(x.to_be_bytes());
+                        }
+                    }
+                    ContractChange::SmallComplete(sl) => {
+                        buf.push(2);
+                        put_slots(buf, sl)?;
+                    }
+                    ContractChange::Gone => buf.push(3),
+                }
+            }
+        }
+        Section7Body::Split(mask) => {
+            buf.push(1);
+            buf.extend(mask.to_be_bytes());
+        }
+    }
+    Ok(())
+}
+
+fn section7_body(r: &mut Reader, starts: impl Fn(&B256) -> bool) -> Result<Section7Body> {
+    Ok(match r.u8()? {
+        0 => {
+            let count = u16_(r)? as usize;
+            ensure!(count > 0, "state1: an empty section-7 group");
+            let mut out: Vec<(B256, ContractChange)> =
+                Vec::with_capacity(count.min(r.0.len() / 33));
+            for _ in 0..count {
+                let a = r.hash()?;
+                ensure!(
+                    starts(&a),
+                    "state1: contract {a} outside its section-7 group"
+                );
+                if let Some((last, _)) = out.last() {
+                    ensure!(*last < a, "state1: section-7 contracts out of order");
+                }
+                let c = match r.u8()? {
+                    0 => ContractChange::SmallDiff(changes(r, |_| true)?),
+                    1 => {
+                        let b = r.u8()?;
+                        ensure!(b <= MAX_BUCKET_BITS, "state1: contract {a} cut at {b} bits");
+                        let mut m = Vec::with_capacity(top_depth(b) + 1);
+                        for t in 0..=top_depth(b) {
+                            let x = r.u32()?;
+                            let bits = contract_group_bits(b, t as u8)?;
+                            ensure!(
+                                x >= 1 && x as u64 <= 1u64 << bits,
+                                "state1: contract {a}'s section {t} in {x} chunks"
+                            );
+                            m.push(x);
+                        }
+                        ContractChange::Large { b, m }
+                    }
+                    2 => {
+                        let sl = slots(r, |_| true)?;
+                        ensure!(!sl.is_empty(), "state1: small contract {a} with no slot");
+                        ContractChange::SmallComplete(sl)
+                    }
+                    3 => ContractChange::Gone,
+                    f => bail!("state1: section-7 contract form {f}"),
+                };
+                out.push((a, c));
+            }
+            Section7Body::List(out)
+        }
+        1 => {
+            let mask = u16_(r)?;
+            ensure!(mask != 0, "state1: a split section-7 group with no child");
+            Section7Body::Split(mask)
+        }
+        f => bail!("state1: section-7 group form {f}"),
+    })
+}
+
+/// The bits of the group key of a large contract's own section `t`: the `b`-bit bucket
+/// prefix for section 0, the parent's `4(t - 1)`-bit position for 1 to `D`.
+pub fn contract_group_bits(b: u8, t: u8) -> Result<u32> {
+    let d = top_depth(b) as u8;
+    match t {
+        0 => Ok(b as u32),
+        t if t <= d => Ok(4 * (t as u32 - 1)),
+        t => bail!("state1: section {t} of a contract cut at {b} bits"),
+    }
+}
+
+/// What a contract's own section 0 holds for one storage bucket, as the account slices'
+/// section 0 does with slot entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorageBucketEntry {
+    /// Form 0: the slots that changed, a zero for one set to zero.
+    Diff(Vec<SlotChange>),
+    /// Form 2: every slot of the bucket at the slice's last block.
+    Complete(Vec<Slot>),
+    /// Form 1: the bucket's `2^(4D - b)` top nodes at the slice's last block (empty for an
+    /// empty slot), each with the mask of its children that have a record below the cut.
+    Nodes(Vec<(Vec<u8>, u16)>),
+}
+
+/// A group of a contract's section 0: one storage bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageBucketGroup {
+    pub prefix: u32,
+    pub entry: StorageBucketEntry,
+}
+
+/// The groups of one kind-44 chunk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorageChunk {
+    /// Part 0: section 7.
+    Section7(Vec<Section7Group>),
+    /// Part 1, section 0 of a contract.
+    Buckets(Vec<StorageBucketGroup>),
+    /// Part 1, section 1 to `D` of a contract: hash groups, as the account slices'.
+    Hashes(Vec<HashGroup>),
+}
+
+/// Which chunk a kind-44 record is, for its decoder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkOf {
+    /// Chunk `i` of `m` of section 7, in a dataset of this cut.
+    Section7 { cut: Cut, i: u32, m: u32 },
+    /// Chunk `i` of `m` of section `t` of a contract cut at `b` bits.
+    Contract { b: u8, t: u8, i: u32, m: u32 },
+}
+
+/// The bytes a section-7 group takes in a chunk.
+pub fn section7_group_bytes(g: &Section7Group) -> Result<Vec<u8>> {
+    let mut buf = g.prefix.to_be_bytes().to_vec();
+    put_section7_body(&mut buf, &g.body)?;
+    Ok(buf)
+}
+
+/// The bytes a contract's bucket group takes in a chunk.
+pub fn storage_bucket_group_bytes(g: &StorageBucketGroup) -> Result<Vec<u8>> {
+    let mut buf = g.prefix.to_be_bytes().to_vec();
+    match &g.entry {
+        StorageBucketEntry::Diff(ch) => {
+            buf.push(0);
+            put_changes(&mut buf, ch)?;
+        }
+        StorageBucketEntry::Complete(sl) => {
+            buf.push(2);
+            put_slots(&mut buf, sl)?;
+        }
+        StorageBucketEntry::Nodes(tops) => {
+            buf.push(1);
+            for (node, mask) in tops {
+                put_bytes(&mut buf, node)?;
+                buf.extend(mask.to_be_bytes());
+            }
+        }
+    }
+    Ok(buf)
+}
+
+/// A kind-44 chunk record from its part (0 section 7, 1 a contract's own section) and its
+/// groups' bytes, in group order.
+pub fn storage_chunk_record(part: u8, groups: &[Vec<u8>]) -> Result<Vec<u8>> {
+    ensure!(part <= 1, "state1: storage chunk part {part}");
+    let mut buf = header(KIND_STORAGE_SLICE);
+    buf.push(part);
+    for g in groups {
+        buf.extend(g);
+    }
+    finish(buf)
+}
+
+impl StorageChunk {
+    /// Encodes the chunk `of` names, and decodes it back.
+    pub fn encode(&self, of: ChunkOf) -> Result<Vec<u8>> {
+        let (part, groups) = match self {
+            Self::Section7(g) => (
+                0,
+                g.iter()
+                    .map(section7_group_bytes)
+                    .collect::<Result<Vec<_>>>()?,
+            ),
+            Self::Buckets(g) => (
+                1,
+                g.iter()
+                    .map(storage_bucket_group_bytes)
+                    .collect::<Result<Vec<_>>>()?,
+            ),
+            Self::Hashes(g) => (
+                1,
+                g.iter().map(hash_group_bytes).collect::<Result<Vec<_>>>()?,
+            ),
+        };
+        let rec = storage_chunk_record(part, &groups)?;
+        ensure!(
+            Self::decode(&rec, of)? == *self,
+            "state1: a storage chunk that is not the one `of` names"
+        );
+        Ok(rec)
+    }
+
+    /// Decodes the chunk `of` names, refusing a group outside the chunk's range or out of
+    /// order, a part other than the chunk's, and every form error.
+    pub fn decode(buf: &[u8], of: ChunkOf) -> Result<Self> {
+        let mut r = reader(buf, KIND_STORAGE_SLICE)?;
+        let part = r.u8()?;
+        let (want, bits, i, m) = match of {
+            ChunkOf::Section7 { cut, i, m } => (0, section7_bits(cut), i, m),
+            ChunkOf::Contract { b, t, i, m } => {
+                ensure!(b <= MAX_BUCKET_BITS, "state1: storage cut at {b} bits");
+                (1, contract_group_bits(b, t)?, i, m)
+            }
+        };
+        ensure!(
+            part == want,
+            "state1: storage chunk part {part}, expected {want}"
+        );
+        ensure!(
+            m >= 1 && m as u64 <= 1u64 << bits && i < m,
+            "state1: chunk {i} of {m} over {bits} bits"
+        );
+        let mut last: Option<u32> = None;
+        let mut key = |r: &mut Reader| -> Result<u32> {
+            let g = r.u32()?;
+            ensure!(
+                (g as u64) < 1u64 << bits,
+                "state1: group key {g} of {bits} bits"
+            );
+            ensure!(
+                chunk_of(g, m, bits) == i,
+                "state1: group {g} outside chunk {i} of {m}"
+            );
+            ensure!(
+                last.is_none_or(|l| l < g),
+                "state1: groups out of order in a storage chunk"
+            );
+            last = Some(g);
+            Ok(g)
+        };
+        let chunk = match of {
+            ChunkOf::Section7 { cut, .. } => {
+                let mut groups = Vec::new();
+                while !r.0.is_empty() {
+                    let prefix = key(&mut r)?;
+                    let body = section7_body(&mut r, |a| {
+                        cut == Cut::Flat || super::records::in_bucket(a, prefix)
+                    })?;
+                    groups.push(Section7Group { prefix, body });
+                }
+                Self::Section7(groups)
+            }
+            ChunkOf::Contract { b, t: 0, .. } => {
+                let tops = 1usize << (4 * top_depth(b) - b as usize);
+                let mut groups = Vec::new();
+                while !r.0.is_empty() {
+                    let prefix = key(&mut r)?;
+                    let entry = match r.u8()? {
+                        0 => StorageBucketEntry::Diff(changes(&mut r, |k| {
+                            key_prefix(k, b as u32) == prefix
+                        })?),
+                        2 => StorageBucketEntry::Complete(slots(&mut r, |k| {
+                            key_prefix(k, b as u32) == prefix
+                        })?),
+                        1 => {
+                            let mut nodes = Vec::with_capacity(tops);
+                            for _ in 0..tops {
+                                let node = bytes(&mut r)?.to_vec();
+                                let mask = u16_(&mut r)?;
+                                ensure!(
+                                    !node.is_empty() || mask == 0,
+                                    "state1: children below an empty slot"
+                                );
+                                nodes.push((node, mask));
+                            }
+                            StorageBucketEntry::Nodes(nodes)
+                        }
+                        f => bail!("state1: storage bucket form {f} in a slice"),
+                    };
+                    groups.push(StorageBucketGroup { prefix, entry });
+                }
+                Self::Buckets(groups)
+            }
+            ChunkOf::Contract { .. } => {
+                let mut groups = Vec::new();
+                while !r.0.is_empty() {
+                    let parent = key(&mut r)?;
+                    let mask = u16_(&mut r)?;
+                    ensure!(mask != 0, "state1: an empty hash group");
+                    let mut children = Vec::new();
+                    for n in 0..16u8 {
+                        if mask & (1 << n) != 0 {
+                            children.push((n, r.hash()?));
+                        }
+                    }
+                    groups.push(HashGroup { parent, children });
+                }
+                Self::Hashes(groups)
+            }
+        };
+        end(&r)?;
+        Ok(chunk)
+    }
+}
+
+/// A kind-44 record below the cut of a section-7 group, at account-key nibble path `path`
+/// (`id::section7_at`): part 0, then the group's body for the contracts below the path.
+pub fn section7_below_record(body: &Section7Body, path: &[u8]) -> Result<Vec<u8>> {
+    let mut buf = header(KIND_STORAGE_SLICE);
+    buf.push(0);
+    put_section7_body(&mut buf, body)?;
+    let rec = finish(buf)?;
+    decode_section7_below(&rec, path)?;
+    Ok(rec)
+}
+
+/// Decodes a record below the cut of a section-7 group at `path`.
+pub fn decode_section7_below(buf: &[u8], path: &[u8]) -> Result<Section7Body> {
+    ensure!(
+        (1..=64).contains(&path.len()) && path.iter().all(|n| *n < 16),
+        "state1: section-7 path of {} nibbles",
+        path.len()
+    );
+    let mut r = reader(buf, KIND_STORAGE_SLICE)?;
+    let part = r.u8()?;
+    ensure!(part == 0, "state1: storage chunk part {part}, expected 0");
+    let body = section7_body(&mut r, |a| nibbles(a).starts_with(path))?;
+    end(&r)?;
+    Ok(body)
+}
+
+/// What a record below the cut of a contract's section 0 in a slice holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorageSliceNodeBody {
+    /// Form 0: every slot below the path at the slice's last block.
+    Slots(Vec<Slot>),
+    /// Form 1: the node at the path, with the mask of its children that have a record in
+    /// this slice (bit 0 for an extension's one child).
+    Node(Vec<u8>, u16),
+}
+
+/// `StorageSliceNodeRecord` (kind 45): kind 37 with slot entries in place of accounts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageSliceNode {
+    pub path: Vec<u8>,
+    pub body: StorageSliceNodeBody,
+}
+
+impl StorageSliceNode {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let mut buf = header(KIND_STORAGE_SLICE_NODE);
+        put_bytes(&mut buf, &self.path)?;
+        match &self.body {
+            StorageSliceNodeBody::Slots(sl) => {
+                buf.push(0);
+                put_slots(&mut buf, sl)?;
+            }
+            StorageSliceNodeBody::Node(node, mask) => {
+                buf.push(1);
+                put_bytes(&mut buf, node)?;
+                buf.extend(mask.to_be_bytes());
+            }
+        }
+        let rec = finish(buf)?;
+        ensure!(
+            Self::decode(&rec)? == *self,
+            "state1: a storage slice node that does not read back"
+        );
+        Ok(rec)
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self> {
+        let mut r = reader(buf, KIND_STORAGE_SLICE_NODE)?;
+        let path = bytes(&mut r)?.to_vec();
+        ensure!(
+            path.len() <= 64 && path.iter().all(|n| *n < 16),
+            "state1: storage node path of {} nibbles",
+            path.len()
+        );
+        let body = match r.u8()? {
+            0 => {
+                let sl = slots(&mut r, |k| nibbles(k).starts_with(&path))?;
+                ensure!(!sl.is_empty(), "state1: storage node record with no slot");
+                StorageSliceNodeBody::Slots(sl)
+            }
+            1 => {
+                let node = bytes(&mut r)?.to_vec();
+                ensure!(!node.is_empty(), "state1: an empty node in a node record");
+                StorageSliceNodeBody::Node(node, u16_(&mut r)?)
+            }
+            f => bail!("state1: storage node form {f} in a slice"),
+        };
+        end(&r)?;
+        Ok(Self { path, body })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state1::versions::CoverEntry;
+
+    fn slot(k: u8, v: u64) -> Slot {
+        (B256::repeat_byte(k), U256::from(v))
+    }
+
+    /// A key whose first nibbles are `nibs`, the rest `fill`.
+    fn key(nibs: &[u8], fill: u8) -> B256 {
+        let mut n = [fill; 64];
+        n[..nibs.len()].copy_from_slice(nibs);
+        B256::new(std::array::from_fn(|i| (n[2 * i] << 4) | n[2 * i + 1]))
+    }
+
+    fn with_kind_byte(mut rec: Vec<u8>, at: usize, v: u8) -> Vec<u8> {
+        rec[at] = v;
+        rec
+    }
+
+    #[test]
+    fn identifiers_are_the_spec_strings() {
+        let a = B256::repeat_byte(0xab);
+        let named = |s: &str| keccak256(s.as_bytes());
+        assert_eq!(
+            id::companion(1, 26573507, 5),
+            named("eth:1:state1:26573507:storage:companion:5")
+        );
+        assert_eq!(
+            id::companion_at(1, 9, 5, &[0, 0, 0, 0, 0, 0xa]).unwrap(),
+            named("eth:1:state1:9:storage:companion:5:00000a")
+        );
+        let ah = format!("{a:#x}");
+        assert_eq!(
+            id::path(1, 9, &a, 3),
+            named(&format!("eth:1:state1:9:storage:{ah}:path:3"))
+        );
+        assert_eq!(
+            id::bucket(1, 9, &a, 300),
+            named(&format!("eth:1:state1:9:storage:{ah}:bucket:300"))
+        );
+        assert_eq!(
+            id::node(1, 9, &a, &[0xf, 1]).unwrap(),
+            named(&format!("eth:1:state1:9:storage:{ah}:node:f1"))
+        );
+        assert_eq!(id::code(1, &a), named(&format!("eth:1:state1:code:{ah}")));
+        let h = B256::repeat_byte(0x01);
+        let hh = format!("{h:#x}");
+        assert_eq!(
+            id::section7(1, 4, &h, 2),
+            named(&format!("eth:1:state1:slice:4:{hh}:7:2"))
+        );
+        assert_eq!(
+            id::section7_at(1, 4, &h, 2, &[1, 2, 3, 4, 5, 6]).unwrap(),
+            named(&format!("eth:1:state1:slice:4:{hh}:7:2:123456"))
+        );
+        assert_eq!(
+            id::contract_section(1, 4, &h, &a, 3, 7),
+            named(&format!("eth:1:state1:slice:4:{hh}:storage:{ah}:3:7"))
+        );
+        assert_eq!(
+            id::contract_node(1, 4, &h, &a, 7, &[0xc]).unwrap(),
+            named(&format!("eth:1:state1:slice:4:{hh}:storage:{ah}:0:7:c"))
+        );
+        assert!(id::node(1, 9, &a, &[]).is_err());
+        assert!(id::node(1, 9, &a, &[16]).is_err());
+        assert!(id::companion_at(1, 9, 5, &[0; 65]).is_err());
+    }
+
+    #[test]
+    fn companions_round_trip_and_refuse_what_the_spec_refuses() {
+        let list = Companion::List(vec![
+            (
+                B256::repeat_byte(1),
+                Contract::Small(vec![slot(1, 1), slot(2, u64::MAX)]),
+            ),
+            (B256::repeat_byte(2), Contract::Large(12)),
+        ]);
+        let rec = list.encode().unwrap();
+        assert_eq!(Companion::decode(&rec, |_| true).unwrap(), list);
+        // Every bucket has one, an empty list where no contract has storage.
+        let empty = Companion::List(vec![]);
+        assert_eq!(
+            Companion::decode(&empty.encode().unwrap(), |_| true).unwrap(),
+            empty
+        );
+        let split = Companion::Split(0b11);
+        assert_eq!(
+            Companion::decode(&split.encode().unwrap(), |_| true).unwrap(),
+            split
+        );
+        // A contract outside the record's prefix.
+        assert!(Companion::decode(&rec, |a| a[0] == 1).is_err());
+        for bad in [
+            // Out of order, or twice.
+            Companion::List(vec![
+                (B256::repeat_byte(2), Contract::Large(1)),
+                (B256::repeat_byte(1), Contract::Large(1)),
+            ]),
+            Companion::List(vec![
+                (B256::repeat_byte(1), Contract::Large(1)),
+                (B256::repeat_byte(1), Contract::Large(1)),
+            ]),
+            // A small contract with no slot, a slot holding zero, slots out of order.
+            Companion::List(vec![(B256::ZERO, Contract::Small(vec![]))]),
+            Companion::List(vec![(B256::ZERO, Contract::Small(vec![slot(1, 0)]))]),
+            Companion::List(vec![(
+                B256::ZERO,
+                Contract::Small(vec![slot(2, 1), slot(1, 1)]),
+            )]),
+            // A cut past 28 bits, a split with no child.
+            Companion::List(vec![(B256::ZERO, Contract::Large(29))]),
+            Companion::Split(0),
+        ] {
+            assert!(bad.encode().is_err(), "{bad:?}");
+        }
+        // A value with a leading zero, and one of 33 bytes, written by hand.
+        let mut rec = header(KIND_COMPANION);
+        rec.extend([0, 0, 1]);
+        rec.extend([0u8; 32]);
+        rec.extend([0, 0, 1]);
+        rec.extend([7u8; 32]);
+        let mut lead = rec.clone();
+        lead.extend([2, 0, 5]);
+        assert!(Companion::decode(&lead, |_| true).is_err());
+        let mut long = rec.clone();
+        long.push(33);
+        long.extend([1u8; 33]);
+        assert!(Companion::decode(&long, |_| true).is_err());
+        let mut ok = rec;
+        ok.extend([1, 5]);
+        assert!(Companion::decode(&ok, |_| true).is_ok());
+        // Trailing bytes, another kind.
+        let mut trailing = ok.clone();
+        trailing.push(0);
+        assert!(Companion::decode(&trailing, |_| true).is_err());
+        assert!(Companion::decode(&with_kind_byte(ok, 4, KIND_CODE), |_| true).is_err());
+    }
+
+    #[test]
+    fn storage_paths_buckets_and_nodes_round_trip() {
+        // b = 6: D = 2, a path record of two groups, buckets of 4 top nodes.
+        let path = StoragePath {
+            prefix: 0xa,
+            groups: vec![[B256::repeat_byte(3); 16], [B256::ZERO; 16]],
+        };
+        assert_eq!(
+            StoragePath::decode(&path.encode().unwrap(), 2).unwrap(),
+            path
+        );
+        assert!(StoragePath::decode(&path.encode().unwrap(), 3).is_err());
+        let wide = StoragePath {
+            prefix: 16,
+            ..path.clone()
+        };
+        assert!(wide.encode().is_err(), "prefix of more than 4(D - 1) bits");
+        assert!(
+            StoragePath {
+                prefix: 0,
+                groups: vec![]
+            }
+            .encode()
+            .is_err()
+        );
+
+        let q = 0b101101u32;
+        let k = |fill| key(&[0xb, 0x4], fill);
+        let bucket = StorageBucket {
+            prefix: q,
+            body: SBody::Slots(vec![(k(1), U256::from(5u64)), (k(2), U256::from(6u64))]),
+        };
+        assert_eq!(
+            StorageBucket::decode(&bucket.encode(6).unwrap(), 6).unwrap(),
+            bucket
+        );
+        let outside = StorageBucket {
+            prefix: q,
+            body: SBody::Slots(vec![(key(&[0xc], 0), U256::from(1u64))]),
+        };
+        assert!(outside.encode(6).is_err());
+        let nodes = StorageBucket {
+            prefix: q,
+            body: SBody::Nodes(vec![vec![0xc0; 40], vec![], vec![], vec![0xc1; 33]]),
+        };
+        assert_eq!(
+            StorageBucket::decode(&nodes.encode(6).unwrap(), 6).unwrap(),
+            nodes
+        );
+        assert!(nodes.encode(8).is_err(), "b = 8 has one top node");
+        assert!(bucket.encode(29).is_err());
+        assert!(
+            StorageBucket {
+                prefix: 64,
+                ..bucket.clone()
+            }
+            .encode(6)
+            .is_err()
+        );
+        // b = 0: one bucket, its one top node the root.
+        let whole = StorageBucket {
+            prefix: 0,
+            body: SBody::Nodes(vec![vec![0xc2; 50]]),
+        };
+        assert_eq!(
+            StorageBucket::decode(&whole.encode(0).unwrap(), 0).unwrap(),
+            whole
+        );
+
+        let node = StorageNode {
+            path: vec![0xb, 0x4, 0x1],
+            body: SBody::Slots(vec![(key(&[0xb, 0x4, 0x1], 9), U256::from(1u64))]),
+        };
+        assert_eq!(StorageNode::decode(&node.encode().unwrap()).unwrap(), node);
+        for bad in [
+            StorageNode {
+                path: vec![0xb, 0x4, 0x2],
+                ..node.clone()
+            },
+            StorageNode {
+                path: vec![],
+                ..node.clone()
+            },
+            StorageNode {
+                path: node.path.clone(),
+                body: SBody::Slots(vec![]),
+            },
+            StorageNode {
+                path: node.path.clone(),
+                body: SBody::Nodes(vec![vec![]]),
+            },
+            StorageNode {
+                path: node.path.clone(),
+                body: SBody::Nodes(vec![vec![1], vec![2]]),
+            },
+        ] {
+            assert!(bad.encode().is_err(), "{bad:?}");
+        }
+        assert_eq!(top_depth(0), 0);
+        assert_eq!(top_depth(1), 1);
+        assert_eq!(top_depth(4), 1);
+        assert_eq!(top_depth(28), 7);
+        assert_eq!(key_prefix(&key(&[0xb, 0x4], 0), 6), q);
+        assert_eq!(key_prefix(&key(&[0xb, 0x4], 0), 0), 0);
+    }
+
+    #[test]
+    fn code_records_take_one_form_each() {
+        let inline = CodeRec::Inline(vec![0x60; MAX_INLINE_CODE]);
+        let rec = inline.encode().unwrap();
+        assert_eq!(rec.len(), MAX_RECORD);
+        assert_eq!(CodeRec::decode(&rec).unwrap(), inline);
+        let file = CodeRec::File {
+            length: MAX_CODE as u32,
+            root: B256::repeat_byte(4),
+        };
+        assert_eq!(CodeRec::decode(&file.encode().unwrap()).unwrap(), file);
+        for bad in [
+            CodeRec::Inline(vec![]),
+            CodeRec::Inline(vec![0; MAX_INLINE_CODE + 1]),
+            CodeRec::File {
+                length: MAX_INLINE_CODE as u32,
+                root: B256::ZERO,
+            },
+            CodeRec::File {
+                length: MAX_CODE as u32 + 1,
+                root: B256::ZERO,
+            },
+        ] {
+            assert!(bad.encode().is_err(), "{bad:?}");
+        }
+    }
+
+    fn cover() -> Version {
+        Version {
+            generation_start: 100,
+            generation_bits: 18,
+            cut: Cut::Mainnet,
+            cover: vec![
+                CoverEntry {
+                    level: 0,
+                    last: 105,
+                    hash: B256::repeat_byte(1),
+                    m: [3, 1, 2, 4, 5],
+                },
+                CoverEntry {
+                    level: 2,
+                    last: 104,
+                    hash: B256::repeat_byte(2),
+                    m: [3, 1, 2, 4, 5],
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_storage_version_is_kind_35_with_section_7() {
+        let v = StorageVersion {
+            version: cover(),
+            m7: vec![7, 1 << 23],
+        };
+        let rec = v.encode().unwrap();
+        assert_eq!(rec[4], KIND_STORAGE_VERSION);
+        // 65 bytes an entry, after kind 35's 18 bytes of base.
+        assert_eq!(rec.len(), cover().encode().unwrap().len() + 4 * 2);
+        assert_eq!(StorageVersion::decode(&rec).unwrap(), v);
+        // An account reader takes either kind.
+        assert_eq!(
+            decode_any_version(&rec).unwrap(),
+            (cover(), Some(vec![7, 1 << 23]))
+        );
+        assert_eq!(
+            decode_any_version(&cover().encode().unwrap()).unwrap(),
+            (cover(), None)
+        );
+        assert!(
+            Version::decode(&rec).is_err(),
+            "kind 35's decoder refuses 43"
+        );
+        for m7 in [vec![0, 1], vec![1, (1 << 23) + 1], vec![1]] {
+            let bad = StorageVersion {
+                version: cover(),
+                m7,
+            };
+            assert!(bad.encode().is_err(), "{:?}", bad.m7);
+        }
+        let mut flat = cover();
+        flat.cut = Cut::Flat;
+        for e in &mut flat.cover {
+            e.m = [1, 0, 0, 0, 0];
+        }
+        assert!(
+            StorageVersion {
+                version: flat.clone(),
+                m7: vec![1, 2]
+            }
+            .encode()
+            .is_err(),
+            "the flat cut has one section-7 group"
+        );
+        // At most 62 entries: 62 level-0 slices fit a record, 63 do not.
+        let long = |n: u64| Version {
+            generation_start: 0,
+            generation_bits: 18,
+            cut: Cut::Mainnet,
+            cover: (1..=n)
+                .rev()
+                .map(|last| CoverEntry {
+                    level: 0,
+                    last,
+                    hash: B256::ZERO,
+                    m: [1; 5],
+                })
+                .collect(),
+        };
+        assert!(
+            StorageVersion {
+                version: long(62),
+                m7: vec![1; 62]
+            }
+            .encode()
+            .is_ok()
+        );
+        assert!(
+            StorageVersion {
+                version: long(63),
+                m7: vec![1; 63]
+            }
+            .encode()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn section_7_chunks_round_trip_and_stay_in_their_range() {
+        let a = key(&[0, 0, 0, 0, 0, 2], 1);
+        let b = key(&[0, 0, 0, 0, 0, 3], 2);
+        let chunk = StorageChunk::Section7(vec![
+            Section7Group {
+                prefix: 1,
+                body: Section7Body::List(vec![
+                    (a, ContractChange::SmallDiff(vec![slot(1, 0), slot(2, 9)])),
+                    (
+                        b,
+                        ContractChange::Large {
+                            b: 6,
+                            m: vec![3, 1, 2],
+                        },
+                    ),
+                ]),
+            },
+            Section7Group {
+                prefix: 2,
+                body: Section7Body::Split(0b10),
+            },
+        ]);
+        let of = ChunkOf::Section7 {
+            cut: Cut::Mainnet,
+            i: 0,
+            m: 1,
+        };
+        let rec = chunk.encode(of).unwrap();
+        assert_eq!(rec[5], 0, "part 0");
+        assert_eq!(StorageChunk::decode(&rec, of).unwrap(), chunk);
+        // The same bytes as another chunk, or as a contract's section, are refused.
+        assert!(
+            StorageChunk::decode(
+                &rec,
+                ChunkOf::Section7 {
+                    cut: Cut::Mainnet,
+                    i: 0,
+                    m: 1 << 23
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            StorageChunk::decode(
+                &rec,
+                ChunkOf::Contract {
+                    b: 6,
+                    t: 0,
+                    i: 0,
+                    m: 1
+                }
+            )
+            .is_err()
+        );
+        for bad in [
+            // A contract below another bucket.
+            StorageChunk::Section7(vec![Section7Group {
+                prefix: 2,
+                body: Section7Body::List(vec![(a, ContractChange::Gone)]),
+            }]),
+            // An empty group, an empty diff, a complete form with no slot.
+            StorageChunk::Section7(vec![Section7Group {
+                prefix: 1,
+                body: Section7Body::List(vec![]),
+            }]),
+            StorageChunk::Section7(vec![Section7Group {
+                prefix: 1,
+                body: Section7Body::List(vec![(a, ContractChange::SmallDiff(vec![]))]),
+            }]),
+            StorageChunk::Section7(vec![Section7Group {
+                prefix: 1,
+                body: Section7Body::List(vec![(a, ContractChange::SmallComplete(vec![]))]),
+            }]),
+            // A large contract's section counts: one per section 0 to D, each in range.
+            StorageChunk::Section7(vec![Section7Group {
+                prefix: 1,
+                body: Section7Body::List(vec![(
+                    a,
+                    ContractChange::Large {
+                        b: 6,
+                        m: vec![3, 1],
+                    },
+                )]),
+            }]),
+            StorageChunk::Section7(vec![Section7Group {
+                prefix: 1,
+                body: Section7Body::List(vec![(
+                    a,
+                    ContractChange::Large {
+                        b: 6,
+                        m: vec![65, 1, 1],
+                    },
+                )]),
+            }]),
+            StorageChunk::Section7(vec![Section7Group {
+                prefix: 1,
+                body: Section7Body::List(vec![(
+                    a,
+                    ContractChange::Large {
+                        b: 6,
+                        m: vec![1, 2, 1],
+                    },
+                )]),
+            }]),
+            // Groups out of order.
+            StorageChunk::Section7(vec![
+                Section7Group {
+                    prefix: 2,
+                    body: Section7Body::Split(1),
+                },
+                Section7Group {
+                    prefix: 1,
+                    body: Section7Body::Split(1),
+                },
+            ]),
+        ] {
+            assert!(bad.encode(of).is_err(), "{bad:?}");
+        }
+        // A group outside its chunk: chunk 0 of 2 holds the lower half of the prefixes.
+        let high = StorageChunk::Section7(vec![Section7Group {
+            prefix: 1 << 22,
+            body: Section7Body::Split(1),
+        }]);
+        assert!(
+            high.encode(ChunkOf::Section7 {
+                cut: Cut::Mainnet,
+                i: 0,
+                m: 2
+            })
+            .is_err()
+        );
+        assert!(
+            high.encode(ChunkOf::Section7 {
+                cut: Cut::Mainnet,
+                i: 1,
+                m: 2
+            })
+            .is_ok()
+        );
+
+        // Below the cut of a split group.
+        let below = Section7Body::List(vec![(a, ContractChange::Gone)]);
+        let path = [0, 0, 0, 0, 0, 2];
+        let rec = section7_below_record(&below, &path).unwrap();
+        assert_eq!(decode_section7_below(&rec, &path).unwrap(), below);
+        assert!(decode_section7_below(&rec, &[0, 0, 0, 0, 0, 3]).is_err());
+    }
+
+    #[test]
+    fn contract_sections_round_trip() {
+        // b = 6, D = 2: section 0 keyed by 6 bits, sections 1 and 2 by 0 and 4 bits.
+        let k = key(&[0xb, 0x4], 1);
+        let buckets = StorageChunk::Buckets(vec![
+            StorageBucketGroup {
+                prefix: 0b101101,
+                entry: StorageBucketEntry::Diff(vec![(k, U256::ZERO)]),
+            },
+            StorageBucketGroup {
+                prefix: 0b101110,
+                entry: StorageBucketEntry::Nodes(vec![
+                    (vec![0xc0; 40], 0b101),
+                    (vec![], 0),
+                    (vec![], 0),
+                    (vec![0xc1; 40], 0),
+                ]),
+            },
+            StorageBucketGroup {
+                prefix: 0b101111,
+                entry: StorageBucketEntry::Complete(vec![(key(&[0xb, 0xc], 0), U256::from(1u64))]),
+            },
+        ]);
+        let of = ChunkOf::Contract {
+            b: 6,
+            t: 0,
+            i: 0,
+            m: 1,
+        };
+        let rec = buckets.encode(of).unwrap();
+        assert_eq!(rec[5], 1, "part 1");
+        assert_eq!(StorageChunk::decode(&rec, of).unwrap(), buckets);
+        let empty_with_children = StorageChunk::Buckets(vec![StorageBucketGroup {
+            prefix: 0,
+            entry: StorageBucketEntry::Nodes(vec![
+                (vec![], 1),
+                (vec![], 0),
+                (vec![], 0),
+                (vec![], 0),
+            ]),
+        }]);
+        assert!(empty_with_children.encode(of).is_err());
+        let wrong_bucket = StorageChunk::Buckets(vec![StorageBucketGroup {
+            prefix: 0,
+            entry: StorageBucketEntry::Diff(vec![(k, U256::from(1u64))]),
+        }]);
+        assert!(wrong_bucket.encode(of).is_err());
+
+        let hashes = StorageChunk::Hashes(vec![HashGroup {
+            parent: 0xb,
+            children: vec![(4, B256::repeat_byte(9)), (5, B256::ZERO)],
+        }]);
+        let of2 = ChunkOf::Contract {
+            b: 6,
+            t: 2,
+            i: 0,
+            m: 1,
+        };
+        assert_eq!(
+            StorageChunk::decode(&hashes.encode(of2).unwrap(), of2).unwrap(),
+            hashes
+        );
+        // Section 1 has the root alone (group key 0), section 3 does not exist at D = 2.
+        let of1 = ChunkOf::Contract {
+            b: 6,
+            t: 1,
+            i: 0,
+            m: 1,
+        };
+        assert!(hashes.encode(of1).is_err());
+        assert!(
+            hashes
+                .encode(ChunkOf::Contract {
+                    b: 6,
+                    t: 3,
+                    i: 0,
+                    m: 1
+                })
+                .is_err()
+        );
+        assert_eq!(contract_group_bits(28, 7).unwrap(), 24);
+        assert!(contract_group_bits(0, 1).is_err());
+    }
+
+    #[test]
+    fn storage_slice_nodes_round_trip() {
+        let path = vec![0xb, 0x4, 0x1];
+        for body in [
+            StorageSliceNodeBody::Slots(vec![(key(&path, 3), U256::from(2u64))]),
+            StorageSliceNodeBody::Node(vec![0xc0; 40], 0b11),
+        ] {
+            let n = StorageSliceNode {
+                path: path.clone(),
+                body,
+            };
+            assert_eq!(StorageSliceNode::decode(&n.encode().unwrap()).unwrap(), n);
+        }
+        for bad in [
+            StorageSliceNode {
+                path: path.clone(),
+                body: StorageSliceNodeBody::Slots(vec![]),
+            },
+            StorageSliceNode {
+                path: path.clone(),
+                body: StorageSliceNodeBody::Slots(vec![(key(&[0xc], 0), U256::from(1u64))]),
+            },
+            StorageSliceNode {
+                path: path.clone(),
+                body: StorageSliceNodeBody::Node(vec![], 0),
+            },
+            StorageSliceNode {
+                path: vec![16],
+                body: StorageSliceNodeBody::Node(vec![1], 0),
+            },
+        ] {
+            assert!(bad.encode().is_err(), "{bad:?}");
+        }
+    }
+}
