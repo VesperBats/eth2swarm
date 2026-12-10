@@ -49,8 +49,9 @@ pub struct Options {
     /// Directory of the chunk store and the batches (created if missing).
     #[arg(long)]
     pub data: PathBuf,
-    /// The chain ID `GET /wallet` reports. 1337 is bee-factory's, which eth2swarm's tools and
-    /// the postage rule (`.claude/agent/postage.md`) take as a node whose batches cost nothing.
+    /// The chain ID `GET /wallet` reports. 1337 is bee-factory's: eth2swarm's tools then take
+    /// Wasp for bee-factory (a default batch). The postage rule (`.claude/agent/postage.md`)
+    /// names bee-factory only; see docs/wasp.md.
     #[arg(long, default_value_t = 1337)]
     pub chain_id: u64,
     /// Flush every write to disk before answering (slower; survives a power loss).
@@ -267,8 +268,19 @@ pub async fn run(opts: Options) -> Result<()> {
     axum::serve(listener, router(app.clone()))
         .with_graceful_shutdown(shutdown())
         .await?;
-    // A write whose client went away still runs; its stamps must be in the saved counts.
+    // A write whose client went away still runs; its stamps must be in the saved counts. One
+    // that does not end within a minute leaves the store marked unclean, and the next start
+    // counts the stamps again.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     while app.writes.load(Ordering::SeqCst) > 0 {
+        if tokio::time::Instant::now() > deadline {
+            tracing::warn!(
+                "{} writes still running after a minute: stopping without saving the counts; \
+                 the next start counts them from the store",
+                app.writes.load(Ordering::SeqCst)
+            );
+            return Ok(());
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let saved = app.clone();

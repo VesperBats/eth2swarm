@@ -40,7 +40,8 @@ pub const MAX_CHUNK: usize = 32 + 65 + 8 + 4096;
 /// What [`Store::put`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Put {
-    /// The batch had not stamped this chunk before: one more chunk in its bucket.
+    /// One more chunk in the batch's bucket: the batch had not stamped this chunk before, and
+    /// its bucket had room (a full mutable bucket takes the chunk uncounted).
     pub stamped: bool,
     /// The chunk's data was written (new, or different from what the address held).
     pub written: bool,
@@ -168,18 +169,28 @@ impl Store {
             });
         }
         let counted = !stamped_before && stamp()?;
-        let written = self.append(&mut data, &idx_path, &index, address, slot, chunk, same);
-        if written.is_err() && counted {
-            unstamp();
+        let idx = match self.append(&mut data, &idx_path, &index, address, slot, chunk, same) {
+            Ok(idx) => idx,
+            // No whole entry was written: the stamp is not recorded anywhere.
+            Err(e) => {
+                if counted {
+                    unstamp();
+                }
+                return Err(e.into());
+            }
+        };
+        // The entry is in the file: a failed flush no longer takes the stamp back.
+        if self.sync {
+            idx.sync_data()?;
         }
-        written?;
         Ok(Put {
-            stamped: !stamped_before,
+            stamped: counted,
             written: same.is_none(),
         })
     }
 
-    /// Appends the chunk's record (unless `same` names one with its data) and its index entry.
+    /// Appends the chunk's record (unless `same` names one with its data) and its index entry,
+    /// returning the index file, not flushed yet.
     #[allow(clippy::too_many_arguments)]
     fn append(
         &self,
@@ -190,7 +201,7 @@ impl Store {
         slot: u16,
         chunk: &[u8],
         same: Option<u64>,
-    ) -> io::Result<()> {
+    ) -> io::Result<File> {
         let offset = match same {
             // Only the stamp is new: the entry points to the data already there.
             Some(offset) => offset,
@@ -222,10 +233,7 @@ impl Store {
         entry[40..].copy_from_slice(&slot.to_le_bytes());
         idx.seek(SeekFrom::Start(whole))?;
         idx.write_all(&entry)?;
-        if self.sync {
-            idx.sync_data()?;
-        }
-        Ok(())
+        Ok(idx)
     }
 
     /// The chunks each batch slot has stamped, per bucket, counted from the indexes (after an

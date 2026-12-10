@@ -80,9 +80,14 @@ of index each, about 8.4 GB of index at 200 million.
 - Writes append the data before the index entry. Without `--sync` the OS decides when they
   reach the disk: a process crash loses nothing that was answered, a power loss may lose the
   last writes. A torn entry at the end of an index is ignored and cut off by the next write.
-- The bucket counts live in memory and are saved on Ctrl-C or SIGTERM. After a crash or a
-  kill, the next start counts them again from the indexes (it reads all of them once, and logs
-  that it does).
+- The bucket counts live in memory and are saved on Ctrl-C or SIGTERM, once the uploads still
+  running have ended (at most a minute; past that Wasp stops without saving them). After a
+  crash, a kill or such a stop, the next start counts them again from the indexes (it reads all
+  of them once, and logs that it does).
+- Throughput, one thread, 1 million 4 KiB chunks on this machine's SSD (`wasp_store_bench`):
+  about 69,000 writes and 121,000 reads a second. Lookups scan a shard's index, so they slow
+  down as shards grow: at 200 million chunks expect a few tens of thousands a second, more
+  over parallel requests. Not measured at that scale yet.
 - Nothing is ever deleted: Wasp collects no garbage.
 
 To start over, stop Wasp and remove the directory.

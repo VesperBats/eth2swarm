@@ -100,10 +100,23 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Writes `path` through a temporary file and a rename, flushed to disk (rare writes: a
+/// purchase, a start, a shutdown).
 fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))
+    let mut f =
+        std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    f.write_all(data)
+        .and_then(|()| f.sync_all())
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))?;
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .with_context(|| format!("flushing {}", dir.display()))?;
+    }
+    Ok(())
 }
 
 fn counts_path(dir: &Path, id: &B256) -> PathBuf {
@@ -195,11 +208,13 @@ impl Batches {
                 .saturating_mul(86_400)
                 .div_ceil(this.chain.block_secs)
                 .max(this.chain.minimum_validity_blocks);
+            let room = u128::MAX - this.total_amount(this.block());
             let amount = this
                 .chain
                 .price
                 .saturating_mul(u128::from(blocks))
-                .saturating_add(1);
+                .saturating_add(1)
+                .min(room);
             let id = this
                 .buy(amount, depth, true, "wasp")
                 .map_err(|e| anyhow::anyhow!("buying the initial batch: {}", e.message))?;
@@ -423,7 +438,8 @@ impl Batches {
             fullest: 0,
         });
         // Written under the lock: two purchases never write the file at once, nor an older
-        // list over a newer one.
+        // list over a newer one. Uploads wait meanwhile (`stamp` takes this lock); purchases
+        // are rare.
         if let Err(e) = write_atomic(&self.dir.join("state.json"), &self.state(&inner, false)) {
             inner.batches.pop();
             return Err(ApiError::new(
@@ -557,11 +573,12 @@ mod tests {
     fn odd_amounts_and_settings() {
         let dir = tempdir();
         let store = Store::open(&dir, false).unwrap();
-        // Ten-second blocks and one day: the initial batch still gets the minimum validity.
+        // Blocks of 11.6 days (the chain stays at block 0 during the test) and one day: the
+        // initial batch still gets the minimum validity.
         let batches = Batches::open(
             &dir,
             Chain {
-                block_secs: 10,
+                block_secs: 1_000_000,
                 ..chain()
             },
             &store,
