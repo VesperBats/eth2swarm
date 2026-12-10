@@ -172,6 +172,28 @@ fn bytes<'a>(r: &mut Reader<'a>) -> Result<&'a [u8]> {
 /// A slot under its key (`keccak256(slot)`), with its value, never zero.
 pub type Slot = (B256, U256);
 
+/// The bytes a kind-44 chunk holds for its groups: a record less the header and the part
+/// byte. Section 0's `m` search for storage sections divides by this.
+pub const STORAGE_CHUNK_ROOM: usize = MAX_RECORD - crate::format::HEADER_LEN - 1;
+
+/// The most bytes of slot entries a bucket holds in a list (form 0). A complete bucket
+/// group in a kind-44 chunk takes 7 bytes before its entries (prefix, form, count), so
+/// `STORAGE_CHUNK_ROOM - 7`; the base's form-0 record is one byte smaller around the same
+/// entries and is held to the same limit, so "fits one record" is one rule for the base
+/// and every slice.
+pub const MAX_BUCKET_ENTRIES: usize = STORAGE_CHUNK_ROOM - 7;
+
+/// The bytes these slots take as entries: a key, a length byte and the value's bytes each.
+pub fn slot_entries_len(slots: &[Slot]) -> usize {
+    slots.iter().map(|(_, v)| 33 + v.byte_len().max(1)).sum()
+}
+
+/// Whether a bucket of these slots is written as a list (form 0), in the base and in every
+/// slice; otherwise it is split into nodes below the cut.
+pub fn storage_bucket_fits(slots: &[Slot]) -> bool {
+    slot_entries_len(slots) <= MAX_BUCKET_ENTRIES
+}
+
 /// Writes a count, then each slot as its key, a u8 length and its value big-endian with no
 /// leading zero.
 fn put_slots(buf: &mut Vec<u8>, slots: &[Slot]) -> Result<()> {
@@ -411,14 +433,18 @@ pub struct StoragePath {
 }
 
 impl StoragePath {
-    pub fn encode(&self) -> Result<Vec<u8>> {
+    /// Encodes the path record of a contract cut at `b` bits, and decodes it back with that
+    /// cut's top depth: a cut at `b` = 0 has no path record.
+    pub fn encode(&self, b: u8) -> Result<Vec<u8>> {
+        check_bucket_bits(b)?;
+        ensure!(b > 0, "state1: a storage path record for a cut at 0 bits");
         let mut buf = header(KIND_STORAGE_PATH);
         buf.extend(self.prefix.to_be_bytes());
         for h in self.groups.iter().flatten() {
             buf.extend(h.as_slice());
         }
         let rec = finish(buf)?;
-        Self::decode(&rec, self.groups.len())?;
+        Self::decode(&rec, top_depth(b))?;
         Ok(rec)
     }
 
@@ -462,6 +488,11 @@ impl StorageBucket {
         buf.extend(self.prefix.to_be_bytes());
         match &self.body {
             SBody::Slots(s) => {
+                ensure!(
+                    storage_bucket_fits(s),
+                    "state1: a storage bucket of {} bytes of slots, over {MAX_BUCKET_ENTRIES}",
+                    slot_entries_len(s)
+                );
                 buf.push(0);
                 put_slots(&mut buf, s)?;
             }
@@ -942,9 +973,10 @@ fn contracts(r: &mut Reader, place: Place) -> Result<Vec<(B256, ContractChange)>
                 ContractChange::Large { b, complete, m }
             }
             2 => {
-                let sl = slots(r, |_| true)?;
-                ensure!(!sl.is_empty(), "state1: small contract {a} with no slot");
-                ContractChange::SmallComplete(sl)
+                // No slot: a contract that lost all its storage in the slice (a large one
+                // re-cut to small, or a small one written complete). The companion never
+                // lists such a contract, but a slice must say it is now empty.
+                ContractChange::SmallComplete(slots(r, |_| true)?)
             }
             3 => ContractChange::Gone,
             4 => {
@@ -1549,21 +1581,24 @@ mod tests {
             groups: vec![[B256::repeat_byte(3); 16], [B256::ZERO; 16]],
         };
         assert_eq!(
-            StoragePath::decode(&path.encode().unwrap(), 2).unwrap(),
+            StoragePath::decode(&path.encode(6).unwrap(), 2).unwrap(),
             path
         );
-        assert!(StoragePath::decode(&path.encode().unwrap(), 3).is_err());
+        assert!(StoragePath::decode(&path.encode(6).unwrap(), 3).is_err());
+        assert!(path.encode(10).is_err(), "two groups for a cut of depth 3");
+        assert!(path.encode(4).is_err(), "two groups for a cut of depth 1");
+        assert!(path.encode(0).is_err(), "no path record at 0 bits");
         let wide = StoragePath {
             prefix: 16,
             ..path.clone()
         };
-        assert!(wide.encode().is_err(), "prefix of more than 4(D - 1) bits");
+        assert!(wide.encode(6).is_err(), "prefix of more than 4(D - 1) bits");
         assert!(
             StoragePath {
                 prefix: 0,
                 groups: vec![]
             }
-            .encode()
+            .encode(6)
             .is_err()
         );
 
@@ -1805,6 +1840,79 @@ mod tests {
     }
 
     #[test]
+    fn a_full_bucket_fits_the_base_and_a_slice_alike() {
+        // 62 entries of 65 bytes and one of 53: 4,083 bytes, the most a list holds.
+        let full = |last: U256| -> Vec<Slot> {
+            (1..=63u8)
+                .map(|i| {
+                    (
+                        B256::with_last_byte(i),
+                        if i < 63 { U256::MAX } else { last },
+                    )
+                })
+                .collect()
+        };
+        let fits = full(U256::from(1u64) << 152);
+        assert_eq!(slot_entries_len(&fits), MAX_BUCKET_ENTRIES);
+        assert!(storage_bucket_fits(&fits));
+        let base = StorageBucket {
+            prefix: 0,
+            body: SBody::Slots(fits.clone()),
+        }
+        .encode(0)
+        .unwrap();
+        let of = ChunkOf::Contract {
+            b: 0,
+            t: 0,
+            i: 0,
+            m: 1,
+        };
+        let slice = StorageChunk::Buckets(vec![StorageBucketGroup {
+            prefix: 0,
+            entry: StorageBucketEntry::Complete(fits),
+        }])
+        .encode(of)
+        .unwrap();
+        assert_eq!(slice.len(), MAX_RECORD);
+        assert_eq!(base.len() + 1, slice.len(), "the part byte");
+        // One byte more is refused in both, so a writer splits it in both.
+        let over = full(U256::from(1u64) << 160);
+        assert!(!storage_bucket_fits(&over));
+        assert!(
+            StorageBucket {
+                prefix: 0,
+                body: SBody::Slots(over.clone()),
+            }
+            .encode(0)
+            .is_err()
+        );
+        assert!(
+            StorageChunk::Buckets(vec![StorageBucketGroup {
+                prefix: 0,
+                entry: StorageBucketEntry::Complete(over),
+            }])
+            .encode(of)
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_contract_that_lost_all_its_slots_is_complete_and_empty() {
+        let a = key(&[0, 0, 0, 0, 0, 2], 1);
+        let chunk = StorageChunk::Section7(vec![Section7Group {
+            prefix: 1,
+            body: Section7Body::List(vec![(a, ContractChange::SmallComplete(vec![]))]),
+        }]);
+        let of = ChunkOf::Section7 {
+            cut: Cut::Mainnet,
+            i: 0,
+            m: 1,
+        };
+        let rec = chunk.encode(of).unwrap();
+        assert_eq!(StorageChunk::decode(&rec, of).unwrap(), chunk);
+    }
+
+    #[test]
     fn section_7_chunks_round_trip_and_stay_in_their_range() {
         let a = key(&[0, 0, 0, 0, 0, 2], 1);
         let b = key(&[0, 0, 0, 0, 0, 3], 2);
@@ -1866,7 +1974,7 @@ mod tests {
                 prefix: 2,
                 body: Section7Body::List(vec![(a, ContractChange::Gone)]),
             }]),
-            // An empty group, an empty diff, a complete form with no slot.
+            // An empty group, an empty diff.
             StorageChunk::Section7(vec![Section7Group {
                 prefix: 1,
                 body: Section7Body::List(vec![]),
@@ -1874,10 +1982,6 @@ mod tests {
             StorageChunk::Section7(vec![Section7Group {
                 prefix: 1,
                 body: Section7Body::List(vec![(a, ContractChange::SmallDiff(vec![]))]),
-            }]),
-            StorageChunk::Section7(vec![Section7Group {
-                prefix: 1,
-                body: Section7Body::List(vec![(a, ContractChange::SmallComplete(vec![]))]),
             }]),
             // A large contract's section counts: one per section 0 to D, each in range.
             StorageChunk::Section7(vec![Section7Group {
