@@ -76,10 +76,13 @@ impl Out for SinkOut {
             }
             Saved::Bee { batches } => {
                 let p = path.with_file_name("batches.json");
-                let mut all: Vec<B256> = std::fs::read(&p)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice(&b).ok())
-                    .unwrap_or_default();
+                // Only a missing file starts empty: the batches recorded are never lost.
+                let mut all: Vec<B256> = match std::fs::read(&p) {
+                    Ok(b) => serde_json::from_slice(&b)
+                        .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+                    Err(e) => return Err(e.into()),
+                };
                 crate::addr::stamps::record_batches(&mut all, batches);
                 crate::addr::io::write_atomic(&p, &serde_json::to_vec(&all)?)
             }

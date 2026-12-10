@@ -71,6 +71,8 @@ struct Chain {
     base: State,
     prefixes: BTreeSet<u32>,
     lag: u64,
+    /// How far the node's head is behind the chain's (a node that lags).
+    behind: u64,
 }
 
 impl Chain {
@@ -121,7 +123,7 @@ impl Source for Chain {
         Ok(self.tip().saturating_sub(self.lag).max(S))
     }
     fn head(&mut self) -> Result<u64> {
-        Ok(self.tip())
+        Ok(self.tip() - self.behind)
     }
     fn header(&mut self, n: u64) -> Result<Header> {
         if n == S {
@@ -235,6 +237,7 @@ fn the_follower_publishes_every_block_through_reorgs_finality_and_a_stop() {
         base,
         prefixes,
         lag: 70,
+        behind: 0,
     };
     let block = |i: u64| -> Changes {
         let mut c = vec![(ka[(i % 10) as usize], Some(account(1000 + i)))];
@@ -282,6 +285,32 @@ fn the_follower_publishes_every_block_through_reorgs_finality_and_a_stop() {
     assert!(f.state.stored.contains_key(&(7, 256)));
     assert!(!dir.join("sidecars").join("6-192").exists());
 
+    // A node that falls behind is waited for, not taken for a reorganization.
+    chain.behind = 5;
+    let before = f.tip();
+    run(&mut f, &mut chain, &mut out);
+    assert_eq!(f.tip(), before);
+    chain.behind = 0;
+
+    // A head slice on the grid of the head's highest level (S + 320 = 384, a multiple of
+    // 64), a block finalized after it, then a reorganization three blocks deep: the cover
+    // of the new blocks still finds the lower slices the head slice of 384 holds.
+    for i in 290..320 {
+        chain.push(block(i), "");
+    }
+    run(&mut f, &mut chain, &mut out);
+    assert_eq!(f.tip().0, 384);
+    assert!(f.state.stored.contains_key(&(6, 384)));
+    chain.push(block(320), "");
+    run(&mut f, &mut chain, &mut out);
+    assert_eq!(f.copy.block().0, 385 - 70);
+    chain.blocks.truncate(318);
+    for (i, k) in ka.iter().take(3).enumerate() {
+        chain.push(vec![(*k, Some(account(9500 + i as u64)))], "deep");
+    }
+    run(&mut f, &mut chain, &mut out);
+    assert_eq!(f.tip(), (385, chain.blocks[320].0.hash));
+
     let keys: Vec<B256> = ka
         .iter()
         .chain(&kb)
@@ -298,6 +327,9 @@ fn the_follower_publishes_every_block_through_reorgs_finality_and_a_stop() {
         S + 220,
         S + 250,
         S + 290,
+        S + 319,
+        S + 320,
+        S + 321,
     ] {
         check(&out, &chain, n, &keys);
     }

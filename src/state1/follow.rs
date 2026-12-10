@@ -209,6 +209,10 @@ impl<C: WorkCopy> Follower<C> {
         if f.state.merged < n {
             f.merge(out)?;
         }
+        // The head is built again from the source; slices of a fork it may have dropped
+        // while stopped are not kept. (Kept versions stay: a block that comes back gets the
+        // same bytes.)
+        f.state.stored.retain(|(_, last), _| *last <= n);
         // Head versions above the copy are written again from the source; the kept bytes
         // stand for those that come back the same.
         if let Some((slot, r)) = &f.state.ready {
@@ -256,9 +260,19 @@ impl<C: WorkCopy> Follower<C> {
         }
         let head = src.head()?;
         let (tip, tip_hash) = self.tip();
-        if tip > copy_n && (head < tip || src.header(tip)?.hash != tip_hash) {
-            self.drop_tip()?;
-            return Ok(true);
+        if tip > copy_n {
+            // A reorganization shows in the hashes: at the tip, or, when the source's head
+            // is below the tip, at its head. A node that is only behind is waited for.
+            let probe = head.min(tip);
+            let ours = if probe == tip {
+                tip_hash
+            } else {
+                self.head[(probe - copy_n - 1) as usize].hash
+            };
+            if probe > copy_n && src.header(probe)?.hash != ours {
+                self.drop_tip()?;
+                return Ok(true);
+            }
         }
         if head <= tip {
             return Ok(false);
@@ -453,8 +467,15 @@ impl<C: WorkCopy> Follower<C> {
                 .insert((level, n), StoredSlice { hash, m });
             level += 1;
         }
-        // What a stored slice above holds is no longer a cover's, nor its sidecar.
-        let tops: Vec<(u8, u64)> = self.state.stored.keys().copied().collect();
+        // What a final slice above holds is no longer a cover's, nor its sidecar. A head
+        // slice prunes nothing: a reorganization can still drop it.
+        let tops: Vec<(u8, u64)> = self
+            .state
+            .stored
+            .keys()
+            .copied()
+            .filter(|(_, last)| *last <= n)
+            .collect();
         self.state.stored.retain(|(l, last), _| {
             !tops
                 .iter()

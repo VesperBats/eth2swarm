@@ -374,7 +374,8 @@ pub async fn replay(store: &Store, erigon: DynProvider, to: u64, hours: f64) -> 
     if from > to {
         return Ok(true);
     }
-    let mut parent: Option<B256> = None;
+    // The first block must be the child of the database's.
+    let mut parent: Option<B256> = store.at()?.map(|(_, h)| h);
     let (start, mut report) = (Instant::now(), Instant::now());
     let mut blocks = futures::stream::iter(from..=to)
         .map(|n| {

@@ -1025,6 +1025,12 @@ async fn main() -> Result<()> {
                 );
                 return Ok(());
             }
+            anyhow::ensure!(
+                store.block()? == Some(to),
+                "the storage in {} is at block {:?}, not {to}",
+                db.display(),
+                store.block()?
+            );
             let n = state1::storage_replay::check(&store, &check, state_root)?;
             println!(
                 "the storage of block {to} is in {}: {n} contracts, every root checked",
