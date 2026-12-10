@@ -53,6 +53,7 @@ struct Cli {
 
     /// A token sent as `Authorization: Bearer <token>` to the Bee API: what a Wasp node started
     /// with `--write-token` asks of uploads (docs/wasp.md). It goes to whatever node --bee names.
+    /// A blank one is ignored with a warning.
     #[arg(
         long,
         global = true,

@@ -238,10 +238,17 @@ struct App {
 struct Disk {
     path: PathBuf,
     min_free_percent: f64,
-    /// When it was last checked, whether writes were allowed then, and whether the disk was
-    /// last measured below the floor (a failed check keeps the earlier measurement). Each
-    /// change is logged once.
-    last: std::sync::Mutex<Option<(std::time::Instant, bool, bool)>>,
+    /// When it was last checked, and what it found then.
+    last: std::sync::Mutex<Option<(std::time::Instant, Space)>>,
+}
+
+/// What a free-space check found.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Space {
+    Enough,
+    Low,
+    /// The free space could not be read; writes are refused until it can.
+    Unknown,
 }
 
 impl Disk {
@@ -253,44 +260,46 @@ impl Disk {
         }
     }
 
-    fn writable(&self) -> bool {
+    /// Checks at most once a second, and logs each change of what it finds.
+    fn space(&self) -> Space {
         if self.min_free_percent <= 0.0 {
-            return true;
+            return Space::Enough;
         }
         let mut last = self.last.lock().unwrap();
-        if let Some((at, ok, _)) = *last
+        if let Some((at, space)) = *last
             && at.elapsed() < Duration::from_secs(1)
         {
-            return ok;
+            return space;
         }
-        let was_ok = last.is_none_or(|(_, ok, _)| ok);
-        let was_low = last.is_some_and(|(_, _, low)| low);
-        // An error keeps the last low/not-low state, so that it neither repeats nor hides the
-        // warning.
-        let mut low = was_low;
-        let ok = match free_percent(&self.path) {
-            Ok(free) => {
-                low = free < self.min_free_percent;
-                if low && !was_low {
+        let was = last.map_or(Space::Enough, |(_, space)| space);
+        let space = match free_percent(&self.path) {
+            Ok(free) if free < self.min_free_percent => {
+                if was != Space::Low {
                     tracing::warn!(
-                        "{:.1}% of the disk is free, below --min-free-percent {}: refusing writes",
-                        free,
+                        "{free:.1}% of the disk is free, below --min-free-percent {}: refusing writes",
                         self.min_free_percent
                     );
-                } else if !low && !was_ok {
+                }
+                Space::Low
+            }
+            Ok(free) => {
+                if was != Space::Enough {
                     tracing::info!("{free:.1}% of the disk is free: taking writes again");
                 }
-                free >= self.min_free_percent
+                Space::Enough
             }
             Err(e) => {
-                if was_ok {
-                    tracing::error!("reading the free space of {}: {e}", self.path.display());
+                if was != Space::Unknown {
+                    tracing::error!(
+                        "reading the free space of {}: {e}; refusing writes",
+                        self.path.display()
+                    );
                 }
-                false
+                Space::Unknown
             }
         };
-        *last = Some((std::time::Instant::now(), ok, low));
-        ok
+        *last = Some((std::time::Instant::now(), space));
+        space
     }
 }
 
@@ -588,18 +597,28 @@ async fn guard_writes(State(app): State<Shared>, req: Request, next: Next) -> Re
         }
     }
     let disk = app.clone();
-    let writable = tokio::task::spawn_blocking(move || disk.disk.writable())
+    let space = tokio::task::spawn_blocking(move || disk.disk.space())
         .await
-        .unwrap_or(false);
-    if !writable {
-        return ApiError::new(
-            StatusCode::INSUFFICIENT_STORAGE,
-            format!(
-                "wasp: less than {}% of the disk is free",
-                app.disk.min_free_percent
-            ),
-        )
-        .into_response();
+        .unwrap_or(Space::Unknown);
+    match space {
+        Space::Enough => {}
+        Space::Low => {
+            return ApiError::new(
+                StatusCode::INSUFFICIENT_STORAGE,
+                format!(
+                    "wasp: less than {}% of the disk is free",
+                    app.disk.min_free_percent
+                ),
+            )
+            .into_response();
+        }
+        Space::Unknown => {
+            return ApiError::new(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "wasp: cannot read the free disk space",
+            )
+            .into_response();
+        }
     }
     next.run(req).await
 }

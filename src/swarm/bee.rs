@@ -149,8 +149,10 @@ impl Bee {
     /// Surrounding whitespace is dropped, as Wasp does with its `--write-token`; a blank token
     /// counts as none.
     pub fn with_token(mut self, token: Option<&str>) -> Result<Self> {
-        if let Some(t) = token.map(str::trim).filter(|t| !t.is_empty()) {
-            self.http = http_client(Some(t))?;
+        match token.map(str::trim) {
+            Some("") => tracing::warn!("the Bee token is blank: sending none"),
+            Some(t) => self.http = http_client(Some(t))?,
+            None => {}
         }
         Ok(self)
     }
