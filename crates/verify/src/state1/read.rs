@@ -44,7 +44,7 @@ impl std::fmt::Display for RootMismatch {
 }
 
 /// Checks a rebuilt root (or the failure to rebuild one) against the state root.
-fn check_root(rebuilt: Result<B256>, state_root: B256) -> Result<()> {
+pub(crate) fn check_root(rebuilt: Result<B256>, state_root: B256) -> Result<()> {
     match rebuilt {
         Ok(r) if r == state_root => Ok(()),
         Ok(r) => Err(RootMismatch {
@@ -213,7 +213,7 @@ impl Base {
                 }
             }
         }
-        check_root(self.upward(k, t, &path, tops), state_root)?;
+        check_root(upward(&self.crown, k, t, path.groups, tops), state_root)?;
         Ok(match bucket.body {
             Body::Leaves(accounts) => lookup(&accounts, key),
             Body::Nodes(nodes) => {
@@ -224,34 +224,6 @@ impl Base {
                     self.walk(k, &k[..6], node, fetch, false)?
                 }
             }
-        })
-    }
-
-    /// The root rebuilt from a bucket's two top references up through the path record's four
-    /// groups and the crown, substituting at every level.
-    fn upward(&self, k: &[u8; 64], t: usize, path: &PathRec, tops: [B256; 2]) -> Result<B256> {
-        let mut groups = path.groups;
-        groups[3][2 * t] = tops[0];
-        groups[3][2 * t + 1] = tops[1];
-        // groups[l] holds the children of the node at depth l + 2, indexed by nibble l + 2.
-        for level in (0..3).rev() {
-            groups[level][k[level + 2] as usize] = group_ref(&groups[level + 1])?;
-        }
-        let depth2 = group_ref(&groups[0])?;
-        // Through the crown: 256 depth-2 references, 16 per depth-1 nibble.
-        let mut refs = self.crown.clone();
-        ensure!(
-            refs.len() == 256,
-            "state1: a crown of {} references",
-            refs.len()
-        );
-        refs[16 * k[0] as usize + k[1] as usize] = depth2;
-        let depth1: Vec<B256> = (0..16)
-            .map(|n| group_ref(refs[16 * n..16 * n + 16].try_into()?))
-            .collect::<Result<_>>()?;
-        Ok(match group_ref(depth1.as_slice().try_into()?)? {
-            h if h == B256::ZERO => EMPTY_ROOT,
-            h => h,
         })
     }
 
@@ -349,13 +321,45 @@ impl Base {
     }
 }
 
+/// The root rebuilt from a bucket's two top references up through the four groups on its
+/// path (`groups[l]` the children of the node at depth `l + 2`) and the crown's 256 depth-2
+/// references, substituting at every level.
+pub(crate) fn upward(
+    crown: &[B256],
+    k: &[u8; 64],
+    t: usize,
+    mut groups: [[B256; 16]; 4],
+    tops: [B256; 2],
+) -> Result<B256> {
+    groups[3][2 * t] = tops[0];
+    groups[3][2 * t + 1] = tops[1];
+    for level in (0..3).rev() {
+        groups[level][k[level + 2] as usize] = group_ref(&groups[level + 1])?;
+    }
+    let depth2 = group_ref(&groups[0])?;
+    ensure!(
+        crown.len() == 256,
+        "state1: a crown of {} references",
+        crown.len()
+    );
+    let mut refs = crown.to_vec();
+    refs[16 * k[0] as usize + k[1] as usize] = depth2;
+    let depth1: Vec<B256> = (0..16)
+        .map(|n| group_ref(refs[16 * n..16 * n + 16].try_into()?))
+        .collect::<Result<_>>()?;
+    Ok(match group_ref(depth1.as_slice().try_into()?)? {
+        h if h == B256::ZERO => EMPTY_ROOT,
+        h => h,
+    })
+}
+
 /// The stored reference of the node at `depth` that holds `accounts`.
-fn rebuilt(accounts: &[(B256, Account)], depth: usize) -> Result<B256> {
+pub(crate) fn rebuilt(accounts: &[(B256, Account)], depth: usize) -> Result<B256> {
     stored(accounts, depth)
 }
 
 /// The root a stored reference stands for: zero is the empty trie.
-fn root_of(stored: B256) -> B256 {
+pub(crate) fn root_of(stored: B256) -> B256 {
     if stored == B256::ZERO {
         EMPTY_ROOT
     } else {
@@ -364,11 +368,11 @@ fn root_of(stored: B256) -> B256 {
 }
 
 /// The key whose nibbles are `k`.
-fn pack(k: &[u8; 64]) -> B256 {
+pub(crate) fn pack(k: &[u8; 64]) -> B256 {
     B256::new(std::array::from_fn(|i| (k[2 * i] << 4) | k[2 * i + 1]))
 }
 
-fn lookup(accounts: &[(B256, Account)], key: &B256) -> Option<Account> {
+pub(crate) fn lookup(accounts: &[(B256, Account)], key: &B256) -> Option<Account> {
     accounts
         .binary_search_by(|(k, _)| k.cmp(key))
         .ok()

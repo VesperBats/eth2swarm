@@ -51,7 +51,7 @@ part in PR 106 (2026-12-06), is the **base of the account trie** at one block:
 | Reader: an account or its absence, proved against the state root | **built** | `ethswarm state-get account`, the step API `state1::step`, the wasm module and the explorer app |
 | End-to-end test on bee-factory (flat cut only) | **built** | `scripts/e2e-bee-factory.sh` |
 | On mainnet | **nibble 0 only**, block 26,573,507 (2026-12-06/07) | [mainnet-run.md](mainnet-run.md) |
-| Slices, the mountain range, a version every block | **planned**; designed in [state1-versions.md](state1-versions.md), keyed by state root | — |
+| Slices, the mountain range, a version every block | **formats and reader built** (2026-12-10), the publisher planned; [state1-versions.md](state1-versions.md), *As built*, keyed by state root | `crates/verify/src/state1/versions.rs`, `slice.rs`, `vread.rs` |
 | Storage tries and contract code | **planned**; not specified | — |
 | Publisher that follows the chain (BALs or change sets), reorgs, handover | **planned** | — |
 | Reads at the head through BALs | **planned** | — |

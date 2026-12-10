@@ -60,8 +60,8 @@ was given.
 
 Record kinds 11 to 15 and 27 to 29 belong to blocks1 (the byte after `"E2S" ‖ 0x01` is shared by
 every dataset: block store 1–3, addr1 4–6 and 7–8 for its tip index, tx1 9–10, `lc1` 16–20,
-state1 21–26, `lc1`'s postage record 31 and its fill record 34 (docs/lc1-postage.md), and the
-designed state1-versions 30 and logs1 32–33).
+state1 21–26, `lc1`'s postage record 31 and fill record 34 (docs/lc1-postage.md), state1-versions 30
+and 35–37, and the designed logs1 32–33).
 
 Like addr1's, the identifiers are not namespaced by an anchor or a start block: one owner key
 publishes one blocks1 dataset per chain. A new dataset takes a new key.
