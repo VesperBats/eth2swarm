@@ -21,10 +21,12 @@ note lists those gaps, dataset by dataset, and the ways they could be closed.
 - **The clock.** The device's clock picks the current slot and sync-committee period
   (`clock` in `crates/wasm/js/lc1.mjs`), and the same clock measures the anchor's age and
   that of a light-client state kept in the browser against the weak-subjectivity bound
-  (`sync()` in that file). A clock that is ahead only makes the light client wait or
-  refuse. One that is behind shows an older finalized block as the newest, with ages
-  counted from it, and no longer bounds the anchor's age: a stale anchor then passes as
-  fresh, which is the assumption listed under *Old committees* for Gnosis below.
+  (`sync()` in that file); for Gnosis it also picks the postage proofs' interval. A clock
+  that is ahead only makes the light client wait or refuse. One that is behind by some
+  time shows an older finalized block and older funding figures as the newest, with ages
+  shown shorter than they are, and widens the bound by that time, on Ethereum's light
+  client as on Gnosis's: an anchor or kept state that old passes as fresh, trusting old
+  sync committees as *Old committees* below does for Gnosis by design.
 - **Availability.** Swarm keeps data only while its postage batches are paid. A publisher
   can stop, or withhold its newest records. The explorer then shows less, never something
   wrong, and says so: "the publisher is behind, or finality has stalled".
@@ -115,7 +117,7 @@ Verified: an account, and an account's absence, against the block's state root
 that the key is not in the trie.
 
 Not current: the explorer reads one base, at a fixed block that does not follow the
-chain, so a balance is as of that block, days behind the head, and the page names the
+chain, so a balance is as of that block, behind the head by as long as the base is old, and the page names the
 block. When newer versions are read ([state1-versions.md](state1-versions.md)), whether
 one was withheld will not be provable: an older one would be shown, labelled with its
 block.
