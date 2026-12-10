@@ -232,7 +232,9 @@ pub fn check_deleted(address: &str, pre: &Value) -> Result<()> {
             let c = word(v)?;
             c != B256::ZERO && c != ethswarm_verify::state1::account::EMPTY_CODE
         }
-    };
+    } || pre["code"]
+        .as_str()
+        .is_some_and(|c| !c.is_empty() && c != "0x");
     let slots = pre["storage"].as_object().is_some_and(|m| !m.is_empty());
     ensure!(
         nonce == 0 && !code && !slots,

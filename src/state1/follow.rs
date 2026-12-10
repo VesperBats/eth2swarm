@@ -229,7 +229,16 @@ impl<C: WorkCopy> Follower<C> {
         f.state.stored.retain(|(_, last), _| *last <= n);
         // Head versions above the copy are written again from the source; the kept bytes
         // stand for those that come back the same.
+        // The saved ready record again, after its version: a stop between the save and
+        // the version's upload left the version unsent.
         if let Some((slot, r)) = &f.state.ready {
+            let ready = Ready::decode(r)?;
+            if let Some(v) = f.state.versions.get(&(ready.block, ready.state_root)) {
+                out.put_record(
+                    versions::id::version(f.copy.chain(), &ready.state_root),
+                    v.clone(),
+                )?;
+            }
             out.put_record(versions::id::ready(f.copy.chain(), *slot), r.clone())?;
         }
         Ok(f)
@@ -377,9 +386,12 @@ impl<C: WorkCopy> Follower<C> {
             None => match self.version_bytes(n)? {
                 Some(b) => b,
                 None => {
-                    // More slices than a version names: held until a merge is stored
-                    // (*Design*, A pending merge); no ready record names the block.
-                    tracing::warn!("state1 follow: block {n}'s version waits for a merge");
+                    // More slices than a version names (not reached while merges keep
+                    // up: a cover takes at most two slices a level): the block gets no
+                    // version, and no ready record names it.
+                    tracing::warn!(
+                        "state1 follow: block {n} has no version, its cover is too long"
+                    );
                     return self.save();
                 }
             },
@@ -489,13 +501,16 @@ impl<C: WorkCopy> Follower<C> {
                     .stored
                     .insert((level, n), StoredSlice { hash, m });
             }
-            sidecar::write_merged(
-                &side_path(&self.dir, level, n),
-                &older,
-                &newer,
-                &self.copy,
-                &self.copy,
-            )?;
+            // The top level has no merge above it, so no sidecar.
+            if level < versions::MAX_LEVEL {
+                sidecar::write_merged(
+                    &side_path(&self.dir, level, n),
+                    &older,
+                    &newer,
+                    &self.copy,
+                    &self.copy,
+                )?;
+            }
             level += 1;
         }
         // What a final slice above holds is no longer a cover's, nor its sidecar. A head

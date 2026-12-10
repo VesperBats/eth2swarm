@@ -1039,7 +1039,7 @@ async fn main() -> Result<()> {
             }
             // The check is one pass over every root and the dump: about an hour; it is
             // left to the next run when less is left of this one.
-            if left(start) < 1.5 {
+            if left(start) < 1.5f64.min(hours) {
                 println!("stopped before the root check; run again to go on");
                 return Ok(());
             }
@@ -1207,9 +1207,12 @@ async fn main() -> Result<()> {
                 .erased();
             let rt = tokio::runtime::Handle::current();
             let store = state1::storage::Store::open(&storage, cache_mib << 20)?;
+            // Checked at the copy's base: the follower moves the storage on from there
+            // itself, and a check at another block says nothing of this one.
+            let base = state1::follow::WorkCopy::base(&copy);
             anyhow::ensure!(
-                store.meta("checked")?.is_some(),
-                "the storage in {} has not passed state1-storage's root check",
+                store.meta("checked")? == Some(base),
+                "the storage in {} has not passed state1-storage's root check at block {base}",
                 storage.display()
             );
             let (copy_n, copy_hash) = state1::follow::WorkCopy::block(&copy);

@@ -165,8 +165,8 @@ resumes from its work directory.
   tip; a node that is behind is waited for. The highest slice of levels 0 to 6 that ends at
   a head block is built from the diffs (a lower one lies inside it, and no cover reaches
   it); then the crown, the version record and, at a new beacon slot, the ready record. A
-  cover longer than a version holds (64 slices) holds the version, and the ready record,
-  until a merge is stored.
+  block whose cover is longer than a version holds (64 slices; not reached while merges
+  keep up) gets no version and no ready record, with a warning.
 - **Finality**: the oldest head block is written into the copy, its diff kept in a window
   of the last 64; the highest slice of level 7 and up that ends at the copy's block is
   merged when the copy reaches it, from the sidecars of its two halves (the buckets and
