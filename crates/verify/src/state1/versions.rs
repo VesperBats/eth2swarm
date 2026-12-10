@@ -1,0 +1,694 @@
+//! state1 versions: the records of a dataset that follows the chain (docs/state1-versions.md,
+//! *As built*). A version is the state at one block, found by its state root: the version
+//! record names the base and the cover, the slices that hold what changed since the base.
+//! This module holds the identifiers and the byte formats; [`super::vread`] reads an account
+//! at a version and [`super::slice`] builds slices.
+
+use super::account::Account;
+use super::records::{Cut, MAX_RECORD};
+use crate::format::{Reader, header};
+use alloy_primitives::{B256, keccak256};
+use anyhow::{Result, bail, ensure};
+
+/// `ReadyRecord`: the newest block whose version is stored, written each slot.
+pub const KIND_READY: u8 = 30;
+/// `VersionRecord`, found by the state root. (state1-versions.md named it 28, which blocks1
+/// had already taken.)
+pub const KIND_VERSION: u8 = 34;
+/// A chunk of one section of a slice.
+pub const KIND_SLICE: u8 = 35;
+/// A record below the cut of a slice: a node, or the accounts below a path.
+pub const KIND_SLICE_NODE: u8 = 36;
+
+/// The most entries a cover has.
+pub const MAX_COVER: usize = 64;
+/// The highest slice level: a slice of 2^20 blocks.
+pub const MAX_LEVEL: u8 = 20;
+
+/// The sections of an account-trie slice: 0 holds account leaf entries by bucket, `t` from
+/// 3 to 6 the changed children at depth `t` grouped by their parent at depth `t − 1`.
+pub const SECTIONS: [u8; 5] = [0, 3, 4, 5, 6];
+
+/// The bits of a section's group key: the bucket prefix (23, or 0 in the flat cut) for
+/// section 0, the parent's position for the others. `None`: the flat cut has no such
+/// section.
+pub fn group_bits(cut: Cut, section: u8) -> Option<u32> {
+    match (cut, section) {
+        (Cut::Mainnet, 0) => Some(23),
+        (Cut::Mainnet, t @ 3..=6) => Some(4 * (t as u32 - 1)),
+        (Cut::Flat, 0) => Some(0),
+        _ => None,
+    }
+}
+
+/// The chunk of a section cut into `m` ranges that holds group key `g`.
+pub fn chunk_of(g: u32, m: u32, bits: u32) -> u32 {
+    ((g as u64 * m as u64) >> bits) as u32
+}
+
+/// Identifiers, as in docs/state1-versions.md, *Identifiers*.
+pub mod id {
+    use super::*;
+
+    fn named(s: String) -> B256 {
+        keccak256(s.as_bytes())
+    }
+
+    pub fn version(chain: u64, root: &B256) -> B256 {
+        named(format!("eth:{chain}:state1:version:{root:#x}"))
+    }
+
+    pub fn crown(chain: u64, root: &B256, part: u8) -> B256 {
+        named(format!("eth:{chain}:state1:crown:{root:#x}:{part}"))
+    }
+
+    pub fn ready(chain: u64, slot: u64) -> B256 {
+        named(format!("eth:{chain}:state1:ready:{slot}"))
+    }
+
+    /// Chunk `i` of section `t` of the level-`k` slice whose last block has hash `h`.
+    pub fn slice(chain: u64, k: u8, h: &B256, t: u8, i: u32) -> B256 {
+        named(format!("eth:{chain}:state1:slice:{k}:{h:#x}:{t}:{i}"))
+    }
+
+    /// The record below the cut at nibble path `p`, of a bucket in section 0's chunk `i`.
+    pub fn slice_node(chain: u64, k: u8, h: &B256, i: u32, p: &[u8]) -> Result<B256> {
+        ensure!(p.len() <= 64, "state1: node path of {}", p.len());
+        let hex = p
+            .iter()
+            .map(|n| {
+                char::from_digit(*n as u32, 16)
+                    .ok_or_else(|| anyhow::anyhow!("state1: node path not nibbles"))
+            })
+            .collect::<Result<String>>()?;
+        Ok(named(format!(
+            "eth:{chain}:state1:slice:{k}:{h:#x}:0:{i}:{hex}"
+        )))
+    }
+}
+
+fn reader(buf: &[u8], kind: u8) -> Result<Reader<'_>> {
+    ensure!(
+        buf.len() <= MAX_RECORD,
+        "state1: record of {} bytes",
+        buf.len()
+    );
+    Reader::new(buf, kind)
+}
+
+fn finish(buf: Vec<u8>) -> Result<Vec<u8>> {
+    ensure!(
+        buf.len() <= MAX_RECORD,
+        "state1: record of {} bytes",
+        buf.len()
+    );
+    Ok(buf)
+}
+
+fn end(r: &Reader) -> Result<()> {
+    ensure!(r.0.is_empty(), "state1: trailing bytes in a record");
+    Ok(())
+}
+
+fn put_bytes(buf: &mut Vec<u8>, b: &[u8]) -> Result<()> {
+    buf.extend(u16::try_from(b.len())?.to_be_bytes());
+    buf.extend(b);
+    Ok(())
+}
+
+/// One slice of a cover: the `2^level` blocks that end at `last`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverEntry {
+    pub level: u8,
+    pub last: u64,
+    pub hash: B256,
+    /// The number of chunks of each section, in the order of [`SECTIONS`]. Zero for a
+    /// section the cut does not have.
+    pub m: [u32; 5],
+}
+
+impl CoverEntry {
+    /// The first block the slice holds.
+    pub fn first(&self) -> u64 {
+        self.last + 1 - (1u64 << self.level)
+    }
+}
+
+/// `VersionRecord`: the base and the cover of one state root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    /// `S`, the base block.
+    pub generation_start: u64,
+    pub generation_bits: u8,
+    pub cut: Cut,
+    /// Newest first.
+    pub cover: Vec<CoverEntry>,
+}
+
+impl Version {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let (b, c, p) = self.cut.depths();
+        let mut buf = header(KIND_VERSION);
+        buf.extend(self.generation_start.to_be_bytes());
+        buf.extend([self.generation_bits, b, c, p]);
+        buf.push(u8::try_from(self.cover.len())?);
+        for e in &self.cover {
+            buf.push(e.level);
+            buf.extend(e.last.to_be_bytes());
+            buf.extend(e.hash.as_slice());
+            for m in e.m {
+                buf.extend(m.to_be_bytes());
+            }
+        }
+        let rec = finish(buf)?;
+        Self::decode(&rec)?;
+        Ok(rec)
+    }
+
+    /// Decodes a version record and checks its cover (docs/state1-versions.md,
+    /// *`VersionRecord`*): at most [`MAX_COVER`] entries, newest first, each of a level of at
+    /// most [`MAX_LEVEL`] and ending on a multiple of `2^level`, each starting where the one
+    /// after it ends, the oldest starting right after the base block; the number of chunks of
+    /// every section the cut has between 1 and its groups, zero for the others.
+    pub fn decode(buf: &[u8]) -> Result<Self> {
+        let mut r = reader(buf, KIND_VERSION)?;
+        let generation_start = r.u64()?;
+        let generation_bits = r.u8()?;
+        let cut = Cut::from_depths((r.u8()?, r.u8()?, r.u8()?))?;
+        ensure!(
+            generation_bits <= MAX_LEVEL,
+            "state1: generation bits {generation_bits}"
+        );
+        let count = r.u8()? as usize;
+        ensure!(count <= MAX_COVER, "state1: a cover of {count} slices");
+        let mut cover = Vec::with_capacity(count);
+        for _ in 0..count {
+            let level = r.u8()?;
+            let last = r.u64()?;
+            let hash = r.hash()?;
+            let mut m = [0u32; 5];
+            for x in &mut m {
+                *x = r.u32()?;
+            }
+            ensure!(level <= MAX_LEVEL, "state1: slice level {level}");
+            ensure!(
+                last.is_multiple_of(1u64 << level) && last >= 1u64 << level,
+                "state1: a level-{level} slice ending at block {last}"
+            );
+            for (t, x) in SECTIONS.iter().zip(m) {
+                match group_bits(cut, *t) {
+                    Some(bits) => ensure!(
+                        x >= 1 && x as u64 <= 1u64 << bits,
+                        "state1: section {t} in {x} chunks"
+                    ),
+                    None => ensure!(x == 0, "state1: section {t} the cut does not have"),
+                }
+            }
+            cover.push(CoverEntry {
+                level,
+                last,
+                hash,
+                m,
+            });
+        }
+        end(&r)?;
+        let mut start = generation_start;
+        for e in cover.iter().rev() {
+            ensure!(
+                e.first() == start + 1,
+                "state1: the cover leaves a gap or overlaps at block {start}"
+            );
+            start = e.last;
+        }
+        Ok(Self {
+            generation_start,
+            generation_bits,
+            cut,
+            cover,
+        })
+    }
+
+    /// The last block the cover reaches, `M`: the base block for an empty cover.
+    pub fn reaches(&self) -> u64 {
+        self.cover.first().map_or(self.generation_start, |e| e.last)
+    }
+}
+
+/// `ReadyRecord`: the newest block whose version, crown and slices are stored, every version
+/// from the base up to it included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ready {
+    pub block: u64,
+    pub block_hash: B256,
+    pub state_root: B256,
+}
+
+impl Ready {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let mut buf = header(KIND_READY);
+        buf.extend(self.block.to_be_bytes());
+        buf.extend(self.block_hash.as_slice());
+        buf.extend(self.state_root.as_slice());
+        finish(buf)
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self> {
+        let mut r = reader(buf, KIND_READY)?;
+        let rec = Self {
+            block: r.u64()?,
+            block_hash: r.hash()?,
+            state_root: r.hash()?,
+        };
+        end(&r)?;
+        Ok(rec)
+    }
+}
+
+/// What a slice holds for one bucket (section 0).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BucketEntry {
+    /// Form 0: the accounts that changed, `None` for one removed; the bucket's accounts
+    /// before the slice are a list (they fit one record).
+    Diff(Vec<(B256, Option<Account>)>),
+    /// Form 2: every account of the bucket at the slice's last block.
+    Complete(Vec<(B256, Account)>),
+    /// Form 1: the bucket's top nodes at the slice's last block (two in the mainnet cut,
+    /// the root in the flat cut; empty for an empty slot), each with the mask of its
+    /// children that have a record below the cut in this slice.
+    Nodes(Vec<(Vec<u8>, u16)>),
+}
+
+/// A group of section 0: one bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BucketGroup {
+    pub prefix: u32,
+    pub entry: BucketEntry,
+}
+
+/// A group of a hash section: the changed children of one node, as `(nibble, reference)`,
+/// a reference of zero for a child that is now empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HashGroup {
+    pub parent: u32,
+    pub children: Vec<(u8, B256)>,
+}
+
+/// The groups of one chunk of a section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Chunk {
+    Buckets(Vec<BucketGroup>),
+    Hashes(Vec<HashGroup>),
+}
+
+fn put_account(buf: &mut Vec<u8>, key: &B256, a: Option<&Account>) -> Result<()> {
+    buf.extend(key.as_slice());
+    match a {
+        Some(a) => {
+            let slim = a.slim_rlp();
+            buf.push(u8::try_from(slim.len())?);
+            buf.extend(slim);
+        }
+        None => buf.push(0),
+    }
+    Ok(())
+}
+
+/// The bytes a bucket group takes in a chunk. A chunk holding nothing but a complete group is
+/// exactly as large as the base's leaf-form bucket record of the same accounts, so a bucket
+/// fits a slice chunk alone exactly when it fits a base record.
+pub fn bucket_group_bytes(g: &BucketGroup) -> Result<Vec<u8>> {
+    let mut buf = g.prefix.to_be_bytes().to_vec();
+    match &g.entry {
+        BucketEntry::Diff(changes) => {
+            ensure!(!changes.is_empty(), "state1: an empty bucket diff");
+            buf.push(0);
+            buf.extend(u16::try_from(changes.len())?.to_be_bytes());
+            for (k, a) in changes {
+                put_account(&mut buf, k, a.as_ref())?;
+            }
+        }
+        BucketEntry::Complete(accounts) => {
+            buf.push(2);
+            buf.extend(u16::try_from(accounts.len())?.to_be_bytes());
+            for (k, a) in accounts {
+                put_account(&mut buf, k, Some(a))?;
+            }
+        }
+        BucketEntry::Nodes(tops) => {
+            buf.push(1);
+            for (node, mask) in tops {
+                put_bytes(&mut buf, node)?;
+                buf.extend(mask.to_be_bytes());
+            }
+        }
+    }
+    Ok(buf)
+}
+
+/// The bytes a hash group takes in a chunk.
+pub fn hash_group_bytes(g: &HashGroup) -> Result<Vec<u8>> {
+    ensure!(!g.children.is_empty(), "state1: an empty hash group");
+    let mut mask = 0u16;
+    for w in g.children.windows(2) {
+        ensure!(w[0].0 < w[1].0, "state1: hash group children out of order");
+    }
+    for (n, _) in &g.children {
+        ensure!(*n < 16, "state1: child nibble {n}");
+        mask |= 1 << n;
+    }
+    let mut buf = g.parent.to_be_bytes().to_vec();
+    buf.extend(mask.to_be_bytes());
+    for (_, h) in &g.children {
+        buf.extend(h.as_slice());
+    }
+    Ok(buf)
+}
+
+/// A chunk's record from its groups' bytes, in group order.
+pub fn chunk_record(groups: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let mut buf = header(KIND_SLICE);
+    for g in groups {
+        buf.extend(g);
+    }
+    finish(buf)
+}
+
+/// The size of a chunk's record holding groups of these sizes.
+pub fn chunk_size(group_sizes: impl IntoIterator<Item = usize>) -> usize {
+    crate::format::HEADER_LEN + group_sizes.into_iter().sum::<usize>()
+}
+
+/// Whether `key` lies in the 23-bit bucket `prefix` (or anywhere, in the flat cut).
+fn in_bucket(cut: Cut, key: &B256, prefix: u32) -> bool {
+    cut == Cut::Flat || super::records::in_bucket(key, prefix)
+}
+
+fn top_nodes(cut: Cut) -> usize {
+    match cut {
+        Cut::Mainnet => 2,
+        Cut::Flat => 1,
+    }
+}
+
+impl Chunk {
+    /// Decodes chunk `i` of section `t` of a slice whose section has `m` chunks, refusing a
+    /// group outside the chunk's range or out of order, and every form error.
+    pub fn decode(buf: &[u8], cut: Cut, t: u8, i: u32, m: u32) -> Result<Self> {
+        let bits =
+            group_bits(cut, t).ok_or_else(|| anyhow::anyhow!("state1: section {t} in this cut"))?;
+        let mut r = reader(buf, KIND_SLICE)?;
+        let mut last: Option<u32> = None;
+        let mut key = |r: &mut Reader| -> Result<u32> {
+            let g = r.u32()?;
+            ensure!(
+                (g as u64) < 1u64 << bits,
+                "state1: group key {g} of {bits} bits"
+            );
+            ensure!(
+                chunk_of(g, m, bits) == i,
+                "state1: group {g} outside chunk {i} of {m}"
+            );
+            ensure!(
+                last.is_none_or(|l| l < g),
+                "state1: groups out of order in a slice chunk"
+            );
+            last = Some(g);
+            Ok(g)
+        };
+        if t == 0 {
+            let mut groups = Vec::new();
+            while !r.0.is_empty() {
+                let prefix = key(&mut r)?;
+                let entry = match r.u8()? {
+                    0 => {
+                        let n = r.u16()? as usize;
+                        ensure!(n > 0, "state1: an empty bucket diff");
+                        let mut changes: Vec<(B256, Option<Account>)> =
+                            Vec::with_capacity(n.min(r.0.len() / 33));
+                        for _ in 0..n {
+                            let k = r.hash()?;
+                            let len = r.u8()? as usize;
+                            let a = match len {
+                                0 => None,
+                                _ => Some(Account::from_slim(r.take(len)?)?),
+                            };
+                            ensure!(
+                                in_bucket(cut, &k, prefix),
+                                "state1: key {k} outside its bucket"
+                            );
+                            ensure!(
+                                changes.last().is_none_or(|(l, _)| *l < k),
+                                "state1: keys out of order"
+                            );
+                            changes.push((k, a));
+                        }
+                        BucketEntry::Diff(changes)
+                    }
+                    2 => {
+                        let n = r.u16()? as usize;
+                        let mut accounts: Vec<(B256, Account)> =
+                            Vec::with_capacity(n.min(r.0.len() / 34));
+                        for _ in 0..n {
+                            let k = r.hash()?;
+                            let len = r.u8()? as usize;
+                            ensure!(len > 0, "state1: a removal in a complete bucket");
+                            let a = Account::from_slim(r.take(len)?)?;
+                            ensure!(
+                                in_bucket(cut, &k, prefix),
+                                "state1: key {k} outside its bucket"
+                            );
+                            ensure!(
+                                accounts.last().is_none_or(|(l, _)| *l < k),
+                                "state1: keys out of order"
+                            );
+                            accounts.push((k, a));
+                        }
+                        BucketEntry::Complete(accounts)
+                    }
+                    1 => {
+                        let mut tops = Vec::new();
+                        for _ in 0..top_nodes(cut) {
+                            let node = r.bytes()?;
+                            let mask = r.u16()?;
+                            ensure!(
+                                !node.is_empty() || mask == 0,
+                                "state1: children below an empty slot"
+                            );
+                            tops.push((node, mask));
+                        }
+                        BucketEntry::Nodes(tops)
+                    }
+                    f => bail!("state1: bucket form {f} in a slice"),
+                };
+                groups.push(BucketGroup { prefix, entry });
+            }
+            Ok(Self::Buckets(groups))
+        } else {
+            let mut groups = Vec::new();
+            while !r.0.is_empty() {
+                let parent = key(&mut r)?;
+                let mask = r.u16()?;
+                ensure!(mask != 0, "state1: an empty hash group");
+                let mut children = Vec::new();
+                for n in 0..16u8 {
+                    if mask & (1 << n) != 0 {
+                        children.push((n, r.hash()?));
+                    }
+                }
+                groups.push(HashGroup { parent, children });
+            }
+            Ok(Self::Hashes(groups))
+        }
+    }
+}
+
+/// What a record below the cut of a slice holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SliceNodeBody {
+    /// Form 0: every account below the path at the slice's last block.
+    Leaves(Vec<(B256, Account)>),
+    /// Form 1: the node at the path, with the mask of its children that have a record in
+    /// this slice (bit 0 for an extension's one child).
+    Node(Vec<u8>, u16),
+}
+
+/// A record below the cut of a slice (kind 36). Its leaf form is laid out as the base's
+/// `NodeRecord`, so the same accounts fit both or neither.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SliceNode {
+    pub path: Vec<u8>,
+    pub body: SliceNodeBody,
+}
+
+impl SliceNode {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        ensure!(
+            self.path.len() <= 64 && self.path.iter().all(|n| *n < 16),
+            "state1: a node path of {} nibbles",
+            self.path.len()
+        );
+        let mut buf = header(KIND_SLICE_NODE);
+        put_bytes(&mut buf, &self.path)?;
+        match &self.body {
+            SliceNodeBody::Leaves(accounts) => {
+                ensure!(
+                    !accounts.is_empty(),
+                    "state1: a node record with no account"
+                );
+                buf.push(0);
+                buf.extend(u16::try_from(accounts.len())?.to_be_bytes());
+                for (k, a) in accounts {
+                    put_account(&mut buf, k, Some(a))?;
+                }
+            }
+            SliceNodeBody::Node(node, mask) => {
+                ensure!(!node.is_empty(), "state1: an empty node in a node record");
+                buf.push(1);
+                put_bytes(&mut buf, node)?;
+                buf.extend(mask.to_be_bytes());
+            }
+        }
+        let rec = finish(buf)?;
+        Self::decode(&rec)?;
+        Ok(rec)
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self> {
+        let mut r = reader(buf, KIND_SLICE_NODE)?;
+        let path = r.bytes()?;
+        ensure!(
+            path.len() <= 64 && path.iter().all(|n| *n < 16),
+            "state1: a node path of {} nibbles",
+            path.len()
+        );
+        let body = match r.u8()? {
+            0 => {
+                let n = r.u16()? as usize;
+                ensure!(n > 0, "state1: a node record with no account");
+                let mut accounts: Vec<(B256, Account)> = Vec::with_capacity(n.min(r.0.len() / 34));
+                for _ in 0..n {
+                    let k = r.hash()?;
+                    let len = r.u8()? as usize;
+                    ensure!(len > 0, "state1: a removal in a node record");
+                    let a = Account::from_slim(r.take(len)?)?;
+                    ensure!(
+                        super::records::under(&k, &path),
+                        "state1: key {k} outside its record"
+                    );
+                    ensure!(
+                        accounts.last().is_none_or(|(l, _)| *l < k),
+                        "state1: keys out of order"
+                    );
+                    accounts.push((k, a));
+                }
+                SliceNodeBody::Leaves(accounts)
+            }
+            1 => {
+                let node = r.bytes()?;
+                ensure!(!node.is_empty(), "state1: an empty node in a node record");
+                SliceNodeBody::Node(node, r.u16()?)
+            }
+            f => bail!("state1: node form {f} in a slice"),
+        };
+        end(&r)?;
+        Ok(Self { path, body })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(level: u8, last: u64) -> CoverEntry {
+        CoverEntry {
+            level,
+            last,
+            hash: B256::repeat_byte(level),
+            m: [3, 1, 2, 4, 5],
+        }
+    }
+
+    fn version(s: u64, cover: Vec<CoverEntry>) -> Version {
+        Version {
+            generation_start: s,
+            generation_bits: 18,
+            cut: Cut::Mainnet,
+            cover,
+        }
+    }
+
+    #[test]
+    fn a_cover_tiles_from_the_base_on_absolute_boundaries() {
+        // Base at 100 (off the 2^18 grid): 101..=104, 105..=112, 113..=128, 129.
+        let v = version(
+            100,
+            vec![entry(0, 129), entry(4, 128), entry(3, 112), entry(2, 104)],
+        );
+        let rec = v.encode().unwrap();
+        assert_eq!(Version::decode(&rec).unwrap(), v);
+        assert_eq!(v.reaches(), 129);
+        assert_eq!(v.cover[3].first(), 101);
+        // An empty cover: the version of the base block itself.
+        assert_eq!(version(100, vec![]).reaches(), 100);
+        for bad in [
+            vec![entry(0, 129), entry(4, 128), entry(2, 104)], // a gap
+            vec![entry(1, 102), entry(0, 101)],                // overlap
+            vec![entry(2, 102)],                               // off its grid
+            vec![entry(0, 101), entry(0, 102)],                // oldest first
+        ] {
+            assert!(version(100, bad).encode().is_err());
+        }
+    }
+
+    #[test]
+    fn a_section_count_must_fit_its_cut() {
+        let mut e = entry(0, 101);
+        e.m[1] = 257; // section 3 has 256 groups
+        assert!(version(100, vec![e]).encode().is_err());
+        let flat = Version {
+            generation_start: 100,
+            generation_bits: 0,
+            cut: Cut::Flat,
+            cover: vec![CoverEntry {
+                level: 0,
+                last: 101,
+                hash: B256::ZERO,
+                m: [1, 0, 0, 0, 0],
+            }],
+        };
+        assert_eq!(Version::decode(&flat.encode().unwrap()).unwrap(), flat);
+        let mut two = flat.clone();
+        two.cover[0].m[0] = 2;
+        assert!(two.encode().is_err());
+    }
+
+    #[test]
+    fn a_chunk_refuses_groups_outside_its_range() {
+        let g = |parent| HashGroup {
+            parent,
+            children: vec![(1, B256::repeat_byte(1)), (9, B256::ZERO)],
+        };
+        let bytes = |gs: &[HashGroup]| {
+            chunk_record(
+                &gs.iter()
+                    .map(|g| hash_group_bytes(g).unwrap())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap()
+        };
+        // Section 3, 8 bits, in 4 chunks: chunk 1 holds parents 64 to 127.
+        let rec = bytes(&[g(64), g(127)]);
+        assert_eq!(
+            Chunk::decode(&rec, Cut::Mainnet, 3, 1, 4).unwrap(),
+            Chunk::Hashes(vec![g(64), g(127)])
+        );
+        assert!(Chunk::decode(&rec, Cut::Mainnet, 3, 0, 4).is_err());
+        assert!(Chunk::decode(&bytes(&[g(127), g(64)]), Cut::Mainnet, 3, 1, 4).is_err());
+        assert!(Chunk::decode(&bytes(&[g(63)]), Cut::Mainnet, 3, 1, 4).is_err());
+        // An empty chunk is a chunk.
+        assert_eq!(
+            Chunk::decode(&chunk_record(&[]).unwrap(), Cut::Mainnet, 3, 2, 4).unwrap(),
+            Chunk::Hashes(vec![])
+        );
+    }
+}

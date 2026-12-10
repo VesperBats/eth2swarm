@@ -1,6 +1,8 @@
 # state1 versions: the state at every block, keyed by state root (design and cost)
 
-Status: **design for the owner's decision, nothing built** (2026-12-07). Figures are
+Status: **design for the owner's decision** (2026-12-07); the **formats and the reader are
+built** (2026-12-10, *As built* below, which is binding where it differs from the design).
+The publisher that follows the chain is not built yet. Figures are
 **estimates** from the measurements cited in [state-on-swarm.md](state-on-swarm.md) and
 [explorer-state-options.md](explorer-state-options.md), computed by
 `scripts/state1-cost.py`, whose inputs are named constants at its top. As the tools stand,
@@ -50,6 +52,84 @@ it, and prices storage tries and code alongside.
 - **Recommended:** accounts only, generation 2^18 blocks, batches by lifetime with one to
   three days of slack, the `ready` record for the head (not gating), and a decision on who
   buys the batches (*Owner decisions*).
+
+## As built (2026-12-10)
+
+The records of a version, their identifiers and the reader are in
+`crates/verify/src/state1/` (`versions.rs`, `slice.rs`, `vread.rs`); a slice is built by
+`slice::build` from the two states it lies between. The owner's decisions behind this
+(2026-12-10): versions keyed by state root, updates every block, accounts first and storage
+slices later, the follower keeping its own storage tries. Where this differs from *Design*
+below, this section holds:
+
+- **Record kinds.** `VersionRecord` is kind 34 and `SliceRecord` kind 35: the 28 and 29 the
+  design named were blocks1's already (`HeaderRecord` and `TipRecord` with codecs). The
+  record below the cut of a slice is a kind of its own, 36. `ReadyRecord` keeps 30.
+- **Slices are aligned to absolute block numbers** (as state-on-swarm.md has it), not to
+  `S`: a level-`k` slice holds the `2^k` blocks that end at a multiple of `2^k`. The cover
+  of `(S, N]` is any tiling of it by such slices, newest first, the oldest starting at
+  `S + 1`. On a base on the grid this is the design's rule; a base off the grid (block
+  26,573,507) gets a logarithmic cover too, and a later base on the grid is covered by the
+  same slices as the base before it.
+- **`VersionRecord`**: `generation_start` (u64), `generation_bits` (u8, at most 20), the
+  cut's three depths, `count` (u8, at most 64), then per entry `level` (u8, at most 20),
+  `last` (u64), `hash` (32 bytes) and `m` for sections 0, 3, 4, 5 and 6 (u32 each; between 1
+  and the section's number of groups, zero for a section the cut does not have: the flat cut
+  has section 0 only, in one chunk). 61 bytes an entry. A reader refuses a cover that does
+  not tile `(S, M]`.
+- **`SliceRecord` (kind 35)**: the 5-byte header, then the chunk's groups in ascending
+  group key, nothing else. A reader computes the chunk from `m` and refuses a group outside
+  it. Group keys are those of the design: the 23-bit bucket prefix in section 0 (0 in the
+  flat cut), the parent's `4(t − 1)`-bit position in section `t`. Every chunk of `m` is
+  written, empty ones too.
+  - A **hash group**: `parent` (u32), a u16 mask of the changed children, and their
+    references in nibble order (zero for a child now empty).
+  - A **bucket group**: `prefix` (u32) and a form:
+    - **0, changes**: `count` (u16), then per changed account its key, a u8 length and the
+      slim account, a length of 0 for a removed account. Written when the bucket's accounts
+      fit one record before and after the slice and the changes fit a chunk alone.
+    - **2, complete**: `count` and every account of the bucket at the slice's last block, as
+      a base bucket's leaf form. Written when the accounts fit one record after the slice
+      but form 0 is not (the bucket did not fit before, or its changes do not fit).
+    - **1, below the cut**: per top node (two, the flat cut's root alone) the node's RLP as
+      a u16-length byte string, empty for an empty slot, and a u16 mask of its children that
+      this slice holds a record of (bit 0 for an extension's child). Written when the
+      accounts do not fit one record after the slice.
+  - A chunk holding nothing but a complete group is byte for byte as large as the base's
+    leaf-form bucket record of the same accounts, so "fits one record" is one rule for the
+    base and every slice, and whether a bucket is a list or below the cut at a block follows
+    from its accounts at that block alone.
+- **Below the cut** (this settles the design's open question on removals and new extension
+  nodes): a slice does not write changed references below the cut but whole nodes, as the
+  base's split buckets do. Kind 36, found at
+  `keccak256("eth:<chain>:state1:slice:<k>:<h>:0:<i>:<P>")`, `i` the section-0 chunk
+  naming the bucket: the nibble path `P` (u16 length, one nibble a byte), then form 0 (the
+  accounts below `P` at the slice's last block, as the base's leaf-form `NodeRecord`, so the
+  same accounts fit both or neither) or form 1 (the node's RLP and the mask of its children
+  this slice holds). A slice writes a record of every node below a top that the bucket's
+  representation before it does not already hold: all of them when the bucket was a list
+  before; otherwise each node whose reference changed or whose parent held no node record
+  before. A node whose shape changed (a branch collapsed, an extension split) has a new
+  reference, so it is simply written again.
+- **Reading an account at a version** (`vread::OpenVersion`): fetch the version record of the
+  root, then the base's path and bucket records of the key, the version's three crown
+  records, and from each slice of the cover the one chunk of each section that holds the
+  bucket or the group on the key's path: `6 + 5 × (cover length)` records in one wave.
+  Merge oldest first: a bucket's changes apply to its list, a complete form replaces it, a
+  form 1 makes the bucket a node tree whose newest top nodes count; each group takes the
+  newest reference of each child. Rebuild the root with the version's crown and compare it
+  with the state root. Below the cut, walk the key's path: at each node, the sources that
+  hold a record of it (the base's split records and form-1 slices, newest first) are asked,
+  in their own node's terms, whether they hold the child; the newest that does must hold
+  the node its parent names (its hash, or its accounts rebuilt), the older ones only say
+  where unchanged nodes further down are held. One fetch a level per such source.
+- **Tested** (`state1::vtests`): synthetic histories of 6 to 8 blocks after a base, slices
+  built from every aligned pair of states, and versions of every block read under three
+  tilings each (every merge stored, every merge pending, one merge pending): buckets that
+  grow over the cut and shrink back, a split base bucket, a ground prefix whose extension
+  breaks and returns, branches collapsing, a bucket emptied, the flat cut through split,
+  list and the empty trie; slices of one range built twice are the same bytes; a changed
+  byte in any record a read takes fails the read or leaves its answer right.
 
 ## Design
 

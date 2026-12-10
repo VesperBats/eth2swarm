@@ -33,7 +33,7 @@ impl Cut {
         }
     }
 
-    fn from_depths(d: (u8, u8, u8)) -> Result<Self> {
+    pub(crate) fn from_depths(d: (u8, u8, u8)) -> Result<Self> {
         match d {
             (23, 2, 5) => Ok(Self::Mainnet),
             (0, 0, 0) => Ok(Self::Flat),

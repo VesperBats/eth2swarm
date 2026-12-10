@@ -1,0 +1,404 @@
+//! Builds a slice of the account trie (docs/state1-versions.md, *Slices* and *Below the
+//! cut*, as built): from the accounts of every bucket the slice changed, at its first
+//! block's parent (`start`) and at its last block (`end`), and the changed children of the
+//! hash groups at depths 3 to 6.
+//!
+//! A bucket's entry follows from those two states alone, so every slice that ends at the
+//! same block from the same start is byte for byte the same, however it was computed:
+//! - Its accounts at `end` do not fit one record (the base's rule): form 1, its top nodes at
+//!   `end`, and below them a record of every node that the representation at `start` does
+//!   not already hold: all of them when the bucket was a list at `start`; otherwise those
+//!   whose node changed, or whose parent held no node record at `start`.
+//! - They fit, the bucket was a list at `start`, and its changes fit a chunk alone: form 0,
+//!   the changes.
+//! - Otherwise form 2, every account.
+
+use super::account::Account;
+use super::build::{Entry, halves, stored_of, trie_entries};
+use super::records::{Cut, MAX_RECORD, leaves_size};
+use super::trie::{Node, NodeRef, nibbles, subtree_rlp};
+use super::versions::{
+    self, BucketEntry, BucketGroup, HashGroup, SECTIONS, SliceNode, SliceNodeBody,
+    bucket_group_bytes, chunk_of, chunk_record, chunk_size, group_bits, hash_group_bytes,
+};
+use alloy_primitives::B256;
+use anyhow::{Result, bail, ensure};
+use std::collections::BTreeMap;
+
+/// The records below the cut of one bucket, by path.
+type Below = Vec<(Vec<u8>, SliceNode)>;
+
+/// One bucket the slice changed: its accounts before the slice's first block and after its
+/// last, each sorted by key.
+#[derive(Debug, Clone)]
+pub struct BucketChange {
+    pub prefix: u32,
+    pub start: Vec<Entry>,
+    pub end: Vec<Entry>,
+}
+
+/// One changed child at depth `depth` (3 to 6) of the node at `parent`, the key's first
+/// `depth − 1` nibbles; zero for a child that is now empty.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct HashChange {
+    pub depth: u8,
+    pub parent: u32,
+    pub nibble: u8,
+    pub reference: B256,
+}
+
+/// A built slice: every record by identifier, and the chunk count of each section for its
+/// cover entry.
+#[derive(Debug, Clone, Default)]
+pub struct Built {
+    pub records: Vec<(B256, Vec<u8>)>,
+    pub m: [u32; 5],
+}
+
+/// Whether accounts fit one leaf-form bucket record, or one chunk as a complete group alone.
+pub fn bucket_fits(accounts: &[Entry]) -> bool {
+    leaves_size(4, accounts) <= MAX_RECORD
+}
+
+/// Whether accounts fit one leaf-form node record at a path of `len` nibbles.
+fn node_fits(len: usize, accounts: &[Entry]) -> bool {
+    leaves_size(2 + len, accounts) <= MAX_RECORD
+}
+
+/// The accounts, of a sorted list, whose keys start with `path`.
+fn under<'a>(accounts: &'a [Entry], path: &[u8]) -> &'a [Entry] {
+    let a = accounts.partition_point(|(k, _)| nibbles(k)[..path.len()] < *path);
+    let b = accounts.partition_point(|(k, _)| nibbles(k)[..path.len()] <= *path);
+    &accounts[a..b]
+}
+
+/// The smallest number of chunks, from a lower bound up, in which every chunk of groups
+/// `(key, size)` (sorted) fits a record. Each group fits alone, so `2^bits` always does.
+pub fn choose_m(groups: &[(u32, usize)], bits: u32) -> u32 {
+    let max = 1u64 << bits;
+    let total: usize = groups.iter().map(|(_, s)| s).sum();
+    let mut m = (total.div_ceil(MAX_RECORD - crate::format::HEADER_LEN) as u64).clamp(1, max);
+    loop {
+        if fits(groups, m as u32, bits) || m == max {
+            return m as u32;
+        }
+        m = (m + (m / 64).max(1)).min(max);
+    }
+}
+
+fn fits(groups: &[(u32, usize)], m: u32, bits: u32) -> bool {
+    let mut chunk = None;
+    let mut size = 0;
+    for (g, s) in groups {
+        let i = chunk_of(*g, m, bits);
+        if chunk != Some(i) {
+            chunk = Some(i);
+            size = chunk_size([]);
+        }
+        size += s;
+        if size > MAX_RECORD {
+            return false;
+        }
+    }
+    true
+}
+
+/// Which slice a record belongs to: its chain, level and last block's hash.
+struct Of<'a>(u64, u8, &'a B256);
+
+/// Packs the groups of one section (sorted by key) into its `m` chunks, empty ones included.
+fn pack(
+    Of(chain, level, hash): Of,
+    t: u8,
+    groups: &[(u32, Vec<u8>)],
+    m: u32,
+    bits: u32,
+    out: &mut Vec<(B256, Vec<u8>)>,
+) -> Result<()> {
+    let mut by_chunk: BTreeMap<u32, Vec<Vec<u8>>> = BTreeMap::new();
+    for (g, bytes) in groups {
+        by_chunk
+            .entry(chunk_of(*g, m, bits))
+            .or_default()
+            .push(bytes.clone());
+    }
+    for i in 0..m {
+        let rec = chunk_record(by_chunk.get(&i).map_or(&[][..], |v| &v[..]))?;
+        out.push((versions::id::slice(chain, level, hash, t, i), rec));
+    }
+    Ok(())
+}
+
+/// Builds the slice of level `level` whose last block has hash `hash`.
+pub fn build(
+    chain: u64,
+    cut: Cut,
+    level: u8,
+    hash: &B256,
+    buckets: &[BucketChange],
+    hashes: &[HashChange],
+) -> Result<Built> {
+    let depth = match cut {
+        Cut::Mainnet => 6,
+        Cut::Flat => 0,
+    };
+    // Section 0: each bucket's entry, and the nodes below the cut it needs.
+    let mut groups0: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut below: Vec<(u32, Below)> = Vec::new();
+    for w in buckets.windows(2) {
+        ensure!(w[0].prefix < w[1].prefix, "state1: buckets out of order");
+    }
+    for c in buckets {
+        for list in [&c.start, &c.end] {
+            for w in list.windows(2) {
+                ensure!(w[0].0 < w[1].0, "state1: accounts not strictly ascending");
+            }
+            ensure!(
+                list.iter().all(|(k, _)| match cut {
+                    Cut::Mainnet => super::records::in_bucket(k, c.prefix),
+                    Cut::Flat => c.prefix == 0,
+                }),
+                "state1: an account outside bucket {}",
+                c.prefix
+            );
+        }
+        let listed_at_start = bucket_fits(&c.start);
+        let entry = if !bucket_fits(&c.end) {
+            let mut tops = Vec::new();
+            let mut nodes = Vec::new();
+            for ((path, end), (_, start)) in halves(cut, c.prefix, &c.end)
+                .into_iter()
+                .zip(halves(cut, c.prefix, &c.start))
+            {
+                let rlp = subtree_rlp(&trie_entries(end), depth)?;
+                let Some(rlp) = rlp else {
+                    tops.push((vec![], 0));
+                    continue;
+                };
+                let start_rlp = if listed_at_start {
+                    None
+                } else {
+                    subtree_rlp(&trie_entries(start), depth)?
+                };
+                let mask = children(&path, &rlp, end, start, start_rlp.as_deref(), &mut nodes)?;
+                tops.push((rlp, mask));
+            }
+            below.push((c.prefix, nodes));
+            BucketEntry::Nodes(tops)
+        } else {
+            let diff = diff(&c.start, &c.end);
+            ensure!(
+                !diff.is_empty(),
+                "state1: bucket {} did not change",
+                c.prefix
+            );
+            let as_diff = BucketGroup {
+                prefix: c.prefix,
+                entry: BucketEntry::Diff(diff),
+            };
+            if listed_at_start && chunk_size([bucket_group_bytes(&as_diff)?.len()]) <= MAX_RECORD {
+                as_diff.entry
+            } else {
+                BucketEntry::Complete(c.end.clone())
+            }
+        };
+        groups0.push((
+            c.prefix,
+            bucket_group_bytes(&BucketGroup {
+                prefix: c.prefix,
+                entry,
+            })?,
+        ));
+    }
+
+    let mut built = Built::default();
+    let bits0 = group_bits(cut, 0).expect("section 0");
+    let sizes: Vec<(u32, usize)> = groups0.iter().map(|(g, b)| (*g, b.len())).collect();
+    built.m[0] = choose_m(&sizes, bits0);
+    for (prefix, nodes) in below {
+        let i = chunk_of(prefix, built.m[0], bits0);
+        for (path, node) in nodes {
+            built.records.push((
+                versions::id::slice_node(chain, level, hash, i, &path)?,
+                node.encode()?,
+            ));
+        }
+    }
+    pack(
+        Of(chain, level, hash),
+        0,
+        &groups0,
+        built.m[0],
+        bits0,
+        &mut built.records,
+    )?;
+
+    // The hash sections.
+    let mut sorted = hashes.to_vec();
+    sorted.sort();
+    for w in sorted.windows(2) {
+        ensure!(
+            (w[0].depth, w[0].parent, w[0].nibble) != (w[1].depth, w[1].parent, w[1].nibble),
+            "state1: a child changed twice in one slice"
+        );
+    }
+    for (si, t) in SECTIONS.iter().enumerate().skip(1) {
+        let Some(bits) = group_bits(cut, *t) else {
+            ensure!(
+                sorted.iter().all(|h| h.depth != *t),
+                "state1: hash entries in a flat cut"
+            );
+            continue;
+        };
+        let mut groups: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut current: Option<HashGroup> = None;
+        for h in sorted.iter().filter(|h| h.depth == *t) {
+            ensure!(
+                (h.parent as u64) < 1u64 << bits,
+                "state1: parent {} at depth {t}",
+                h.parent
+            );
+            ensure!(h.nibble < 16, "state1: nibble {}", h.nibble);
+            match &mut current {
+                Some(g) if g.parent == h.parent => g.children.push((h.nibble, h.reference)),
+                _ => {
+                    if let Some(g) = current.take() {
+                        groups.push((g.parent, hash_group_bytes(&g)?));
+                    }
+                    current = Some(HashGroup {
+                        parent: h.parent,
+                        children: vec![(h.nibble, h.reference)],
+                    });
+                }
+            }
+        }
+        if let Some(g) = current {
+            groups.push((g.parent, hash_group_bytes(&g)?));
+        }
+        let sizes: Vec<(u32, usize)> = groups.iter().map(|(g, b)| (*g, b.len())).collect();
+        built.m[si] = choose_m(&sizes, bits);
+        pack(
+            Of(chain, level, hash),
+            *t,
+            &groups,
+            built.m[si],
+            bits,
+            &mut built.records,
+        )?;
+    }
+    Ok(built)
+}
+
+/// The changes from `start` to `end`: each key whose account differs, `None` if removed.
+pub fn diff(start: &[Entry], end: &[Entry]) -> Vec<(B256, Option<Account>)> {
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while i < start.len() || j < end.len() {
+        match (start.get(i), end.get(j)) {
+            (Some((a, x)), Some((b, y))) if a == b => {
+                if x != y {
+                    out.push((*b, Some(y.clone())));
+                }
+                i += 1;
+                j += 1;
+            }
+            (Some((a, _)), Some((b, _))) if a < b => {
+                out.push((*a, None));
+                i += 1;
+            }
+            (Some((a, _)), None) => {
+                out.push((*a, None));
+                i += 1;
+            }
+            (_, Some((b, y))) => {
+                out.push((*b, Some(y.clone())));
+                j += 1;
+            }
+            (None, None) => unreachable!(),
+        }
+    }
+    out
+}
+
+/// The step from a node to its child at `nibble` (the extension's path for an extension).
+fn child_steps(node: &Node) -> Vec<(Vec<u8>, NodeRef, u8)> {
+    match node {
+        Node::Leaf { .. } => vec![],
+        Node::Extension { path, child } => vec![(path.clone(), child.clone(), 0)],
+        Node::Branch { children } => children
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| **c != NodeRef::Empty)
+            .map(|(i, c)| (vec![i as u8], c.clone(), i as u8))
+            .collect(),
+    }
+}
+
+/// The records below the node at `path` (RLP `rlp`, accounts `end`) that the slice writes,
+/// and the mask of its children it writes a record of. `start_rlp` is the node at `path`
+/// as the representation at the slice's start holds it in node form, `None` if it holds no
+/// node record there.
+fn children(
+    path: &[u8],
+    rlp: &[u8],
+    end: &[Entry],
+    start: &[Entry],
+    start_rlp: Option<&[u8]>,
+    out: &mut Below,
+) -> Result<u16> {
+    let node = Node::decode(rlp)?;
+    let start_children: Vec<(Vec<u8>, NodeRef)> = match start_rlp {
+        Some(s) => child_steps(&Node::decode(s)?)
+            .into_iter()
+            .map(|(p, r, _)| (p, r))
+            .collect(),
+        None => vec![],
+    };
+    let mut mask = 0u16;
+    for (step, reference, bit) in child_steps(&node) {
+        let held = start_children
+            .iter()
+            .any(|(p, r)| *p == step && *r == reference);
+        if held {
+            continue;
+        }
+        mask |= 1 << bit;
+        let child: Vec<u8> = [path, &step[..]].concat();
+        let end_under = under(end, &child);
+        ensure!(!end_under.is_empty(), "state1: a child with no account");
+        let body = if node_fits(child.len(), end_under) {
+            SliceNodeBody::Leaves(end_under.to_vec())
+        } else {
+            let child_rlp = subtree_rlp(&trie_entries(end_under), child.len())?.expect("accounts");
+            let NodeRef::Hash(h) = reference else {
+                bail!("state1: an embedded account-trie node")
+            };
+            ensure!(
+                stored_of(Some(&child_rlp))? == h,
+                "state1: the trie and its accounts differ"
+            );
+            // The child had a node record at start if its parent did, it was a child there,
+            // and its accounts there did not fit a leaf record.
+            let start_under = under(start, &child);
+            let had = start_children.iter().any(|(p, _)| *p == step)
+                && !start_under.is_empty()
+                && !node_fits(child.len(), start_under);
+            let child_start = if had {
+                subtree_rlp(&trie_entries(start_under), child.len())?
+            } else {
+                None
+            };
+            let m = children(
+                &child,
+                &child_rlp,
+                end_under,
+                start,
+                child_start.as_deref(),
+                out,
+            )?;
+            SliceNodeBody::Node(child_rlp, m)
+        };
+        out.push((child.clone(), SliceNode { path: child, body }));
+    }
+    Ok(mask)
+}
