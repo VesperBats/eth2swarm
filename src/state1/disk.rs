@@ -20,7 +20,7 @@ use alloy::primitives::B256;
 use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::state1::account::{Account, EMPTY_ROOT};
 use ethswarm_verify::state1::build::Entry;
-use ethswarm_verify::state1::build::group_ref;
+use ethswarm_verify::state1::build::{group_ref, halves, stored};
 use ethswarm_verify::state1::records::Cut;
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
@@ -173,6 +173,33 @@ impl Disk {
             },
         )?;
         let cut = disk.state.cut();
+        // The mainnet cut: the base's depth-6 references, which every bucket's accounts
+        // must rebuild, so the root check below covers the accounts, not only tops.bin.
+        let tops = match cut {
+            Cut::Mainnet => {
+                let t = std::fs::read(base.join("tops.bin"))?;
+                ensure!(
+                    t.len() == REFS_LEN - depth_offset(6),
+                    "tops.bin of {} has {} bytes",
+                    base.display(),
+                    t.len()
+                );
+                Some(t)
+            }
+            Cut::Flat => None,
+        };
+        let check = |b: u32, v: &[Entry]| -> Result<()> {
+            if let Some(t) = &tops {
+                for (h, (_, half)) in halves(Cut::Mainnet, b, v).into_iter().enumerate() {
+                    let pos = ((b << 1) | h as u32) as usize;
+                    ensure!(
+                        stored(half, 6)?.as_slice() == &t[32 * pos..32 * pos + 32],
+                        "bucket {b:#x} of the dump does not rebuild the base's reference"
+                    );
+                }
+            }
+            Ok(())
+        };
         let mut current: Option<(u32, Vec<Entry>)> = None;
         let mut accounts = 0u64;
         for e in super::dump::DumpReader::open(dump, spec.state_root)? {
@@ -192,6 +219,7 @@ impl Disk {
                 _ => {
                     if let Some((cb, v)) = current.take() {
                         ensure!(cb < b, "dump keys out of order at {k}");
+                        check(cb, &v)?;
                         disk.put_bucket(cb, &v)?;
                     }
                     current = Some((b, vec![(k, a)]));
@@ -208,6 +236,7 @@ impl Disk {
             built.accounts
         );
         if let Some((cb, v)) = current.take() {
+            check(cb, &v)?;
             disk.put_bucket(cb, &v)?;
         }
         let root = match cut {
@@ -222,15 +251,8 @@ impl Disk {
                 ethswarm_verify::state1::build::ref_bytes(&b.tops[0])?
             }
             Cut::Mainnet => {
-                let tops = std::fs::read(base.join("tops.bin"))?;
                 let six = depth_offset(6);
-                ensure!(
-                    tops.len() == REFS_LEN - six,
-                    "tops.bin of {} has {} bytes",
-                    base.display(),
-                    tops.len()
-                );
-                disk.refs[six..].copy_from_slice(&tops);
+                disk.refs[six..].copy_from_slice(tops.as_deref().expect("mainnet"));
                 drop(tops);
                 for d in (1..=5u8).rev() {
                     for p in 0..1u32 << (4 * d) {

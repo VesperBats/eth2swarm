@@ -2,7 +2,7 @@
 
 Status: **design for the owner's decision** (2026-12-07); the **formats and the reader are
 built** (2026-12-10, *As built* below, which is binding where it differs from the design).
-The publisher that follows the chain is not built yet. Figures are
+The follower that publishes them is built too (*The follower, as built*). Figures are
 **estimates** from the measurements cited in [state-on-swarm.md](state-on-swarm.md) and
 [explorer-state-options.md](explorer-state-options.md), computed by
 `scripts/state1-cost.py`, whose inputs are named constants at its top. As the tools stand,
@@ -157,17 +157,26 @@ resumes from its work directory.
   reference from depth 1 to 6 (`refs.dat`). A block is written into it through a journal
   (`journal.bin`, with a checksum), so a stop anywhere leaves it at one block. A new copy is
   filled from a done `state1-build` directory and the dump it was built from (`--base`,
-  `--dump`); its root must be the base's state root.
+  `--dump`): every bucket's accounts must rebuild the base's depth-6 references
+  (`tops.bin`), and the root the base's state root. A stopped fill starts over (issue 142).
 - **The head**: each block above the copy is applied as a `BlockDiff` (the buckets and
   references it changed, before and after), and its state root rebuilt and compared with
   the header's before anything of it is published. A reorganization drops diffs from the
-  tip. The slices of levels 0 to 6 that end at a head block are built from the diffs; then
-  the crown, the version record and, at a new beacon slot, the ready record.
+  tip; a node that is behind is waited for. The highest slice of levels 0 to 6 that ends at
+  a head block is built from the diffs (a lower one lies inside it, and no cover reaches
+  it); then the crown, the version record and, at a new beacon slot, the ready record. A
+  cover longer than a version holds (64 slices) holds the version, and the ready record,
+  until a merge is stored.
 - **Finality**: the oldest head block is written into the copy, its diff kept in a window
-  of the last 64; slices of level 7 and up are merged when the copy reaches their last
-  block, from the sidecars of their two halves (the buckets and references the half
-  changed, at its end) and the copy, never from the blocks again. A merge built this way is
-  byte for byte the slice built from the states (tested).
+  of the last 64; the highest slice of level 7 and up that ends at the copy's block is
+  merged when the copy reaches it, from the sidecars of its two halves (the buckets and
+  references the half changed, at its start) and the copy, never from the blocks again.
+  Every level's sidecar is written, for the merges above; sidecars are read and written
+  as streams, one bucket at a time. A merge built this way is byte for byte the slice built
+  from the states (tested). Unlike *Upload order* in the design, a merge is uploaded on
+  the follower's one thread: no head block is added while it runs (issue 144).
+- **No handover yet**: covers go on past `S + 2^18`; a next base, and the move to it, are
+  not built.
 - **What a block changed** comes from our own nodes only: Erigon's prestate trace in diff
   mode (each transaction's nonce, balance, code hash and slots; an account in `pre` and
   not in `post` deleted), the block's withdrawals, and the slots the system calls write
@@ -185,10 +194,14 @@ resumes from its work directory.
   traces as above, then every storage root compared with the base's own account dump
   (geth's). Each step resumes from what the database records, a run stops after at most 8
   hours.
-- **Output**: records go to a Bee node, stamped with the batches named by `--batch` and
-  `--lower-batch` (never a node's default), or to an export directory (`--out`). A version
-  is sent only after the records it names are stored; versions and the ready record are
-  kept in `follow.json`, so a resumed run sends the same bytes again, never different ones.
+- **Output**: records go to a Bee node, every one stamped with the batch `--batch` names
+  (never a node's default; no lower batch: all its records are permanent, and a full
+  batch stops the follower), or to an export directory (`--out`). The version and the
+  ready record are records (`Sink::put_record`): each is sent after everything before it
+  is stored, and in an export is a barrier for `addr-upload`. Versions, by block and state
+  root, and the ready record are kept in `follow.json`, through a reorganization too, so a
+  resumed run or a block that comes back sends the same bytes again, never different
+  ones.
 
 ## Design
 

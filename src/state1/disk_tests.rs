@@ -346,6 +346,17 @@ fn a_mainnet_copy_starts_from_its_base() {
     // A second init over it is refused, an open finds it.
     assert!(Disk::init(&dir.0.join("dump.bin"), &dir.0.join("base"), &work).is_err());
     assert_eq!(Disk::open(&work).unwrap().state.state_root, root);
+    // A dump whose accounts differ from the base's (one balance) is refused, though its
+    // state file names the right root and the base's tops.bin rebuilds it.
+    let mut bad = accounts.clone();
+    bad[5].1 = account(999_999);
+    write_dump(&dir.0.join("dump.bin"), &bad, root);
+    let e = Disk::init(
+        &dir.0.join("dump.bin"),
+        &dir.0.join("base"),
+        &dir.0.join("work2"),
+    );
+    assert!(e.err().unwrap().to_string().contains("does not rebuild"));
 }
 
 #[test]

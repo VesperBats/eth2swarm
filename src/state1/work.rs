@@ -1,5 +1,5 @@
 //! The follower's working copy of the account trie (docs/state1-versions.md, *The
-//! publisher*): every bucket's accounts and every reference from depth 1 to 6, as of one
+//! follower, as built*): every bucket's accounts and every reference from depth 1 to 6, as of one
 //! block. Each block's account changes are applied to it, the touched references are
 //! recomputed up to the root, and the root must be the header's state root before anything
 //! of the block is published.

@@ -1,4 +1,4 @@
-//! The follower (docs/state1-versions.md, *As built* and *The publisher*): keeps the working
+//! The follower (docs/state1-versions.md, *The follower, as built*): keeps the working
 //! copy at the finalized block and the blocks above it as diffs, and for every block
 //! publishes its slices, its crown and its version, keyed by its state root.
 //!
@@ -77,6 +77,13 @@ pub trait Out {
     fn flush(&mut self) -> Result<()> {
         Ok(())
     }
+    /// A record that names others: sent after everything put so far is stored, and
+    /// stored itself when this returns.
+    fn put_record(&mut self, id: B256, record: Vec<u8>) -> Result<()> {
+        self.flush()?;
+        self.put(id, record)?;
+        self.flush()
+    }
 }
 
 /// The working copy the follower writes finalized blocks into.
@@ -108,6 +115,11 @@ impl WorkCopy for Disk {
     }
 }
 
+/// Whether the level-`level` slice that ends at `n` lies after the base `s`.
+fn fits(n: u64, s: u64, level: u8) -> bool {
+    n.is_multiple_of(1 << level) && n.checked_sub(1u64 << level).is_some_and(|x| x >= s)
+}
+
 /// A stored slice: its last block's hash and its sections' chunk counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredSlice {
@@ -124,8 +136,10 @@ pub struct FollowState {
     pub stored: BTreeMap<(u8, u64), StoredSlice>,
     /// The finalized block whose merges are all stored.
     pub merged: u64,
-    /// Version records written above the copy, by block: their state root and bytes.
-    pub versions: BTreeMap<u64, (B256, Vec<u8>)>,
+    /// Version records written above the copy, by block and state root: their bytes,
+    /// kept through a reorganization, so a block that comes back gets the same bytes.
+    #[serde(with = "pairs")]
+    pub versions: BTreeMap<(u64, B256), Vec<u8>>,
     /// The last slot a ready record was written for, and its bytes.
     pub ready: Option<(u64, Vec<u8>)>,
 }
@@ -216,7 +230,7 @@ impl<C: WorkCopy> Follower<C> {
         // Head versions above the copy are written again from the source; the kept bytes
         // stand for those that come back the same.
         if let Some((slot, r)) = &f.state.ready {
-            out.put(versions::id::ready(f.copy.chain(), *slot), r.clone())?;
+            out.put_record(versions::id::ready(f.copy.chain(), *slot), r.clone())?;
         }
         Ok(f)
     }
@@ -296,7 +310,6 @@ impl<C: WorkCopy> Follower<C> {
     fn drop_tip(&mut self) -> Result<()> {
         let d = self.head.pop().expect("a head block");
         self.state.stored.retain(|(_, last), _| *last < d.number);
-        self.state.versions.remove(&d.number);
         self.save()
     }
 
@@ -323,11 +336,10 @@ impl<C: WorkCopy> Follower<C> {
         self.head.push(d);
         let n = h.number;
         let (chain, cut, s) = (self.copy.chain(), self.copy.cut(), self.copy.base());
-        for level in 0..=HEAD_LEVELS {
+        // Only the highest slice that ends here: a lower one lies inside it, and no cover
+        // reaches it (aligned slices nest).
+        if let Some(level) = (0..=HEAD_LEVELS).rev().find(|l| fits(n, s, *l)) {
             let len = 1u64 << level;
-            if !n.is_multiple_of(len) || n - len < s {
-                continue;
-            }
             let range = self.diffs_from(n - len + 1)?;
             let (bc, hc) = range_changes(&range);
             let built = slice::build(chain, cut, level, &h.hash, &bc, &hc)?;
@@ -360,11 +372,19 @@ impl<C: WorkCopy> Follower<C> {
         }
         // A version is sent only after everything it names is stored.
         out.flush()?;
-        let bytes = match self.state.versions.get(&n) {
-            Some((root, b)) if *root == h.state_root => b.clone(),
-            _ => self.version_bytes(n)?,
+        let bytes = match self.state.versions.get(&(n, h.state_root)) {
+            Some(b) => b.clone(),
+            None => match self.version_bytes(n)? {
+                Some(b) => b,
+                None => {
+                    // More slices than a version names: held until a merge is stored
+                    // (*Design*, A pending merge); no ready record names the block.
+                    tracing::warn!("state1 follow: block {n}'s version waits for a merge");
+                    return self.save();
+                }
+            },
         };
-        self.state.versions.insert(n, (h.state_root, bytes.clone()));
+        self.state.versions.insert((n, h.state_root), bytes.clone());
         let ready = match &self.state.ready {
             Some((slot, _)) if *slot >= h.slot => None,
             _ => Some((
@@ -381,18 +401,24 @@ impl<C: WorkCopy> Follower<C> {
             self.state.ready = Some(r.clone());
         }
         self.save()?;
-        out.put(versions::id::version(chain, &h.state_root), bytes)?;
+        // Records, each stored before the next is sent (in an export a barrier): the
+        // version after its slices and crown, the ready record after the version.
+        out.put_record(versions::id::version(chain, &h.state_root), bytes)?;
         if let Some((slot, r)) = ready {
-            out.put(versions::id::ready(chain, slot), r)?;
+            out.put_record(versions::id::ready(chain, slot), r)?;
         }
-        out.flush()
+        Ok(())
     }
 
-    fn version_bytes(&self, n: u64) -> Result<Vec<u8>> {
+    /// The version of block `n`, `None` while its cover is longer than a version holds.
+    fn version_bytes(&self, n: u64) -> Result<Option<Vec<u8>>> {
         let s = self.copy.base();
         let keys = self.state.stored.keys().copied().collect();
         let c =
             cover(s, n, &keys).with_context(|| format!("state1 follow: no cover of ({s}, {n}]"))?;
+        if c.len() > versions::MAX_COVER {
+            return Ok(None);
+        }
         Version {
             generation_start: s,
             generation_bits: GENERATION_BITS,
@@ -411,6 +437,7 @@ impl<C: WorkCopy> Follower<C> {
                 .collect(),
         }
         .encode()
+        .map(Some)
     }
 
     /// Writes the oldest head block into the copy, then its merges.
@@ -438,22 +465,30 @@ impl<C: WorkCopy> Follower<C> {
             sidecar::of_diffs(&side_path(&self.dir, HEAD_LEVELS, n), &range)?;
         }
         let mut level = HEAD_LEVELS + 1;
-        while level <= versions::MAX_LEVEL && n.is_multiple_of(1 << level) && n - (1 << level) >= s
-        {
+        while level <= versions::MAX_LEVEL && fits(n, s, level) {
             let half = 1u64 << (level - 1);
             let older = Sidecar::open(&side_path(&self.dir, level - 1, n - half))?;
             let newer = Sidecar::open(&side_path(&self.dir, level - 1, n))?;
-            let hashes = sidecar::merged_hashes(&older, &newer, &self.copy)?;
-            let copy = &self.copy;
-            let m = slice::build_streamed(
-                chain,
-                cut,
-                level,
-                &hash,
-                &mut || Ok(Box::new(sidecar::merged_buckets(&older, &newer, copy))),
-                &hashes,
-                &mut |id, rec| out.put(id, rec),
-            )?;
+            // Every level's sidecar is kept for the merge above it; only the highest
+            // level's slice is sent (a lower one lies inside it, and no cover reaches it).
+            let top = !(level < versions::MAX_LEVEL && fits(n, s, level + 1));
+            if top {
+                let hashes = sidecar::merged_hashes(&older, &newer, &self.copy)?;
+                let copy = &self.copy;
+                let m = slice::build_streamed(
+                    chain,
+                    cut,
+                    level,
+                    &hash,
+                    &mut || Ok(Box::new(sidecar::merged_buckets(&older, &newer, copy))),
+                    &hashes,
+                    &mut |id, rec| out.put(id, rec),
+                )?;
+                out.flush()?;
+                self.state
+                    .stored
+                    .insert((level, n), StoredSlice { hash, m });
+            }
             sidecar::write_merged(
                 &side_path(&self.dir, level, n),
                 &older,
@@ -461,10 +496,6 @@ impl<C: WorkCopy> Follower<C> {
                 &self.copy,
                 &self.copy,
             )?;
-            out.flush()?;
-            self.state
-                .stored
-                .insert((level, n), StoredSlice { hash, m });
             level += 1;
         }
         // What a final slice above holds is no longer a cover's, nor its sidecar. A head
@@ -482,7 +513,7 @@ impl<C: WorkCopy> Follower<C> {
                 .any(|(tl, tlast)| tl > l && *tlast >= *last && *tlast - (1u64 << tl) < *last)
         });
         self.state.merged = n;
-        self.state.versions.retain(|b, _| *b > n);
+        self.state.versions.retain(|(b, _), _| *b > n);
         self.save()?;
         // The halves merged into a slice above.
         for l in HEAD_LEVELS..level - 1 {

@@ -114,6 +114,12 @@ impl RpcSource {
         chain: u64,
         storage: Store,
     ) -> Result<Self> {
+        // Withdrawals in ether and the system contracts as on mainnet: Gnosis (100) pays
+        // withdrawals otherwise, and would fail at its first root check.
+        ensure!(
+            chain == 1,
+            "state1 follow: chain {chain} is not supported, mainnet only"
+        );
         let spec = ChainSpec::known(chain)
             .with_context(|| format!("state1 follow: no beacon chain parameters for {chain}"))?;
         Ok(Self {

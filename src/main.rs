@@ -230,7 +230,7 @@ enum Command {
         hours: f64,
     },
     /// Bring the follower's storage tries to block --to (docs/state1-versions.md, *The
-    /// publisher*): load Erigon's storage dump in --erigon-work into the database --db,
+    /// follower, as built*): load Erigon's storage dump in --erigon-work into the database --db,
     /// replay every block after it to --to from the Erigon node at --rpc (one trace and the
     /// system contracts' slots per block, nothing unbounded), then check every storage root
     /// against the account dump --check of block --to. Each step resumes from what the
@@ -364,12 +364,11 @@ enum Command {
         /// Private key of the SOC owner.
         #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
         key: PrivateKeySigner,
-        /// Postage batch (immutable) for the records, on --bee. Never defaulted.
+        /// Postage batch (immutable) for every record, on --bee. Never defaulted. The
+        /// follower stamps nothing on a lower batch: all its records are permanent, and a
+        /// full batch stops it.
         #[arg(long, required_unless_present = "out")]
         batch: Option<B256>,
-        /// Lower batches, used once the permanent one is full.
-        #[arg(long)]
-        lower_batch: Vec<B256>,
         /// Export the records to this directory instead of a Bee node.
         #[arg(long, conflicts_with = "batch")]
         out: Option<std::path::PathBuf>,
@@ -1162,7 +1161,6 @@ async fn main() -> Result<()> {
             cache_mib,
             key,
             batch,
-            lower_batch,
             out,
             concurrency,
         } => {
@@ -1187,7 +1185,7 @@ async fn main() -> Result<()> {
                     let stamps = addr::stamps::Stamps::open(
                         bee.clone(),
                         batch,
-                        lower_batch,
+                        vec![],
                         addr::stamps::GRACE_DAYS,
                         addr::stamps::SLOT_SECS,
                     )

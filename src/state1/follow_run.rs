@@ -40,6 +40,31 @@ impl SinkOut {
     }
 }
 
+impl SinkOut {
+    /// The sink's save: an export's length kept, then what is stored released to its
+    /// reader; on a Bee node every batch stamped so far (postage.md, rule 3).
+    fn save(&self) -> Result<()> {
+        let path = &self.export_len;
+        self.sink.save(|saved| match saved {
+            Saved::Dir { export_len } => {
+                crate::addr::io::write_atomic(path, export_len.to_string().as_bytes())
+            }
+            Saved::Bee { batches } => {
+                let p = path.with_file_name("batches.json");
+                // Only a missing file starts empty: the batches recorded are never lost.
+                let mut all: Vec<B256> = match std::fs::read(&p) {
+                    Ok(b) => serde_json::from_slice(&b)
+                        .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+                    Err(e) => return Err(e.into()),
+                };
+                crate::addr::stamps::record_batches(&mut all, batches);
+                crate::addr::io::write_atomic(&p, &serde_json::to_vec(&all)?)
+            }
+        })
+    }
+}
+
 impl Out for SinkOut {
     fn put(&mut self, id: B256, record: Vec<u8>) -> Result<()> {
         self.buf.push((id, record));
@@ -47,6 +72,15 @@ impl Out for SinkOut {
             self.flush()?;
         }
         Ok(())
+    }
+
+    fn put_record(&mut self, id: B256, record: Vec<u8>) -> Result<()> {
+        self.flush()?;
+        let sink = self.sink.clone();
+        self.rt
+            .block_on(async move { sink.put_record(id, record).await })?;
+        self.sent += 1;
+        self.save()
     }
 
     fn flush(&mut self) -> Result<()> {
@@ -67,26 +101,7 @@ impl Out for SinkOut {
             }
             w.finish().await
         })?;
-        // An export: its length kept, then what is stored released to its reader.
-        // On a Bee node: every batch stamped so far (postage.md, rule 3).
-        let path = &self.export_len;
-        self.sink.save(|saved| match saved {
-            Saved::Dir { export_len } => {
-                crate::addr::io::write_atomic(path, export_len.to_string().as_bytes())
-            }
-            Saved::Bee { batches } => {
-                let p = path.with_file_name("batches.json");
-                // Only a missing file starts empty: the batches recorded are never lost.
-                let mut all: Vec<B256> = match std::fs::read(&p) {
-                    Ok(b) => serde_json::from_slice(&b)
-                        .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
-                    Err(e) => return Err(e.into()),
-                };
-                crate::addr::stamps::record_batches(&mut all, batches);
-                crate::addr::io::write_atomic(&p, &serde_json::to_vec(&all)?)
-            }
-        })?;
+        self.save()?;
         self.sent += n;
         Ok(())
     }
