@@ -322,13 +322,16 @@ function unverified() {
   return list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : list[0];
 }
 
+// The link to the page on what is not verified.
+const gapsLink = (text = 'What is not verified') => h('a', { href: href({ page: 'verification' }) }, text);
+
 function renderFooter() {
   clear(footer);
   if (!app.node) {
     footer.append('Connecting…');
     return;
   }
-  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except ${unverified()}.`);
+  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except ${unverified()}. `, gapsLink());
   if (app.node.kind === 'freedom') {
     footer.append(app.freedomConnected
       ? ` This site is connected in Freedom: ${budgetText(FREEDOM_BUDGET.connected)}.`
@@ -1539,7 +1542,7 @@ const pages = {
     if (a.unfinal) out.push(h('p', { class: 'warn' }, `In a head block, not finalized: signed by ${a.unfinal.participants} of 512 sync committee members. A reorg can still replace it.`));
     const window = a.window ? `blocks ${count(a.window.firstBlock)} to ${count(a.window.lastBlock)}` : '';
     if (a.missing) {
-      out.push(h('p', {}, `Not in this explorer's window (${window}). The index cannot prove a transaction is absent, and it lags the newest blocks by up to about 13 minutes.`));
+      out.push(h('p', {}, `Not in this explorer's window (${window}). The index cannot prove a transaction is absent, and it lags the newest blocks by up to about 13 minutes. `, gapsLink('Why a miss is not proven')));
       return out;
     }
     const places = (cs) => cs.map((c) => `block ${count(c.block)}, position ${c.position}`).join('; ');
@@ -1618,7 +1621,7 @@ const pages = {
     const last = a.entries.at(-1);
     if (a.more && last) out.push(h('p', {}, h('a', { href: href({ ...r, before: { block: last.block, slot: last.slot } }) }, 'older →')));
     if (r.before) out.push(h('p', {}, h('a', { href: href({ ...r, before: null }) }, '← newest')));
-    out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block.`));
+    out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block; trace entries stay the importer's claim, and the index cannot prove that no appearance is missing. `, gapsLink()));
     return out;
   },
   settings() {
@@ -1665,6 +1668,57 @@ const pages = {
             }) }, 'Ask the browser to keep it'))
           : null,
       ...fundingSettings(),
+    ];
+  },
+  // What is not verified (docs/verification-gaps.md, the source; this is its shorter form).
+  verification() {
+    const part = (title, verified, gaps, fixes) => [
+      h('h2', {}, title),
+      verified && h('p', {}, h('strong', {}, 'Verified: '), verified),
+      h('p', {}, h('strong', {}, 'Not verified:')),
+      h('ul', {}, gaps.map((g) => h('li', {}, g))),
+      fixes && h('p', { class: 'muted' }, 'Could be closed by: ', fixes),
+    ];
+    return [
+      h('h1', {}, 'What this explorer verifies, and what it cannot'),
+      h('p', {}, 'Every value shown as a fact (a header, a transaction, a receipt, a log, an account or a balance proven from state) is checked in this browser against a hash chain that ends at a sync committee signature the light client accepted. That makes the value right. It does not show that nothing was left out, that it is the newest, or that the code checking it is the code you meant to run. This page lists those gaps.'),
+      ...part('Starting trust and availability', null, [
+        'The release: the page code, the wasm verifier, the anchor checkpoint and the datasets\' owner keys come with it, named by the ENS contenthash. Through a public gateway (eth.limo), the gateway could serve other code; a local Bee node or Freedom Browser checks the content address.',
+        'The clock: the device\'s clock picks the current slot. A wrong clock can make the light client wait or refuse records, never accept a wrong value.',
+        'Availability: Swarm keeps data only while its postage is paid, and a publisher can stop or withhold its newest records. The explorer then shows less, never something wrong, and says the publisher is behind or finality has stalled.',
+      ]),
+      ...part('Light client (lc1)', 'the sync committee\'s BLS signatures, chained from the anchor.', [
+        'Whether a newer record was withheld, or finality really stalled: both look like no new record.',
+      ]),
+      ...part('Head blocks', 'signed by the sync committee; the page shows how many of its 512 members signed.', [
+        'Not final: a reorg can still replace a head block.',
+      ]),
+      ...part('Blocks (blocks1)', 'headers, bodies and receipts in full. Within a verified block nothing can be left out.', [
+        'Blocks before Capella: the anchors for them are specified, not built. The explorer shows blocks only from where its data starts.',
+        'Internal calls (traces) are not in the data.',
+      ]),
+      ...part('Transaction search (tx1)', 'a hit: its block and receipt are checked like any other.', [
+        '"Not found": the index\'s publisher could leave a hash out, so a miss is not proven.',
+        'Head blocks: the index reaches the finalized block; a transaction in a newer block is found only from a link that names its block.',
+      ], 'a count check of each slice against its verified blocks, a second importer, a public commitment, or zero-knowledge validity proofs.'),
+      ...part('Address history (addr1)', 'each listed entry, against its transaction, receipt or header. Entries the explorer cannot check yet stay marked as the index\'s claim.', [
+        'Trace entries (internal calls): the importer\'s word, marked so.',
+        'Completeness: an appearance the importer left out.',
+        'A dropped role: an entry whose "to" role was removed is hidden from "only transactions", though it still shows under every appearance.',
+        'One view: different readers could be served different lists.',
+        'Head blocks: like tx1, the index reaches the finalized block. Nothing before the index\'s first block is claimed.',
+      ], 'a Merkle path per bucket plus a daily on-chain commitment (one view for everyone), fraud proofs, zero-knowledge validity proofs (complete for every role but traces), or a second importer.'),
+      ...part('State (state1)', 'an account, and an account\'s absence, against the block\'s state root.', [
+        'Whether a newer state was withheld: an older one is then shown, labelled with its block.',
+        'Coverage: one sixteenth of the accounts at the base block; an address outside it is said to be outside, not absent. Storage and contract code are not published yet.',
+      ]),
+      ...part('Postage funding (settings)', 'the batches\' balances and the storage price, proven from Gnosis Chain (its light client and storage proofs, hourly).', [
+        'Fill (how full a batch is): the publisher\'s Bee node\'s report, signed but not provable, since it is not on chain. Marked "reported, not proven".',
+        'Which batches are listed: the release\'s and publisher\'s choice.',
+        'The Gnosis light client accepts anchors up to about 64 days old instead of about 34 hours, trusting that old sync committees do not collude with the publisher.',
+        'Funding read through an RPC you configure: not verified, and marked so.',
+      ]),
+      h('p', { class: 'muted' }, 'The full text, with the designs that would close these gaps, is docs/verification-gaps.md in the eth2swarm repository.'),
     ];
   },
   notfound(r) {

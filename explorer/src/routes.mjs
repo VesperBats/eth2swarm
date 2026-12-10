@@ -36,7 +36,7 @@ export function parseAnchor(s) {
 /**
  * The route in `hash` (`location.hash`, with or without its `#`):
  * `{page, …, node, anchor, error}`. `page` is one of `home`, `block`, `tx`, `address`,
- * `settings` and `notfound`; `error` says what was wrong with a route that names a page
+ * `settings`, `verification` and `notfound`; `error` says what was wrong with a route that names a page
  * but not a valid object. `node` and `anchor` are the global parameters, as given: the
  * app shows them and asks before it uses either (*Routes*).
  */
@@ -59,6 +59,7 @@ export function parseRoute(hash) {
   if (extra.length) return { ...route, error: `unknown route: #${path}` };
   if (page === undefined) return { ...route, page: 'home' };
   if (page === 'settings' && arg === undefined) return { ...route, page: 'settings' };
+  if (page === 'verification' && arg === undefined) return { ...route, page: 'verification' };
   if (page === 'block' && arg !== undefined) {
     const number = decimal(arg);
     return number === null
@@ -101,6 +102,8 @@ export function href(route) {
       return '#/';
     case 'settings':
       return '#/settings';
+    case 'verification':
+      return '#/verification';
     case 'block':
       return `#/block/${route.number}`;
     case 'tx': {
