@@ -548,8 +548,12 @@ impl<C: WorkCopy> Follower<C> {
                 .any(|(tl, tlast)| tl > l && *tlast >= *last && *tlast - (1u64 << tl) < *last)
         });
         self.state.merged = n;
-        if let Some(((_, root), b)) = self.state.versions.iter().find(|((b, _), _)| *b == n) {
-            self.state.finalized_version = Some((*root, b.clone()));
+        // The final block's own version: after a reorganization at `n` the versions hold
+        // an orphan's too, under another root.
+        if let Some(d) = self.window.back().filter(|d| d.number == n)
+            && let Some(b) = self.state.versions.get(&(n, d.state_root))
+        {
+            self.state.finalized_version = Some((d.state_root, b.clone()));
         }
         self.state.versions.retain(|(b, _), _| *b > n);
         self.save()?;

@@ -722,8 +722,8 @@ export class Chain {
   }
 
   async #balance(state, address) {
-    // The base read starts beside the version read, so a page without versions waits for
-    // neither the ready records' misses nor the head.
+    // The base read starts beside the version read. A release whose state1 is a part, or
+    // that had no ready record within the last minute, reads no version at all.
     const base = this.#baseBalance(state, address);
     base.catch(() => {});
     const v = await this.#versionBalance(state, address);
@@ -746,15 +746,23 @@ export class Chain {
   // read, or a version or record not there (the base is read then). A version's record
   // that does not verify is thrown, as for the base.
   async #versionBalance(state, address) {
-    if (!this.headReader || typeof state.ready !== 'function') return null;
+    // A part of a base never has versions (a follower starts from a whole base), and a
+    // release that had no ready record a minute ago is not asked again yet: no misses on
+    // every page.
+    if (!this.headReader || typeof state.ready !== 'function' || this.config.state1Nibble != null) return null;
+    if (this.noVersionsUntil > this.now()) return null;
     let header, n, finalized;
     try {
+      // The light client synced first (`#use`): the head is read only from a synced one.
+      finalized = await this.#use(({ head }) => head.trusted.number);
       const top = await this.#optimistic();
       if (!top || top.blockNumber === null) return null;
       const ready = await state.ready(top.signatureSlot);
-      if (!ready) return null;
+      if (!ready) {
+        this.noVersionsUntil = this.now() + 60;
+        return null;
+      }
       n = Math.min(ready.block, top.blockNumber);
-      finalized = await this.#use(({ head }) => head.trusted.number);
       if (n <= finalized) {
         header = await this.#header(n);
       } else {

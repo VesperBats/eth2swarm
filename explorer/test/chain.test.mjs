@@ -780,7 +780,8 @@ test('balance: at the newest block with a stored version, finalized or from the 
   r.head = async () => ({ signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 });
   const t = trust();
   t.synced.client = {};
-  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) } }, trust: t, readers: r });
+  let clock = 1000;
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) } }, trust: t, readers: r, now: () => clock });
   // Above the finalized block (100): its header from the head, walked down by parent hash.
   assert.deepEqual(await c.balance(addr(7)), { block: 102, blockHash: hash(102), head: true, account: { nonce: 4n, balance: 5n, contract: false } });
   assert.deepEqual(log.find((x) => x[0] === 'ready'), ['ready', 900], 'from the head\'s slot');
@@ -794,6 +795,11 @@ test('balance: at the newest block with a stored version, finalized or from the 
   assert.equal((await c.balance(addr(7))).block, 90);
   ready = null;
   assert.equal((await c.balance(addr(7))).block, 90);
+  // No ready record: not asked again for a minute.
+  const asked = log.filter((x) => x[0] === 'ready').length;
+  assert.equal((await c.balance(addr(7))).block, 90);
+  assert.equal(log.filter((x) => x[0] === 'ready').length, asked, 'no ready read within the minute');
+  clock += 61;
   // A ready record above the head (the head publisher behind): the head's block.
   ready = { slot: 897, block: 110, blockHash: hash(110), stateRoot: hash(0) };
   assert.equal((await c.balance(addr(7))).block, 103);
@@ -806,6 +812,12 @@ test('balance: at the newest block with a stored version, finalized or from the 
   r.Blocks1.prototype.tips = tips;
   r.State1.prototype.ready = async () => { throw new Error('not a ready record'); };
   assert.equal((await c.balance(addr(7))).block, 90);
+  // A part of a base never has versions: no ready record is read.
+  let partRead = false;
+  r.State1.prototype.ready = async () => { partRead = true; return null; };
+  const part = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Nibble: 0 }, trust: t, readers: r });
+  assert.equal((await part.balance(addr(7))).block, 90);
+  assert.equal(partRead, false);
 });
 
 test('an address row reads its block\'s receipts only when its roles need them', async () => {

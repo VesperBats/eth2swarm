@@ -487,13 +487,26 @@ fn a_block_that_changes_nothing_gets_its_parents_version_even_once_that_is_final
     assert_eq!(synthetic.root, base.state_root);
     let mut out = Records(synthetic.records.into_iter().collect());
     let mut f = Follower::open(&dir, fixture_copy(&base, &accounts, &[]), &mut out).unwrap();
-    // The first block alone, then finalized; then the two that change nothing, the last
-    // finalized too: every version of the one root has the same bytes (`Records` asserts).
+    // First a block at S + 1 that a reorganization drops, its root sorting before the final
+    // one's: the version kept at finality must be the final block's, not the orphan's.
+    let fork = (1..)
+        .map(|i| vec![(keys[1], Some(account(1000 + i)))])
+        .find(|c| fixture_roots(&accounts, &[], std::slice::from_ref(c))[0] < roots[0])
+        .unwrap();
+    let fork_root = fixture_roots(&accounts, &[], std::slice::from_ref(&fork))[0];
+    let mut orphan = header(S + 1, hash(S), fork_root);
+    orphan.hash = keccak256(b"orphan");
     let mut src = Fixed {
         base,
-        blocks: blocks[..1].to_vec(),
+        blocks: vec![(orphan, fork)],
         finalized: S,
     };
+    while f.step(&mut src, &mut out).unwrap() {}
+    assert_eq!(f.tip(), (S + 1, keccak256(b"orphan")));
+    // The canonical first block alone, then finalized; then the two that change nothing,
+    // the last finalized too: every version of one root has the same bytes (`Records`
+    // asserts).
+    src.blocks = blocks[..1].to_vec();
     while f.step(&mut src, &mut out).unwrap() {}
     src.finalized = S + 1;
     while f.step(&mut src, &mut out).unwrap() {}
