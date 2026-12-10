@@ -381,6 +381,17 @@ pub fn top_depth(b: u8) -> usize {
     (b as usize).div_ceil(4)
 }
 
+/// The `b`-bit storage bucket of slot key `k`, for bucket bits already checked
+/// ([`check_bucket_bits`]).
+fn bucket_of(k: &B256, b: u8) -> u32 {
+    debug_assert!(b <= MAX_BUCKET_BITS);
+    if b == 0 {
+        0
+    } else {
+        u32::from_be_bytes(k[..4].try_into().expect("4 bytes")) >> (32 - b as u32)
+    }
+}
+
 /// The first `bits` bits of `key` (at most 32), as a number.
 pub fn key_prefix(key: &B256, bits: u32) -> Result<u32> {
     ensure!(bits <= 32, "state1: a prefix of {bits} bits");
@@ -476,9 +487,7 @@ impl StorageBucket {
             "state1: storage bucket prefix {prefix} at {b} bits"
         );
         let body = match r.u8()? {
-            0 => SBody::Slots(slots(&mut r, |k| {
-                key_prefix(k, b as u32).is_ok_and(|p| p == prefix)
-            })?),
+            0 => SBody::Slots(slots(&mut r, |k| bucket_of(k, b) == prefix)?),
             1 => {
                 let tops = 1usize << (4 * top_depth(b) - b as usize);
                 let nodes: Vec<Vec<u8>> = (0..tops)
@@ -788,7 +797,10 @@ fn put_inline(
     for c in children {
         // The decoder reads the references in nibble order: so must they be written.
         for w in c.children.windows(2) {
-            ensure!(w[0].0 < w[1].0, "state1: changed children out of order");
+            ensure!(
+                w[0].0 < w[1].0,
+                "state1: child nibbles not strictly ascending in a changed-children entry"
+            );
         }
         let mut mask = 0u16;
         for (n, _) in &c.children {
@@ -1160,11 +1172,11 @@ impl StorageChunk {
                     let entry = match r.u8()? {
                         0 => StorageBucketEntry::Diff(changes(
                             &mut r,
-                            |k| key_prefix(k, b as u32).is_ok_and(|p| p == prefix),
+                            |k| bucket_of(k, b) == prefix,
                             false,
                         )?),
                         2 => StorageBucketEntry::Complete(slots(&mut r, |k| {
-                            key_prefix(k, b as u32).is_ok_and(|p| p == prefix)
+                            bucket_of(k, b) == prefix
                         })?),
                         1 => {
                             let mut nodes = Vec::with_capacity(tops);
