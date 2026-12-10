@@ -19,8 +19,10 @@ pub const THRESHOLDS: [u64; 3] = [512, 1024, 2048];
 const PER_BUCKET: u64 = 2722;
 /// The deepest bucket bits.
 const MAX_BITS: u32 = 28;
-/// Slot entries a storage bucket record holds: 4,096 less the header, prefix, form and count.
-const BUCKET_ROOM: u64 = 4096 - 5 - 4 - 1 - 2;
+/// Slot entries a storage bucket record holds: 4,096 less the header, prefix, form and
+/// count, and one byte more: a complete bucket group in a slice chunk carries a part byte
+/// (`MAX_BUCKET_ENTRIES` of the record codecs, 4,083).
+const BUCKET_ROOM: u64 = 4096 - 5 - 4 - 1 - 2 - 1;
 /// A companion record's room for entries: 4,096 less the header, form and count.
 const COMPANION_ROOM: u64 = 4096 - 5 - 1 - 2;
 /// Account buckets (23-bit prefixes).
