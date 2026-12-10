@@ -1621,7 +1621,7 @@ const pages = {
     const last = a.entries.at(-1);
     if (a.more && last) out.push(h('p', {}, h('a', { href: href({ ...r, before: { block: last.block, slot: last.slot } }) }, 'older →')));
     if (r.before) out.push(h('p', {}, h('a', { href: href({ ...r, before: null }) }, '← newest')));
-    out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block; trace entries stay the importer's claim, and the index cannot prove that no appearance is missing. `, gapsLink()));
+    out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block${all ? '; trace entries stay the importer\'s claim' : ''}, and the index cannot prove that no appearance is missing. `, gapsLink()));
     return out;
   },
   settings() {
@@ -1704,7 +1704,7 @@ const pages = {
       ...part('Address history (addr1)', 'each listed entry, against its transaction, receipt or header. Entries the explorer cannot check yet stay marked as the index\'s claim.', [
         'Trace entries (internal calls): the importer\'s word, marked so.',
         'Completeness: an appearance the importer left out.',
-        'A dropped role: an entry whose "to" role was removed is hidden from "only transactions", though it still shows under every appearance.',
+        'A dropped role: a check confirms the roles an entry claims, not that it claims all of them. An entry that lost its from, to and authorization roles is hidden from "Only transactions", though it still shows under "Every appearance".',
         'One view: different readers could be served different lists.',
         'Head blocks: like tx1, the index reaches the finalized block. Nothing before the index\'s first block is claimed.',
       ], 'a Merkle path per bucket plus a daily on-chain commitment (one view for everyone), fraud proofs, zero-knowledge validity proofs (complete for every role but traces), or a second importer.'),
@@ -1830,9 +1830,12 @@ async function render() {
   // A frozen list (an error's, kept) takes no new steps: a page that reads gets its own.
   if (loader?.frozen && !app.error) loader = null;
   try {
-    if (app.error) throw app.error;
-    if (!app.ready) return; // start() renders once the worker is up
-    if (route.error) content = pages.notfound(route);
+    // The page on what is not verified reads nothing: shown while the app starts, and
+    // when it failed, which is when it is most likely wanted.
+    if (route.page === 'verification') content = pages.verification();
+    else if (app.error) throw app.error;
+    else if (!app.ready) return; // start() renders once the worker is up
+    else if (route.error) content = pages.notfound(route);
     else if (!PLAN[route.page]) content = await pages[route.page](route, seq);
     else {
       // A page that reads (the light client first) may take a while: after a moment the

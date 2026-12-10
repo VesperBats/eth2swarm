@@ -235,6 +235,7 @@ prefix that differs per entry point.
 | `#/tx/<hash>` | transaction | `b=<n>&i=<i>`: block and position, a hint the page checks |
 | `#/address/<addr>` | address: its appearances, newest first | `before=<n>.<slot>` (paging, exclusive), `roles=tx\|all` |
 | `#/settings` | data node, anchor in use, cache | |
+| `#/verification` | what the explorer does not verify ([verification-gaps.md](verification-gaps.md)) | |
 
 Global parameters, on any route: `node=<url>` (the data node) and `anchor=<period>:<root>`
 (the escape hatch of the follower plan: a checkpoint the user trusts). Neither is applied

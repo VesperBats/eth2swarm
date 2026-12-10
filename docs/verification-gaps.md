@@ -19,7 +19,7 @@ note lists those gaps, dataset by dataset, and the ways they could be closed.
   gateway could serve other code; a local Bee node or Freedom Browser checks the content
   address of what it serves. Everything below assumes the release is the one you meant.
 - **The clock.** The device's clock picks the current slot and sync-committee period
-  (`clock` in `wasm/lc1.mjs`). A clock that is far off makes the light client wait for, or
+  (`clock` in `crates/wasm/js/lc1.mjs`). A clock that is far off makes the light client wait for, or
   reject, records it should take; it cannot make a wrong value verify.
 - **Availability.** Swarm keeps data only while its postage batches are paid. A publisher
   can stop, or withhold its newest records. The explorer then shows less, never something
@@ -76,8 +76,11 @@ reaches only the finalized block.
 
 Not provable:
 - **Completeness**: an appearance the importer left out.
-- **A dropped role bit**: an entry whose `TO` bit was removed no longer shows under
-  "transactions only", though it still shows under "every appearance".
+- **A dropped role bit**: a check confirms the roles an entry claims, not that it claims
+  all of them. An entry that lost its `FROM`, `TO` or `AUTH` bit shows fewer roles, and
+  one that lost all three is hidden from "Only transactions", the default view
+  (`TX_ROLES` in `explorer/src/format.mjs`), though it still shows under "Every
+  appearance".
 - **One view**: different readers could be served different lists.
 
 Possible fixes, from [completeness-proofs.md](completeness-proofs.md): a Merkle path per
