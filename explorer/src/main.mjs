@@ -628,7 +628,7 @@ function drawFunding() {
         h('td', {}, r.dataset),
         h('td', {}, copyable(r.id, h('code', { title: r.id }, idShown(r.id)), idShown(r.id))),
         h('td', {}, r.depth ?? '–', r.exists && !r.immutable ? h('span', { class: 'warn', title: 'A mutable batch: its oldest chunks are overwritten when it is full. This release should use immutable ones only.' }, ' mutable') : null),
-        fillCell(fillOf(r.id)),
+        fillCell(r.status === 'expired' ? null : fillOf(r.id)), // an expired batch takes nothing
         h('td', {}, r.status === 'expired' ? 'expired' : days(r.days)),
         h('td', {}, r.until ? `about ${date(r.until)}` : '–'),
         h('td', {}, r.worstUntil ? date(r.worstUntil) : '–'),

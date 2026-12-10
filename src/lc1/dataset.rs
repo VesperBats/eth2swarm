@@ -220,7 +220,7 @@ impl Lc1 {
         // With an interval's postage record, its fill record, under the same key: written
         // ahead with it, so once, like it. A step has at most one (one finality epoch a
         // step, `Publisher::postage_of`). One that cannot be read now (within `FILL_WAIT`)
-        // is skipped, not retried: the next interval's comes within the hour.
+        // is skipped, not retried: the next interval's comes an interval later.
         if let Some((bee, batches)) = &self.fill
             && let Some(h) = publications
                 .iter()
@@ -275,7 +275,7 @@ impl Lc1 {
 /// How long a step waits for --bee's `/stamps` before it writes no fill record. The whole
 /// follower step waits with it (this step's records, and every dataset of the follower),
 /// once an interval: two Gnosis slots at most. A node that answers slower loses its fill
-/// records, which the log says each hour.
+/// records, which the log says once an interval.
 const FILL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How full each of `batches` is, as `bee` reports it now (docs/lc1-postage.md, *Fill
