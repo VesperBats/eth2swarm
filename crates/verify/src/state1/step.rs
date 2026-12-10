@@ -11,6 +11,8 @@
 //!   ([`OpenBase::origin`] gives it), or once the base is open. That header's state root is
 //!   what the read proves against.
 //! - [`StateRead`]: one account, or its absence, at that state root.
+//! - [`SlotRead`]: one storage slot of an account proven at the base, and [`CodeRead`]: its
+//!   code (docs/state1-storage.md, *Reading*; [`super::sread`]).
 //! - [`VersionRead`]: one account, or its absence, at a version (docs/state1-versions.md,
 //!   *Reading an account at a version*): the state root of any block from the base up,
 //!   taken from a header the caller verified. Its first record is the version record; once
@@ -45,6 +47,7 @@
 use super::account::Account;
 use super::read::{Base, RootMismatch};
 use super::records::{MAX_RECORD, Origin, id};
+use super::sread::{Code, StorageMismatch};
 use alloy_primitives::{B256, keccak256};
 use anyhow::{Result, bail, ensure};
 use std::collections::HashMap;
@@ -316,4 +319,86 @@ impl VersionRead {
 
 fn vread(chain: u64, root: B256, key: &B256, fed: &Fed) -> Result<Need<Option<Account>>> {
     fed.run(|fetch| super::vread::OpenVersion::open(chain, root, fetch)?.account(key, fetch))
+}
+
+/// Reading one storage slot of an account proven at the base's block, step by step
+/// ([`Base::slot`]).
+#[derive(Debug, Clone)]
+pub struct SlotRead {
+    base: Base,
+    key: B256,
+    account: Account,
+    slot: B256,
+    fed: Fed,
+}
+
+impl SlotRead {
+    /// A read of `slot` of the account whose key (the keccak256 of the address) is `key`:
+    /// `account` is what a [`StateRead`] of `key` on this base answered.
+    pub fn new(base: Base, key: B256, account: Account, slot: B256) -> Self {
+        Self {
+            base,
+            key,
+            account,
+            slot,
+            fed: Fed::default(),
+        }
+    }
+
+    /// The next record to fetch, or the slot's value (zero when it holds none).
+    pub fn next(&self) -> Result<Need<alloy_primitives::U256>> {
+        let (base, key, account, slot) = (&self.base, &self.key, &self.account, &self.slot);
+        self.fed.run(|fetch| base.slot(key, account, slot, fetch))
+    }
+
+    /// Hands over the payload of the record `next` asked for. A storage root that a large
+    /// contract's path and bucket records, each well formed on its own, do not rebuild
+    /// together ends the step ([`read_over`]); any other refusal concerns the record fed.
+    pub fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()> {
+        let (base, key, account, slot) = (&self.base, self.key, &self.account, self.slot);
+        self.fed.feed(
+            id,
+            payload,
+            |fed| fed.run(|fetch| base.slot(&key, account, &slot, fetch)),
+            |e| e.is::<StorageMismatch>(),
+        )
+    }
+}
+
+/// Reading the code of an account proven at the base's block, step by step
+/// ([`Base::code`]): at most one record, checked against the code hash on its own.
+#[derive(Debug, Clone)]
+pub struct CodeRead {
+    base: Base,
+    account: Account,
+    fed: Fed,
+}
+
+impl CodeRead {
+    pub fn new(base: Base, account: Account) -> Self {
+        Self {
+            base,
+            account,
+            fed: Fed::default(),
+        }
+    }
+
+    /// The code record to fetch, or the code (for long code, the chunks to fetch and check
+    /// with [`super::sread::check_code_chunks`]).
+    pub fn next(&self) -> Result<Need<Code>> {
+        let (base, account) = (&self.base, &self.account);
+        self.fed.run(|fetch| base.code(account, fetch))
+    }
+
+    /// Hands over the payload of the code record `next` asked for. A refusal concerns that
+    /// record only.
+    pub fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()> {
+        let (base, account) = (&self.base, &self.account);
+        self.fed.feed(
+            id,
+            payload,
+            |fed| fed.run(|fetch| base.code(account, fetch)),
+            |_| false,
+        )
+    }
 }

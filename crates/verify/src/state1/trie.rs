@@ -355,82 +355,159 @@ impl Node {
 /// `None` when the proof shows the key is absent. Every node must be the one its parent
 /// names, and a node below an extension must be a branch. The empty trie is proven by an
 /// empty proof, as geth gives it (other clients may answer with the node `0x80`, which is
-/// refused).
+/// refused). The walk is [`NodeWalk`]'s, fed the proof's nodes in order.
 pub fn walk_proof(root: B256, key: &B256, proof: &[Vec<u8>]) -> Result<Option<Vec<u8>>> {
     if root == super::account::EMPTY_ROOT {
         ensure!(proof.is_empty(), "trie: proof nodes for the empty trie");
-        return Ok(None);
     }
-    let key = nibbles(key);
-    let mut want = NodeRef::Hash(root);
-    let mut depth = 0;
+    let mut walk = NodeWalk::new(root, key);
     let mut nodes = proof.iter();
-    let mut below_extension = false;
     loop {
-        let node_rlp = match &want {
-            // Every arm below returns at an empty slot before asking for it.
-            NodeRef::Empty => bail!("trie: walked into an empty slot"),
-            NodeRef::Hash(h) => {
+        match walk.next() {
+            Walk::Done(value) => {
+                ensure!(
+                    nodes.next().is_none(),
+                    "trie: proof goes on past where the walk ends"
+                );
+                return Ok(value);
+            }
+            Walk::Node(_) => {
                 let n = nodes
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("trie: proof ends early"))?;
-                ensure!(
-                    keccak256(n) == *h,
-                    "trie: proof node is not the one its parent names"
-                );
-                // Below the root a node shorter than 32 bytes is embedded, never hashed.
-                ensure!(
-                    depth == 0 || n.len() >= 32,
-                    "trie: a node of {} bytes referenced by hash",
-                    n.len()
-                );
-                n.clone()
+                walk.feed(n)?;
             }
-            NodeRef::Inline(n) => n.clone(),
+        }
+    }
+}
+
+/// What a [`NodeWalk`] needs next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Walk {
+    /// The RLP of the node whose keccak256 is this hash.
+    Node(B256),
+    /// The leaf's value, or `None` when the key is proven absent.
+    Done(Option<Vec<u8>>),
+}
+
+/// The walk of [`walk_proof`] without I/O: it asks for one node at a time by its hash
+/// ([`Walk::Node`]), the caller fetches it from wherever nodes are kept and hands its RLP to
+/// [`NodeWalk::feed`], until the walk answers with [`Walk::Done`]. Embedded children are
+/// followed without asking. A refused node is not taken: the walk stays where it was and
+/// asks for the same hash again, so the caller may fetch it elsewhere.
+#[derive(Debug, Clone)]
+pub struct NodeWalk {
+    key: [u8; 64],
+    /// The nibbles of the key above the node asked for.
+    depth: usize,
+    /// The hash of the node asked for, or the walk's answer.
+    state: WalkState,
+    /// Whether the node asked for is the child of an extension (so must be a branch).
+    below_extension: bool,
+}
+
+#[derive(Debug, Clone)]
+enum WalkState {
+    Want(B256),
+    Done(Option<Vec<u8>>),
+}
+
+impl NodeWalk {
+    /// A walk of `key` down the trie whose root hash is `root`. The empty trie's root
+    /// proves every key absent at once.
+    pub fn new(root: B256, key: &B256) -> Self {
+        let state = if root == super::account::EMPTY_ROOT {
+            WalkState::Done(None)
+        } else {
+            WalkState::Want(root)
         };
-        let node = Node::decode(&node_rlp)?;
+        Self {
+            key: nibbles(key),
+            depth: 0,
+            state,
+            below_extension: false,
+        }
+    }
+
+    /// What the walk needs next.
+    pub fn next(&self) -> Walk {
+        match &self.state {
+            WalkState::Want(h) => Walk::Node(*h),
+            WalkState::Done(v) => Walk::Done(v.clone()),
+        }
+    }
+
+    /// Takes the RLP of the node [`NodeWalk::next`] asked for, and follows the key through
+    /// it and through any embedded nodes below it.
+    pub fn feed(&mut self, node_rlp: &[u8]) -> Result<()> {
+        let WalkState::Want(h) = self.state else {
+            bail!("trie: a node fed to a finished walk");
+        };
         ensure!(
-            !below_extension || matches!(node, Node::Branch { .. }),
-            "trie: an extension to a node that is not a branch"
+            keccak256(node_rlp) == h,
+            "trie: proof node is not the one its parent names"
         );
-        below_extension = matches!(node, Node::Extension { .. });
-        match node {
-            Node::Leaf { path, value } => {
-                ensure!(
-                    path.len() == 64 - depth,
-                    "trie: leaf path of {} nibbles at depth {depth}",
-                    path.len()
-                );
-                ensure!(nodes.next().is_none(), "trie: proof goes on past a leaf");
-                return Ok((key[depth..] == path[..]).then_some(value));
-            }
-            Node::Extension { path, child } => {
-                // A branch must follow, so the path ends before the key does.
-                ensure!(
-                    depth + path.len() < 64,
-                    "trie: extension past the key at depth {depth}"
-                );
-                if key[depth..depth + path.len()] != path[..] {
+        // Below the root a node shorter than 32 bytes is embedded, never hashed.
+        ensure!(
+            self.depth == 0 || node_rlp.len() >= 32,
+            "trie: a node of {} bytes referenced by hash",
+            node_rlp.len()
+        );
+        let mut next = self.clone();
+        next.descend(node_rlp.to_vec())?;
+        *self = next;
+        Ok(())
+    }
+
+    fn descend(&mut self, mut node_rlp: Vec<u8>) -> Result<()> {
+        let key = self.key;
+        loop {
+            let node = Node::decode(&node_rlp)?;
+            ensure!(
+                !self.below_extension || matches!(node, Node::Branch { .. }),
+                "trie: an extension to a node that is not a branch"
+            );
+            self.below_extension = matches!(node, Node::Extension { .. });
+            let depth = self.depth;
+            let child = match node {
+                Node::Leaf { path, value } => {
                     ensure!(
-                        nodes.next().is_none(),
-                        "trie: proof goes on past a diverging extension"
+                        path.len() == 64 - depth,
+                        "trie: leaf path of {} nibbles at depth {depth}",
+                        path.len()
                     );
-                    return Ok(None);
+                    self.state = WalkState::Done((key[depth..] == path[..]).then_some(value));
+                    return Ok(());
                 }
-                depth += path.len();
-                want = child;
-            }
-            Node::Branch { children } => {
-                ensure!(depth < 64, "trie: branch below a full key");
-                want = children[key[depth] as usize].clone();
-                depth += 1;
-                if want == NodeRef::Empty {
+                Node::Extension { path, child } => {
+                    // A branch must follow, so the path ends before the key does.
                     ensure!(
-                        nodes.next().is_none(),
-                        "trie: proof goes on past an empty slot"
+                        depth + path.len() < 64,
+                        "trie: extension past the key at depth {depth}"
                     );
-                    return Ok(None);
+                    if key[depth..depth + path.len()] != path[..] {
+                        self.state = WalkState::Done(None);
+                        return Ok(());
+                    }
+                    self.depth += path.len();
+                    child
                 }
+                Node::Branch { children } => {
+                    ensure!(depth < 64, "trie: branch below a full key");
+                    self.depth += 1;
+                    children[key[depth] as usize].clone()
+                }
+            };
+            match child {
+                NodeRef::Empty => {
+                    self.state = WalkState::Done(None);
+                    return Ok(());
+                }
+                NodeRef::Hash(h) => {
+                    self.state = WalkState::Want(h);
+                    return Ok(());
+                }
+                NodeRef::Inline(n) => node_rlp = n,
             }
         }
     }
