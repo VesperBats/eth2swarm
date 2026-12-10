@@ -347,25 +347,28 @@ impl Batches {
             .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "issuer does not exist"))
     }
 
-    /// `GET /stamps/{id}/buckets`.
+    /// `GET /stamps/{id}/buckets`. Only the counts are copied under the lock (256 KiB); the
+    /// answer is built after it is let go, so that uploads do not wait for it.
     pub fn buckets(&self, id: &B256) -> Result<Value, ApiError> {
         let block = self.block();
-        let inner = self.inner.lock().unwrap();
-        let b = inner
-            .batches
-            .iter()
-            .find(|b| b.rec.id == *id && self.alive(b, block))
-            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "issuer does not exist"))?;
-        let buckets: Vec<Value> = b
-            .counts
+        let (depth, capacity, counts) = {
+            let inner = self.inner.lock().unwrap();
+            let b = inner
+                .batches
+                .iter()
+                .find(|b| b.rec.id == *id && self.alive(b, block))
+                .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "issuer does not exist"))?;
+            (b.rec.depth, b.capacity(), b.counts.clone())
+        };
+        let buckets: Vec<Value> = counts
             .iter()
             .enumerate()
             .map(|(i, c)| json!({"bucketID": i, "collisions": c}))
             .collect();
         Ok(json!({
-            "depth": b.rec.depth,
+            "depth": depth,
             "bucketDepth": BUCKET_DEPTH,
-            "bucketUpperBound": b.capacity(),
+            "bucketUpperBound": capacity,
             "buckets": buckets,
         }))
     }

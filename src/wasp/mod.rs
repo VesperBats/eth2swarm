@@ -390,7 +390,7 @@ where
             opts.listen.ip().to_canonical() == std::net::IpAddr::from([127, 0, 0, 1]),
             "--tailscale picks --listen's address itself; give it only a port, as --listen 127.0.0.1:<port>"
         );
-        let (ip, _) = crate::inspect::tailscale_identity()?;
+        let ip = crate::inspect::tailscale_ip()?;
         opts.listen.set_ip(ip);
     }
     if let Some(read) = opts.read_listen {
@@ -579,22 +579,12 @@ fn router(app: Shared, read_only: bool) -> Router {
             .layer(middleware::from_fn_with_state(app.clone(), chaos))
             .with_state(app);
     }
-    Router::new()
-        .route("/health", get(health))
-        .route("/readiness", get(readiness))
-        .route("/node", get(node))
-        .route("/status", get(node_status))
-        .route("/wallet", get(wallet))
-        .route("/chainstate", get(chain_state))
-        .route("/stamps", get(stamps))
-        .route("/stamps/{id}", get(stamp))
-        .route("/stamps/{id}/buckets", get(stamp_buckets))
+    // The write listener serves the reads too, so that the two cannot drift apart.
+    reads
         .route("/stamps/{id}/{depth}", post(buy))
         .route("/chunks", post(post_chunk))
-        .route("/chunks/{address}", get(get_chunk))
-        .route("/soc/{owner}/{id}", post(post_soc).get(get_soc))
+        .route("/soc/{owner}/{id}", post(post_soc))
         .route("/bytes", post(post_bytes))
-        .route("/bytes/{address}", get(get_bytes))
         .fallback(unknown)
         .layer(DefaultBodyLimit::max(max_body))
         .layer(middleware::from_fn_with_state(app.clone(), guard_writes))
@@ -725,21 +715,28 @@ fn reference(address: B256) -> Response {
         .into_response()
 }
 
-/// Stores one chunk, stamping it with the batch in `slot`.
-async fn put(app: &Shared, address: B256, slot: u16, chunk: Vec<u8>) -> Result<(), ApiError> {
+/// Stores one chunk, stamping it with the batch in `slot`. A SOC replaces what is stored under
+/// its address; a content-addressed chunk keeps it ([`Store::put_content`]).
+async fn put(
+    app: &Shared,
+    address: B256,
+    slot: u16,
+    chunk: Vec<u8>,
+    soc: bool,
+) -> Result<(), ApiError> {
     let app = app.clone();
     let writing = Writing::start(&app)?;
     tokio::task::spawn_blocking(move || {
         let _writing = writing;
-        app.store
-            .put(
-                &address,
-                slot,
-                &chunk,
-                || app.batches.stamp(slot, bucket(&address)),
-                || app.batches.unstamp(slot, bucket(&address)),
-            )
-            .map(|_| ())
+        let stamp = || app.batches.stamp(slot, bucket(&address));
+        let unstamp = || app.batches.unstamp(slot, bucket(&address));
+        if soc {
+            app.store.put(&address, slot, &chunk, stamp, unstamp)
+        } else {
+            app.store
+                .put_content(&address, slot, &chunk, stamp, unstamp)
+        }
+        .map(|_| ())
     })
     .await
     .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -826,7 +823,11 @@ async fn stamp_buckets(
     State(app): State<Shared>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(app.batches.buckets(&hex32(&id)?)?))
+    let id = hex32(&id)?;
+    let answer = tokio::task::spawn_blocking(move || app.batches.buckets(&id))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok(Json(answer))
 }
 
 #[derive(serde::Deserialize)]
@@ -904,14 +905,15 @@ async fn post_chunk(
             "insufficient data length",
         ));
     }
-    let address = if body.len() <= SPAN + CHUNK_SIZE {
+    let soc = body.len() > SPAN + CHUNK_SIZE;
+    let address = if !soc {
         let span = u64::from_le_bytes(body[..SPAN].try_into().unwrap());
         cac_address(span, &body[SPAN..])
     } else {
         soc_wire_address(&body)
             .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "create chunk error"))?
     };
-    put(&app, address, slot, body.to_vec()).await?;
+    put(&app, address, slot, body.to_vec(), soc).await?;
     Ok(reference(address))
 }
 
@@ -977,7 +979,7 @@ async fn post_soc(
     wire.extend_from_slice(id.as_slice());
     wire.extend_from_slice(&sig);
     wire.extend_from_slice(&body);
-    put(&app, address, slot, wire).await?;
+    put(&app, address, slot, wire, true).await?;
     Ok(reference(address))
 }
 
@@ -1023,7 +1025,7 @@ async fn post_bytes(
         let _writing = writing;
         file_tree(&body, &mut |address, span, payload| {
             app2.store
-                .put(
+                .put_content(
                     &address,
                     slot,
                     &chunk_wire(span, payload),

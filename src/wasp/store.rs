@@ -12,7 +12,7 @@
 //!
 //! A lookup reads the shard's index and takes the last entry for the address: a chunk written
 //! again with other data (a SOC replaced under the same address) is appended, and the newest
-//! wins. Nothing is ever rewritten in place, and no index is held in memory, so the store
+//! wins; a content-addressed chunk keeps its first record ([`Store::put_content`]). Nothing is ever rewritten in place, and no index is held in memory, so the store
 //! scales with the disk, not the RAM.
 //!
 //! Crash safety: the data is appended before its index entry, so an entry never points to data
@@ -158,6 +158,32 @@ impl Store {
         stamp: impl FnOnce() -> Result<bool, E>,
         unstamp: impl FnOnce(),
     ) -> Result<Put, E> {
+        self.put_as(true, address, slot, chunk, stamp, unstamp)
+    }
+
+    /// [`Store::put`] for a content-addressed chunk: a record already stored under `address`
+    /// is kept (only the stamp is added), since other bytes with the same address (the payload
+    /// with zeros added or cut off) are the same chunk to the BMT, and must not replace it.
+    pub fn put_content<E: From<io::Error>>(
+        &self,
+        address: &B256,
+        slot: u16,
+        chunk: &[u8],
+        stamp: impl FnOnce() -> Result<bool, E>,
+        unstamp: impl FnOnce(),
+    ) -> Result<Put, E> {
+        self.put_as(false, address, slot, chunk, stamp, unstamp)
+    }
+
+    fn put_as<E: From<io::Error>>(
+        &self,
+        replace: bool,
+        address: &B256,
+        slot: u16,
+        chunk: &[u8],
+        stamp: impl FnOnce() -> Result<bool, E>,
+        unstamp: impl FnOnce(),
+    ) -> Result<Put, E> {
         assert!(chunk.len() <= MAX_CHUNK, "chunk of {} bytes", chunk.len());
         let shard = bucket(address);
         let _guard = self.locks[shard].lock().unwrap_or_else(|p| p.into_inner());
@@ -176,9 +202,14 @@ impl Store {
             .append(true)
             .create(true)
             .open(&dat_path)?;
+        // The record the new entry points to: the stored one if it holds these bytes, or any
+        // valid stored one when it may not be replaced.
         let same = match last {
-            Some(offset) => (self.read_record(&data, offset, address)?.as_deref() == Some(chunk))
-                .then_some(offset),
+            Some(offset) => {
+                let stored = self.read_record(&data, offset, address)?;
+                (stored.as_deref() == Some(chunk) || (!replace && stored.is_some()))
+                    .then_some(offset)
+            }
             None => None,
         };
         if same.is_some() && stamped_before {
@@ -336,7 +367,7 @@ pub(crate) mod tests {
         // Another batch stamps it too, without writing the data again.
         let p = store.put(&a, 1, b"one", ok, none).unwrap();
         assert!(p.stamped && !p.written);
-        // New data under the same address: the newest wins.
+        // New data under the same address: the newest wins (a SOC replaced).
         let p = store.put(&a, 1, b"two", ok, none).unwrap();
         assert!(!p.stamped && p.written);
         assert_eq!(store.get(&a).unwrap().as_deref(), Some(&b"two"[..]));
@@ -344,6 +375,21 @@ pub(crate) mod tests {
         let bucket = bucket(&a);
         assert_eq!((counts[&0][bucket], counts[&1][bucket]), (1, 1));
         assert_eq!(counts[&0].iter().sum::<u32>(), 1);
+    }
+
+    #[test]
+    fn content_chunk_keeps_its_first_record() {
+        let dir = tempdir();
+        let store = Store::open(&dir, false).unwrap();
+        let a = B256::repeat_byte(7);
+        let ok = || Ok::<_, io::Error>(true);
+        let none = || {};
+        store.put_content(&a, 0, b"leaf", ok, none).unwrap();
+        // The same address with zeros added: stamped with another batch, not stored.
+        let p = store.put_content(&a, 1, b"leaf\0", ok, none).unwrap();
+        assert!(p.stamped && !p.written);
+        assert_eq!(store.get(&a).unwrap().unwrap(), b"leaf");
+        assert_eq!(store.count_stamps(1).unwrap().len(), 2);
     }
 
     #[test]

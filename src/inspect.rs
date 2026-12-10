@@ -286,8 +286,8 @@ async fn check_host(
     }
 }
 
-/// This machine's Tailscale IPv4 address and MagicDNS name, from the `tailscale` CLI.
-pub fn tailscale_identity() -> Result<(std::net::IpAddr, Option<String>)> {
+/// This machine's Tailscale IPv4 address (`tailscale ip -4`).
+pub fn tailscale_ip() -> Result<std::net::IpAddr> {
     let out = std::process::Command::new("tailscale")
         .args(["ip", "-4"])
         .output()
@@ -297,13 +297,18 @@ pub fn tailscale_identity() -> Result<(std::net::IpAddr, Option<String>)> {
         "`tailscale ip -4` failed: {}",
         String::from_utf8_lossy(&out.stderr).trim()
     );
-    let ip: std::net::IpAddr = String::from_utf8_lossy(&out.stdout)
+    String::from_utf8_lossy(&out.stdout)
         .lines()
         .next()
         .unwrap_or_default()
         .trim()
         .parse()
-        .context("`tailscale ip -4` printed no IPv4 address")?;
+        .context("`tailscale ip -4` printed no IPv4 address")
+}
+
+/// This machine's Tailscale IPv4 address and MagicDNS name, from the `tailscale` CLI.
+pub fn tailscale_identity() -> Result<(std::net::IpAddr, Option<String>)> {
+    let ip = tailscale_ip()?;
     let name = std::process::Command::new("tailscale")
         .args(["status", "--self", "--json"])
         .output()

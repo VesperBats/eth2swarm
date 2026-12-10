@@ -429,7 +429,7 @@ async fn reads_writes_token_and_disk_floor() {
     // A floor above the free space refuses writes with 507, reads go on.
     let dir2 = tempdir();
     let (full, _app) = start(Options {
-        min_free_percent: 99.999,
+        min_free_percent: 100.5,
         ..options(dir2.to_path_buf())
     })
     .await;

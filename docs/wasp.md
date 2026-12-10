@@ -27,9 +27,10 @@ Wasp has no authentication of its own beyond these options. A Wasp reachable fro
 uploads and hands out batches to anyone, unless:
 
 ```bash
-WASP_WRITE_TOKEN=$(openssl rand -hex 32) \
+(umask 077; openssl rand -hex 32 > wasp.token)   # the uploader needs the same token
+WASP_WRITE_TOKEN=$(cat wasp.token) \
   ethswarm wasp --data /srv/wasp --tailscale --read-listen 0.0.0.0:1834
-ETH2SWARM_BEE_TOKEN=<the same token> ethswarm --bee http://<tailnet name>:1833 addr-upload ...
+ETH2SWARM_BEE_TOKEN=$(cat wasp.token) ethswarm --bee http://<tailnet name>:1833 addr-upload ...
 ```
 
 - `--tailscale` binds the full API (`--listen`'s port, 1833) to this machine's Tailscale IPv4
@@ -109,7 +110,9 @@ store. The disk holds the chunks plus 78 bytes each (42 of index, 36 of record h
 15.6 GB on top of the chunks at 200 million.
 
 - A chunk uploaded again with the same data and batch writes nothing; with another batch only
-  an index entry; with other data (a SOC replaced) a new record, and the newest wins.
+  an index entry. A SOC uploaded again with other data gets a new record, and the newest
+  wins. A content-addressed chunk keeps its first record: other bytes with the same address
+  (the payload with zeros added or cut off) only add the stamp.
 - Writes append the data before the index entry. Without `--sync` the OS decides when they
   reach the disk: a process crash loses nothing that was answered, a power loss may lose the
   last writes. A torn entry at the end of an index is ignored and cut off by the next write.
