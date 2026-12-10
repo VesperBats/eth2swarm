@@ -269,17 +269,18 @@ pub async fn run(opts: Options) -> Result<()> {
         .with_graceful_shutdown(shutdown())
         .await?;
     // A write whose client went away still runs; its stamps must be in the saved counts. One
-    // that does not end within a minute leaves the store marked unclean, and the next start
-    // counts the stamps again.
+    // that does not end within a minute makes Wasp exit (status 1) with the store marked
+    // unclean, and the next start counts the stamps again.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     while app.writes.load(Ordering::SeqCst) > 0 {
         if tokio::time::Instant::now() > deadline {
             tracing::warn!(
-                "{} writes still running after a minute: stopping without saving the counts; \
+                "{} writes still running after a minute: exiting without saving the counts; \
                  the next start counts them from the store",
                 app.writes.load(Ordering::SeqCst)
             );
-            return Ok(());
+            // Returning would wait for those writes: the runtime joins its blocking tasks.
+            std::process::exit(1);
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

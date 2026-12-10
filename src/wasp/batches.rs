@@ -101,8 +101,8 @@ fn now() -> u64 {
 }
 
 /// Writes `path` through a temporary file and a rename, flushed to disk (rare writes: a
-/// purchase, a start, a shutdown).
-fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+/// purchase, a start, a shutdown); with `dir`, the directory's entry too.
+fn write_atomic(path: &Path, data: &[u8], dir: bool) -> Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
     let mut f =
@@ -111,12 +111,21 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
         .and_then(|()| f.sync_all())
         .with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))?;
-    if let Some(dir) = path.parent() {
-        std::fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .with_context(|| format!("flushing {}", dir.display()))?;
+    if dir {
+        sync_dir(path.parent().unwrap_or(Path::new(".")))?;
     }
     Ok(())
+}
+
+fn sync_dir(dir: &Path) -> Result<()> {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .with_context(|| format!("flushing {}", dir.display()))
 }
 
 fn counts_path(dir: &Path, id: &B256) -> PathBuf {
@@ -208,7 +217,9 @@ impl Batches {
                 .saturating_mul(86_400)
                 .div_ceil(this.chain.block_secs)
                 .max(this.chain.minimum_validity_blocks);
-            let room = u128::MAX - this.total_amount(this.block());
+            // Headroom for the blocks that pass before `buy` reads the chain again.
+            let room = (u128::MAX - this.total_amount(this.block()))
+                .saturating_sub(this.chain.price.saturating_mul(1 << 20));
             let amount = this
                 .chain
                 .price
@@ -440,7 +451,11 @@ impl Batches {
         // Written under the lock: two purchases never write the file at once, nor an older
         // list over a newer one. Uploads wait meanwhile (`stamp` takes this lock); purchases
         // are rare.
-        if let Err(e) = write_atomic(&self.dir.join("state.json"), &self.state(&inner, false)) {
+        if let Err(e) = write_atomic(
+            &self.dir.join("state.json"),
+            &self.state(&inner, false),
+            true,
+        ) {
             inner.batches.pop();
             return Err(ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -466,10 +481,15 @@ impl Batches {
         if clean {
             for b in &inner.batches {
                 let bytes: Vec<u8> = b.counts.iter().flat_map(|c| c.to_le_bytes()).collect();
-                write_atomic(&counts_path(&self.dir, &b.rec.id), &bytes)?;
+                write_atomic(&counts_path(&self.dir, &b.rec.id), &bytes, false)?;
             }
+            sync_dir(&self.dir.join("batches"))?;
         }
-        write_atomic(&self.dir.join("state.json"), &self.state(&inner, clean))
+        write_atomic(
+            &self.dir.join("state.json"),
+            &self.state(&inner, clean),
+            true,
+        )
     }
 }
 

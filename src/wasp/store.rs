@@ -129,7 +129,9 @@ impl Store {
     /// Stores `chunk` at `address`, stamped by the batch in `slot`. When that batch has not
     /// stamped the address before, `stamp` is called first: it counts the chunk in the batch's
     /// bucket (`true`), takes it uncounted (`false`), or refuses it, and then nothing is
-    /// written. If a write fails after a counted stamp, `unstamp` takes the count back.
+    /// written. If the record or the entry cannot be written after a counted stamp, `unstamp`
+    /// takes the count back; once the entry is written, a failed flush (`sync`) is reported but
+    /// keeps the stamp, and the client's retry finds the chunk stored.
     /// Uploading the same chunk again with the same batch writes nothing.
     pub fn put<E: From<io::Error>>(
         &self,
