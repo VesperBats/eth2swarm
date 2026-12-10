@@ -1820,17 +1820,6 @@ let renderSeq = 0;
 async function render() {
   const seq = ++renderSeq;
   const route = parseRoute(location.hash);
-  // After a failed start the page on what is not verified is still drawn: it reads
-  // nothing, and is likely wanted then. The start's steps stay with its error (`app.boot`
-  // is left alone), and no link prompt is offered.
-  if (app.error && route.page === 'verification') {
-    rowObserver?.disconnect();
-    rowObserver = null;
-    app.drawn = location.hash;
-    clear(view);
-    view.append(...pages.verification().filter(Boolean));
-    return;
-  }
   let content;
   let prompts = [];
   // The steps of the start, carried on by the first page that reads; else a page's own.
