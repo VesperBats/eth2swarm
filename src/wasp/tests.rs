@@ -383,6 +383,25 @@ async fn reads_writes_token_and_disk_floor() {
     let address = writer.upload_chunk(&batch, wire.clone()).await.unwrap();
     // Reads need no token.
     assert_eq!(open.get_chunk(&address).await.unwrap(), wire);
+    // The scheme is case-insensitive; a bare token or another scheme is refused.
+    let id = hex::encode(batch);
+    let stamp = [("swarm-postage-batch-id", id.as_str())];
+    for (auth, want) in [
+        ("bearer  s3cret", 201),
+        ("s3cret", 401),
+        ("Basic s3cret", 401),
+    ] {
+        let headers = [stamp[0], ("authorization", auth)];
+        let (code, _) = raw(
+            &open,
+            reqwest::Method::POST,
+            "chunks",
+            &headers,
+            wire.clone(),
+        )
+        .await;
+        assert_eq!(code, want, "{auth}");
+    }
 
     // The read-only listener reads, and refuses writes even with the token.
     let reader = serve(&app, true).await;

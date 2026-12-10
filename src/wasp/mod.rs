@@ -259,14 +259,17 @@ impl Disk {
         {
             return ok;
         }
+        let was = last.map(|(_, ok)| ok).unwrap_or(true);
         let ok = match free_percent(&self.path) {
             Ok(free) => {
-                if free < self.min_free_percent {
+                if free < self.min_free_percent && was {
                     tracing::warn!(
                         "{:.1}% of the disk is free, below --min-free-percent {}: refusing writes",
                         free,
                         self.min_free_percent
                     );
+                } else if free >= self.min_free_percent && !was {
+                    tracing::info!("{free:.1}% of the disk is free: taking writes again");
                 }
                 free >= self.min_free_percent
             }
@@ -326,8 +329,16 @@ pub async fn run(opts: Options) -> Result<()> {
         (0.0..100.0).contains(&opts.min_free_percent),
         "--min-free-percent must be from 0 to below 100"
     );
+    anyhow::ensure!(
+        opts.write_token.as_deref() != Some(""),
+        "--write-token (or WASP_WRITE_TOKEN) is empty"
+    );
     let mut opts = opts;
     if opts.tailscale {
+        anyhow::ensure!(
+            opts.listen.ip() == std::net::IpAddr::from([127, 0, 0, 1]),
+            "--tailscale picks --listen's address itself; give it only a port, as --listen 127.0.0.1:<port>"
+        );
         let (ip, _) = crate::inspect::tailscale_identity()?;
         opts.listen.set_ip(ip);
     }
@@ -351,13 +362,16 @@ pub async fn run(opts: Options) -> Result<()> {
     // The address is tried before the batches mark the store unclean, so that a start that
     // cannot listen costs the next one no recount; it is let go meanwhile, so that a client
     // finds it refused, not hanging, while a recount runs.
+    // Both are held at once, so that two addresses that collide with each other fail here too.
+    let mut probes = Vec::new();
     for addr in std::iter::once(opts.listen).chain(opts.read_listen) {
-        drop(
+        probes.push(
             tokio::net::TcpListener::bind(addr)
                 .await
                 .with_context(|| format!("listening on {addr}"))?,
         );
     }
+    drop(probes);
     let store = Arc::new(Store::open(&opts.data, opts.sync).context("opening the chunk store")?);
     let chain = Chain {
         block_secs: opts.block_secs,
@@ -544,9 +558,10 @@ async fn guard_writes(State(app): State<Shared>, req: Request, next: Next) -> Re
             .headers()
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .unwrap_or("");
-        if !constant_time_eq(sent.as_bytes(), token.as_bytes()) {
+            .and_then(|v| v.trim().split_once(char::is_whitespace))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, credentials)| credentials.trim());
+        if !sent.is_some_and(|sent| constant_time_eq(sent.as_bytes(), token.as_bytes())) {
             return status(StatusCode::UNAUTHORIZED).into_response();
         }
     }
@@ -567,8 +582,16 @@ async fn guard_writes(State(app): State<Shared>, req: Request, next: Next) -> Re
     next.run(req).await
 }
 
+/// Compares the digests, so that neither the content nor the length of the token shows in the time.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    let (a, b) = (
+        alloy::primitives::keccak256(a),
+        alloy::primitives::keccak256(b),
+    );
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }
 
 async fn chaos(State(app): State<Shared>, req: Request, next: Next) -> Response {

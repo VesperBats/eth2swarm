@@ -33,13 +33,13 @@ ETH2SWARM_BEE_TOKEN=<the same token> ethswarm --bee http://<tailnet name>:1833 a
 ```
 
 - `--tailscale` binds the full API (`--listen`'s port, 1833) to this machine's Tailscale IPv4
-  address only.
+  address only. It refuses a `--listen` address other than `127.0.0.1`, which it would replace.
 - `--read-listen 0.0.0.0:1834` adds a listener on every address that serves only `GET`/`HEAD` on
   chunks, SOCs, bytes, stamps and the status endpoints. A write path there answers `404`, another
   method on a read path `405`. It needs its own port when it covers `--listen`'s address.
 - `--write-token` (or `WASP_WRITE_TOKEN`) makes every request but a `GET` or `HEAD` on `--listen`
   carry `Authorization: Bearer <token>`, or get `401`. ethswarm sends it with `--bee-token` (or
-  `ETH2SWARM_BEE_TOKEN`). Plain HTTP: on the tailnet the transport is WireGuard; elsewhere put TLS
+  `ETH2SWARM_BEE_TOKEN`). An empty token is refused at start. Plain HTTP: on the tailnet the transport is WireGuard; elsewhere put TLS
   in front.
 - `--min-free-percent 10` (the default) refuses writes with `507` while less than 10 % of the data
   directory's file system is free (checked at most once a second). Reads go on. `0` turns it
