@@ -114,14 +114,13 @@ fetches at most 1 MiB (`POSTAGE_MAX`).
 
 ## Fill records
 
-**Proposed, waiting for the owner's decision on the source** (PR 139; the owner asked on
-2026-12-10 for the funding table to show how full each batch is, and that the figure shows
-nearly full buckets, not a percentage; the alternative is a snapshot in the release config).
-When the owner says yes, this line records that decision with its date. The funding table
-also shows how full each batch is. An immutable batch takes no more chunks once **any one** of its buckets is full, however
-empty the others are, so the figure is the fullest bucket's chunks of what a bucket holds
-(`2^(depth − bucket depth)`, 64 for depth 22 with Bee's bucket depth 16), never an average
-or a percentage of the batch (the owner, 2026-12-10).
+Owner's decision, 2026-12-10 (PR 139): the funding table shows how full each batch is, as
+nearly full buckets, not a percentage, from an hourly fill record the publisher signs (the
+alternative, a snapshot in the release config, goes stale between releases). An immutable
+batch takes no more chunks once **any one** of its buckets is full, however empty the others
+are, so the figure is the fullest bucket's chunks of what a bucket holds (`2^(depth − bucket
+depth)`, 64 for depth 22 with Bee's bucket depth 16), never an average or a percentage of the
+batch.
 
 Fill is not on chain: PostageStamp keeps no count of stamped chunks, the node that stamps
 them does. So a fill record is the publisher's **word**, not a proof: its Bee node's
