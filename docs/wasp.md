@@ -1,0 +1,141 @@
+# Wasp: a fake Bee node
+
+bee-factory cannot hold a full index of some 200 million chunks. Wasp (`ethswarm wasp`) is a
+stand-in for a Bee node: it speaks the part of Bee 2.8.3's HTTP API that eth2swarm uses, with
+Bee's status codes and error bodies, and keeps the chunks in plain files on disk. There is no
+network, no chain and no erasure coding behind it: one process, one directory.
+
+```bash
+ethswarm wasp --data /srv/wasp                       # listens on 127.0.0.1:1833
+ethswarm --bee http://127.0.0.1:1833 import ...      # or any other command
+```
+
+The default port, 1833, is outside Bee's (1633 and up) and the patched bee-factory's (1733 and
+up): on the nuc the unpatched ports belong to the mainnet Bee, so a URL meant for Wasp should
+never be one of theirs.
+
+It is a test double. It checks what Bee checks on upload (chunk addresses, SOC signatures,
+batches), so a client that works against it sends what Bee takes, but it cannot show that a
+client works against Bee: the end-to-end test against bee-factory
+(`scripts/e2e-bee-factory.sh`) stays the check for that. Wasp reuses eth2swarm's own BMT and
+chunker (`src/swarm/`), so a bug there would show on both sides; it is bee-factory that tests
+those.
+
+## Reads for everyone, writes for you
+
+Wasp has no authentication of its own beyond these options. A Wasp reachable from outside takes
+uploads and hands out batches to anyone, unless:
+
+```bash
+(umask 077; openssl rand -hex 32 > wasp.token)   # the uploader needs the same token
+WASP_WRITE_TOKEN=$(cat wasp.token) \
+  ethswarm wasp --data /srv/wasp --tailscale --read-listen 0.0.0.0:1834
+ETH2SWARM_BEE_TOKEN=$(cat wasp.token) ethswarm --bee http://<tailnet name>:1833 addr-upload ...
+```
+
+- `--tailscale` binds the full API (`--listen`'s port, 1833) to this machine's Tailscale IPv4
+  address only. It refuses a `--listen` address other than `127.0.0.1`, which it would replace.
+- `--read-listen 0.0.0.0:1834` adds a listener on every address that serves only `GET`/`HEAD` on
+  chunks, SOCs, bytes, stamps and the status endpoints. A write path there answers `404`, another
+  method on a read path `405`. It needs its own port when it covers `--listen`'s address, or Wasp refuses to start.
+- `--write-token` (or `WASP_WRITE_TOKEN`) makes every request but a `GET` or `HEAD` on `--listen`
+  carry `Authorization: Bearer <token>`, or get `401`. ethswarm sends it with `--bee-token` (or
+  `ETH2SWARM_BEE_TOKEN`). Both ends drop surrounding whitespace. Wasp refuses a blank token at start; ethswarm warns and sends none. Plain HTTP: on the tailnet the transport is WireGuard; elsewhere put TLS
+  in front.
+- `--min-free-percent 10` (the default) refuses writes with `507` while less than 10 % of the data
+  directory's file system is free (checked at most once a second), and also while the free space cannot be read ("cannot read
+  the free disk space"). Reads go on. `0` turns it
+  off.
+
+Publishers cannot be told apart otherwise: only SOCs carry an owner; the content-addressed
+chunks and files they point to are unsigned.
+
+## What it serves
+
+| Endpoint | As Bee | Notes |
+|---|---|---|
+| `POST /chunks` | yes | `span ‖ payload`; a body longer than one chunk is taken as a SOC in wire form, as Bee does |
+| `GET`, `HEAD /chunks/{address}` | yes | a SOC comes back in wire form, `id ‖ sig ‖ span ‖ payload` |
+| `POST /soc/{owner}/{id}?sig=` | yes | the signature must recover to the owner (`401 invalid chunk`) |
+| `GET /soc/{owner}/{id}` | yes | the payload, with `Swarm-Soc-Signature` |
+| `POST /bytes` | partly | always the plain chunk tree: `Swarm-Redundancy-Level` is ignored (Bee erasure-codes unless it is 0), encryption is refused |
+| `GET`, `HEAD /bytes/{reference}` | partly | the whole file, no `Range` |
+| `GET /stamps`, `/stamps/{id}`, `/stamps/{id}/buckets` | yes | |
+| `POST /stamps/{amount}/{depth}?label=` | yes | free; `immutable` header (default true) |
+| `GET /chainstate`, `/wallet`, `/health`, `/readiness`, `/node`, `/status` | yes | fixed values; `/wallet` reports `--chain-id`, `/readiness` is `503` during a stop |
+
+Anything else answers `404 {"code":404,"message":"Not Found"}` and logs a warning
+(`not served by wasp: …`), so a client that needs more shows up in the log. Not served: `bzz`
+and manifests, feeds, tags, pins, stewardship, pss, ACT, top-ups and dilutions, the chequebook
+and the peers. `Swarm-Tag`, `Swarm-Pin` and `Swarm-Deferred-Upload` are accepted and ignored;
+pre-signed stamps (`Swarm-Postage-Stamp`) are refused.
+
+## Postage batches
+
+A new store starts with one immutable batch (`--initial-batch-depth 30`, ten years; label
+`wasp`), which `GET /stamps` lists like bee-factory's. More are bought with
+`POST /stamps/{amount}/{depth}` for nothing.
+
+- Chunks are counted per bucket as Bee counts them: once per batch and chunk, however often it
+  is uploaded. An immutable batch whose bucket is full refuses the chunk with
+  `402 batch is overissued`; a mutable one takes it (Bee would overwrite the bucket's oldest
+  chunk; Wasp keeps it).
+- Lifetimes run on a simulated chain: a block every `--block-secs` (1, as bee-factory's Anvil),
+  a fixed `--price` (24,000 PLUR per chunk per block), `--minimum-validity-blocks` (17,280:
+  Bee's 24 hours of 5 s blocks, which bee-factory also uses). A batch's TTL is
+  `amount / price · block-secs` at purchase and runs down from there. An expired batch is gone
+  from `/stamps` and refuses uploads; the chunks it stamped stay readable.
+- `--usable-after-secs` makes a new batch wait before it is usable (Bee waits for confirmations).
+- `/wallet` reports chain 1337 by default, bee-factory's (owner's decision, 2026-12-10), so the
+  tools' test for bee-factory (`GET /wallet` `chainID` 1337) passes and `--batch` may default as
+  there; `scripts/e2e-bee-factory.sh` runs against it. `--chain-id` reports another chain. The
+  postage rule (`.claude/agent/postage.md`) itself names only bee-factory; whether its text
+  should name Wasp too is a rule change, the owner's to make.
+
+## Delays and failures
+
+`--delay-ms 200` delays every response by 200 ms, `--delay-ms 10..500` by a random time in that
+range. `--error-rate 0.01` answers 1 % of the requests with `500 wasp: injected failure` before
+handling them (nothing is stored). `--seed` makes both repeatable.
+
+## The store
+
+`--data` holds `LOCK`, `state.json` (the batches, and the simulated chain's genesis, price and
+block time), `batches/` (each batch's bucket counts) and `chunks/`: 65,536 shards, one per
+postage bucket (a chunk address's first 16 bits), in 256 directories. A shard is an append-only
+data file of `len ‖ address ‖ chunk` records and an append-only index of 42-byte entries
+(address, offset, batch). A lookup reads the shard's index; at 200 million chunks that is some
+3,000 entries, about 130 KB. Nothing is held in memory per chunk, so RAM does not grow with the
+store. The disk holds the chunks plus 78 bytes each (42 of index, 36 of record head): about
+15.6 GB on top of the chunks at 200 million.
+
+- A chunk uploaded again with the same data and batch writes nothing; with another batch only
+  an index entry. A SOC uploaded again with other data gets a new record, and the newest
+  wins. A content-addressed chunk keeps its record: other bytes with the same address (the
+  payload with zeros added or cut off) only add the stamp. They replace it only when the stored
+  bytes no longer hash to the address (damaged on disk), or when the stored chunk's span and
+  payload disagree and theirs agree (not for a span with its top byte set: a redundancy level,
+  or encrypted noise). Reads do not check the hash: damage is served until a good copy is
+  uploaded again.
+- Writes append the data before the index entry. Without `--sync` the OS decides when they
+  reach the disk: a process crash loses nothing that was answered, a power loss may lose the
+  last writes. A torn entry at the end of an index is ignored and cut off by the next write.
+- The bucket counts live in memory and are saved on Ctrl-C or SIGTERM. From the signal on,
+  writes and `/readiness` get `503`; the counts are saved once the writes still running have ended (at most a
+  minute after the signal; past that, or at a second signal, Wasp exits with status 1 without
+  saving them). Reads are not waited for: they end with the process. After a crash, a kill or such a stop,
+  the next start counts them again from the indexes (it reads all of them once, and logs that
+  it does).
+- Throughput, one thread, 1 million 4 KiB chunks on an SSD (`WASP_BENCH_CHUNKS=1000000 cargo
+  test --release wasp_store_bench -- --ignored --nocapture`, which writes 4.1 GB to the temp
+  directory):
+  about 69,000 writes and 121,000 reads a second. Lookups scan a shard's index, so they slow
+  down as shards grow: at 200 million chunks expect a few tens of thousands a second, more
+  over parallel requests. Not measured at that scale yet.
+- Nothing is ever deleted: Wasp collects no garbage.
+- One Wasp process per directory: it holds an exclusive lock on `LOCK` in it, and a second
+  one refuses to start.
+- `--price` and `--block-secs` are fixed for a store (they are in `state.json`): a start with
+  others is refused, since they price every block since the store's genesis.
+
+To start over, stop Wasp and remove the directory.
