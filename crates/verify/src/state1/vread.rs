@@ -432,19 +432,20 @@ impl OpenVersion {
     ) -> Result<Option<Held>> {
         let mut path = top.to_vec();
         loop {
-            let Some(h) = held.get(&(i, path.clone())).cloned() else {
+            let Some(h) = held.get(&(i, path.clone())) else {
                 return Ok(None);
             };
             if path == target {
-                return Ok(Some(h));
+                return Ok(Some(h.clone()));
             }
             let Held::Node(n, mask) = h else {
                 return Ok(None);
             };
+            let mask = *mask;
             if n.is_empty() || mask == 0 {
                 return Ok(None);
             }
-            let Some(bit) = step_toward(&n, &target[path.len()..])? else {
+            let Some(bit) = step_toward(n, &target[path.len()..])? else {
                 return Ok(None);
             };
             if mask & (1 << bit.0) == 0 {

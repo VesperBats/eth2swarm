@@ -192,11 +192,6 @@ pub fn build(
             BucketEntry::Nodes(tops)
         } else {
             let diff = diff(&c.start, &c.end);
-            ensure!(
-                !diff.is_empty(),
-                "state1: bucket {} did not change",
-                c.prefix
-            );
             let as_diff = BucketGroup {
                 prefix: c.prefix,
                 entry: BucketEntry::Diff(diff),

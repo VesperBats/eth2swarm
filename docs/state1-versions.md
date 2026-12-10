@@ -114,7 +114,7 @@ below, this section holds:
 - **Reading an account at a version** (`vread::OpenVersion`): fetch the version record of the
   root, then the base's path and bucket records of the key, the version's three crown
   records, and from each slice of the cover the one chunk of each section that holds the
-  bucket or the group on the key's path: in the mainnet cut `6 + 5 × (cover length)` records
+  bucket or the group on the key's path: in the mainnet cut `5 + 5 × (cover length)` records
   in one wave after the version record, in the flat cut `1 + (cover length)`.
   Merge oldest first: a bucket's changes apply to its list, a complete form replaces it, a
   form 1 makes the bucket a node tree whose newest top nodes count; each group takes the
