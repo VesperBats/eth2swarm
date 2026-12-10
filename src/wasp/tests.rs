@@ -49,6 +49,7 @@ async fn start(opts: Options) -> (Bee, Shared) {
         },
         chain_id: opts.chain_id,
         max_body: opts.max_body_bytes,
+        writes: Arc::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

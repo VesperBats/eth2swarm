@@ -105,6 +105,9 @@ fn parse_delay(s: &str) -> Result<(u64, u64), String> {
     if lo > hi {
         return Err(format!("{lo} is above {hi}"));
     }
+    if hi > 3_600_000 {
+        return Err(format!("{hi} ms is more than an hour"));
+    }
     Ok((lo, hi))
 }
 
@@ -192,9 +195,27 @@ struct App {
     chaos: Chaos,
     chain_id: u64,
     max_body: usize,
+    /// Writes running on blocking threads, which go on when their client goes away.
+    writes: Arc<AtomicU64>,
 }
 
 type Shared = Arc<App>;
+
+/// A write in progress, counted in [`App::writes`] until it is dropped.
+struct Writing(Arc<AtomicU64>);
+
+impl Writing {
+    fn start(app: &App) -> Self {
+        app.writes.fetch_add(1, Ordering::SeqCst);
+        Self(app.writes.clone())
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// Runs Wasp until Ctrl-C or SIGTERM, then saves the batches' counts.
 pub async fn run(opts: Options) -> Result<()> {
@@ -230,6 +251,7 @@ pub async fn run(opts: Options) -> Result<()> {
         },
         chain_id: opts.chain_id,
         max_body: opts.max_body_bytes,
+        writes: Arc::default(),
     });
     let listener = tokio::net::TcpListener::bind(opts.listen)
         .await
@@ -245,6 +267,10 @@ pub async fn run(opts: Options) -> Result<()> {
     axum::serve(listener, router(app.clone()))
         .with_graceful_shutdown(shutdown())
         .await?;
+    // A write whose client went away still runs; its stamps must be in the saved counts.
+    while app.writes.load(Ordering::SeqCst) > 0 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let saved = app.clone();
     tokio::task::spawn_blocking(move || saved.batches.save(true)).await??;
     tracing::info!("wasp stopped; batch counts saved");
@@ -345,11 +371,17 @@ fn reference(address: B256) -> Response {
 /// Stores one chunk, stamping it with the batch in `slot`.
 async fn put(app: &Shared, address: B256, slot: u16, chunk: Vec<u8>) -> Result<(), ApiError> {
     let app = app.clone();
+    let writing = Writing::start(&app);
     tokio::task::spawn_blocking(move || {
+        let _writing = writing;
         app.store
-            .put(&address, slot, &chunk, || {
-                app.batches.stamp(slot, bucket(&address))
-            })
+            .put(
+                &address,
+                slot,
+                &chunk,
+                || app.batches.stamp(slot, bucket(&address)),
+                || app.batches.unstamp(slot, bucket(&address)),
+            )
             .map(|_| ())
     })
     .await
@@ -621,12 +653,18 @@ async fn post_bytes(
         ));
     }
     let app2 = app.clone();
+    let writing = Writing::start(&app);
     let root = tokio::task::spawn_blocking(move || {
+        let _writing = writing;
         file_tree(&body, &mut |address, span, payload| {
             app2.store
-                .put(&address, slot, &chunk_wire(span, payload), || {
-                    app2.batches.stamp(slot, bucket(&address))
-                })
+                .put(
+                    &address,
+                    slot,
+                    &chunk_wire(span, payload),
+                    || app2.batches.stamp(slot, bucket(&address)),
+                    || app2.batches.unstamp(slot, bucket(&address)),
+                )
                 .map(|_| ())
                 .map_err(anyhow::Error::from)
         })
@@ -658,7 +696,7 @@ async fn get_bytes(
     Path(address): Path<String>,
 ) -> Result<Response, ApiError> {
     let root = hex32(&address)?;
-    if !app.store.has(&root)? {
+    if read(&app, root).await?.is_none() {
         return Err(status(StatusCode::NOT_FOUND));
     }
     let mut data = Vec::new();

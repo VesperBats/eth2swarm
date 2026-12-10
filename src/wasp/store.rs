@@ -125,22 +125,18 @@ impl Store {
         self.read_record(&data, last.offset)
     }
 
-    /// Whether a chunk is stored at `address`.
-    pub fn has(&self, address: &B256) -> io::Result<bool> {
-        let index = read_or_empty(&self.shard_path(bucket(address), "idx"))?;
-        Ok(entries(&index).any(|e| e.address == *address))
-    }
-
     /// Stores `chunk` at `address`, stamped by the batch in `slot`. When that batch has not
-    /// stamped the address before, `stamp` is called first (it counts the chunk in the batch's
-    /// bucket, or refuses it, and then nothing is written). Uploading the same chunk again with
-    /// the same batch writes nothing.
+    /// stamped the address before, `stamp` is called first: it counts the chunk in the batch's
+    /// bucket (`true`), takes it uncounted (`false`), or refuses it, and then nothing is
+    /// written. If a write fails after a counted stamp, `unstamp` takes the count back.
+    /// Uploading the same chunk again with the same batch writes nothing.
     pub fn put<E: From<io::Error>>(
         &self,
         address: &B256,
         slot: u16,
         chunk: &[u8],
-        stamp: impl FnOnce() -> Result<(), E>,
+        stamp: impl FnOnce() -> Result<bool, E>,
+        unstamp: impl FnOnce(),
     ) -> Result<Put, E> {
         assert!(chunk.len() <= MAX_CHUNK, "chunk of {} bytes", chunk.len());
         let shard = bucket(address);
@@ -171,9 +167,30 @@ impl Store {
                 written: false,
             });
         }
-        if !stamped_before {
-            stamp()?;
+        let counted = !stamped_before && stamp()?;
+        let written = self.append(&mut data, &idx_path, &index, address, slot, chunk, same);
+        if written.is_err() && counted {
+            unstamp();
         }
+        written?;
+        Ok(Put {
+            stamped: !stamped_before,
+            written: same.is_none(),
+        })
+    }
+
+    /// Appends the chunk's record (unless `same` names one with its data) and its index entry.
+    #[allow(clippy::too_many_arguments)]
+    fn append(
+        &self,
+        data: &mut File,
+        idx_path: &Path,
+        index: &[u8],
+        address: &B256,
+        slot: u16,
+        chunk: &[u8],
+        same: Option<u64>,
+    ) -> io::Result<()> {
         let offset = match same {
             // Only the stamp is new: the entry points to the data already there.
             Some(offset) => offset,
@@ -193,7 +210,7 @@ impl Store {
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&idx_path)?;
+            .open(idx_path)?;
         // A torn entry left by a crash is cut off, so that entries stay aligned.
         let whole = (index.len() - index.len() % ENTRY) as u64;
         if whole != index.len() as u64 {
@@ -208,10 +225,7 @@ impl Store {
         if self.sync {
             idx.sync_data()?;
         }
-        Ok(Put {
-            stamped: !stamped_before,
-            written: same.is_none(),
-        })
+        Ok(())
     }
 
     /// The chunks each batch slot has stamped, per bucket, counted from the indexes (after an
@@ -260,9 +274,11 @@ impl Store {
 pub(crate) mod tests {
     use super::*;
 
-    fn ok() -> Result<(), io::Error> {
-        Ok(())
+    fn ok() -> Result<bool, io::Error> {
+        Ok(true)
     }
+
+    fn none() {}
 
     #[test]
     fn put_get_and_stamp_once_per_batch() {
@@ -270,21 +286,25 @@ pub(crate) mod tests {
         let store = Store::open(&dir, false).unwrap();
         let a = B256::repeat_byte(0xab);
         assert_eq!(store.get(&a).unwrap(), None);
-        let p = store.put(&a, 0, b"one", ok).unwrap();
+        let p = store.put(&a, 0, b"one", ok, none).unwrap();
         assert!(p.stamped && p.written);
         assert_eq!(store.get(&a).unwrap().as_deref(), Some(&b"one"[..]));
         // Again with the same batch: nothing happens, and `stamp` is not called.
         let p = store
-            .put(&a, 0, b"one", || -> Result<(), io::Error> {
-                panic!("stamped twice")
-            })
+            .put(
+                &a,
+                0,
+                b"one",
+                || -> Result<bool, io::Error> { panic!("stamped twice") },
+                none,
+            )
             .unwrap();
         assert!(!p.stamped && !p.written);
         // Another batch stamps it too, without writing the data again.
-        let p = store.put(&a, 1, b"one", ok).unwrap();
+        let p = store.put(&a, 1, b"one", ok, none).unwrap();
         assert!(p.stamped && !p.written);
         // New data under the same address: the newest wins.
-        let p = store.put(&a, 1, b"two", ok).unwrap();
+        let p = store.put(&a, 1, b"two", ok, none).unwrap();
         assert!(!p.stamped && p.written);
         assert_eq!(store.get(&a).unwrap().as_deref(), Some(&b"two"[..]));
         let counts = store.count_stamps(3).unwrap();
@@ -299,10 +319,10 @@ pub(crate) mod tests {
         let store = Store::open(&dir, false).unwrap();
         let a = B256::repeat_byte(1);
         let e = store
-            .put(&a, 0, b"x", || Err(io::Error::other("full")))
+            .put(&a, 0, b"x", || Err(io::Error::other("full")), none)
             .unwrap_err();
         assert_eq!(e.to_string(), "full");
-        assert!(!store.has(&a).unwrap());
+        assert_eq!(store.get(&a).unwrap(), None);
     }
 
     #[test]
@@ -310,7 +330,7 @@ pub(crate) mod tests {
         let dir = tempdir();
         let store = Store::open(&dir, true).unwrap();
         let a = B256::repeat_byte(2);
-        store.put(&a, 0, b"first", ok).unwrap();
+        store.put(&a, 0, b"first", ok, none).unwrap();
         let idx = store.shard_path(bucket(&a), "idx");
         let mut f = OpenOptions::new().append(true).open(&idx).unwrap();
         f.write_all(&[7u8; 10]).unwrap();
@@ -320,7 +340,7 @@ pub(crate) mod tests {
             b.0[31] = 9;
             b
         };
-        store.put(&b, 0, b"second", ok).unwrap();
+        store.put(&b, 0, b"second", ok, none).unwrap();
         assert_eq!(fs::metadata(&idx).unwrap().len(), 2 * ENTRY as u64);
         assert_eq!(store.get(&b).unwrap().as_deref(), Some(&b"second"[..]));
         assert_eq!(store.get(&a).unwrap().as_deref(), Some(&b"first"[..]));
@@ -331,7 +351,7 @@ pub(crate) mod tests {
         let dir = tempdir();
         let store = Store::open(&dir, false).unwrap();
         let a = B256::repeat_byte(3);
-        store.put(&a, 0, b"data", ok).unwrap();
+        store.put(&a, 0, b"data", ok, none).unwrap();
         let dat = store.shard_path(bucket(&a), "dat");
         OpenOptions::new()
             .write(true)
@@ -354,4 +374,35 @@ pub(crate) mod tests {
     }
 
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// Throughput of the store: `WASP_BENCH_CHUNKS` (default 1,000,000) random 4 KiB chunks
+    /// written, then read back. `cargo test --release wasp_store_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn wasp_store_bench() {
+        let n: u64 = std::env::var("WASP_BENCH_CHUNKS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1_000_000);
+        let dir = tempdir();
+        let store = Store::open(&dir, false).unwrap();
+        let addr = |i: u64| alloy::primitives::keccak256(i.to_le_bytes());
+        let chunk = vec![7u8; 4104];
+        let t = std::time::Instant::now();
+        for i in 0..n {
+            store.put(&addr(i), 0, &chunk, ok, none).unwrap();
+        }
+        let w = t.elapsed();
+        let t = std::time::Instant::now();
+        for i in (0..n).step_by(7) {
+            assert!(store.get(&addr(i)).unwrap().is_some());
+        }
+        let r = t.elapsed();
+        println!(
+            "{n} chunks: {:.0} writes/s, {:.0} reads/s",
+            n as f64 / w.as_secs_f64(),
+            (n / 7) as f64 / r.as_secs_f64()
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -172,6 +172,9 @@ impl Batches {
                     .get(&(slot as u16))
                     .cloned()
                     .unwrap_or(vec![0; SHARDS]);
+                // A mutable batch takes chunks beyond a full bucket uncounted.
+                let cap = b.capacity();
+                b.counts.iter_mut().for_each(|c| *c = (*c).min(cap));
                 b.fullest = b.counts.iter().copied().max().unwrap_or(0);
             }
         }
@@ -187,8 +190,16 @@ impl Batches {
         if let Some((depth, days)) = initial
             && this.inner.lock().unwrap().batches.is_empty()
         {
-            let blocks = (days * 86_400).div_ceil(this.chain.block_secs);
-            let amount = this.chain.price * u128::from(blocks.max(1)) + 1;
+            // At least the minimum validity, whatever the days.
+            let blocks = days
+                .saturating_mul(86_400)
+                .div_ceil(this.chain.block_secs)
+                .max(this.chain.minimum_validity_blocks);
+            let amount = this
+                .chain
+                .price
+                .saturating_mul(u128::from(blocks))
+                .saturating_add(1);
             let id = this
                 .buy(amount, depth, true, "wasp")
                 .map_err(|e| anyhow::anyhow!("buying the initial batch: {}", e.message))?;
@@ -209,7 +220,7 @@ impl Batches {
     }
 
     fn total_amount(&self, block: u64) -> u128 {
-        self.chain.price * u128::from(block)
+        self.chain.price.saturating_mul(u128::from(block))
     }
 
     /// What `GET /chainstate` reports.
@@ -321,25 +332,32 @@ impl Batches {
         Ok(slot as u16)
     }
 
-    /// Counts one more chunk in `bucket` of the batch in `slot`. An immutable batch refuses a
-    /// chunk for a full bucket; a mutable one takes it, as Bee does by overwriting the bucket's
-    /// oldest chunk (which Wasp keeps: it only stops counting).
-    pub fn stamp(&self, slot: u16, bucket: usize) -> Result<(), ApiError> {
+    /// Counts one more chunk in `bucket` of the batch in `slot` (`true`). An immutable batch
+    /// refuses a chunk for a full bucket; a mutable one takes it uncounted (`false`), as Bee
+    /// takes it by overwriting the bucket's oldest chunk (which Wasp keeps).
+    pub fn stamp(&self, slot: u16, bucket: usize) -> Result<bool, ApiError> {
         let mut inner = self.inner.lock().unwrap();
         let b = &mut inner.batches[slot as usize];
-        let cap = b.capacity();
-        if b.counts[bucket] >= cap {
+        if b.counts[bucket] >= b.capacity() {
             if b.rec.immutable {
                 return Err(ApiError::new(
                     StatusCode::PAYMENT_REQUIRED,
                     "batch is overissued",
                 ));
             }
-            return Ok(());
+            return Ok(false);
         }
         b.counts[bucket] += 1;
         b.fullest = b.fullest.max(b.counts[bucket]);
-        Ok(())
+        Ok(true)
+    }
+
+    /// Takes back a counted [`Batches::stamp`] whose chunk could not be written.
+    pub fn unstamp(&self, slot: u16, bucket: usize) {
+        let mut inner = self.inner.lock().unwrap();
+        let b = &mut inner.batches[slot as usize];
+        b.counts[bucket] = b.counts[bucket].saturating_sub(1);
+        b.fullest = b.counts.iter().copied().max().unwrap_or(0);
     }
 
     /// `POST /stamps/{amount}/{depth}`: a new batch, usable after the configured delay.
@@ -353,7 +371,10 @@ impl Batches {
         if !(MIN_DEPTH..=MAX_DEPTH).contains(&depth) {
             return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid depth"));
         }
-        let minimum = self.chain.price * u128::from(self.chain.minimum_validity_blocks);
+        let minimum = self
+            .chain
+            .price
+            .saturating_mul(u128::from(self.chain.minimum_validity_blocks));
         if amount <= minimum {
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
@@ -361,6 +382,10 @@ impl Batches {
             ));
         }
         let block = self.block();
+        let value = self
+            .total_amount(block)
+            .checked_add(amount)
+            .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "invalid path params"))?;
         let mut inner = self.inner.lock().unwrap();
         if inner.batches.len() > usize::from(u16::MAX) {
             return Err(ApiError::new(
@@ -381,7 +406,6 @@ impl Batches {
             .concat(),
         );
         inner.bought += 1;
-        let value = self.total_amount(block) + amount;
         inner.batches.push(Batch {
             rec: Record {
                 id,
@@ -398,10 +422,15 @@ impl Batches {
             counts: vec![0; SHARDS],
             fullest: 0,
         });
-        let state = self.state(&inner, false);
-        drop(inner);
-        write_atomic(&self.dir.join("state.json"), &state)
-            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+        // Written under the lock: two purchases never write the file at once, nor an older
+        // list over a newer one.
+        if let Err(e) = write_atomic(&self.dir.join("state.json"), &self.state(&inner, false)) {
+            inner.batches.pop();
+            return Err(ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{e:#}"),
+            ));
+        }
         Ok(id)
     }
 
@@ -469,16 +498,34 @@ mod tests {
         };
         for i in 0..2 {
             store
-                .put(&a(i), slot, b"c", || batches.stamp(slot, 0))
+                .put(
+                    &a(i),
+                    slot,
+                    b"c",
+                    || batches.stamp(slot, 0),
+                    || batches.unstamp(slot, 0),
+                )
                 .unwrap();
         }
         let e = store
-            .put(&a(2), slot, b"c", || batches.stamp(slot, 0))
+            .put(
+                &a(2),
+                slot,
+                b"c",
+                || batches.stamp(slot, 0),
+                || batches.unstamp(slot, 0),
+            )
             .unwrap_err();
         assert_eq!(e.status, StatusCode::PAYMENT_REQUIRED);
         // The same chunk again does not count.
         store
-            .put(&a(1), slot, b"c", || batches.stamp(slot, 0))
+            .put(
+                &a(1),
+                slot,
+                b"c",
+                || batches.stamp(slot, 0),
+                || batches.unstamp(slot, 0),
+            )
             .unwrap();
         assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
         assert_eq!(batches.buckets(&id).unwrap()["buckets"][0]["collisions"], 2);
@@ -504,6 +551,53 @@ mod tests {
             batches.for_upload(&B256::ZERO).unwrap_err().status,
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[test]
+    fn odd_amounts_and_settings() {
+        let dir = tempdir();
+        let store = Store::open(&dir, false).unwrap();
+        // Ten-second blocks and one day: the initial batch still gets the minimum validity.
+        let batches = Batches::open(
+            &dir,
+            Chain {
+                block_secs: 10,
+                ..chain()
+            },
+            &store,
+            Some((17, 1)),
+        )
+        .unwrap();
+        assert_eq!(batches.list()["stamps"].as_array().unwrap().len(), 1);
+        // The largest amount neither panics nor wraps (block 0: nothing to add to it yet).
+        let max = batches.buy(u128::MAX, 17, true, "").unwrap();
+        assert_eq!(batches.get(&max).unwrap()["batchTTL"], i64::MAX);
+        assert_eq!(
+            batches.buy(1 << 40, 16, true, "").unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+        // A full mutable bucket takes chunks uncounted, also when counted again after a crash.
+        let id = batches.buy(1 << 40, 17, false, "m").unwrap();
+        let slot = batches.for_upload(&id).unwrap();
+        for i in 0..3u8 {
+            let mut a = B256::ZERO;
+            a.0[31] = i;
+            store
+                .put(
+                    &a,
+                    slot,
+                    b"m",
+                    || batches.stamp(slot, 0),
+                    || batches.unstamp(slot, 0),
+                )
+                .unwrap();
+        }
+        assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
+        drop(batches);
+        let batches = Batches::open(&dir, chain(), &store, None).unwrap();
+        assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
+        batches.unstamp(slot, 0);
+        assert_eq!(batches.get(&id).unwrap()["utilization"], 1);
     }
 
     #[test]

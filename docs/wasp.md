@@ -53,9 +53,11 @@ A new store starts with one immutable batch (`--initial-batch-depth 30`, ten yea
   `amount / price · block-secs` at purchase and runs down from there. An expired batch is gone
   from `/stamps` and refuses uploads; the chunks it stamped stay readable.
 - `--usable-after-secs` makes a new batch wait before it is usable (Bee waits for confirmations).
-- `/wallet` reports chain 1337 by default, bee-factory's, so the tools and the postage rule
-  (`.claude/agent/postage.md`) take Wasp as a node whose batches cost nothing (owner's
-  decision, 2026-12-10). `--chain-id` reports another; then the rule applies as on any node.
+- `/wallet` reports chain 1337 by default, bee-factory's (owner's decision, 2026-12-10), so the
+  tools' test for bee-factory (`GET /wallet` `chainID` 1337) passes and `--batch` may default as
+  there; `scripts/e2e-bee-factory.sh` runs against it. `--chain-id` reports another chain. The
+  postage rule (`.claude/agent/postage.md`) itself names only bee-factory; whether its text
+  should name Wasp too is a rule change, the owner's to make.
 
 ## Delays and failures
 
