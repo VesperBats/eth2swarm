@@ -14,8 +14,9 @@ use super::storage::{Contract, Store};
 
 /// The thresholds `T` measured, in bytes of slot entries.
 pub const THRESHOLDS: [u64; 3] = [512, 1024, 2048];
-/// The slots a large contract's bucket averages at most (state1-storage.md, *Choosing `b`*).
-const PER_BUCKET: u64 = 56;
+/// The entry bytes a large contract's bucket averages at most: two thirds of a record
+/// (state1-storage.md, *Choosing `b`*).
+const PER_BUCKET: u64 = 2722;
 /// The deepest bucket bits.
 const MAX_BITS: u32 = 28;
 /// Slot entries a storage bucket record holds: 4,096 less the header, prefix, form and count.
@@ -30,13 +31,15 @@ pub fn entry_len(value: &[u8]) -> u64 {
     32 + 1 + value.len() as u64
 }
 
-/// The bucket bits of a large contract of `n` slots, before the branch check.
-pub fn bits_for(n: u64) -> u32 {
+/// The bucket bits of a large contract whose slot entries take `bytes`, before the branch
+/// check: the smallest at which a bucket averages at most [`PER_BUCKET`] bytes, never one
+/// more than a multiple of 4 (a top of eight nodes does not fit a record).
+pub fn bits_for(bytes: u64) -> u32 {
     let mut b = 0;
-    while b < MAX_BITS && n > PER_BUCKET << b {
+    while b < MAX_BITS && bytes > PER_BUCKET << b {
         b += 1;
     }
-    b
+    if b % 4 == 1 { b + 1 } else { b }
 }
 
 fn nibble(k: &B256, i: usize) -> u8 {
@@ -84,7 +87,7 @@ pub struct Large {
 
 /// A large contract's cut and records, from its slots (sorted by key).
 pub fn large(slots: &[(B256, Vec<u8>)]) -> Large {
-    let size_bits = bits_for(slots.len() as u64);
+    let size_bits = bits_for(slots.iter().map(|(_, v)| entry_len(v)).sum());
     let keys: Vec<B256> = slots.iter().map(|(k, _)| *k).collect();
     let mut bits = size_bits;
     if let Some(k) = first_non_branch(&keys, bits.div_ceil(4) as usize) {
@@ -267,12 +270,14 @@ mod tests {
     }
 
     #[test]
-    fn bits_keep_buckets_at_most_56_on_average() {
+    fn bits_keep_buckets_at_most_two_thirds_full_and_tops_at_most_four() {
         assert_eq!(bits_for(1), 0);
-        assert_eq!(bits_for(56), 0);
-        assert_eq!(bits_for(57), 1);
-        assert_eq!(bits_for(56 << 10), 10);
-        assert_eq!(bits_for((56 << 10) + 1), 11);
+        assert_eq!(bits_for(2722), 0);
+        // One bit would make a top of eight nodes: two.
+        assert_eq!(bits_for(2723), 2);
+        assert_eq!(bits_for(2722 << 4), 4);
+        assert_eq!(bits_for((2722 << 4) + 1), 6);
+        assert_eq!(bits_for((2722 << 6) + 1), 7);
         assert_eq!(bits_for(u64::MAX), MAX_BITS);
     }
 

@@ -115,7 +115,7 @@ pub fn entry(slots: &[Slot]) -> CompanionEntry {
 /// A large contract's bucket bits: by size, then lowered until every node above the cut is
 /// a branch (state1-storage.md, *Choosing `b`*). `slots` sorted by key.
 pub fn bits_of(slots: &[Slot]) -> u32 {
-    let bits = bits_for(slots.len() as u64);
+    let bits = bits_for(slots.iter().map(|(_, v)| entry_len(v)).sum());
     let keys: Vec<B256> = slots.iter().map(|(k, _)| *k).collect();
     match first_non_branch(&keys, bits.div_ceil(4) as usize) {
         Some(k) => bits.min(4 * k as u32),
@@ -617,9 +617,9 @@ mod tests {
 
     #[test]
     fn an_overfull_bucket_is_split_and_read_through_its_nodes() {
-        // 400 slots of 65 bytes at 1 bit: two buckets of about 200, each over a record.
+        // 400 slots of 65 bytes at 2 bits: four buckets of about 100, each over a record.
         let s = slots(400, 9, 32);
-        let objects = check(&s, 1);
+        let objects = check(&s, 2);
         assert!(objects.iter().any(|o| matches!(
             o,
             Object::Bucket {
@@ -700,7 +700,7 @@ mod tests {
         assert!(matches!(entry(&small), CompanionEntry::Small(_)));
         let big = slots(100, 2, 20);
         assert_eq!(entry(&big), CompanionEntry::Large(bits_of(&big) as u8));
-        assert_eq!(bits_of(&big), 1);
+        assert_eq!(bits_of(&big), 2);
     }
 
     #[test]
