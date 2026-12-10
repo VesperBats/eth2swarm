@@ -146,9 +146,11 @@ impl Bee {
 
     /// Sends `Authorization: Bearer <token>` with every request: a Wasp node started with
     /// `--write-token` takes uploads and purchases only with it (`docs/wasp.md`).
+    /// Surrounding whitespace is dropped, as Wasp does with its `--write-token`.
     pub fn with_token(mut self, token: Option<&str>) -> Result<Self> {
-        if token.is_some() {
-            self.http = http_client(token)?;
+        if let Some(t) = token.map(str::trim) {
+            anyhow::ensure!(!t.is_empty(), "the Bee token is empty");
+            self.http = http_client(Some(t))?;
         }
         Ok(self)
     }

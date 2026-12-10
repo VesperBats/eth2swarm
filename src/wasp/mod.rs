@@ -262,8 +262,11 @@ impl Disk {
         {
             return ok;
         }
+        let was_ok = last.is_none_or(|(_, ok, _)| ok);
         let was_low = last.is_some_and(|(_, _, low)| low);
-        let mut low = false;
+        // An error keeps the last low/not-low state, so that it neither repeats nor hides the
+        // warning.
+        let mut low = was_low;
         let ok = match free_percent(&self.path) {
             Ok(free) => {
                 low = free < self.min_free_percent;
@@ -273,7 +276,7 @@ impl Disk {
                         free,
                         self.min_free_percent
                     );
-                } else if !low && was_low {
+                } else if !low && !was_ok {
                     tracing::info!("{free:.1}% of the disk is free: taking writes again");
                 }
                 free >= self.min_free_percent
@@ -350,10 +353,11 @@ pub async fn run(opts: Options) -> Result<()> {
     }
     if let Some(read) = opts.read_listen {
         let w = opts.listen;
+        let (r_ip, w_ip) = (read.ip().to_canonical(), w.ip().to_canonical());
         anyhow::ensure!(
             read.port() != w.port()
                 || w.port() == 0
-                || (read.ip() != w.ip() && !read.ip().is_unspecified() && !w.ip().is_unspecified()),
+                || (r_ip != w_ip && !r_ip.is_unspecified() && !w_ip.is_unspecified()),
             "--read-listen {read} covers --listen {w}: give it a port of its own"
         );
     }

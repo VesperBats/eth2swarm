@@ -448,29 +448,34 @@ async fn reads_writes_token_and_disk_floor() {
 #[tokio::test]
 async fn run_refuses_an_empty_token_and_colliding_listeners() {
     let dir = tempdir();
-    let e = run(Options {
+    let e = refused(Options {
         write_token: Some("  ".into()),
         ..options(dir.to_path_buf())
     })
-    .await
-    .unwrap_err();
+    .await;
     assert!(format!("{e:#}").contains("empty"), "{e:#}");
     for read in ["0.0.0.0:1833", "127.0.0.1:1833"] {
-        let e = run(Options {
+        let e = refused(Options {
             read_listen: Some(read.parse().unwrap()),
             listen: "127.0.0.1:1833".parse().unwrap(),
             ..options(dir.to_path_buf())
         })
-        .await
-        .unwrap_err();
+        .await;
         assert!(format!("{e:#}").contains("port of its own"), "{e:#}");
     }
-    let e = run(Options {
+    let e = refused(Options {
         tailscale: true,
         listen: "0.0.0.0:1833".parse().unwrap(),
         ..options(dir.to_path_buf())
     })
-    .await
-    .unwrap_err();
+    .await;
     assert!(format!("{e:#}").contains("--tailscale"), "{e:#}");
+}
+
+/// `run`'s error; a start that is not refused fails the test instead of serving on.
+async fn refused(opts: Options) -> anyhow::Error {
+    tokio::time::timeout(Duration::from_secs(30), run(opts))
+        .await
+        .expect("run was not refused")
+        .unwrap_err()
 }
