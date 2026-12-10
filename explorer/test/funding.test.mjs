@@ -292,7 +292,7 @@ test('the node wallet of the rolling batches: its config, its read, and its days
   assert.equal((await readFunding(parseFunding(base), { fetchFn: fakeRpc({ price: 10n, batches: { [ID('1')]: { depth: 20, remaining: 1n } } }).fetchFn })).wallet, null);
 });
 
-test('a batch is full where the publishers stop, nearly full from 70 %', () => {
+test('a batch is full where the streaming publishers stop by default, nearly full from 70 %', () => {
   // The publishers keep max(⌈cap/10⌉, min(16, cap/2)) free (src/sink.rs, FillCheck).
   assert.equal(publisherReserve(32), 16);
   assert.equal(publisherReserve(64), 16);
