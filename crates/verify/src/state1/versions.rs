@@ -13,7 +13,7 @@ use anyhow::{Result, bail, ensure};
 /// `ReadyRecord`: the newest block whose version is stored, written each slot.
 pub const KIND_READY: u8 = 30;
 /// `VersionRecord`, found by the state root. (state1-versions.md named it 28, which blocks1
-/// had already taken; 34 is lc1's fill record.)
+/// had already taken; 34 is reserved by lc1's fill record, PR 139.)
 pub const KIND_VERSION: u8 = 35;
 /// A chunk of one section of a slice.
 pub const KIND_SLICE: u8 = 36;

@@ -64,7 +64,8 @@ below, this section holds:
 
 - **Record kinds.** `VersionRecord` is kind 35 and `SliceRecord` kind 36: the 28 and 29 the
   design named were blocks1's already (`HeaderRecord` and `TipRecord` with codecs), 31 is
-  lc1's postage record, 32 and 33 are logs1's, and 34 is lc1's fill record. The record
+  lc1's postage record, 32 and 33 are logs1's, and 34 is reserved by lc1's fill record
+  (PR 139, not merged yet: whichever of the two merges second checks the numbering again). The record
   below the cut of a slice is a kind of its own, 37. `ReadyRecord` keeps 30.
 - **Slices are aligned to absolute block numbers** (as state-on-swarm.md has it), not to
   `S`: a level-`k` slice holds the `2^k` blocks that end at a multiple of `2^k`. The cover
@@ -178,7 +179,8 @@ in decimal):
   mainnet run). A dataset that follows the chain is a new dataset under a new key, as
   state1.md requires, and writes no kind-22 record. It writes an `OriginRecord` (kind 21)
   once, naming its first base, last of its start (*Reading, and never probing*).
-- The `slice:` prefix state1.md reserves is used here; kinds 28 to 30 follow blocks1's 27.
+- The `slice:` prefix state1.md reserves is used here. The kinds in this section are the
+  design's; *As built* gives the ones written (30 and 35 to 37).
 
 **Keyed by state root.** The version record is found by `R` itself, so a reader asks for
 exactly the root it is about to verify against, and two forks at one height never collide.
