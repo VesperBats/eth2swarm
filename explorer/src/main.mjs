@@ -2,7 +2,8 @@
 // routing, rendering, the settings panel, the data-node choice and, in Freedom Browser,
 // the `window.swarm` transport the worker's reads go through. It shows only what the
 // worker verified, but for the upload progress of a page that waits and the settings'
-// batch funding when it is read through an RPC (funding.mjs), both marked unverified; read
+// batch funding when it is read through an RPC (funding.mjs), both marked unverified, and
+// the batches' fill, the publisher's word (fill records, marked reported, not proven); read
 // from the release's postage records on Swarm, the funding is verified like the rest.
 
 import { parseConfig } from './config.mjs';
@@ -311,13 +312,23 @@ function guarded(fn, where) {
   };
 }
 
+// What the footer names as not verified: the upload progress, and in the settings the
+// funding read through an RPC and the batches' fill, the publisher's word.
+function unverified() {
+  const f = app.config?.funding;
+  const list = ['the upload progress marked as a guess'];
+  if (f && (app.funding?.source ?? (f.proof ? 'swarm' : 'rpc')) === 'rpc') list.push('the batch funding in the settings, marked not verified');
+  if (app.funding?.fill?.batches) list.push("the batches' fill in the settings, marked reported, not proven");
+  return list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : list[0];
+}
+
 function renderFooter() {
   clear(footer);
   if (!app.node) {
     footer.append('Connecting…');
     return;
   }
-  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except the upload progress marked as a guess${app.config?.funding && (app.funding?.source ?? (app.config.funding.proof ? 'swarm' : 'rpc')) === 'rpc' ? ' and the batch funding in the settings, marked not verified' : ''}.`);
+  footer.append('Data from ', h('strong', {}, app.node.name), ` (${app.node.why}). Every value shown is verified in this browser, except ${unverified()}.`);
   if (app.node.kind === 'freedom') {
     footer.append(app.freedomConnected
       ? ` This site is connected in Freedom: ${budgetText(FREEDOM_BUDGET.connected)}.`
@@ -519,7 +530,7 @@ async function refreshFunding() {
   // The batches' fill, from the publisher's fill record on Swarm (no RPC), with every read.
   if (app.config.funding.proof) {
     askx('fill', {}).then(
-      (r) => { if (gen === f.gen) f.fill = r; },
+      (r) => { if (gen === f.gen) { f.fill = r; renderFooter(); } },
       (e) => { if (gen === f.gen) f.fill = { error: shownAsData(e?.message ?? e, 200) }; },
     ).finally(() => { if (gen === f.gen && !f.reading) drawFunding(); });
   }
@@ -682,8 +693,8 @@ function fillOf(id) {
   return app.funding.fill?.batches?.find((b) => b.id === id) ?? null;
 }
 
-// The table's cell: the fullest bucket's chunks of what a bucket holds, with a warning once
-// it is nearly full. No percentage: an average of the buckets says nothing, uploads stop
+// The table's cell: the fullest bucket's chunks of what a bucket holds, with a warning from
+// 70 % and "full" where the publishers stop (fillStatus). No percentage: an average of the buckets says nothing, uploads stop
 // when one bucket is full.
 function fillCell(b) {
   if (!b) return h('td', {}, '–');
@@ -711,11 +722,12 @@ function fillLines(rows) {
   const mutable = full.filter((x) => !immutable(x));
   if (fixed.length) {
     out.push(h('p', { class: 'warn' }, `Full or nearly full: ${listed(fixed)}. `,
-      'An immutable batch takes no more uploads once any one of its buckets is full, however empty the others are: new data then needs a new batch. A top-up does not help.'));
+      'An immutable batch takes no more uploads once any one of its buckets is full, however empty the others are, and the publishers stop a little before, to keep room. ',
+      'New data then needs the owner to grow the batch (a dilute: twice the room, half the time left) or to name a new one. A top-up adds time, not room.'));
   }
   if (mutable.length) {
     out.push(h('p', { class: 'warn' }, `Full or nearly full, and mutable: ${listed(mutable)}. `,
-      'A mutable batch keeps taking uploads, but once a bucket is full each new chunk overwrites that bucket\'s oldest one, and that data is lost. A top-up does not help.'));
+      'A mutable batch keeps taking uploads, but once a bucket is full each new chunk overwrites that bucket\'s oldest one, and that data is lost. A top-up adds time, not room.'));
   }
   out.push(h('p', { class: 'muted' }, h('strong', {}, 'Reported, not proven: '),
     `the fullest bucket is what the publisher's Bee node counted at ${new Date(f.fill.at * 1000).toLocaleString()}, in a record signed with the publisher's key. No contract holds it, so nothing can check it.`));

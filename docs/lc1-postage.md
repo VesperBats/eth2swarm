@@ -150,7 +150,8 @@ and more chunks than a bucket holds. The app (`fill()` in `crates/wasm/js/lc1.mj
 worker's `fill` op) reads `fill:<h>` for the clock's interval and the two before it, checks
 only that the SOC is the release's publisher's (`funding.proof.owner`; no light client is
 needed), and shows each batch's fullest bucket, marking a batch with at most an eighth of
-its fullest bucket left as nearly full. Kind 34: 32 and 33 are reserved by the log index
+its fullest bucket full where this project's publishers stop (`FillCheck`) and nearly full
+from 70 % (docs/explorer-funding.md, *Built*). Kind 34: 32 and 33 are reserved by the log index
 (docs/log-index.md).
 
 **Volume:** one chunk an hour, 24 a day, on the dataset's own batch.

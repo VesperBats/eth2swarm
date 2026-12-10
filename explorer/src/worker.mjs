@@ -1,6 +1,7 @@
 // The explorer's worker (docs/explorer-app-plan.md, *Code layout in the browser*): it
 // holds the wasm module and the read queue, does every read, and hands the page verified
-// values only, but for the upload progress of a page that waits (chain.mjs, `#progress`).
+// values only, but for the upload progress of a page that waits (chain.mjs, `#progress`)
+// and the batches' fill (the `fill` op), which the publisher reports and nothing proves.
 //
 // Messages from the page: `{type: 'call', id, op, args}`, answered with
 // `{type: 'reply', id, ok, value}` or `{…, ok: false, error: {name, message, progress}}`

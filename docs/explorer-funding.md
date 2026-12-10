@@ -44,8 +44,11 @@ verified.
   (docs/lc1-postage.md). Otherwise, or for newer figures, read only once the visitor chose
   an RPC: their own (Myotis on localhost, any https RPC) or the release's public ones.
 - **Fill** (2026-12-10, the owner's request): per batch its fullest bucket, "49 of 64",
-  flagged nearly full once an eighth of that bucket is left and full when none is, with a
-  line saying that an immutable batch then takes no more uploads and a top-up does not help.
+  flagged nearly full from 70 % of that bucket (where the operator's scripts warn) and full
+  where this project's publishers stop stamping (they keep a tenth, at least 16 chunks, of a
+  bucket free: `FillCheck`, src/sink.rs), with a line saying that an immutable batch then
+  takes no more uploads, that the owner can grow it (`increaseDepth`, which PostageStamp
+  allows on an immutable batch too) or name a new one, and that a top-up does not help.
   Never a percentage: uploads stop when any one bucket is full. From the publisher's hourly
   fill record on Swarm (docs/lc1-postage.md, *Fill records*), read with the funding and
   shown as reported, not proven: no contract holds it. Only with `funding.proof`.

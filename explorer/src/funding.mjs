@@ -30,15 +30,27 @@ export const LOW_DAYS = 7;
 export const CRITICAL_DAYS = 2;
 
 /**
+ * The chunks this project's publishers keep free in a bucket of `capacity` before they stop
+ * (`FillCheck` in src/sink.rs, at the default `--max-fill` 0.9): a tenth of it, at least 16
+ * (`MIN_FREE`) but at most half.
+ */
+export function publisherReserve(capacity) {
+  return Math.max(Math.ceil(capacity / 10), Math.min(16, Math.floor(capacity / 2)));
+}
+
+/**
  * A batch's fullest bucket from the publisher's fill record (docs/lc1-postage.md, *Fill
- * records*): `{utilization, capacity, immutable}`. 'full': it holds no more chunks, and an
- * immutable batch takes no more uploads (a mutable one overwrites its oldest); 'nearly': at
- * most an eighth of the bucket is left; else 'room'. The fullest bucket decides, not an
- * average: uploads stop when any one bucket is full.
+ * records*): `{utilization, capacity}`. The fullest bucket decides, not an average: uploads
+ * stop when any one bucket is full.
+ * - 'full': the bucket holds no more chunks, or so few more that this project's publishers
+ *   have stopped stamping on the batch (`publisherReserve`): no more of its data goes out.
+ * - 'nearly': 70 % of the bucket or more, where the operator's scripts warn
+ *   (scripts/mainnet/batch-watch.sh).
+ * - else 'room'.
  */
 export function fillStatus({ utilization, capacity }) {
-  if (utilization >= capacity) return 'full';
-  if ((capacity - utilization) * 8 <= capacity) return 'nearly';
+  if (utilization + publisherReserve(capacity) > capacity) return 'full';
+  if (utilization * 10 >= capacity * 7) return 'nearly';
   return 'room';
 }
 
