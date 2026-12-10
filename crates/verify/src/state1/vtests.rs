@@ -505,3 +505,28 @@ fn a_changed_record_fails_the_read() {
         }
     }
 }
+
+#[test]
+fn an_empty_half_of_a_split_bucket_fills_up() {
+    // A bucket split in the base whose second top node is empty, which later slices fill
+    // past the cut: an older source then holds an empty top on the read's path.
+    let d = keccak256(b"one half");
+    let mut other = d;
+    other.0[2] ^= 0x01; // bit 23: the sixth nibble's lowest bit, the bucket's other half
+    let first = keys_under(&d, 24, 100, 5);
+    let second = keys_under(&other, 24, 90, 6);
+    let s0: State = first
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (*k, account(i as u64)))
+        .collect();
+    let s1 = with(
+        &s0,
+        &second
+            .iter()
+            .map(|k| (*k, Some(account(3000))))
+            .collect::<Vec<_>>(),
+    );
+    let s2 = with(&s1, &[(second[4], Some(account(3001))), (first[8], None)]);
+    run(Cut::Mainnet, vec![s0, s1, s2]);
+}

@@ -114,15 +114,17 @@ below, this section holds:
 - **Reading an account at a version** (`vread::OpenVersion`): fetch the version record of the
   root, then the base's path and bucket records of the key, the version's three crown
   records, and from each slice of the cover the one chunk of each section that holds the
-  bucket or the group on the key's path: `6 + 5 × (cover length)` records in one wave.
+  bucket or the group on the key's path: in the mainnet cut `6 + 5 × (cover length)` records
+  in one wave after the version record, in the flat cut `1 + (cover length)`.
   Merge oldest first: a bucket's changes apply to its list, a complete form replaces it, a
   form 1 makes the bucket a node tree whose newest top nodes count; each group takes the
   newest reference of each child. Rebuild the root with the version's crown and compare it
   with the state root. Below the cut, walk the key's path: at each node, the sources that
   hold a record of it (the base's split records and form-1 slices, newest first) are asked,
   in their own node's terms, whether they hold the child; the newest that does must hold
-  the node its parent names (its hash, or its accounts rebuilt), the older ones only say
-  where unchanged nodes further down are held. One fetch a level per such source.
+  the node its parent names (its hash, or its accounts rebuilt); the older ones only say
+  where unchanged nodes further down are held: an older source is asked only when the
+  newer ones do not hold the child, so a walk usually takes one record a level.
 - **Tested** (`state1::vtests`): synthetic histories of 6 to 8 blocks after a base, slices
   built from every aligned pair of states, and versions of every block read under three
   tilings each (every merge stored, every merge pending, one merge pending): buckets that

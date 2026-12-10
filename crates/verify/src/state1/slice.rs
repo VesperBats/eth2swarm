@@ -162,6 +162,11 @@ pub fn build(
                 c.prefix
             );
         }
+        ensure!(
+            c.start != c.end,
+            "state1: bucket {} did not change",
+            c.prefix
+        );
         let listed_at_start = bucket_fits(&c.start);
         let entry = if !bucket_fits(&c.end) {
             let mut tops = Vec::new();
@@ -236,6 +241,13 @@ pub fn build(
     // The hash sections.
     let mut sorted = hashes.to_vec();
     sorted.sort();
+    for h in &sorted {
+        ensure!(
+            cut == Cut::Mainnet && (3..=6).contains(&h.depth),
+            "state1: a hash entry at depth {} in this cut",
+            h.depth
+        );
+    }
     for w in sorted.windows(2) {
         ensure!(
             (w[0].depth, w[0].parent, w[0].nibble) != (w[1].depth, w[1].parent, w[1].nibble),
@@ -244,10 +256,6 @@ pub fn build(
     }
     for (si, t) in SECTIONS.iter().enumerate().skip(1) {
         let Some(bits) = group_bits(cut, *t) else {
-            ensure!(
-                sorted.iter().all(|h| h.depth != *t),
-                "state1: hash entries in a flat cut"
-            );
             continue;
         };
         let mut groups: Vec<(u32, Vec<u8>)> = Vec::new();

@@ -17,7 +17,7 @@ use super::versions::{
 };
 use alloy_primitives::{B256, keccak256};
 use anyhow::{Result, bail, ensure};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Where a record below the cut lives: the base, or a slice of the cover.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,7 +187,7 @@ impl OpenVersion {
                 if node.is_empty() {
                     return Ok(None);
                 }
-                self.walk(&k, &top_path, cands, false, fetch)
+                self.walk(&k, &top_path, cands, fetch)
             }
         }
     }
@@ -316,112 +316,161 @@ impl OpenVersion {
         }
     }
 
-    /// Walks `k`'s path below the cut from the node at `path`. `cands` are the sources that
-    /// hold a record of that node, newest first: the first is the node at the version, proved
-    /// by the caller; the older ones say where the children they did not change are held.
+    /// Walks `k`'s path below the cut from the bucket's top node at `top`. `cands` are the
+    /// sources of the top nodes, newest first, each with its top node on `k`'s path: the
+    /// first is the node at the version, proved by the root check. At each node the child
+    /// on `k`'s path is taken from the newest source that holds a record of it, which must
+    /// be the node its parent names. Older sources are asked only when the newer ones do
+    /// not hold the child.
     fn walk(
         &self,
         k: &[u8; 64],
-        path: &[u8],
+        top: &[u8],
         cands: Vec<(Src, Held)>,
-        below_extension: bool,
         fetch: &mut Fetch,
     ) -> Result<Option<Account>> {
-        let d = path.len();
-        let Held::Node(node, _) = &cands[0].1 else {
-            bail!("state1: walked into leaves")
-        };
-        let node = Node::decode(node)?;
-        ensure!(
-            !below_extension || matches!(node, Node::Branch { .. }),
-            "state1: an extension to a node that is not a branch"
-        );
-        let (child, expect, ext) = match node {
-            Node::Leaf { path: rest, value } => {
-                ensure!(
-                    rest.len() == 64 - d,
-                    "state1: leaf path of {} nibbles at depth {d}",
-                    rest.len()
-                );
-                return if k[d..] == rest[..] {
-                    Ok(Some(Account::from_full(&value)?))
-                } else {
-                    Ok(None)
-                };
-            }
-            Node::Extension { path: e, child } => {
-                ensure!(
-                    d + e.len() < 64,
-                    "state1: extension past the key at depth {d}"
-                );
-                if k[d..d + e.len()] != e[..] {
-                    return Ok(None);
+        let mut held: HashMap<(usize, Vec<u8>), Held> = HashMap::new();
+        for (i, (_, h)) in cands.iter().enumerate() {
+            held.insert((i, top.to_vec()), h.clone());
+        }
+        let mut path = top.to_vec();
+        let mut below_extension = false;
+        // The node at `path` at the version: the newest record of it.
+        let mut truth = cands[0].1.clone();
+        loop {
+            let d = path.len();
+            let Held::Node(node, _) = &truth else {
+                bail!("state1: walked into leaves")
+            };
+            let node = Node::decode(node)?;
+            ensure!(
+                !below_extension || matches!(node, Node::Branch { .. }),
+                "state1: an extension to a node that is not a branch"
+            );
+            let (child, expect, ext) = match node {
+                Node::Leaf { path: rest, value } => {
+                    ensure!(
+                        rest.len() == 64 - d,
+                        "state1: leaf path of {} nibbles at depth {d}",
+                        rest.len()
+                    );
+                    return if k[d..] == rest[..] {
+                        Ok(Some(Account::from_full(&value)?))
+                    } else {
+                        Ok(None)
+                    };
                 }
-                (k[..d + e.len()].to_vec(), child, true)
-            }
-            Node::Branch { children } => {
-                ensure!(d < 64, "state1: branch below a full key");
-                match &children[k[d] as usize] {
-                    NodeRef::Empty => return Ok(None),
-                    c => (k[..d + 1].to_vec(), c.clone(), false),
+                Node::Extension { path: e, child } => {
+                    ensure!(
+                        d + e.len() < 64,
+                        "state1: extension past the key at depth {d}"
+                    );
+                    if k[d..d + e.len()] != e[..] {
+                        return Ok(None);
+                    }
+                    (k[..d + e.len()].to_vec(), child, true)
+                }
+                Node::Branch { children } => {
+                    ensure!(d < 64, "state1: branch below a full key");
+                    match &children[k[d] as usize] {
+                        NodeRef::Empty => return Ok(None),
+                        c => (k[..d + 1].to_vec(), c.clone(), false),
+                    }
+                }
+            };
+            let NodeRef::Hash(expect) = expect else {
+                bail!("state1: an embedded reference")
+            };
+            let mut found = None;
+            for i in 0..cands.len() {
+                if let Some(h) = self.holds(&cands, i, top, &child, &mut held, fetch)? {
+                    found = Some(h);
+                    break;
                 }
             }
-        };
-        let NodeRef::Hash(expect) = expect else {
-            bail!("state1: an embedded reference")
-        };
-        // Each source that holds a record of this node and of the child, newest first. A
-        // source's record of an older node may not lead to the child at all (the node
-        // changed shape since), and its mask counts in its own node's terms: the child's
-        // nibble in a branch, bit 0 for an extension's child. The newest record must be the
-        // child, which its hash shows.
-        let mut next = Vec::new();
-        for (src, held) in &cands {
-            let Held::Node(n, mask) = held else { continue };
-            match leads_to(n, &child[d..])? {
-                Some(bit) if mask & (1 << bit) != 0 => {}
-                _ => continue,
-            }
-            next.push((src.clone(), self.record(src, &child, fetch)?));
-            if matches!(next.last(), Some((_, Held::Leaves(_)))) && next.len() == 1 {
-                break;
+            let Some(newest) = found else {
+                bail!("state1: no record holds the node at {child:?}")
+            };
+            match newest {
+                Held::Leaves(accounts) => {
+                    ensure!(!accounts.is_empty(), "state1: node record with no account");
+                    ensure!(
+                        !ext || nibbles(&accounts[0].0)[child.len()]
+                            != nibbles(&accounts[accounts.len() - 1].0)[child.len()],
+                        "state1: an extension to a node that is not a branch"
+                    );
+                    ensure!(
+                        rebuilt(&accounts, child.len())? == expect,
+                        "state1: node record's accounts do not rebuild the node its parent names"
+                    );
+                    return Ok(lookup(&accounts, &pack(k)));
+                }
+                Held::Node(n, mask) => {
+                    ensure!(
+                        keccak256(&n) == expect,
+                        "state1: node record is not the node its parent names"
+                    );
+                    truth = Held::Node(n, mask);
+                    path = child;
+                    below_extension = ext;
+                }
             }
         }
-        let Some((_, newest)) = next.first() else {
-            bail!("state1: no record holds the node at {child:?}")
-        };
-        match newest {
-            Held::Leaves(accounts) => {
-                ensure!(!accounts.is_empty(), "state1: node record with no account");
-                ensure!(
-                    !ext || nibbles(&accounts[0].0)[child.len()]
-                        != nibbles(&accounts[accounts.len() - 1].0)[child.len()],
-                    "state1: an extension to a node that is not a branch"
-                );
-                ensure!(
-                    rebuilt(accounts, child.len())? == expect,
-                    "state1: node record's accounts do not rebuild the node its parent names"
-                );
-                Ok(lookup(accounts, &pack(k)))
+    }
+
+    /// The record source `i` of `cands` holds at `target`, a path on the walked key's path
+    /// below `top`, or `None` if it holds none: followed from its own top node down its own
+    /// records, as far as its masks name them. Records fetched are kept in `held`, by source and path.
+    fn holds(
+        &self,
+        cands: &[(Src, Held)],
+        i: usize,
+        top: &[u8],
+        target: &[u8],
+        held: &mut HashMap<(usize, Vec<u8>), Held>,
+        fetch: &mut Fetch,
+    ) -> Result<Option<Held>> {
+        let mut path = top.to_vec();
+        loop {
+            let Some(h) = held.get(&(i, path.clone())).cloned() else {
+                return Ok(None);
+            };
+            if path == target {
+                return Ok(Some(h));
             }
-            Held::Node(n, _) => {
-                ensure!(
-                    keccak256(n) == expect,
-                    "state1: node record is not the node its parent names"
-                );
-                self.walk(k, &child, next, ext, fetch)
+            let Held::Node(n, mask) = h else {
+                return Ok(None);
+            };
+            if n.is_empty() || mask == 0 {
+                return Ok(None);
             }
+            let Some(bit) = step_toward(&n, &target[path.len()..])? else {
+                return Ok(None);
+            };
+            if mask & (1 << bit.0) == 0 {
+                return Ok(None);
+            }
+            let child = [&path[..], &bit.1[..]].concat();
+            if child.len() > target.len() {
+                return Ok(None);
+            }
+            if let std::collections::hash_map::Entry::Vacant(e) = held.entry((i, child.clone())) {
+                e.insert(self.record(&cands[i].0, &child, fetch)?);
+            }
+            path = child;
         }
     }
 }
 
-/// The mask bit of the child of node `n` at the nibbles `step` below it, if it has one.
-fn leads_to(n: &[u8], step: &[u8]) -> Result<Option<u8>> {
+/// The step from node `n` toward the nibbles `rest` (its child's mask bit, and the nibbles
+/// to it), if `n` has a child on that way.
+fn step_toward(n: &[u8], rest: &[u8]) -> Result<Option<(u8, Vec<u8>)>> {
     Ok(match Node::decode(n)? {
         Node::Leaf { .. } => None,
-        Node::Extension { path, .. } => (path[..] == *step).then_some(0),
-        Node::Branch { children } => {
-            (step.len() == 1 && children[step[0] as usize] != NodeRef::Empty).then_some(step[0])
-        }
+        Node::Extension { path, .. } => rest.starts_with(&path).then_some((0, path)),
+        Node::Branch { children } => match rest.first() {
+            Some(&c) if children[c as usize] != NodeRef::Empty => Some((c, vec![c])),
+            _ => None,
+        },
     })
 }
