@@ -7,6 +7,7 @@ use super::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use super::build::{Entry, bucket, ref_bytes};
 use super::records::{Crown, Cut, crown_nibbles};
 use super::slice::{self, BucketChange, Built, HashChange};
+use super::step::{Need, VersionRead};
 use super::testkit::{self, Synthetic, Upper, keys_under, upper};
 use super::versions::{self, CoverEntry, Version};
 use super::vread::OpenVersion;
@@ -233,7 +234,44 @@ impl History {
     }
 
     fn read(&self, root: B256, key: &B256) -> Result<Option<Account>> {
-        read_in(&self.records, root, key)
+        let direct = read_in(&self.records, root, key);
+        // The same read as steps, fed the wave first-come: same answer, and every record
+        // of the wave one the read asks for.
+        let mut step = VersionRead::new(CHAIN, root, *key);
+        let mut asked = Vec::new();
+        let mut wave = None;
+        let stepped = loop {
+            match step.next() {
+                Ok(Need::Done(a)) => break Ok(a),
+                Ok(Need::Record(id)) => {
+                    asked.push(id);
+                    let Some(p) = self.records.get(&id) else {
+                        break Err(anyhow!("no record {id}"));
+                    };
+                    if let Err(e) = step.feed(id, p.clone()) {
+                        break Err(e);
+                    }
+                    if wave.is_none() {
+                        wave = Some(step.wave());
+                    }
+                }
+                Err(e) => break Err(e),
+            }
+        };
+        assert_eq!(
+            stepped.as_ref().map_err(|_| ()),
+            direct.as_ref().map_err(|_| ()),
+            "the step and the read disagree on {key}"
+        );
+        if stepped.is_ok() {
+            for id in wave.unwrap_or_default() {
+                assert!(
+                    asked.contains(&id),
+                    "wave record {id} that the read never asks for"
+                );
+            }
+        }
+        direct
     }
 
     /// The keys a check reads: every key that changes somewhere in the history, and one in

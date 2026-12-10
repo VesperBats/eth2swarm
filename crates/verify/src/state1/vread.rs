@@ -84,6 +84,56 @@ impl OpenVersion {
         self.account(&keccak256(address), fetch)
     }
 
+    /// The records a read of `key` asks for whatever they hold (docs/state1-versions.md,
+    /// *Reading, and never probing*: the wave): the base's path record and bucket, the
+    /// version's crown, and of every slice of the cover the chunk of each section that holds
+    /// the key's bucket or a group on its path. Every one exists; a caller may fetch them at
+    /// once, ahead of [`Self::account`] asking for them one by one. What follows them, the
+    /// records below a split bucket, depends on what they hold.
+    pub fn wave(&self, key: &B256) -> Vec<B256> {
+        let (chain, s, cut) = (self.chain, self.version.generation_start, self.version.cut);
+        let k = nibbles(key);
+        let word = u32::from_be_bytes(key[..4].try_into().expect("32 bytes"));
+        let mut out = Vec::new();
+        let b = match cut {
+            Cut::Mainnet => {
+                out.push(records::id::path(chain, s, word >> 12));
+                word >> 9
+            }
+            Cut::Flat => 0,
+        };
+        out.push(records::id::bucket(chain, s, b));
+        if cut == Cut::Mainnet {
+            out.extend((0..3u8).map(|j| versions::id::crown(chain, &self.state_root, j)));
+        }
+        for e in self.version.cover.iter().rev() {
+            let bits = group_bits(cut, 0).expect("section 0");
+            out.push(versions::id::slice(
+                chain,
+                e.level,
+                &e.hash,
+                0,
+                chunk_of(b, e.m[0], bits),
+            ));
+            if cut == Cut::Mainnet {
+                for (si, t) in SECTIONS.iter().enumerate().skip(1) {
+                    let bits = group_bits(cut, *t).expect("mainnet");
+                    let parent = k[..*t as usize - 1]
+                        .iter()
+                        .fold(0u32, |acc, n| (acc << 4) | *n as u32);
+                    out.push(versions::id::slice(
+                        chain,
+                        e.level,
+                        &e.hash,
+                        *t,
+                        chunk_of(parent, e.m[si], bits),
+                    ));
+                }
+            }
+        }
+        out
+    }
+
     pub fn account(&self, key: &B256, fetch: &mut Fetch) -> Result<Option<Account>> {
         let (chain, s, cut) = (self.chain, self.version.generation_start, self.version.cut);
         let k = nibbles(key);

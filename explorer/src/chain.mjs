@@ -692,10 +692,14 @@ export class Chain {
   }
 
   /**
-   * The address page's account from state1 (docs/wasm-readers.md, *state1*): at the base's
-   * block S, proved against S's verified header. `{block, blockHash, account}` (`account`
-   * `{nonce, balance}` as bigints, or null: proved absent), `{block, outside: true}` for an
-   * address the base does not hold (a part), or null when the release names no state1.
+   * The address page's account from state1 (docs/wasm-readers.md, *state1*): at the newest
+   * block whose version is stored (a follower's ready record within 8 slots of the head),
+   * proved against that block's verified header, finalized or reached from the head by
+   * parent hash; else at the base's block S, proved against S's verified header.
+   * `{block, blockHash, account, head}` (`account` `{nonce, balance}` as bigints, or null:
+   * proved absent; `head` true for a block above the newest finalized one), `{block,
+   * outside: true}` for an address the base does not hold (a part, at S), or null when the
+   * release names no state1.
    */
   async balance(address, retried = false) {
     const state = this.state1;
@@ -718,6 +722,8 @@ export class Chain {
   }
 
   async #balance(state, address) {
+    const v = await this.#versionBalance(state, address);
+    if (v) return v;
     // The origin record names the block at once (state1.mjs, `origin()`): its header is read
     // while the rest of the base opens. The header goes in as the reader returned it.
     const base = state.origin ? await state.origin() : await state.base();
@@ -725,7 +731,35 @@ export class Chain {
     const header = await this.#header(base.block);
     const r = await state.account(address, header);
     if (r.outside) return { block: r.block, blockHash: r.blockHash, outside: true };
-    return { block: r.block, blockHash: r.blockHash, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE } };
+    return { block: r.block, blockHash: r.blockHash, head: false, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE } };
+  }
+
+  // The account at the newest block with a stored version, or null: no head publisher, no
+  // ready record within 8 slots of the head, or a version, a record or a header not there
+  // (the base is read then). A record that does not verify is thrown, as for the base.
+  async #versionBalance(state, address) {
+    if (!this.headReader || typeof state.ready !== 'function') return null;
+    try {
+      const top = await this.#optimistic();
+      if (!top || top.blockNumber === null) return null;
+      const ready = await state.ready(top.signatureSlot);
+      if (!ready) return null;
+      const n = Math.min(ready.block, top.blockNumber);
+      const finalized = await this.#use(({ head }) => head.trusted.number);
+      let header;
+      if (n <= finalized) {
+        header = await this.#header(n);
+      } else {
+        const { headers } = await this.headReader.tips(top, top.blockNumber - n + 1, null);
+        header = headers.find((x) => x.number === n);
+        if (!header) return null;
+      }
+      const r = await state.accountAt(address, header);
+      return { block: r.block, blockHash: r.blockHash, head: n > finalized, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE } };
+    } catch (e) {
+      if (e?.name === 'Missing') return null;
+      throw e;
+    }
   }
 
   // A verified header alone, from the block cache or the segment that holds it.

@@ -381,8 +381,17 @@ impl<C: WorkCopy> Follower<C> {
         }
         // A version is sent only after everything it names is stored.
         out.flush()?;
-        let bytes = match self.state.versions.get(&(n, h.state_root)) {
-            Some(b) => b.clone(),
+        // A version is keyed by its state root: a block whose root an earlier head block
+        // already has (a block that changed nothing) gets that version's bytes, never a
+        // second version under the same identifier.
+        let kept = self
+            .state
+            .versions
+            .iter()
+            .find(|((_, root), _)| *root == h.state_root)
+            .map(|(_, b)| b.clone());
+        let bytes = match kept {
+            Some(b) => b,
             None => match self.version_bytes(n)? {
                 Some(b) => b,
                 None => {

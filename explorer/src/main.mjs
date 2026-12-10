@@ -1200,7 +1200,8 @@ function anchorSettings() {
 }
 
 // The address's balance from state1, filled in when it is read (docs/wasm-readers.md,
-// *state1*): at the base's block, proved against that block's verified header.
+// *state1*): at the newest block with a stored version, or else at the base's block,
+// proved against that block's verified header.
 function balanceLine(address) {
   const el = h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the balance from state1 and proving it against the block\'s state root…');
   (async () => {
@@ -1219,8 +1220,8 @@ function balanceLine(address) {
     if (!b) return el.remove();
     const at = ['as of block ', blockLink(b.block)];
     if (b.outside) el.append('Balance: not in the state data this explorer reads, which holds one sixteenth of the accounts (', ...at, ').');
-    else if (!b.account) el.append('No account: the state proves this address empty ', ...at, ', verified.');
-    else el.append('Balance: ', h('strong', {}, eth(b.account.balance)), `, nonce ${count(b.account.nonce)}`, b.account.contract ? ', a contract' : '', ', ', ...at, ', verified.');
+    else if (!b.account) el.append('No account: the state proves this address empty ', ...at, b.head ? ' (not final yet)' : '', ', verified.');
+    else el.append('Balance: ', h('strong', {}, eth(b.account.balance)), `, nonce ${count(b.account.nonce)}`, b.account.contract ? ', a contract' : '', ', ', ...at, b.head ? ' (not final yet)' : '', ', verified.');
   })();
   return el;
 }

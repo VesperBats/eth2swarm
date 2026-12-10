@@ -226,11 +226,13 @@ can tell from a record not stored yet, so the reader does not ask.
 | `account(address, header)` | `{ block, blockHash, account }` or `{ block, blockHash, outside: true }` | `header` the verified `Header` of `block`, taken whole: the module hashes its `rlp`, compares the hash with the base's and takes the state root from the same bytes (a header whose `number` is another block's, or without `rlp`, is a `TypeError`; one whose RLP is not a header of `block` a `VerifyError`, the base kept; one whose RLP hashes to another hash than `blockHash` a `VerifyError` that forgets the base, as a root that does not rebuild does, below; a `nibble` on a flat-cut base, which has no parts, `NoParts` here and from `base()`). `account` `{ nonce, balance, storageRoot, codeHash }` (`nonce` and `balance` `bigint`), or `null`: the state proves the address absent at `S`. `outside` for an address `covers` says the part does not hold, read from nothing but the base: the header is checked first when it is given, and may be left out (`null` or `undefined`) for such an address (the answer's `blockHash` is then the base's, not proved). On an open base, one round trip in the mainnet cut, of two records (the path record, with its bucket fetched beside it: every bucket record exists, an empty one included, state1.md, *Empty slots*), one more per split level; one of one record in the flat cut. A record that does not verify is a `VerifyError`, and the base is kept (a signed node record below a split that is not the node its parent names, say); with `over` true the records did not rebuild the header's state root (any record from the bucket up, the crown included, may be the wrong one), and the base is forgotten: the next call opens it again. A record not there is `Missing` |
 | `covers(address)` | `boolean` | whether the base holds the address's key: always, unless `nibble` was given |
 | `key(address)` | `Uint8Array` | keccak256 of the address's 20 bytes |
+| `ready(slot, back = 8)` | `{ slot, block, blockHash, stateRoot }` or `null` | the newest ready record at or below beacon slot `slot`, stepping back at most `back` slots ([state1-versions.md](state1-versions.md), *Which versions exist*): the newest block whose version is stored, every version from the base up to it included. Signed by `owner`, not proved: a version is read only from a header the page verified. `null` when none of those slots has one |
+| `accountAt(address, header)` | `{ block, blockHash, account }` | the account at the block of `header`, a header the page verified (taken whole: the state root comes from its RLP), from that block's version ([state1-versions.md](state1-versions.md), *Reading an account at a version*). Ask only for a block from `S + 1` up to a ready record's: a version above it may not be stored, and `S` itself has none (`account()` reads it). The version record, then one wave fetched at once (the base's path record and bucket, the version's three crown records, a chunk of each section of each slice of the cover), then one record per level below a split bucket. Every address, whatever `nibble` says: versions stand on the whole base. A record that does not verify is a `VerifyError` (`over` when the records rebuilt another state root), one not there `Missing`, a header without `number` or `rlp` a `TypeError` |
 | `close()` | | drops the open base from the module |
 
 The module keeps the records a read was fed until it ends; the reader drops it then.
-A balance is at `S` only: the page says which block it is from (`block`), since the base
-is not updated with the chain.
+With `account()` a balance is at `S` only; with `accountAt()` at any block a follower has
+published a version of. The page says which block it is from (`block`).
 
 ## What the module adds
 
@@ -280,7 +282,11 @@ and return bytes as M7a's do (`e2s.mjs` wraps them):
   `s1_read` (a read of a key, from an open that is done, against a header's RLP: its number and hash checked against the origin's, its state root taken; another hash is answered apart from a refusal, so that the caller drops the base), `s1_next`
   (the record to fetch next, or the base or the account), `s1_feed` (a verified SOC's
   payload, the record asked for), `s1_over` (whether a refusal ended the step), `s1_origin`
-  (an open's origin once fed, for the crown's identifiers), `s1_drop`.
+  (an open's origin once fed, for the crown's identifiers), `s1_drop`. Versions: `s1v_read`
+  (a read of a key at the version of a header's state root, the header's RLP taken as
+  verified), `s1v_wave` (the records it asks for whatever they hold, once its version
+  record is fed), `s1v_ready_id` and `s1v_ready` (a ready record's identifier by slot, and
+  its payload decoded); `s1_next`, `s1_feed`, `s1_over` and `s1_drop` serve them too.
 - lc1: `lc_check_optimistic`, behind `lc1.mjs`'s `head(e2s, src, client, { chainId,
   owner, now })`: the newest optimistic record that verifies within 8 slots of the clock,
   or `null` (`lc1.md`, reader step 5). `lc_check_summaries` also returns `blockSummaryRoots`; `lc_apply_finality` (and

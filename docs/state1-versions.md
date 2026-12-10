@@ -175,6 +175,16 @@ resumes from its work directory.
   as streams, one bucket at a time. A merge built this way is byte for byte the slice built
   from the states (tested). Unlike *Upload order* in the design, a merge is uploaded on
   the follower's one thread: no head block is added while it runs (issue 144).
+- **One version per state root**: a block whose state root an earlier head block has (a
+  block that changed nothing) gets that block's version bytes, not a second version under
+  the same identifier (found by the explorer's fixture, 2026-12-10). The follower does not
+  publish a version of the base block itself; a reader reads `S` from the base.
+- **Reading in the explorer** (`State1.ready` and `State1.accountAt` in
+  `crates/wasm/js/state1.mjs`, the `s1v_*` exports): the address page reads the ready
+  record from the head's slot, stepping back at most 8 slots, takes the newest block at or
+  below both it and the head, and reads the account at that block's version, proved against
+  its header (from blocks1 at or below the finalized block, else walked down from the head
+  by parent hash). Without a ready record or a version it reads the base, as before.
 - **No handover yet**: covers go on past `S + 2^18`; a next base, and the move to it, are
   not built.
 - **What a block changed** comes from our own nodes only: Erigon's prestate trace in diff

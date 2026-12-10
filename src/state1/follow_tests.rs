@@ -23,6 +23,7 @@ type Changes = Vec<(B256, Option<Account>)>;
 struct MemCopy {
     buckets: MemBuckets,
     refs: MemRefs,
+    base: u64,
     block: (u64, B256),
 }
 
@@ -46,7 +47,7 @@ impl WorkCopy for MemCopy {
         CHAIN
     }
     fn base(&self) -> u64 {
-        S
+        self.base
     }
     fn block(&self) -> (u64, B256) {
         self.block
@@ -230,6 +231,7 @@ fn the_follower_publishes_every_block_through_reorgs_finality_and_a_stop() {
     let copy = MemCopy {
         buckets: MemBuckets(by),
         refs: mem_refs(&up),
+        base: S,
         block: (S, hash(S)),
     };
     let mut chain = Chain {
@@ -334,4 +336,109 @@ fn the_follower_publishes_every_block_through_reorgs_finality_and_a_stop() {
         check(&out, &chain, n, &keys);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Headers and changes given up front, nothing finalized: the head of a test fixture.
+struct Fixed {
+    base: Header,
+    blocks: Vec<(Header, Changes)>,
+}
+
+impl Source for Fixed {
+    fn finalized(&mut self) -> Result<u64> {
+        Ok(self.base.number)
+    }
+    fn head(&mut self) -> Result<u64> {
+        Ok(self.base.number + self.blocks.len() as u64)
+    }
+    fn header(&mut self, n: u64) -> Result<Header> {
+        if n == self.base.number {
+            return Ok(self.base.clone());
+        }
+        self.blocks
+            .get((n - self.base.number - 1) as usize)
+            .map(|b| b.0.clone())
+            .ok_or_else(|| anyhow!("no block {n}"))
+    }
+    fn changes(&mut self, h: &Header) -> Result<Vec<(B256, Edit)>> {
+        let b = &self.blocks[(h.number - self.base.number - 1) as usize];
+        assert_eq!(b.0, *h);
+        Ok(b.1
+            .iter()
+            .map(|(k, a)| (*k, Edit::Set(a.clone())))
+            .collect())
+    }
+}
+
+/// The state roots of a fixture's blocks: of the base `base` with the empty buckets `empty`,
+/// after each block's changes in turn.
+pub(super) fn fixture_roots(base: &State, empty: &[u32], blocks: &[Changes]) -> Vec<B256> {
+    let mut prefixes: BTreeSet<u32> = base.keys().map(prefix_of).collect();
+    prefixes.extend(empty);
+    let mut state = base.clone();
+    blocks
+        .iter()
+        .map(|c| {
+            for (k, a) in c {
+                match a {
+                    Some(a) => state.insert(*k, a.clone()),
+                    None => state.remove(k),
+                };
+            }
+            root_of(&state, &prefixes)
+        })
+        .collect()
+}
+
+/// The records a follower publishes over `blocks` (oldest first, each header's state root
+/// that of [`fixture_roots`]) from the base of block `base` with these accounts and empty
+/// buckets: versions, crowns, slices and ready records, for a test fixture. The base's own
+/// records are not among them.
+pub(super) fn fixture_records(
+    base: &Header,
+    accounts: &State,
+    empty: &[u32],
+    blocks: Vec<(Header, Changes)>,
+) -> HashMap<B256, Vec<u8>> {
+    let dir = std::env::temp_dir().join(format!(
+        "state1-fixture-{}-{}",
+        std::process::id(),
+        base.number
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut prefixes: BTreeSet<u32> = accounts.keys().map(prefix_of).collect();
+    prefixes.extend(empty);
+    let mut by: BTreeMap<u32, Vec<Entry>> = prefixes.iter().map(|p| (*p, vec![])).collect();
+    for (k, a) in accounts {
+        by.get_mut(&prefix_of(k)).unwrap().push((*k, a.clone()));
+    }
+    let tops = by
+        .iter()
+        .map(|(p, v)| {
+            let b = bucket(CHAIN, base.number, Cut::Mainnet, *p, v).unwrap();
+            (
+                *p,
+                [
+                    ref_bytes(&b.tops[0]).unwrap(),
+                    ref_bytes(&b.tops[1]).unwrap(),
+                ],
+            )
+        })
+        .collect();
+    let up = upper(&tops, &[]);
+    let copy = MemCopy {
+        buckets: MemBuckets(by.into_iter().filter(|(_, v)| !v.is_empty()).collect()),
+        refs: mem_refs(&up),
+        base: base.number,
+        block: (base.number, base.hash),
+    };
+    let mut out = Records::default();
+    let mut f = Follower::open(&dir, copy, &mut out).unwrap();
+    let mut src = Fixed {
+        base: base.clone(),
+        blocks,
+    };
+    while f.step(&mut src, &mut out).unwrap() {}
+    let _ = std::fs::remove_dir_all(&dir);
+    out.0
 }

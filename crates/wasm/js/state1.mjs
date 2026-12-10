@@ -1,5 +1,6 @@
 // state1 in the browser (docs/wasm-readers.md, *state1*): an account at the base's block, or
-// its absence, proved against the state root of that block's verified header. The module
+// its absence, proved against the state root of that block's verified header; and, where a
+// follower publishes versions (docs/state1-versions.md), the same at any later block. The module
 // runs the reader of `ethswarm_verify::state1::step` and asks for one record at a time; this
 // file fetches each (a SOC of the dataset's owner, checked by the module) and fetches ahead
 // where the step API allows it (the crown's other two parts, the bucket beside the path).
@@ -250,6 +251,70 @@ export class State1 {
     } catch (e) {
       if (e.over) this.#forget(p);
       throw e;
+    } finally {
+      this.#drop(h);
+    }
+  }
+
+  /**
+   * The newest ready record at or below beacon slot `slot`, stepping back at most `back`
+   * slots (docs/state1-versions.md, *Which versions exist*): `{slot, block, blockHash,
+   * stateRoot}`, the newest block whose version is stored (every version from the base up to
+   * it included), or null when none of those slots has one. Signed by the owner, not proved:
+   * a version is read only from a header the caller verified (`accountAt`).
+   */
+  async ready(slot, back = 8) {
+    for (let s = slot; s >= Math.max(0, slot - back); s--) {
+      const id = hex(this.e2s._call([], () => this.#x().s1v_ready_id(BigInt(this.chainId), BigInt(s))));
+      let payload;
+      try {
+        payload = await readSoc(this.e2s, this.src, bytes(id, 32), this.owner, `state1 ready record of slot ${s}`);
+      } catch (e) {
+        if (e instanceof Missing) continue;
+        throw e;
+      }
+      return { slot: s, ...this.#json([payload], (p, n) => this.#x().s1v_ready(p, n)) };
+    }
+    return null;
+  }
+
+  /**
+   * The account at `address` at the block of `header`, a header the caller verified (taken
+   * whole: the state root comes from its RLP), read from that block's version
+   * (docs/state1-versions.md, *Reading an account at a version*): `{block, blockHash,
+   * account}` as `account()` gives it. Ask only for a block at or below a ready record's:
+   * a version above it may not be stored yet. One record, the version, then one wave of
+   * records fetched at once, then a few more below a split bucket. A record that does not
+   * verify is a `VerifyError` (with `over` when the records rebuilt another state root); a
+   * record not there is `Missing`. Reads every address, whatever `nibble` says: versions
+   * stand on the whole base.
+   */
+  async accountAt(address, header) {
+    if (!Number.isInteger(header?.number) || typeof header.rlp !== 'string') {
+      throw new TypeError('accountAt() needs a verified header');
+    }
+    const key = this.key(address);
+    const h = u32(this.e2s._call([bytes(header.rlp), key], (r, rn, k) => this.#x().s1v_read(BigInt(this.chainId), r, rn, k)));
+    try {
+      let waved = false;
+      const a = await this.#drive(h, (_, get) => {
+        if (waved) return;
+        const wave = this.#json([], () => this.#x().s1v_wave(h));
+        // Before the version record is fed the wave is that record alone.
+        if (wave.length < 2) return;
+        waved = true;
+        for (const id of wave) get(id);
+      });
+      return {
+        block: header.number,
+        blockHash: header.hash,
+        account: a && {
+          nonce: BigInt(a.nonce),
+          balance: BigInt(a.balance),
+          storageRoot: a.storageRoot,
+          codeHash: a.codeHash,
+        },
+      };
     } finally {
       this.#drop(h);
     }
