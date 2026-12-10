@@ -206,6 +206,37 @@ contracts below it; 3 a split record there, followed by the path and the u16 mas
 children that hold a record. Kind 45 is kind 37 with slot entries in place of accounts.
 Their content is under *Slices*.
 
+### Byte layout
+
+The record codecs (`crates/verify/src/state1/storage.rs`, PR 150) settle what the fields
+above leave open. A decoder refuses every other encoding:
+
+1. Every list of contracts, slots or changed children starts with a u16 count.
+2. A section-7 group in a chunk: `prefix` (u32), then a form byte, 0 for a list of
+   contracts and 1 for a split with its u16 mask, as the companion. Parts 2 and 3 of kind
+   44 carry the account path as a u16-length nibble string, as kind 37, then the list or
+   the mask.
+3. Form 4 (large inline): `b`, the changed slots (count and entries; an empty value is a
+   slot set to zero), then the changed children, each the parent's depth (u8, 0 to
+   `D − 1`), its position (u32, the first `4 · depth` key bits), a u16 mask and one
+   reference per mask bit, sorted by depth and position. The 512 bytes count everything
+   after `b`, and the entry holds at least one change.
+4. Form 1's `complete` flag is a byte, 0 or 1.
+5. Split masks: a mainnet bucket's own split has children 0 and 1 only (its two 6-nibble
+   paths, sixth nibbles `2t` and `2t + 1`), and a path below it lies inside the bucket; in
+   the flat cut the bucket's split has a child per first nibble.
+6. One encoding per state: an empty storage bucket is form 0 (base) or form 2 (slice) with
+   no slot, never a split of empty nodes; a code record holds non-empty code.
+7. A section-7 form 2 with no slot is a contract that lost all its storage (a large one
+   re-cut to small, for one).
+8. A list bucket holds at most **4,083 bytes** of slot entries, in the base and in slices
+   (a complete bucket group in a kind-44 chunk carries one byte more than a base record),
+   and the `m` search for a storage section counts 4,090 bytes of room a chunk.
+
+Code is at most 24,576 bytes (EIP-170), and the decoder refuses longer code. The record has
+room for 127 chunk addresses, so a fork that raises the limit (EIP-7907 is proposed for it)
+needs only a reader release, before any writer publishes longer code.
+
 ## Slices
 
 A slice keeps sections 0 and 3 to 6 as built. Storage adds **section 7**, cut into `m₇`
