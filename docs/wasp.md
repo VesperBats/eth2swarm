@@ -1,0 +1,86 @@
+# Wasp: a fake Bee node
+
+bee-factory cannot hold a full index of some 200 million chunks. Wasp (`ethswarm wasp`) is a
+stand-in for a Bee node: it speaks the part of Bee 2.8.3's HTTP API that eth2swarm uses, with
+Bee's status codes and error bodies, and keeps the chunks in plain files on disk. There is no
+network, no chain and no erasure coding behind it: one process, one directory.
+
+```bash
+ethswarm wasp --data /srv/wasp --listen 127.0.0.1:1633
+ethswarm --bee http://127.0.0.1:1633 import ...      # or any other command
+```
+
+It is a test double. It checks what Bee checks on upload (chunk addresses, SOC signatures,
+batches), so a client that works against it sends what Bee takes, but it cannot show that a
+client works against Bee: the end-to-end test against bee-factory
+(`scripts/e2e-bee-factory.sh`) stays the check for that. Wasp reuses eth2swarm's own BMT and
+chunker (`src/swarm/`), so a bug there would show on both sides; it is bee-factory that tests
+those.
+
+## What it serves
+
+| Endpoint | As Bee | Notes |
+|---|---|---|
+| `POST /chunks` | yes | `span ‖ payload`; a body longer than one chunk is taken as a SOC in wire form, as Bee does |
+| `GET`, `HEAD /chunks/{address}` | yes | a SOC comes back in wire form, `id ‖ sig ‖ span ‖ payload` |
+| `POST /soc/{owner}/{id}?sig=` | yes | the signature must recover to the owner (`401 invalid chunk`) |
+| `GET /soc/{owner}/{id}` | yes | the payload, with `Swarm-Soc-Signature` |
+| `POST /bytes` | partly | always the plain chunk tree: `Swarm-Redundancy-Level` is ignored (Bee erasure-codes unless it is 0), encryption is refused |
+| `GET`, `HEAD /bytes/{reference}` | partly | the whole file, no `Range` |
+| `GET /stamps`, `/stamps/{id}`, `/stamps/{id}/buckets` | yes | |
+| `POST /stamps/{amount}/{depth}?label=` | yes | free; `immutable` header (default true) |
+| `GET /chainstate`, `/wallet`, `/health`, `/readiness`, `/node`, `/status` | yes | fixed values; `/wallet` reports `--chain-id` |
+
+Anything else answers `404 {"code":404,"message":"Not Found"}` and logs a warning
+(`not served by wasp: …`), so a client that needs more shows up in the log. Not served: `bzz`
+and manifests, feeds, tags, pins, stewardship, pss, ACT, top-ups and dilutions, the chequebook
+and the peers. `Swarm-Tag`, `Swarm-Pin` and `Swarm-Deferred-Upload` are accepted and ignored;
+pre-signed stamps (`Swarm-Postage-Stamp`) are refused.
+
+## Postage batches
+
+A new store starts with one immutable batch (`--initial-batch-depth 30`, ten years; label
+`wasp`), which `GET /stamps` lists like bee-factory's. More are bought with
+`POST /stamps/{amount}/{depth}` for nothing.
+
+- Chunks are counted per bucket as Bee counts them: once per batch and chunk, however often it
+  is uploaded. An immutable batch whose bucket is full refuses the chunk with
+  `402 batch is overissued`; a mutable one takes it (Bee would overwrite the bucket's oldest
+  chunk; Wasp keeps it).
+- Lifetimes run on a simulated chain: a block every `--block-secs` (1, as bee-factory's Anvil),
+  a fixed `--price` (24,000 PLUR per chunk per block), `--minimum-validity-blocks` (17,280:
+  Bee's 24 hours of 5 s blocks, which bee-factory also uses). A batch's TTL is
+  `amount / price · block-secs` at purchase and runs down from there. An expired batch is gone
+  from `/stamps` and refuses uploads; the chunks it stamped stay readable.
+- `--usable-after-secs` makes a new batch wait before it is usable (Bee waits for confirmations).
+- `/wallet` reports chain 1337 by default, bee-factory's, so the tools and the postage rule
+  (`.claude/agent/postage.md`) take Wasp as a node whose batches cost nothing (owner's
+  decision, 2026-12-10). `--chain-id` reports another; then the rule applies as on any node.
+
+## Delays and failures
+
+`--delay-ms 200` delays every response by 200 ms, `--delay-ms 10..500` by a random time in that
+range. `--error-rate 0.01` answers 1 % of the requests with `500 wasp: injected failure` before
+handling them (nothing is stored). `--seed` makes both repeatable.
+
+## The store
+
+`--data` holds `state.json` (the batches and the simulated chain's genesis), `batches/` (each
+batch's bucket counts) and `chunks/`, 65,536 shards, one per postage bucket (a chunk address's
+first 16 bits), in 256 directories. A shard is an append-only data file (`len ‖ chunk`
+records) and an append-only index of 42-byte entries (address, offset, batch). A lookup reads the
+shard's index; at 200 million chunks that is some 3,000 entries, about 130 KB. Nothing is held in
+memory per chunk, so RAM does not grow with the store; the disk holds the chunks plus 42 bytes
+of index each, about 8.4 GB of index at 200 million.
+
+- A chunk uploaded again with the same data and batch writes nothing; with another batch only
+  an index entry; with other data (a SOC replaced) a new record, and the newest wins.
+- Writes append the data before the index entry. Without `--sync` the OS decides when they
+  reach the disk: a process crash loses nothing that was answered, a power loss may lose the
+  last writes. A torn entry at the end of an index is ignored and cut off by the next write.
+- The bucket counts live in memory and are saved on Ctrl-C or SIGTERM. After a crash or a
+  kill, the next start counts them again from the indexes (it reads all of them once, and logs
+  that it does).
+- Nothing is ever deleted: Wasp collects no garbage.
+
+To start over, stop Wasp and remove the directory.

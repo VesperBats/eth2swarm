@@ -1,0 +1,686 @@
+//! Wasp: a fake Bee node (`ethswarm wasp`). It speaks the part of Bee's HTTP API that
+//! eth2swarm uses, with Bee 2.8.3's status codes and error bodies, and keeps the chunks in a
+//! plain on-disk store ([`store`]) that holds hundreds of millions of them, which bee-factory
+//! cannot. Postage batches are simulated ([`batches`]): bought for free, counted per bucket,
+//! refused when full, expiring on a simulated chain. Responses can be delayed at random, and a
+//! share of them failed, to exercise a client's timeouts and retries.
+//!
+//! What it serves, and how it differs from Bee, is in `docs/wasp.md`.
+
+pub mod batches;
+pub mod store;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use alloy::hex;
+use alloy::primitives::{Address, B256, Signature};
+use anyhow::{Context, Result};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::{Value, json};
+
+use crate::swarm::bmt::{CHUNK_SIZE, cac_address};
+use crate::swarm::file::{ChunkSource, chunk_wire, file_tree, read_leaves};
+use crate::swarm::postage::bucket;
+use crate::swarm::soc::{signing_digest, soc_address};
+use batches::{Batches, Chain};
+use store::Store;
+
+/// The Bee version Wasp imitates, and its API version.
+const BEE_VERSION: &str = "2.8.3-wasp";
+const API_VERSION: &str = "8.2.1";
+const SPAN: usize = 8;
+const SOC_HEADER: usize = 32 + 65;
+
+#[derive(clap::Args, Debug, Clone)]
+pub struct Options {
+    /// Address to listen on (Bee's API port by default). Wasp has no authentication.
+    #[arg(long, default_value = "127.0.0.1:1633")]
+    pub listen: SocketAddr,
+    /// Directory of the chunk store and the batches (created if missing).
+    #[arg(long)]
+    pub data: PathBuf,
+    /// The chain ID `GET /wallet` reports. 1337 is bee-factory's, which eth2swarm's tools and
+    /// the postage rule (`.claude/agent/postage.md`) take as a node whose batches cost nothing.
+    #[arg(long, default_value_t = 1337)]
+    pub chain_id: u64,
+    /// Flush every write to disk before answering (slower; survives a power loss).
+    #[arg(long)]
+    pub sync: bool,
+    /// Delay every response by this many milliseconds, or by a random time in a range:
+    /// `200` or `10..500`.
+    #[arg(long, value_parser = parse_delay, default_value = "0")]
+    pub delay_ms: (u64, u64),
+    /// Share of requests (0 to 1) answered with an injected `500 Internal Server Error`
+    /// before they are handled: nothing is stored.
+    #[arg(long, default_value_t = 0.0)]
+    pub error_rate: f64,
+    /// Seed of the random delays and failures (default: the clock).
+    #[arg(long)]
+    pub seed: Option<u64>,
+    /// Seconds per block of the simulated chain (bee-factory's Anvil: 1).
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
+    pub block_secs: u64,
+    /// Storage price, PLUR per chunk per block.
+    #[arg(long, default_value_t = 24_000)]
+    pub price: u128,
+    /// Blocks a new batch must outlive, as Bee's 24 h minimum validity (Bee derives it from a
+    /// 5 s block, also on bee-factory).
+    #[arg(long, default_value_t = 17_280)]
+    pub minimum_validity_blocks: u64,
+    /// Seconds after its purchase before a batch is usable.
+    #[arg(long, default_value_t = 0)]
+    pub usable_after_secs: u64,
+    /// Depth of the immutable batch a new store starts with (30 holds 2^14 chunks per
+    /// bucket, room for 200 million chunks spread evenly).
+    #[arg(long, default_value_t = 30)]
+    pub initial_batch_depth: u8,
+    /// Lifetime of the initial batch, in days.
+    #[arg(long, default_value_t = 3650)]
+    pub initial_batch_days: u64,
+    /// Start a new store without a batch.
+    #[arg(long)]
+    pub no_initial_batch: bool,
+    /// The largest request body (`POST /bytes`), and the largest file `GET /bytes` returns.
+    #[arg(long, default_value_t = 256 << 20)]
+    pub max_body_bytes: usize,
+}
+
+fn parse_delay(s: &str) -> Result<(u64, u64), String> {
+    let (lo, hi) = match s.split_once("..") {
+        Some((lo, hi)) => (lo, hi),
+        None => (s, s),
+    };
+    let lo: u64 = lo.trim().parse().map_err(|e| format!("{lo}: {e}"))?;
+    let hi: u64 = hi.trim().parse().map_err(|e| format!("{hi}: {e}"))?;
+    if lo > hi {
+        return Err(format!("{lo} is above {hi}"));
+    }
+    Ok((lo, hi))
+}
+
+/// An error answer in Bee's form, `{"code": …, "message": …}`.
+#[derive(Debug)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub message: String,
+}
+
+impl ApiError {
+    pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.status, self.message)
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+impl From<std::io::Error> for ApiError {
+    fn from(e: std::io::Error) -> Self {
+        tracing::error!("store: {e}");
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "wasp: store error")
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(json!({"code": self.status.as_u16(), "message": self.message})),
+        )
+            .into_response()
+    }
+}
+
+/// Bee's answer with the status's own text as message.
+fn status(code: StatusCode) -> ApiError {
+    ApiError::new(code, code.canonical_reason().unwrap_or(""))
+}
+
+/// Random delays and failures: SplitMix64, shared by all requests.
+struct Chaos {
+    state: AtomicU64,
+    delay_ms: (u64, u64),
+    error_rate: f64,
+}
+
+impl Chaos {
+    fn next(&self) -> u64 {
+        let mut z = self
+            .state
+            .fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed)
+            .wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// The delay for the next request, and whether it fails.
+    fn draw(&self) -> (Duration, bool) {
+        let (lo, hi) = self.delay_ms;
+        let ms = if hi > lo {
+            lo + self.next() % (hi - lo + 1)
+        } else {
+            lo
+        };
+        let fail = self.error_rate > 0.0
+            && ((self.next() >> 11) as f64 / (1u64 << 53) as f64) < self.error_rate;
+        (Duration::from_millis(ms), fail)
+    }
+}
+
+struct App {
+    store: Arc<Store>,
+    batches: Batches,
+    chaos: Chaos,
+    chain_id: u64,
+    max_body: usize,
+}
+
+type Shared = Arc<App>;
+
+/// Runs Wasp until Ctrl-C or SIGTERM, then saves the batches' counts.
+pub async fn run(opts: Options) -> Result<()> {
+    anyhow::ensure!(
+        (0.0..=1.0).contains(&opts.error_rate),
+        "--error-rate must be between 0 and 1"
+    );
+    let store = Arc::new(Store::open(&opts.data, opts.sync).context("opening the chunk store")?);
+    let chain = Chain {
+        block_secs: opts.block_secs,
+        price: opts.price,
+        minimum_validity_blocks: opts.minimum_validity_blocks,
+        usable_after_secs: opts.usable_after_secs,
+    };
+    let initial =
+        (!opts.no_initial_batch).then_some((opts.initial_batch_depth, opts.initial_batch_days));
+    let batches = {
+        let (data, store) = (opts.data.clone(), store.clone());
+        tokio::task::spawn_blocking(move || Batches::open(&data, chain, &store, initial)).await??
+    };
+    let seed = opts.seed.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64)
+    });
+    let app = Arc::new(App {
+        store,
+        batches,
+        chaos: Chaos {
+            state: AtomicU64::new(seed),
+            delay_ms: opts.delay_ms,
+            error_rate: opts.error_rate,
+        },
+        chain_id: opts.chain_id,
+        max_body: opts.max_body_bytes,
+    });
+    let listener = tokio::net::TcpListener::bind(opts.listen)
+        .await
+        .with_context(|| format!("listening on {}", opts.listen))?;
+    tracing::info!(
+        "wasp listening on http://{} (data {}, chain {}, delay {:?} ms, error rate {})",
+        listener.local_addr()?,
+        opts.data.display(),
+        opts.chain_id,
+        opts.delay_ms,
+        opts.error_rate
+    );
+    axum::serve(listener, router(app.clone()))
+        .with_graceful_shutdown(shutdown())
+        .await?;
+    let saved = app.clone();
+    tokio::task::spawn_blocking(move || saved.batches.save(true)).await??;
+    tracing::info!("wasp stopped; batch counts saved");
+    Ok(())
+}
+
+async fn shutdown() {
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("installing the SIGTERM handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
+}
+
+fn router(app: Shared) -> Router {
+    let max_body = app.max_body;
+    Router::new()
+        .route("/health", get(health))
+        .route("/readiness", get(readiness))
+        .route("/node", get(node))
+        .route("/status", get(node_status))
+        .route("/wallet", get(wallet))
+        .route("/chainstate", get(chain_state))
+        .route("/stamps", get(stamps))
+        .route("/stamps/{id}", get(stamp))
+        .route("/stamps/{id}/buckets", get(stamp_buckets))
+        .route("/stamps/{id}/{depth}", post(buy))
+        .route("/chunks", post(post_chunk))
+        .route("/chunks/{address}", get(get_chunk))
+        .route("/soc/{owner}/{id}", post(post_soc).get(get_soc))
+        .route("/bytes", post(post_bytes))
+        .route("/bytes/{address}", get(get_bytes))
+        .fallback(unknown)
+        .layer(DefaultBodyLimit::max(max_body))
+        .layer(middleware::from_fn_with_state(app.clone(), chaos))
+        .with_state(app)
+}
+
+async fn chaos(State(app): State<Shared>, req: Request, next: Next) -> Response {
+    let (delay, fail) = app.chaos.draw();
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
+    if fail {
+        tracing::debug!("injected failure: {} {}", req.method(), req.uri());
+        return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "wasp: injected failure")
+            .into_response();
+    }
+    next.run(req).await
+}
+
+async fn unknown(method: Method, uri: Uri) -> ApiError {
+    tracing::warn!("not served by wasp: {method} {uri}");
+    status(StatusCode::NOT_FOUND)
+}
+
+/// A 32-byte hex value in a path, with or without `0x`.
+fn hex32(s: &str) -> Result<B256, ApiError> {
+    let bytes = hex::decode(s.strip_prefix("0x").unwrap_or(s))
+        .ok()
+        .filter(|b| b.len() == 32)
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "invalid path params"))?;
+    Ok(B256::from_slice(&bytes))
+}
+
+/// The batch an upload names (`Swarm-Postage-Batch-Id`), as its slot.
+fn upload_batch(app: &App, headers: &HeaderMap) -> Result<u16, ApiError> {
+    let Some(value) = headers.get("swarm-postage-batch-id") else {
+        if headers.contains_key("swarm-postage-stamp") {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "wasp: pre-signed stamps (Swarm-Postage-Stamp) are not supported",
+            ));
+        }
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Either 'Swarm-Postage-Stamp' or 'Swarm-Postage-Batch-Id' header must be set in the request",
+        ));
+    };
+    let id = value
+        .to_str()
+        .ok()
+        .and_then(|s| hex::decode(s.strip_prefix("0x").unwrap_or(s)).ok())
+        .filter(|b| b.len() == 32)
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "invalid header params"))?;
+    app.batches.for_upload(&B256::from_slice(&id))
+}
+
+fn reference(address: B256) -> Response {
+    (
+        StatusCode::CREATED,
+        Json(json!({"reference": hex::encode(address)})),
+    )
+        .into_response()
+}
+
+/// Stores one chunk, stamping it with the batch in `slot`.
+async fn put(app: &Shared, address: B256, slot: u16, chunk: Vec<u8>) -> Result<(), ApiError> {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        app.store
+            .put(&address, slot, &chunk, || {
+                app.batches.stamp(slot, bucket(&address))
+            })
+            .map(|_| ())
+    })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+async fn read(app: &Shared, address: B256) -> Result<Option<Vec<u8>>, ApiError> {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || app.store.get(&address))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(ApiError::from)
+}
+
+fn octets(body: Vec<u8>) -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        )],
+        body,
+    )
+        .into_response()
+}
+
+async fn health() -> Json<Value> {
+    Json(json!({"status": "ok", "version": BEE_VERSION, "apiVersion": API_VERSION}))
+}
+
+async fn readiness() -> Json<Value> {
+    Json(json!({"code": 200, "message": "OK"}))
+}
+
+async fn node() -> Json<Value> {
+    Json(json!({"beeMode": "full", "chequebookEnabled": false, "swapEnabled": false}))
+}
+
+async fn node_status(State(app): State<Shared>) -> Json<Value> {
+    Json(json!({
+        "overlay": hex::encode(B256::ZERO),
+        "proximity": 0,
+        "beeMode": "full",
+        "reserveSize": 0,
+        "reserveSizeWithinRadius": 0,
+        "pullsyncRate": 0,
+        "storageRadius": 0,
+        "connectedPeers": 0,
+        "neighborhoodSize": 0,
+        "batchCommitment": 0,
+        "isReachable": true,
+        "lastSyncedBlock": app.batches.block(),
+        "committedDepth": 0,
+        "isWarmingUp": false,
+    }))
+}
+
+async fn wallet(State(app): State<Shared>) -> Json<Value> {
+    Json(json!({
+        "bzzBalance": "100000000000000000000",
+        "nativeTokenBalance": "1000000000000000000000",
+        "chainID": app.chain_id,
+        "chequebookContractAddress": Address::ZERO,
+        "walletAddress": Address::ZERO,
+    }))
+}
+
+async fn chain_state(State(app): State<Shared>) -> Json<Value> {
+    Json(app.batches.chain_state())
+}
+
+async fn stamps(State(app): State<Shared>) -> Json<Value> {
+    Json(app.batches.list())
+}
+
+async fn stamp(State(app): State<Shared>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(app.batches.get(&hex32(&id)?)?))
+}
+
+async fn stamp_buckets(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(app.batches.buckets(&hex32(&id)?)?))
+}
+
+#[derive(serde::Deserialize)]
+struct BuyQuery {
+    label: Option<String>,
+}
+
+/// `POST /stamps/{amount}/{depth}`, with the `immutable` header (Bee 2.8.3's default: true).
+async fn buy(
+    State(app): State<Shared>,
+    Path((amount, depth)): Path<(String, String)>,
+    Query(q): Query<BuyQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let invalid = || ApiError::new(StatusCode::BAD_REQUEST, "invalid path params");
+    let amount: u128 = amount.parse().map_err(|_| invalid())?;
+    let depth: u8 = depth.parse().map_err(|_| invalid())?;
+    let immutable = match headers.get("immutable").map(|v| v.to_str().unwrap_or("")) {
+        None => true,
+        Some(v) if v.eq_ignore_ascii_case("true") => true,
+        Some(v) if v.eq_ignore_ascii_case("false") => false,
+        Some(_) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid header params",
+            ));
+        }
+    };
+    let label = q.label.unwrap_or_default();
+    let app2 = app.clone();
+    let id =
+        tokio::task::spawn_blocking(move || app2.batches.buy(amount, depth, immutable, &label))
+            .await
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    tracing::info!(
+        "bought batch {} (depth {depth}, amount {amount}, immutable {immutable})",
+        hex::encode(id)
+    );
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({"batchID": hex::encode(id), "txHash": format!("0x{}", hex::encode(id))})),
+    )
+        .into_response())
+}
+
+/// The address of a SOC in wire form whose signature recovers to its owner.
+fn soc_wire_address(wire: &[u8]) -> Option<B256> {
+    if wire.len() < SOC_HEADER + SPAN || wire.len() > SOC_HEADER + SPAN + CHUNK_SIZE {
+        return None;
+    }
+    let id = B256::from_slice(&wire[..32]);
+    let sig = Signature::from_raw(&wire[32..SOC_HEADER]).ok()?;
+    let span = u64::from_le_bytes(wire[SOC_HEADER..SOC_HEADER + SPAN].try_into().unwrap());
+    let cac = cac_address(span, &wire[SOC_HEADER + SPAN..]);
+    let owner = sig
+        .recover_address_from_msg(signing_digest(&id, &cac).as_slice())
+        .ok()?;
+    Some(soc_address(&id, &owner))
+}
+
+/// `POST /chunks`: a content-addressed chunk `span ‖ payload`; like Bee, a body too long for
+/// one is taken as a SOC in wire form.
+async fn post_chunk(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let slot = upload_batch(&app, &headers)?;
+    if body.len() < SPAN {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "insufficient data length",
+        ));
+    }
+    let address = if body.len() <= SPAN + CHUNK_SIZE {
+        let span = u64::from_le_bytes(body[..SPAN].try_into().unwrap());
+        cac_address(span, &body[SPAN..])
+    } else {
+        soc_wire_address(&body)
+            .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "create chunk error"))?
+    };
+    put(&app, address, slot, body.to_vec()).await?;
+    Ok(reference(address))
+}
+
+async fn get_chunk(
+    State(app): State<Shared>,
+    Path(address): Path<String>,
+) -> Result<Response, ApiError> {
+    let address = hex32(&address)?;
+    match read(&app, address).await? {
+        Some(chunk) => Ok(octets(chunk)),
+        None => Err(ApiError::new(StatusCode::NOT_FOUND, "chunk not found")),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SocQuery {
+    sig: Option<String>,
+}
+
+fn owner_and_id(owner: &str, id: &str) -> Result<(Address, B256), ApiError> {
+    let owner: Address = owner
+        .parse()
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid path params"))?;
+    Ok((owner, hex32(id)?))
+}
+
+/// `POST /soc/{owner}/{id}?sig=…` with `span ‖ payload`.
+async fn post_soc(
+    State(app): State<Shared>,
+    Path((owner, id)): Path<(String, String)>,
+    Query(q): Query<SocQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (owner, id) = owner_and_id(&owner, &id)?;
+    let sig = q
+        .sig
+        .as_deref()
+        .and_then(|s| hex::decode(s.strip_prefix("0x").unwrap_or(s)).ok())
+        .filter(|s| s.len() == 65)
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "invalid query params"))?;
+    let slot = upload_batch(&app, &headers)?;
+    if body.len() < SPAN {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "short chunk data"));
+    }
+    if body.len() > SPAN + CHUNK_SIZE {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload too large",
+        ));
+    }
+    let span = u64::from_le_bytes(body[..SPAN].try_into().unwrap());
+    let cac = cac_address(span, &body[SPAN..]);
+    let signer = Signature::from_raw(&sig)
+        .map_err(|_| ApiError::new(StatusCode::UNAUTHORIZED, "invalid address"))?
+        .recover_address_from_msg(signing_digest(&id, &cac).as_slice())
+        .ok();
+    if signer != Some(owner) {
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid chunk"));
+    }
+    let address = soc_address(&id, &owner);
+    let mut wire = Vec::with_capacity(SOC_HEADER + body.len());
+    wire.extend_from_slice(id.as_slice());
+    wire.extend_from_slice(&sig);
+    wire.extend_from_slice(&body);
+    put(&app, address, slot, wire).await?;
+    Ok(reference(address))
+}
+
+/// `GET /soc/{owner}/{id}`: the payload, with the signature in `Swarm-Soc-Signature`.
+async fn get_soc(
+    State(app): State<Shared>,
+    Path((owner, id)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let (owner, id) = owner_and_id(&owner, &id)?;
+    let wire = read(&app, soc_address(&id, &owner))
+        .await?
+        .filter(|w| w.len() >= SOC_HEADER + SPAN)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "chunk not found"))?;
+    let mut resp = octets(wire[SOC_HEADER + SPAN..].to_vec());
+    resp.headers_mut().insert(
+        "swarm-soc-signature",
+        HeaderValue::from_str(&hex::encode(&wire[32..SOC_HEADER])).unwrap(),
+    );
+    Ok(resp)
+}
+
+/// `POST /bytes`: the data as a chunk tree without erasure coding or encryption, whatever
+/// `Swarm-Redundancy-Level` says (the reference is the one `swarm::file` computes).
+async fn post_bytes(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let slot = upload_batch(&app, &headers)?;
+    if headers
+        .get("swarm-encrypt")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "wasp: encrypted uploads are not supported",
+        ));
+    }
+    let app2 = app.clone();
+    let root = tokio::task::spawn_blocking(move || {
+        file_tree(&body, &mut |address, span, payload| {
+            app2.store
+                .put(&address, slot, &chunk_wire(span, payload), || {
+                    app2.batches.stamp(slot, bucket(&address))
+                })
+                .map(|_| ())
+                .map_err(anyhow::Error::from)
+        })
+    })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| match e.downcast::<ApiError>() {
+        Ok(api) => api,
+        Err(e) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    })?;
+    Ok(reference(root))
+}
+
+/// The store as a source of chunks for [`read_leaves`].
+#[derive(Clone)]
+struct StoreSource(Arc<Store>);
+
+impl ChunkSource for StoreSource {
+    async fn chunk(&self, address: B256) -> Result<Vec<u8>> {
+        let store = self.0.clone();
+        tokio::task::spawn_blocking(move || store.get(&address))
+            .await??
+            .with_context(|| format!("chunk {address} not found"))
+    }
+}
+
+async fn get_bytes(
+    State(app): State<Shared>,
+    Path(address): Path<String>,
+) -> Result<Response, ApiError> {
+    let root = hex32(&address)?;
+    if !app.store.has(&root)? {
+        return Err(status(StatusCode::NOT_FOUND));
+    }
+    let mut data = Vec::new();
+    read_leaves(
+        &StoreSource(app.store.clone()),
+        root,
+        app.max_body as u64,
+        8,
+        &mut |leaf| {
+            data.extend_from_slice(&leaf);
+            Ok(())
+        },
+    )
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let mut resp = octets(data);
+    resp.headers_mut().insert(
+        header::ETAG,
+        HeaderValue::from_str(&format!("\"{}\"", hex::encode(root))).unwrap(),
+    );
+    Ok(resp)
+}
+
+#[cfg(test)]
+mod tests;

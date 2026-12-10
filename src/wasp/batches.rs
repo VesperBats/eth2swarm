@@ -1,0 +1,533 @@
+//! Wasp's postage batches: bought for free, counted per bucket like Bee's, never on a chain.
+//!
+//! A simulated chain gives the batches a lifetime: its block number advances every
+//! `block_secs` seconds from the store's genesis (kept across restarts), the storage price is
+//! fixed, and the chain's total amount is `price · block`. A batch bought with `amount` has the
+//! value `total amount at purchase + amount` and expires once the total amount reaches it,
+//! which is Bee's model with a constant price. An expired batch disappears from `GET /stamps`
+//! and refuses uploads; the chunks it stamped stay readable (Wasp collects no garbage).
+//!
+//! Every batch has a slot, its position in `state.json`, which the store records with each
+//! chunk it stamped. The per-bucket counts are kept in memory and saved on a clean shutdown;
+//! after a crash they are counted again from the store's indexes.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use alloy::hex;
+use alloy::primitives::{B256, keccak256};
+use anyhow::{Context, Result, ensure};
+use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::ApiError;
+use super::store::{SHARDS, Store};
+use crate::swarm::postage::{BUCKET_DEPTH, MIN_DEPTH};
+
+/// The deepest batch Wasp sells: a bucket's capacity must fit a `u32`.
+pub const MAX_DEPTH: u8 = BUCKET_DEPTH + 31;
+
+/// The simulated chain.
+#[derive(Debug, Clone)]
+pub struct Chain {
+    /// Seconds per block.
+    pub block_secs: u64,
+    /// PLUR per chunk per block.
+    pub price: u128,
+    /// Blocks a new batch must outlive (Bee's 24 h minimum validity).
+    pub minimum_validity_blocks: u64,
+    /// Seconds after its purchase before a batch is usable.
+    pub usable_after_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    id: B256,
+    depth: u8,
+    immutable: bool,
+    label: String,
+    /// PLUR per chunk paid, decimal.
+    amount: String,
+    /// The chain's total amount at which the batch expires, decimal.
+    value: String,
+    block: u64,
+    created_unix: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct State {
+    /// When block 0 of the simulated chain was.
+    genesis_unix: u64,
+    /// The counts files were written at the last shutdown, and nothing was stamped since.
+    clean: bool,
+    batches: Vec<Record>,
+}
+
+struct Batch {
+    rec: Record,
+    amount: u128,
+    value: u128,
+    counts: Vec<u32>,
+    fullest: u32,
+}
+
+impl Batch {
+    fn capacity(&self) -> u32 {
+        1 << (self.rec.depth - BUCKET_DEPTH)
+    }
+}
+
+pub struct Batches {
+    dir: PathBuf,
+    chain: Chain,
+    inner: Mutex<Inner>,
+}
+
+struct Inner {
+    genesis_unix: u64,
+    batches: Vec<Batch>,
+    /// Purchases so far, for unique batch IDs.
+    bought: u64,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, data).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))
+}
+
+fn counts_path(dir: &Path, id: &B256) -> PathBuf {
+    dir.join("batches")
+        .join(format!("{}.counts", hex::encode(id)))
+}
+
+fn not_found() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "batch with id not found")
+}
+
+impl Batches {
+    /// The batches stored under `dir`. A store that was not shut down cleanly has its counts
+    /// taken from `store` again. With `initial` (depth, days), a store without batches gets
+    /// one immutable batch of that depth and lifetime.
+    pub fn open(
+        dir: &Path,
+        chain: Chain,
+        store: &Store,
+        initial: Option<(u8, u64)>,
+    ) -> Result<Self> {
+        ensure!(chain.block_secs > 0, "block seconds must be positive");
+        ensure!(chain.price > 0, "the price must be positive");
+        std::fs::create_dir_all(dir.join("batches"))?;
+        let path = dir.join("state.json");
+        let state: State = match std::fs::read(&path) {
+            Ok(b) => {
+                serde_json::from_slice(&b).with_context(|| format!("parsing {}", path.display()))?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => State {
+                genesis_unix: now(),
+                clean: true,
+                batches: Vec::new(),
+            },
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        let mut batches = Vec::with_capacity(state.batches.len());
+        for rec in state.batches {
+            let amount = rec.amount.parse().context("batch amount")?;
+            let value = rec.value.parse().context("batch value")?;
+            let counts = match std::fs::read(counts_path(dir, &rec.id)) {
+                Ok(b) if state.clean && b.len() == 4 * SHARDS => b
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| u32::from_le_bytes(*c))
+                    .collect(),
+                _ => vec![0; SHARDS],
+            };
+            batches.push(Batch {
+                rec,
+                amount,
+                value,
+                fullest: counts.iter().copied().max().unwrap_or(0),
+                counts,
+            });
+        }
+        if !state.clean && !batches.is_empty() {
+            tracing::warn!(
+                "the last run did not shut down cleanly: counting stamps from the store"
+            );
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+            let counted = store.count_stamps(threads).context("counting stamps")?;
+            for (slot, b) in batches.iter_mut().enumerate() {
+                b.counts = counted
+                    .get(&(slot as u16))
+                    .cloned()
+                    .unwrap_or(vec![0; SHARDS]);
+                b.fullest = b.counts.iter().copied().max().unwrap_or(0);
+            }
+        }
+        let this = Self {
+            dir: dir.to_path_buf(),
+            chain,
+            inner: Mutex::new(Inner {
+                genesis_unix: state.genesis_unix,
+                bought: batches.len() as u64,
+                batches,
+            }),
+        };
+        if let Some((depth, days)) = initial
+            && this.inner.lock().unwrap().batches.is_empty()
+        {
+            let blocks = (days * 86_400).div_ceil(this.chain.block_secs);
+            let amount = this.chain.price * u128::from(blocks.max(1)) + 1;
+            let id = this
+                .buy(amount, depth, true, "wasp")
+                .map_err(|e| anyhow::anyhow!("buying the initial batch: {}", e.message))?;
+            tracing::info!(
+                "initial batch {} (depth {depth}, {days} days)",
+                hex::encode(id)
+            );
+        }
+        // Stamps counted from now on are only in memory until the next clean shutdown.
+        this.save(false)?;
+        Ok(this)
+    }
+
+    /// The simulated chain's current block.
+    pub fn block(&self) -> u64 {
+        let genesis = self.inner.lock().unwrap().genesis_unix;
+        now().saturating_sub(genesis) / self.chain.block_secs
+    }
+
+    fn total_amount(&self, block: u64) -> u128 {
+        self.chain.price * u128::from(block)
+    }
+
+    /// What `GET /chainstate` reports.
+    pub fn chain_state(&self) -> Value {
+        let block = self.block();
+        json!({
+            "chainTip": block,
+            "block": block,
+            "totalAmount": self.total_amount(block).to_string(),
+            "currentPrice": self.chain.price.to_string(),
+            "minimumValidityBlocks": self.chain.minimum_validity_blocks,
+        })
+    }
+
+    fn ttl(&self, b: &Batch, block: u64) -> i64 {
+        let left = b.value.saturating_sub(self.total_amount(block)) / self.chain.price;
+        i64::try_from(left.saturating_mul(u128::from(self.chain.block_secs))).unwrap_or(i64::MAX)
+    }
+
+    fn alive(&self, b: &Batch, block: u64) -> bool {
+        b.value > self.total_amount(block)
+    }
+
+    fn usable(&self, b: &Batch) -> bool {
+        now() >= b.rec.created_unix + self.chain.usable_after_secs
+    }
+
+    fn describe(&self, b: &Batch, block: u64) -> Value {
+        json!({
+            "batchID": hex::encode(b.rec.id),
+            "utilization": b.fullest,
+            "utilizationRatio": f64::from(b.fullest) / f64::from(b.capacity()),
+            "usable": self.usable(b),
+            "label": b.rec.label,
+            "depth": b.rec.depth,
+            "amount": b.amount.to_string(),
+            "bucketDepth": BUCKET_DEPTH,
+            "blockNumber": b.rec.block,
+            "immutableFlag": b.rec.immutable,
+            "exists": true,
+            "batchTTL": self.ttl(b, block),
+        })
+    }
+
+    /// `GET /stamps`: the batches that have not expired.
+    pub fn list(&self) -> Value {
+        let block = self.block();
+        let inner = self.inner.lock().unwrap();
+        let stamps: Vec<Value> = inner
+            .batches
+            .iter()
+            .filter(|b| self.alive(b, block))
+            .map(|b| self.describe(b, block))
+            .collect();
+        json!({ "stamps": stamps })
+    }
+
+    /// `GET /stamps/{id}`.
+    pub fn get(&self, id: &B256) -> Result<Value, ApiError> {
+        let block = self.block();
+        let inner = self.inner.lock().unwrap();
+        inner
+            .batches
+            .iter()
+            .find(|b| b.rec.id == *id && self.alive(b, block))
+            .map(|b| self.describe(b, block))
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "issuer does not exist"))
+    }
+
+    /// `GET /stamps/{id}/buckets`.
+    pub fn buckets(&self, id: &B256) -> Result<Value, ApiError> {
+        let block = self.block();
+        let inner = self.inner.lock().unwrap();
+        let b = inner
+            .batches
+            .iter()
+            .find(|b| b.rec.id == *id && self.alive(b, block))
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "issuer does not exist"))?;
+        let buckets: Vec<Value> = b
+            .counts
+            .iter()
+            .enumerate()
+            .map(|(i, c)| json!({"bucketID": i, "collisions": c}))
+            .collect();
+        Ok(json!({
+            "depth": b.rec.depth,
+            "bucketDepth": BUCKET_DEPTH,
+            "bucketUpperBound": b.capacity(),
+            "buckets": buckets,
+        }))
+    }
+
+    /// The slot of the batch an upload names, as Bee checks it before taking the body.
+    pub fn for_upload(&self, id: &B256) -> Result<u16, ApiError> {
+        let block = self.block();
+        let inner = self.inner.lock().unwrap();
+        let (slot, b) = inner
+            .batches
+            .iter()
+            .enumerate()
+            .find(|(_, b)| b.rec.id == *id && self.alive(b, block))
+            .ok_or_else(not_found)?;
+        if !self.usable(b) {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "batch not usable yet or does not exist",
+            ));
+        }
+        Ok(slot as u16)
+    }
+
+    /// Counts one more chunk in `bucket` of the batch in `slot`. An immutable batch refuses a
+    /// chunk for a full bucket; a mutable one takes it, as Bee does by overwriting the bucket's
+    /// oldest chunk (which Wasp keeps: it only stops counting).
+    pub fn stamp(&self, slot: u16, bucket: usize) -> Result<(), ApiError> {
+        let mut inner = self.inner.lock().unwrap();
+        let b = &mut inner.batches[slot as usize];
+        let cap = b.capacity();
+        if b.counts[bucket] >= cap {
+            if b.rec.immutable {
+                return Err(ApiError::new(
+                    StatusCode::PAYMENT_REQUIRED,
+                    "batch is overissued",
+                ));
+            }
+            return Ok(());
+        }
+        b.counts[bucket] += 1;
+        b.fullest = b.fullest.max(b.counts[bucket]);
+        Ok(())
+    }
+
+    /// `POST /stamps/{amount}/{depth}`: a new batch, usable after the configured delay.
+    pub fn buy(
+        &self,
+        amount: u128,
+        depth: u8,
+        immutable: bool,
+        label: &str,
+    ) -> Result<B256, ApiError> {
+        if !(MIN_DEPTH..=MAX_DEPTH).contains(&depth) {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid depth"));
+        }
+        let minimum = self.chain.price * u128::from(self.chain.minimum_validity_blocks);
+        if amount <= minimum {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "insufficient amount for 24h minimum validity",
+            ));
+        }
+        let block = self.block();
+        let mut inner = self.inner.lock().unwrap();
+        if inner.batches.len() > usize::from(u16::MAX) {
+            return Err(ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "wasp: too many batches",
+            ));
+        }
+        let created = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let id = keccak256(
+            [
+                &b"wasp batch"[..],
+                &created.as_nanos().to_le_bytes(),
+                &inner.bought.to_le_bytes(),
+                self.dir.as_os_str().as_encoded_bytes(),
+            ]
+            .concat(),
+        );
+        inner.bought += 1;
+        let value = self.total_amount(block) + amount;
+        inner.batches.push(Batch {
+            rec: Record {
+                id,
+                depth,
+                immutable,
+                label: label.to_string(),
+                amount: amount.to_string(),
+                value: value.to_string(),
+                block,
+                created_unix: created.as_secs(),
+            },
+            amount,
+            value,
+            counts: vec![0; SHARDS],
+            fullest: 0,
+        });
+        let state = self.state(&inner, false);
+        drop(inner);
+        write_atomic(&self.dir.join("state.json"), &state)
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+        Ok(id)
+    }
+
+    fn state(&self, inner: &Inner, clean: bool) -> Vec<u8> {
+        serde_json::to_vec_pretty(&State {
+            genesis_unix: inner.genesis_unix,
+            clean,
+            batches: inner.batches.iter().map(|b| b.rec.clone()).collect(),
+        })
+        .expect("serializable")
+    }
+
+    /// Writes the batches; with `clean`, their counts too, which a restart then takes as they
+    /// are (call it last, when nothing is stamped any more).
+    pub fn save(&self, clean: bool) -> Result<()> {
+        let inner = self.inner.lock().unwrap();
+        if clean {
+            for b in &inner.batches {
+                let bytes: Vec<u8> = b.counts.iter().flat_map(|c| c.to_le_bytes()).collect();
+                write_atomic(&counts_path(&self.dir, &b.rec.id), &bytes)?;
+            }
+        }
+        write_atomic(&self.dir.join("state.json"), &self.state(&inner, clean))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wasp::store::tests::tempdir;
+
+    fn chain() -> Chain {
+        Chain {
+            block_secs: 1,
+            price: 24_000,
+            minimum_validity_blocks: 17_280,
+            usable_after_secs: 0,
+        }
+    }
+
+    #[test]
+    fn buy_count_refuse_and_survive_a_crash() {
+        let dir = tempdir();
+        let store = Store::open(&dir, false).unwrap();
+        let batches = Batches::open(&dir, chain(), &store, None).unwrap();
+        assert_eq!(batches.list()["stamps"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            batches
+                .buy(24_000 * 17_280, 17, true, "x")
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+        let id = batches.buy(420_000_000, 17, true, "e2e").unwrap();
+        let info = batches.get(&id).unwrap();
+        let ttl = info["batchTTL"].as_i64().unwrap();
+        assert!((17_400..=17_500).contains(&ttl), "{ttl}");
+        assert_eq!(info["immutableFlag"], true);
+        let slot = batches.for_upload(&id).unwrap();
+        // Depth 17: two chunks per bucket.
+        let a = |last: u8| {
+            let mut a = B256::ZERO;
+            a.0[31] = last;
+            a
+        };
+        for i in 0..2 {
+            store
+                .put(&a(i), slot, b"c", || batches.stamp(slot, 0))
+                .unwrap();
+        }
+        let e = store
+            .put(&a(2), slot, b"c", || batches.stamp(slot, 0))
+            .unwrap_err();
+        assert_eq!(e.status, StatusCode::PAYMENT_REQUIRED);
+        // The same chunk again does not count.
+        store
+            .put(&a(1), slot, b"c", || batches.stamp(slot, 0))
+            .unwrap();
+        assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
+        assert_eq!(batches.buckets(&id).unwrap()["buckets"][0]["collisions"], 2);
+        // A crash (no clean save): the counts come back from the store.
+        drop(batches);
+        let batches = Batches::open(&dir, chain(), &store, None).unwrap();
+        assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
+        // A clean shutdown keeps them as saved.
+        batches.save(true).unwrap();
+        drop(batches);
+        let batches = Batches::open(&dir, chain(), &store, Some((20, 1))).unwrap();
+        assert_eq!(batches.get(&id).unwrap()["utilization"], 2);
+        assert_eq!(
+            batches.list()["stamps"].as_array().unwrap().len(),
+            1,
+            "no initial batch for a store that has one"
+        );
+        assert_eq!(
+            batches.get(&B256::ZERO).unwrap_err().status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            batches.for_upload(&B256::ZERO).unwrap_err().status,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn a_new_batch_waits_until_usable() {
+        let dir = tempdir();
+        let store = Store::open(&dir, false).unwrap();
+        let batches = Batches::open(
+            &dir,
+            Chain {
+                usable_after_secs: 3600,
+                ..chain()
+            },
+            &store,
+            Some((20, 1)),
+        )
+        .unwrap();
+        let list = batches.list();
+        let b = &list["stamps"][0];
+        assert_eq!(b["usable"], false);
+        assert_eq!(b["depth"], 20);
+        let id: B256 = b["batchID"].as_str().unwrap().parse().unwrap();
+        assert_eq!(
+            batches.for_upload(&id).unwrap_err().status,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+}

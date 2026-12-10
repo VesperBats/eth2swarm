@@ -10,6 +10,7 @@ mod layout;
 mod node_view;
 mod stamps;
 mod swarm;
+mod wasp;
 
 use alloy::primitives::{Address, B256};
 use alloy::providers::{Provider, ProviderBuilder};
@@ -444,6 +445,11 @@ enum Command {
         #[command(flatten)]
         source: Source,
     },
+    /// Wasp: a fake Bee node for tests at scale. It serves the part of Bee's HTTP API that
+    /// these tools use (chunks, SOCs, bytes, postage batches, wallet and status), stores the
+    /// chunks in plain files that hold hundreds of millions of them, and simulates the batches
+    /// for free. Responses can be delayed or failed at random. See docs/wasp.md.
+    Wasp(wasp::Options),
     /// Local web UI to inspect SOCs, blocks, epochs, raw references and the address index on
     /// Swarm nodes, and a node's wallet, chequebook and postage batches (read only).
     Serve {
@@ -835,6 +841,7 @@ async fn main() -> Result<()> {
                 headers.last().map_or(0, |h| h.number)
             );
         }
+        Command::Wasp(opts) => wasp::run(opts).await?,
         Command::Serve {
             listen,
             tailscale,

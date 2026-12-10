@@ -21,7 +21,7 @@ pub fn soc_address(identifier: &B256, owner: &Address) -> B256 {
     keccak256(buf)
 }
 
-fn signing_digest(identifier: &B256, cac: &B256) -> B256 {
+pub(crate) fn signing_digest(identifier: &B256, cac: &B256) -> B256 {
     let mut buf = [0u8; 64];
     buf[..32].copy_from_slice(identifier.as_slice());
     buf[32..].copy_from_slice(cac.as_slice());

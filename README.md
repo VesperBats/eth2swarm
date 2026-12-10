@@ -38,6 +38,10 @@ Importer of Ethereum blocks into Ethereum Swarm.
 - `ethswarm serve` — local web UI to inspect SOCs, blocks, epochs, references and the address
   index on the Swarm nodes, and a node's wallet, chequebook and postage batches (read only);
   see [docs/inspector.md](docs/inspector.md).
+- `ethswarm wasp` — a fake Bee node for tests at a scale bee-factory cannot hold (hundreds of
+  millions of chunks): Bee's upload and download API over a plain on-disk store, free
+  simulated postage batches, optional random delays and failures; see
+  [docs/wasp.md](docs/wasp.md).
 
 ## Ethereum mainnet nodes
 
