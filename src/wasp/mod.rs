@@ -43,13 +43,14 @@ const SOC_HEADER: usize = 32 + 65;
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct Options {
-    /// Address to listen on. Wasp has no authentication. The default port is outside Bee's
+    /// Address to listen on. Wasp has no authentication beyond --write-token. The default port is outside Bee's
     /// (1633 and up) and the patched bee-factory's (1733 and up), so that a URL meant for Wasp
     /// never reaches a real node.
     #[arg(long, default_value = "127.0.0.1:1833")]
     pub listen: SocketAddr,
-    /// Take writes on this machine's Tailscale IPv4 address instead (the port from --listen).
-    /// With --read-listen, everyone else reads only.
+    /// Take writes on this machine's Tailscale IPv4 address instead (the port from --listen,
+    /// whose address must then stay the default 127.0.0.1). With --read-listen, everyone else
+    /// reads only.
     #[arg(long)]
     pub tailscale: bool,
     /// A second, read-only listener (chunks, SOCs, bytes, stamps and status by GET or HEAD):
@@ -58,7 +59,8 @@ pub struct Options {
     #[arg(long)]
     pub read_listen: Option<SocketAddr>,
     /// Take uploads and purchases on --listen only with `Authorization: Bearer <token>`
-    /// (ethswarm's `--bee-token`). Reads need none.
+    /// (ethswarm's `--bee-token`). Reads need none. Surrounding whitespace is ignored; an empty
+    /// token is refused.
     #[arg(long, env = "WASP_WRITE_TOKEN", hide_env_values = true)]
     pub write_token: Option<String>,
     /// Refuse writes (`507`) while less than this share of the data directory's file system is
@@ -236,8 +238,9 @@ struct App {
 struct Disk {
     path: PathBuf,
     min_free_percent: f64,
-    /// When it was last checked, and whether writes were allowed then.
-    last: std::sync::Mutex<Option<(std::time::Instant, bool)>>,
+    /// When it was last checked, whether writes were allowed then, and whether the disk was
+    /// below the floor (the warning is logged when that starts).
+    last: std::sync::Mutex<Option<(std::time::Instant, bool, bool)>>,
 }
 
 impl Disk {
@@ -254,21 +257,23 @@ impl Disk {
             return true;
         }
         let mut last = self.last.lock().unwrap();
-        if let Some((at, ok)) = *last
+        if let Some((at, ok, _)) = *last
             && at.elapsed() < Duration::from_secs(1)
         {
             return ok;
         }
-        let was = last.map(|(_, ok)| ok).unwrap_or(true);
+        let was_low = last.is_some_and(|(_, _, low)| low);
+        let mut low = false;
         let ok = match free_percent(&self.path) {
             Ok(free) => {
-                if free < self.min_free_percent && was {
+                low = free < self.min_free_percent;
+                if low && !was_low {
                     tracing::warn!(
                         "{:.1}% of the disk is free, below --min-free-percent {}: refusing writes",
                         free,
                         self.min_free_percent
                     );
-                } else if free >= self.min_free_percent && !was {
+                } else if !low && was_low {
                     tracing::info!("{free:.1}% of the disk is free: taking writes again");
                 }
                 free >= self.min_free_percent
@@ -278,7 +283,7 @@ impl Disk {
                 false
             }
         };
-        *last = Some((std::time::Instant::now(), ok));
+        *last = Some((std::time::Instant::now(), ok, low));
         ok
     }
 }
@@ -329,11 +334,12 @@ pub async fn run(opts: Options) -> Result<()> {
         (0.0..100.0).contains(&opts.min_free_percent),
         "--min-free-percent must be from 0 to below 100"
     );
+    let mut opts = opts;
+    opts.write_token = opts.write_token.map(|t| t.trim().to_owned());
     anyhow::ensure!(
         opts.write_token.as_deref() != Some(""),
         "--write-token (or WASP_WRITE_TOKEN) is empty"
     );
-    let mut opts = opts;
     if opts.tailscale {
         anyhow::ensure!(
             opts.listen.ip() == std::net::IpAddr::from([127, 0, 0, 1]),
@@ -341,6 +347,15 @@ pub async fn run(opts: Options) -> Result<()> {
         );
         let (ip, _) = crate::inspect::tailscale_identity()?;
         opts.listen.set_ip(ip);
+    }
+    if let Some(read) = opts.read_listen {
+        let w = opts.listen;
+        anyhow::ensure!(
+            read.port() != w.port()
+                || w.port() == 0
+                || (read.ip() != w.ip() && !read.ip().is_unspecified() && !w.ip().is_unspecified()),
+            "--read-listen {read} covers --listen {w}: give it a port of its own"
+        );
     }
     // One process per directory: the shard and batch locks are per process.
     std::fs::create_dir_all(&opts.data)
