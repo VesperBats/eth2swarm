@@ -336,10 +336,20 @@ type Shared = Arc<App>;
 struct Writing(Arc<AtomicU64>);
 
 impl Writing {
-    fn start(app: &App) -> Self {
+    /// Every change to the store or the batches starts here, after its request body is read.
+    /// It is counted before `stopping` is read, so the stop either waits for it or refuses it.
+    fn start(app: &App) -> Result<Self, ApiError> {
         app.writes.fetch_add(1, Ordering::SeqCst);
-        Self(app.writes.clone())
+        let writing = Self(app.writes.clone());
+        if app.stopping.load(Ordering::SeqCst) {
+            return Err(stopping());
+        }
+        Ok(writing)
     }
+}
+
+fn stopping() -> ApiError {
+    ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "wasp: stopping")
 }
 
 impl Drop for Writing {
@@ -507,22 +517,22 @@ where
         };
         // A second signal does not wait out the minute.
         tokio::select! {
-            () = ended => true,
-            () = tokio::time::sleep(Duration::from_secs(60)) => false,
-            () = signal() => false,
+            () = ended => None,
+            () = tokio::time::sleep(Duration::from_secs(60)) => Some("a minute after the signal"),
+            () = signal() => Some("at a second signal"),
         }
     };
-    let clean = tokio::select! {
+    let unclean = tokio::select! {
         r = serve => {
             r?;
             anyhow::bail!("the server stopped by itself");
         }
-        clean = drained => clean,
+        unclean = drained => unclean,
     };
-    if !clean {
+    if let Some(when) = unclean {
         tracing::warn!(
-            "{} writes still running a minute after the signal, or a second signal: exiting \
-             with status 1 without saving the counts; the next start counts them from the store",
+            "{} writes still running {when}: exiting with status 1 without saving the counts; \
+             the next start counts them from the store",
             app.writes.load(Ordering::SeqCst)
         );
         // Returning would wait for the writes: the runtime joins its blocking tasks.
@@ -596,10 +606,10 @@ async fn guard_writes(State(app): State<Shared>, req: Request, next: Next) -> Re
     if req.method() == Method::GET || req.method() == Method::HEAD {
         return next.run(req).await;
     }
-    // Counted before `stopping` is read: the stop either sees this request or refuses it.
-    let _writing = Writing::start(&app);
+    // Refused early, without counting, so that retries during a stop do not hold it; the
+    // handlers' `Writing::start` closes the race.
     if app.stopping.load(Ordering::SeqCst) {
-        return ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "wasp: stopping").into_response();
+        return stopping().into_response();
     }
     if let Some(token) = &app.write_token {
         let sent = req
@@ -716,7 +726,7 @@ fn reference(address: B256) -> Response {
 /// Stores one chunk, stamping it with the batch in `slot`.
 async fn put(app: &Shared, address: B256, slot: u16, chunk: Vec<u8>) -> Result<(), ApiError> {
     let app = app.clone();
-    let writing = Writing::start(&app);
+    let writing = Writing::start(&app)?;
     tokio::task::spawn_blocking(move || {
         let _writing = writing;
         app.store
@@ -756,8 +766,12 @@ async fn health() -> Json<Value> {
     Json(json!({"status": "ok", "version": BEE_VERSION, "apiVersion": API_VERSION}))
 }
 
-async fn readiness() -> Json<Value> {
-    Json(json!({"code": 200, "message": "OK"}))
+/// Not ready once a stop has begun, so that writers go elsewhere.
+async fn readiness(State(app): State<Shared>) -> Response {
+    if app.stopping.load(Ordering::SeqCst) {
+        return stopping().into_response();
+    }
+    Json(json!({"code": 200, "message": "OK"})).into_response()
 }
 
 async fn node() -> Json<Value> {
@@ -840,7 +854,7 @@ async fn buy(
     };
     let label = q.label.unwrap_or_default();
     let app2 = app.clone();
-    let writing = Writing::start(&app);
+    let writing = Writing::start(&app)?;
     let id = tokio::task::spawn_blocking(move || {
         let _writing = writing;
         app2.batches.buy(amount, depth, immutable, &label)
@@ -1001,7 +1015,7 @@ async fn post_bytes(
         ));
     }
     let app2 = app.clone();
-    let writing = Writing::start(&app);
+    let writing = Writing::start(&app)?;
     let root = tokio::task::spawn_blocking(move || {
         let _writing = writing;
         file_tree(&body, &mut |address, span, payload| {

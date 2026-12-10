@@ -524,10 +524,15 @@ async fn stop_saves_counts_without_waiting_for_reads() {
     let bee = Bee::new(format!("http://127.0.0.1:{write_port}/").parse().unwrap())
         .unwrap()
         .with_retries(1);
+    let started = std::time::Instant::now();
     let batch = loop {
         match bee.default_batch("t").await {
             Ok(b) => break b,
-            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            Err(e) => {
+                assert!(!server.is_finished(), "wasp did not start");
+                assert!(started.elapsed() < Duration::from_secs(30), "{e:#}");
+                tokio::time::sleep(Duration::from_millis(50)).await
+            }
         }
     };
     bee.upload_chunk(&batch, chunk_wire(3, b"abc"))
@@ -550,4 +555,33 @@ async fn stop_saves_counts_without_waiting_for_reads() {
     let state: Value =
         serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
     assert_eq!(state["clean"], Value::Bool(true), "{state}");
+}
+
+#[tokio::test]
+async fn stopping_refuses_writes_and_readiness() {
+    let dir = tempdir();
+    let (bee, app) = start(options(dir.to_path_buf())).await;
+    let batch = bee.default_batch("t").await.unwrap();
+    let id = hex::encode(batch);
+    // A write that starts counting before the stop is waited for.
+    let early = Writing::start(&app).unwrap();
+    app.stopping.store(true, Ordering::SeqCst);
+    assert_eq!(app.writes.load(Ordering::SeqCst), 1);
+    // One that comes after it is refused, and leaves no count behind.
+    assert!(Writing::start(&app).is_err());
+    assert_eq!(app.writes.load(Ordering::SeqCst), 1);
+    drop(early);
+    assert_eq!(app.writes.load(Ordering::SeqCst), 0);
+    let stamp = [("swarm-postage-batch-id", id.as_str())];
+    let (code, _) = raw(
+        &bee,
+        reqwest::Method::POST,
+        "chunks",
+        &stamp,
+        chunk_wire(1, b"x"),
+    )
+    .await;
+    assert_eq!(code, 503);
+    let (code, _) = raw(&bee, reqwest::Method::GET, "readiness", &[], vec![]).await;
+    assert_eq!(code, 503);
 }
