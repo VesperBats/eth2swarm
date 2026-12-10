@@ -587,3 +587,19 @@ async fn stopping_refuses_writes_and_readiness() {
     let (code, _) = raw(&bee, reqwest::Method::GET, "readiness", &[], vec![]).await;
     assert_eq!(code, 503);
 }
+
+#[test]
+fn content_chunks_replace_only_malformed_ones() {
+    let good = chunk_wire(4, b"leaf");
+    let padded = chunk_wire(4, b"leaf\0");
+    assert!(!replaces(&good, &padded));
+    assert!(replaces(&padded, &good));
+    assert!(!replaces(&padded, &chunk_wire(4, b"leaf\0\0")));
+    // An intermediate chunk of two leaves holds two references.
+    assert!(replaces(
+        &chunk_wire(5000, &[0; 96]),
+        &chunk_wire(5000, &[0; 64])
+    ));
+    // A span with a redundancy byte or encrypted noise: never replaced.
+    assert!(!replaces(&chunk_wire(1 << 60, b"x"), &good));
+}

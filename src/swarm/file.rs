@@ -200,7 +200,7 @@ fn child_cap(span: u64) -> u64 {
     cap
 }
 
-fn child_count(span: u64) -> usize {
+pub(crate) fn child_count(span: u64) -> usize {
     span.div_ceil(child_cap(span)) as usize
 }
 
