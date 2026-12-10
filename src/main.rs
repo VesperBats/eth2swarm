@@ -258,6 +258,21 @@ enum Command {
         #[arg(long, default_value_t = 8.0)]
         hours: f64,
     },
+    /// Measure the storage tries of a copy of the follower's storage database for
+    /// docs/state1-storage.md (*Measurements*): slots per contract, which are small at each
+    /// threshold, companion fill, large contracts' cuts and record counts. Read-only; writes
+    /// JSON to stdout.
+    State1StorageStats {
+        /// The storage database (a copy: the follower holds the live one).
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// The largest contracts listed.
+        #[arg(long, default_value_t = 1000)]
+        top: usize,
+        /// The database's cache, in MiB.
+        #[arg(long, default_value_t = 4096)]
+        cache_mib: usize,
+    },
     /// Dump the accounts of BLOCK of a dev chain (bee-factory's Anvil, chain 1337 or 31337)
     /// from --rpc, for a test base: eth_getProof of every address in --addresses, the dump
     /// rooted in the block's verified header. The build checks that they were all of the
@@ -983,6 +998,14 @@ async fn main() -> Result<()> {
                 s.accounts,
                 s.root.map_or("unknown".to_string(), |r| r.to_string())
             );
+        }
+        Command::State1StorageStats { db, top, cache_mib } => {
+            let store = state1::storage::Store::open(&db, cache_mib << 20)?;
+            let started = std::time::Instant::now();
+            let stats = state1::storage_stats::measure(&store, top, |n| {
+                eprintln!("{n} contracts, {:.0} s", started.elapsed().as_secs_f64())
+            })?;
+            println!("{}", serde_json::to_string_pretty(&stats)?);
         }
         Command::State1Storage {
             db,

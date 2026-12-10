@@ -20,6 +20,7 @@ pub mod select;
 pub mod sidecar;
 pub mod storage;
 pub mod storage_replay;
+pub mod storage_stats;
 pub mod upload;
 #[cfg(test)]
 mod vectors;

@@ -412,6 +412,34 @@ impl Store {
         ))
     }
 
+    /// Every contract with its slots, in account-key order: the account key, the contract,
+    /// and its slot keys and values in key order (values big-endian without leading zeros).
+    /// Read-only; for `state1-storage-stats`.
+    pub fn for_each_contract_slots(
+        &self,
+        mut f: impl FnMut(B256, Contract, &[(B256, Vec<u8>)]) -> Result<()>,
+    ) -> Result<()> {
+        let r = self.db.begin_read()?;
+        let contracts = r.open_table(CONTRACTS)?;
+        let slots = r.open_table(SLOTS)?;
+        let mut buf = Vec::new();
+        for e in contracts.iter()? {
+            let (k, c) = e?;
+            let c = Contract::decode(c.value());
+            let mut lo = [0u8; 36];
+            lo[..4].copy_from_slice(&c.id.to_be_bytes());
+            let mut hi = [0xffu8; 36];
+            hi[..4].copy_from_slice(&c.id.to_be_bytes());
+            buf.clear();
+            for s in slots.range::<&[u8; 36]>(&lo..=&hi)? {
+                let (sk, v) = s?;
+                buf.push((B256::from_slice(&sk.value()[4..]), v.value().to_vec()));
+            }
+            f(B256::from(*k.value()), c, &buf)?;
+        }
+        Ok(())
+    }
+
     /// Every contract's storage root, in account-key order, from its cached subtrees or
     /// its slots.
     pub fn for_each_root(&self, mut f: impl FnMut(B256, B256) -> Result<()>) -> Result<()> {
