@@ -51,8 +51,8 @@ verified.
   an immutable batch then takes no more uploads, that the owner can grow it (`increaseDepth`,
   which PostageStamp allows on an immutable batch too) or name a new one, and that a top-up
   does not help.
-  Never a percentage: uploads stop when any one bucket is full. From the publisher's hourly
-  fill record on Swarm (docs/lc1-postage.md, *Fill records*), read with the funding and
+  Never a percentage: uploads stop when any one bucket is full. From the publisher's fill
+  record on Swarm, one a postage interval (an hour by default) (docs/lc1-postage.md, *Fill records*), read with the funding and
   shown as reported, not proven: no contract holds it. Only with `funding.proof`.
 - **Top-up** (`explorer/src/wallet.mjs`): a browser wallet through EIP-6963 or
   `window.ethereum` (MetaMask, Rabby, Freedom Browser), switched to Gnosis Chain. Before

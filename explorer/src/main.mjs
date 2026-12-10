@@ -711,7 +711,7 @@ function fillLines(rows) {
   if (!app.config.funding.proof || f.fill === undefined) return [];
   if (f.fill === null) return [h('p', { class: 'muted' }, 'Fullest bucket: the publisher has written no fill record in the last hours.')];
   if (f.fill.error) return [h('p', { class: 'muted' }, `Fullest bucket: not shown, the publisher's fill record could not be read (${f.fill.error}).`)];
-  if (!f.fill.batches.length) return [h('p', { class: 'muted' }, 'Fullest bucket: the publisher\'s fill record lists no batch.')];
+  if (!rows.some((r) => fillOf(r.id))) return [h('p', { class: 'muted' }, 'Fullest bucket: the publisher\'s fill record lists none of these batches.')];
   const out = [];
   // An expired batch takes nothing any more: named apart above the table, not here.
   const full = rows.map((r) => ({ r, b: fillOf(r.id) })).filter(({ r, b }) => b && r.status !== 'expired' && fillStatus(b) !== 'room');
@@ -721,17 +721,17 @@ function fillLines(rows) {
   const immutable = ({ r, b }) => (r.exists ? r.immutable : b.immutable);
   const stopped = full.filter(({ b }) => fillStatus(b) === 'full');
   const nearly = full.filter(({ b }) => fillStatus(b) === 'nearly');
-  const grow = 'New data then needs the owner to grow the batch (a dilute: twice the room, half the time left) or to name a new one. A top-up adds time, not room.';
+  const grow = 'the owner can grow the batch (a dilute: twice the room, half the time left) or name a new one. A top-up adds time, not room.';
   if (stopped.length) {
     out.push(h('p', { class: 'warn' }, `Full: ${listed(stopped)}. `,
       'This project\'s streaming publishers stop stamping on a batch here by default, a little before a bucket is full, to keep room. ',
       stopped.some((x) => immutable(x)) ? 'An immutable batch takes no more uploads once any one of its buckets is full, however empty the others are. ' : '',
       stopped.some((x) => !immutable(x)) ? 'A mutable batch takes more, but once a bucket is full each new chunk overwrites that bucket\'s oldest one, and that data is lost. ' : '',
-      grow));
+      `For more data ${grow}`));
   }
   if (nearly.length) {
     out.push(h('p', { class: 'warn' }, `Nearly full: ${listed(nearly)}. `,
-      'The fullest bucket is at 70 % or more; the publishers still stamp, and stop once the table says full. ', grow));
+      'The fullest bucket is at 70 % or more; this project\'s streaming publishers still stamp, and by default stop once the table says full. ', `Before then ${grow}`));
   }
   out.push(h('p', { class: 'muted' }, h('strong', {}, 'Reported, not proven: '),
     `the fullest bucket is what the publisher's Bee node counted at ${new Date(f.fill.at * 1000).toLocaleString()}, in a record signed with the publisher's key. No contract holds it, so nothing can check it.`));
