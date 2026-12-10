@@ -37,7 +37,8 @@ pub struct BatchFill {
 }
 
 impl BatchFill {
-    /// Chunks one bucket holds (saturating for figures the format refuses).
+    /// Chunks one bucket holds. For figures the format refuses (`check`) it does not panic:
+    /// a bucket depth at or above the depth gives 1, a difference of 64 or more `u64::MAX`.
     pub fn bucket_capacity(&self) -> u64 {
         1u64.checked_shl(u32::from(self.depth.saturating_sub(self.bucket_depth)))
             .unwrap_or(u64::MAX)

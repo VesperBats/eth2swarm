@@ -218,39 +218,32 @@ impl Lc1 {
         let mut publications = self.publisher.step(slot).await?;
         self.stall = self.publisher.stalled().map(str::to_owned);
         // With an interval's postage record, its fill record, under the same key: written
-        // ahead with it, so once, like it. One that cannot be read now (within
-        // `FILL_WAIT`) is skipped, not retried: the next interval's comes within the hour.
-        let keys: Vec<u64> = publications
-            .iter()
-            .filter(|p| p.kind == Kind::Postage && !p.short)
-            .map(|p| p.key)
-            .collect();
+        // ahead with it, so once, like it. A step has at most one (one finality epoch a
+        // step, `Publisher::postage_of`). One that cannot be read now (within `FILL_WAIT`)
+        // is skipped, not retried: the next interval's comes within the hour.
         if let Some((bee, batches)) = &self.fill
-            && !keys.is_empty()
+            && let Some(h) = publications
+                .iter()
+                .find(|p| p.kind == Kind::Postage && !p.short)
+                .map(|p| p.key)
         {
-            let read = tokio::time::timeout(FILL_WAIT, fill_record(bee, batches))
+            let made = tokio::time::timeout(FILL_WAIT, fill_record(bee, batches))
                 .await
                 .unwrap_or_else(|_| {
                     Err(anyhow::anyhow!("--bee did not answer within {FILL_WAIT:?}"))
                 })
-                .and_then(|fill| fill.encode());
-            for h in keys {
-                let p = read
-                    .as_ref()
-                    .map_err(|e| anyhow::anyhow!("{e:#}"))
-                    .and_then(|object| {
-                        publish::Publication::new(
-                            self.publisher.spec(),
-                            Kind::Fill,
-                            h,
-                            slot,
-                            object,
-                        )
-                    });
-                match p {
-                    Ok(p) => publications.push(p),
-                    Err(e) => tracing::warn!("lc1: no fill record for postage:{h}: {e:#}"),
-                }
+                .and_then(|fill| {
+                    publish::Publication::new(
+                        self.publisher.spec(),
+                        Kind::Fill,
+                        h,
+                        slot,
+                        &fill.encode()?,
+                    )
+                });
+            match made {
+                Ok(p) => publications.push(p),
+                Err(e) => tracing::warn!("lc1: no fill record for postage:{h}: {e:#}"),
             }
         }
         // Moving: a whole batch went out and more is due (a batch cut short is stuck).
@@ -281,17 +274,17 @@ impl Lc1 {
 
 /// How long a step waits for --bee's `/stamps` before it writes no fill record: the
 /// finality and postage records of the step wait with it.
-const FILL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+const FILL_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How full each of `batches` is, as `bee` reports it now (docs/lc1-postage.md, *Fill
 /// records*). A batch the node does not list, or lists with figures the record cannot
 /// hold, is left out and logged.
 async fn fill_record(bee: &Bee, batches: &[B256]) -> Result<Fill> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let stamps = bee
         .stamps()
         .await
         .context("reading the batches' fill (GET /stamps)")?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let mut out = Vec::new();
     for id in batches {
         let Some(s) = stamps.iter().find(|s| s.batch_id == *id) else {
@@ -508,8 +501,15 @@ mod tests {
             B256::repeat_byte(0x63),
             B256::repeat_byte(0xbb),
         ];
+        let secs = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        let before = secs();
         let fill = fill_record(&bee, &ids).await.unwrap();
-        assert!(fill.at > 1_765_000_000);
+        assert!((before..=secs()).contains(&fill.at));
         assert_eq!(
             fill.batches,
             vec![

@@ -703,8 +703,11 @@ function fillLines(rows) {
   const out = [];
   const full = rows.map((r) => ({ r, b: fillOf(r.id) })).filter(({ b }) => b && fillStatus(b) !== 'room');
   const listed = (list) => list.map(({ r, b }) => `${r.dataset} (fullest bucket ${b.utilization} of ${b.capacity})`).join(', ');
-  const fixed = full.filter(({ b }) => b.immutable);
-  const mutable = full.filter(({ b }) => !b.immutable);
+  // Mutable or not as the chain says it (the row's, as the Depth column), the record's flag
+  // only where the chain's is not known.
+  const immutable = ({ r, b }) => (r.exists ? r.immutable : b.immutable);
+  const fixed = full.filter((x) => immutable(x));
+  const mutable = full.filter((x) => !immutable(x));
   if (fixed.length) {
     out.push(h('p', { class: 'warn' }, `Full or nearly full: ${listed(fixed)}. `,
       'An immutable batch takes no more uploads once any one of its buckets is full, however empty the others are: new data then needs a new batch. A top-up does not help.'));
