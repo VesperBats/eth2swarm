@@ -54,6 +54,7 @@ async fn start(opts: Options) -> (Bee, Shared) {
         chain_id: opts.chain_id,
         max_body: opts.max_body_bytes,
         writes: Arc::default(),
+        stopping: Default::default(),
         write_token: opts.write_token.clone(),
         disk: Disk::new(opts.data.clone(), opts.min_free_percent),
     });
@@ -491,4 +492,62 @@ fn disk_space_unknown_when_unreadable() {
     let disk = Disk::new(dir.join("missing"), 10.0);
     assert_eq!(disk.space(), Space::Unknown);
     assert_eq!(Disk::new(dir.to_path_buf(), 0.0).space(), Space::Enough);
+}
+
+/// A free port on 127.0.0.1.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+#[tokio::test]
+async fn stop_saves_counts_without_waiting_for_reads() {
+    let dir = tempdir();
+    let (write_port, read_port) = (free_port(), free_port());
+    let opts = Options {
+        listen: format!("127.0.0.1:{write_port}").parse().unwrap(),
+        read_listen: Some(format!("127.0.0.1:{read_port}").parse().unwrap()),
+        ..options(dir.to_path_buf())
+    };
+    let (tx, rx) = tokio::sync::watch::channel(0u32);
+    let signal = move || {
+        let mut rx = rx.clone();
+        let seen = *rx.borrow();
+        async move {
+            let _ = rx.wait_for(|n| *n > seen).await;
+        }
+    };
+    let server = tokio::spawn(run_until(opts.clone(), signal));
+    let bee = Bee::new(format!("http://127.0.0.1:{write_port}/").parse().unwrap())
+        .unwrap()
+        .with_retries(1);
+    let batch = loop {
+        match bee.default_batch("t").await {
+            Ok(b) => break b,
+            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    };
+    bee.upload_chunk(&batch, chunk_wire(3, b"abc"))
+        .await
+        .unwrap();
+    // A reader that sends half a request and waits: it must not hold the stop.
+    use tokio::io::AsyncWriteExt;
+    let mut held = tokio::net::TcpStream::connect(("127.0.0.1", read_port))
+        .await
+        .unwrap();
+    held.write_all(b"GET /chunks/").await.unwrap();
+    tx.send(1).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .expect("the stop waited for a read")
+        .unwrap()
+        .unwrap();
+    drop(held);
+    // Saved clean: the next start takes the counts as they are.
+    let state: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+    assert_eq!(state["clean"], Value::Bool(true), "{state}");
 }

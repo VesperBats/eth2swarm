@@ -113,9 +113,10 @@ store. The disk holds the chunks plus 78 bytes each (42 of index, 36 of record h
 - Writes append the data before the index entry. Without `--sync` the OS decides when they
   reach the disk: a process crash loses nothing that was answered, a power loss may lose the
   last writes. A torn entry at the end of an index is ignored and cut off by the next write.
-- The bucket counts live in memory and are saved on Ctrl-C or SIGTERM, once the requests and
-  uploads still running have ended (at most a minute after the signal; past that, or at a second
-  signal, Wasp exits with status 1 without saving them). After a crash, a kill or such a stop,
+- The bucket counts live in memory and are saved on Ctrl-C or SIGTERM. From the signal on,
+  writes get `503`; the counts are saved once the writes still running have ended (at most a
+  minute after the signal; past that, or at a second signal, Wasp exits with status 1 without
+  saving them). Reads are not waited for: they end with the process. After a crash, a kill or such a stop,
   the next start counts them again from the indexes (it reads all of them once, and logs that
   it does).
 - Throughput, one thread, 1 million 4 KiB chunks on an SSD (`WASP_BENCH_CHUNKS=1000000 cargo

@@ -227,11 +227,14 @@ struct App {
     chaos: Chaos,
     chain_id: u64,
     max_body: usize,
-    /// Writes running on blocking threads, which go on when their client goes away.
+    /// Write requests in flight, and writes running on blocking threads (which go on when their
+    /// client goes away): the stop waits for these before saving the counts.
     writes: Arc<AtomicU64>,
     /// What a write must send as `Authorization`, `Bearer <token>`.
     write_token: Option<String>,
     disk: Disk,
+    /// Set at the stop signal: writes are refused from then on.
+    stopping: std::sync::atomic::AtomicBool,
 }
 
 /// The free-space floor for writes, checked at most once a second.
@@ -347,6 +350,15 @@ impl Drop for Writing {
 
 /// Runs Wasp until Ctrl-C or SIGTERM, then saves the batches' counts.
 pub async fn run(opts: Options) -> Result<()> {
+    run_until(opts, shutdown).await
+}
+
+/// [`run`], stopping when `signal` completes (a second completion gives up at once).
+async fn run_until<F, S>(opts: Options, signal: S) -> Result<()>
+where
+    S: Fn() -> F,
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
     anyhow::ensure!(
         (0.0..=1.0).contains(&opts.error_rate),
         "--error-rate must be between 0 and 1"
@@ -449,6 +461,7 @@ pub async fn run(opts: Options) -> Result<()> {
         chain_id: opts.chain_id,
         max_body: opts.max_body_bytes,
         writes: Arc::default(),
+        stopping: Default::default(),
         write_token: opts.write_token.clone(),
         disk: Disk::new(opts.data.clone(), opts.min_free_percent),
     });
@@ -468,59 +481,52 @@ pub async fn run(opts: Options) -> Result<()> {
         opts.delay_ms,
         opts.error_rate
     );
-    // Requests in flight, and writes whose client went away (they still run), end before the
-    // counts are saved. Whatever has not ended a minute after the signal makes Wasp exit with
-    // status 1, leaving the store unclean: the next start counts the stamps again.
-    let (signalled, on_signal) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
-        shutdown().await;
-        let _ = signalled.send(true);
-    });
-    let stop = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
-        let _ = rx.wait_for(|s| *s).await;
-    };
-    let writes = axum::serve(listener, router(app.clone(), false))
-        .with_graceful_shutdown(stop(on_signal.clone()));
+    // After the signal, writes are refused (503), and the counts are saved once the writes in
+    // flight have ended: requests that can stamp and writes whose client went away (they still
+    // run). Reads are not waited for: they change no count, and a client of the read listener
+    // must not decide whether a stop is clean. Whatever write has not ended a minute after the
+    // signal makes Wasp exit with status 1, leaving the store unclean: the next start counts
+    // the stamps again.
+    let writes = axum::serve(listener, router(app.clone(), false));
     let reads = async {
         match read_listener {
-            Some(l) => {
-                axum::serve(l, router(app.clone(), true))
-                    .with_graceful_shutdown(stop(on_signal.clone()))
-                    .await
-            }
-            None => Ok(()),
+            Some(l) => axum::serve(l, router(app.clone(), true)).await,
+            None => std::future::pending().await,
         }
     };
-    let serve = async { tokio::try_join!(writes, reads).map(|_| ()) };
-    let mut on_signal = on_signal.clone();
-    let give_up = async {
-        let _ = on_signal.wait_for(|s| *s).await;
+    let serve = async { tokio::try_join!(writes.into_future(), reads).map(|_| ()) };
+    let first = signal();
+    let drained = async {
+        first.await;
+        app.stopping.store(true, Ordering::SeqCst);
+        tracing::info!("stopping: refusing new writes, waiting for those in flight");
+        let ended = async {
+            while app.writes.load(Ordering::SeqCst) > 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
         // A second signal does not wait out the minute.
         tokio::select! {
-            () = tokio::time::sleep(Duration::from_secs(60)) => {}
-            () = shutdown() => {}
+            () = ended => true,
+            () = tokio::time::sleep(Duration::from_secs(60)) => false,
+            () = signal() => false,
         }
     };
-    let drained = async {
-        serve.await?;
-        while app.writes.load(Ordering::SeqCst) > 0 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    let clean = tokio::select! {
+        r = serve => {
+            r?;
+            anyhow::bail!("the server stopped by itself");
         }
-        anyhow::Ok(())
+        clean = drained => clean,
     };
-    tokio::select! {
-        r = drained => r?,
-        () = give_up => {
-            tracing::warn!(
-                "requests or writes still running a minute after the signal, or a second signal \
-                 ({} writes on blocking threads): \
-                 exiting with status 1 without saving the counts; the next start counts them \
-                 from the store",
-                app.writes.load(Ordering::SeqCst)
-            );
-            // Returning would wait for the writes: the runtime joins its blocking tasks.
-            std::process::exit(1);
-        }
+    if !clean {
+        tracing::warn!(
+            "{} writes still running a minute after the signal, or a second signal: exiting \
+             with status 1 without saving the counts; the next start counts them from the store",
+            app.writes.load(Ordering::SeqCst)
+        );
+        // Returning would wait for the writes: the runtime joins its blocking tasks.
+        std::process::exit(1);
     }
     let saved = app.clone();
     tokio::task::spawn_blocking(move || saved.batches.save(true)).await??;
@@ -589,6 +595,11 @@ fn router(app: Shared, read_only: bool) -> Router {
 async fn guard_writes(State(app): State<Shared>, req: Request, next: Next) -> Response {
     if req.method() == Method::GET || req.method() == Method::HEAD {
         return next.run(req).await;
+    }
+    // Counted before `stopping` is read: the stop either sees this request or refuses it.
+    let _writing = Writing::start(&app);
+    if app.stopping.load(Ordering::SeqCst) {
+        return ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "wasp: stopping").into_response();
     }
     if let Some(token) = &app.write_token {
         let sent = req
