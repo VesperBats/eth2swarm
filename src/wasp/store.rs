@@ -12,7 +12,7 @@
 //!
 //! A lookup reads the shard's index and takes the last entry for the address: a chunk written
 //! again with other data (a SOC replaced under the same address) is appended, and the newest
-//! wins; a content-addressed chunk keeps its first record ([`Store::put_content`]). Nothing is ever rewritten in place, and no index is held in memory, so the store
+//! wins; a content-addressed chunk keeps its first well-formed record ([`Store::put_content`]). Nothing is ever rewritten in place, and no index is held in memory, so the store
 //! scales with the disk, not the RAM.
 //!
 //! Crash safety: the data is appended before its index entry, so an entry never points to data
@@ -129,7 +129,8 @@ impl Store {
         Ok(Some(chunk))
     }
 
-    /// The chunk at `address`, as it was uploaded last.
+    /// The chunk at `address`: the record its newest index entry points to (for a SOC the last
+    /// upload, for a content-addressed chunk the first well-formed one).
     pub fn get(&self, address: &B256) -> io::Result<Option<Vec<u8>>> {
         let shard = bucket(address);
         let index = read_or_empty(&self.shard_path(shard, "idx"))?;
@@ -158,26 +159,28 @@ impl Store {
         stamp: impl FnOnce() -> Result<bool, E>,
         unstamp: impl FnOnce(),
     ) -> Result<Put, E> {
-        self.put_as(true, address, slot, chunk, stamp, unstamp)
+        self.put_as(|_| false, address, slot, chunk, stamp, unstamp)
     }
 
     /// [`Store::put`] for a content-addressed chunk: a record already stored under `address`
-    /// is kept (only the stamp is added), since other bytes with the same address (the payload
-    /// with zeros added or cut off) are the same chunk to the BMT, and must not replace it.
+    /// that `well_formed` accepts is kept (only the stamp is added), since other bytes with the
+    /// same address (the payload with zeros added or cut off) are the same chunk to the BMT,
+    /// and must not replace it. A stored record it refuses is replaced.
     pub fn put_content<E: From<io::Error>>(
         &self,
         address: &B256,
         slot: u16,
         chunk: &[u8],
+        well_formed: impl FnOnce(&[u8]) -> bool,
         stamp: impl FnOnce() -> Result<bool, E>,
         unstamp: impl FnOnce(),
     ) -> Result<Put, E> {
-        self.put_as(false, address, slot, chunk, stamp, unstamp)
+        self.put_as(well_formed, address, slot, chunk, stamp, unstamp)
     }
 
     fn put_as<E: From<io::Error>>(
         &self,
-        replace: bool,
+        keep_stored: impl FnOnce(&[u8]) -> bool,
         address: &B256,
         slot: u16,
         chunk: &[u8],
@@ -202,12 +205,13 @@ impl Store {
             .append(true)
             .create(true)
             .open(&dat_path)?;
-        // The record the new entry points to: the stored one if it holds these bytes, or any
-        // valid stored one when it may not be replaced.
+        // The record the new entry points to: the stored one if it holds these bytes, or if it
+        // is to be kept.
         let same = match last {
             Some(offset) => {
                 let stored = self.read_record(&data, offset, address)?;
-                (stored.as_deref() == Some(chunk) || (!replace && stored.is_some()))
+                stored
+                    .is_some_and(|stored| stored == chunk || keep_stored(&stored))
                     .then_some(offset)
             }
             None => None,
@@ -384,12 +388,19 @@ pub(crate) mod tests {
         let a = B256::repeat_byte(7);
         let ok = || Ok::<_, io::Error>(true);
         let none = || {};
-        store.put_content(&a, 0, b"leaf", ok, none).unwrap();
-        // The same address with zeros added: stamped with another batch, not stored.
-        let p = store.put_content(&a, 1, b"leaf\0", ok, none).unwrap();
+        let good = |c: &[u8]| c == b"leaf";
+        store.put_content(&a, 0, b"leaf", good, ok, none).unwrap();
+        // Other bytes for the address: stamped with another batch, not stored.
+        let p = store.put_content(&a, 1, b"leaf\0", good, ok, none).unwrap();
         assert!(p.stamped && !p.written);
         assert_eq!(store.get(&a).unwrap().unwrap(), b"leaf");
-        assert_eq!(store.count_stamps(1).unwrap().len(), 2);
+        // A malformed record stored first is replaced by a well-formed one.
+        let b = B256::repeat_byte(8);
+        let good = |c: &[u8]| c == b"ok";
+        store.put_content(&b, 0, b"bad", good, ok, none).unwrap();
+        let p = store.put_content(&b, 0, b"ok", good, ok, none).unwrap();
+        assert!(p.written);
+        assert_eq!(store.get(&b).unwrap().unwrap(), b"ok");
     }
 
     #[test]

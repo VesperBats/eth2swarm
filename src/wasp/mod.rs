@@ -733,13 +733,25 @@ async fn put(
         if soc {
             app.store.put(&address, slot, &chunk, stamp, unstamp)
         } else {
-            app.store
-                .put_content(&address, slot, &chunk, stamp, unstamp)
+            app.store.put_content(
+                &address,
+                slot,
+                &chunk,
+                well_formed(&address),
+                stamp,
+                unstamp,
+            )
         }
         .map(|_| ())
     })
     .await
     .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+/// Whether a stored content-addressed chunk is one a reader accepts (its span matches its
+/// payload): such a record is kept when other bytes with its address arrive.
+fn well_formed(address: &B256) -> impl FnOnce(&[u8]) -> bool + '_ {
+    move |wire| crate::swarm::file::checked_chunk(wire, address, None).is_ok()
 }
 
 async fn read(app: &Shared, address: B256) -> Result<Option<Vec<u8>>, ApiError> {
@@ -1029,6 +1041,7 @@ async fn post_bytes(
                     &address,
                     slot,
                     &chunk_wire(span, payload),
+                    well_formed(&address),
                     || app2.batches.stamp(slot, bucket(&address)),
                     || app2.batches.unstamp(slot, bucket(&address)),
                 )
