@@ -213,9 +213,38 @@ impl<R: Read> Read for CountingReader<'_, R> {
     }
 }
 
+/// Checks that an account a diff has in `pre` and not in `post` can have been deleted:
+/// since Cancun (EIP-6780) only an account left empty is (EIP-161), and a contract only
+/// when it was created in the same transaction, so before it the account had no nonce, no
+/// code and no slots. Anything else is refused, naming the address, rather than taken as a
+/// deletion (a tracer that leaves a contract out of `post` for a SELFDESTRUCT that did not
+/// remove it would otherwise wipe its storage unseen).
+pub fn check_deleted(address: &str, pre: &Value) -> Result<()> {
+    let nonce = match &pre["nonce"] {
+        Value::Null => 0,
+        Value::Number(n) => n.as_u64().context("a nonce")?,
+        Value::String(s) => u64::from_str_radix(s.trim_start_matches("0x"), 16)?,
+        v => bail!("a nonce: {v}"),
+    };
+    let code = match &pre["codeHash"] {
+        Value::Null => false,
+        v => {
+            let c = word(v)?;
+            c != B256::ZERO && c != ethswarm_verify::state1::account::EMPTY_CODE
+        }
+    };
+    let slots = pre["storage"].as_object().is_some_and(|m| !m.is_empty());
+    ensure!(
+        nonce == 0 && !code && !slots,
+        "{address} is in a trace's pre and not in its post, but it had a nonce, code or \
+         slots before: not a deletion since Cancun (EIP-6780); refused"
+    );
+    Ok(())
+}
+
 /// A block's storage changes from its transactions' `prestateTracer` diffs, in order: an
-/// account in a diff's `pre` and not in its `post` was deleted; a slot in `pre` and not in
-/// `post` became zero.
+/// account in a diff's `pre` and not in its `post` was deleted ([`check_deleted`]); a slot
+/// in `pre` and not in `post` became zero.
 pub fn trace_changes(trace: &Value) -> Result<Changes> {
     let mut out = Changes::new();
     for tx in trace.as_array().context("a block trace is not a list")? {
@@ -235,6 +264,7 @@ pub fn trace_changes(trace: &Value) -> Result<Changes> {
             let c = out.entry(key).or_default();
             let Some(after) = post.get(a) else {
                 // Deleted: whatever it held is gone.
+                check_deleted(a, &pre[a])?;
                 c.wipe = true;
                 c.slots.clear();
                 continue;
@@ -499,6 +529,17 @@ mod tests {
         // b was deleted by the first and given a slot by the second.
         assert!(c[&kb].wipe);
         assert_eq!(c[&kb].slots[&s(zero)], Some(vec![1]));
+        // A contract left out of post is not taken as deleted.
+        let code = "0x1111111111111111111111111111111111111111111111111111111111111111";
+        for pre in [
+            json!({"balance": "0x1", "codeHash": code}),
+            json!({"balance": "0x1", "nonce": 3}),
+            json!({"storage": {one: one}}),
+        ] {
+            let t = json!([{"txHash": "0x01", "result": {"pre": {a: pre}, "post": {}}}]);
+            assert!(trace_changes(&t).is_err());
+            assert!(super::super::rpc_source::trace_fields(&t).is_err());
+        }
     }
 
     #[test]

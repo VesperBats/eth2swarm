@@ -1031,7 +1031,21 @@ async fn main() -> Result<()> {
                 db.display(),
                 store.block()?
             );
+            if store.meta("checked")? == Some(to) {
+                println!(
+                    "the storage of block {to} in {} is checked already",
+                    db.display()
+                );
+                return Ok(());
+            }
+            // The check is one pass over every root and the dump: about an hour; it is
+            // left to the next run when less is left of this one.
+            if left(start) < 1.5 {
+                println!("stopped before the root check; run again to go on");
+                return Ok(());
+            }
             let n = state1::storage_replay::check(&store, &check, state_root)?;
+            store.commit(&Default::default(), &[("checked", to)])?;
             println!(
                 "the storage of block {to} is in {}: {n} contracts, every root checked",
                 db.display()
@@ -1195,6 +1209,11 @@ async fn main() -> Result<()> {
                 .erased();
             let rt = tokio::runtime::Handle::current();
             let store = state1::storage::Store::open(&storage, cache_mib << 20)?;
+            anyhow::ensure!(
+                store.meta("checked")?.is_some(),
+                "the storage in {} has not passed state1-storage's root check",
+                storage.display()
+            );
             let (copy_n, copy_hash) = state1::follow::WorkCopy::block(&copy);
             match store.at()? {
                 Some((n, h)) if n == copy_n && h == copy_hash => {}

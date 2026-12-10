@@ -82,6 +82,7 @@ pub fn trace_fields(trace: &Value) -> Result<BTreeMap<B256, Fields>> {
             let f = out.entry(key).or_default();
             let Some(after) = post.get(a) else {
                 // Deleted: whatever it held is gone.
+                super::storage_replay::check_deleted(a, &pre[a])?;
                 *f = Fields {
                     wipe: true,
                     ..Fields::default()
