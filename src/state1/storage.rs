@@ -412,18 +412,21 @@ impl Store {
         ))
     }
 
-    /// Every contract with its slots, in account-key order: the account key, the contract,
-    /// and its slot keys and values in key order (values big-endian without leading zeros).
-    /// Read-only; for `state1-storage-stats`.
+    /// Every contract from account key `from` on with its slots, in account-key order: the
+    /// account key, the contract, and its slot keys and values in key order (values
+    /// big-endian without leading zeros), until `f` returns false. Read-only; for the
+    /// storage base and `state1-storage-stats`.
     pub fn for_each_contract_slots(
         &self,
-        mut f: impl FnMut(B256, Contract, &[(B256, Vec<u8>)]) -> Result<()>,
+        from: &B256,
+        mut f: impl FnMut(B256, Contract, &[(B256, Vec<u8>)]) -> Result<bool>,
     ) -> Result<()> {
         let r = self.db.begin_read()?;
         let contracts = r.open_table(CONTRACTS)?;
         let slots = r.open_table(SLOTS)?;
         let mut buf = Vec::new();
-        for e in contracts.iter()? {
+        let from: &[u8; 32] = from.as_ref();
+        for e in contracts.range::<&[u8; 32]>(from..)? {
             let (k, c) = e?;
             let c = Contract::decode(c.value());
             let mut lo = [0u8; 36];
@@ -435,7 +438,9 @@ impl Store {
                 let (sk, v) = s?;
                 buf.push((B256::from_slice(&sk.value()[4..]), v.value().to_vec()));
             }
-            f(B256::from(*k.value()), c, &buf)?;
+            if !f(B256::from(*k.value()), c, &buf)? {
+                break;
+            }
         }
         Ok(())
     }

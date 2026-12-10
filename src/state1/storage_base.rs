@@ -1,0 +1,761 @@
+//! The storage part of a state1 base (docs/state1-storage.md): for each contract with
+//! storage, its form (small, inline in its account bucket's companion record, or large, cut
+//! at `b` bucket bits), and the objects the base writes for it: companion records, storage
+//! path and bucket records, and node records below a split bucket. The objects are
+//! described here; their bytes are the record codecs' (`ethswarm_verify::state1::storage`).
+//! Every object is a function of the storage alone, so a rerun emits the same ones.
+
+use alloy::primitives::B256;
+use anyhow::Result;
+use ethswarm_verify::state1::rlp;
+use ethswarm_verify::state1::trie::{NodeRef, branch_rlp, nibbles, subtree_rlp};
+
+use super::storage_stats::{bits_for, entry_len, first_non_branch};
+
+/// A small contract's slot entries take at most this many bytes (owner's decision,
+/// 2026-12-10: `T` = 1,024 to start).
+pub const SMALL_BYTES: u64 = 1024;
+/// Slot entries a storage bucket record holds: 4,096 less the header, prefix, form and count.
+pub const BUCKET_ROOM: u64 = 4096 - 5 - 4 - 1 - 2;
+/// A companion record's room for entries: 4,096 less the header, form and count.
+pub const COMPANION_ROOM: u64 = 4096 - 5 - 1 - 2;
+
+/// A slot: its hashed key and its value, big-endian without leading zeros.
+pub type Slot = (B256, Vec<u8>);
+
+/// A contract's entry in a companion record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompanionEntry {
+    Small(Vec<Slot>),
+    Large(u8),
+}
+
+impl CompanionEntry {
+    /// Its bytes in a companion record, after the account key.
+    fn len(&self) -> u64 {
+        match self {
+            Self::Small(slots) => 1 + 2 + slots.iter().map(|(_, v)| entry_len(v)).sum::<u64>(),
+            Self::Large(_) => 1 + 1,
+        }
+    }
+}
+
+/// A companion record's content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Companion {
+    List(Vec<(B256, CompanionEntry)>),
+    /// The children holding a record: bits 0 and 1 for the bucket's own record (its two
+    /// 6-nibble paths), a nibble's bit below that.
+    Split(u16),
+}
+
+/// A storage bucket's content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bucket {
+    Slots(Vec<Slot>),
+    /// The RLP of each of its top nodes, `None` for an empty one.
+    Split(Vec<Option<Vec<u8>>>),
+}
+
+/// A storage node record's content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeForm {
+    Slots(Vec<Slot>),
+    Node(Vec<u8>),
+}
+
+/// One object of the storage base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Object {
+    /// The companion of account bucket `bucket` (23 bits), at account nibble path `path`
+    /// below it (empty: the bucket's own record).
+    Companion {
+        bucket: u32,
+        path: Vec<u8>,
+        record: Companion,
+    },
+    /// A large contract's path record of `(D − 1)`-nibble prefix `prefix`: the children of
+    /// the branch nodes at depths 0 to `D − 1` on it.
+    Path {
+        account: B256,
+        prefix: u64,
+        groups: Vec<[NodeRef; 16]>,
+    },
+    /// A large contract's bucket of `b`-bit prefix `prefix`.
+    Bucket {
+        account: B256,
+        prefix: u64,
+        bucket: Bucket,
+    },
+    /// A node record below a split bucket, at slot-key nibble path `path`.
+    Node {
+        account: B256,
+        path: Vec<u8>,
+        node: NodeForm,
+    },
+}
+
+/// The leading `bits` bits of a key.
+pub fn prefix(k: &B256, bits: u32) -> u64 {
+    if bits == 0 {
+        return 0;
+    }
+    u64::from_be_bytes(k[..8].try_into().expect("8")) >> (64 - bits)
+}
+
+/// A contract's entry: small if its slots fit [`SMALL_BYTES`], else large with its bits.
+pub fn entry(slots: &[Slot]) -> CompanionEntry {
+    if slots.iter().map(|(_, v)| entry_len(v)).sum::<u64>() <= SMALL_BYTES {
+        CompanionEntry::Small(slots.to_vec())
+    } else {
+        CompanionEntry::Large(bits_of(slots) as u8)
+    }
+}
+
+/// A large contract's bucket bits: by size, then lowered until every node above the cut is
+/// a branch (state1-storage.md, *Choosing `b`*). `slots` sorted by key.
+pub fn bits_of(slots: &[Slot]) -> u32 {
+    let bits = bits_for(slots.len() as u64);
+    let keys: Vec<B256> = slots.iter().map(|(k, _)| *k).collect();
+    match first_non_branch(&keys, bits.div_ceil(4) as usize) {
+        Some(k) => bits.min(4 * k as u32),
+        None => bits,
+    }
+}
+
+fn leaf_entries(slots: &[Slot]) -> Vec<(B256, Vec<u8>)> {
+    slots.iter().map(|(k, v)| (*k, rlp::bytes(v))).collect()
+}
+
+/// The reference to the node at `depth` above `slots` (all sharing `depth` nibbles).
+#[cfg(test)]
+fn node_ref(slots: &[Slot], depth: usize) -> Result<NodeRef> {
+    Ok(match subtree_rlp(&leaf_entries(slots), depth)? {
+        Some(n) => NodeRef::of(&n),
+        None => NodeRef::Empty,
+    })
+}
+
+fn fits(slots: &[Slot], room: u64) -> bool {
+    slots.iter().map(|(_, v)| entry_len(v)).sum::<u64>() <= room
+}
+
+/// The slots whose keys start with `path` (nibbles), from sorted `slots`.
+fn under<'a>(slots: &'a [Slot], path: &[u8]) -> &'a [Slot] {
+    let start = slots.partition_point(|(k, _)| nibbles(k)[..path.len()] < *path);
+    let end = start + slots[start..].partition_point(|(k, _)| nibbles(k)[..path.len()] == *path);
+    &slots[start..end]
+}
+
+/// The node records below a node held in a record at `path`, whose RLP is `node`: one at
+/// each child's path, slots if they fit, else the child node and its children in turn.
+fn nodes_below(
+    account: B256,
+    slots: &[Slot],
+    path: &[u8],
+    node: &[u8],
+    emit: &mut dyn FnMut(Object) -> Result<()>,
+) -> Result<()> {
+    use ethswarm_verify::state1::trie::Node;
+    let children: Vec<Vec<u8>> = match Node::decode(node)? {
+        Node::Leaf { .. } => vec![],
+        Node::Extension { path: k, .. } => vec![[path, &k[..]].concat()],
+        Node::Branch { children } => (0..16u8)
+            .filter(|&i| children[i as usize] != NodeRef::Empty)
+            .map(|i| [path, &[i][..]].concat())
+            .collect(),
+    };
+    for p in children {
+        let below = under(slots, &p);
+        let room = 4096 - 5 - (2 + p.len() as u64) - 1 - 2;
+        if fits(below, room) {
+            emit(Object::Node {
+                account,
+                path: p,
+                node: NodeForm::Slots(below.to_vec()),
+            })?;
+        } else {
+            let n = subtree_rlp(&leaf_entries(below), p.len())?.expect("non-empty");
+            emit(Object::Node {
+                account,
+                path: p.clone(),
+                node: NodeForm::Node(n.clone()),
+            })?;
+            nodes_below(account, below, &p, &n, emit)?;
+        }
+    }
+    Ok(())
+}
+
+/// The objects of one large contract cut at `bits`: every bucket (with node records below a
+/// split one) in prefix order, then every path record. `slots` sorted by key.
+pub fn large_objects(
+    account: B256,
+    slots: &[Slot],
+    bits: u32,
+    emit: &mut dyn FnMut(Object) -> Result<()>,
+) -> Result<()> {
+    let depth = bits.div_ceil(4) as usize;
+    let tops = 1usize << (4 * depth as u32 - bits);
+    // The references at depth `depth`, by its nibble prefix, for the path records.
+    let mut refs: Vec<NodeRef> = vec![NodeRef::Empty; 1 << (4 * depth)];
+    let mut i = 0;
+    for b in 0..1u64 << bits {
+        let end = i + slots[i..].partition_point(|(k, _)| prefix(k, bits) == b);
+        let mine = &slots[i..end];
+        i = end;
+        let mut top_nodes = Vec::with_capacity(tops);
+        for t in 0..tops {
+            let d_prefix = (b << (4 * depth as u32 - bits)) | t as u64;
+            let path: Vec<u8> = (0..depth)
+                .map(|j| ((d_prefix >> (4 * (depth - 1 - j))) & 15) as u8)
+                .collect();
+            let sub = under(mine, &path);
+            let n = subtree_rlp(&leaf_entries(sub), depth)?;
+            refs[d_prefix as usize] = n.as_deref().map_or(NodeRef::Empty, NodeRef::of);
+            top_nodes.push((path, sub, n));
+        }
+        if fits(mine, BUCKET_ROOM) {
+            emit(Object::Bucket {
+                account,
+                prefix: b,
+                bucket: Bucket::Slots(mine.to_vec()),
+            })?;
+        } else {
+            emit(Object::Bucket {
+                account,
+                prefix: b,
+                bucket: Bucket::Split(top_nodes.iter().map(|(_, _, n)| n.clone()).collect()),
+            })?;
+            for (path, sub, n) in &top_nodes {
+                if let Some(n) = n {
+                    nodes_below(account, sub, path, n, emit)?;
+                }
+            }
+        }
+    }
+    if depth == 0 {
+        return Ok(());
+    }
+    // The branch nodes above, depth by depth up to the root: groups[k][p] are the children
+    // of the node at the k-nibble prefix p.
+    let mut groups: Vec<Vec<[NodeRef; 16]>> = vec![vec![]; depth];
+    let mut below = refs;
+    for k in (0..depth).rev() {
+        let level: Vec<[NodeRef; 16]> = below
+            .chunks(16)
+            .map(|c| std::array::from_fn(|j| c[j].clone()))
+            .collect();
+        below = level
+            .iter()
+            .map(|g| {
+                if g.iter().all(|r| *r == NodeRef::Empty) {
+                    NodeRef::Empty
+                } else {
+                    NodeRef::of(&branch_rlp(g))
+                }
+            })
+            .collect();
+        groups[k] = level;
+    }
+    for q in 0..1u64 << (4 * (depth - 1)) {
+        let path: Vec<[NodeRef; 16]> = (0..depth)
+            .map(|k| groups[k][(q >> (4 * (depth - 1 - k))) as usize].clone())
+            .collect();
+        emit(Object::Path {
+            account,
+            prefix: q,
+            groups: path,
+        })?;
+    }
+    Ok(())
+}
+
+/// The companion objects of one account bucket from its contracts' entries, sorted by
+/// account key: one record if they fit, else split along the account key's nibbles.
+pub fn companion_objects(
+    bucket: u32,
+    entries: &[(B256, CompanionEntry)],
+    emit: &mut dyn FnMut(Object) -> Result<()>,
+) -> Result<()> {
+    companion_at(bucket, entries, &[], emit)
+}
+
+fn companion_at(
+    bucket: u32,
+    entries: &[(B256, CompanionEntry)],
+    path: &[u8],
+    emit: &mut dyn FnMut(Object) -> Result<()>,
+) -> Result<()> {
+    let bytes: u64 = entries.iter().map(|(_, e)| 32 + e.len()).sum();
+    if bytes <= COMPANION_ROOM {
+        return emit(Object::Companion {
+            bucket,
+            path: path.to_vec(),
+            record: Companion::List(entries.to_vec()),
+        });
+    }
+    // The children: the bucket's two 6-nibble paths, or the next nibble below a path.
+    let children: Vec<(u16, Vec<u8>)> = if path.is_empty() {
+        let base: Vec<u8> = (0..5)
+            .map(|j| ((bucket >> (19 - 4 * j)) & 15) as u8)
+            .collect();
+        (0..2u8)
+            .map(|low| {
+                let sixth = (((bucket & 7) << 1) as u8) | low;
+                (low as u16, [&base[..], &[sixth]].concat())
+            })
+            .collect()
+    } else {
+        (0..16u8)
+            .map(|n| (n as u16, [path, &[n][..]].concat()))
+            .collect()
+    };
+    let mut mask = 0u16;
+    let mut parts = vec![];
+    for (bit, p) in children {
+        let start = entries.partition_point(|(k, _)| nibbles(k)[..p.len()] < *p);
+        let end = start + entries[start..].partition_point(|(k, _)| nibbles(k)[..p.len()] == *p);
+        if end > start {
+            mask |= 1 << bit;
+            parts.push((p, start..end));
+        }
+    }
+    emit(Object::Companion {
+        bucket,
+        path: path.to_vec(),
+        record: Companion::Split(mask),
+    })?;
+    for (p, r) in parts {
+        companion_at(bucket, &entries[r], &p, emit)?;
+    }
+    Ok(())
+}
+
+/// Account buckets (23-bit prefixes).
+pub const ACCOUNT_BUCKETS: u32 = 1 << 23;
+
+/// The storage base's objects from account bucket `from` on, in account-key order: each
+/// large contract's objects as it comes, each bucket's companion after its contracts, an
+/// empty companion for every bucket without one. Stops at a bucket boundary once `go` says
+/// so, and returns the next bucket to start from (`ACCOUNT_BUCKETS` when done), so a run in
+/// steps emits every object once and the same ones.
+pub fn base_objects(
+    store: &super::storage::Store,
+    from: u32,
+    mut go: impl FnMut() -> bool,
+    emit: &mut dyn FnMut(Object) -> Result<()>,
+) -> Result<u32> {
+    let mut start = [0u8; 32];
+    start[..4].copy_from_slice(&(from << 9).to_be_bytes());
+    let mut next = from;
+    let mut current: Option<(u32, Vec<(B256, CompanionEntry)>)> = None;
+    let mut stopped = false;
+    store.for_each_contract_slots(&B256::from(start), |key, _, slots| {
+        let b = prefix(&key, 23) as u32;
+        if current.as_ref().map(|c| c.0) != Some(b) {
+            if let Some((cb, entries)) = current.take() {
+                companion_objects(cb, &entries, emit)?;
+                next = cb + 1;
+            }
+            if !go() {
+                stopped = true;
+                return Ok(false);
+            }
+            for empty in next..b {
+                companion_objects(empty, &[], emit)?;
+            }
+            current = Some((b, vec![]));
+        }
+        let e = entry(slots);
+        if let CompanionEntry::Large(bits) = e {
+            large_objects(key, slots, bits as u32, emit)?;
+        }
+        current.as_mut().expect("set").1.push((key, e));
+        Ok(true)
+    })?;
+    if stopped {
+        return Ok(next);
+    }
+    if let Some((cb, entries)) = current.take() {
+        companion_objects(cb, &entries, emit)?;
+        next = cb + 1;
+    }
+    while next < ACCOUNT_BUCKETS {
+        if !go() {
+            return Ok(next);
+        }
+        companion_objects(next, &[], emit)?;
+        next += 1;
+    }
+    Ok(next)
+}
+
+/// The base's objects counted by kind, from [`base_objects`]: what it takes in records.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct Counts {
+    pub companions: u64,
+    pub companion_splits: u64,
+    pub small_contracts: u64,
+    pub large_contracts: u64,
+    pub paths: u64,
+    pub buckets: u64,
+    pub split_buckets: u64,
+    pub nodes: u64,
+    pub next_bucket: u32,
+}
+
+impl Counts {
+    pub fn add(&mut self, o: &Object) {
+        match o {
+            Object::Companion { record, .. } => {
+                self.companions += 1;
+                match record {
+                    Companion::Split(_) => self.companion_splits += 1,
+                    Companion::List(l) => {
+                        for (_, e) in l {
+                            match e {
+                                CompanionEntry::Small(_) => self.small_contracts += 1,
+                                CompanionEntry::Large(_) => self.large_contracts += 1,
+                            }
+                        }
+                    }
+                }
+            }
+            Object::Path { .. } => self.paths += 1,
+            Object::Bucket { bucket, .. } => {
+                self.buckets += 1;
+                if matches!(bucket, Bucket::Split(_)) {
+                    self.split_buckets += 1;
+                }
+            }
+            Object::Node { .. } => self.nodes += 1,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloy::primitives::keccak256;
+    use ethswarm_verify::state1::trie::Node;
+
+    fn slots(n: u32, seed: u8, value_len: usize) -> Vec<Slot> {
+        let mut s: Vec<Slot> = (0..n)
+            .map(|i| {
+                let k = keccak256([&[seed][..], &i.to_be_bytes()[..]].concat());
+                let mut v = vec![0xabu8; value_len];
+                v[0] = 1 + (i % 200) as u8;
+                (k, v)
+            })
+            .collect();
+        s.sort();
+        s
+    }
+
+    fn root(slots: &[Slot]) -> B256 {
+        match subtree_rlp(&leaf_entries(slots), 0).unwrap() {
+            Some(n) => keccak256(n),
+            None => unreachable!(),
+        }
+    }
+
+    /// A reader of the objects: the value of `key`, checked against `root`.
+    fn read(objects: &[Object], bits: u32, key: &B256, root: B256) -> Option<Vec<u8>> {
+        let depth = bits.div_ceil(4) as usize;
+        let nib = nibbles(key);
+        let b = prefix(key, bits);
+        let bucket = objects
+            .iter()
+            .find_map(|o| match o {
+                Object::Bucket { prefix, bucket, .. } if *prefix == b => Some(bucket.clone()),
+                _ => None,
+            })
+            .expect("every bucket written");
+        let top = (prefix(key, 4 * depth as u32) & ((1 << (4 * depth as u32 - bits)) - 1)) as usize;
+        let tops = 1usize << (4 * depth as u32 - bits);
+        // The bucket's top nodes' references, and the key's walk below its own.
+        let (refs, value) = match &bucket {
+            Bucket::Slots(s) => {
+                let refs: Vec<NodeRef> = (0..tops)
+                    .map(|t| {
+                        let d = (b << (4 * depth as u32 - bits)) | t as u64;
+                        let path: Vec<u8> = (0..depth)
+                            .map(|j| ((d >> (4 * (depth - 1 - j))) & 15) as u8)
+                            .collect();
+                        node_ref(under(s, &path), depth).unwrap()
+                    })
+                    .collect();
+                (
+                    refs,
+                    s.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()),
+                )
+            }
+            Bucket::Split(ns) => {
+                let refs: Vec<NodeRef> = ns
+                    .iter()
+                    .map(|n| n.as_deref().map_or(NodeRef::Empty, NodeRef::of))
+                    .collect();
+                let mut value = None;
+                if let Some(n) = &ns[top] {
+                    let (mut node, mut at) = (n.clone(), depth);
+                    loop {
+                        let next = match Node::decode(&node).unwrap() {
+                            Node::Leaf { path, value: v } => {
+                                if path[..] == nib[at..] {
+                                    value = Some(rlp::as_bytes(&v).unwrap().to_vec());
+                                }
+                                break;
+                            }
+                            Node::Extension { path, .. } => {
+                                if nib[at..at + path.len()] != path[..] {
+                                    break;
+                                }
+                                at + path.len()
+                            }
+                            Node::Branch { children } => {
+                                if children[nib[at] as usize] == NodeRef::Empty {
+                                    break;
+                                }
+                                at + 1
+                            }
+                        };
+                        let child_ref = match Node::decode(&node).unwrap() {
+                            Node::Extension { child, .. } => child,
+                            Node::Branch { children } => children[nib[at] as usize].clone(),
+                            Node::Leaf { .. } => unreachable!(),
+                        };
+                        let rec = objects
+                            .iter()
+                            .find_map(|o| match o {
+                                Object::Node { path, node, .. } if path[..] == nib[..next] => {
+                                    Some(node.clone())
+                                }
+                                _ => None,
+                            })
+                            .expect("a record at every child");
+                        match rec {
+                            NodeForm::Slots(s) => {
+                                assert_eq!(node_ref(&s, next).unwrap(), child_ref);
+                                value = s.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+                                break;
+                            }
+                            NodeForm::Node(n) => {
+                                assert_eq!(NodeRef::of(&n), child_ref);
+                                node = n;
+                                at = next;
+                            }
+                        }
+                    }
+                }
+                (refs, value)
+            }
+        };
+        // Up through the path record's groups to the root.
+        let rebuilt = if depth == 0 {
+            match &refs[0] {
+                NodeRef::Hash(h) => *h,
+                NodeRef::Inline(n) => keccak256(n),
+                NodeRef::Empty => unreachable!(),
+            }
+        } else {
+            let q = prefix(key, 4 * (depth as u32 - 1));
+            let groups = objects
+                .iter()
+                .find_map(|o| match o {
+                    Object::Path { prefix, groups, .. } if *prefix == q => Some(groups.clone()),
+                    _ => None,
+                })
+                .expect("every path written");
+            let first = (b << (4 * depth as u32 - bits)) as usize & 15 & !(tops - 1);
+            for (t, r) in refs.iter().enumerate() {
+                assert_eq!(groups[depth - 1][first + t], *r, "bucket against its group");
+            }
+            for k in (1..depth).rev() {
+                let r = NodeRef::of(&branch_rlp(&groups[k]));
+                assert_eq!(
+                    groups[k - 1][nib[k - 1] as usize],
+                    r,
+                    "group {k} against its parent"
+                );
+            }
+            keccak256(branch_rlp(&groups[0]))
+        };
+        assert_eq!(rebuilt, root);
+        value
+    }
+
+    fn check(slots: &[Slot], bits: u32) -> Vec<Object> {
+        let account = B256::repeat_byte(7);
+        let mut objects = vec![];
+        large_objects(account, slots, bits, &mut |o| {
+            objects.push(o);
+            Ok(())
+        })
+        .unwrap();
+        let buckets = objects
+            .iter()
+            .filter(|o| matches!(o, Object::Bucket { .. }))
+            .count();
+        assert_eq!(buckets, 1 << bits);
+        let r = root(slots);
+        for (k, v) in slots.iter().step_by(7) {
+            assert_eq!(read(&objects, bits, k, r).as_ref(), Some(v));
+        }
+        let absent = keccak256(b"absent");
+        assert_eq!(read(&objects, bits, &absent, r), None);
+        objects
+    }
+
+    #[test]
+    fn large_contracts_are_cut_and_read_back_at_every_kind_of_bits() {
+        for (n, bits) in [(60, 0), (200, 2), (400, 3), (900, 4), (3000, 6)] {
+            let s = slots(n, n as u8, 12);
+            check(&s, bits);
+        }
+    }
+
+    #[test]
+    fn an_overfull_bucket_is_split_and_read_through_its_nodes() {
+        // 400 slots of 65 bytes at 1 bit: two buckets of about 200, each over a record.
+        let s = slots(400, 9, 32);
+        let objects = check(&s, 1);
+        assert!(objects.iter().any(|o| matches!(
+            o,
+            Object::Bucket {
+                bucket: Bucket::Split(_),
+                ..
+            }
+        )));
+        assert!(objects.iter().any(|o| matches!(o, Object::Node { .. })));
+        // At 0 bits: the root itself is split.
+        check(&s, 0);
+    }
+
+    #[test]
+    fn the_base_runs_in_steps_and_emits_every_bucket_once() {
+        use crate::state1::storage::{ContractChange, Store};
+        let dir = std::env::temp_dir().join(format!("state1-storage-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("s.redb"), 1 << 24).unwrap();
+        // Three contracts: two small ones in one account bucket, a large one elsewhere.
+        let mut changes = std::collections::BTreeMap::new();
+        let mut put = |key: B256, s: Vec<Slot>| {
+            changes.insert(
+                key,
+                ContractChange {
+                    wipe: false,
+                    slots: s.into_iter().map(|(k, v)| (k, Some(v))).collect(),
+                },
+            );
+        };
+        let mut a = [0u8; 32];
+        a[0] = 0x10;
+        put(B256::from(a), slots(3, 1, 4));
+        a[31] = 1;
+        put(B256::from(a), slots(5, 2, 4));
+        let mut l = [0u8; 32];
+        l[0] = 0xf0;
+        put(B256::from(l), slots(300, 3, 20));
+        let layer = store.view(&[]).apply(&changes).unwrap();
+        store.commit_block(&layer, 1, B256::ZERO).unwrap();
+        let run = |stop_every: u32| {
+            let (mut all, mut from, mut n) = (vec![], 0u32, 0u32);
+            while from < ACCOUNT_BUCKETS {
+                from = base_objects(
+                    &store,
+                    from,
+                    || {
+                        n += 1;
+                        n % stop_every != 0
+                    },
+                    &mut |o| {
+                        all.push(o);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            }
+            all
+        };
+        let once = run(u32::MAX);
+        assert_eq!(
+            run(1_000_003),
+            once,
+            "a run in steps emits the same objects"
+        );
+        let mut c = Counts::default();
+        once.iter().for_each(|o| c.add(o));
+        assert_eq!(c.companions, ACCOUNT_BUCKETS as u64);
+        assert_eq!((c.small_contracts, c.large_contracts), (2, 1));
+        let bits = bits_of(&slots(300, 3, 20));
+        assert_eq!(c.buckets, 1 << bits);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn small_and_large_entries_follow_the_threshold() {
+        let small = slots(10, 1, 20);
+        assert!(matches!(entry(&small), CompanionEntry::Small(_)));
+        let big = slots(100, 2, 20);
+        assert_eq!(entry(&big), CompanionEntry::Large(bits_of(&big) as u8));
+        assert_eq!(bits_of(&big), 1);
+    }
+
+    #[test]
+    fn a_full_companion_is_split_along_the_account_key() {
+        let bucket = 0x2a_bcdeu32 & ((1 << 23) - 1);
+        // Account keys in the bucket: its 23 bits, then anything.
+        let mut entries: Vec<(B256, CompanionEntry)> = (0..40u32)
+            .map(|i| {
+                let h = keccak256(i.to_be_bytes());
+                let mut k = [0u8; 32];
+                let top = ((bucket as u64) << 41)
+                    | (u64::from_be_bytes(h[..8].try_into().unwrap()) >> 23);
+                k[..8].copy_from_slice(&top.to_be_bytes());
+                k[8..].copy_from_slice(&h[8..]);
+                (B256::from(k), entry(&slots(8, i as u8, 20)))
+            })
+            .collect();
+        entries.sort_by_key(|e| e.0);
+        let mut objects = vec![];
+        companion_objects(bucket, &entries, &mut |o| {
+            objects.push(o);
+            Ok(())
+        })
+        .unwrap();
+        // The bucket's own record is a split, and every contract is listed exactly once,
+        // under a path its key starts with.
+        assert!(
+            matches!(&objects[0], Object::Companion { path, record: Companion::Split(m), .. } if path.is_empty() && *m != 0 && *m < 4)
+        );
+        let mut listed = vec![];
+        for o in &objects {
+            if let Object::Companion {
+                path,
+                record: Companion::List(l),
+                ..
+            } = o
+            {
+                assert!(path.len() >= 6);
+                for (k, _) in l {
+                    assert_eq!(nibbles(k)[..path.len()], path[..]);
+                    listed.push(*k);
+                }
+            }
+        }
+        listed.sort();
+        assert_eq!(listed, entries.iter().map(|e| e.0).collect::<Vec<_>>());
+        // A bucket that fits: one list.
+        let mut one = vec![];
+        companion_objects(bucket, &entries[..3], &mut |o| {
+            one.push(o);
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            matches!(&one[..], [Object::Companion { record: Companion::List(l), .. }] if l.len() == 3)
+        );
+    }
+}

@@ -272,6 +272,10 @@ enum Command {
         /// The database's cache, in MiB.
         #[arg(long, default_value_t = 4096)]
         cache_mib: usize,
+        /// Count the storage base's records instead (docs/state1-storage.md, as written:
+        /// companions, paths, buckets, splits), from the base builder's own traversal.
+        #[arg(long)]
+        records: bool,
     },
     /// Dump the accounts of BLOCK of a dev chain (bee-factory's Anvil, chain 1337 or 31337)
     /// from --rpc, for a test base: eth_getProof of every address in --addresses, the dump
@@ -999,9 +1003,35 @@ async fn main() -> Result<()> {
                 s.root.map_or("unknown".to_string(), |r| r.to_string())
             );
         }
-        Command::State1StorageStats { db, top, cache_mib } => {
+        Command::State1StorageStats {
+            db,
+            top,
+            cache_mib,
+            records,
+        } => {
             let store = state1::storage::Store::open(&db, cache_mib << 20)?;
             let started = std::time::Instant::now();
+            if records {
+                let mut c = state1::storage_base::Counts::default();
+                let mut seen = 0u32;
+                c.next_bucket = state1::storage_base::base_objects(
+                    &store,
+                    0,
+                    || {
+                        seen += 1;
+                        if seen.is_multiple_of(1 << 18) {
+                            eprintln!("{seen} buckets, {:.0} s", started.elapsed().as_secs_f64());
+                        }
+                        true
+                    },
+                    &mut |o| {
+                        c.add(&o);
+                        Ok(())
+                    },
+                )?;
+                println!("{}", serde_json::to_string_pretty(&c)?);
+                return Ok(());
+            }
             let stats = state1::storage_stats::measure(&store, top, |n| {
                 eprintln!("{n} contracts, {:.0} s", started.elapsed().as_secs_f64())
             })?;

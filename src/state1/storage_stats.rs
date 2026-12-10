@@ -188,7 +188,7 @@ pub fn measure(store: &Store, top: usize, mut progress: impl FnMut(u64)) -> Resu
             *b = 0;
         }
     };
-    store.for_each_contract_slots(|key, _: Contract, slots| {
+    store.for_each_contract_slots(&B256::ZERO, |key, _: Contract, slots| {
         let n = slots.len() as u64;
         let bytes: u64 = slots.iter().map(|(_, v)| entry_len(v)).sum();
         s.contracts += 1;
@@ -240,7 +240,7 @@ pub fn measure(store: &Store, top: usize, mut progress: impl FnMut(u64)) -> Resu
         if s.contracts.is_multiple_of(1_000_000) {
             progress(s.contracts);
         }
-        Ok(())
+        Ok(true)
     })?;
     if bucket.is_some() {
         close(&mut s, &mut bytes_at);
