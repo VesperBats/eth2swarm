@@ -1,0 +1,337 @@
+//! The follower over a synthetic chain: blocks at the head, a reorganization, finalization
+//! with merges above the head levels, a stop and a resume; every record sent once with one
+//! content, and versions read back through the version reader.
+
+use super::follow::{Follower, Header, Out, Source, WorkCopy};
+use super::work::{BlockDiff, Buckets, Edit, Refs};
+use super::work_tests::{MemBuckets, MemRefs, account, hash, mem_refs, prefix_of, root_of};
+use alloy::primitives::{B256, keccak256};
+use anyhow::{Result, anyhow};
+use ethswarm_verify::state1::account::Account;
+use ethswarm_verify::state1::build::{Entry, bucket, ref_bytes};
+use ethswarm_verify::state1::records::Cut;
+use ethswarm_verify::state1::testkit::{self, keys_under, upper};
+use ethswarm_verify::state1::vread::OpenVersion;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+const CHAIN: u64 = 1;
+const S: u64 = 64;
+
+type State = BTreeMap<B256, Account>;
+type Changes = Vec<(B256, Option<Account>)>;
+
+struct MemCopy {
+    buckets: MemBuckets,
+    refs: MemRefs,
+    block: (u64, B256),
+}
+
+impl Buckets for MemCopy {
+    fn get(&self, b: u32) -> Result<Vec<Entry>> {
+        self.buckets.get(b)
+    }
+}
+
+impl Refs for MemCopy {
+    fn get(&self, depth: u8, pos: u32) -> Result<B256> {
+        self.refs.get(depth, pos)
+    }
+}
+
+impl WorkCopy for MemCopy {
+    fn cut(&self) -> Cut {
+        Cut::Mainnet
+    }
+    fn chain(&self) -> u64 {
+        CHAIN
+    }
+    fn base(&self) -> u64 {
+        S
+    }
+    fn block(&self) -> (u64, B256) {
+        self.block
+    }
+    fn commit(&mut self, d: &BlockDiff) -> Result<()> {
+        assert_eq!((d.number - 1, d.parent), self.block);
+        for (b, (_, after)) in &d.buckets {
+            self.buckets.0.insert(*b, after.clone());
+        }
+        for (k, (_, after)) in &d.refs {
+            self.refs.0.insert(*k, *after);
+        }
+        self.block = (d.number, d.hash);
+        Ok(())
+    }
+}
+
+/// A chain the test changes as it goes: the canonical blocks after the base, each with its
+/// changes and the state after it.
+struct Chain {
+    blocks: Vec<(Header, Changes, State)>,
+    base: State,
+    prefixes: BTreeSet<u32>,
+    lag: u64,
+    /// How far the node's head is behind the chain's (a node that lags).
+    behind: u64,
+}
+
+impl Chain {
+    fn state(&self, n: u64) -> &State {
+        if n == S {
+            &self.base
+        } else {
+            &self.blocks[(n - S - 1) as usize].2
+        }
+    }
+
+    fn tip(&self) -> u64 {
+        S + self.blocks.len() as u64
+    }
+
+    /// Adds a block of these changes, its hash from `tag`.
+    fn push(&mut self, changes: Changes, tag: &str) {
+        let n = self.tip() + 1;
+        let parent = if n == S + 1 {
+            hash(S)
+        } else {
+            self.blocks.last().unwrap().0.hash
+        };
+        let mut s = self.state(n - 1).clone();
+        for (k, a) in &changes {
+            match a {
+                Some(a) => s.insert(*k, a.clone()),
+                None => s.remove(k),
+            };
+        }
+        let h = Header {
+            number: n,
+            hash: if tag.is_empty() {
+                hash(n)
+            } else {
+                keccak256(format!("{tag} {n}"))
+            },
+            parent,
+            state_root: root_of(&s, &self.prefixes),
+            slot: n,
+        };
+        self.blocks.push((h, changes, s));
+    }
+}
+
+impl Source for Chain {
+    fn finalized(&mut self) -> Result<u64> {
+        Ok(self.tip().saturating_sub(self.lag).max(S))
+    }
+    fn head(&mut self) -> Result<u64> {
+        Ok(self.tip() - self.behind)
+    }
+    fn header(&mut self, n: u64) -> Result<Header> {
+        if n == S {
+            return Ok(Header {
+                number: S,
+                hash: hash(S),
+                parent: B256::ZERO,
+                state_root: B256::ZERO,
+                slot: S,
+            });
+        }
+        self.blocks
+            .get((n - S - 1) as usize)
+            .map(|b| b.0.clone())
+            .ok_or_else(|| anyhow!("no block {n}"))
+    }
+    fn changes(&mut self, h: &Header) -> Result<Vec<(B256, Edit)>> {
+        let b = &self.blocks[(h.number - S - 1) as usize];
+        assert_eq!(b.0, *h);
+        Ok(b.1
+            .iter()
+            .map(|(k, a)| (*k, Edit::Set(a.clone())))
+            .collect())
+    }
+}
+
+/// Every record sent, refusing a second, different content under one identifier.
+#[derive(Default)]
+struct Records(HashMap<B256, Vec<u8>>);
+
+impl Out for Records {
+    fn put(&mut self, id: B256, record: Vec<u8>) -> Result<()> {
+        if let Some(old) = self.0.get(&id) {
+            assert_eq!(*old, record, "record {id} sent twice with different bytes");
+        }
+        self.0.insert(id, record);
+        Ok(())
+    }
+}
+
+fn run(f: &mut Follower<MemCopy>, chain: &mut Chain, out: &mut Records) {
+    while f.step(chain, out).unwrap() {}
+}
+
+fn check(out: &Records, chain: &Chain, n: u64, keys: &[B256]) {
+    let root = chain.blocks[(n - S - 1) as usize].0.state_root;
+    let mut fetch = |id: B256| {
+        out.0
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| anyhow!("no record {id}"))
+    };
+    let v = OpenVersion::open(CHAIN, root, &mut fetch).unwrap();
+    for k in keys {
+        assert_eq!(
+            v.account(k, &mut fetch).unwrap().as_ref(),
+            chain.state(n).get(k),
+            "{k} at {n}"
+        );
+    }
+}
+
+#[test]
+fn the_follower_publishes_every_block_through_reorgs_finality_and_a_stop() {
+    let dir = std::env::temp_dir().join(format!("state1-follow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ka = keys_under(&keccak256(b"a"), 23, 10, 1);
+    let kb = keys_under(&keccak256(b"big"), 23, 110, 2);
+    let fresh = keys_under(&keccak256(b"fresh"), 23, 40, 3);
+    let base: State = ka
+        .iter()
+        .chain(&kb)
+        .enumerate()
+        .map(|(i, k)| (*k, account(i as u64)))
+        .collect();
+    let mut prefixes: BTreeSet<u32> = base.keys().map(prefix_of).collect();
+    prefixes.extend(fresh.iter().map(prefix_of));
+    let empty: Vec<u32> = prefixes
+        .iter()
+        .copied()
+        .filter(|p| !base.keys().any(|k| prefix_of(k) == *p))
+        .collect();
+    let base_accounts: Vec<Entry> = base.clone().into_iter().collect();
+    let synthetic = testkit::mainnet(CHAIN, S, hash(S), &base_accounts, &empty, &[]);
+    let mut by: BTreeMap<u32, Vec<Entry>> = BTreeMap::new();
+    for (k, a) in &base {
+        by.entry(prefix_of(k)).or_default().push((*k, a.clone()));
+    }
+    let tops = prefixes
+        .iter()
+        .map(|p| {
+            let b = bucket(CHAIN, S, Cut::Mainnet, *p, by.get(p).map_or(&[][..], |v| v)).unwrap();
+            (
+                *p,
+                [
+                    ref_bytes(&b.tops[0]).unwrap(),
+                    ref_bytes(&b.tops[1]).unwrap(),
+                ],
+            )
+        })
+        .collect();
+    let up = upper(&tops, &[]);
+    assert_eq!(up.root, synthetic.root);
+    let copy = MemCopy {
+        buckets: MemBuckets(by),
+        refs: mem_refs(&up),
+        block: (S, hash(S)),
+    };
+    let mut chain = Chain {
+        blocks: vec![],
+        base,
+        prefixes,
+        lag: 70,
+        behind: 0,
+    };
+    let block = |i: u64| -> Changes {
+        let mut c = vec![(ka[(i % 10) as usize], Some(account(1000 + i)))];
+        if i.is_multiple_of(3) {
+            c.push((kb[(i % 110) as usize], Some(account(2000 + i))));
+        }
+        if i.is_multiple_of(7) {
+            c.push((fresh[(i % 40) as usize], Some(account(3000 + i))));
+        }
+        if i.is_multiple_of(11) {
+            c.push((fresh[((i + 20) % 40) as usize], None));
+        }
+        c
+    };
+    let mut out = Records(synthetic.records.clone().into_iter().collect());
+    let mut f = Follower::open(&dir, copy, &mut out).unwrap();
+    for i in 0..150 {
+        chain.push(block(i), "");
+    }
+    run(&mut f, &mut chain, &mut out);
+    assert_eq!(f.tip().0, S + 150);
+    assert_eq!(f.copy.block().0, S + 80);
+
+    // A reorganization of the last three blocks, then more blocks.
+    chain.blocks.truncate(147);
+    for (i, k) in ka.iter().take(3).enumerate() {
+        chain.push(vec![(*k, Some(account(9000 + i as u64)))], "fork");
+    }
+    for i in 150..170 {
+        chain.push(block(i), "");
+    }
+    run(&mut f, &mut chain, &mut out);
+    assert_eq!(f.tip(), (S + 170, chain.blocks[169].0.hash));
+
+    // A stop: the head above the copy is lost and rebuilt from the chain.
+    let copy = f.copy;
+    let mut f = Follower::open(&dir, copy, &mut out).unwrap();
+    for i in 170..290 {
+        chain.push(block(i), "");
+    }
+    run(&mut f, &mut chain, &mut out);
+    assert_eq!(f.copy.block().0, S + 220);
+    // Merges above the head levels: 129..=256 (level 7) is stored, and the halves'
+    // sidecars are gone.
+    assert!(f.state.stored.contains_key(&(7, 256)));
+    assert!(!dir.join("sidecars").join("6-192").exists());
+
+    // A node that falls behind is waited for, not taken for a reorganization.
+    chain.behind = 5;
+    let before = f.tip();
+    run(&mut f, &mut chain, &mut out);
+    assert_eq!(f.tip(), before);
+    chain.behind = 0;
+
+    // A head slice on the grid of the head's highest level (S + 320 = 384, a multiple of
+    // 64), a block finalized after it, then a reorganization three blocks deep: the cover
+    // of the new blocks still finds the lower slices the head slice of 384 holds.
+    for i in 290..320 {
+        chain.push(block(i), "");
+    }
+    run(&mut f, &mut chain, &mut out);
+    assert_eq!(f.tip().0, 384);
+    assert!(f.state.stored.contains_key(&(6, 384)));
+    chain.push(block(320), "");
+    run(&mut f, &mut chain, &mut out);
+    assert_eq!(f.copy.block().0, 385 - 70);
+    chain.blocks.truncate(318);
+    for (i, k) in ka.iter().take(3).enumerate() {
+        chain.push(vec![(*k, Some(account(9500 + i as u64)))], "deep");
+    }
+    run(&mut f, &mut chain, &mut out);
+    assert_eq!(f.tip(), (385, chain.blocks[320].0.hash));
+
+    let keys: Vec<B256> = ka
+        .iter()
+        .chain(&kb)
+        .chain(&fresh)
+        .step_by(3)
+        .copied()
+        .collect();
+    for n in [
+        S + 1,
+        S + 64,
+        S + 147,
+        S + 148,
+        S + 192,
+        S + 220,
+        S + 250,
+        S + 290,
+        S + 319,
+        S + 320,
+        S + 321,
+    ] {
+        check(&out, &chain, n, &keys);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

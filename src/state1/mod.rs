@@ -3,12 +3,26 @@
 //! in `ethswarm-verify`.
 
 pub mod base;
+pub mod disk;
+#[cfg(test)]
+mod disk_tests;
 pub mod dump;
 pub mod erigon;
+pub mod follow;
+pub mod follow_run;
+#[cfg(test)]
+mod follow_tests;
 pub mod get;
 #[cfg(test)]
 mod node_fixture;
+pub mod rpc_source;
 pub mod select;
+pub mod sidecar;
+pub mod storage;
+pub mod storage_replay;
 pub mod upload;
 #[cfg(test)]
 mod vectors;
+pub mod work;
+#[cfg(test)]
+mod work_tests;

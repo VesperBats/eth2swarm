@@ -83,11 +83,7 @@ pub struct BuiltBucket {
 
 /// Each top node of a bucket: its path and its accounts (a contiguous range, the keys being
 /// sorted).
-pub(crate) fn halves(
-    cut: Cut,
-    prefix: u32,
-    accounts: &[(B256, Account)],
-) -> Vec<(Vec<u8>, &[Entry])> {
+pub fn halves(cut: Cut, prefix: u32, accounts: &[(B256, Account)]) -> Vec<(Vec<u8>, &[Entry])> {
     match cut {
         Cut::Flat => vec![(vec![], accounts)],
         Cut::Mainnet => {
