@@ -37,9 +37,10 @@ pub struct BatchFill {
 }
 
 impl BatchFill {
-    /// Chunks one bucket holds.
+    /// Chunks one bucket holds (saturating for figures the format refuses).
     pub fn bucket_capacity(&self) -> u64 {
-        1u64 << (self.depth - self.bucket_depth)
+        1u64.checked_shl(u32::from(self.depth.saturating_sub(self.bucket_depth)))
+            .unwrap_or(u64::MAX)
     }
 }
 

@@ -593,6 +593,9 @@ const nextProof = () => (app.config?.funding?.proof?.fast
 // A batch ID (no `0x`) as the funding table shows it, and names its copy button.
 const idShown = (id) => `${id.slice(0, 8)}…${id.slice(-4)}`;
 
+// The funding table's columns: the top-up form spans them all (topUpRow).
+const FUNDING_COLUMNS = ['Dataset', 'Batch', 'Depth', 'Fullest bucket', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`, ''];
+
 function drawFunding() {
   const f = app.funding;
   const date = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -620,7 +623,7 @@ function drawFunding() {
         : gone.length ? '' : `At today's price every batch is paid for at least ${LOW_DAYS} more days.`,
       gone.length ? `Expired (a top-up cannot bring a batch back; its data is going or gone): ${gone.map((r) => r.dataset).join(', ')}.` : null));
     out.push(h('div', { class: 'scroll' }, labelCells(h('table', { class: 'funding cards' },
-      h('thead', {}, h('tr', {}, ['Dataset', 'Batch', 'Depth', 'Fullest bucket', 'Left', 'Funded until', 'Worst case', 'Cost a day', `Top-up to ${TARGET_DAYS} days`, ''].map((t) => h('th', {}, t)))),
+      h('thead', {}, h('tr', {}, FUNDING_COLUMNS.map((t) => h('th', {}, t)))),
       h('tbody', {}, rows.flatMap((r) => [h('tr', { class: `fund-${r.status}` },
         h('td', {}, r.dataset),
         h('td', {}, copyable(r.id, h('code', { title: r.id }, idShown(r.id)), idShown(r.id))),
@@ -699,9 +702,16 @@ function fillLines(rows) {
   if (f.fill.error) return [h('p', { class: 'muted' }, `Fullest bucket: not shown, the publisher's fill record could not be read (${f.fill.error}).`)];
   const out = [];
   const full = rows.map((r) => ({ r, b: fillOf(r.id) })).filter(({ b }) => b && fillStatus(b) !== 'room');
-  if (full.length) {
-    out.push(h('p', { class: 'warn' }, `${full.map(({ r, b }) => `${r.dataset} (fullest bucket ${b.utilization} of ${b.capacity})`).join(', ')} ${full.length === 1 ? 'is' : 'are'} full or nearly full. `,
+  const listed = (list) => list.map(({ r, b }) => `${r.dataset} (fullest bucket ${b.utilization} of ${b.capacity})`).join(', ');
+  const fixed = full.filter(({ b }) => b.immutable);
+  const mutable = full.filter(({ b }) => !b.immutable);
+  if (fixed.length) {
+    out.push(h('p', { class: 'warn' }, `Full or nearly full: ${listed(fixed)}. `,
       'An immutable batch takes no more uploads once any one of its buckets is full, however empty the others are: new data then needs a new batch. A top-up does not help.'));
+  }
+  if (mutable.length) {
+    out.push(h('p', { class: 'warn' }, `Full or nearly full, and mutable: ${listed(mutable)}. `,
+      'A mutable batch keeps taking uploads, but once a bucket is full each new chunk overwrites that bucket\'s oldest one, and that data is lost. A top-up does not help.'));
   }
   out.push(h('p', { class: 'muted' }, h('strong', {}, 'Reported, not proven: '),
     `the fullest bucket is what the publisher's Bee node counted at ${new Date(f.fill.at * 1000).toLocaleString()}, in a record signed with the publisher's key. No contract holds it, so nothing can check it.`));
@@ -1036,7 +1046,7 @@ function topUpRow(r) {
       await read;
     }
   };
-  return h('tr', { class: 'topup' }, h('td', { colspan: 9 },
+  return h('tr', { class: 'topup' }, h('td', { colspan: FUNDING_COLUMNS.length },
     'Add ', input, cost, ' ',
     f.wallet ? h('button', { onclick: go, disabled: !!(f.busy || f.disconnecting) }, `Top up ${r.dataset}`) : 'Connect a wallet below to top up.',
     ' ', msg));
