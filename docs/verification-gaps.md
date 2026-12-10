@@ -78,7 +78,7 @@ Not provable:
 - **Completeness**: an appearance the importer left out.
 - **A dropped role bit**: a check confirms the roles an entry claims, not that it claims
   all of them. An entry that lost its `FROM`, `TO` or `AUTH` bit shows fewer roles, and
-  one that lost all three is hidden from "Only transactions", the default view
+  one left with none of them is hidden from "Only transactions", the default view
   (`TX_ROLES` in `explorer/src/format.mjs`), though it still shows under "Every
   appearance".
 - **One view**: different readers could be served different lists.
