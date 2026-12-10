@@ -525,6 +525,11 @@ test('versions: a block without a version is Missing, a header that is not one r
   await assert.rejects(state.accountAt(meta.split, await blocks.header(meta.flatAt, trusted)), Missing);
   // RLP that is not a header.
   await assert.rejects(state.accountAt(meta.split, { number: 1, rlp: '0x01' }), VerifyError);
+  // A header object whose number or hash is not its RLP's: refused before any read.
+  const v = meta.versions[0];
+  const h = await blocks.header(v.block, trusted);
+  await assert.rejects(state.accountAt(meta.split, { ...h, number: v.block + 1 }), /a header of block/);
+  await assert.rejects(state.accountAt(meta.split, { ...h, hash: hashOf(v.block + 1) }), TypeError);
   await assert.rejects(state.accountAt(meta.split, { number: 1 }), TypeError);
   state.close();
 });

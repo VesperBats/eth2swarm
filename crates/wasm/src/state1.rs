@@ -138,7 +138,7 @@ pub unsafe extern "C" fn s1_read(open: u32, ptr: *const u8, len: usize, key: *co
                     "state1 step {open}: the base is not open yet"
                 )),
             },
-            _ => Err(anyhow::anyhow!("state1 step {open} is a read, not an open")),
+            _ => Err(anyhow::anyhow!("state1 step {open} is not an open")),
         })?;
         let o = &base.origin;
         anyhow::ensure!(
@@ -230,7 +230,7 @@ pub extern "C" fn s1_origin(h: u32) -> i32 {
             Value::Null,
             |o| json!({ "block": o.block, "blockHash": o.block_hash.to_string() }),
         )),
-        _ => Err(anyhow::anyhow!("state1 step {h} is a read, not an open")),
+        _ => Err(anyhow::anyhow!("state1 step {h} is not an open")),
     }))
 }
 
@@ -275,7 +275,8 @@ pub unsafe extern "C" fn s1v_ready(ptr: *const u8, len: usize) -> i32 {
 
 /// A new read at a version: the account whose key (keccak256 of the address) is `key` (32
 /// bytes), proved against the state root of the header whose RLP is the input, a header
-/// the caller verified (as `blocks1_body` takes it). Returns the handle (`u32` LE). Its
+/// the caller verified (as `blocks1_body` takes it), of block `number` (RLP of another
+/// block is refused). Returns the handle (`u32` LE). Its
 /// first record is the block's version record; then [`s1v_wave`] names the records the
 /// read asks for whatever they hold.
 ///
@@ -284,6 +285,7 @@ pub unsafe extern "C" fn s1v_ready(ptr: *const u8, len: usize) -> i32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn s1v_read(
     chain_id: u64,
+    number: u64,
     ptr: *const u8,
     len: usize,
     key: *const u8,
@@ -292,6 +294,11 @@ pub unsafe extern "C" fn s1v_read(
         // SAFETY: the caller's inputs.
         let (rlp, key) = unsafe { (input(ptr, len), B256::from(fixed::<32>(key)?)) };
         let header = header_rlp(rlp)?;
+        anyhow::ensure!(
+            header.number == number,
+            "state1: a header of block {}, not {number}",
+            header.number
+        );
         Ok(keep(Step::Version(VersionRead::new(
             chain_id,
             header.state_root,

@@ -177,8 +177,10 @@ resumes from its work directory.
   the follower's one thread: no head block is added while it runs (issue 144).
 - **One version per state root**: a block whose state root an earlier head block has (a
   block that changed nothing) gets that block's version bytes, not a second version under
-  the same identifier (found by the explorer's fixture, 2026-12-10). The follower does not
-  publish a version of the base block itself; a reader reads `S` from the base.
+  the same identifier (found by the explorer's fixture, 2026-12-10); the newest finalized
+  block's version is kept for that too. The follower publishes no version of the base
+  block itself (a reader reads `S` from the base), unless the block after it changed
+  nothing: that block's version then stands for `S`'s root as well.
 - **Reading in the explorer** (`State1.ready` and `State1.accountAt` in
   `crates/wasm/js/state1.mjs`, the `s1v_*` exports): the address page reads the ready
   record from the head's slot, stepping back at most 8 slots, takes the newest block at or

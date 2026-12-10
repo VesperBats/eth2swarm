@@ -338,15 +338,17 @@ fn the_follower_publishes_every_block_through_reorgs_finality_and_a_stop() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Headers and changes given up front, nothing finalized: the head of a test fixture.
+/// Headers and changes given up front, finalized up to `finalized` (the base's block, for
+/// a fixture's head).
 struct Fixed {
     base: Header,
     blocks: Vec<(Header, Changes)>,
+    finalized: u64,
 }
 
 impl Source for Fixed {
     fn finalized(&mut self) -> Result<u64> {
-        Ok(self.base.number)
+        Ok(self.finalized)
     }
     fn head(&mut self) -> Result<u64> {
         Ok(self.base.number + self.blocks.len() as u64)
@@ -406,6 +408,21 @@ pub(super) fn fixture_records(
         base.number
     ));
     let _ = std::fs::remove_dir_all(&dir);
+    let copy = fixture_copy(base, accounts, empty);
+    let mut out = Records::default();
+    let mut f = Follower::open(&dir, copy, &mut out).unwrap();
+    let mut src = Fixed {
+        base: base.clone(),
+        blocks,
+        finalized: base.number,
+    };
+    while f.step(&mut src, &mut out).unwrap() {}
+    let _ = std::fs::remove_dir_all(&dir);
+    out.0
+}
+
+/// A working copy at the base of block `base` with these accounts and empty buckets.
+fn fixture_copy(base: &Header, accounts: &State, empty: &[u32]) -> MemCopy {
     let mut prefixes: BTreeSet<u32> = accounts.keys().map(prefix_of).collect();
     prefixes.extend(empty);
     let mut by: BTreeMap<u32, Vec<Entry>> = prefixes.iter().map(|p| (*p, vec![])).collect();
@@ -426,19 +443,93 @@ pub(super) fn fixture_records(
         })
         .collect();
     let up = upper(&tops, &[]);
-    let copy = MemCopy {
+    MemCopy {
         buckets: MemBuckets(by.into_iter().filter(|(_, v)| !v.is_empty()).collect()),
         refs: mem_refs(&up),
         base: base.number,
         block: (base.number, base.hash),
+    }
+}
+
+#[test]
+fn a_block_that_changes_nothing_gets_its_parents_version_even_once_that_is_final() {
+    let dir = std::env::temp_dir().join(format!("state1-same-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let keys = keys_under(&keccak256(b"same"), 23, 5, 1);
+    let accounts: State = keys
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (*k, account(i as u64)))
+        .collect();
+    let changes: Vec<Changes> = vec![vec![(keys[0], Some(account(77)))], vec![], vec![]];
+    let roots = fixture_roots(&accounts, &[], &changes);
+    assert_eq!(roots[0], roots[1]);
+    let header = |n: u64, parent: B256, root: B256| Header {
+        number: n,
+        hash: hash(n),
+        parent,
+        state_root: root,
+        slot: n,
     };
-    let mut out = Records::default();
-    let mut f = Follower::open(&dir, copy, &mut out).unwrap();
+    let base = header(
+        S,
+        B256::ZERO,
+        root_of(&accounts, &accounts.keys().map(prefix_of).collect()),
+    );
+    let blocks: Vec<(Header, Changes)> = (0..3)
+        .map(|i| {
+            let n = S + 1 + i as u64;
+            (header(n, hash(n - 1), roots[i]), changes[i].clone())
+        })
+        .collect();
+    let entries: Vec<Entry> = accounts.clone().into_iter().collect();
+    let synthetic = testkit::mainnet(CHAIN, S, hash(S), &entries, &[], &[]);
+    assert_eq!(synthetic.root, base.state_root);
+    let mut out = Records(synthetic.records.into_iter().collect());
+    let mut f = Follower::open(&dir, fixture_copy(&base, &accounts, &[]), &mut out).unwrap();
+    // The first block alone, then finalized; then the two that change nothing, the last
+    // finalized too: every version of the one root has the same bytes (`Records` asserts).
     let mut src = Fixed {
-        base: base.clone(),
-        blocks,
+        base,
+        blocks: blocks[..1].to_vec(),
+        finalized: S,
     };
     while f.step(&mut src, &mut out).unwrap() {}
+    src.finalized = S + 1;
+    while f.step(&mut src, &mut out).unwrap() {}
+    assert_eq!(f.copy.block().0, S + 1);
+    src.blocks = blocks;
+    src.finalized = S + 2;
+    while f.step(&mut src, &mut out).unwrap() {}
+    assert_eq!(f.tip().0, S + 3);
+    check_root(&out, roots[2], &keys, &fixture_state(&accounts, &changes));
     let _ = std::fs::remove_dir_all(&dir);
-    out.0
+}
+
+/// The state after every change in turn.
+fn fixture_state(base: &State, changes: &[Changes]) -> State {
+    let mut s = base.clone();
+    for c in changes {
+        for (k, a) in c {
+            match a {
+                Some(a) => s.insert(*k, a.clone()),
+                None => s.remove(k),
+            };
+        }
+    }
+    s
+}
+
+/// Every key read at the version of `root`.
+fn check_root(out: &Records, root: B256, keys: &[B256], state: &State) {
+    let mut fetch = |id: B256| {
+        out.0
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| anyhow!("no record {id}"))
+    };
+    let v = OpenVersion::open(CHAIN, root, &mut fetch).unwrap();
+    for k in keys {
+        assert_eq!(v.account(k, &mut fetch).unwrap().as_ref(), state.get(k));
+    }
 }

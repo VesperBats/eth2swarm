@@ -722,8 +722,15 @@ export class Chain {
   }
 
   async #balance(state, address) {
+    // The base read starts beside the version read, so a page without versions waits for
+    // neither the ready records' misses nor the head.
+    const base = this.#baseBalance(state, address);
+    base.catch(() => {});
     const v = await this.#versionBalance(state, address);
-    if (v) return v;
+    return v ?? base;
+  }
+
+  async #baseBalance(state, address) {
     // The origin record names the block at once (state1.mjs, `origin()`): its header is read
     // while the rest of the base opens. The header goes in as the reader returned it.
     const base = state.origin ? await state.origin() : await state.base();
@@ -735,18 +742,19 @@ export class Chain {
   }
 
   // The account at the newest block with a stored version, or null: no head publisher, no
-  // ready record within 8 slots of the head, or a version, a record or a header not there
-  // (the base is read then). A record that does not verify is thrown, as for the base.
+  // ready record within 8 slots of the head, a head, ready record or header that cannot be
+  // read, or a version or record not there (the base is read then). A version's record
+  // that does not verify is thrown, as for the base.
   async #versionBalance(state, address) {
     if (!this.headReader || typeof state.ready !== 'function') return null;
+    let header, n, finalized;
     try {
       const top = await this.#optimistic();
       if (!top || top.blockNumber === null) return null;
       const ready = await state.ready(top.signatureSlot);
       if (!ready) return null;
-      const n = Math.min(ready.block, top.blockNumber);
-      const finalized = await this.#use(({ head }) => head.trusted.number);
-      let header;
+      n = Math.min(ready.block, top.blockNumber);
+      finalized = await this.#use(({ head }) => head.trusted.number);
       if (n <= finalized) {
         header = await this.#header(n);
       } else {
@@ -754,6 +762,13 @@ export class Chain {
         header = headers.find((x) => x.number === n);
         if (!header) return null;
       }
+    } catch (e) {
+      // The head, a ready record or a header that cannot be read: the base, which never
+      // needed them. A replaced light client is handed on.
+      if (e?.name === 'Replaced' || this.disposed) throw e;
+      return null;
+    }
+    try {
       const r = await state.accountAt(address, header);
       return { block: r.block, blockHash: r.blockHash, head: n > finalized, account: r.account && { nonce: r.account.nonce, balance: r.account.balance, contract: r.account.codeHash !== EMPTY_CODE } };
     } catch (e) {

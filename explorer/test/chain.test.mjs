@@ -797,6 +797,15 @@ test('balance: at the newest block with a stored version, finalized or from the 
   // A ready record above the head (the head publisher behind): the head's block.
   ready = { slot: 897, block: 110, blockHash: hash(110), stateRoot: hash(0) };
   assert.equal((await c.balance(addr(7))).block, 103);
+  // A head walk that fails, or a ready record that does not decode: the base, as without
+  // a follower.
+  ready = { slot: 897, block: 102, blockHash: hash(102), stateRoot: hash(0) };
+  const tips = r.Blocks1.prototype.tips;
+  r.Blocks1.prototype.tips = async () => { throw Object.assign(new Error('a tip that does not verify'), { name: 'VerifyError' }); };
+  assert.equal((await c.balance(addr(7))).block, 90);
+  r.Blocks1.prototype.tips = tips;
+  r.State1.prototype.ready = async () => { throw new Error('not a ready record'); };
+  assert.equal((await c.balance(addr(7))).block, 90);
 });
 
 test('an address row reads its block\'s receipts only when its roles need them', async () => {

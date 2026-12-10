@@ -264,16 +264,22 @@ export class State1 {
    * a version is read only from a header the caller verified (`accountAt`).
    */
   async ready(slot, back = 8) {
-    for (let s = slot; s >= Math.max(0, slot - back); s--) {
+    // Every slot at once: on a node without them, misses take a while each.
+    const slots = [];
+    for (let s = slot; s >= Math.max(0, slot - back); s--) slots.push(s);
+    const reads = slots.map((s) => {
       const id = hex(this.e2s._call([], () => this.#x().s1v_ready_id(BigInt(this.chainId), BigInt(s))));
-      let payload;
-      try {
-        payload = await readSoc(this.e2s, this.src, bytes(id, 32), this.owner, `state1 ready record of slot ${s}`);
-      } catch (e) {
-        if (e instanceof Missing) continue;
+      const p = readSoc(this.e2s, this.src, bytes(id, 32), this.owner, `state1 ready record of slot ${s}`).catch((e) => {
+        if (e instanceof Missing) return null;
         throw e;
-      }
-      return { slot: s, ...this.#json([payload], (p, n) => this.#x().s1v_ready(p, n)) };
+      });
+      p.catch(() => {});
+      return p;
+    });
+    // The newest slot that has one; an error of a newer slot than that is thrown.
+    for (const [i, s] of slots.entries()) {
+      const payload = await reads[i];
+      if (payload) return { slot: s, ...this.#json([payload], (p, n) => this.#x().s1v_ready(p, n)) };
     }
     return null;
   }
@@ -294,7 +300,13 @@ export class State1 {
       throw new TypeError('accountAt() needs a verified header');
     }
     const key = this.key(address);
-    const h = u32(this.e2s._call([bytes(header.rlp), key], (r, rn, k) => this.#x().s1v_read(BigInt(this.chainId), r, rn, k)));
+    const rlp = bytes(header.rlp);
+    // The block's hash from the bytes the state root comes from, never from the object.
+    const blockHash = hex(this.e2s.keccak256(rlp));
+    if (header.hash !== undefined && header.hash.toLowerCase() !== blockHash) {
+      throw new TypeError(`accountAt(): the header's hash is not its RLP's (${blockHash})`);
+    }
+    const h = u32(this.e2s._call([rlp, key], (r, rn, k) => this.#x().s1v_read(BigInt(this.chainId), BigInt(header.number), r, rn, k)));
     try {
       let waved = false;
       const a = await this.#drive(h, (_, get) => {
@@ -307,7 +319,7 @@ export class State1 {
       });
       return {
         block: header.number,
-        blockHash: header.hash,
+        blockHash,
         account: a && {
           nonce: BigInt(a.nonce),
           balance: BigInt(a.balance),

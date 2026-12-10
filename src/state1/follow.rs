@@ -142,6 +142,10 @@ pub struct FollowState {
     pub versions: BTreeMap<(u64, B256), Vec<u8>>,
     /// The last slot a ready record was written for, and its bytes.
     pub ready: Option<(u64, Vec<u8>)>,
+    /// The newest finalized block's version, by state root: a head block on top of it
+    /// that changes nothing has the same root, and gets these bytes.
+    #[serde(default)]
+    pub finalized_version: Option<(B256, Vec<u8>)>,
 }
 
 /// A map with tuple keys as a JSON list of pairs.
@@ -389,7 +393,14 @@ impl<C: WorkCopy> Follower<C> {
             .versions
             .iter()
             .find(|((_, root), _)| *root == h.state_root)
-            .map(|(_, b)| b.clone());
+            .map(|(_, b)| b.clone())
+            .or_else(|| {
+                self.state
+                    .finalized_version
+                    .as_ref()
+                    .filter(|(root, _)| *root == h.state_root)
+                    .map(|(_, b)| b.clone())
+            });
         let bytes = match kept {
             Some(b) => b,
             None => match self.version_bytes(n)? {
@@ -537,6 +548,9 @@ impl<C: WorkCopy> Follower<C> {
                 .any(|(tl, tlast)| tl > l && *tlast >= *last && *tlast - (1u64 << tl) < *last)
         });
         self.state.merged = n;
+        if let Some(((_, root), b)) = self.state.versions.iter().find(|((b, _), _)| *b == n) {
+            self.state.finalized_version = Some((*root, b.clone()));
+        }
         self.state.versions.retain(|(b, _), _| *b > n);
         self.save()?;
         // The halves merged into a slice above.
