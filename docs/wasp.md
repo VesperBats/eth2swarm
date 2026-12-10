@@ -61,7 +61,7 @@ chunks and files they point to are unsigned.
 | `GET`, `HEAD /bytes/{reference}` | partly | the whole file, no `Range` |
 | `GET /stamps`, `/stamps/{id}`, `/stamps/{id}/buckets` | yes | |
 | `POST /stamps/{amount}/{depth}?label=` | yes | free; `immutable` header (default true) |
-| `GET /chainstate`, `/wallet`, `/health`, `/readiness`, `/node`, `/status` | yes | fixed values; `/wallet` reports `--chain-id` |
+| `GET /chainstate`, `/wallet`, `/health`, `/readiness`, `/node`, `/status` | yes | fixed values; `/wallet` reports `--chain-id`, `/readiness` is `503` during a stop |
 
 Anything else answers `404 {"code":404,"message":"Not Found"}` and logs a warning
 (`not served by wasp: …`), so a client that needs more shows up in the log. Not served: `bzz`
@@ -114,7 +114,7 @@ store. The disk holds the chunks plus 78 bytes each (42 of index, 36 of record h
   reach the disk: a process crash loses nothing that was answered, a power loss may lose the
   last writes. A torn entry at the end of an index is ignored and cut off by the next write.
 - The bucket counts live in memory and are saved on Ctrl-C or SIGTERM. From the signal on,
-  writes get `503`; the counts are saved once the writes still running have ended (at most a
+  writes and `/readiness` get `503`; the counts are saved once the writes still running have ended (at most a
   minute after the signal; past that, or at a second signal, Wasp exits with status 1 without
   saving them). Reads are not waited for: they end with the process. After a crash, a kill or such a stop,
   the next start counts them again from the indexes (it reads all of them once, and logs that

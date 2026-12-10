@@ -529,7 +529,9 @@ async fn stop_saves_counts_without_waiting_for_reads() {
         match bee.default_batch("t").await {
             Ok(b) => break b,
             Err(e) => {
-                assert!(!server.is_finished(), "wasp did not start");
+                if server.is_finished() {
+                    panic!("wasp did not start: {:?}", server.await);
+                }
                 assert!(started.elapsed() < Duration::from_secs(30), "{e:#}");
                 tokio::time::sleep(Duration::from_millis(50)).await
             }

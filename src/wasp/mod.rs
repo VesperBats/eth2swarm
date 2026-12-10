@@ -227,8 +227,10 @@ struct App {
     chaos: Chaos,
     chain_id: u64,
     max_body: usize,
-    /// Write requests in flight, and writes running on blocking threads (which go on when their
-    /// client goes away): the stop waits for these before saving the counts.
+    /// Writes from their stamping on (`Writing::start`, after the request body is read),
+    /// including those still running on blocking threads after their client left: the stop
+    /// waits for these before saving the counts. Nothing may change the store or the batches
+    /// before `Writing::start`.
     writes: Arc<AtomicU64>,
     /// What a write must send as `Authorization`, `Bearer <token>`.
     write_token: Option<String>,
@@ -766,7 +768,8 @@ async fn health() -> Json<Value> {
     Json(json!({"status": "ok", "version": BEE_VERSION, "apiVersion": API_VERSION}))
 }
 
-/// Not ready once a stop has begun, so that writers go elsewhere.
+/// Not ready once a stop has begun, on either listener: writes are refused, and reads end
+/// with the process moments later.
 async fn readiness(State(app): State<Shared>) -> Response {
     if app.stopping.load(Ordering::SeqCst) {
         return stopping().into_response();
