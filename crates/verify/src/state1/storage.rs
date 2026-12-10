@@ -518,7 +518,15 @@ impl StorageBucket {
             "state1: storage bucket prefix {prefix} at {b} bits"
         );
         let body = match r.u8()? {
-            0 => SBody::Slots(slots(&mut r, |k| bucket_of(k, b) == prefix)?),
+            0 => {
+                let sl = slots(&mut r, |k| bucket_of(k, b) == prefix)?;
+                ensure!(
+                    storage_bucket_fits(&sl),
+                    "state1: a storage bucket of {} bytes of slots, over {MAX_BUCKET_ENTRIES}",
+                    slot_entries_len(&sl)
+                );
+                SBody::Slots(sl)
+            }
             1 => {
                 let tops = 1usize << (4 * top_depth(b) - b as usize);
                 let nodes: Vec<Vec<u8>> = (0..tops)
@@ -783,7 +791,10 @@ pub enum ContractChange {
     /// Form 1: large, cut at `b` bits, with the chunk count of each of its own sections 0
     /// to `D`; `complete` in the slice of a re-cut, whose sections then hold the whole trie.
     Large { b: u8, complete: bool, m: Vec<u32> },
-    /// Form 2: every slot at the slice's last block.
+    /// Form 2: every slot at the slice's last block. With no slot, the contract lost all its
+    /// storage while the account lives on: a large contract re-cut to small writes this; a
+    /// small one may also write form 0 deleting each slot, and which of the two the writer
+    /// picks is the spec's form-0-or-2 rule, not this codec's.
     SmallComplete(Vec<Slot>),
     /// Form 3: the account was removed, and its storage with it.
     Gone,
@@ -1878,6 +1889,19 @@ mod tests {
         // One byte more is refused in both, so a writer splits it in both.
         let over = full(U256::from(1u64) << 160);
         assert!(!storage_bucket_fits(&over));
+        // A base record of 4,084 bytes of slots is exactly MAX_RECORD long, and still refused.
+        let mut long = base.clone();
+        let at = long.len() - 20;
+        long.insert(at, 1);
+        let at = long.len() - 22;
+        long[at] = 21;
+        assert_eq!(long.len(), MAX_RECORD);
+        let err = StorageBucket::decode(&long, 0).unwrap_err().to_string();
+        assert!(err.contains("4084 bytes of slots"), "{err}");
+        assert_eq!(
+            StorageBucket::decode(&base, 0).unwrap().body,
+            SBody::Slots(full(U256::from(1u64) << 152))
+        );
         assert!(
             StorageBucket {
                 prefix: 0,
