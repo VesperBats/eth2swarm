@@ -381,13 +381,13 @@ pub fn top_depth(b: u8) -> usize {
     (b as usize).div_ceil(4)
 }
 
-/// The first `bits` bits of `key`, as a number.
-pub fn key_prefix(key: &B256, bits: u32) -> u32 {
-    assert!(bits <= 32, "a prefix of {bits} bits");
+/// The first `bits` bits of `key` (at most 32), as a number.
+pub fn key_prefix(key: &B256, bits: u32) -> Result<u32> {
+    ensure!(bits <= 32, "state1: a prefix of {bits} bits");
     if bits == 0 {
-        return 0;
+        return Ok(0);
     }
-    u32::from_be_bytes(key[..4].try_into().expect("4 bytes")) >> (32 - bits)
+    Ok(u32::from_be_bytes(key[..4].try_into()?) >> (32 - bits))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -476,7 +476,9 @@ impl StorageBucket {
             "state1: storage bucket prefix {prefix} at {b} bits"
         );
         let body = match r.u8()? {
-            0 => SBody::Slots(slots(&mut r, |k| key_prefix(k, b as u32) == prefix)?),
+            0 => SBody::Slots(slots(&mut r, |k| {
+                key_prefix(k, b as u32).is_ok_and(|p| p == prefix)
+            })?),
             1 => {
                 let tops = 1usize << (4 * top_depth(b) - b as usize);
                 let nodes: Vec<Vec<u8>> = (0..tops)
@@ -784,6 +786,10 @@ fn put_inline(
     put_changes(buf, slots, true)?;
     buf.extend(u16::try_from(children.len())?.to_be_bytes());
     for c in children {
+        // The decoder reads the references in nibble order: so must they be written.
+        for w in c.children.windows(2) {
+            ensure!(w[0].0 < w[1].0, "state1: changed children out of order");
+        }
         let mut mask = 0u16;
         for (n, _) in &c.children {
             ensure!(*n < 16, "state1: child nibble {n}");
@@ -1053,6 +1059,12 @@ pub fn storage_bucket_group_bytes(g: &StorageBucketGroup) -> Result<Vec<u8>> {
 /// The kind-44 record of the chunk `of` names, from its groups' bytes in group order,
 /// decoded back before it is returned.
 pub fn storage_chunk_record(of: ChunkOf, groups: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let rec = chunk_bytes(of, groups)?;
+    StorageChunk::decode(&rec, of)?;
+    Ok(rec)
+}
+
+fn chunk_bytes(of: ChunkOf, groups: &[Vec<u8>]) -> Result<Vec<u8>> {
     let mut buf = header(KIND_STORAGE_SLICE);
     buf.push(match of {
         ChunkOf::Section7 { .. } => 0,
@@ -1061,9 +1073,7 @@ pub fn storage_chunk_record(of: ChunkOf, groups: &[Vec<u8>]) -> Result<Vec<u8>> 
     for g in groups {
         buf.extend(g);
     }
-    let rec = finish(buf)?;
-    StorageChunk::decode(&rec, of)?;
-    Ok(rec)
+    finish(buf)
 }
 
 /// The size of a kind-44 chunk record holding groups of these sizes: the header and the
@@ -1086,7 +1096,7 @@ impl StorageChunk {
                 .collect::<Result<Vec<_>>>()?,
             Self::Hashes(g) => g.iter().map(hash_group_bytes).collect::<Result<Vec<_>>>()?,
         };
-        let rec = storage_chunk_record(of, &groups)?;
+        let rec = chunk_bytes(of, &groups)?;
         ensure!(
             Self::decode(&rec, of)? == *self,
             "state1: a storage chunk that is not the one `of` names"
@@ -1150,11 +1160,11 @@ impl StorageChunk {
                     let entry = match r.u8()? {
                         0 => StorageBucketEntry::Diff(changes(
                             &mut r,
-                            |k| key_prefix(k, b as u32) == prefix,
+                            |k| key_prefix(k, b as u32).is_ok_and(|p| p == prefix),
                             false,
                         )?),
                         2 => StorageBucketEntry::Complete(slots(&mut r, |k| {
-                            key_prefix(k, b as u32) == prefix
+                            key_prefix(k, b as u32).is_ok_and(|p| p == prefix)
                         })?),
                         1 => {
                             let mut nodes = Vec::with_capacity(tops);
@@ -1167,6 +1177,11 @@ impl StorageChunk {
                                 );
                                 nodes.push((node, mask));
                             }
+                            // An empty bucket is form 2 with no slot: one encoding.
+                            ensure!(
+                                nodes.iter().any(|(n, _)| !n.is_empty()),
+                                "state1: a split storage bucket with no node"
+                            );
                             StorageBucketEntry::Nodes(nodes)
                         }
                         f => bail!("state1: storage bucket form {f} in a slice"),
@@ -1218,7 +1233,10 @@ pub fn section7_below_record(body: &Section7Body, place: Place) -> Result<Vec<u8
         }
     }
     let rec = finish(buf)?;
-    decode_section7_below(&rec, place)?;
+    ensure!(
+        decode_section7_below(&rec, place)? == *body,
+        "state1: a section-7 record that does not read back"
+    );
     Ok(rec)
 }
 
@@ -1417,7 +1435,7 @@ mod tests {
         // mainnet buckets, and below different paths.
         let first = Place::Bucket {
             cut: Cut::Mainnet,
-            prefix: super::key_prefix(&B256::repeat_byte(1), 23),
+            prefix: super::key_prefix(&B256::repeat_byte(1), 23).unwrap(),
         };
         assert!(Companion::decode(&rec, first).is_err());
         let below = Place::Below {
@@ -1621,8 +1639,9 @@ mod tests {
         assert_eq!(top_depth(1), 1);
         assert_eq!(top_depth(4), 1);
         assert_eq!(top_depth(28), 7);
-        assert_eq!(key_prefix(&key(&[0xb, 0x4], 0), 6), q);
-        assert_eq!(key_prefix(&key(&[0xb, 0x4], 0), 0), 0);
+        assert_eq!(key_prefix(&key(&[0xb, 0x4], 0), 6).unwrap(), q);
+        assert_eq!(key_prefix(&key(&[0xb, 0x4], 0), 0).unwrap(), 0);
+        assert!(key_prefix(&B256::ZERO, 33).is_err());
     }
 
     #[test]
@@ -1994,6 +2013,31 @@ mod tests {
             assert!(chunk.encode(of).is_err(), "{bad:?}");
         }
 
+        // References in another order than their nibbles', or a nibble twice.
+        for kids in [
+            vec![(5, B256::repeat_byte(1)), (4, B256::repeat_byte(2))],
+            vec![(4, B256::repeat_byte(1)), (4, B256::repeat_byte(2))],
+        ] {
+            let swapped = Section7Body::List(vec![(
+                a,
+                ContractChange::LargeInline {
+                    b: 6,
+                    slots: vec![],
+                    children: vec![ChildChange {
+                        depth: 1,
+                        position: 0,
+                        children: kids,
+                    }],
+                },
+            )]);
+            let place = Place::Below {
+                cut: Cut::Mainnet,
+                prefix: 1,
+                path: &[0, 0, 0, 0, 0, 2],
+            };
+            assert!(section7_below_record(&swapped, place).is_err());
+        }
+
         // Below a split group: part 2 a list, part 3 a split, each with its path.
         let below = Section7Body::List(vec![(a, ContractChange::Gone)]);
         let at = |path| Place::Below {
@@ -2073,6 +2117,11 @@ mod tests {
         let rec = buckets.encode(of).unwrap();
         assert_eq!(rec[5], 1, "part 1");
         assert_eq!(StorageChunk::decode(&rec, of).unwrap(), buckets);
+        let all_empty = StorageChunk::Buckets(vec![StorageBucketGroup {
+            prefix: 0,
+            entry: StorageBucketEntry::Nodes(vec![(vec![], 0); 4]),
+        }]);
+        assert!(all_empty.encode(of).is_err(), "an empty bucket is form 2");
         let empty_with_children = StorageChunk::Buckets(vec![StorageBucketGroup {
             prefix: 0,
             entry: StorageBucketEntry::Nodes(vec![
