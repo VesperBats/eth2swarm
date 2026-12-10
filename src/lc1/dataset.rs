@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::postage::HeadProofs;
 use super::publish::{self, Publisher};
 use super::record::{Kind, identifier};
-use super::source::BeaconApi;
+use super::source::{BeaconApi, ChainSpec};
 use crate::follow::{Block, BoxFuture, Dataset, NotPutBack, OpenDataset, Prepared};
 use crate::sink::{Object, Sink};
 use crate::swarm::bee::Bee;
@@ -227,21 +227,7 @@ impl Lc1 {
                 .find(|p| p.kind == Kind::Postage && !p.short)
                 .map(|p| p.key)
         {
-            let made = tokio::time::timeout(FILL_WAIT, fill_record(bee, batches))
-                .await
-                .unwrap_or_else(|_| {
-                    Err(anyhow::anyhow!("--bee did not answer within {FILL_WAIT:?}"))
-                })
-                .and_then(|fill| {
-                    publish::Publication::new(
-                        self.publisher.spec(),
-                        Kind::Fill,
-                        h,
-                        slot,
-                        &fill.encode()?,
-                    )
-                });
-            match made {
+            match fill_publication(self.publisher.spec(), bee, batches, h, slot, FILL_WAIT).await {
                 Ok(p) => publications.push(p),
                 Err(e) => tracing::warn!("lc1: no fill record for postage:{h}: {e:#}"),
             }
@@ -278,9 +264,24 @@ impl Lc1 {
 /// records, which the log says once an interval.
 const FILL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The fill record `fill:<h>` for the step at `slot`, from `bee` within `wait`.
+async fn fill_publication(
+    spec: &ChainSpec,
+    bee: &Bee,
+    batches: &[B256],
+    h: u64,
+    slot: u64,
+    wait: std::time::Duration,
+) -> Result<publish::Publication> {
+    let fill = tokio::time::timeout(wait, fill_record(bee, batches))
+        .await
+        .map_err(|_| anyhow::anyhow!("--bee did not answer within {wait:?}"))??;
+    publish::Publication::new(spec, Kind::Fill, h, slot, &fill.encode()?)
+}
+
 /// How full each of `batches` is, as `bee` reports it now (docs/lc1-postage.md, *Fill
 /// records*). A batch the node does not list, or lists with figures the record cannot
-/// hold, is left out and logged.
+/// hold, is left out and logged. None of them: an error, and no record that says nothing.
 async fn fill_record(bee: &Bee, batches: &[B256]) -> Result<Fill> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let stamps = bee
@@ -311,6 +312,10 @@ async fn fill_record(bee: &Bee, batches: &[B256]) -> Result<Fill> {
             Err(e) => tracing::warn!("lc1: batch {id} left out of the fill record: {e:#}"),
         }
     }
+    ensure!(
+        !out.is_empty(),
+        "the Bee node lists none of the --lc1-postage batches (is --bee the node that owns them?)"
+    );
     Ok(Fill {
         at: now,
         batches: out,
@@ -532,6 +537,41 @@ mod tests {
             ]
         );
         assert_eq!(Fill::decode(&fill.encode().unwrap()).unwrap(), fill);
+
+        // None of the batches on the node: no record.
+        let none = fill_record(&bee, &[B256::repeat_byte(0x11)]).await;
+        assert!(none.unwrap_err().to_string().contains("lists none"));
+
+        // The publication: kind, key, identifier and the object inline.
+        let spec = crate::lc1::read::tests::mainnet();
+        let p = fill_publication(&spec, &bee, &ids, 45 * 7, 9_000_000, FILL_WAIT)
+            .await
+            .unwrap();
+        assert_eq!((p.kind, p.key, p.short), (Kind::Fill, 315, false));
+        assert_eq!(p.identifier, identifier(spec.chain_id, Kind::Fill, 315));
+        assert!(p.files.is_empty());
+        assert_eq!(p.label, "fill:315");
+    }
+
+    #[tokio::test]
+    async fn fill_publication_gives_up_on_a_silent_node() {
+        let app = axum::Router::new().route(
+            "/stamps",
+            axum::routing::get(|| async {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                "late"
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let bee = Bee::new(url.parse().unwrap()).unwrap();
+        let spec = crate::lc1::read::tests::mainnet();
+        let wait = std::time::Duration::from_millis(200);
+        let e = fill_publication(&spec, &bee, &[B256::repeat_byte(1)], 45, 1, wait)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("did not answer"), "{e:#}");
     }
 
     /// The chunk of record `kind:p` of `owner`, as any content: its address is what counts.

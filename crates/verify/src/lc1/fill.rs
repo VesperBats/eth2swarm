@@ -31,6 +31,8 @@ pub struct BatchFill {
     pub id: B256,
     pub depth: u8,
     pub bucket_depth: u8,
+    /// Bee's `immutableFlag`, false where it sends none. For reference only: the explorer
+    /// takes mutability from the chain.
     pub immutable: bool,
     /// Chunks in the fullest bucket.
     pub utilization: u32,

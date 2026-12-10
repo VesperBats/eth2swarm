@@ -405,7 +405,7 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    fn mainnet() -> ChainSpec {
+    pub(crate) fn mainnet() -> ChainSpec {
         let config: Value = serde_json::from_slice(&testdata("spec-mainnet.json")).unwrap();
         let genesis = serde_json::json!({
             "genesis_time": "1606824023",

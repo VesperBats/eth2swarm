@@ -716,9 +716,9 @@ function fillLines(rows) {
   // An expired batch takes nothing any more: named apart above the table, not here.
   const full = rows.map((r) => ({ r, b: fillOf(r.id) })).filter(({ r, b }) => b && r.status !== 'expired' && fillStatus(b) !== 'room');
   const listed = (list) => list.map(({ r, b }) => `${r.dataset} (fullest bucket ${b.utilization} of ${b.capacity})`).join(', ');
-  // Mutable or not as the chain says it (the row's, as the Depth column), the record's flag
-  // only where the chain's is not known.
-  const immutable = ({ r, b }) => (r.exists ? r.immutable : b.immutable);
+  // Mutable or not as the chain says it (the row's, as the Depth column): a row here is
+  // never expired, so the chain holds it.
+  const immutable = ({ r }) => r.immutable;
   const stopped = full.filter(({ b }) => fillStatus(b) === 'full');
   const nearly = full.filter(({ b }) => fillStatus(b) === 'nearly');
   const grow = 'the owner can grow the batch (a dilute: twice the room, half the time left) or name a new one. A top-up adds time, not room.';
