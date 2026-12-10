@@ -62,9 +62,10 @@ The records of a version, their identifiers and the reader are in
 slices later, the follower keeping its own storage tries. Where this differs from *Design*
 below, this section holds:
 
-- **Record kinds.** `VersionRecord` is kind 34 and `SliceRecord` kind 35: the 28 and 29 the
-  design named were blocks1's already (`HeaderRecord` and `TipRecord` with codecs). The
-  record below the cut of a slice is a kind of its own, 36. `ReadyRecord` keeps 30.
+- **Record kinds.** `VersionRecord` is kind 35 and `SliceRecord` kind 36: the 28 and 29 the
+  design named were blocks1's already (`HeaderRecord` and `TipRecord` with codecs), 31 is
+  lc1's postage record, 32 and 33 are logs1's, and 34 is lc1's fill record. The record
+  below the cut of a slice is a kind of its own, 37. `ReadyRecord` keeps 30.
 - **Slices are aligned to absolute block numbers** (as state-on-swarm.md has it), not to
   `S`: a level-`k` slice holds the `2^k` blocks that end at a multiple of `2^k`. The cover
   of `(S, N]` is any tiling of it by such slices, newest first, the oldest starting at
@@ -77,7 +78,7 @@ below, this section holds:
   and the section's number of groups, zero for a section the cut does not have: the flat cut
   has section 0 only, in one chunk). 61 bytes an entry. A reader refuses a cover that does
   not tile `(S, M]`.
-- **`SliceRecord` (kind 35)**: the 5-byte header, then the chunk's groups in ascending
+- **`SliceRecord` (kind 36)**: the 5-byte header, then the chunk's groups in ascending
   group key, nothing else. A reader computes the chunk from `m` and refuses a group outside
   it. Group keys are those of the design: the 23-bit bucket prefix in section 0 (0 in the
   flat cut), the parent's `4(t − 1)`-bit position in section `t`. Every chunk of `m` is
@@ -101,7 +102,7 @@ below, this section holds:
     from its accounts at that block alone.
 - **Below the cut** (this settles the design's open question on removals and new extension
   nodes): a slice does not write changed references below the cut but whole nodes, as the
-  base's split buckets do. Kind 36, found at
+  base's split buckets do. Kind 37, found at
   `keccak256("eth:<chain>:state1:slice:<k>:<h>:0:<i>:<P>")`, `i` the section-0 chunk
   naming the bucket: the nibble path `P` (u16 length, one nibble a byte), then form 0 (the
   accounts below `P` at the slice's last block, as the base's leaf-form `NodeRecord`, so the

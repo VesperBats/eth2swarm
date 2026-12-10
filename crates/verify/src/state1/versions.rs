@@ -13,12 +13,12 @@ use anyhow::{Result, bail, ensure};
 /// `ReadyRecord`: the newest block whose version is stored, written each slot.
 pub const KIND_READY: u8 = 30;
 /// `VersionRecord`, found by the state root. (state1-versions.md named it 28, which blocks1
-/// had already taken.)
-pub const KIND_VERSION: u8 = 34;
+/// had already taken; 34 is lc1's fill record.)
+pub const KIND_VERSION: u8 = 35;
 /// A chunk of one section of a slice.
-pub const KIND_SLICE: u8 = 35;
-/// A record below the cut of a slice: a node, or the accounts below a path.
-pub const KIND_SLICE_NODE: u8 = 36;
+pub const KIND_SLICE: u8 = 36;
+/// A record below the cut of a slice (kind 37): a node, or the accounts below a path.
+pub const KIND_SLICE_NODE: u8 = 37;
 
 /// The most entries a cover has.
 pub const MAX_COVER: usize = 64;
@@ -512,7 +512,7 @@ pub enum SliceNodeBody {
     Node(Vec<u8>, u16),
 }
 
-/// A record below the cut of a slice (kind 36). Its leaf form is laid out as the base's
+/// A record below the cut of a slice (kind 37). Its leaf form is laid out as the base's
 /// `NodeRecord`, so the same accounts fit both or neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SliceNode {
