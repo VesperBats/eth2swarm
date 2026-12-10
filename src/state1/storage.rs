@@ -1,0 +1,845 @@
+//! The follower's storage tries (owner's decision, 2026-12-10: the follower keeps them, in
+//! redb): every contract's slots, and for a large contract the trie's subtrees cached at
+//! every depth down to one chosen for its size, so a block that changes a few of its slots
+//! costs a few small range reads, never a pass over millions of slots.
+//!
+//! A subtree is cached as what it is at its depth ([`Sub`]): a leaf, an extension above a
+//! branch, or a branch. This is a function of the slots under its prefix alone, so sixteen
+//! of them make their parent's, and the root follows from depth 1. A contract of at most
+//! [`SMALL`] slots caches nothing: its root is rebuilt from its slots.
+//!
+//! Changes are made in [`Layer`]s: what a block changed, over the database and any layers
+//! below (the blocks after the last one committed). A layer is committed to the database in
+//! one transaction with its block number, so a stop leaves the database at one block, and
+//! a run resumes from it.
+
+use alloy::primitives::{B256, keccak256};
+use anyhow::{Context, Result, bail, ensure};
+use ethswarm_verify::state1::account::EMPTY_ROOT;
+use ethswarm_verify::state1::rlp;
+use ethswarm_verify::state1::trie::{NodeRef, branch_rlp, extension_rlp, leaf_rlp, nibbles};
+use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// Contracts of at most this many slots cache no subtree.
+pub const SMALL: u64 = 4096;
+/// The slots a cached subtree at the deepest depth holds, on average, at most.
+const PER_BUCKET: u64 = 1024;
+/// The deepest depth cached.
+const MAX_DEPTH: u8 = 7;
+
+/// Account key → id ‖ slot count ‖ depth.
+const CONTRACTS: TableDefinition<&[u8; 32], &[u8; 13]> = TableDefinition::new("contracts");
+/// Id ‖ slot key → value (big-endian, no leading zeros).
+const SLOTS: TableDefinition<&[u8; 36], &[u8]> = TableDefinition::new("slots");
+/// Id ‖ depth ‖ prefix → [`Sub`].
+const SUBS: TableDefinition<&[u8; 9], &[u8]> = TableDefinition::new("subs");
+/// `block`, `next_id`, and a job's own cursors.
+const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
+/// `block`: the hash of the block the database is at.
+const HASHES: TableDefinition<&str, &[u8; 32]> = TableDefinition::new("hashes");
+
+/// One contract's slot changes in a block: `wipe` when the account was deleted first (its
+/// slots are gone; the ones listed are its new ones).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContractChange {
+    pub wipe: bool,
+    /// Slot key (hashed) → new value, big-endian without leading zeros; `None`: zero.
+    pub slots: BTreeMap<B256, Option<Vec<u8>>>,
+}
+
+/// A block's storage changes, by account key.
+pub type Changes = BTreeMap<B256, ContractChange>;
+
+/// A contract with slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Contract {
+    pub id: u32,
+    pub count: u64,
+    /// The deepest depth of its cached subtrees; 0: none.
+    pub depth: u8,
+}
+
+impl Contract {
+    fn encode(&self) -> [u8; 13] {
+        let mut b = [0u8; 13];
+        b[..4].copy_from_slice(&self.id.to_be_bytes());
+        b[4..12].copy_from_slice(&self.count.to_be_bytes());
+        b[12] = self.depth;
+        b
+    }
+
+    fn decode(b: &[u8; 13]) -> Self {
+        Self {
+            id: u32::from_be_bytes(b[..4].try_into().expect("4")),
+            count: u64::from_be_bytes(b[4..12].try_into().expect("8")),
+            depth: b[12],
+        }
+    }
+}
+
+/// The depth a contract of `count` slots caches down to.
+pub fn depth_for(count: u64) -> u8 {
+    if count <= SMALL {
+        return 0;
+    }
+    let mut d = 1u8;
+    while d < MAX_DEPTH && count > PER_BUCKET << (4 * d) {
+        d += 1;
+    }
+    d
+}
+
+/// The trie below a prefix, as the node at the prefix's depth: what a parent needs of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sub {
+    /// One slot: the rest of its key's nibbles, and the leaf's value (RLP of the value).
+    Leaf(Vec<u8>, Vec<u8>),
+    /// An extension (a path of at least one nibble) above a branch.
+    Ext(Vec<u8>, NodeRef),
+    /// A branch, by its reference.
+    Branch(NodeRef),
+}
+
+impl Sub {
+    fn rlp(&self) -> Option<Vec<u8>> {
+        match self {
+            Sub::Leaf(p, v) => Some(leaf_rlp(p, v)),
+            Sub::Ext(p, c) => Some(extension_rlp(p, c)),
+            Sub::Branch(NodeRef::Inline(r)) => Some(r.clone()),
+            Sub::Branch(_) => None,
+        }
+    }
+
+    /// How its parent refers to it.
+    fn node_ref(&self) -> NodeRef {
+        match (self, self.rlp()) {
+            (Sub::Branch(r), _) => r.clone(),
+            (_, Some(rlp)) => NodeRef::of(&rlp),
+            _ => unreachable!("a leaf or extension has an RLP"),
+        }
+    }
+
+    /// The node one nibble higher, as the only child below it.
+    fn below(self, nib: u8) -> Sub {
+        match self {
+            Sub::Leaf(p, v) => Sub::Leaf([&[nib][..], &p].concat(), v),
+            Sub::Ext(p, c) => Sub::Ext([&[nib][..], &p].concat(), c),
+            Sub::Branch(r) => Sub::Ext(vec![nib], r),
+        }
+    }
+
+    /// The root hash of a trie whose node at depth 0 this is.
+    pub fn root(&self) -> B256 {
+        match (self, self.rlp()) {
+            (Sub::Branch(NodeRef::Hash(h)), _) => *h,
+            (_, Some(rlp)) => keccak256(rlp),
+            _ => unreachable!("a branch is a hash or inline"),
+        }
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let (tag, path, rest) = match self {
+            Sub::Leaf(p, v) => (0u8, p, v.clone()),
+            Sub::Ext(p, c) => (1, p, c.encode()),
+            Sub::Branch(c) => (2, &vec![], c.encode()),
+        };
+        let mut b = vec![tag, path.len() as u8];
+        b.extend_from_slice(path);
+        b.extend_from_slice(&rest);
+        b
+    }
+
+    fn decode(b: &[u8]) -> Result<Sub> {
+        ensure!(b.len() >= 2, "storage: a subtree of {} bytes", b.len());
+        let n = b[1] as usize;
+        ensure!(b.len() >= 2 + n, "storage: a short subtree");
+        let (path, rest) = (b[2..2 + n].to_vec(), &b[2 + n..]);
+        Ok(match b[0] {
+            0 => Sub::Leaf(path, rest.to_vec()),
+            1 => Sub::Ext(path, NodeRef::decode(rest)?),
+            2 => Sub::Branch(NodeRef::decode(rest)?),
+            t => bail!("storage: subtree tag {t}"),
+        })
+    }
+}
+
+/// The node at `depth` of `leaves` (nibbles, leaf value), sorted, all sharing their first
+/// `depth` nibbles.
+pub fn sub_of(leaves: &[([u8; 64], Vec<u8>)], depth: usize) -> Option<Sub> {
+    let (first, last) = (leaves.first()?, leaves.last()?);
+    if leaves.len() == 1 {
+        return Some(Sub::Leaf(first.0[depth..].to_vec(), first.1.clone()));
+    }
+    let common = (depth..64).take_while(|&i| first.0[i] == last.0[i]).count();
+    if common > 0 {
+        let child = sub_of(leaves, depth + common).expect("non-empty");
+        return Some(Sub::Ext(
+            first.0[depth..depth + common].to_vec(),
+            child.node_ref(),
+        ));
+    }
+    let mut children: [Option<Sub>; 16] = Default::default();
+    let mut start = 0;
+    while start < leaves.len() {
+        let nib = leaves[start].0[depth];
+        let end = start
+            + leaves[start..]
+                .iter()
+                .take_while(|e| e.0[depth] == nib)
+                .count();
+        children[nib as usize] = sub_of(&leaves[start..end], depth + 1);
+        start = end;
+    }
+    combine(children)
+}
+
+/// The node above sixteen children: none, the only one raised a nibble, or a branch.
+pub fn combine(children: [Option<Sub>; 16]) -> Option<Sub> {
+    let n = children.iter().filter(|c| c.is_some()).count();
+    match n {
+        0 => None,
+        1 => {
+            let (nib, c) = children
+                .into_iter()
+                .enumerate()
+                .find_map(|(i, c)| c.map(|c| (i, c)))
+                .expect("one");
+            Some(c.below(nib as u8))
+        }
+        _ => {
+            let refs: [NodeRef; 16] = std::array::from_fn(|i| {
+                children[i].as_ref().map(Sub::node_ref).unwrap_or_default()
+            });
+            Some(Sub::Branch(NodeRef::of(&branch_rlp(&refs))))
+        }
+    }
+}
+
+/// The root of a trie with this node at depth 0.
+pub fn root_of(sub: Option<&Sub>) -> B256 {
+    sub.map(Sub::root).unwrap_or(EMPTY_ROOT)
+}
+
+/// A slot's leaf: its key's nibbles and the RLP of its value.
+fn leaf(k: &B256, v: &[u8]) -> ([u8; 64], Vec<u8>) {
+    (nibbles(k), rlp::bytes(v))
+}
+
+fn slot_key(id: u32, k: &B256) -> [u8; 36] {
+    let mut b = [0u8; 36];
+    b[..4].copy_from_slice(&id.to_be_bytes());
+    b[4..].copy_from_slice(k.as_slice());
+    b
+}
+
+fn sub_key(id: u32, depth: u8, prefix: u32) -> [u8; 9] {
+    let mut b = [0u8; 9];
+    b[..4].copy_from_slice(&id.to_be_bytes());
+    b[4] = depth;
+    b[5..].copy_from_slice(&prefix.to_be_bytes());
+    b
+}
+
+/// The first `depth` nibbles of `k`.
+pub fn prefix_of(k: &B256, depth: u8) -> u32 {
+    if depth == 0 {
+        return 0;
+    }
+    u32::from_be_bytes(k[..4].try_into().expect("4")) >> (32 - 4 * depth as u32)
+}
+
+/// The keys under a prefix of `depth` nibbles: the lowest and the highest.
+fn prefix_range(prefix: u32, depth: u8) -> (B256, B256) {
+    let (mut lo, mut hi) = (B256::ZERO, B256::repeat_byte(0xff));
+    if depth > 0 {
+        let shift = 32 - 4 * depth as u32;
+        let top = prefix << shift;
+        let mask = if shift == 32 {
+            0
+        } else {
+            u32::MAX >> (4 * depth as u32)
+        };
+        lo[..4].copy_from_slice(&top.to_be_bytes());
+        hi[..4].copy_from_slice(&(top | mask).to_be_bytes());
+    }
+    (lo, hi)
+}
+
+/// What a block (or a run of the initial load) changes, over what is below it.
+#[derive(Debug, Clone, Default)]
+pub struct Layer {
+    pub contracts: BTreeMap<B256, Option<Contract>>,
+    pub slots: BTreeMap<(u32, B256), Option<Vec<u8>>>,
+    pub subs: BTreeMap<(u32, u8, u32), Option<Sub>>,
+    /// Ids given up (a wipe, or no slot left): their slots and subtrees are deleted at
+    /// commit.
+    pub freed: BTreeSet<u32>,
+    /// The next id after this layer's, if it gave out any.
+    pub next_id: Option<u32>,
+    /// Every changed contract's storage root.
+    pub roots: BTreeMap<B256, B256>,
+}
+
+/// The storage as of the database's block and the layers above it, oldest first.
+pub struct View<'a> {
+    db: &'a Store,
+    layers: Vec<&'a Layer>,
+}
+
+/// The database.
+pub struct Store {
+    db: Database,
+}
+
+impl Store {
+    /// Opens (or creates) the database in `path`, with a cache of `cache` bytes.
+    pub fn open(path: &Path, cache: usize) -> Result<Self> {
+        let db = Database::builder()
+            .set_cache_size(cache)
+            .create(path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        let w = db.begin_write()?;
+        {
+            w.open_table(CONTRACTS)?;
+            w.open_table(SLOTS)?;
+            w.open_table(SUBS)?;
+            w.open_table(META)?;
+            w.open_table(HASHES)?;
+        }
+        w.commit()?;
+        Ok(Self { db })
+    }
+
+    pub fn meta(&self, key: &str) -> Result<Option<u64>> {
+        let r = self.db.begin_read()?;
+        let t = r.open_table(META)?;
+        Ok(t.get(key)?.map(|v| v.value()))
+    }
+
+    /// The block the database is at.
+    pub fn block(&self) -> Result<Option<u64>> {
+        self.meta("block")
+    }
+
+    /// The block the database is at, with its hash.
+    pub fn at(&self) -> Result<Option<(u64, B256)>> {
+        let r = self.db.begin_read()?;
+        let n = r.open_table(META)?.get("block")?.map(|v| v.value());
+        let h = r
+            .open_table(HASHES)?
+            .get("block")?
+            .map(|v| B256::from(*v.value()));
+        Ok(n.zip(h))
+    }
+
+    /// Writes `layer` as block `number` (`hash`).
+    pub fn commit_block(&self, layer: &Layer, number: u64, hash: B256) -> Result<()> {
+        self.commit_with(layer, &[("block", number)], Some(hash))
+    }
+
+    pub fn view<'a>(&'a self, layers: &[&'a Layer]) -> View<'a> {
+        View {
+            db: self,
+            layers: layers.to_vec(),
+        }
+    }
+
+    /// Writes `layer` and the cursors in `meta`, in one transaction.
+    pub fn commit(&self, layer: &Layer, meta: &[(&str, u64)]) -> Result<()> {
+        self.commit_with(layer, meta, None)
+    }
+
+    pub fn commit_with(
+        &self,
+        layer: &Layer,
+        meta: &[(&str, u64)],
+        hash: Option<B256>,
+    ) -> Result<()> {
+        let w = self.db.begin_write()?;
+        {
+            let mut contracts = w.open_table(CONTRACTS)?;
+            for (k, c) in &layer.contracts {
+                match c {
+                    Some(c) => contracts.insert(&k.0, &c.encode())?,
+                    None => contracts.remove(&k.0)?,
+                };
+            }
+            let mut slots = w.open_table(SLOTS)?;
+            for ((id, k), v) in &layer.slots {
+                match v {
+                    Some(v) => slots.insert(&slot_key(*id, k), v.as_slice())?,
+                    None => slots.remove(&slot_key(*id, k))?,
+                };
+            }
+            let mut subs = w.open_table(SUBS)?;
+            for ((id, d, p), s) in &layer.subs {
+                match s {
+                    Some(s) => subs.insert(&sub_key(*id, *d, *p), s.encode().as_slice())?,
+                    None => subs.remove(&sub_key(*id, *d, *p))?,
+                };
+            }
+            for id in &layer.freed {
+                let lo = slot_key(*id, &B256::ZERO);
+                let hi = slot_key(*id, &B256::repeat_byte(0xff));
+                slots.retain_in::<&[u8; 36], _>(&lo..=&hi, |_, _| false)?;
+                let (lo, hi) = (sub_key(*id, 0, 0), sub_key(*id, 0xff, u32::MAX));
+                subs.retain_in::<&[u8; 9], _>(&lo..=&hi, |_, _| false)?;
+            }
+            let mut m = w.open_table(META)?;
+            if let Some(n) = layer.next_id {
+                m.insert("next_id", n as u64)?;
+            }
+            for (k, v) in meta {
+                m.insert(*k, *v)?;
+            }
+            if let Some(h) = hash {
+                w.open_table(HASHES)?.insert("block", &h.0)?;
+            }
+        }
+        w.commit()?;
+        Ok(())
+    }
+
+    /// Slots, contracts and cached subtrees, counted.
+    pub fn counts(&self) -> Result<(u64, u64, u64)> {
+        let r = self.db.begin_read()?;
+        Ok((
+            r.open_table(CONTRACTS)?.len()?,
+            r.open_table(SLOTS)?.len()?,
+            r.open_table(SUBS)?.len()?,
+        ))
+    }
+
+    /// Every contract's storage root, in account-key order, from its cached subtrees or
+    /// its slots.
+    pub fn for_each_root(&self, mut f: impl FnMut(B256, B256) -> Result<()>) -> Result<()> {
+        let r = self.db.begin_read()?;
+        let contracts = r.open_table(CONTRACTS)?;
+        let view = self.view(&[]);
+        for e in contracts.iter()? {
+            let (k, c) = e?;
+            let c = Contract::decode(c.value());
+            f(B256::from(*k.value()), view.root(&c)?)?;
+        }
+        Ok(())
+    }
+}
+
+impl View<'_> {
+    fn contract(&self, cur: &Layer, key: &B256) -> Result<Option<Contract>> {
+        if let Some(c) = cur.contracts.get(key) {
+            return Ok(*c);
+        }
+        for l in self.layers.iter().rev() {
+            if let Some(c) = l.contracts.get(key) {
+                return Ok(*c);
+            }
+        }
+        let r = self.db.db.begin_read()?;
+        let t = r.open_table(CONTRACTS)?;
+        Ok(t.get(&key.0)?.map(|v| Contract::decode(v.value())))
+    }
+
+    fn next_id(&self, cur: &Layer) -> Result<u32> {
+        if let Some(n) = cur.next_id {
+            return Ok(n);
+        }
+        for l in self.layers.iter().rev() {
+            if let Some(n) = l.next_id {
+                return Ok(n);
+            }
+        }
+        Ok(self.db.meta("next_id")?.unwrap_or(0) as u32)
+    }
+
+    fn slot(&self, cur: &Layer, id: u32, k: &B256) -> Result<Option<Vec<u8>>> {
+        if let Some(v) = cur.slots.get(&(id, *k)) {
+            return Ok(v.clone());
+        }
+        for l in self.layers.iter().rev() {
+            if let Some(v) = l.slots.get(&(id, *k)) {
+                return Ok(v.clone());
+            }
+        }
+        let r = self.db.db.begin_read()?;
+        let t = r.open_table(SLOTS)?;
+        Ok(t.get(&slot_key(id, k))?.map(|v| v.value().to_vec()))
+    }
+
+    /// The slots of `id` from `lo` to `hi`, sorted.
+    fn slots(&self, cur: &Layer, id: u32, lo: B256, hi: B256) -> Result<Vec<(B256, Vec<u8>)>> {
+        let mut m: BTreeMap<B256, Option<Vec<u8>>> = BTreeMap::new();
+        {
+            let r = self.db.db.begin_read()?;
+            let t = r.open_table(SLOTS)?;
+            for e in t.range::<&[u8; 36]>(&slot_key(id, &lo)..=&slot_key(id, &hi))? {
+                let (k, v) = e?;
+                m.insert(B256::from_slice(&k.value()[4..]), Some(v.value().to_vec()));
+            }
+        }
+        for l in self.layers.iter().copied().chain([cur]) {
+            for ((_, k), v) in l.slots.range((id, lo)..=(id, hi)) {
+                m.insert(*k, v.clone());
+            }
+        }
+        Ok(m.into_iter()
+            .filter_map(|(k, v)| v.map(|v| (k, v)))
+            .collect())
+    }
+
+    fn sub(&self, cur: &Layer, id: u32, depth: u8, prefix: u32) -> Result<Option<Sub>> {
+        if let Some(s) = cur.subs.get(&(id, depth, prefix)) {
+            return Ok(s.clone());
+        }
+        for l in self.layers.iter().rev() {
+            if let Some(s) = l.subs.get(&(id, depth, prefix)) {
+                return Ok(s.clone());
+            }
+        }
+        let r = self.db.db.begin_read()?;
+        let t = r.open_table(SUBS)?;
+        t.get(&sub_key(id, depth, prefix))?
+            .map(|v| Sub::decode(v.value()))
+            .transpose()
+    }
+
+    /// The cached subtrees of `id` at `depth`, by prefix.
+    fn subs_at(&self, cur: &Layer, id: u32, depth: u8) -> Result<BTreeSet<u32>> {
+        let mut m: BTreeMap<u32, bool> = BTreeMap::new();
+        {
+            let r = self.db.db.begin_read()?;
+            let t = r.open_table(SUBS)?;
+            for e in t.range::<&[u8; 9]>(&sub_key(id, depth, 0)..=&sub_key(id, depth, u32::MAX))? {
+                let (k, _) = e?;
+                m.insert(
+                    u32::from_be_bytes(k.value()[5..].try_into().expect("4")),
+                    true,
+                );
+            }
+        }
+        for l in self.layers.iter().copied().chain([cur]) {
+            for ((_, _, p), s) in l.subs.range((id, depth, 0)..=(id, depth, u32::MAX)) {
+                m.insert(*p, s.is_some());
+            }
+        }
+        Ok(m.into_iter().filter(|(_, v)| *v).map(|(p, _)| p).collect())
+    }
+
+    /// The node at `depth` of the slots under `prefix`, from the slots.
+    fn sub_from_slots(&self, cur: &Layer, id: u32, depth: u8, prefix: u32) -> Result<Option<Sub>> {
+        let (lo, hi) = prefix_range(prefix, depth);
+        let leaves: Vec<_> = self
+            .slots(cur, id, lo, hi)?
+            .iter()
+            .map(|(k, v)| leaf(k, v))
+            .collect();
+        Ok(sub_of(&leaves, depth as usize))
+    }
+
+    /// The storage root of the account under `key` as of the view.
+    pub fn contract_root(&self, key: &B256) -> Result<B256> {
+        let cur = Layer::default();
+        match self.contract(&cur, key)? {
+            Some(c) => self.root_in(&cur, &c),
+            None => Ok(EMPTY_ROOT),
+        }
+    }
+
+    /// The root of a contract as of the view, from its cached subtrees or its slots.
+    pub fn root(&self, c: &Contract) -> Result<B256> {
+        let cur = Layer::default();
+        self.root_in(&cur, c)
+    }
+
+    fn root_in(&self, cur: &Layer, c: &Contract) -> Result<B256> {
+        if c.depth == 0 {
+            return Ok(root_of(self.sub_from_slots(cur, c.id, 0, 0)?.as_ref()));
+        }
+        let mut ch: [Option<Sub>; 16] = Default::default();
+        for (i, s) in ch.iter_mut().enumerate() {
+            *s = self.sub(cur, c.id, 1, i as u32)?;
+        }
+        Ok(root_of(combine(ch).as_ref()))
+    }
+
+    /// Caches every subtree of `id` down to `depth` (none for 0), from its slots, and
+    /// clears the ones it had down to `old`.
+    fn rebuild(&self, cur: &mut Layer, id: u32, old: u8, depth: u8) -> Result<()> {
+        for d in 1..=old.max(depth) {
+            for p in self.subs_at(cur, id, d)? {
+                cur.subs.insert((id, d, p), None);
+            }
+        }
+        if depth == 0 {
+            return Ok(());
+        }
+        // The deepest level from the slots, streamed by prefix.
+        let mut level: BTreeMap<u32, Sub> = BTreeMap::new();
+        let all = self.slots(cur, id, B256::ZERO, B256::repeat_byte(0xff))?;
+        let mut i = 0;
+        while i < all.len() {
+            let p = prefix_of(&all[i].0, depth);
+            let j = i + all[i..]
+                .iter()
+                .take_while(|(k, _)| prefix_of(k, depth) == p)
+                .count();
+            let leaves: Vec<_> = all[i..j].iter().map(|(k, v)| leaf(k, v)).collect();
+            level.insert(p, sub_of(&leaves, depth as usize).expect("non-empty"));
+            i = j;
+        }
+        for d in (1..=depth).rev() {
+            let mut up: BTreeMap<u32, [Option<Sub>; 16]> = BTreeMap::new();
+            for (p, s) in &level {
+                cur.subs.insert((id, d, *p), Some(s.clone()));
+                up.entry(p >> 4).or_default()[(p & 0xf) as usize] = Some(s.clone());
+            }
+            level = up
+                .into_iter()
+                .filter_map(|(p, ch)| combine(ch).map(|s| (p, s)))
+                .collect();
+        }
+        Ok(())
+    }
+
+    /// Applies one block's changes, over the view: the layer it makes, with every changed
+    /// contract's root.
+    pub fn apply(&self, changes: &Changes) -> Result<Layer> {
+        let mut cur = Layer::default();
+        for (key, change) in changes {
+            let root = self.apply_one(&mut cur, key, change)?;
+            cur.roots.insert(*key, root);
+        }
+        Ok(cur)
+    }
+
+    fn apply_one(&self, cur: &mut Layer, key: &B256, change: &ContractChange) -> Result<B256> {
+        let mut c = self.contract(cur, key)?;
+        if change.wipe
+            && let Some(old) = c.take()
+        {
+            cur.freed.insert(old.id);
+        }
+        let mut c = match c {
+            Some(c) => c,
+            None if change.slots.values().any(Option::is_some) => {
+                let id = self.next_id(cur)?;
+                cur.next_id = Some(id.checked_add(1).context("storage: ids run out")?);
+                Contract {
+                    id,
+                    count: 0,
+                    depth: 0,
+                }
+            }
+            None => {
+                if change.wipe {
+                    cur.contracts.insert(*key, None);
+                }
+                return Ok(EMPTY_ROOT);
+            }
+        };
+        let mut touched = BTreeSet::new();
+        for (k, v) in &change.slots {
+            let old = self.slot(cur, c.id, k)?;
+            match (&old, v) {
+                (None, Some(_)) => c.count += 1,
+                (Some(_), None) => c.count -= 1,
+                _ => {}
+            }
+            if old != *v {
+                cur.slots.insert((c.id, *k), v.clone());
+                touched.insert(*k);
+            }
+        }
+        if c.count == 0 {
+            cur.freed.insert(c.id);
+            cur.contracts.insert(*key, None);
+            return Ok(EMPTY_ROOT);
+        }
+        let target = depth_for(c.count);
+        if target > c.depth || target + 1 < c.depth {
+            self.rebuild(cur, c.id, c.depth, target)?;
+            c.depth = target;
+        } else if c.depth > 0 && !touched.is_empty() {
+            let mut level: BTreeSet<u32> = touched.iter().map(|k| prefix_of(k, c.depth)).collect();
+            for p in &level {
+                let s = self.sub_from_slots(cur, c.id, c.depth, *p)?;
+                cur.subs.insert((c.id, c.depth, *p), s);
+            }
+            for d in (1..c.depth).rev() {
+                level = level.iter().map(|p| p >> 4).collect();
+                for p in &level {
+                    let mut ch: [Option<Sub>; 16] = Default::default();
+                    for (i, s) in ch.iter_mut().enumerate() {
+                        *s = self.sub(cur, c.id, d + 1, (p << 4) | i as u32)?;
+                    }
+                    cur.subs.insert((c.id, d, *p), combine(ch));
+                }
+            }
+        }
+        cur.contracts.insert(*key, Some(c));
+        self.root_in(cur, &c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ethswarm_verify::state1::trie::streamed_root;
+
+    struct Tmp(std::path::PathBuf);
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn tmp(name: &str) -> Tmp {
+        let p = std::env::temp_dir().join(format!("e2s-storage-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Tmp(p)
+    }
+
+    /// A deterministic pseudo-random stream.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    fn expected(m: &BTreeMap<B256, Vec<u8>>) -> B256 {
+        streamed_root(m.iter().map(|(k, v)| Ok((*k, rlp::bytes(v))))).unwrap()
+    }
+
+    #[test]
+    fn depths_grow_with_the_slots() {
+        assert_eq!(depth_for(0), 0);
+        assert_eq!(depth_for(SMALL), 0);
+        assert_eq!(depth_for(SMALL + 1), 1);
+        assert_eq!(depth_for(16 * 1024), 1);
+        assert_eq!(depth_for(16 * 1024 + 1), 2);
+        assert_eq!(depth_for(u64::MAX), MAX_DEPTH);
+    }
+
+    #[test]
+    fn prefixes_and_their_ranges_agree() {
+        let k = B256::repeat_byte(0xab);
+        assert_eq!(prefix_of(&k, 0), 0);
+        assert_eq!(prefix_of(&k, 3), 0xaba);
+        let (lo, hi) = prefix_range(0xaba, 3);
+        assert!(lo <= k && k <= hi);
+        assert_eq!(prefix_of(&lo, 3), 0xaba);
+        assert_eq!(prefix_of(&hi, 3), 0xaba);
+        assert_eq!(prefix_range(0, 0), (B256::ZERO, B256::repeat_byte(0xff)));
+        let (lo, hi) = prefix_range(0x1234567, 7);
+        assert_eq!(&lo[..4], &[0x12, 0x34, 0x56, 0x70]);
+        assert_eq!(&hi[..4], &[0x12, 0x34, 0x56, 0x7f]);
+    }
+
+    #[test]
+    fn subtrees_encode_and_decode() {
+        for s in [
+            Sub::Leaf(vec![1, 2, 3], vec![0x82, 1, 2]),
+            Sub::Ext(vec![4], NodeRef::Hash(B256::repeat_byte(7))),
+            Sub::Branch(NodeRef::Hash(B256::repeat_byte(9))),
+        ] {
+            assert_eq!(Sub::decode(&s.encode()).unwrap(), s);
+        }
+    }
+
+    /// Random blocks over contracts small and large, with deletions, wipes and contracts
+    /// that grow past and shrink below the cached depths: every root the layers give is
+    /// the root rebuilt from all the slots, through layers stacked, committed and reopened.
+    #[test]
+    fn every_root_is_the_root_of_all_the_slots() {
+        let t = tmp("roots");
+        let path = t.0.join("s.redb");
+        let mut rng = Rng(0x9e3779b97f4a7c15);
+        let accounts: Vec<B256> = (0..6u8).map(|i| keccak256([i])).collect();
+        let mut truth: BTreeMap<B256, BTreeMap<B256, Vec<u8>>> = BTreeMap::new();
+        let mut layers: Vec<Layer> = vec![];
+        let mut store = Store::open(&path, 1 << 24).unwrap();
+        for block in 0..40u64 {
+            let mut changes = Changes::new();
+            for (ai, a) in accounts.iter().enumerate() {
+                if rng.next().is_multiple_of(3) {
+                    continue;
+                }
+                let mut ch = ContractChange::default();
+                let t = truth.entry(*a).or_default();
+                if ai == 5 && block % 9 == 4 {
+                    ch.wipe = true;
+                    t.clear();
+                }
+                // Account 0 grows fast to a cached depth of 2, then shrinks.
+                let n = match (ai, block) {
+                    (0, 0..=14) => 3000,
+                    (0, _) => 1500,
+                    _ => 1 + rng.next() % 40,
+                };
+                let keys: Vec<B256> = t.keys().copied().collect();
+                for _ in 0..n {
+                    let delete = !keys.is_empty()
+                        && (rng.next().is_multiple_of(4) || (ai == 0 && block > 14));
+                    let k = if delete || (!keys.is_empty() && rng.next().is_multiple_of(5)) {
+                        keys[(rng.next() % keys.len() as u64) as usize]
+                    } else {
+                        keccak256(rng.next().to_be_bytes())
+                    };
+                    let v = if delete {
+                        None
+                    } else {
+                        let x = rng.next() >> (rng.next() % 64);
+                        let b = x.to_be_bytes();
+                        let z = b.iter().take_while(|b| **b == 0).count();
+                        (z < 8).then(|| b[z..].to_vec())
+                    };
+                    match &v {
+                        Some(v) => t.insert(k, v.clone()),
+                        None => t.remove(&k),
+                    };
+                    ch.slots.insert(k, v);
+                }
+                changes.insert(*a, ch);
+            }
+            let layer = {
+                let refs: Vec<&Layer> = layers.iter().collect();
+                store.view(&refs).apply(&changes).unwrap()
+            };
+            for (a, root) in &layer.roots {
+                assert_eq!(*root, expected(&truth[a]), "block {block}");
+            }
+            layers.push(layer);
+            // Commit all but the last three, as finality would; reopen now and then.
+            while layers.len() > 3 {
+                let l = layers.remove(0);
+                store.commit(&l, &[("block", block)]).unwrap();
+            }
+            if block % 10 == 9 {
+                drop(store);
+                store = Store::open(&path, 1 << 24).unwrap();
+            }
+        }
+        for l in layers.drain(..) {
+            store.commit(&l, &[("block", 39)]).unwrap();
+        }
+        let mut seen = 0;
+        store
+            .for_each_root(|a, root| {
+                assert_eq!(root, expected(&truth[&a]));
+                seen += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(seen, truth.values().filter(|t| !t.is_empty()).count());
+        let (contracts, slots, _) = store.counts().unwrap();
+        assert_eq!(contracts, seen as u64);
+        assert_eq!(slots, truth.values().map(|t| t.len() as u64).sum::<u64>());
+        assert_eq!(store.block().unwrap(), Some(39));
+    }
+}

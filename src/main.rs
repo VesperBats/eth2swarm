@@ -229,6 +229,35 @@ enum Command {
         #[arg(long, default_value_t = 8.0)]
         hours: f64,
     },
+    /// Bring the follower's storage tries to block --to (docs/state1-versions.md, *The
+    /// publisher*): load Erigon's storage dump in --erigon-work into the database --db,
+    /// replay every block after it to --to from the Erigon node at --rpc (one trace and the
+    /// system contracts' slots per block, nothing unbounded), then check every storage root
+    /// against the account dump --check of block --to. Each step resumes from what the
+    /// database records; a run stops after --hours, and the next run goes on.
+    State1Storage {
+        /// The storage database (redb).
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// `state1-dump-erigon`'s work directory: its storage.bin and state.json.
+        #[arg(long)]
+        erigon_work: std::path::PathBuf,
+        /// The block to bring the storage to.
+        #[arg(long)]
+        to: u64,
+        /// An account dump of block --to, to check every storage root against.
+        #[arg(long)]
+        check: std::path::PathBuf,
+        /// The state root of block --to (the dump's).
+        #[arg(long)]
+        state_root: B256,
+        /// The database's cache, in MiB.
+        #[arg(long, default_value_t = 4096)]
+        cache_mib: usize,
+        /// The longest a run goes on before it stops at a checkpoint, at most 8.
+        #[arg(long, default_value_t = 8.0)]
+        hours: f64,
+    },
     /// Dump the accounts of BLOCK of a dev chain (bee-factory's Anvil, chain 1337 or 31337)
     /// from --rpc, for a test base: eth_getProof of every address in --addresses, the dump
     /// rooted in the block's verified header. The build checks that they were all of the
@@ -302,6 +331,49 @@ enum Command {
         #[arg(long)]
         batch: Option<B256>,
         /// Records uploaded, and fetched back, in parallel.
+        #[arg(long, default_value_t = 16)]
+        concurrency: usize,
+    },
+    /// Follow the chain with state1 versions (docs/state1-versions.md, *As built*): keeps a
+    /// working copy of the account trie at the finalized block in --work, and for every
+    /// block publishes its slices, crown and version, keyed by its state root, with merges
+    /// at finality. Runs until stopped (Ctrl-C), and resumes from --work. A new --work is
+    /// filled from a done base build (--base) and the dump it was built from (--dump).
+    State1Follow {
+        /// The working directory.
+        #[arg(long)]
+        work: std::path::PathBuf,
+        /// A done `state1-build` directory, to start a new working copy from.
+        #[arg(long, requires = "dump")]
+        base: Option<std::path::PathBuf>,
+        /// The dump the base was built from.
+        #[arg(long, requires = "base")]
+        dump: Option<std::path::PathBuf>,
+        /// Erigon's RPC, for the block traces (our own node).
+        #[arg(long)]
+        erigon: Url,
+        /// Geth's RPC, for headers and finality (our own node).
+        #[arg(long)]
+        geth: Url,
+        /// The storage tries (`state1-storage`'s database), at the working copy's block.
+        #[arg(long)]
+        storage: std::path::PathBuf,
+        /// The storage database's cache, in MiB.
+        #[arg(long, default_value_t = 4096)]
+        cache_mib: usize,
+        /// Private key of the SOC owner.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
+        key: PrivateKeySigner,
+        /// Postage batch (immutable) for the records, on --bee. Never defaulted.
+        #[arg(long, required_unless_present = "out")]
+        batch: Option<B256>,
+        /// Lower batches, used once the permanent one is full.
+        #[arg(long)]
+        lower_batch: Vec<B256>,
+        /// Export the records to this directory instead of a Bee node.
+        #[arg(long, conflicts_with = "batch")]
+        out: Option<std::path::PathBuf>,
+        /// Records uploaded in parallel.
         #[arg(long, default_value_t = 16)]
         concurrency: usize,
     },
@@ -908,6 +980,57 @@ async fn main() -> Result<()> {
                 s.root.map_or("unknown".to_string(), |r| r.to_string())
             );
         }
+        Command::State1Storage {
+            db,
+            erigon_work,
+            to,
+            check,
+            state_root,
+            cache_mib,
+            hours,
+        } => {
+            anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
+            let state: state1::erigon::ErigonState = serde_json::from_slice(
+                &std::fs::read(erigon_work.join("state.json"))
+                    .context("the Erigon dump's state")?,
+            )?;
+            anyhow::ensure!(
+                state.done,
+                "the Erigon dump in {} is not done",
+                erigon_work.display()
+            );
+            let store = state1::storage::Store::open(&db, cache_mib << 20)?;
+            let start = std::time::Instant::now();
+            let left = |start: std::time::Instant| hours - start.elapsed().as_secs_f64() / 3600.0;
+            if !state1::storage_replay::load(
+                &store,
+                &erigon_work.join("storage.bin"),
+                state.storage_len,
+                (state.block, state.block_hash),
+                hours,
+            )? {
+                println!("stopped loading the storage dump; run again to go on");
+                return Ok(());
+            }
+            let (contracts, slots, subs) = store.counts()?;
+            eprintln!(
+                "storage of block {} loaded: {contracts} contracts, {slots} slots, {subs} cached subtrees",
+                state.block
+            );
+            let erigon = provider.clone().erased();
+            if !state1::storage_replay::replay(&store, erigon, to, left(start)).await? {
+                println!(
+                    "stopped the replay at block {}; run again to go on",
+                    store.block()?.unwrap_or(0)
+                );
+                return Ok(());
+            }
+            let n = state1::storage_replay::check(&store, &check, state_root)?;
+            println!(
+                "the storage of block {to} is in {}: {n} contracts, every root checked",
+                db.display()
+            );
+        }
         Command::State1DumpErigon {
             block,
             work,
@@ -1008,6 +1131,89 @@ async fn main() -> Result<()> {
                 s.records,
                 s.splits
             );
+        }
+        Command::State1Follow {
+            work,
+            base,
+            dump,
+            erigon,
+            geth,
+            storage,
+            cache_mib,
+            key,
+            batch,
+            lower_batch,
+            out,
+            concurrency,
+        } => {
+            let copy = match (&base, &dump) {
+                (Some(base), Some(dump)) if !work.join("work.json").exists() => {
+                    state1::disk::Disk::init(dump, base, &work)?
+                }
+                _ => state1::disk::Disk::open(&work)?,
+            };
+            let chain = copy.state.chain;
+            let sink = match (&out, batch) {
+                (Some(dir), _) => {
+                    let meta =
+                        addr::export::ExportMeta::for_dataset("state1", chain, key.address());
+                    let resume = std::fs::read_to_string(work.join("export.len"))
+                        .ok()
+                        .and_then(|s| s.trim().parse().ok());
+                    let log = addr::export::ExportLog::open(&dir.join("state1"), &meta, resume)?;
+                    sink::Sink::dir(log, key.clone())
+                }
+                (None, Some(batch)) => {
+                    let stamps = addr::stamps::Stamps::open(
+                        bee.clone(),
+                        batch,
+                        lower_batch,
+                        addr::stamps::GRACE_DAYS,
+                        addr::stamps::SLOT_SECS,
+                    )
+                    .await?;
+                    sink::Sink::bee(
+                        bee.clone(),
+                        std::sync::Arc::new(stamps),
+                        key.clone(),
+                        concurrency,
+                    )
+                }
+                (None, None) => anyhow::bail!("--batch or --out"),
+            };
+            let trace = alloy::providers::ProviderBuilder::new()
+                .connect_http(erigon)
+                .erased();
+            let proof = alloy::providers::ProviderBuilder::new()
+                .connect_http(geth)
+                .erased();
+            let rt = tokio::runtime::Handle::current();
+            let store = state1::storage::Store::open(&storage, cache_mib << 20)?;
+            let (copy_n, copy_hash) = state1::follow::WorkCopy::block(&copy);
+            match store.at()? {
+                Some((n, h)) if n == copy_n && h == copy_hash => {}
+                // Finalized in the storage, not yet in the copy: the follower finalizes it again.
+                Some((n, _)) if n == copy_n + 1 => {}
+                other => anyhow::bail!(
+                    "the storage in {} is at {other:?}, the working copy at block {copy_n} ({copy_hash})",
+                    storage.display()
+                ),
+            }
+            let src = state1::rpc_source::RpcSource::new(rt.clone(), trace, proof, chain, store)?;
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            {
+                let stop = stop.clone();
+                tokio::spawn(async move {
+                    let _ = tokio::signal::ctrl_c().await;
+                    eprintln!("state1 follow: stopping after the current step");
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                });
+            }
+            tokio::task::spawn_blocking(move || {
+                let mut o = state1::follow_run::SinkOut::new(rt, sink, &work);
+                state1::follow_run::run(&work, copy, src, &mut o, stop)
+            })
+            .await??;
         }
         Command::State1Select { from, out, nibble } => {
             let (s, sel) = state1::select::select(&from, &out, nibble)?;

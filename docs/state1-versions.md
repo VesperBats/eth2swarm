@@ -146,6 +146,50 @@ below, this section holds:
   list and the empty trie; slices of one range built twice are the same bytes; a changed
   byte in any record a read takes fails the read or leaves its answer right.
 
+## The follower, as built (2026-12-10)
+
+`ethswarm state1-follow` publishes a version for every block (`src/state1/follow.rs`, with
+`work.rs`, `disk.rs`, `sidecar.rs`, `rpc_source.rs`, `storage.rs`). It runs until stopped and
+resumes from its work directory.
+
+- **The working copy** (`--work`) is the account trie at the finalized block: every bucket's
+  accounts (`buckets.dat`, 4,096-byte slots, a bucket too large for one in `big/`) and every
+  reference from depth 1 to 6 (`refs.dat`). A block is written into it through a journal
+  (`journal.bin`, with a checksum), so a stop anywhere leaves it at one block. A new copy is
+  filled from a done `state1-build` directory and the dump it was built from (`--base`,
+  `--dump`); its root must be the base's state root.
+- **The head**: each block above the copy is applied as a `BlockDiff` (the buckets and
+  references it changed, before and after), and its state root rebuilt and compared with
+  the header's before anything of it is published. A reorganization drops diffs from the
+  tip. The slices of levels 0 to 6 that end at a head block are built from the diffs; then
+  the crown, the version record and, at a new beacon slot, the ready record.
+- **Finality**: the oldest head block is written into the copy, its diff kept in a window
+  of the last 64; slices of level 7 and up are merged when the copy reaches their last
+  block, from the sidecars of their two halves (the buckets and references the half
+  changed, at its end) and the copy, never from the blocks again. A merge built this way is
+  byte for byte the slice built from the states (tested).
+- **What a block changed** comes from our own nodes only: Erigon's prestate trace in diff
+  mode (each transaction's nonce, balance, code hash and slots; an account in `pre` and
+  not in `post` deleted), the block's withdrawals, and the slots the system calls write
+  (EIP-4788 and EIP-2935 at its start, EIP-7002 and EIP-7251 at its end), read at the
+  block's end with `eth_getStorageAt`. Headers and finality from geth.
+- **Storage roots** come from the follower's own storage tries (owner's decision,
+  2026-12-10, in redb): every contract's slots, and for a contract of more than 4,096 slots
+  its trie's subtrees cached at every depth down to one where a subtree holds about 1,024
+  slots, so a block that changes a few of XEN's slots reads a few small ranges. The
+  database is at the finalized block, each head block a layer over it, written when the
+  block is final. No proof from a node is needed, so the follower catches up from any block
+  Erigon holds.
+- **The storage at the base** (`ethswarm state1-storage`): Erigon's storage dump of block
+  26,476,544 loaded, every block after it replayed to the base block 26,573,507 from the
+  traces as above, then every storage root compared with the base's own account dump
+  (geth's). Each step resumes from what the database records, a run stops after at most 8
+  hours.
+- **Output**: records go to a Bee node, stamped with the batches named by `--batch` and
+  `--lower-batch` (never a node's default), or to an export directory (`--out`). A version
+  is sent only after the records it names are stored; versions and the ready record are
+  kept in `follow.json`, so a resumed run sends the same bytes again, never different ones.
+
 ## Design
 
 ### What a version is

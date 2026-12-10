@@ -1,0 +1,117 @@
+//! `ethswarm state1-follow`: the follower ([`super::follow`]) over our own nodes
+//! ([`super::rpc_source`]), writing through a sink: a Bee node, or an export directory
+//! (`--out`). It runs until stopped; a stop anywhere resumes from the working directory.
+
+use super::disk::Disk;
+use super::follow::{Follower, Out};
+use super::rpc_source::RpcSource;
+use crate::sink::{Object, Saved, Sink};
+use alloy::primitives::B256;
+use anyhow::Result;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// Records sent in one group.
+const GROUP: usize = 256;
+
+/// [`Out`] over a sink: records gathered into groups, each stored before [`Out::flush`]
+/// returns.
+pub struct SinkOut {
+    rt: tokio::runtime::Handle,
+    sink: Sink,
+    buf: Vec<(B256, Vec<u8>)>,
+    /// Where an export's committed length is kept, for [`crate::addr::export::ExportLog::open`]
+    /// on a resume.
+    export_len: std::path::PathBuf,
+    pub sent: u64,
+}
+
+impl SinkOut {
+    pub fn new(rt: tokio::runtime::Handle, sink: Sink, work: &Path) -> Self {
+        Self {
+            rt,
+            sink,
+            buf: vec![],
+            export_len: work.join("export.len"),
+            sent: 0,
+        }
+    }
+}
+
+impl Out for SinkOut {
+    fn put(&mut self, id: B256, record: Vec<u8>) -> Result<()> {
+        self.buf.push((id, record));
+        if self.buf.len() >= GROUP {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let records = std::mem::take(&mut self.buf);
+        let n = records.len() as u64;
+        let sink = self.sink.clone();
+        self.rt.block_on(async move {
+            let mut w = sink.writer(sink.stamp(None).await?);
+            for (identifier, payload) in records {
+                w.put(Object::Soc {
+                    identifier,
+                    payload,
+                })
+                .await?;
+            }
+            w.finish().await
+        })?;
+        // An export: its length kept, then what is stored released to its reader.
+        // On a Bee node: every batch stamped so far (postage.md, rule 3).
+        let path = &self.export_len;
+        self.sink.save(|saved| match saved {
+            Saved::Dir { export_len } => {
+                crate::addr::io::write_atomic(path, export_len.to_string().as_bytes())
+            }
+            Saved::Bee { batches } => {
+                let p = path.with_file_name("batches.json");
+                let mut all: Vec<B256> = std::fs::read(&p)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+                    .unwrap_or_default();
+                crate::addr::stamps::record_batches(&mut all, batches);
+                crate::addr::io::write_atomic(&p, &serde_json::to_vec(&all)?)
+            }
+        })?;
+        self.sent += n;
+        Ok(())
+    }
+}
+
+/// Follows until `stop` is set, polling the source every two seconds when it has nothing
+/// new.
+pub fn run(
+    dir: &Path,
+    copy: Disk,
+    mut src: RpcSource,
+    out: &mut SinkOut,
+    stop: Arc<AtomicBool>,
+) -> Result<()> {
+    let mut f = Follower::open(dir, copy, out)?;
+    let mut report = Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        if !f.step(&mut src, out)? {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        if report.elapsed() >= Duration::from_secs(60) {
+            let (tip, _) = f.tip();
+            eprintln!(
+                "state1 follow: head {tip}, finalized {}, {} records sent",
+                f.copy.state.block, out.sent
+            );
+            report = Instant::now();
+        }
+    }
+    out.flush()
+}

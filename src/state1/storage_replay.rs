@@ -1,0 +1,559 @@
+//! Bringing the follower's storage tries ([`super::storage`]) to its base block (owner's
+//! decision, 2026-12-10: base 26,573,507, storage replayed from Erigon's dump at
+//! 26,476,544). Three jobs, each resumable from what the database records:
+//!
+//! - `load`: Erigon's `storage.bin` ([`super::erigon`]) into the database, contract by
+//!   contract, its cursor committed with each group of contracts;
+//! - `replay`: block by block from the database's block to a target, each block's storage
+//!   changes from our own Erigon: its `prestateTracer` diff of every transaction, and the
+//!   slots the system calls write (EIP-4788 and EIP-2935 at the block's start, EIP-7002 and
+//!   EIP-7251 at its end), read at the block's end with `eth_getStorageAt`; each block
+//!   committed with its number;
+//! - `check`: every account's storage root against a dump of the target block (geth's, of
+//!   its own state), so nothing the replay derived is trusted unchecked.
+//!
+//! Every read of the node is bounded: one block's trace, single slots.
+
+use super::storage::{Changes, Contract, Layer, Store, depth_for, sub_of};
+use alloy::primitives::{Address, B256, U256, address, keccak256};
+use alloy::providers::{DynProvider, Provider};
+use anyhow::{Context, Result, bail, ensure};
+use ethswarm_verify::state1::account::EMPTY_ROOT;
+use ethswarm_verify::state1::rlp;
+use ethswarm_verify::state1::trie::nibbles;
+use futures::{StreamExt, TryStreamExt};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const BEACON_ROOTS: Address = address!("0x000F3df6D732807Ef1319fB7B8bB8522d0Beac02");
+const HISTORY: Address = address!("0x0000F90827F1C53a10cb7A02335B175320002935");
+const WITHDRAWALS: Address = address!("0x00000961Ef480Eb55e80D19ad83579A64c007002");
+const CONSOLIDATIONS: Address = address!("0x0000BBdDc7CE488642fb579F8B00f3a590007251");
+/// The ring buffers' length (EIP-4788, EIP-2935).
+const RING: u64 = 8191;
+/// Blocks fetched ahead of the one applied.
+const AHEAD: usize = 4;
+/// Slots written per load transaction.
+const LOAD_GROUP: u64 = 4 << 20;
+
+/// The trimmed form of a 32-byte value; `None` for zero.
+fn trimmed(v: &B256) -> Option<Vec<u8>> {
+    let z = v.iter().take_while(|b| **b == 0).count();
+    (z < 32).then(|| v[z..].to_vec())
+}
+
+pub(crate) fn word(v: &Value) -> Result<B256> {
+    let s = v.as_str().with_context(|| format!("not a hex word: {v}"))?;
+    let u: U256 = s.parse().with_context(|| format!("not a hex word: {s}"))?;
+    Ok(B256::from(u))
+}
+
+/// One contract's slots as the load reads them, grouped by the depth it caches at.
+fn load_contract(
+    r: &mut impl Read,
+    key: B256,
+    n: u64,
+    id: u32,
+    layer: &mut Layer,
+    store: &Store,
+) -> Result<()> {
+    let depth = depth_for(n);
+    // The deepest cached level, built bucket by bucket as the slots stream past.
+    let mut level: BTreeMap<u32, super::storage::Sub> = BTreeMap::new();
+    let mut bucket: Vec<([u8; 64], Vec<u8>)> = vec![];
+    let mut bucket_p = None;
+    let mut last: Option<B256> = None;
+    let flush =
+        |bucket: &mut Vec<([u8; 64], Vec<u8>)>, p: Option<u32>, level: &mut BTreeMap<_, _>| {
+            if let Some(p) = p
+                && let Some(s) = sub_of(bucket, depth as usize)
+            {
+                level.insert(p, s);
+            }
+            bucket.clear();
+        };
+    for _ in 0..n {
+        let mut k = [0u8; 33];
+        r.read_exact(&mut k)?;
+        let mut v = vec![0u8; k[32] as usize];
+        r.read_exact(&mut v)?;
+        let slot = B256::from_slice(&k[..32]);
+        ensure!(
+            last < Some(slot),
+            "storage.bin: slots of {key} not in order"
+        );
+        ensure!(
+            !v.is_empty() && v[0] != 0,
+            "storage.bin: a value not trimmed"
+        );
+        last = Some(slot);
+        if depth > 0 {
+            let p = super::storage::prefix_of(&slot, depth);
+            if bucket_p != Some(p) {
+                flush(&mut bucket, bucket_p, &mut level);
+                bucket_p = Some(p);
+            }
+            bucket.push((nibbles(&slot), rlp::bytes(&v)));
+        }
+        layer.slots.insert((id, slot), Some(v));
+        if layer.slots.len() as u64 >= LOAD_GROUP {
+            // A part of a large contract; the cursor does not move.
+            store.commit(&std::mem::take(layer), &[])?;
+        }
+    }
+    flush(&mut bucket, bucket_p, &mut level);
+    for d in (1..=depth).rev() {
+        let mut up: BTreeMap<u32, [Option<super::storage::Sub>; 16]> = BTreeMap::new();
+        for (p, s) in &level {
+            layer.subs.insert((id, d, *p), Some(s.clone()));
+            up.entry(p >> 4).or_default()[(p & 0xf) as usize] = Some(s.clone());
+        }
+        level = up
+            .into_iter()
+            .filter_map(|(p, ch)| super::storage::combine(ch).map(|s| (p, s)))
+            .collect();
+    }
+    layer.contracts.insert(
+        key,
+        Some(Contract {
+            id,
+            count: n,
+            depth,
+        }),
+    );
+    Ok(())
+}
+
+/// Loads `storage.bin` (its first `len` bytes, as Erigon's state says) of block `block`.
+/// Returns whether it is done; a step ends after `hours`.
+pub fn load(
+    store: &Store,
+    storage_bin: &Path,
+    len: u64,
+    (block, block_hash): (u64, B256),
+    hours: f64,
+) -> Result<bool> {
+    if store.meta("load_done")? == Some(1) {
+        return Ok(true);
+    }
+    let mut offset = store.meta("load_offset")?.unwrap_or(0);
+    let mut id = store.meta("next_id")?.unwrap_or(0) as u32;
+    let mut f =
+        File::open(storage_bin).with_context(|| format!("opening {}", storage_bin.display()))?;
+    ensure!(
+        f.metadata()?.len() >= len,
+        "{} is shorter than its state says",
+        storage_bin.display()
+    );
+    f.seek(SeekFrom::Start(offset))?;
+    let mut r = BufReader::with_capacity(4 << 20, f.take(len - offset));
+    let (start, mut report) = (Instant::now(), Instant::now());
+    let mut layer = Layer::default();
+    let mut contracts = 0u64;
+    while offset < len {
+        let mut head = [0u8; 40];
+        r.read_exact(&mut head)?;
+        let key = B256::from_slice(&head[..32]);
+        let n = u64::from_be_bytes(head[32..].try_into().expect("8"));
+        // A contract's slots are its own bytes: count them as they are read.
+        let mut counted = CountingReader { r: &mut r, n: 0 };
+        load_contract(&mut counted, key, n, id, &mut layer, store)?;
+        offset += 40 + counted.n;
+        id += 1;
+        contracts += 1;
+        if layer.slots.len() as u64 >= LOAD_GROUP / 4
+            || offset == len
+            || contracts.is_multiple_of(100_000)
+        {
+            let done = u64::from(offset == len);
+            // The cursor and the next id move together, so a resume gives every contract
+            // after the cursor the id it had.
+            let mut meta = vec![
+                ("load_offset", offset),
+                ("next_id", id as u64),
+                ("load_done", done),
+            ];
+            if done == 1 {
+                meta.push(("block", block));
+            }
+            store.commit_with(
+                &std::mem::take(&mut layer),
+                &meta,
+                (done == 1).then_some(block_hash),
+            )?;
+            if report.elapsed() >= Duration::from_secs(60) {
+                eprintln!(
+                    "storage load: {offset} of {len} bytes ({:.1}%), {id} contracts",
+                    100.0 * offset as f64 / len as f64
+                );
+                report = Instant::now();
+            }
+            if done == 0 && start.elapsed().as_secs_f64() >= hours * 3600.0 {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+struct CountingReader<'a, R> {
+    r: &'a mut R,
+    n: u64,
+}
+
+impl<R: Read> Read for CountingReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.r.read(buf)?;
+        self.n += n as u64;
+        Ok(n)
+    }
+}
+
+/// A block's storage changes from its transactions' `prestateTracer` diffs, in order: an
+/// account in a diff's `pre` and not in its `post` was deleted; a slot in `pre` and not in
+/// `post` became zero.
+pub fn trace_changes(trace: &Value) -> Result<Changes> {
+    let mut out = Changes::new();
+    for tx in trace.as_array().context("a block trace is not a list")? {
+        let r = &tx["result"];
+        let (pre, post) = (
+            r["pre"].as_object().context("a diff without pre")?,
+            r["post"].as_object().context("a diff without post")?,
+        );
+        let mut addrs: Vec<&String> = pre.keys().chain(post.keys()).collect();
+        addrs.sort();
+        addrs.dedup();
+        for a in addrs {
+            let key = keccak256(
+                a.parse::<Address>()
+                    .with_context(|| format!("address {a}"))?,
+            );
+            let c = out.entry(key).or_default();
+            let Some(after) = post.get(a) else {
+                // Deleted: whatever it held is gone.
+                c.wipe = true;
+                c.slots.clear();
+                continue;
+            };
+            let before = pre.get(a).and_then(|p| p["storage"].as_object());
+            let now = after["storage"].as_object();
+            for (slot, v) in now.into_iter().flatten() {
+                c.slots
+                    .insert(keccak256(word(&json!(slot))?), trimmed(&word(v)?));
+            }
+            for slot in before.into_iter().flatten().map(|(s, _)| s) {
+                if now.is_none_or(|n| !n.contains_key(slot)) {
+                    c.slots.insert(keccak256(word(&json!(slot))?), None);
+                }
+            }
+        }
+    }
+    out.retain(|_, c| c.wipe || !c.slots.is_empty());
+    Ok(out)
+}
+
+/// The slots the system calls of block `number` (at `timestamp`) write.
+pub fn system_slots(number: u64, timestamp: u64) -> Vec<(Address, B256)> {
+    let w = |n: u64| B256::from(U256::from(n));
+    let t = timestamp % RING;
+    let mut v = vec![
+        (BEACON_ROOTS, w(t)),
+        (BEACON_ROOTS, w(t + RING)),
+        (HISTORY, w((number - 1) % RING)),
+    ];
+    for a in [WITHDRAWALS, CONSOLIDATIONS] {
+        v.extend((0..4).map(|i| (a, w(i))));
+    }
+    v
+}
+
+pub(crate) async fn call(p: &DynProvider, method: &'static str, params: Value) -> Result<Value> {
+    let mut wait = Duration::from_secs(1);
+    for attempt in 1..=5 {
+        match tokio::time::timeout(
+            Duration::from_secs(300),
+            p.raw_request::<_, Value>(method.into(), &params),
+        )
+        .await
+        {
+            Ok(Ok(v)) => return Ok(v),
+            Ok(Err(e)) if attempt < 5 => tracing::warn!("{method} failed ({attempt}): {e}"),
+            Err(_) if attempt < 5 => tracing::warn!("{method} timed out ({attempt})"),
+            Ok(Err(e)) => return Err(e).with_context(|| format!("{method} {params}")),
+            Err(_) => bail!("{method} {params}: timed out"),
+        }
+        tokio::time::sleep(wait).await;
+        wait *= 2;
+    }
+    unreachable!()
+}
+
+/// One block, read: its hash, its parent's, and its storage changes.
+struct Fetched {
+    number: u64,
+    hash: B256,
+    parent: B256,
+    changes: Changes,
+}
+
+async fn fetch(erigon: &DynProvider, number: u64) -> Result<Fetched> {
+    let b = call(
+        erigon,
+        "eth_getBlockByNumber",
+        json!([format!("{number:#x}"), false]),
+    )
+    .await?;
+    let hash = word(&b["hash"])?;
+    let parent = word(&b["parentHash"])?;
+    let ts = u64::from_str_radix(
+        b["timestamp"]
+            .as_str()
+            .context("no timestamp")?
+            .trim_start_matches("0x"),
+        16,
+    )?;
+    let (_, changes) = block_changes(erigon, number, hash, ts).await?;
+    Ok(Fetched {
+        number,
+        hash,
+        parent,
+        changes,
+    })
+}
+
+/// Block `number` (`hash`, at `ts`): its trace, and its storage changes from the trace and
+/// the system calls.
+pub async fn block_changes(
+    erigon: &DynProvider,
+    number: u64,
+    hash: B256,
+    ts: u64,
+) -> Result<(Value, Changes)> {
+    let t = call(
+        erigon,
+        "debug_traceBlockByHash",
+        json!([hash, {"tracer": "prestateTracer",
+                      "tracerConfig": {"diffMode": true, "disableCode": true}}]),
+    )
+    .await?;
+    let mut changes = trace_changes(&t)?;
+    let sys = system_slots(number, ts);
+    let values: Vec<B256> = futures::stream::iter(sys.iter().cloned())
+        .map(|(a, s)| async move {
+            word(
+                &call(
+                    erigon,
+                    "eth_getStorageAt",
+                    json!([a, s, {"blockHash": hash}]),
+                )
+                .await?,
+            )
+        })
+        .buffered(sys.len())
+        .try_collect()
+        .await?;
+    for ((a, s), v) in sys.into_iter().zip(values) {
+        // Read at the block's end: whatever the block's transactions wrote is in it too.
+        changes
+            .entry(keccak256(a))
+            .or_default()
+            .slots
+            .insert(keccak256(s), trimmed(&v));
+    }
+    Ok((t, changes))
+}
+
+/// Replays blocks from the database's block + 1 to `to` from `erigon`. Returns whether it
+/// reached `to`; a step ends after `hours`.
+pub async fn replay(store: &Store, erigon: DynProvider, to: u64, hours: f64) -> Result<bool> {
+    let from = store.block()?.context("the storage is not loaded")? + 1;
+    if from > to {
+        return Ok(true);
+    }
+    let mut parent: Option<B256> = None;
+    let (start, mut report) = (Instant::now(), Instant::now());
+    let mut blocks = futures::stream::iter(from..=to)
+        .map(|n| {
+            let e = erigon.clone();
+            async move { fetch(&e, n).await }
+        })
+        .buffered(AHEAD);
+    while let Some(f) = blocks.next().await {
+        let f = f?;
+        if let Some(p) = parent {
+            ensure!(
+                f.parent == p,
+                "block {} is not the child of the one before",
+                f.number
+            );
+        }
+        let layer = store.view(&[]).apply(&f.changes)?;
+        store.commit_block(&layer, f.number, f.hash)?;
+        parent = Some(f.hash);
+        if report.elapsed() >= Duration::from_secs(60) {
+            eprintln!("storage replay: block {} of {to}", f.number);
+            report = Instant::now();
+        }
+        if f.number < to && start.elapsed().as_secs_f64() >= hours * 3600.0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Compares every account's storage root with `dump` (of the database's block). Returns
+/// the number of accounts with storage, or the first mismatches.
+pub fn check(store: &Store, dump: &Path, root: B256) -> Result<u64> {
+    let mut d = super::dump::DumpReader::open(dump, root)?;
+    let mut ours: Vec<(B256, B256)> = vec![];
+    let mut contracts = 0u64;
+    let mut bad: Vec<String> = vec![];
+    let mut next_dump = || -> Result<Option<(B256, B256)>> {
+        Ok(d.next_sized()
+            .transpose()?
+            .map(|(k, a, _)| (k, a.storage_root)))
+    };
+    let mut cur = next_dump()?;
+    let mut compare = |key: B256, root: B256, cur: &mut Option<(B256, B256)>| -> Result<()> {
+        // Accounts of the dump before `key` have no storage of ours.
+        while let Some((k, r)) = *cur {
+            if k >= key {
+                break;
+            }
+            if r != EMPTY_ROOT && bad.len() < 20 {
+                bad.push(format!("{k}: dump {r}, ours none"));
+            }
+            *cur = next_dump()?;
+        }
+        match *cur {
+            Some((k, r)) if k == key => {
+                if r != root && bad.len() < 20 {
+                    bad.push(format!("{k}: dump {r}, ours {root}"));
+                }
+                *cur = next_dump()?;
+            }
+            _ if root != EMPTY_ROOT && bad.len() < 20 => {
+                bad.push(format!("{key}: not in the dump, ours {root}"))
+            }
+            _ => {}
+        }
+        Ok(())
+    };
+    store.for_each_root(|k, r| {
+        ours.push((k, r));
+        if ours.len() >= 1 << 16 {
+            for (k, r) in ours.drain(..) {
+                compare(k, r, &mut cur)?;
+            }
+        }
+        contracts += 1;
+        Ok(())
+    })?;
+    for (k, r) in ours.drain(..) {
+        compare(k, r, &mut cur)?;
+    }
+    while let Some((k, r)) = cur {
+        if r != EMPTY_ROOT && bad.len() < 20 {
+            bad.push(format!("{k}: dump {r}, ours none"));
+        }
+        cur = next_dump()?;
+    }
+    ensure!(
+        bad.is_empty(),
+        "storage roots differ from the dump:\n{}",
+        bad.join("\n")
+    );
+    Ok(contracts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trace_gives_slots_set_cleared_and_accounts_deleted() {
+        let one = "0x0000000000000000000000000000000000000000000000000000000000000001";
+        let zero = "0x0000000000000000000000000000000000000000000000000000000000000000";
+        let a = "0x0668c9bf6a6936b9eb5a19f61c663070beff2f9b";
+        let b = "0xc9f30372aaac51e655903de97d08a14df3cde889";
+        let t = json!([
+            {"txHash": "0x01", "result": {
+                "pre": {a: {"storage": {one: one, zero: one}}, b: {"balance": "0x1"}},
+                "post": {a: {"storage": {one: "0x0000000000000000000000000000000000000000000000000000000000000102"}}}}},
+            {"txHash": "0x02", "result": {
+                "pre": {},
+                "post": {b: {"storage": {zero: one}}}}}
+        ]);
+        let c = trace_changes(&t).unwrap();
+        let ka = keccak256(a.parse::<Address>().unwrap());
+        let kb = keccak256(b.parse::<Address>().unwrap());
+        let s = |x: &str| keccak256(word(&json!(x)).unwrap());
+        assert!(!c[&ka].wipe);
+        assert_eq!(c[&ka].slots[&s(one)], Some(vec![1, 2]));
+        assert_eq!(c[&ka].slots[&s(zero)], None);
+        // b was deleted by the first and given a slot by the second.
+        assert!(c[&kb].wipe);
+        assert_eq!(c[&kb].slots[&s(zero)], Some(vec![1]));
+    }
+
+    #[test]
+    fn the_system_slots_are_the_rings_and_the_queues_heads() {
+        let s = system_slots(100, 8191 + 5);
+        assert_eq!(s.len(), 11);
+        assert_eq!(s[0], (BEACON_ROOTS, B256::from(U256::from(5))));
+        assert_eq!(s[1], (BEACON_ROOTS, B256::from(U256::from(5 + 8191))));
+        assert_eq!(s[2], (HISTORY, B256::from(U256::from(99))));
+    }
+
+    #[test]
+    fn a_loaded_file_gives_the_roots_of_its_slots() {
+        let dir = std::env::temp_dir().join(format!("e2s-sload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut file = vec![];
+        let mut truth = BTreeMap::new();
+        for (i, n) in [(1u8, 3u64), (2, 5000), (3, 1)] {
+            let key = keccak256([i]);
+            let mut slots: Vec<(B256, Vec<u8>)> = (0..n)
+                .map(|j| {
+                    (
+                        keccak256((j + 1000 * i as u64).to_be_bytes()),
+                        vec![1 + (j % 200) as u8, 7],
+                    )
+                })
+                .collect();
+            slots.sort();
+            file.extend_from_slice(key.as_slice());
+            file.extend_from_slice(&n.to_be_bytes());
+            for (k, v) in &slots {
+                file.extend_from_slice(k.as_slice());
+                file.push(v.len() as u8);
+                file.extend_from_slice(v);
+            }
+            let root = ethswarm_verify::state1::trie::streamed_root(
+                slots.iter().map(|(k, v)| Ok((*k, rlp::bytes(v)))),
+            )
+            .unwrap();
+            truth.insert(key, root);
+        }
+        let bin = dir.join("storage.bin");
+        std::fs::write(&bin, &file).unwrap();
+        let store = Store::open(&dir.join("s.redb"), 1 << 24).unwrap();
+        let h = B256::repeat_byte(7);
+        assert!(load(&store, &bin, file.len() as u64, (7, h), 1.0).unwrap());
+        assert_eq!(store.at().unwrap(), Some((7, h)));
+        let mut got = BTreeMap::new();
+        store
+            .for_each_root(|k, r| {
+                got.insert(k, r);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(got, truth);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,474 @@
+//! The follower (docs/state1-versions.md, *As built* and *The publisher*): keeps the working
+//! copy at the finalized block and the blocks above it as diffs, and for every block
+//! publishes its slices, its crown and its version, keyed by its state root.
+//!
+//! - **Head.** Each new block's account changes are applied over the copy and the diffs
+//!   above it, and its root must be the header's. Then the aligned slices of levels 0 to
+//!   [`HEAD_LEVELS`] that end at it are built from the diffs, and its version, over the
+//!   stored slices, is written with its crown. A reorganization drops the diffs above the
+//!   fork and the head slices built on them, whose identifiers name their last block's hash.
+//! - **Finalized.** The oldest diff is written into the copy. Every aligned slice above
+//!   level [`HEAD_LEVELS`] that ends at that block is merged from its halves' sidecars
+//!   ([`super::sidecar`]) and the copy, which is then at exactly that block. The last
+//!   `2^HEAD_LEVELS` finalized diffs stay on disk for the head slices that reach below the
+//!   finalized block.
+//! - **Ready.** The ready record of each slot names the newest block whose version is
+//!   written.
+//!
+//! **Resuming** (the job rule, `.claude/agent/long-jobs.md`). Everything a stop can cut is
+//! redone from disk: the copy's journal, the diff of the block being finalized (written
+//! before it), its merges (`merged` lags the copy by at most one block), the head above the
+//! copy (rebuilt from the source). Slices, merges and crowns come out the same from the
+//! same blocks; version and ready records do not (a version's cover depends on the merges
+//! stored by then), so their bytes are kept in `follow.json` before they are sent, and sent
+//! again as kept.
+
+use super::disk::Disk;
+use super::sidecar::{self, Sidecar};
+use super::work::{BlockDiff, Buckets, Edit, Refs, View, cover, range_changes};
+use crate::addr::io::write_atomic;
+use alloy::primitives::B256;
+use anyhow::{Context, Result, bail, ensure};
+use ethswarm_verify::state1::records::{Crown, Cut, crown_nibbles};
+use ethswarm_verify::state1::slice;
+use ethswarm_verify::state1::versions::{self, CoverEntry, Ready, Version};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+
+/// Slices of levels 0 to this are built at the head from the diffs; above it, merged at
+/// finalization. 64 blocks: the finalized lag is about that, so a head cover has at most a
+/// few slices from below the finalized block.
+pub const HEAD_LEVELS: u8 = 6;
+
+/// A version's `generation_bits` (*Owner decisions*: 2^18).
+pub const GENERATION_BITS: u8 = 18;
+
+/// A block as the source gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Header {
+    pub number: u64,
+    pub hash: B256,
+    pub parent: B256,
+    pub state_root: B256,
+    /// The beacon slot of the block.
+    pub slot: u64,
+}
+
+/// Where blocks come from: the chain's own node (never a public endpoint).
+pub trait Source {
+    fn finalized(&mut self) -> Result<u64>;
+    fn head(&mut self) -> Result<u64>;
+    /// The canonical header at `number` now.
+    fn header(&mut self, number: u64) -> Result<Header>;
+    /// The block's account changes from its parent's state: every account it changed.
+    fn changes(&mut self, header: &Header) -> Result<Vec<(B256, Edit)>>;
+    /// Block `number` (`hash`) is final: called before the working copy writes it, and
+    /// again for the same block after a stop between the two.
+    fn finalize(&mut self, _number: u64, _hash: B256) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Where records go.
+pub trait Out {
+    fn put(&mut self, id: B256, record: Vec<u8>) -> Result<()>;
+    /// Returns once everything put so far is stored.
+    fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// The working copy the follower writes finalized blocks into.
+pub trait WorkCopy: Buckets + Refs {
+    fn cut(&self) -> Cut;
+    fn chain(&self) -> u64;
+    /// The base block, `S`.
+    fn base(&self) -> u64;
+    /// The block the copy holds, and its hash.
+    fn block(&self) -> (u64, B256);
+    fn commit(&mut self, diff: &BlockDiff) -> Result<()>;
+}
+
+impl WorkCopy for Disk {
+    fn cut(&self) -> Cut {
+        self.state.cut()
+    }
+    fn chain(&self) -> u64 {
+        self.state.chain
+    }
+    fn base(&self) -> u64 {
+        self.state.base_block
+    }
+    fn block(&self) -> (u64, B256) {
+        (self.state.block, self.state.block_hash)
+    }
+    fn commit(&mut self, diff: &BlockDiff) -> Result<()> {
+        Disk::commit(self, diff)
+    }
+}
+
+/// A stored slice: its last block's hash and its sections' chunk counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredSlice {
+    pub hash: B256,
+    pub m: [u32; 5],
+}
+
+/// `follow.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowState {
+    /// The slices a cover may take, by `(level, last block)`, only those no stored slice
+    /// above them holds.
+    #[serde(with = "pairs")]
+    pub stored: BTreeMap<(u8, u64), StoredSlice>,
+    /// The finalized block whose merges are all stored.
+    pub merged: u64,
+    /// Version records written above the copy, by block: their state root and bytes.
+    pub versions: BTreeMap<u64, (B256, Vec<u8>)>,
+    /// The last slot a ready record was written for, and its bytes.
+    pub ready: Option<(u64, Vec<u8>)>,
+}
+
+/// A map with tuple keys as a JSON list of pairs.
+mod pairs {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<K: Serialize, V: Serialize, S: Serializer>(
+        m: &BTreeMap<K, V>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        s.collect_seq(m.iter())
+    }
+
+    pub fn deserialize<
+        'de,
+        K: Deserialize<'de> + Ord,
+        V: Deserialize<'de>,
+        D: Deserializer<'de>,
+    >(
+        d: D,
+    ) -> Result<BTreeMap<K, V>, D::Error> {
+        Ok(Vec::<(K, V)>::deserialize(d)?.into_iter().collect())
+    }
+}
+
+pub struct Follower<C: WorkCopy> {
+    dir: PathBuf,
+    pub copy: C,
+    /// The blocks above the copy, oldest first.
+    pub head: Vec<BlockDiff>,
+    /// The last finalized diffs, oldest first, at most `2^HEAD_LEVELS`.
+    window: VecDeque<BlockDiff>,
+    pub state: FollowState,
+}
+
+fn diff_path(dir: &Path, n: u64) -> PathBuf {
+    dir.join("diffs").join(n.to_string())
+}
+
+fn side_path(dir: &Path, level: u8, last: u64) -> PathBuf {
+    dir.join("sidecars").join(format!("{level}-{last}"))
+}
+
+impl<C: WorkCopy> Follower<C> {
+    /// Opens the follower in `dir` over `copy`, redoing what a stop cut, and sending again
+    /// the version and ready records it kept.
+    pub fn open(dir: &Path, copy: C, out: &mut dyn Out) -> Result<Self> {
+        std::fs::create_dir_all(dir.join("diffs"))?;
+        std::fs::create_dir_all(dir.join("sidecars"))?;
+        let state: FollowState = match std::fs::read(dir.join("follow.json")) {
+            Ok(b) => serde_json::from_slice(&b).context("reading follow.json")?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => FollowState {
+                merged: copy.base(),
+                ..Default::default()
+            },
+            Err(e) => return Err(e.into()),
+        };
+        let (n, _) = copy.block();
+        let mut window = VecDeque::new();
+        let low = n.saturating_sub(1 << HEAD_LEVELS).max(copy.base());
+        for b in low + 1..=n {
+            let bytes = std::fs::read(diff_path(dir, b))
+                .with_context(|| format!("the diff of finalized block {b} is missing"))?;
+            window.push_back(BlockDiff::decode(&bytes)?);
+        }
+        let mut f = Self {
+            dir: dir.to_path_buf(),
+            copy,
+            head: vec![],
+            window,
+            state,
+        };
+        ensure!(
+            f.state.merged == n || f.state.merged + 1 == n,
+            "follow.json has merges up to {}, the copy is at {n}",
+            f.state.merged
+        );
+        if f.state.merged < n {
+            f.merge(out)?;
+        }
+        // Head versions above the copy are written again from the source; the kept bytes
+        // stand for those that come back the same.
+        if let Some((slot, r)) = &f.state.ready {
+            out.put(versions::id::ready(f.copy.chain(), *slot), r.clone())?;
+        }
+        Ok(f)
+    }
+
+    fn save(&self) -> Result<()> {
+        write_atomic(
+            &self.dir.join("follow.json"),
+            &serde_json::to_vec(&self.state)?,
+        )
+    }
+
+    /// The newest block the follower holds: the head's tip, or the copy's.
+    pub fn tip(&self) -> (u64, B256) {
+        match self.head.last() {
+            Some(d) => (d.number, d.hash),
+            None => self.copy.block(),
+        }
+    }
+
+    fn view(&self) -> View<'_> {
+        View {
+            cut: self.copy.cut(),
+            buckets: &self.copy,
+            refs: &self.copy,
+            above: &self.head,
+        }
+    }
+
+    /// One step toward the source: a block finalized, a block added at the head, or a
+    /// reorganization undone. `false` when there was nothing to do.
+    pub fn step(&mut self, src: &mut dyn Source, out: &mut dyn Out) -> Result<bool> {
+        let finalized = src.finalized()?;
+        let (copy_n, _) = self.copy.block();
+        if finalized > copy_n && !self.head.is_empty() {
+            // The block must still be the one the head holds.
+            let h = src.header(copy_n + 1)?;
+            if h.hash == self.head[0].hash {
+                self.finalize(src, out)?;
+                return Ok(true);
+            }
+        }
+        let head = src.head()?;
+        let (tip, tip_hash) = self.tip();
+        if tip > copy_n && (head < tip || src.header(tip)?.hash != tip_hash) {
+            self.drop_tip()?;
+            return Ok(true);
+        }
+        if head <= tip {
+            return Ok(false);
+        }
+        let h = src.header(tip + 1)?;
+        if h.parent == tip_hash {
+            self.add(src, out, h)?;
+        } else if tip > copy_n {
+            self.drop_tip()?;
+        } else {
+            bail!(
+                "state1 follow: the source's block {} does not follow the working copy's \
+                 finalized block {copy_n}",
+                tip + 1
+            );
+        }
+        Ok(true)
+    }
+
+    /// A reorganization: drops the newest head block and the head slices that end at it.
+    fn drop_tip(&mut self) -> Result<()> {
+        let d = self.head.pop().expect("a head block");
+        self.state.stored.retain(|(_, last), _| *last < d.number);
+        self.state.versions.remove(&d.number);
+        self.save()
+    }
+
+    /// The diffs from block `first` to the tip, from the window and the head.
+    fn diffs_from(&self, first: u64) -> Result<Vec<&BlockDiff>> {
+        let all: Vec<&BlockDiff> = self
+            .window
+            .iter()
+            .chain(&self.head)
+            .filter(|d| d.number >= first)
+            .collect();
+        ensure!(
+            all.first().map(|d| d.number) == Some(first),
+            "state1 follow: no diff of block {first}"
+        );
+        Ok(all)
+    }
+
+    fn add(&mut self, src: &mut dyn Source, out: &mut dyn Out, h: Header) -> Result<()> {
+        let edits = src.changes(&h)?;
+        let view = self.view();
+        let changes = view.resolve(&edits)?;
+        let d = view.apply(h.number, h.hash, h.parent, h.state_root, &changes)?;
+        self.head.push(d);
+        let n = h.number;
+        let (chain, cut, s) = (self.copy.chain(), self.copy.cut(), self.copy.base());
+        for level in 0..=HEAD_LEVELS {
+            let len = 1u64 << level;
+            if !n.is_multiple_of(len) || n - len < s {
+                continue;
+            }
+            let range = self.diffs_from(n - len + 1)?;
+            let (bc, hc) = range_changes(&range);
+            let built = slice::build(chain, cut, level, &h.hash, &bc, &hc)?;
+            for (id, rec) in built.records {
+                out.put(id, rec)?;
+            }
+            self.state.stored.insert(
+                (level, n),
+                StoredSlice {
+                    hash: h.hash,
+                    m: built.m,
+                },
+            );
+        }
+        // The version, over the stored slices, and its crown.
+        let view = self.view();
+        if cut == Cut::Mainnet {
+            let crown = view.crown()?;
+            for part in 0..3u8 {
+                let r = crown_nibbles(part);
+                out.put(
+                    versions::id::crown(chain, &h.state_root, part),
+                    Crown {
+                        part,
+                        refs: crown[16 * r.start..16 * r.end].to_vec(),
+                    }
+                    .encode()?,
+                )?;
+            }
+        }
+        // A version is sent only after everything it names is stored.
+        out.flush()?;
+        let bytes = match self.state.versions.get(&n) {
+            Some((root, b)) if *root == h.state_root => b.clone(),
+            _ => self.version_bytes(n)?,
+        };
+        self.state.versions.insert(n, (h.state_root, bytes.clone()));
+        let ready = match &self.state.ready {
+            Some((slot, _)) if *slot >= h.slot => None,
+            _ => Some((
+                h.slot,
+                Ready {
+                    block: n,
+                    block_hash: h.hash,
+                    state_root: h.state_root,
+                }
+                .encode()?,
+            )),
+        };
+        if let Some(r) = &ready {
+            self.state.ready = Some(r.clone());
+        }
+        self.save()?;
+        out.put(versions::id::version(chain, &h.state_root), bytes)?;
+        if let Some((slot, r)) = ready {
+            out.put(versions::id::ready(chain, slot), r)?;
+        }
+        out.flush()
+    }
+
+    fn version_bytes(&self, n: u64) -> Result<Vec<u8>> {
+        let s = self.copy.base();
+        let keys = self.state.stored.keys().copied().collect();
+        let c =
+            cover(s, n, &keys).with_context(|| format!("state1 follow: no cover of ({s}, {n}]"))?;
+        Version {
+            generation_start: s,
+            generation_bits: GENERATION_BITS,
+            cut: self.copy.cut(),
+            cover: c
+                .into_iter()
+                .map(|(level, last)| {
+                    let st = self.state.stored[&(level, last)];
+                    CoverEntry {
+                        level,
+                        last,
+                        hash: st.hash,
+                        m: st.m,
+                    }
+                })
+                .collect(),
+        }
+        .encode()
+    }
+
+    /// Writes the oldest head block into the copy, then its merges.
+    fn finalize(&mut self, src: &mut dyn Source, out: &mut dyn Out) -> Result<()> {
+        let d = self.head.remove(0);
+        write_atomic(&diff_path(&self.dir, d.number), &d.encode()?)?;
+        src.finalize(d.number, d.hash)?;
+        self.copy.commit(&d)?;
+        self.window.push_back(d);
+        while self.window.len() > 1 << HEAD_LEVELS {
+            let old = self.window.pop_front().unwrap();
+            let _ = std::fs::remove_file(diff_path(&self.dir, old.number));
+        }
+        self.merge(out)
+    }
+
+    /// The merges that end at the copy's block, then `merged` set to it.
+    fn merge(&mut self, out: &mut dyn Out) -> Result<()> {
+        let (n, hash) = self.copy.block();
+        let (chain, cut, s) = (self.copy.chain(), self.copy.cut(), self.copy.base());
+        let k0 = 1u64 << HEAD_LEVELS;
+        if n.is_multiple_of(k0) && n - k0 >= s {
+            let range = self.diffs_from(n - k0 + 1)?;
+            let range: Vec<&BlockDiff> = range.into_iter().filter(|d| d.number <= n).collect();
+            sidecar::of_diffs(&side_path(&self.dir, HEAD_LEVELS, n), &range)?;
+        }
+        let mut level = HEAD_LEVELS + 1;
+        while level <= versions::MAX_LEVEL && n.is_multiple_of(1 << level) && n - (1 << level) >= s
+        {
+            let half = 1u64 << (level - 1);
+            let older = Sidecar::open(&side_path(&self.dir, level - 1, n - half))?;
+            let newer = Sidecar::open(&side_path(&self.dir, level - 1, n))?;
+            let hashes = sidecar::merged_hashes(&older, &newer, &self.copy)?;
+            let copy = &self.copy;
+            let m = slice::build_streamed(
+                chain,
+                cut,
+                level,
+                &hash,
+                &mut || Ok(Box::new(sidecar::merged_buckets(&older, &newer, copy))),
+                &hashes,
+                &mut |id, rec| out.put(id, rec),
+            )?;
+            sidecar::write_merged(
+                &side_path(&self.dir, level, n),
+                &older,
+                &newer,
+                &self.copy,
+                &self.copy,
+            )?;
+            out.flush()?;
+            self.state
+                .stored
+                .insert((level, n), StoredSlice { hash, m });
+            level += 1;
+        }
+        // What a stored slice above holds is no longer a cover's, nor its sidecar.
+        let tops: Vec<(u8, u64)> = self.state.stored.keys().copied().collect();
+        self.state.stored.retain(|(l, last), _| {
+            !tops
+                .iter()
+                .any(|(tl, tlast)| tl > l && *tlast >= *last && *tlast - (1u64 << tl) < *last)
+        });
+        self.state.merged = n;
+        self.state.versions.retain(|b, _| *b > n);
+        self.save()?;
+        // The halves merged into a slice above.
+        for l in HEAD_LEVELS..level - 1 {
+            for last in [n - (1u64 << l), n] {
+                let _ = std::fs::remove_file(side_path(&self.dir, l, last));
+            }
+        }
+        Ok(())
+    }
+}

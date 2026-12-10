@@ -26,7 +26,6 @@ use super::versions::{
 };
 use alloy_primitives::B256;
 use anyhow::{Result, bail, ensure};
-use std::collections::BTreeMap;
 
 /// The records below the cut of one bucket, by path.
 type Below = Vec<(Vec<u8>, SliceNode)>;
@@ -111,32 +110,170 @@ fn fits(groups: &[(u32, usize)], m: u32, bits: u32) -> bool {
 }
 
 /// Which slice a record belongs to: its chain, level and last block's hash.
+#[derive(Clone, Copy)]
 struct Of<'a>(u64, u8, &'a B256);
 
-/// Packs the groups of one section (sorted by key) into its `m` chunks, empty ones included.
-fn pack(
-    Of(chain, level, hash): Of,
+/// Writes the chunks of one section in order, as its groups arrive in ascending key: every
+/// chunk from the last one written up to a group's, empty ones included.
+struct Packer<'a> {
+    of: Of<'a>,
     t: u8,
-    groups: &[(u32, Vec<u8>)],
     m: u32,
     bits: u32,
-    out: &mut Vec<(B256, Vec<u8>)>,
-) -> Result<()> {
-    let mut by_chunk: BTreeMap<u32, Vec<Vec<u8>>> = BTreeMap::new();
-    for (g, bytes) in groups {
-        by_chunk
-            .entry(chunk_of(*g, m, bits))
-            .or_default()
-            .push(bytes.clone());
-    }
-    for i in 0..m {
-        let rec = chunk_record(by_chunk.get(&i).map_or(&[][..], |v| &v[..]))?;
-        out.push((versions::id::slice(chain, level, hash, t, i), rec));
-    }
-    Ok(())
+    /// The chunk being filled, and its groups' bytes.
+    at: u32,
+    groups: Vec<Vec<u8>>,
 }
 
-/// Builds the slice of level `level` whose last block has hash `hash`.
+impl<'a> Packer<'a> {
+    fn new(of: Of<'a>, t: u8, m: u32, bits: u32) -> Self {
+        Self {
+            of,
+            t,
+            m,
+            bits,
+            at: 0,
+            groups: vec![],
+        }
+    }
+
+    fn flush(&mut self, sink: &mut dyn FnMut(B256, Vec<u8>) -> Result<()>) -> Result<()> {
+        let Of(chain, level, hash) = self.of;
+        let rec = chunk_record(&std::mem::take(&mut self.groups))?;
+        sink(
+            versions::id::slice(chain, level, hash, self.t, self.at),
+            rec,
+        )?;
+        self.at += 1;
+        Ok(())
+    }
+
+    fn push(
+        &mut self,
+        g: u32,
+        bytes: Vec<u8>,
+        sink: &mut dyn FnMut(B256, Vec<u8>) -> Result<()>,
+    ) -> Result<()> {
+        let i = chunk_of(g, self.m, self.bits);
+        ensure!(i >= self.at, "state1: groups out of order");
+        while self.at < i {
+            self.flush(sink)?;
+        }
+        self.groups.push(bytes);
+        Ok(())
+    }
+
+    fn finish(mut self, sink: &mut dyn FnMut(B256, Vec<u8>) -> Result<()>) -> Result<()> {
+        while self.at < self.m {
+            self.flush(sink)?;
+        }
+        Ok(())
+    }
+}
+
+/// Checks one bucket change and computes its section-0 group: its bytes, and the records
+/// below the cut it needs. A function of the change alone, so the two passes of
+/// [`build_streamed`] agree.
+fn bucket_group(cut: Cut, c: &BucketChange) -> Result<(Vec<u8>, Below)> {
+    let depth = match cut {
+        Cut::Mainnet => 6,
+        Cut::Flat => 0,
+    };
+    for list in [&c.start, &c.end] {
+        for w in list.windows(2) {
+            ensure!(w[0].0 < w[1].0, "state1: accounts not strictly ascending");
+        }
+        ensure!(
+            list.iter().all(|(k, _)| match cut {
+                Cut::Mainnet => super::records::in_bucket(k, c.prefix),
+                Cut::Flat => c.prefix == 0,
+            }),
+            "state1: an account outside bucket {}",
+            c.prefix
+        );
+    }
+    ensure!(
+        c.start != c.end,
+        "state1: bucket {} did not change",
+        c.prefix
+    );
+    let listed_at_start = bucket_fits(&c.start);
+    let mut nodes = Vec::new();
+    let entry = if !bucket_fits(&c.end) {
+        let mut tops = Vec::new();
+        for ((path, end), (_, start)) in halves(cut, c.prefix, &c.end)
+            .into_iter()
+            .zip(halves(cut, c.prefix, &c.start))
+        {
+            let rlp = subtree_rlp(&trie_entries(end), depth)?;
+            let Some(rlp) = rlp else {
+                tops.push((vec![], 0));
+                continue;
+            };
+            let start_rlp = if listed_at_start {
+                None
+            } else {
+                subtree_rlp(&trie_entries(start), depth)?
+            };
+            let mask = children(&path, &rlp, end, start, start_rlp.as_deref(), &mut nodes)?;
+            tops.push((rlp, mask));
+        }
+        BucketEntry::Nodes(tops)
+    } else {
+        let diff = diff(&c.start, &c.end);
+        let as_diff = BucketGroup {
+            prefix: c.prefix,
+            entry: BucketEntry::Diff(diff),
+        };
+        if listed_at_start && chunk_size([bucket_group_bytes(&as_diff)?.len()]) <= MAX_RECORD {
+            as_diff.entry
+        } else {
+            BucketEntry::Complete(c.end.clone())
+        }
+    };
+    let bytes = bucket_group_bytes(&BucketGroup {
+        prefix: c.prefix,
+        entry,
+    })?;
+    Ok((bytes, nodes))
+}
+
+/// The groups of hash section `t`, from changes sorted by (depth, parent, nibble).
+fn hash_groups(cut: Cut, t: u8, bits: u32, sorted: &[HashChange]) -> Result<Vec<(u32, Vec<u8>)>> {
+    let mut groups: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut current: Option<HashGroup> = None;
+    for h in sorted.iter().filter(|h| h.depth == t) {
+        ensure!(
+            cut == Cut::Mainnet,
+            "state1: a hash entry at depth {} in this cut",
+            h.depth
+        );
+        ensure!(
+            (h.parent as u64) < 1u64 << bits,
+            "state1: parent {} at depth {t}",
+            h.parent
+        );
+        ensure!(h.nibble < 16, "state1: nibble {}", h.nibble);
+        match &mut current {
+            Some(g) if g.parent == h.parent => g.children.push((h.nibble, h.reference)),
+            _ => {
+                if let Some(g) = current.take() {
+                    groups.push((g.parent, hash_group_bytes(&g)?));
+                }
+                current = Some(HashGroup {
+                    parent: h.parent,
+                    children: vec![(h.nibble, h.reference)],
+                });
+            }
+        }
+    }
+    if let Some(g) = current {
+        groups.push((g.parent, hash_group_bytes(&g)?));
+    }
+    Ok(groups)
+}
+
+/// Builds the slice of level `level` whose last block has hash `hash`, in memory.
 pub fn build(
     chain: u64,
     cut: Cut,
@@ -145,100 +282,77 @@ pub fn build(
     buckets: &[BucketChange],
     hashes: &[HashChange],
 ) -> Result<Built> {
-    let depth = match cut {
-        Cut::Mainnet => 6,
-        Cut::Flat => 0,
-    };
-    // Section 0: each bucket's entry, and the nodes below the cut it needs.
-    let mut groups0: Vec<(u32, Vec<u8>)> = Vec::new();
-    let mut below: Vec<(u32, Below)> = Vec::new();
-    for w in buckets.windows(2) {
-        ensure!(w[0].prefix < w[1].prefix, "state1: buckets out of order");
-    }
-    for c in buckets {
-        for list in [&c.start, &c.end] {
-            for w in list.windows(2) {
-                ensure!(w[0].0 < w[1].0, "state1: accounts not strictly ascending");
-            }
-            ensure!(
-                list.iter().all(|(k, _)| match cut {
-                    Cut::Mainnet => super::records::in_bucket(k, c.prefix),
-                    Cut::Flat => c.prefix == 0,
-                }),
-                "state1: an account outside bucket {}",
-                c.prefix
-            );
-        }
-        ensure!(
-            c.start != c.end,
-            "state1: bucket {} did not change",
-            c.prefix
-        );
-        let listed_at_start = bucket_fits(&c.start);
-        let entry = if !bucket_fits(&c.end) {
-            let mut tops = Vec::new();
-            let mut nodes = Vec::new();
-            for ((path, end), (_, start)) in halves(cut, c.prefix, &c.end)
-                .into_iter()
-                .zip(halves(cut, c.prefix, &c.start))
-            {
-                let rlp = subtree_rlp(&trie_entries(end), depth)?;
-                let Some(rlp) = rlp else {
-                    tops.push((vec![], 0));
-                    continue;
-                };
-                let start_rlp = if listed_at_start {
-                    None
-                } else {
-                    subtree_rlp(&trie_entries(start), depth)?
-                };
-                let mask = children(&path, &rlp, end, start, start_rlp.as_deref(), &mut nodes)?;
-                tops.push((rlp, mask));
-            }
-            below.push((c.prefix, nodes));
-            BucketEntry::Nodes(tops)
-        } else {
-            let diff = diff(&c.start, &c.end);
-            let as_diff = BucketGroup {
-                prefix: c.prefix,
-                entry: BucketEntry::Diff(diff),
-            };
-            if listed_at_start && chunk_size([bucket_group_bytes(&as_diff)?.len()]) <= MAX_RECORD {
-                as_diff.entry
-            } else {
-                BucketEntry::Complete(c.end.clone())
-            }
-        };
-        groups0.push((
-            c.prefix,
-            bucket_group_bytes(&BucketGroup {
-                prefix: c.prefix,
-                entry,
-            })?,
-        ));
-    }
+    let mut records = Vec::new();
+    let m = build_streamed(
+        chain,
+        cut,
+        level,
+        hash,
+        &mut || Ok(Box::new(buckets.iter().cloned().map(Ok))),
+        hashes,
+        &mut |id, rec| {
+            records.push((id, rec));
+            Ok(())
+        },
+    )?;
+    Ok(Built { records, m })
+}
 
-    let mut built = Built::default();
+/// The bucket changes of a slice in ascending prefix, as often as [`build_streamed`] asks.
+pub type Changes<'a> =
+    dyn FnMut() -> Result<Box<dyn Iterator<Item = Result<BucketChange>> + 'a>> + 'a;
+
+/// Builds a slice with its bucket changes streamed: `buckets` is read twice (the sizes that
+/// decide section 0's `m`, then the records), and each record goes to `sink` once, never
+/// held. Returns the chunk counts. The bytes are those of [`build`].
+pub fn build_streamed(
+    chain: u64,
+    cut: Cut,
+    level: u8,
+    hash: &B256,
+    buckets: &mut Changes,
+    hashes: &[HashChange],
+    sink: &mut dyn FnMut(B256, Vec<u8>) -> Result<()>,
+) -> Result<[u32; 5]> {
+    let of = Of(chain, level, hash);
+    let mut m = [0u32; 5];
+    // Section 0, first pass: the size of each group.
     let bits0 = group_bits(cut, 0).expect("section 0");
-    let sizes: Vec<(u32, usize)> = groups0.iter().map(|(g, b)| (*g, b.len())).collect();
-    built.m[0] = choose_m(&sizes, bits0);
-    for (prefix, nodes) in below {
-        let i = chunk_of(prefix, built.m[0], bits0);
-        for (path, node) in nodes {
-            built.records.push((
+    let mut sizes: Vec<(u32, usize)> = Vec::new();
+    for c in buckets()? {
+        let c = c?;
+        ensure!(
+            sizes.last().is_none_or(|(p, _)| *p < c.prefix),
+            "state1: buckets out of order"
+        );
+        sizes.push((c.prefix, bucket_group(cut, &c)?.0.len()));
+    }
+    m[0] = choose_m(&sizes, bits0);
+    // Second pass: the records below the cut and the chunks, in order.
+    let mut packer = Packer::new(of, 0, m[0], bits0);
+    let mut seen = 0usize;
+    for c in buckets()? {
+        let c = c?;
+        ensure!(
+            sizes.get(seen).map(|s| s.0) == Some(c.prefix),
+            "state1: the bucket changes differ between passes"
+        );
+        seen += 1;
+        let (bytes, below) = bucket_group(cut, &c)?;
+        let i = chunk_of(c.prefix, m[0], bits0);
+        for (path, node) in below {
+            sink(
                 versions::id::slice_node(chain, level, hash, i, &path)?,
                 node.encode()?,
-            ));
+            )?;
         }
+        packer.push(c.prefix, bytes, sink)?;
     }
-    pack(
-        Of(chain, level, hash),
-        0,
-        &groups0,
-        built.m[0],
-        bits0,
-        &mut built.records,
-    )?;
+    ensure!(
+        seen == sizes.len(),
+        "state1: the bucket changes differ between passes"
+    );
+    packer.finish(sink)?;
 
     // The hash sections.
     let mut sorted = hashes.to_vec();
@@ -260,43 +374,16 @@ pub fn build(
         let Some(bits) = group_bits(cut, *t) else {
             continue;
         };
-        let mut groups: Vec<(u32, Vec<u8>)> = Vec::new();
-        let mut current: Option<HashGroup> = None;
-        for h in sorted.iter().filter(|h| h.depth == *t) {
-            ensure!(
-                (h.parent as u64) < 1u64 << bits,
-                "state1: parent {} at depth {t}",
-                h.parent
-            );
-            ensure!(h.nibble < 16, "state1: nibble {}", h.nibble);
-            match &mut current {
-                Some(g) if g.parent == h.parent => g.children.push((h.nibble, h.reference)),
-                _ => {
-                    if let Some(g) = current.take() {
-                        groups.push((g.parent, hash_group_bytes(&g)?));
-                    }
-                    current = Some(HashGroup {
-                        parent: h.parent,
-                        children: vec![(h.nibble, h.reference)],
-                    });
-                }
-            }
-        }
-        if let Some(g) = current {
-            groups.push((g.parent, hash_group_bytes(&g)?));
-        }
+        let groups = hash_groups(cut, *t, bits, &sorted)?;
         let sizes: Vec<(u32, usize)> = groups.iter().map(|(g, b)| (*g, b.len())).collect();
-        built.m[si] = choose_m(&sizes, bits);
-        pack(
-            Of(chain, level, hash),
-            *t,
-            &groups,
-            built.m[si],
-            bits,
-            &mut built.records,
-        )?;
+        m[si] = choose_m(&sizes, bits);
+        let mut packer = Packer::new(of, *t, m[si], bits);
+        for (g, bytes) in groups {
+            packer.push(g, bytes, sink)?;
+        }
+        packer.finish(sink)?;
     }
-    Ok(built)
+    Ok(m)
 }
 
 /// The changes from `start` to `end`: each key whose account differs, `None` if removed.
