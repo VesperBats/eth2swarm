@@ -112,25 +112,45 @@ pub(crate) fn big_number(v: &serde_json::Value, what: &str) -> Result<u128> {
     .with_context(|| format!("{what}: not a non-negative integer: {v}"))
 }
 
+fn http_client(token: Option<&str>) -> Result<reqwest::Client> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Some(t) = token {
+        let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {t}"))
+            .context("the Bee token is not a valid header value")?;
+        value.set_sensitive(true);
+        headers.insert(reqwest::header::AUTHORIZATION, value);
+    }
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        // Per read, not per request: a large body arriving slowly but steadily completes, and
+        // only a connection that stalls for this long fails (and is retried). It also bounds
+        // the wait for an upload's answer.
+        .read_timeout(Duration::from_secs(120))
+        .default_headers(headers)
+        .build()
+        .context("building HTTP client")
+}
+
 impl Bee {
     pub fn new(mut base: Url) -> Result<Self> {
         // `Url::join` replaces the last path segment unless the base ends with '/'.
         if !base.path().ends_with('/') {
             base.set_path(&format!("{}/", base.path()));
         }
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            // Per read, not per request: a large body arriving slowly but steadily
-            // completes, and only a connection that stalls for this long fails (and is
-            // retried). It also bounds the wait for an upload's answer.
-            .read_timeout(Duration::from_secs(120))
-            .build()
-            .context("building HTTP client")?;
         Ok(Self {
             base,
-            http,
+            http: http_client(None)?,
             retries: RETRIES,
         })
+    }
+
+    /// Sends `Authorization: Bearer <token>` with every request: a Wasp node started with
+    /// `--write-token` takes uploads and purchases only with it (`docs/wasp.md`).
+    pub fn with_token(mut self, token: Option<&str>) -> Result<Self> {
+        if token.is_some() {
+            self.http = http_client(token)?;
+        }
+        Ok(self)
     }
 
     /// Number of attempts for reads (default 5). Interactive tools use 1 to fail fast.

@@ -10,6 +10,10 @@ use store::tests::tempdir;
 fn options(data: PathBuf) -> Options {
     Options {
         listen: "127.0.0.1:0".parse().unwrap(),
+        tailscale: false,
+        read_listen: None,
+        write_token: None,
+        min_free_percent: 0.0,
         data,
         chain_id: BEE_FACTORY_CHAIN,
         sync: false,
@@ -50,15 +54,22 @@ async fn start(opts: Options) -> (Bee, Shared) {
         chain_id: opts.chain_id,
         max_body: opts.max_body_bytes,
         writes: Arc::default(),
+        write_token: opts.write_token.clone(),
+        disk: Disk::new(opts.data.clone(), opts.min_free_percent),
     });
+    let bee = serve(&app, false).await;
+    (bee, app)
+}
+
+/// A client of `app` on a new listener, read-only or not.
+async fn serve(app: &Shared, read_only: bool) -> Bee {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let router = router(app.clone());
+    let router = router(app.clone(), read_only);
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let bee = Bee::new(format!("http://{addr}/").parse().unwrap())
+    Bee::new(format!("http://{addr}/").parse().unwrap())
         .unwrap()
-        .with_retries(1);
-    (bee, app)
+        .with_retries(1)
 }
 
 #[tokio::test]
@@ -348,4 +359,69 @@ async fn injected_failures_and_delays() {
     assert!(parse_delay("0..18446744073709551615").is_err());
     assert_eq!(parse_price("24000"), Ok(24_000));
     assert!(parse_price("0").is_err() && parse_price(&(1u128 << 81).to_string()).is_err());
+}
+
+#[tokio::test]
+async fn reads_writes_token_and_disk_floor() {
+    let dir = tempdir();
+    let (open, app) = start(Options {
+        write_token: Some("s3cret".into()),
+        ..options(dir.to_path_buf())
+    })
+    .await;
+    let batch = open.default_batch("t").await.unwrap();
+    let wire = chunk_wire(3, b"abc");
+    // No token, a wrong one: refused; the right one: stored.
+    let e = format!(
+        "{:#}",
+        open.upload_chunk(&batch, wire.clone()).await.unwrap_err()
+    );
+    assert!(e.contains("401"), "{e}");
+    let wrong = open.clone().with_token(Some("nope")).unwrap();
+    assert!(wrong.upload_chunk(&batch, wire.clone()).await.is_err());
+    let writer = open.clone().with_token(Some("s3cret")).unwrap();
+    let address = writer.upload_chunk(&batch, wire.clone()).await.unwrap();
+    // Reads need no token.
+    assert_eq!(open.get_chunk(&address).await.unwrap(), wire);
+
+    // The read-only listener reads, and refuses writes even with the token.
+    let reader = serve(&app, true).await;
+    assert_eq!(reader.get_chunk(&address).await.unwrap(), wire);
+    assert_eq!(reader.batch(&batch).await.unwrap().unwrap().depth, 20);
+    let ro = reader.clone().with_token(Some("s3cret")).unwrap();
+    let e = format!(
+        "{:#}",
+        ro.upload_chunk(&batch, chunk_wire(1, b"x"))
+            .await
+            .unwrap_err()
+    );
+    assert!(e.contains("404"), "{e}");
+    let (code, _) = raw(
+        &reader,
+        reqwest::Method::POST,
+        &format!("chunks/{}", hex::encode(address)),
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 405);
+
+    // A floor above the free space refuses writes with 507, reads go on.
+    let dir2 = tempdir();
+    let (full, _app) = start(Options {
+        min_free_percent: 99.999,
+        ..options(dir2.to_path_buf())
+    })
+    .await;
+    let b = full.default_batch("t").await.unwrap();
+    let e = format!(
+        "{:#}",
+        full.upload_chunk(&b, wire.clone()).await.unwrap_err()
+    );
+    assert!(
+        e.contains("507") && e.contains("of the disk is free"),
+        "{e}"
+    );
+    assert!(full.get_chunk(&address).await.is_err());
+    assert!(free_percent(&dir2).unwrap() > 0.0);
 }

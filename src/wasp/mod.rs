@@ -48,6 +48,23 @@ pub struct Options {
     /// never reaches a real node.
     #[arg(long, default_value = "127.0.0.1:1833")]
     pub listen: SocketAddr,
+    /// Take writes on this machine's Tailscale IPv4 address instead (the port from --listen).
+    /// With --read-listen, everyone else reads only.
+    #[arg(long)]
+    pub tailscale: bool,
+    /// A second, read-only listener (chunks, SOCs, bytes, stamps and status by GET or HEAD):
+    /// `0.0.0.0:1834` serves reads on every address. It needs a port of its own when it
+    /// covers --listen's address. Writes stay on --listen.
+    #[arg(long)]
+    pub read_listen: Option<SocketAddr>,
+    /// Take uploads and purchases on --listen only with `Authorization: Bearer <token>`
+    /// (ethswarm's `--bee-token`). Reads need none.
+    #[arg(long, env = "WASP_WRITE_TOKEN", hide_env_values = true)]
+    pub write_token: Option<String>,
+    /// Refuse writes (`507`) while less than this share of the data directory's file system is
+    /// free, in percent.
+    #[arg(long, default_value_t = 10.0)]
+    pub min_free_percent: f64,
     /// Directory of the chunk store and the batches (created if missing).
     #[arg(long)]
     pub data: PathBuf,
@@ -210,6 +227,75 @@ struct App {
     max_body: usize,
     /// Writes running on blocking threads, which go on when their client goes away.
     writes: Arc<AtomicU64>,
+    /// What a write must send as `Authorization`, `Bearer <token>`.
+    write_token: Option<String>,
+    disk: Disk,
+}
+
+/// The free-space floor for writes, checked at most once a second.
+struct Disk {
+    path: PathBuf,
+    min_free_percent: f64,
+    /// When it was last checked, and whether writes were allowed then.
+    last: std::sync::Mutex<Option<(std::time::Instant, bool)>>,
+}
+
+impl Disk {
+    fn new(path: PathBuf, min_free_percent: f64) -> Self {
+        Self {
+            path,
+            min_free_percent,
+            last: Default::default(),
+        }
+    }
+
+    fn writable(&self) -> bool {
+        if self.min_free_percent <= 0.0 {
+            return true;
+        }
+        let mut last = self.last.lock().unwrap();
+        if let Some((at, ok)) = *last
+            && at.elapsed() < Duration::from_secs(1)
+        {
+            return ok;
+        }
+        let ok = match free_percent(&self.path) {
+            Ok(free) => {
+                if free < self.min_free_percent {
+                    tracing::warn!(
+                        "{:.1}% of the disk is free, below --min-free-percent {}: refusing writes",
+                        free,
+                        self.min_free_percent
+                    );
+                }
+                free >= self.min_free_percent
+            }
+            Err(e) => {
+                tracing::error!("reading the free space of {}: {e}", self.path.display());
+                false
+            }
+        };
+        *last = Some((std::time::Instant::now(), ok));
+        ok
+    }
+}
+
+/// The share of the file system under `path` that unprivileged writes can still use, in percent.
+fn free_percent(path: &std::path::Path) -> std::io::Result<f64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let mut st = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `c` is a NUL-terminated path and `st` a buffer statvfs fills on success.
+    if unsafe { libc::statvfs(c.as_ptr(), st.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: statvfs returned 0, so it filled `st`.
+    let st = unsafe { st.assume_init() };
+    if st.f_blocks == 0 {
+        return Ok(100.0);
+    }
+    Ok(st.f_bavail as f64 * 100.0 / st.f_blocks as f64)
 }
 
 type Shared = Arc<App>;
@@ -236,6 +322,15 @@ pub async fn run(opts: Options) -> Result<()> {
         (0.0..=1.0).contains(&opts.error_rate),
         "--error-rate must be between 0 and 1"
     );
+    anyhow::ensure!(
+        (0.0..100.0).contains(&opts.min_free_percent),
+        "--min-free-percent must be from 0 to below 100"
+    );
+    let mut opts = opts;
+    if opts.tailscale {
+        let (ip, _) = crate::inspect::tailscale_identity()?;
+        opts.listen.set_ip(ip);
+    }
     // One process per directory: the shard and batch locks are per process.
     std::fs::create_dir_all(&opts.data)
         .with_context(|| format!("creating {}", opts.data.display()))?;
@@ -256,11 +351,13 @@ pub async fn run(opts: Options) -> Result<()> {
     // The address is tried before the batches mark the store unclean, so that a start that
     // cannot listen costs the next one no recount; it is let go meanwhile, so that a client
     // finds it refused, not hanging, while a recount runs.
-    drop(
-        tokio::net::TcpListener::bind(opts.listen)
-            .await
-            .with_context(|| format!("listening on {}", opts.listen))?,
-    );
+    for addr in std::iter::once(opts.listen).chain(opts.read_listen) {
+        drop(
+            tokio::net::TcpListener::bind(addr)
+                .await
+                .with_context(|| format!("listening on {addr}"))?,
+        );
+    }
     let store = Arc::new(Store::open(&opts.data, opts.sync).context("opening the chunk store")?);
     let chain = Chain {
         block_secs: opts.block_secs,
@@ -277,6 +374,14 @@ pub async fn run(opts: Options) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(opts.listen)
         .await
         .with_context(|| format!("listening on {}", opts.listen))?;
+    let read_listener = match opts.read_listen {
+        Some(addr) => Some(
+            tokio::net::TcpListener::bind(addr)
+                .await
+                .with_context(|| format!("listening on {addr}"))?,
+        ),
+        None => None,
+    };
     let seed = opts.seed.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -293,10 +398,20 @@ pub async fn run(opts: Options) -> Result<()> {
         chain_id: opts.chain_id,
         max_body: opts.max_body_bytes,
         writes: Arc::default(),
+        write_token: opts.write_token.clone(),
+        disk: Disk::new(opts.data.clone(), opts.min_free_percent),
     });
+    if let Some(r) = &read_listener {
+        tracing::info!("wasp serving reads only on http://{}", r.local_addr()?);
+    }
     tracing::info!(
-        "wasp listening on http://{} (data {}, chain {}, delay {:?} ms, error rate {})",
+        "wasp listening on http://{} (writes {}; data {}, chain {}, delay {:?} ms, error rate {})",
         listener.local_addr()?,
+        if app.write_token.is_some() {
+            "with the token"
+        } else {
+            "open"
+        },
         opts.data.display(),
         opts.chain_id,
         opts.delay_ms,
@@ -305,11 +420,28 @@ pub async fn run(opts: Options) -> Result<()> {
     // Requests in flight, and writes whose client went away (they still run), end before the
     // counts are saved. Whatever has not ended a minute after the signal makes Wasp exit with
     // status 1, leaving the store unclean: the next start counts the stamps again.
-    let (signalled, mut on_signal) = tokio::sync::watch::channel(false);
-    let serve = axum::serve(listener, router(app.clone())).with_graceful_shutdown(async move {
+    let (signalled, on_signal) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
         shutdown().await;
         let _ = signalled.send(true);
     });
+    let stop = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
+        let _ = rx.wait_for(|s| *s).await;
+    };
+    let writes = axum::serve(listener, router(app.clone(), false))
+        .with_graceful_shutdown(stop(on_signal.clone()));
+    let reads = async {
+        match read_listener {
+            Some(l) => {
+                axum::serve(l, router(app.clone(), true))
+                    .with_graceful_shutdown(stop(on_signal.clone()))
+                    .await
+            }
+            None => Ok(()),
+        }
+    };
+    let serve = async { tokio::try_join!(writes, reads).map(|_| ()) };
+    let mut on_signal = on_signal.clone();
     let give_up = async {
         let _ = on_signal.wait_for(|s| *s).await;
         // A second signal does not wait out the minute.
@@ -355,8 +487,29 @@ async fn shutdown() {
     }
 }
 
-fn router(app: Shared) -> Router {
+/// The API on one listener; `read_only` serves the reads alone (any other method on their
+/// paths is `405`, and a write path is `404`).
+fn router(app: Shared, read_only: bool) -> Router {
     let max_body = app.max_body;
+    let reads = Router::new()
+        .route("/health", get(health))
+        .route("/readiness", get(readiness))
+        .route("/node", get(node))
+        .route("/status", get(node_status))
+        .route("/wallet", get(wallet))
+        .route("/chainstate", get(chain_state))
+        .route("/stamps", get(stamps))
+        .route("/stamps/{id}", get(stamp))
+        .route("/stamps/{id}/buckets", get(stamp_buckets))
+        .route("/chunks/{address}", get(get_chunk))
+        .route("/soc/{owner}/{id}", get(get_soc))
+        .route("/bytes/{address}", get(get_bytes));
+    if read_only {
+        return reads
+            .fallback(unknown)
+            .layer(middleware::from_fn_with_state(app.clone(), chaos))
+            .with_state(app);
+    }
     Router::new()
         .route("/health", get(health))
         .route("/readiness", get(readiness))
@@ -375,8 +528,47 @@ fn router(app: Shared) -> Router {
         .route("/bytes/{address}", get(get_bytes))
         .fallback(unknown)
         .layer(DefaultBodyLimit::max(max_body))
+        .layer(middleware::from_fn_with_state(app.clone(), guard_writes))
         .layer(middleware::from_fn_with_state(app.clone(), chaos))
         .with_state(app)
+}
+
+/// Every request but a GET or HEAD needs the write token (when one is set) and the free-space
+/// floor.
+async fn guard_writes(State(app): State<Shared>, req: Request, next: Next) -> Response {
+    if req.method() == Method::GET || req.method() == Method::HEAD {
+        return next.run(req).await;
+    }
+    if let Some(token) = &app.write_token {
+        let sent = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or("");
+        if !constant_time_eq(sent.as_bytes(), token.as_bytes()) {
+            return status(StatusCode::UNAUTHORIZED).into_response();
+        }
+    }
+    let disk = app.clone();
+    let writable = tokio::task::spawn_blocking(move || disk.disk.writable())
+        .await
+        .unwrap_or(false);
+    if !writable {
+        return ApiError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            format!(
+                "wasp: less than {}% of the disk is free",
+                app.disk.min_free_percent
+            ),
+        )
+        .into_response();
+    }
+    next.run(req).await
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 async fn chaos(State(app): State<Shared>, req: Request, next: Next) -> Response {

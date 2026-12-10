@@ -51,6 +51,16 @@ struct Cli {
     )]
     bee: Url,
 
+    /// A token sent as `Authorization: Bearer <token>` to the Bee API: what a Wasp node started
+    /// with `--write-token` asks of uploads (docs/wasp.md). It goes to whatever node --bee names.
+    #[arg(
+        long,
+        global = true,
+        env = "ETH2SWARM_BEE_TOKEN",
+        hide_env_values = true
+    )]
+    bee_token: Option<String>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -504,7 +514,7 @@ async fn main() -> Result<()> {
     if let Some(url) = &cli.receipts_rpc {
         addr::fetch::set_receipts_rpc(url.clone())?;
     }
-    let bee = Bee::new(cli.bee.clone())?;
+    let bee = Bee::new(cli.bee.clone())?.with_token(cli.bee_token.as_deref())?;
 
     match cli.command {
         Command::CheckpointTable {
