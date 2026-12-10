@@ -589,7 +589,7 @@ async fn stopping_refuses_writes_and_readiness() {
 }
 
 #[test]
-fn content_chunks_replace_only_malformed_ones() {
+fn content_chunks_replace_damaged_or_malformed_ones() {
     let address_of =
         |w: &[u8]| cac_address(u64::from_le_bytes(w[..8].try_into().unwrap()), &w[8..]);
     let r = |stored: &[u8], new: &[u8]| replaces(&address_of(new))(stored, new);
