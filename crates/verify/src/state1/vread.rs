@@ -73,8 +73,10 @@ impl OpenVersion {
     pub fn open(chain: u64, state_root: B256, fetch: &mut Fetch) -> Result<Self> {
         // Kind 35, or kind 43 with storage, whose section-7 counts an account read ignores
         // (docs/state1-storage.md, *`VersionRecord` (kind 43)*).
-        let (version, _) =
-            super::storage::decode_any_version(&fetch(versions::id::version(chain, &state_root))?)?;
+        let (version, _) = super::versions::decode_any_version(&fetch(versions::id::version(
+            chain,
+            &state_root,
+        ))?)?;
         Ok(Self {
             chain,
             state_root,

@@ -7,25 +7,25 @@
 
 use super::records::{Cut, MAX_RECORD, end, finish, put_bytes, reader};
 use super::trie::nibbles;
-use super::versions::{HashGroup, Version, chunk_of, hash_group_bytes};
+use super::versions::{HashGroup, chunk_of, hash_group_bytes};
 use crate::format::{Reader, header};
 use alloy_primitives::{B256, U256, keccak256};
 use anyhow::{Result, bail, ensure};
+
+// The version record of kind 43 is the version codec's: it lives in `versions.rs`.
+pub use super::versions::{
+    KIND_STORAGE_VERSION, MAX_STORAGE_COVER, StorageVersion, decode_any_version, section7_bits,
+};
 
 pub const KIND_COMPANION: u8 = 38;
 pub const KIND_STORAGE_PATH: u8 = 39;
 pub const KIND_STORAGE_BUCKET: u8 = 40;
 pub const KIND_STORAGE_NODE: u8 = 41;
 pub const KIND_CODE: u8 = 42;
-/// `VersionRecord` with storage: kind 35 with section 7's chunk count per cover entry.
-pub const KIND_STORAGE_VERSION: u8 = 43;
 /// `StorageSliceRecord`: a chunk of a slice's section 7 or of a contract's own section.
 pub const KIND_STORAGE_SLICE: u8 = 44;
 /// `StorageSliceNodeRecord`: below the cut of a contract's section-0 chunk in a slice.
 pub const KIND_STORAGE_SLICE_NODE: u8 = 45;
-
-/// The most entries a kind-43 cover has: 65 bytes an entry.
-pub const MAX_STORAGE_COVER: usize = 62;
 
 /// The most bucket bits a large contract's trie is cut at.
 pub const MAX_BUCKET_BITS: u8 = 28;
@@ -160,12 +160,8 @@ pub mod id {
     }
 }
 
-fn u16_(r: &mut Reader) -> Result<u16> {
-    Ok(u16::from_be_bytes(r.take(2)?.try_into()?))
-}
-
 fn bytes<'a>(r: &mut Reader<'a>) -> Result<&'a [u8]> {
-    let len = u16_(r)? as usize;
+    let len = r.u16()? as usize;
     r.take(len)
 }
 
@@ -212,7 +208,7 @@ fn put_slots(buf: &mut Vec<u8>, slots: &[Slot]) -> Result<()> {
 /// Reads the slots [`put_slots`] writes, refusing a zero, a leading zero, a value over 32
 /// bytes, keys out of order or outside `starts`.
 fn slots(r: &mut Reader, starts: impl Fn(&B256) -> bool) -> Result<Vec<Slot>> {
-    let count = u16_(r)? as usize;
+    let count = r.u16()? as usize;
     let mut out: Vec<Slot> = Vec::with_capacity(count.min(r.0.len() / 34));
     for _ in 0..count {
         let key = r.hash()?;
@@ -361,7 +357,7 @@ impl Companion {
         let mut r = reader(buf, KIND_COMPANION)?;
         let c = match r.u8()? {
             0 => {
-                let count = u16_(&mut r)? as usize;
+                let count = r.u16()? as usize;
                 let mut out: Vec<(B256, Contract)> = Vec::with_capacity(count.min(r.0.len() / 34));
                 for _ in 0..count {
                     let a = r.hash()?;
@@ -387,7 +383,7 @@ impl Companion {
                 Self::List(out)
             }
             1 => {
-                let mask = u16_(&mut r)?;
+                let mask = r.u16()?;
                 place.check_mask(mask)?;
                 Self::Split(mask)
             }
@@ -679,47 +675,6 @@ impl CodeRec {
 
 const _: () = assert!(MAX_INLINE_CODE + 8 == MAX_RECORD);
 
-/// The bits of section 7's group key: the account bucket's prefix (23, or 0 in the flat
-/// cut).
-pub fn section7_bits(cut: Cut) -> u32 {
-    match cut {
-        Cut::Mainnet => 23,
-        Cut::Flat => 0,
-    }
-}
-
-/// `VersionRecord` with storage (kind 43).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StorageVersion {
-    pub version: Version,
-    /// Section 7's chunk count, one per cover entry, in cover order.
-    pub m7: Vec<u32>,
-}
-
-impl StorageVersion {
-    pub fn encode(&self) -> Result<Vec<u8>> {
-        self.version
-            .encode_kind(KIND_STORAGE_VERSION, Some(&self.m7))
-    }
-
-    pub fn decode(buf: &[u8]) -> Result<Self> {
-        let (version, m7) = Version::decode_kind(buf, KIND_STORAGE_VERSION)?;
-        Ok(Self { version, m7 })
-    }
-}
-
-/// Decodes a version record of either kind, as an account reader must (docs/state1-storage.md,
-/// *`VersionRecord` (kind 43)*): the version, and section 7's chunk counts for kind 43.
-pub fn decode_any_version(buf: &[u8]) -> Result<(Version, Option<Vec<u32>>)> {
-    match buf.get(crate::format::HEADER_LEN - 1) {
-        Some(&KIND_STORAGE_VERSION) => {
-            let v = StorageVersion::decode(buf)?;
-            Ok((v.version, Some(v.m7)))
-        }
-        _ => Ok((Version::decode(buf)?, None)),
-    }
-}
-
 /// A slot change in a slice: the slot's key and its new value, zero for a slot set to zero
 /// (written as an empty value).
 pub type SlotChange = (B256, U256);
@@ -748,7 +703,7 @@ fn changes(
     starts: impl Fn(&B256) -> bool,
     may_be_empty: bool,
 ) -> Result<Vec<SlotChange>> {
-    let count = u16_(r)? as usize;
+    let count = r.u16()? as usize;
     ensure!(may_be_empty || count > 0, "state1: an empty slot diff");
     let mut out: Vec<SlotChange> = Vec::with_capacity(count.min(r.0.len() / 33));
     for _ in 0..count {
@@ -867,13 +822,13 @@ fn put_inline(
 fn inline(r: &mut Reader, b: u8) -> Result<ContractChange> {
     let before = r.0.len();
     let slots = changes(r, |_| true, true)?;
-    let count = u16_(r)? as usize;
+    let count = r.u16()? as usize;
     let d = top_depth(b);
     let mut children: Vec<ChildChange> = Vec::with_capacity(count.min(r.0.len() / 39));
     for _ in 0..count {
         let depth = r.u8()?;
         let position = r.u32()?;
-        let mask = u16_(r)?;
+        let mask = r.u16()?;
         ensure!(
             (depth as usize) < d,
             "state1: changed children at depth {depth} above a cut at {b} bits"
@@ -949,7 +904,7 @@ fn put_contracts(buf: &mut Vec<u8>, contracts: &[(B256, ContractChange)]) -> Res
 }
 
 fn contracts(r: &mut Reader, place: Place) -> Result<Vec<(B256, ContractChange)>> {
-    let count = u16_(r)? as usize;
+    let count = r.u16()? as usize;
     ensure!(count > 0, "state1: an empty section-7 list");
     let mut out: Vec<(B256, ContractChange)> = Vec::with_capacity(count.min(r.0.len() / 33));
     for _ in 0..count {
@@ -1022,7 +977,7 @@ fn section7_body(r: &mut Reader, place: Place) -> Result<Section7Body> {
     Ok(match r.u8()? {
         0 => Section7Body::List(contracts(r, place)?),
         1 => {
-            let mask = u16_(r)?;
+            let mask = r.u16()?;
             place.check_mask(mask)?;
             Section7Body::Split(mask)
         }
@@ -1225,7 +1180,7 @@ impl StorageChunk {
                             let mut nodes = Vec::with_capacity(tops);
                             for _ in 0..tops {
                                 let node = bytes(&mut r)?.to_vec();
-                                let mask = u16_(&mut r)?;
+                                let mask = r.u16()?;
                                 ensure!(
                                     !node.is_empty() || mask == 0,
                                     "state1: children below an empty slot"
@@ -1249,7 +1204,7 @@ impl StorageChunk {
                 let mut groups = Vec::new();
                 while !r.0.is_empty() {
                     let parent = key(&mut r)?;
-                    let mask = u16_(&mut r)?;
+                    let mask = r.u16()?;
                     ensure!(mask != 0, "state1: an empty hash group");
                     let mut children = Vec::new();
                     for n in 0..16u8 {
@@ -1315,7 +1270,7 @@ pub fn decode_section7_below(buf: &[u8], place: Place) -> Result<Section7Body> {
     let body = if part == 2 {
         Section7Body::List(contracts(&mut r, place)?)
     } else {
-        let mask = u16_(&mut r)?;
+        let mask = r.u16()?;
         place.check_mask(mask)?;
         Section7Body::Split(mask)
     };
@@ -1380,7 +1335,7 @@ impl StorageSliceNode {
             1 => {
                 let node = bytes(&mut r)?.to_vec();
                 ensure!(!node.is_empty(), "state1: an empty node in a node record");
-                StorageSliceNodeBody::Node(node, u16_(&mut r)?)
+                StorageSliceNodeBody::Node(node, r.u16()?)
             }
             f => bail!("state1: storage node form {f} in a slice"),
         };
@@ -1392,7 +1347,7 @@ impl StorageSliceNode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state1::versions::CoverEntry;
+    use crate::state1::versions::{CoverEntry, Version};
 
     const FLAT: Place<'static> = Place::Bucket {
         cut: Cut::Flat,
