@@ -567,6 +567,35 @@ test('a Freedom without swarm_readData: files are joined from their chunks', asy
   await assert.rejects(src.bytes('0x' + small.root, 5000), NodeError);
 });
 
+test('a joined file: its root read once, a miss ends the reads, a file over the budget joined', async () => {
+  const file = Uint8Array.from({ length: 4096 * 146 + 1000 }, (_, i) => (i * 11) & 0xff);
+  const { root, chunks } = fakeTree(file);
+  const calls = [];
+  const src = freedomSource(bridged(iosFreedom(chunks, calls)), new ReadQueue());
+  // As `readFile` reads: the root chunk for its span, then the file. The root is not read again.
+  await src.chunk('0x' + root, 'cac');
+  assert.deepEqual(await src.bytes('0x' + root, file.length), file);
+  assert.equal(calls.filter((m) => m === 'swarm_readChunk').length, chunks.size);
+
+  // A leaf missing at the start: the reads after its group are not made.
+  const first = [...chunks.keys()][0];
+  chunks.delete(first);
+  const n = calls.length;
+  assert.equal(await src.bytes('0x' + root, file.length), null);
+  assert.ok(calls.length - n < 40, `${calls.length - n} reads after a miss`);
+
+  // A file over the window's byte budget is joined over several windows, without asking
+  // for it whole (which the queue would refuse), whatever Freedom offers.
+  const { root: r2, chunks: c2 } = fakeTree(file);
+  const calls2 = [];
+  const whole = iosFreedom(c2, calls2);
+  const desktop = { ...whole, async request(q) { if (q.method === 'swarm_readData') { calls2.push(q.method); throw new Error('asked for the whole file'); } return whole.request(q); } };
+  const q = new ReadQueue({ budget: { requests: 1000, bytes: 200 * 1024, windowMs: 20 } });
+  const src2 = freedomSource(bridged(desktop), q);
+  assert.deepEqual(await src2.bytes('0x' + r2, file.length), file);
+  assert.ok(!calls2.includes('swarm_readData'));
+});
+
 test('a Freedom without a chunk read method is unavailable: the next node', async () => {
   const src = freedomSource(bridged({
     isFreedomBrowser: true,

@@ -167,7 +167,9 @@ Read from its `docs/swarm-provider-api.md` and `docs/protocols/swarm.md` at `177
   2026-12-10; it refuses the method before it counts the read). The app then joins a file
   from its chunks with `swarm_readChunk` (transport.mjs, `freedomSource`), checking the
   tree's shape against the root's span, and the wasm module checks the joined file as
-  ever; it costs a request per chunk instead of one per file. A `4200` on a chunk read
+  ever; it costs a request per chunk instead of one per file. A file larger than the
+  window's whole byte budget is joined the same way on every Freedom, over several
+  windows. A `4200` on a chunk read
   method is treated as `4900`: the next node, named in the footer and in the start's
   *Data node* step.
 - **Read budget per origin and fixed 60 s window:** 120 requests and 512 KiB without a
