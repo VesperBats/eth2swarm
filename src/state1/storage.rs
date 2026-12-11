@@ -461,6 +461,20 @@ impl Store {
 }
 
 impl View<'_> {
+    /// Reads what applying `changes` reads first, each contract and its changed slots, the
+    /// results dropped: only to bring their pages into the caches.
+    pub fn warm(&self, changes: &Changes) -> Result<()> {
+        let cur = Layer::default();
+        for (key, c) in changes {
+            if let Some(ct) = self.contract(&cur, key)? {
+                for k in c.slots.keys() {
+                    self.slot(&cur, ct.id, k)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn contract(&self, cur: &Layer, key: &B256) -> Result<Option<Contract>> {
         if let Some(c) = cur.contracts.get(key) {
             return Ok(*c);

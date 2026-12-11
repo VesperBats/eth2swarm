@@ -8,6 +8,9 @@
 //! account bucket and the file's length at every checkpoint, and a resume truncates
 //! `storage.bin` to it and goes on from that bucket. Every record is a function of the
 //! storage alone, so what a resume writes again is what was written before.
+//!
+//! A step stops only between account buckets: one contract is not split, so a run can pass
+//! `--hours` by the time the largest contract's records take (all its slots in memory).
 
 use super::storage::Store;
 use super::storage_base::{ACCOUNT_BUCKETS, Counts, base_objects, record};
@@ -33,6 +36,35 @@ pub struct StageState {
     /// The records counted by kind; `next_bucket` is where the staging goes on.
     pub counts: Counts,
     pub done: bool,
+}
+
+/// Refuses a staging directory that holds a part (`state1-select`), or the base of another
+/// chain, block or cut (`build.json`).
+pub(crate) fn check_base_dir(out: &Path, chain: u64, block: u64) -> Result<()> {
+    // The directory's base, if one is built or building there, is the base of this block.
+    ensure!(
+        !out.join("select.json").exists(),
+        "{} holds a part (state1-select), not a base",
+        out.display()
+    );
+    let build = out.join("build.json");
+    if build.exists() {
+        let b: super::base::BuildState = serde_json::from_slice(&std::fs::read(&build)?)
+            .with_context(|| format!("reading {}", build.display()))?;
+        ensure!(
+            (b.spec.chain, b.spec.block, b.spec.mainnet_cut) == (chain, block, true),
+            "{} is the base of chain {} block {}{}, not of chain {chain} block {block}",
+            out.display(),
+            b.spec.chain,
+            b.spec.block,
+            if b.spec.mainnet_cut {
+                ""
+            } else {
+                " (flat cut)"
+            }
+        );
+    }
+    Ok(())
 }
 
 fn save(out: &Path, state: &StageState) -> Result<()> {
@@ -66,29 +98,7 @@ fn stage_to(
     std::fs::create_dir_all(out)?;
     // One run at a time: two would cut and append the same file.
     let _lock = super::upload::lock(out, "storage.lock", "another state1-storage-stage")?;
-    // The directory's base, if one is built or building there, is the base of this block.
-    ensure!(
-        !out.join("select.json").exists(),
-        "{} holds a part (state1-select), not a base",
-        out.display()
-    );
-    let build = out.join("build.json");
-    if build.exists() {
-        let b: super::base::BuildState = serde_json::from_slice(&std::fs::read(&build)?)
-            .with_context(|| format!("reading {}", build.display()))?;
-        ensure!(
-            (b.spec.chain, b.spec.block, b.spec.mainnet_cut) == (chain, block, true),
-            "{} is the base of chain {} block {}{}, not of chain {chain} block {block}",
-            out.display(),
-            b.spec.chain,
-            b.spec.block,
-            if b.spec.mainnet_cut {
-                ""
-            } else {
-                " (flat cut)"
-            }
-        );
-    }
+    check_base_dir(out, chain, block)?;
     let path = out.join("storage-build.json");
     let mut state = if path.exists() {
         let s: StageState = serde_json::from_slice(&std::fs::read(&path)?)?;

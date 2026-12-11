@@ -13,11 +13,12 @@
 //! rule, 2026-12-06):
 //!
 //! 1. `need`: the code hashes of the base's account dump, sorted, into `code-need.bin`, and
-//!    those Erigon's dump lacks into `code-missing.bin`;
-//! 2. `find`: the blocks after Erigon's dump up to the base block, traced until every
-//!    missing hash is found, the cursor checkpointed: for each hash, up to
-//!    [`CANDIDATES`] accounts that took it, with their blocks (an account can change its code
-//!    again later in the same block);
+//!    those Erigon's dump lacks into `code-missing.bin`: one pass over the dump and
+//!    `code.bin` (about 40 GB read on mainnet), not split by `--hours`;
+//! 2. `find`: the blocks after Erigon's dump traced up to the
+//!    base block, the cursor checkpointed: for each missing hash, the last [`CANDIDATES`]
+//!    accounts that took it, with their blocks (an account can change its code again later in
+//!    the same block, so there is more than one);
 //! 3. `fetch`: the code of each found hash into `code-extra.bin` (`hash ‖ u32 length ‖
 //!    code`, as `code.bin`), read from its candidates until one hashes to it, checkpointed;
 //! 4. `stage`: `code-records.bin` (`identifier ‖ u16 length ‖ payload`, as
@@ -183,7 +184,7 @@ pub fn code_objects(chain: u64, hash: &B256, code: &[u8]) -> Result<(Staged, Vec
 }
 
 /// Adds to `found` the accounts of block `n`'s prestate diff `trace` that took a code hash
-/// in `missing`, up to [`CANDIDATES`] a hash.
+/// in `missing`, keeping the last [`CANDIDATES`] of each hash.
 fn new_code(
     trace: &serde_json::Value,
     n: u64,
@@ -200,7 +201,10 @@ fn new_code(
                 if missing.contains(&h) {
                     let a: Address = a.parse()?;
                     let v = found.entry(h).or_default();
-                    if v.len() < CANDIDATES && !v.contains(&(a, n)) {
+                    if !v.contains(&(a, n)) {
+                        if v.len() == CANDIDATES {
+                            v.remove(0);
+                        }
                         v.push((a, n));
                     }
                 }
@@ -254,6 +258,7 @@ pub async fn stage(
     );
     std::fs::create_dir_all(out)?;
     let _lock = super::upload::lock(out, "code.lock", "another state1-code-stage")?;
+    super::storage_stage::check_base_dir(out, spec.chain, spec.block)?;
     let path = out.join("code-build.json");
     let mut s: CodeState = if path.exists() {
         serde_json::from_slice(&std::fs::read(&path)?)?
@@ -314,7 +319,8 @@ pub async fn stage(
     // 2: the blocks after Erigon's dump, traced until each missing hash is found.
     if !s.find_done {
         let missing = read_hashes(&out.join("code-missing.bin"))?;
-        while s.found.len() < missing.len() && s.find_next <= spec.block {
+        // To the base block: the latest accounts to take a hash are the likeliest to hold it.
+        while s.find_next <= spec.block {
             let to = (s.find_next + FIND_STEP - 1).min(spec.block);
             let mut blocks = futures::stream::iter(s.find_next..=to)
                 .map(|n| {
@@ -375,7 +381,8 @@ pub async fn stage(
         for step in todo.chunks(FETCH_STEP) {
             for (h, cands) in step {
                 let mut code = None;
-                for (a, n) in cands {
+                // The latest first.
+                for (a, n) in cands.iter().rev() {
                     let c = call(erigon, "eth_getCode", json!([a, format!("{n:#x}")])).await?;
                     let c = alloy::primitives::hex::decode(c.as_str().context("eth_getCode")?)?;
                     if keccak256(&c) == *h {
@@ -541,6 +548,7 @@ mod tests {
         new_code(&t, 26_573_001, &missing, &mut found).unwrap();
         new_code(&t, 26_573_002, &missing, &mut found).unwrap();
         assert_eq!(found[&h].len(), CANDIDATES);
+        assert_eq!(found[&h].last().unwrap().1, 26_573_002, "the latest kept");
         assert!(new_code(&json!({}), 1, &missing, &mut found).is_err());
     }
 

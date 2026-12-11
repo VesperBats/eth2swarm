@@ -1055,6 +1055,7 @@ async fn main() -> Result<()> {
             cache_mib,
             records,
         } => {
+            anyhow::ensure!(db.exists(), "no storage database at {}", db.display());
             let store = state1::storage::Store::open(&db, cache_mib << 20)?;
             let started = std::time::Instant::now();
             if records {
@@ -1146,6 +1147,7 @@ async fn main() -> Result<()> {
             hours,
         } => {
             anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
+            anyhow::ensure!(db.exists(), "no storage database at {}", db.display());
             let store = state1::storage::Store::open(&db, cache_mib << 20)?;
             anyhow::ensure!(
                 store.meta("checked")? == Some(block),

@@ -403,8 +403,9 @@ pub async fn block_changes(
     Ok((t, changes))
 }
 
-/// Reads what applying `changes` reads, on [`WARM_THREADS`] threads of `s`, the result
-/// dropped: only to bring the pages into the caches before the block is applied.
+/// Reads the contracts and slots `changes` touch ([`super::storage::View::warm`]) on
+/// [`WARM_THREADS`] threads of `s`: only to bring their pages into the caches before the
+/// block is applied. Point reads only, no hashing, so it ends well before the apply.
 fn warm<'s, 'e: 's>(s: &'s std::thread::Scope<'s, 'e>, store: &'e Store, changes: &'e Changes) {
     let mut parts: Vec<Changes> = vec![Changes::new(); WARM_THREADS];
     for (i, (k, c)) in changes.iter().enumerate() {
@@ -412,8 +413,27 @@ fn warm<'s, 'e: 's>(s: &'s std::thread::Scope<'s, 'e>, store: &'e Store, changes
     }
     for part in parts.into_iter().filter(|p| !p.is_empty()) {
         s.spawn(move || {
-            let _ = store.view(&[]).apply(&part);
+            let _ = store.view(&[]).warm(&part);
         });
+    }
+}
+
+/// A spawned fetch, aborted when dropped.
+struct Abort<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for Abort<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl<T> std::future::Future for Abort<T> {
+    type Output = std::result::Result<T, tokio::task::JoinError>;
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        std::pin::Pin::new(&mut self.0).poll(cx)
     }
 }
 
@@ -427,26 +447,35 @@ pub async fn replay(store: &Store, erigon: DynProvider, to: u64, hours: f64) -> 
     // The first block must be the child of the database's.
     let mut parent: Option<B256> = store.at()?.map(|(_, h)| h);
     let (start, mut report) = (Instant::now(), Instant::now());
-    // Fetches run as tasks of their own, so they go on while a block is applied.
+    // Fetches run as tasks of their own, so they go on while a block is applied; each is
+    // aborted when the replay returns.
     let mut blocks = futures::stream::iter(from..=to)
         .map(|n| {
             let e = erigon.clone();
-            tokio::spawn(async move { fetch(&e, n).await })
+            Abort(tokio::spawn(async move { fetch(&e, n).await }))
         })
         .buffered(AHEAD);
+    // A fetch that failed: the blocks before it are applied first.
+    let mut failed: Option<anyhow::Error> = None;
     // Each block is warmed once, when it enters the queue, while the blocks before it are
     // applied: its reads are spread over many threads, where applying it reads one slot at
     // a time and waits on the disk for each.
     let mut queue: VecDeque<Fetched> = VecDeque::new();
     loop {
         let mut fresh = Vec::new();
-        while queue.len() + fresh.len() <= WARM {
+        while failed.is_none() && queue.len() + fresh.len() <= WARM {
             match blocks.next().await {
-                Some(f) => fresh.push(f.context("a block fetch panicked")??),
+                Some(f) => match f.context("a block fetch panicked").and_then(|f| f) {
+                    Ok(f) => fresh.push(f),
+                    Err(e) => failed = Some(e),
+                },
                 None => break,
             }
         }
         if queue.is_empty() && fresh.is_empty() {
+            if let Some(e) = failed {
+                return Err(e);
+            }
             break;
         }
         let new = fresh.len();
