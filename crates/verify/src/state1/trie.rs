@@ -384,16 +384,15 @@ pub fn walk_proof(root: B256, key: &B256, proof: &[Vec<u8>]) -> Result<Option<Ve
 /// A node the walk refuses although its hash is the one asked for: its bytes are fixed by
 /// the hash, so another copy is the same and the trie under this root is not one the walk
 /// can read. Carried as the context of such a refusal; any other refusal (a hash that does
-/// not match) concerns the copy fed, and another copy may be right. It shows the refusal's
-/// own message.
+/// not match) concerns the copy fed, and another copy may be right. It is the refusal
+/// itself, its message the whole of the refusal's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotATrie(pub String);
 
 impl NotATrie {
     /// Marks `e` as a refusal that every copy of the node would meet.
     pub fn mark(e: anyhow::Error) -> anyhow::Error {
-        let msg = format!("{e:#}");
-        e.context(NotATrie(msg))
+        anyhow::Error::new(NotATrie(format!("{e:#}")))
     }
 }
 
@@ -402,6 +401,8 @@ impl std::fmt::Display for NotATrie {
         f.write_str(&self.0)
     }
 }
+
+impl std::error::Error for NotATrie {}
 
 /// What a [`NodeWalk`] needs next.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -712,6 +713,27 @@ mod tests {
         let ext = extension_rlp(&[0; 64], &NodeRef::of(&branch_rlp(&two)));
         let err = walk_proof(keccak256(&ext), &B256::ZERO, &[ext]).unwrap_err();
         assert!(err.to_string().contains("extension past the key"), "{err}");
+    }
+
+    #[test]
+    fn only_a_node_that_is_not_the_one_asked_for_is_worth_another_copy() {
+        let key = B256::repeat_byte(0xab);
+        // The hash matches, the walk cannot take the node: every copy is the same.
+        let short = leaf_rlp(&nibbles(&key)[1..], b"v");
+        let mut walk = NodeWalk::new(keccak256(&short), &key);
+        let err = walk.feed(&short).unwrap_err();
+        assert!(err.is::<NotATrie>(), "{err:#}");
+        assert_eq!(format!("{err:#}"), err.to_string(), "one message, once");
+        let bad = vec![0xc0 | 3, 1, 2];
+        let mut walk = NodeWalk::new(keccak256(&bad), &key);
+        assert!(walk.feed(&bad).unwrap_err().is::<NotATrie>());
+        // Another node than the one asked for, and a node fed to a finished walk: unmarked.
+        let full = leaf_rlp(&nibbles(&key), b"v");
+        let mut walk = NodeWalk::new(keccak256(&full), &key);
+        assert!(!walk.feed(&short).unwrap_err().is::<NotATrie>());
+        walk.feed(&full).unwrap();
+        assert_eq!(walk.next(), Walk::Done(Some(b"v".to_vec())));
+        assert!(!walk.feed(&full).unwrap_err().is::<NotATrie>());
     }
 
     /// The nodes on `key`'s path through the trie of `entries`, as a proof lists them: the

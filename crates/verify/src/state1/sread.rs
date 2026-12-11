@@ -873,8 +873,9 @@ mod tests {
 
     #[test]
     fn a_large_contract_reads_through_its_path_and_bucket() {
-        // b = 0: one bucket, the root its top. A bucket has 2^(4D - b) top nodes: one at 4
-        // and 8 bits, two at 3 and 7, four at 2 and 6.
+        // b = 0: one bucket, the root its top. A bucket has 2^(4D - b) top nodes, D = ⌈b/4⌉
+        // the depth of its tops in nibbles: one at 4 and 8 bits, two at 3 and 7, four at 2
+        // and 6.
         for (n, b, max) in [
             (40, 0, 85),
             (40, 0, 4),

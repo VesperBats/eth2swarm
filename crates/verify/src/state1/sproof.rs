@@ -85,9 +85,8 @@ impl SlotWalk {
         }
     }
 
-    /// What the read needs next. It does not fail once nodes come through
-    /// [`SlotWalk::feed`], which refuses a leaf that holds no slot value; the `Result`
-    /// stays so that no path of the walk can answer such a value.
+    /// What the read needs next. [`SlotWalk::feed`] already refuses a leaf that holds no
+    /// slot value, so this never fails; the `Result` is a guard, never a reason to retry.
     pub fn next(&self) -> Result<WalkNeed> {
         match self.walk.next() {
             Walk::Node(h) => Ok(WalkNeed::Node(h)),
