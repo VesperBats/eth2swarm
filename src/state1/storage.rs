@@ -336,21 +336,19 @@ impl Store {
         let db = std::thread::scope(|s| {
             let started = &started;
             s.spawn(move || {
-                let mut last = Instant::now();
-                let mut since: Option<Instant> = None;
+                // When the repair was first seen, and the minutes printed since.
+                let mut since: Option<(Instant, u64)> = None;
                 while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
                     wait.recv_timeout(Duration::from_secs(1))
                 {
                     if !started.load(Ordering::Relaxed) {
                         continue;
                     }
-                    let t = *since.get_or_insert_with(Instant::now);
-                    if last.elapsed() >= Duration::from_secs(60) {
-                        eprintln!(
-                            "storage database repair: running for {} minutes",
-                            t.elapsed().as_secs() / 60
-                        );
-                        last = Instant::now();
+                    let (t, shown) = since.get_or_insert((Instant::now(), 0));
+                    let minutes = t.elapsed().as_secs() / 60;
+                    if minutes > *shown {
+                        eprintln!("storage database repair: running for {minutes} minutes");
+                        *shown = minutes;
                     }
                 }
             });
@@ -363,8 +361,13 @@ impl Store {
                              unclean stop (hours on a large one)"
                         );
                     } else {
-                        // A stage label, not a measure of the work done.
-                        eprintln!("storage database repair: stage {:.1}", r.progress());
+                        // redb's fixed stages (`Database::do_repair`), not a measure.
+                        let stage = match r.progress() {
+                            p if p < 0.5 => "the primary commit failed its checksums",
+                            p if p < 0.75 => "checksum scan done, rebuilding the allocator",
+                            _ => "allocator rebuilt, finishing",
+                        };
+                        eprintln!("storage database repair: {stage}");
                     }
                 })
                 .create(path)
@@ -959,7 +962,10 @@ mod tests {
     #[test]
     #[ignore = "a child of the crash tests"]
     fn crash_child() {
-        let path = std::env::var_os("E2S_STORAGE_CRASH_DB").expect("run by a crash test");
+        // Run on its own (--ignored), it has nothing to do.
+        let Some(path) = std::env::var_os("E2S_STORAGE_CRASH_DB") else {
+            return;
+        };
         let quick = std::env::var_os("E2S_STORAGE_CRASH_QUICK").is_some();
         let store = Store::open_with(Path::new(&path), 1 << 24, quick).unwrap();
         for n in 1..=11u64 {

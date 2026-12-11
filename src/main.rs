@@ -1395,6 +1395,10 @@ async fn main() -> Result<()> {
                 .connect_http(geth)
                 .erased();
             let rt = tokio::runtime::Handle::current();
+            // Without quick repair (`Store::open_quick_repair`): with a durable commit per
+            // block it would write the allocator state of the whole file each block. A crash
+            // then costs a full repair on the next start (hours at 180 GB); which of the two
+            // the follower takes is the owner's decision (PR 155).
             let store = state1::storage::Store::open(&storage, cache_mib << 20)?;
             // Checked at the copy's base: the follower moves the storage on from there
             // itself, and a check at another block says nothing of this one.
