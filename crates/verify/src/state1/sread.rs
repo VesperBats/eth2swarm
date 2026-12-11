@@ -873,11 +873,15 @@ mod tests {
 
     #[test]
     fn a_large_contract_reads_through_its_path_and_bucket() {
-        // b = 0: one bucket, the root its top; 2, 4, 6 and 8 bits: one to four top nodes.
+        // b = 0: one bucket, the root its top. A bucket has 2^(4D - b) top nodes: one at 4
+        // and 8 bits, two at 3 and 7, four at 2 and 6.
         for (n, b, max) in [
             (40, 0, 85),
             (40, 0, 4),
             (300, 2, 85),
+            (300, 3, 85),
+            (600, 7, 85),
+            (600, 7, 3),
             (300, 4, 85),
             (600, 6, 85),
             (600, 6, 3),
@@ -920,8 +924,9 @@ mod tests {
             })
             .find(|(_, asked, _)| asked.len() >= 4)
             .expect("a slot below a split bucket");
-        // Every record the read takes, every byte past the header in turn: the read refuses
-        // or gives the right value, never another one.
+        // Every record the read takes, at about 48 positions past the header each (every
+        // byte of a record under 96 bytes): the read refuses or gives the right value, never
+        // another one.
         let mut ended = false;
         for id in &asked {
             let orig = &records[id];
@@ -965,7 +970,8 @@ mod tests {
         // must end the read, not have it asked for again.
         let (base, a, account, all, records) = large_base(600, 8, 85);
         let companion_id = id::companion(CHAIN, S, 0);
-        for (wrong, zero) in [(4u8, false), (4, true), (0, true)] {
+        // At 7 bits an honest 8-bit bucket also has the wrong number of top nodes.
+        for (wrong, zero) in [(4u8, false), (4, true), (0, true), (7, false)] {
             let mut records = records.clone();
             records.insert(
                 companion_id,

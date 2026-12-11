@@ -381,6 +381,28 @@ pub fn walk_proof(root: B256, key: &B256, proof: &[Vec<u8>]) -> Result<Option<Ve
     }
 }
 
+/// A node the walk refuses although its hash is the one asked for: its bytes are fixed by
+/// the hash, so another copy is the same and the trie under this root is not one the walk
+/// can read. Carried as the context of such a refusal; any other refusal (a hash that does
+/// not match) concerns the copy fed, and another copy may be right. It shows the refusal's
+/// own message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotATrie(pub String);
+
+impl NotATrie {
+    /// Marks `e` as a refusal that every copy of the node would meet.
+    pub fn mark(e: anyhow::Error) -> anyhow::Error {
+        let msg = format!("{e:#}");
+        e.context(NotATrie(msg))
+    }
+}
+
+impl std::fmt::Display for NotATrie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// What a [`NodeWalk`] needs next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Walk {
@@ -394,7 +416,8 @@ pub enum Walk {
 /// ([`Walk::Node`]), the caller fetches it from wherever nodes are kept and hands its RLP to
 /// [`NodeWalk::feed`], until the walk answers with [`Walk::Done`]. Embedded children are
 /// followed without asking. A refused node is not taken: the walk stays where it was and
-/// asks for the same hash again, so the caller may fetch it elsewhere.
+/// asks for the same hash again. Only a node whose hash does not match is worth fetching
+/// elsewhere; a refusal carrying [`NotATrie`] will come again from any copy.
 #[derive(Debug, Clone)]
 pub struct NodeWalk {
     key: [u8; 64],
@@ -447,16 +470,19 @@ impl NodeWalk {
             keccak256(node_rlp) == h,
             "trie: proof node is not the one its parent names"
         );
-        // Below the root a node shorter than 32 bytes is embedded, never hashed.
-        ensure!(
-            self.depth == 0 || node_rlp.len() >= 32,
-            "trie: a node of {} bytes referenced by hash",
-            node_rlp.len()
-        );
-        let mut next = self.clone();
-        next.descend(node_rlp.to_vec())?;
-        *self = next;
-        Ok(())
+        (|| {
+            // Below the root a node shorter than 32 bytes is embedded, never hashed.
+            ensure!(
+                self.depth == 0 || node_rlp.len() >= 32,
+                "trie: a node of {} bytes referenced by hash",
+                node_rlp.len()
+            );
+            let mut next = self.clone();
+            next.descend(node_rlp.to_vec())?;
+            *self = next;
+            Ok(())
+        })()
+        .map_err(NotATrie::mark)
     }
 
     fn descend(&mut self, mut node_rlp: Vec<u8>) -> Result<()> {

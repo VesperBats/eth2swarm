@@ -20,7 +20,7 @@
 
 use super::account::{Account, EMPTY_CODE, EMPTY_ROOT};
 use super::rlp;
-use super::trie::{NodeWalk, Walk, streamed_root, walk_proof};
+use super::trie::{NodeWalk, NotATrie, Walk, streamed_root, walk_proof};
 use alloy_primitives::{B256, U256, keccak256};
 use anyhow::{Context, Result, ensure};
 
@@ -63,7 +63,10 @@ pub enum WalkNeed {
 /// One slot of a proven account, read without I/O: the walk of [`NodeWalk`] down the
 /// account's storage trie. It asks for one node at a time by its hash; the caller fetches
 /// it and feeds its RLP, until it answers. A refused node is not taken, and the read asks
-/// for the same hash again.
+/// for the same hash again: worth another copy only when the refusal does not carry
+/// [`NotATrie`] (a hash that does not match). For storage kept as nodes by hash; state1
+/// keeps it in records and reads it with [`super::sread`], and `eth_getProof` lists use
+/// [`slot_from_proof`], so this is the walk a node-by-hash source would use.
 #[derive(Debug, Clone)]
 pub struct SlotWalk {
     walk: NodeWalk,
@@ -82,8 +85,9 @@ impl SlotWalk {
         }
     }
 
-    /// What the read needs next. Fails only when the leaf the walk reached does not hold
-    /// a slot value (a non-canonical or zero value): the trie is then not a storage trie.
+    /// What the read needs next. It does not fail once nodes come through
+    /// [`SlotWalk::feed`], which refuses a leaf that holds no slot value; the `Result`
+    /// stays so that no path of the walk can answer such a value.
     pub fn next(&self) -> Result<WalkNeed> {
         match self.walk.next() {
             Walk::Node(h) => Ok(WalkNeed::Node(h)),
@@ -99,7 +103,7 @@ impl SlotWalk {
         // A leaf that is no slot value refuses the node that holds it, so the read never
         // ends on a value it cannot give.
         if let Walk::Done(Some(leaf)) = walk.next() {
-            slot_value(&leaf)?;
+            slot_value(&leaf).map_err(NotATrie::mark)?;
         }
         self.walk = walk;
         Ok(())
@@ -261,7 +265,8 @@ mod tests {
         let mut wrong = nodes[&h].clone();
         let last = wrong.len() - 1;
         wrong[last] ^= 1;
-        assert!(r.feed(&wrong).is_err());
+        let err = r.feed(&wrong).unwrap_err();
+        assert!(!err.is::<NotATrie>(), "another copy may be right: {err:#}");
         assert_eq!(r.next().unwrap(), WalkNeed::Node(h), "asks again");
         r.feed(&nodes[&h]).unwrap();
         assert_ne!(r.next().unwrap(), WalkNeed::Node(h));
@@ -283,7 +288,8 @@ mod tests {
         let root = keccak256(&leaf);
         let mut r = SlotWalk::at_root(root, &B256::ZERO);
         let err = r.feed(&leaf).unwrap_err();
-        assert!(err.to_string().contains("zero"), "{err}");
+        assert!(format!("{err:#}").contains("zero"), "{err:#}");
+        assert!(err.is::<NotATrie>(), "every copy is the same: {err:#}");
         assert_eq!(r.next().unwrap(), WalkNeed::Node(root));
         assert!(slot_from_proof(root, &B256::ZERO, &[leaf]).is_err());
     }
