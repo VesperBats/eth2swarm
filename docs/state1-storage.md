@@ -1,8 +1,9 @@
 # state1 storage and code: contract storage and code on Swarm (format proposal)
 
 **Status: approved by the owner on 2026-12-11** (*Owner decisions*). The record codecs are
-built (`crates/verify/src/state1/storage.rs`, PR 150); the writers and the reader's proofs
-are not yet. state1 publishes
+built (`crates/verify/src/state1/storage.rs`, PR 150), and so are the reader's slot and code
+proofs on a base (`sproof.rs`, `sread.rs`, `SlotRead` and `CodeRead` in `step.rs`); the
+writers and the reads at a version (kinds 43 to 45) are not yet. state1 publishes
 the account trie: a base (state1.md) and, since PR 140, 143 and 146, a version at every
 block (state1-versions.md). This document adds the two parts still *planned* there:
 
