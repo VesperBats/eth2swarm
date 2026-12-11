@@ -63,7 +63,7 @@ and receipts once more, about 0.53 M chunks a day.
 - `e2s-mainnet-beacon-proxy` (added 2026-12-11; not installed yet, until the switch-over
   below): `scripts/mainnet-week.sh proxy`, the beacon proxy on 127.0.0.1:5098
   (`scripts/mainnet/beacon-proxy.py`: Lodestar's historical_summaries for lc1 from the
-  public node, everything else, beacon blocks included unless `BLOCKS_BEACON` is set, from
+  public node, everything else, beacon blocks by slot included unless `BLOCKS_BEACON` is set, from
   zbox's Nimbus). Before, the follower started the proxy in the background, outside any
   unit, so a proxy killed on its own stopped lc1 until the follower's next start.
   The unit runs the proxy with the script's defaults. While it runs or is enabled, `export`
@@ -71,8 +71,8 @@ and receipts once more, about 0.53 M chunks a day.
   (`$DIR/proxy.conf`): one with other `BEACON`, `LODESTAR` or `BLOCKS_BEACON` fails with
   "runs with other settings", and a manual `export` or `lc1` fails while an enabled unit
   is stopped (start it first). The follower's `Wants=` starts the unit on every follower
-  start: to keep the proxy down, stop the follower too, or mask the unit. A run that wants
-  a proxy of its own (another `DIR` included) sets its own `PROXY_PORT`.
+  start: to keep the proxy down, stop the follower too, or mask the unit. A second run next
+  to the follower needs its own `DIR` (state and export) and its own `PROXY_PORT`.
   Switching over: install both units, `systemctl --user daemon-reload`, `systemctl --user
   enable --now e2s-mainnet-beacon-proxy` (it stops the proxy the follower started and takes
   the port over; lc1 and blocks1 retry the seconds in between). Then watch `journalctl
