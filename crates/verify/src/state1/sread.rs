@@ -31,9 +31,11 @@ use super::trie::{Node, NodeRef, nibbles, subtree_rlp};
 use alloy_primitives::{B256, U256, keccak256};
 use anyhow::{Result, bail, ensure};
 
-/// A large contract's path and bucket records, each well formed on its own, do not rebuild
-/// its storage root: one of them is wrong, and nothing says which. `rebuilt` is `None` when
-/// together they rebuild no trie (a branch node of one child).
+/// A large contract's records do not fit together: its bucket or path record fails a check
+/// at the bits the companion gives, or the two do not rebuild its storage root. The
+/// companion is hashed into nothing, so any of the three may be wrong, and nothing says
+/// which. `rebuilt` is the root they rebuild, `None` when a check fails before one is (a
+/// record that does not hold at the companion's bits, or no trie at all).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StorageMismatch {
     pub rebuilt: Option<B256>,
@@ -50,7 +52,8 @@ impl std::fmt::Display for StorageMismatch {
             ),
             None => write!(
                 f,
-                "state1: the storage records rebuild no trie, so not the storage root {}",
+                "state1: the companion, bucket and path records of storage root {} do not fit \
+                 together",
                 self.storage_root
             ),
         }
@@ -248,7 +251,19 @@ impl Base {
         let k = nibbles(&sk);
         let d = top_depth(b);
         let q = key_prefix(&sk, b as u32)?;
-        let bucket = StorageBucket::decode(&fetch(id::bucket(chain, s, account, q))?, b)?;
+        // The companion gives `b` and is hashed into nothing, so a bucket or path record
+        // that fails at that `b` may be honest under a wrong companion: from here on, a
+        // failed check of either ends the step ([`StorageMismatch`]) rather than refuse a
+        // record that would only be asked for again. Only a record fetched by its hash
+        // (a node below the cut) is still refused alone.
+        let joint = |e: anyhow::Error| {
+            e.context(StorageMismatch {
+                rebuilt: None,
+                storage_root,
+            })
+        };
+        let rec = fetch(id::bucket(chain, s, account, q))?;
+        let bucket = StorageBucket::decode(&rec, b).map_err(joint)?;
         ensure!(
             bucket.prefix == q,
             "state1: storage bucket record {} for {q}",
@@ -259,7 +274,7 @@ impl Base {
             return match bucket.body {
                 SBody::Slots(slots) => {
                     let all = WholeStorage::prove(storage_root, slots).map_err(|e| {
-                        e.context(format!("state1: the storage bucket of {account}"))
+                        joint(e.context(format!("state1: the storage bucket of {account}")))
                     })?;
                     Ok(all.get(slot))
                 }
@@ -267,51 +282,55 @@ impl Base {
                     let [root] = &nodes[..] else {
                         bail!("state1: a whole-trie bucket of {} nodes", nodes.len())
                     };
-                    // The bucket alone is in question: it is refused, the read goes on.
-                    ensure!(
-                        keccak256(root) == storage_root,
-                        "state1: the storage bucket of {account} is not the root {storage_root}"
-                    );
+                    if keccak256(root) != storage_root {
+                        return Err(joint(anyhow::anyhow!(
+                            "state1: the storage bucket of {account} is not the root {storage_root}"
+                        )));
+                    }
                     self.storage_walk(account, &k, &[], root, fetch, false)
                 }
             };
         }
-        // The bucket's own checks come before the path record is fetched, so that an error
-        // here refuses the bucket, not the path.
-        // Its top nodes at depth D: nibble D - 1 from `first` on.
+        // Its top nodes at depth D: nibble D - 1 from `first` on, before the path record is
+        // fetched.
         let spread = 4 * d - b as usize;
         let first = ((q << spread) & 0xf) as usize;
         let n = 1usize << spread;
         let mut tops = vec![B256::ZERO; n];
-        match &bucket.body {
-            SBody::Slots(slots) => {
-                let entries = leaves(slots)?;
-                let mut start = 0;
-                for (i, top) in tops.iter_mut().enumerate() {
-                    let nib = (first + i) as u8;
-                    let end = start
-                        + entries[start..]
-                            .iter()
-                            .take_while(|(key, _)| nibbles(key)[d - 1] == nib)
-                            .count();
-                    *top = hashed(subtree_rlp(&entries[start..end], d)?.as_deref())?;
-                    start = end;
+        (|| -> Result<()> {
+            match &bucket.body {
+                SBody::Slots(slots) => {
+                    let entries = leaves(slots)?;
+                    let mut start = 0;
+                    for (i, top) in tops.iter_mut().enumerate() {
+                        let nib = (first + i) as u8;
+                        let end = start
+                            + entries[start..]
+                                .iter()
+                                .take_while(|(key, _)| nibbles(key)[d - 1] == nib)
+                                .count();
+                        *top = hashed(subtree_rlp(&entries[start..end], d)?.as_deref())?;
+                        start = end;
+                    }
+                    ensure!(start == entries.len(), "state1: slots outside their bucket");
                 }
-                ensure!(start == entries.len(), "state1: slots outside their bucket");
-            }
-            SBody::Nodes(nodes) => {
-                ensure!(
-                    nodes.len() == n,
-                    "state1: a split storage bucket of {} nodes",
-                    nodes.len()
-                );
-                for (top, node) in tops.iter_mut().zip(nodes) {
-                    *top = hashed((!node.is_empty()).then_some(&node[..]))?;
+                SBody::Nodes(nodes) => {
+                    ensure!(
+                        nodes.len() == n,
+                        "state1: a split storage bucket of {} nodes",
+                        nodes.len()
+                    );
+                    for (top, node) in tops.iter_mut().zip(nodes) {
+                        *top = hashed((!node.is_empty()).then_some(&node[..]))?;
+                    }
                 }
             }
-        }
+            Ok(())
+        })()
+        .map_err(joint)?;
         let qp = key_prefix(&sk, 4 * (d as u32 - 1))?;
-        let path = StoragePath::decode(&fetch(id::path(chain, s, account, qp))?, d)?;
+        let path =
+            StoragePath::decode(&fetch(id::path(chain, s, account, qp))?, d).map_err(joint)?;
         ensure!(
             path.prefix == qp,
             "state1: storage path record {} for {qp}",
@@ -940,7 +959,46 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_bucket_is_refused_before_its_path_is_asked_for() {
+    fn a_companion_with_the_wrong_bits_ends_the_read() {
+        // Cut at 8 bits; the companion says 4 or 0. The bucket asked for at the wrong prefix
+        // is an honest 8-bit bucket (bucket 0 even decodes at 4 and 0 bits): its failure
+        // must end the read, not have it asked for again.
+        let (base, a, account, all, records) = large_base(600, 8, 85);
+        let companion_id = id::companion(CHAIN, S, 0);
+        for (wrong, zero) in [(4u8, false), (4, true), (0, true)] {
+            let mut records = records.clone();
+            records.insert(
+                companion_id,
+                Companion::List(vec![(a, Contract::Large(wrong))])
+                    .encode(Place::Bucket {
+                        cut: Cut::Flat,
+                        prefix: 0,
+                    })
+                    .unwrap(),
+            );
+            let slot = (0..600u64)
+                .map(slot)
+                .find(|s| {
+                    let q = key_prefix(&slot_key(s), wrong.into()).unwrap();
+                    (q == 0) == zero && records.contains_key(&id::bucket(CHAIN, S, &a, q))
+                })
+                .expect("a slot whose bucket id at the wrong bits holds an 8-bit bucket");
+            assert!(all.iter().any(|(k, _)| *k == slot_key(&slot)));
+            let mut step = SlotRead::new(base.clone(), a, account.clone(), slot);
+            let err = loop {
+                let Need::Record(id) = step.next().unwrap() else {
+                    panic!("b = {wrong}: the read ended with a value");
+                };
+                if let Err(e) = step.feed(id, records[&id].clone()) {
+                    break e;
+                }
+            };
+            assert!(read_over(&err), "b = {wrong}, zero {zero}: {err:#}");
+        }
+    }
+
+    #[test]
+    fn a_bad_bucket_is_judged_before_its_path_is_asked_for() {
         // b = 4: one top node at depth 1, below the path record of the root.
         let (base, a, account, _, records) = large_base(300, 4, 85);
         let target = slot(3);
@@ -956,7 +1014,24 @@ mod tests {
             assert_eq!(s.next().unwrap(), Need::Record(bucket_id));
             s
         };
-        // A top node shorter than 32 bytes: the bucket is refused, and asked for again.
+        // Another bucket's record: the bucket alone is wrong (its id names the prefix), so
+        // it is refused and asked for again.
+        let mut s = start();
+        let other = StorageBucket {
+            prefix: q ^ 1,
+            body: SBody::Slots(vec![]),
+        }
+        .encode(4)
+        .unwrap();
+        let err = s.feed(bucket_id, other).unwrap_err();
+        assert!(!read_over(&err), "{err:#}");
+        assert_eq!(s.next().unwrap(), Need::Record(bucket_id));
+        s.feed(bucket_id, records[&bucket_id].clone()).unwrap();
+        assert_eq!(s.next().unwrap(), Need::Record(path_id));
+        s.feed(path_id, records[&path_id].clone()).unwrap();
+        assert_eq!(s.next().unwrap(), Need::Done(U256::from(4u64)));
+        // A top node shorter than 32 bytes fails at the companion's bits: the companion may
+        // be the wrong one, so the step ends before the path is asked for.
         let mut s = start();
         let short = StorageBucket {
             prefix: q,
@@ -965,12 +1040,7 @@ mod tests {
         .encode(4)
         .unwrap();
         let err = s.feed(bucket_id, short).unwrap_err();
-        assert!(!read_over(&err), "{err:#}");
-        assert_eq!(s.next().unwrap(), Need::Record(bucket_id));
-        s.feed(bucket_id, records[&bucket_id].clone()).unwrap();
-        assert_eq!(s.next().unwrap(), Need::Record(path_id));
-        s.feed(path_id, records[&path_id].clone()).unwrap();
-        assert_eq!(s.next().unwrap(), Need::Done(U256::from(4u64)));
+        assert!(read_over(&err), "{err:#}");
         // A path record that leaves the root with this one child: no trie, so either record
         // may be wrong, and the step ends.
         let mut s = start();

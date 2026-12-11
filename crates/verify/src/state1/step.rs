@@ -34,6 +34,10 @@
 //!   record from the bucket up was wrong, nor whether it was the base's crown.
 //! - In [`OpenBase`], the origin is not proved until its header is verified, so a head or a
 //!   crown part refused against it may be the origin's fault.
+//! - In [`SlotRead`], a large contract's bucket or path record that fails any check at the
+//!   bits the companion gives (its format included) may be honest under a wrong companion,
+//!   which is hashed into nothing ([`super::sread::StorageMismatch`]). So a garbled bucket
+//!   ends the step too, where for accounts it is refused alone.
 //!
 //! An ended step drops its records and refuses everything after: the caller starts again
 //! from other sources, with a new [`OpenBase`] for a [`StateRead`] that ended (its crown is a
@@ -351,9 +355,10 @@ impl SlotRead {
         self.fed.run(|fetch| base.slot(key, account, slot, fetch))
     }
 
-    /// Hands over the payload of the record `next` asked for. A storage root that a large
-    /// contract's path and bucket records, each well formed on its own, do not rebuild
-    /// together ends the step ([`read_over`]); any other refusal concerns the record fed.
+    /// Hands over the payload of the record `next` asked for. A large contract's records
+    /// that do not fit together ([`super::sread::StorageMismatch`]) end the step
+    /// ([`read_over`]); any other refusal concerns the record fed, provided `key` and
+    /// `account` belong together as [`SlotRead::new`] requires (nothing here checks it).
     pub fn feed(&mut self, id: B256, payload: Vec<u8>) -> Result<()> {
         let (base, key, account, slot) = (&self.base, self.key, &self.account, self.slot);
         self.fed.feed(
@@ -384,7 +389,9 @@ impl CodeRead {
     }
 
     /// The code record to fetch, or the code (for long code, the chunks to fetch and check
-    /// with [`super::sread::check_code_chunks`]).
+    /// with [`super::sread::check_code_chunks`]). The chunk list is tied to the code hash
+    /// only by that check: if it fails, the code record or a chunk is wrong, and the read
+    /// starts again with a new `CodeRead` from another source.
     pub fn next(&self) -> Result<Need<Code>> {
         let (base, account) = (&self.base, &self.account);
         self.fed.run(|fetch| base.code(account, fetch))
