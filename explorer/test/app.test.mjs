@@ -589,7 +589,6 @@ test('a joined file: its root read once, a miss ends the reads, a file over the 
   const n = calls.length;
   assert.equal(await src.bytes('0x' + root, file.length), null);
   assert.ok(calls.length - n <= 3 + 16, `${calls.length - n} reads for a file with a leaf missing`);
-  assert.ok(calls.length - n < chunks.size / 4, 'the reads stopped, far short of the tree');
 
   // Never more than 16 reads of one join out at once.
   const tree = fakeTree(file);

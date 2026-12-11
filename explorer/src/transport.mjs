@@ -313,12 +313,15 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
           if (k.span !== span) throw new NodeError(`Freedom Browser: a chunk of ${reference} spans ${k.span} bytes, not ${span}`);
           await fill(k, at + Number(child) * i, depth + 1);
         } catch (e) {
+          // A miss wins: the file is not there, whatever a read still out then says.
+          if (missing) return;
           failed = true;
           throw e;
         }
       };
-      // At most `JOIN_READS` children of this chunk wait for a slot at once, so pending work
-      // stays small however large the file.
+      // At most `JOIN_READS` children of this chunk wait for a slot at once: pending work is
+      // bounded per intermediate chunk being filled (16 per level, multiplied across levels),
+      // reads in the queue by `JOIN_READS` for the whole join.
       let next = 0;
       const lane = async () => {
         while (next < n && !missing && !failed) await one(next++);
