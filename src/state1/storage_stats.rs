@@ -1,7 +1,8 @@
 //! Measurements of the storage tries for docs/state1-storage.md (*Measurements*): slots per
 //! contract, slot entry sizes, which contracts are small at a few thresholds `T`, the
 //! companion records' fill, and a large contract's bucket bits `b` with the chunks its base
-//! records take. Read-only, from a copy of the follower's storage database.
+//! records take, by the base writer's own rule ([`super::storage_base`]). From a copy of the
+//! follower's storage database (the open writes only its table definitions).
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -11,70 +12,12 @@ use anyhow::Result;
 use serde::Serialize;
 
 use super::storage::{Contract, Store};
+use super::storage_base::{
+    ACCOUNT_BUCKETS, BUCKET_ROOM, COMPANION_ROOM, bits_for, bits_of, entry_len, prefix,
+};
 
 /// The thresholds `T` measured, in bytes of slot entries.
 pub const THRESHOLDS: [u64; 3] = [512, 1024, 2048];
-/// The entry bytes a large contract's bucket averages at most: two thirds of a record
-/// (state1-storage.md, *Choosing `b`*).
-const PER_BUCKET: u64 = 2722;
-/// The deepest bucket bits.
-const MAX_BITS: u32 = 28;
-/// Slot entries a storage bucket record holds: 4,096 less the header, prefix, form and
-/// count, and one byte more: a complete bucket group in a slice chunk carries a part byte
-/// (`MAX_BUCKET_ENTRIES` of the record codecs, 4,083).
-const BUCKET_ROOM: u64 = 4096 - 5 - 4 - 1 - 2 - 1;
-/// A companion record's room for entries: 4,096 less the header, form and count.
-const COMPANION_ROOM: u64 = 4096 - 5 - 1 - 2;
-/// Account buckets (23-bit prefixes).
-const ACCOUNT_BUCKETS: u64 = 1 << 23;
-
-/// One slot entry's bytes: the key, a length and the value.
-pub fn entry_len(value: &[u8]) -> u64 {
-    32 + 1 + value.len() as u64
-}
-
-/// The bucket bits of a large contract whose slot entries take `bytes`, before the branch
-/// check: the smallest at which a bucket averages at most [`PER_BUCKET`] bytes, never one
-/// more than a multiple of 4 (a top of eight nodes does not fit a record).
-pub fn bits_for(bytes: u64) -> u32 {
-    let mut b = 0;
-    while b < MAX_BITS && bytes > PER_BUCKET << b {
-        b += 1;
-    }
-    if b % 4 == 1 { b + 1 } else { b }
-}
-
-fn nibble(k: &B256, i: usize) -> u8 {
-    let byte = k[i / 2];
-    if i.is_multiple_of(2) {
-        byte >> 4
-    } else {
-        byte & 15
-    }
-}
-
-/// The first depth at which a node on an existing path is not a branch, among the depths
-/// below `depth`: a group of keys sharing `k` nibbles is a branch at depth `k` only if its
-/// first and last key differ at nibble `k`. `keys` sorted.
-pub fn first_non_branch(keys: &[B256], depth: usize) -> Option<usize> {
-    for k in 0..depth {
-        let mut start = 0;
-        while start < keys.len() {
-            let mut end = start + 1;
-            while end < keys.len()
-                && (0..k).all(|i| nibble(&keys[end], i) == nibble(&keys[start], i))
-            {
-                end += 1;
-            }
-            if nibble(&keys[start], k) == nibble(&keys[end - 1], k) {
-                return Some(k);
-            }
-            start = end;
-        }
-    }
-    None
-}
-
 /// What a large contract's base records take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Large {
@@ -90,11 +33,7 @@ pub struct Large {
 /// A large contract's cut and records, from its slots (sorted by key).
 pub fn large(slots: &[(B256, Vec<u8>)]) -> Large {
     let size_bits = bits_for(slots.iter().map(|(_, v)| entry_len(v)).sum());
-    let keys: Vec<B256> = slots.iter().map(|(k, _)| *k).collect();
-    let mut bits = size_bits;
-    if let Some(k) = first_non_branch(&keys, bits.div_ceil(4) as usize) {
-        bits = bits.min(4 * k as u32);
-    }
+    let bits = bits_of(slots);
     let depth = bits.div_ceil(4);
     let mut split = 0;
     let mut i = 0;
@@ -120,13 +59,6 @@ pub fn large(slots: &[(B256, Vec<u8>)]) -> Large {
         },
         split,
     }
-}
-
-fn prefix(k: &B256, bits: u32) -> u64 {
-    if bits == 0 {
-        return 0;
-    }
-    u64::from_be_bytes(k[..8].try_into().expect("8")) >> (64 - bits)
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -169,7 +101,7 @@ pub struct Stats {
 pub fn measure(store: &Store, top: usize, mut progress: impl FnMut(u64)) -> Result<Stats> {
     let mut s = Stats {
         block: store.block()?,
-        account_buckets: ACCOUNT_BUCKETS,
+        account_buckets: ACCOUNT_BUCKETS as u64,
         thresholds: THRESHOLDS
             .iter()
             .map(|&t| AtThreshold {
@@ -262,6 +194,7 @@ pub fn measure(store: &Store, top: usize, mut progress: impl FnMut(u64)) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state1::storage_base::{MAX_BITS, first_non_branch};
 
     fn key(nibbles: &[u8]) -> B256 {
         let mut k = [0u8; 32];

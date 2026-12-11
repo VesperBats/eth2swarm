@@ -5,12 +5,64 @@
 //! described here; their bytes are the record codecs' (`ethswarm_verify::state1::storage`).
 //! Every object is a function of the storage alone, so a rerun emits the same ones.
 
-use alloy::primitives::{B256, U256};
-use anyhow::{Result, bail};
+use alloy::primitives::{B256, U256, keccak256};
+use anyhow::{Result, bail, ensure};
+use ethswarm_verify::state1::account::EMPTY_ROOT;
 use ethswarm_verify::state1::rlp;
 use ethswarm_verify::state1::trie::{NodeRef, branch_rlp, nibbles, subtree_rlp};
 
-use super::storage_stats::{bits_for, entry_len, first_non_branch};
+/// The deepest bucket bits.
+pub const MAX_BITS: u32 = 28;
+/// The entry bytes a large contract's bucket averages at most: two thirds of a record
+/// (state1-storage.md, *Choosing `b`*).
+pub const PER_BUCKET: u64 = 2722;
+
+/// One slot entry's bytes: the key, a length and the value.
+pub fn entry_len(value: &[u8]) -> u64 {
+    32 + 1 + value.len() as u64
+}
+
+/// The bucket bits of a large contract whose slot entries take `bytes`, before the branch
+/// check: the smallest at which a bucket averages at most [`PER_BUCKET`] bytes, never one
+/// more than a multiple of 4 (a top of eight nodes does not fit a record).
+pub fn bits_for(bytes: u64) -> u32 {
+    let mut b = 0;
+    while b < MAX_BITS && bytes > PER_BUCKET << b {
+        b += 1;
+    }
+    if b % 4 == 1 { b + 1 } else { b }
+}
+
+fn nibble(k: &B256, i: usize) -> u8 {
+    let byte = k[i / 2];
+    if i.is_multiple_of(2) {
+        byte >> 4
+    } else {
+        byte & 15
+    }
+}
+
+/// The first depth at which a node on an existing path is not a branch, among the depths
+/// below `depth`: a group of keys sharing `k` nibbles is a branch at depth `k` only if its
+/// first and last key differ at nibble `k`. `keys` sorted.
+pub fn first_non_branch(keys: &[B256], depth: usize) -> Option<usize> {
+    for k in 0..depth {
+        let mut start = 0;
+        while start < keys.len() {
+            let mut end = start + 1;
+            while end < keys.len()
+                && (0..k).all(|i| nibble(&keys[end], i) == nibble(&keys[start], i))
+            {
+                end += 1;
+            }
+            if nibble(&keys[start], k) == nibble(&keys[end - 1], k) {
+                return Some(k);
+            }
+            start = end;
+        }
+    }
+    None
+}
 
 /// A small contract's slot entries take at most this many bytes (owner's decision,
 /// 2026-12-10: `T` = 1,024 to start).
@@ -201,13 +253,14 @@ fn nodes_below(
 /// `D` = 6, about 1.3 GB; `D` = 7 only for a contract of over a hundred million slots).
 ///
 /// The objects of one large contract cut at `bits`: every bucket (with node records below a
-/// split one) in prefix order, then every path record. `slots` sorted by key.
+/// split one) in prefix order, then every path record. `slots` sorted by key. Returns the
+/// storage root the records rebuild.
 pub fn large_objects(
     account: B256,
     slots: &[Slot],
     bits: u32,
     emit: &mut dyn FnMut(Object) -> Result<()>,
-) -> Result<()> {
+) -> Result<B256> {
     let depth = bits.div_ceil(4) as usize;
     let tops = 1usize << (4 * depth as u32 - bits);
     // The references at depth `depth`, by its nibble prefix, for the path records.
@@ -249,8 +302,13 @@ pub fn large_objects(
             }
         }
     }
+    let root_of = |r: &NodeRef| match r {
+        NodeRef::Empty => EMPTY_ROOT,
+        NodeRef::Hash(h) => *h,
+        NodeRef::Inline(n) => keccak256(n),
+    };
     if depth == 0 {
-        return Ok(());
+        return Ok(root_of(&refs[0]));
     }
     // The branch nodes above, depth by depth up to the root: groups[k][p] are the children
     // of the node at the k-nibble prefix p.
@@ -284,7 +342,7 @@ pub fn large_objects(
             groups: path,
         })?;
     }
-    Ok(())
+    Ok(root_of(&below[0]))
 }
 
 /// The companion objects of one account bucket from its contracts' entries, sorted by
@@ -372,7 +430,8 @@ pub fn base_objects(
     let mut next = from;
     let mut current: Option<(u32, Vec<(B256, CompanionEntry)>)> = None;
     let mut stopped = false;
-    store.for_each_contract_slots(&B256::from(start), |key, _, slots| {
+    let view = store.view(&[]);
+    store.for_each_contract_slots(&B256::from(start), |key, contract, slots| {
         let b = prefix(&key, 23) as u32;
         if b >= to {
             return Ok(false);
@@ -393,7 +452,13 @@ pub fn base_objects(
         }
         let e = entry(slots);
         if let CompanionEntry::Large(bits) = e {
-            large_objects(key, slots, bits as u32, emit)?;
+            // The records must rebuild the root the database holds for the contract.
+            let root = large_objects(key, slots, bits as u32, emit)?;
+            let want = view.root(&contract)?;
+            ensure!(
+                root == want,
+                "storage: the records of {key} rebuild {root}, its storage root is {want}"
+            );
         }
         current.as_mut().expect("set").1.push((key, e));
         Ok(true)
@@ -730,11 +795,12 @@ mod tests {
     fn check(slots: &[Slot], bits: u32) -> Vec<Object> {
         let account = B256::repeat_byte(7);
         let mut objects = vec![];
-        large_objects(account, slots, bits, &mut |o| {
+        let rebuilt = large_objects(account, slots, bits, &mut |o| {
             objects.push(o);
             Ok(())
         })
         .unwrap();
+        assert_eq!(rebuilt, root(slots), "the root the records rebuild");
         let buckets = objects
             .iter()
             .filter(|o| matches!(o, Object::Bucket { .. }))

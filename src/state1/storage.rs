@@ -461,14 +461,33 @@ impl Store {
 }
 
 impl View<'_> {
-    /// Reads what applying `changes` reads first, each contract and its changed slots, the
-    /// results dropped: only to bring their pages into the caches.
+    /// Reads what applying `changes` reads, the results dropped: only to bring their pages
+    /// into the caches. Each contract and its changed slots; for a contract with cached
+    /// subtrees, the slots under each changed prefix at its depth, and the subtrees of the
+    /// levels above. No hashing.
     pub fn warm(&self, changes: &Changes) -> Result<()> {
         let cur = Layer::default();
         for (key, c) in changes {
-            if let Some(ct) = self.contract(&cur, key)? {
-                for k in c.slots.keys() {
-                    self.slot(&cur, ct.id, k)?;
+            let Some(ct) = self.contract(&cur, key)? else {
+                continue;
+            };
+            for k in c.slots.keys() {
+                self.slot(&cur, ct.id, k)?;
+            }
+            if ct.depth == 0 {
+                continue;
+            }
+            let mut level: BTreeSet<u32> = c.slots.keys().map(|k| prefix_of(k, ct.depth)).collect();
+            for p in &level {
+                let (lo, hi) = prefix_range(*p, ct.depth);
+                self.slots(&cur, ct.id, lo, hi)?;
+            }
+            for d in (1..ct.depth).rev() {
+                level = level.iter().map(|p| p >> 4).collect();
+                for p in &level {
+                    for i in 0..16u32 {
+                        self.sub(&cur, ct.id, d + 1, (p << 4) | i)?;
+                    }
                 }
             }
         }
@@ -761,6 +780,37 @@ mod tests {
 
     fn expected(m: &BTreeMap<B256, Vec<u8>>) -> B256 {
         streamed_root(m.iter().map(|(k, v)| Ok((*k, rlp::bytes(v))))).unwrap()
+    }
+
+    #[test]
+    fn warming_reads_and_changes_nothing() {
+        let t = tmp("warm");
+        let store = Store::open(&t.0.join("s.redb"), 1 << 24).unwrap();
+        let key = B256::repeat_byte(3);
+        let slots = |n: u64, v: u8| ContractChange {
+            wipe: false,
+            slots: (0..n)
+                .map(|i| (keccak256(i.to_be_bytes()), Some(vec![v, 1])))
+                .collect(),
+        };
+        let layer = store
+            .view(&[])
+            .apply(&[(key, slots(SMALL + 100, 1))].into())
+            .unwrap();
+        store.commit_block(&layer, 1, B256::ZERO).unwrap();
+        let before = store.counts().unwrap();
+        let c: Changes = [(key, slots(50, 2)), (B256::repeat_byte(4), slots(2, 2))].into();
+        store.view(&[]).warm(&c).unwrap();
+        assert_eq!(store.counts().unwrap(), before);
+        assert!(
+            store
+                .view(&[])
+                .contract(&Layer::default(), &key)
+                .unwrap()
+                .unwrap()
+                .depth
+                > 0
+        );
     }
 
     #[test]

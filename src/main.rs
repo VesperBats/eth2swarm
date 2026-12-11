@@ -260,8 +260,8 @@ enum Command {
     },
     /// Measure the storage tries of a copy of the follower's storage database for
     /// docs/state1-storage.md (*Measurements*): slots per contract, which are small at each
-    /// threshold, companion fill, large contracts' cuts and record counts. Read-only; writes
-    /// JSON to stdout.
+    /// threshold, companion fill, large contracts' cuts and record counts. Changes no data
+    /// (opening the database writes only its table definitions); writes JSON to stdout.
     State1StorageStats {
         /// The storage database (a copy: the follower holds the live one).
         #[arg(long)]

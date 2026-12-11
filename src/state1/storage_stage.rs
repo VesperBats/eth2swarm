@@ -13,7 +13,9 @@
 //! `--hours` by the time the largest contract's records take (all its slots in memory).
 
 use super::storage::Store;
-use super::storage_base::{ACCOUNT_BUCKETS, Counts, base_objects, record};
+use super::storage_base::{
+    ACCOUNT_BUCKETS, BUCKET_ROOM, Counts, PER_BUCKET, SMALL_BYTES, base_objects, record,
+};
 use crate::addr::io::write_atomic;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -25,10 +27,22 @@ use std::time::Instant;
 /// Account buckets holding contracts between checkpoints.
 const STEP: u32 = 1 << 14;
 
+/// The rule a staging cuts contracts by: `T`, the bytes a large contract's bucket averages
+/// at most, and the bucket room. A resume under another rule is refused, so `storage.bin`
+/// never holds contracts cut by two rules.
+pub fn rule() -> String {
+    format!(
+        "T={} per_bucket={} bucket_room={}",
+        SMALL_BYTES, PER_BUCKET, BUCKET_ROOM
+    )
+}
+
 /// How far the staging got.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageState {
     pub chain: u64,
+    /// [`rule`] of the binary that began it.
+    pub rule: String,
     /// The base block, whose storage the database must hold.
     pub block: u64,
     /// The length of `storage.bin` at the checkpoint.
@@ -40,7 +54,9 @@ pub struct StageState {
 
 /// Refuses a staging directory that holds a part (`state1-select`), or the base of another
 /// chain, block or cut (`build.json`).
-pub(crate) fn check_base_dir(out: &Path, chain: u64, block: u64) -> Result<()> {
+/// `mainnet` asks for a base of the mainnet cut (the storage records); the code records do
+/// not depend on the cut.
+pub(crate) fn check_base_dir(out: &Path, chain: u64, block: u64, mainnet: bool) -> Result<()> {
     // The directory's base, if one is built or building there, is the base of this block.
     ensure!(
         !out.join("select.json").exists(),
@@ -52,7 +68,7 @@ pub(crate) fn check_base_dir(out: &Path, chain: u64, block: u64) -> Result<()> {
         let b: super::base::BuildState = serde_json::from_slice(&std::fs::read(&build)?)
             .with_context(|| format!("reading {}", build.display()))?;
         ensure!(
-            (b.spec.chain, b.spec.block, b.spec.mainnet_cut) == (chain, block, true),
+            (b.spec.chain, b.spec.block) == (chain, block) && (b.spec.mainnet_cut || !mainnet),
             "{} is the base of chain {} block {}{}, not of chain {chain} block {block}",
             out.display(),
             b.spec.chain,
@@ -60,7 +76,7 @@ pub(crate) fn check_base_dir(out: &Path, chain: u64, block: u64) -> Result<()> {
             if b.spec.mainnet_cut {
                 ""
             } else {
-                " (flat cut)"
+                " (flat cut: storage records are of the mainnet cut only)"
             }
         );
     }
@@ -98,10 +114,17 @@ fn stage_to(
     std::fs::create_dir_all(out)?;
     // One run at a time: two would cut and append the same file.
     let _lock = super::upload::lock(out, "storage.lock", "another state1-storage-stage")?;
-    check_base_dir(out, chain, block)?;
+    check_base_dir(out, chain, block, true)?;
     let path = out.join("storage-build.json");
     let mut state = if path.exists() {
         let s: StageState = serde_json::from_slice(&std::fs::read(&path)?)?;
+        ensure!(
+            s.rule == rule(),
+            "{} was staged under {}, this binary cuts by {}",
+            path.display(),
+            s.rule,
+            rule()
+        );
         ensure!(
             (s.chain, s.block) == (chain, block),
             "{} is of chain {} block {}, not chain {chain} block {block}",
@@ -113,6 +136,7 @@ fn stage_to(
     } else {
         StageState {
             chain,
+            rule: rule(),
             block,
             offset: 0,
             counts: Counts::default(),
