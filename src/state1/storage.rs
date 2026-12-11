@@ -386,10 +386,10 @@ impl Store {
 
     /// Commits block `number` (`hash`), durably or not. A commit that is not durable is
     /// seen by every later read, and a clean close normally keeps it (redb's drop makes a
-    /// durable commit, but ignores its error). A crash, a kill, a panic (redb's drop then
-    /// commits nothing) or a failed close takes the
-    /// database back to the last durable commit, block number included: a replay then
-    /// applies the same blocks again.
+    /// durable commit, but ignores its error). A crash, a kill, a failed close or a drop
+    /// while a panic unwinds (redb's drop then commits nothing) takes the database back to
+    /// the last durable commit, block number included: a replay then applies the same
+    /// blocks again.
     pub fn commit_block_durable(
         &self,
         layer: &Layer,
@@ -894,24 +894,37 @@ mod tests {
                 .commit_block_durable(&layer, n, B256::repeat_byte(n as u8), n == 10)
                 .unwrap();
         }
-        // No drop: the commit of block 11 is never made durable.
+        // No drop: the commit of block 11 is never made durable. SIGKILL, like a kill of
+        // the job; it dumps no core.
+        eprintln!("{CRASH_MARK}");
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &std::process::id().to_string()])
+            .status();
         std::process::abort();
     }
+
+    /// What the crash child prints once its commits are all made.
+    const CRASH_MARK: &str = "e2s storage crash child: committed block 11";
 
     #[test]
     fn a_crash_goes_back_to_the_last_durable_commit() {
         let t = tmp("crash");
         let path = t.0.join("s.redb");
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "state1::storage::tests::crash_child",
                 "--nocapture",
             ])
             .env("E2S_STORAGE_CRASH_DB", &path)
-            .status()
+            .output()
             .unwrap();
-        assert!(!status.success(), "the child did not abort");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(CRASH_MARK),
+            "the child did not reach its crash: {}\n{err}",
+            String::from_utf8_lossy(&out.stdout)
+        );
         let store = Store::open(&path, 1 << 24).unwrap();
         assert_eq!(store.block().unwrap(), Some(10));
         assert_eq!(store.counts().unwrap().1, 10);
