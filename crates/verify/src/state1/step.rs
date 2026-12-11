@@ -290,7 +290,7 @@ impl VersionRead {
             .fed
             .records
             .get(&id)
-            .and_then(|p| super::versions::Version::decode(p).ok())
+            .and_then(|p| super::versions::decode_any_version(p).ok().map(|(v, _)| v))
         {
             Some(version) => super::vread::OpenVersion {
                 chain: self.chain,

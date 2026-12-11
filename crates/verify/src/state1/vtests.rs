@@ -609,3 +609,37 @@ fn an_empty_half_of_a_split_bucket_fills_up() {
     let s2 = with(&s1, &[(second[4], Some(account(3001))), (first[8], None)]);
     run(Cut::Mainnet, vec![s0, s1, s2]);
 }
+
+#[test]
+fn a_kind_43_version_reads_accounts_as_kind_35_does() {
+    // docs/state1-storage.md: the account reader accepts kind 43 before any follower writes
+    // one, and ignores section 7's counts.
+    let keys = keys_under(&keccak256(b"v43"), 23, 8, 1);
+    let s0: State = keys
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (*k, account(i as u64)))
+        .collect();
+    let s1 = with(&s0, &[(keys[1], Some(account(900))), (keys[2], None)]);
+    let mut h = History::new(Cut::Mainnet, vec![s0, s1.clone()]);
+    let cover = [(0, S + 1)];
+    let root = h.version(S + 1, &cover);
+    let id = versions::id::version(CHAIN, &root);
+    let v35 = Version::decode(&h.records[&id]).unwrap();
+    let v43 = crate::state1::storage::StorageVersion {
+        version: v35,
+        m7: vec![3],
+    }
+    .encode()
+    .unwrap();
+    h.records.insert(id, v43);
+    // Both the read and the step read take it, and the step's wave goes past the version
+    // record (a decode failure there would leave the wave at the version record alone).
+    h.check(S + 1, root, &cover, 1);
+    let mut step = VersionRead::new(CHAIN, root, keys[1]);
+    step.feed(id, h.records[&id].clone()).unwrap();
+    assert!(step.wave().len() > 1, "the wave of a kind-43 version");
+    for k in &keys {
+        assert_eq!(h.read(root, k).unwrap().as_ref(), s1.get(k));
+    }
+}
