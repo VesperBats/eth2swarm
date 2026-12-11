@@ -66,13 +66,14 @@ and receipts once more, about 0.53 M chunks a day.
   public node, everything else, beacon blocks included unless `BLOCKS_BEACON` is set, from
   zbox's Nimbus). The unit runs it with the script's defaults: a follower on the default
   `DIR` and port with other `BEACON`, `LODESTAR` or `BLOCKS_BEACON` needs the same ones in
-  the unit, or its start fails with "runs with other settings" (another `DIR` or port
-  starts a proxy of its own, outside the unit). Before, the follower started the proxy in the background, outside any unit,
+  the unit, or its start fails with "runs with other settings" (another `PROXY_PORT`
+  starts a proxy of its own, outside the unit; another `DIR` needs another port too). Before, the follower started the proxy in the background, outside any unit,
   so a proxy killed on its own stopped lc1 until the follower's next start. While this unit
   is enabled or running (also when only the follower's `Wants=` started it), the follower
-  only waits for it and checks its settings (`$DIR/proxy.conf`): an enabled unit stopped by
-  hand makes the follower's start fail after 60 s. The follower's `Wants=` then starts the
-  unit again on its next restart: to keep the proxy down, stop the follower
+  only waits for it and checks its settings (`$DIR/proxy.conf`): while an enabled unit is
+  stopped by hand, every job on the default `DIR` and port (the follower, a manual `lc1`)
+  fails after 60 s; start the unit first for a manual one. The follower's `Wants=` starts
+  the unit again on the follower's next restart: to keep the proxy down, stop the follower
   too (or mask the unit). Switching over: install both units, `systemctl --user
   daemon-reload`, `systemctl --user enable --now e2s-mainnet-beacon-proxy` (it stops the
   proxy the follower started and takes the port over; lc1 and blocks1 retry the seconds in
