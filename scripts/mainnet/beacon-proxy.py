@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Usage: beacon-proxy.py PORT BEACON LODESTAR BLOCKS_BEACON (scripts/mainnet-week.sh proxy).
-# Beacon proxy (also carries mainnet lc1's historical_summaries): Lodestar's historical_summaries route and the beacon blocks from
-# public nodes (retrying 429 and 5xx), everything else from the local beacon node.
+# Beacon proxy (also carries mainnet lc1's historical_summaries): Lodestar's historical_summaries route from
+# the public node, beacon blocks from BLOCKS_BEACON (retrying 429 and 5xx; mainnet-week.sh's default is the local
+# node), everything else from the local beacon node.
 import http.server, socketserver, sys, time, urllib.error, urllib.request
 port, local, lodestar, blocks = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 class H(http.server.BaseHTTPRequestHandler):

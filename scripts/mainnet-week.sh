@@ -71,13 +71,14 @@ proxy_up() {
   fi
   if [ -n "$state" ]; then
     # The unit writes proxy.conf once its proxy answers: wait for both.
-    local active end=$((SECONDS + 60))
+    local active up end=$((SECONDS + 60))
     while [ "$SECONDS" -lt "$end" ]; do
       active=$(systemctl --user show -p ActiveState --value "$PROXY_UNIT" 2>/dev/null) || active=""
       have=$(cat "$DIR/proxy.conf" 2>/dev/null) || have=""
-      [ "$have" = "$conf" ] && proxy_answers && return
+      up=0; proxy_answers && up=1
+      [ "$have" = "$conf" ] && [ $up = 1 ] && return
       # A leftover proxy.conf may still be replaced: other settings fail only once it runs.
-      [ -n "$have" ] && [ "$have" != "$conf" ] && [ "$active" = active ] && proxy_answers &&
+      [ -n "$have" ] && [ "$have" != "$conf" ] && [ "$active" = active ] && [ $up = 1 ] &&
         { log "$PROXY_UNIT runs with other settings than these ($DIR/proxy.conf): align them"; exit 1; }
       # Started only through Wants= and stopped for good: start a proxy of our own.
       [ "$state" = active ] && case "$active" in inactive|failed) ! systemctl --user is-enabled --quiet "$PROXY_UNIT" 2>/dev/null ;; *) false ;; esac &&
