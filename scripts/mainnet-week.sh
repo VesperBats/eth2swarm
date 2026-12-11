@@ -73,11 +73,11 @@ proxy_up() {
     # The unit writes proxy.conf once its proxy answers: wait for both.
     local active end=$((SECONDS + 60))
     while [ "$SECONDS" -lt "$end" ]; do
-      active=$(systemctl --user show -p ActiveState --value "$PROXY_UNIT" 2>/dev/null)
+      active=$(systemctl --user show -p ActiveState --value "$PROXY_UNIT" 2>/dev/null) || active=""
       have=$(cat "$DIR/proxy.conf" 2>/dev/null) || have=""
       [ "$have" = "$conf" ] && proxy_answers && return
       # A leftover proxy.conf may still be replaced: other settings fail only once it runs.
-      [ -n "$have" ] && [ "$active" = active ] && proxy_answers &&
+      [ -n "$have" ] && [ "$have" != "$conf" ] && [ "$active" = active ] && proxy_answers &&
         { log "$PROXY_UNIT runs with other settings than these ($DIR/proxy.conf): align them"; exit 1; }
       # Started only through Wants= and stopped for good: start a proxy of our own.
       [ "$state" = active ] && case "$active" in inactive|failed) ! systemctl --user is-enabled --quiet "$PROXY_UNIT" 2>/dev/null ;; *) false ;; esac &&
@@ -134,7 +134,7 @@ do_proxy() {
   proxy_answers && { log "something else answers on port $PROXY_PORT: not starting the proxy"; exit 1; }
   rm -f "$DIR/proxy.pid" "$DIR/proxy.conf"
   # proxy.conf says the unit's proxy runs: only while this process's child answers.
-  trap 'rm -f "$DIR/proxy.conf"; [ -n "$child" ] && kill "$child" 2>/dev/null' EXIT
+  trap 'rm -f "$DIR/proxy.conf"; [ -n "$child" ] && kill "$child" 2>/dev/null || true' EXIT
   trap 'exit 0' TERM INT
   python3 -I "$PROXY_PY" "$PROXY_PORT" "$BEACON" "$LODESTAR" "$BLOCKS_BEACON" >>"$DIR/proxy.log" 2>&1 &
   child=$!

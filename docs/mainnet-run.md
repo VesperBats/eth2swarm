@@ -60,17 +60,23 @@ and receipts once more, about 0.53 M chunks a day.
 
 - `e2s-mainnet-follow`: `scripts/mainnet-week.sh export`, `follow --out` from the nuc's
   Erigon (addr1 with `--traces`) and zbox's Nimbus; resumes from its state directory.
-- `e2s-mainnet-beacon-proxy` (since 2026-12-11): `scripts/mainnet-week.sh proxy`, the beacon
-  proxy on 127.0.0.1:5098 (`scripts/mainnet/beacon-proxy.py`: Lodestar's
-  historical_summaries for lc1, beacon blocks from public nodes, the rest from zbox's
-  Nimbus). Before, the follower started it in the background, outside any unit, so a proxy
-  killed on its own stopped lc1 until the follower's next start. While this unit is enabled
-  or running (also when only the follower's `Wants=` started it), the follower only waits
-  for it and checks its settings (`$DIR/proxy.conf`): an enabled unit that is stopped by
-  hand makes the follower fail and restart until it runs again. Switching
-  over: install both units, `systemctl --user daemon-reload`, `systemctl --user enable --now
-  e2s-mainnet-beacon-proxy` (it stops the proxy the follower started and takes the port
-  over; lc1 and blocks1 retry the seconds in between).
+- `e2s-mainnet-beacon-proxy` (added 2026-12-11; not installed yet, until the switch-over
+  below): `scripts/mainnet-week.sh proxy`, the beacon proxy on 127.0.0.1:5098
+  (`scripts/mainnet/beacon-proxy.py`: Lodestar's historical_summaries for lc1 from the
+  public node, everything else, beacon blocks included unless `BLOCKS_BEACON` is set, from
+  zbox's Nimbus). The unit runs it with the script's defaults: a follower with settings of
+  its own needs the same ones in the unit, or its start fails with "runs with other
+  settings". Before, the follower started the proxy in the background, outside any unit,
+  so a proxy killed on its own stopped lc1 until the follower's next start. While this unit
+  is enabled or running (also when only the follower's `Wants=` started it), the follower
+  only waits for it and checks its settings (`$DIR/proxy.conf`). The follower's `Wants=`
+  also starts the unit again on its next restart: to keep the proxy down, stop the follower
+  too (or mask the unit). Switching over: install both units, `systemctl --user
+  daemon-reload`, `systemctl --user enable --now e2s-mainnet-beacon-proxy` (it stops the
+  proxy the follower started and takes the port over; lc1 and blocks1 retry the seconds in
+  between). Then watch `journalctl --user -f -u e2s-mainnet-beacon-proxy -u
+  e2s-mainnet-follow` through a restart of the proxy unit, a `kill` of its python child and
+  a restart of the follower.
 - `e2s-mainnet-lc1-upload`, `e2s-mainnet-upload`: `scripts/mainnet/upload-loop.sh`, which
   runs `addr-upload` every 30 s (resuming from each export's `uploaded.json`) and logs each
   batch's fill and remaining days, with `WARN` above 70 % or under 3 days.
