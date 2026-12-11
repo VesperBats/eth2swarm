@@ -29,7 +29,7 @@ use anyhow::{Context, Result, ensure};
 
 use crate::format::Reader;
 use crate::state1::account::Account;
-use crate::state1::{rlp, trie};
+use crate::state1::{sproof, trie};
 
 /// PostageStamp on Gnosis Chain, the contract Bee 2.x uses (docs/explorer-funding.md).
 pub const POSTAGE_STAMP: Address =
@@ -244,12 +244,8 @@ impl StorageProof {
             .slots
             .iter()
             .map(|(slot, p)| {
-                let value = trie::walk_proof(account.storage_root, &keccak256(slot), &self.path(p))
+                let value = sproof::slot_from_proof(account.storage_root, slot, &self.path(p))
                     .with_context(|| format!("the proof of slot {slot}"))?;
-                let value = match value {
-                    None => U256::ZERO,
-                    Some(v) => U256::from_be_slice(rlp::as_uint(&v, 32)?),
-                };
                 Ok((*slot, value))
             })
             .collect::<Result<_>>()?;
