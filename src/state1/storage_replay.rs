@@ -14,7 +14,7 @@
 //!
 //! Every read of the node is bounded: one block's trace, single slots.
 
-use super::storage::{Changes, Contract, Layer, Store, depth_for, sub_of};
+use super::storage::{BlockCommit, Changes, Contract, Layer, Store, depth_for, sub_of};
 use alloy::primitives::{Address, B256, U256, address, keccak256};
 use alloy::providers::{DynProvider, Provider};
 use anyhow::{Context, Result, bail, ensure};
@@ -512,7 +512,12 @@ pub async fn replay(store: &Store, erigon: DynProvider, to: u64, hours: f64) -> 
         // database every block was most of a block's time on the nuc.
         let stop = f.number < to && start.elapsed().as_secs_f64() >= hours * 3600.0;
         let durable = f.number == to || stop || f.number.is_multiple_of(DURABLE_EVERY);
-        store.commit_block_durable(&layer, f.number, f.hash, durable)?;
+        let how = if durable {
+            BlockCommit::Durable
+        } else {
+            BlockCommit::Deferred
+        };
+        store.commit_block_as(&layer, f.number, f.hash, how)?;
         parent = Some(f.hash);
         if report.elapsed() >= Duration::from_secs(60) {
             eprintln!("storage replay: block {} of {to}", f.number);

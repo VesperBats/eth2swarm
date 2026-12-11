@@ -21,6 +21,7 @@ use ethswarm_verify::state1::trie::{NodeRef, branch_rlp, extension_rlp, leaf_rlp
 use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// Contracts of at most this many slots cache no subtree.
@@ -292,39 +293,91 @@ pub struct View<'a> {
 /// The database.
 pub struct Store {
     db: Database,
+    /// Whether durable commits save the allocator state (`open_quick_repair`).
+    quick_repair: bool,
+    /// Whether opening it ran redb's full repair (read by the tests; the log says it).
+    #[cfg_attr(not(test), allow(dead_code))]
+    repaired: bool,
+}
+
+/// How `Store::commit_block_as` commits a block.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum BlockCommit {
+    /// Synced before the commit returns.
+    Durable,
+    /// Seen by every later read, synced with a later durable commit (see `commit_block_as`).
+    Deferred,
 }
 
 impl Store {
-    /// Opens (or creates) the database in `path`, with a cache of `cache` bytes. Every
-    /// durable commit saves redb's allocator state (quick repair): after a crash, a reopen
-    /// then takes seconds, where a full repair walks the whole file (hours at 180 GB). A
-    /// database last written without it gets the full repair once, with its progress shown.
+    /// Opens (or creates) the database in `path`, with a cache of `cache` bytes. Its
+    /// durable commits do not save redb's allocator state: a reopen after a crash runs a
+    /// full repair of the whole file (hours at 180 GB), printed with a line a minute.
     pub fn open(path: &Path, cache: usize) -> Result<Self> {
-        let shown = std::rc::Rc::new(std::cell::Cell::new(None::<Instant>));
-        let seen = shown.clone();
-        let db = Database::builder()
-            .set_cache_size(cache)
-            .set_repair_callback(move |r| match seen.get() {
-                None => {
-                    eprintln!(
-                        "storage database: a full repair of the whole file after an unclean \
-                         stop (hours on a large one)"
-                    );
-                    seen.set(Some(Instant::now()));
+        Self::open_with(path, cache, false)
+    }
+
+    /// As `open`, but every durable commit saves redb's allocator state (quick repair), so a
+    /// reopen after a crash takes seconds. It writes the state of every 4 GiB region of the
+    /// file with each durable commit, besides a second fsync: for a writer that commits
+    /// durably rarely (the replay, every `DURABLE_EVERY` blocks), not one per block. A
+    /// database last written without it gets the full repair once.
+    pub fn open_quick_repair(path: &Path, cache: usize) -> Result<Self> {
+        Self::open_with(path, cache, true)
+    }
+
+    fn open_with(path: &Path, cache: usize, quick_repair: bool) -> Result<Self> {
+        let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Dropped when `create` returns, which ends the thread at once.
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let seen = started.clone();
+        // redb calls back only at the repair's start and at a few fixed stages, hours apart
+        // on a large file; a thread of its own prints a line a minute in between.
+        let db = std::thread::scope(|s| {
+            let started = &started;
+            s.spawn(move || {
+                let mut last = Instant::now();
+                let mut since: Option<Instant> = None;
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    wait.recv_timeout(Duration::from_secs(1))
+                {
+                    if !started.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let t = *since.get_or_insert_with(Instant::now);
+                    if last.elapsed() >= Duration::from_secs(60) {
+                        eprintln!(
+                            "storage database repair: running for {} minutes",
+                            t.elapsed().as_secs() / 60
+                        );
+                        last = Instant::now();
+                    }
                 }
-                Some(t) if t.elapsed() >= Duration::from_secs(60) => {
-                    eprintln!("storage database repair: {:.1}%", r.progress() * 100.0);
-                    seen.set(Some(Instant::now()));
-                }
-                Some(_) => {}
-            })
-            .create(path)
-            .with_context(|| format!("opening {}", path.display()))?;
-        if shown.get().is_some() {
+            });
+            let db = Database::builder()
+                .set_cache_size(cache)
+                .set_repair_callback(move |r| {
+                    if !seen.swap(true, Ordering::Relaxed) {
+                        eprintln!(
+                            "storage database: a full repair of the whole file after an \
+                             unclean stop (hours on a large one)"
+                        );
+                    } else {
+                        // A stage label, not a measure of the work done.
+                        eprintln!("storage database repair: stage {:.1}", r.progress());
+                    }
+                })
+                .create(path)
+                .with_context(|| format!("opening {}", path.display()));
+            drop(done);
+            db
+        })?;
+        let repaired = started.load(Ordering::Relaxed);
+        if repaired {
             eprintln!("storage database repair: done");
         }
         let mut w = db.begin_write()?;
-        w.set_quick_repair(true);
+        w.set_quick_repair(quick_repair);
         {
             w.open_table(CONTRACTS)?;
             w.open_table(SLOTS)?;
@@ -333,7 +386,17 @@ impl Store {
             w.open_table(HASHES)?;
         }
         w.commit()?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            quick_repair,
+            repaired,
+        })
+    }
+
+    /// Whether opening the database ran redb's full repair.
+    #[cfg(test)]
+    pub fn repaired(&self) -> bool {
+        self.repaired
     }
 
     pub fn meta(&self, key: &str) -> Result<Option<u64>> {
@@ -384,20 +447,26 @@ impl Store {
         self.commit_durable(layer, meta, hash, true)
     }
 
-    /// Commits block `number` (`hash`), durably or not. A commit that is not durable is
-    /// seen by every later read, and a clean close normally keeps it (redb's drop makes a
-    /// durable commit, but ignores its error). A crash, a kill, a failed close or a drop
-    /// while a panic unwinds (redb's drop then commits nothing) takes the database back to
-    /// the last durable commit, block number included: a replay then applies the same
-    /// blocks again.
-    pub fn commit_block_durable(
+    /// Commits block `number` (`hash`), durably or not. A deferred commit is seen by every
+    /// later read, and a clean close normally keeps it (redb's drop makes a durable commit,
+    /// but ignores its error). A crash, a kill, a failed close or a drop on a thread that
+    /// unwinds a panic (redb's drop then commits nothing) takes the database back to the
+    /// last durable commit, block number included. Only a caller that resumes from the
+    /// database's own block may defer: the replay applies the same blocks again, where
+    /// `state1-follow` would refuse storage behind its working copy.
+    pub(super) fn commit_block_as(
         &self,
         layer: &Layer,
         number: u64,
         hash: B256,
-        durable: bool,
+        how: BlockCommit,
     ) -> Result<()> {
-        self.commit_durable(layer, &[("block", number)], Some(hash), durable)
+        self.commit_durable(
+            layer,
+            &[("block", number)],
+            Some(hash),
+            how == BlockCommit::Durable,
+        )
     }
 
     fn commit_durable(
@@ -409,8 +478,8 @@ impl Store {
     ) -> Result<()> {
         let mut w = self.db.begin_write()?;
         if durable {
-            // Without it, a durable commit deletes the saved allocator state (see `open`).
-            w.set_quick_repair(true);
+            // Without it, a durable commit deletes the saved allocator state.
+            w.set_quick_repair(self.quick_repair);
         } else {
             w.set_durability(redb::Durability::None);
         }
@@ -862,40 +931,51 @@ mod tests {
             let store = Store::open(&path, 1 << 24).unwrap();
             for n in 1..=10u64 {
                 let layer = store.view(&[]).apply(&one_slot(n)).unwrap();
+                let how = if n == 10 {
+                    BlockCommit::Durable
+                } else {
+                    BlockCommit::Deferred
+                };
                 store
-                    .commit_block_durable(&layer, n, B256::repeat_byte(n as u8), n == 10)
+                    .commit_block_as(&layer, n, B256::repeat_byte(n as u8), how)
                     .unwrap();
                 // Seen at once, durable or not.
                 assert_eq!(store.block().unwrap(), Some(n));
             }
             let layer = store.view(&[]).apply(&one_slot(11)).unwrap();
             store
-                .commit_block_durable(&layer, 11, B256::repeat_byte(11), false)
+                .commit_block_as(&layer, 11, B256::repeat_byte(11), BlockCommit::Deferred)
                 .unwrap();
         }
         // Reopened after a clean close: the last commit is kept, and its slots agree with
-        // its block (`a_crash_goes_back_to_the_last_durable_commit` for a crash).
+        // its block (the crash tests below for a crash).
         let store = Store::open(&path, 1 << 24).unwrap();
         assert_eq!(store.block().unwrap(), Some(11));
         assert_eq!(store.counts().unwrap().1, 11);
     }
 
-    /// The commits of `a_crash_goes_back_to_the_last_durable_commit`, run in a child process
-    /// that aborts after them; it does nothing in an ordinary test run.
+    /// The commits of the crash tests, run in a child process killed after them; the
+    /// environment says the database and whether it is opened with quick repair.
     #[test]
+    #[ignore = "a child of the crash tests"]
     fn crash_child() {
-        let Some(path) = std::env::var_os("E2S_STORAGE_CRASH_DB") else {
-            return;
-        };
-        let store = Store::open(Path::new(&path), 1 << 24).unwrap();
+        let path = std::env::var_os("E2S_STORAGE_CRASH_DB").expect("run by a crash test");
+        let quick = std::env::var_os("E2S_STORAGE_CRASH_QUICK").is_some();
+        let store = Store::open_with(Path::new(&path), 1 << 24, quick).unwrap();
         for n in 1..=11u64 {
             let layer = store.view(&[]).apply(&one_slot(n)).unwrap();
+            let how = if n == 10 {
+                BlockCommit::Durable
+            } else {
+                BlockCommit::Deferred
+            };
             store
-                .commit_block_durable(&layer, n, B256::repeat_byte(n as u8), n == 10)
+                .commit_block_as(&layer, n, B256::repeat_byte(n as u8), how)
                 .unwrap();
         }
         // No drop: the commit of block 11 is never made durable. SIGKILL, like a kill of
-        // the job; it dumps no core.
+        // the job, dumps no core; abort only if no `kill` can be run. The mark goes to the
+        // real stderr: the child runs with --nocapture.
         eprintln!("{CRASH_MARK}");
         let _ = std::process::Command::new("kill")
             .args(["-9", &std::process::id().to_string()])
@@ -906,28 +986,47 @@ mod tests {
     /// What the crash child prints once its commits are all made.
     const CRASH_MARK: &str = "e2s storage crash child: committed block 11";
 
-    #[test]
-    fn a_crash_goes_back_to_the_last_durable_commit() {
-        let t = tmp("crash");
+    /// Runs `crash_child` and reopens its database.
+    fn crash(name: &str, quick: bool) -> (Tmp, Store) {
+        let t = tmp(name);
         let path = t.0.join("s.redb");
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
             .args([
                 "--exact",
                 "state1::storage::tests::crash_child",
+                "--ignored",
                 "--nocapture",
             ])
-            .env("E2S_STORAGE_CRASH_DB", &path)
-            .output()
-            .unwrap();
+            .env("E2S_STORAGE_CRASH_DB", &path);
+        if quick {
+            child.env("E2S_STORAGE_CRASH_QUICK", "1");
+        }
+        let out = child.output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(
             !out.status.success() && err.contains(CRASH_MARK),
             "the child did not reach its crash: {}\n{err}",
             String::from_utf8_lossy(&out.stdout)
         );
-        let store = Store::open(&path, 1 << 24).unwrap();
+        let store = Store::open_with(&path, 1 << 24, quick).unwrap();
+        (t, store)
+    }
+
+    #[test]
+    fn a_crash_goes_back_to_the_last_durable_commit_without_a_full_repair() {
+        let (_t, store) = crash("crash-quick", true);
         assert_eq!(store.block().unwrap(), Some(10));
         assert_eq!(store.counts().unwrap().1, 10);
+        assert!(!store.repaired(), "a full repair ran");
+    }
+
+    #[test]
+    fn without_quick_repair_a_crash_costs_a_full_repair() {
+        let (_t, store) = crash("crash-full", false);
+        assert_eq!(store.block().unwrap(), Some(10));
+        assert_eq!(store.counts().unwrap().1, 10);
+        assert!(store.repaired(), "no full repair ran");
     }
 
     #[test]

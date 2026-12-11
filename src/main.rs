@@ -1187,7 +1187,7 @@ async fn main() -> Result<()> {
                 "the Erigon dump in {} is not done",
                 erigon_work.display()
             );
-            let store = state1::storage::Store::open(&db, cache_mib << 20)?;
+            let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
             let start = std::time::Instant::now();
             let left = |start: std::time::Instant| hours - start.elapsed().as_secs_f64() / 3600.0;
             if !state1::storage_replay::load(
