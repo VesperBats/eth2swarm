@@ -5,8 +5,8 @@
 //! described here; their bytes are the record codecs' (`ethswarm_verify::state1::storage`).
 //! Every object is a function of the storage alone, so a rerun emits the same ones.
 
-use alloy::primitives::B256;
-use anyhow::Result;
+use alloy::primitives::{B256, U256};
+use anyhow::{Context, Result, bail};
 use ethswarm_verify::state1::rlp;
 use ethswarm_verify::state1::trie::{NodeRef, branch_rlp, nibbles, subtree_rlp};
 
@@ -15,10 +15,8 @@ use super::storage_stats::{bits_for, entry_len, first_non_branch};
 /// A small contract's slot entries take at most this many bytes (owner's decision,
 /// 2026-12-10: `T` = 1,024 to start).
 pub const SMALL_BYTES: u64 = 1024;
-/// Slot entries a storage bucket record holds: 4,096 less the header, prefix, form and
-/// count, and one byte more: a complete bucket group in a slice chunk carries a part byte
-/// (`MAX_BUCKET_ENTRIES` of the record codecs, 4,083).
-pub const BUCKET_ROOM: u64 = 4096 - 5 - 4 - 1 - 2 - 1;
+/// Slot entries a storage bucket record holds, in the base and in slices (the codecs').
+pub const BUCKET_ROOM: u64 = ethswarm_verify::state1::storage::MAX_BUCKET_ENTRIES as u64;
 /// A companion record's room for entries: 4,096 less the header, form and count.
 pub const COMPANION_ROOM: u64 = 4096 - 5 - 1 - 2;
 
@@ -159,16 +157,22 @@ fn nodes_below(
     emit: &mut dyn FnMut(Object) -> Result<()>,
 ) -> Result<()> {
     use ethswarm_verify::state1::trie::Node;
+    // An embedded child (under 32 bytes) has no record of its own: it is in its parent's
+    // RLP (state1-storage.md, *Embedded nodes*).
     let children: Vec<Vec<u8>> = match Node::decode(node)? {
         Node::Leaf { .. } => vec![],
-        Node::Extension { path: k, .. } => vec![[path, &k[..]].concat()],
+        Node::Extension { path: k, child } => match child {
+            NodeRef::Hash(_) => vec![[path, &k[..]].concat()],
+            _ => vec![],
+        },
         Node::Branch { children } => (0..16u8)
-            .filter(|&i| children[i as usize] != NodeRef::Empty)
+            .filter(|&i| matches!(children[i as usize], NodeRef::Hash(_)))
             .map(|i| [path, &[i][..]].concat())
             .collect(),
     };
     for p in children {
         let below = under(slots, &p);
+        // The record: header, the path with its u16 length, the form, the count.
         let room = 4096 - 5 - (2 + p.len() as u64) - 1 - 2;
         if fits(below, room) {
             emit(Object::Node {
@@ -436,6 +440,130 @@ impl Counts {
     }
 }
 
+/// The identifier and bytes of `object` in the base of block `s` on chain `chain` (mainnet
+/// cut), from the record codecs; `bits` names each large contract's cut, by account key.
+pub fn record(
+    chain: u64,
+    s: u64,
+    object: &Object,
+    bits: &dyn Fn(&B256) -> Option<u8>,
+) -> Result<(B256, Vec<u8>)> {
+    use ethswarm_verify::state1::records::Cut;
+    use ethswarm_verify::state1::storage as codec;
+    let slots = |s: &[Slot]| -> Vec<codec::Slot> {
+        s.iter()
+            .map(|(k, v)| (*k, U256::from_be_slice(v)))
+            .collect()
+    };
+    let hash = |r: &NodeRef| -> Result<B256> {
+        match r {
+            NodeRef::Empty => Ok(B256::ZERO),
+            NodeRef::Hash(h) => Ok(*h),
+            NodeRef::Inline(_) => bail!("storage: an embedded node at or above the cut"),
+        }
+    };
+    let large = |account: &B256| -> Result<u8> {
+        bits(account).with_context(|| format!("storage: no cut for {account}"))
+    };
+    Ok(match object {
+        Object::Companion {
+            bucket,
+            path,
+            record,
+        } => {
+            let rec = match record {
+                Companion::List(l) => codec::Companion::List(
+                    l.iter()
+                        .map(|(a, e)| {
+                            (
+                                *a,
+                                match e {
+                                    CompanionEntry::Small(s) => codec::Contract::Small(slots(s)),
+                                    CompanionEntry::Large(b) => codec::Contract::Large(*b),
+                                },
+                            )
+                        })
+                        .collect(),
+                ),
+                Companion::Split(m) => codec::Companion::Split(*m),
+            };
+            if path.is_empty() {
+                let place = codec::Place::Bucket {
+                    cut: Cut::Mainnet,
+                    prefix: *bucket,
+                };
+                (codec::id::companion(chain, s, *bucket), rec.encode(place)?)
+            } else {
+                let place = codec::Place::Below {
+                    cut: Cut::Mainnet,
+                    prefix: *bucket,
+                    path,
+                };
+                (
+                    codec::id::companion_at(chain, s, *bucket, path)?,
+                    rec.encode(place)?,
+                )
+            }
+        }
+        Object::Path {
+            account,
+            prefix,
+            groups,
+        } => {
+            let rec = codec::StoragePath {
+                prefix: u32::try_from(*prefix)?,
+                groups: groups
+                    .iter()
+                    .map(|g| -> Result<[B256; 16]> {
+                        let mut out = [B256::ZERO; 16];
+                        for (o, r) in out.iter_mut().zip(g) {
+                            *o = hash(r)?;
+                        }
+                        Ok(out)
+                    })
+                    .collect::<Result<_>>()?,
+            };
+            (
+                codec::id::path(chain, s, account, rec.prefix),
+                rec.encode(large(account)?)?,
+            )
+        }
+        Object::Bucket {
+            account,
+            prefix,
+            bucket,
+        } => {
+            let rec = codec::StorageBucket {
+                prefix: u32::try_from(*prefix)?,
+                body: match bucket {
+                    Bucket::Slots(s) => codec::SBody::Slots(slots(s)),
+                    Bucket::Split(n) => codec::SBody::Nodes(
+                        n.iter().map(|n| n.clone().unwrap_or_default()).collect(),
+                    ),
+                },
+            };
+            (
+                codec::id::bucket(chain, s, account, rec.prefix),
+                rec.encode(large(account)?)?,
+            )
+        }
+        Object::Node {
+            account,
+            path,
+            node,
+        } => {
+            let rec = codec::StorageNode {
+                path: path.clone(),
+                body: match node {
+                    NodeForm::Slots(s) => codec::SBody::Slots(slots(s)),
+                    NodeForm::Node(n) => codec::SBody::Nodes(vec![n.clone()]),
+                },
+            };
+            (codec::id::node(chain, s, account, path)?, rec.encode()?)
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -606,6 +734,13 @@ mod tests {
         }
         let absent = keccak256(b"absent");
         assert_eq!(read(&objects, bits, &absent, r), None);
+        // Every object is a record the codecs write and read back.
+        let mut ids = std::collections::HashSet::new();
+        for o in &objects {
+            let (id, rec) = record(1, 9, o, &|a| (*a == account).then_some(bits as u8)).unwrap();
+            assert!(rec.len() <= 4096);
+            assert!(ids.insert(id), "one identifier per record");
+        }
         objects
     }
 
@@ -705,6 +840,16 @@ mod tests {
         assert_eq!(bits_of(&big), 2);
     }
 
+    fn one_fit(bucket: u32, entries: &[(B256, CompanionEntry)]) -> Vec<Object> {
+        let mut out = vec![];
+        companion_objects(bucket, entries, &mut |o| {
+            out.push(o);
+            Ok(())
+        })
+        .unwrap();
+        out
+    }
+
     #[test]
     fn a_full_companion_is_split_along_the_account_key() {
         let bucket = 0x2a_bcdeu32 & ((1 << 23) - 1);
@@ -749,6 +894,10 @@ mod tests {
         }
         listed.sort();
         assert_eq!(listed, entries.iter().map(|e| e.0).collect::<Vec<_>>());
+        // Each companion, the split ones too, is a record the codecs write and read back.
+        for o in objects.iter().chain(&one_fit(bucket, &entries[..3])) {
+            record(1, 9, o, &|_| None).unwrap();
+        }
         // A bucket that fits: one list.
         let mut one = vec![];
         companion_objects(bucket, &entries[..3], &mut |o| {
