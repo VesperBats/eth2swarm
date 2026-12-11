@@ -118,21 +118,38 @@ pub struct Version {
 
 impl Version {
     pub fn encode(&self) -> Result<Vec<u8>> {
+        self.encode_kind(KIND_VERSION, None)
+    }
+
+    /// The record of `kind`: 35, or 43 (docs/state1-storage.md, *`VersionRecord` (kind
+    /// 43)*) with `m7`, the chunk count of section 7, one per cover entry.
+    pub(crate) fn encode_kind(&self, kind: u8, m7: Option<&[u32]>) -> Result<Vec<u8>> {
+        if let Some(m7) = m7 {
+            ensure!(
+                m7.len() == self.cover.len(),
+                "state1: {} section-7 counts for {} slices",
+                m7.len(),
+                self.cover.len()
+            );
+        }
         let (b, c, p) = self.cut.depths();
-        let mut buf = header(KIND_VERSION);
+        let mut buf = header(kind);
         buf.extend(self.generation_start.to_be_bytes());
         buf.extend([self.generation_bits, b, c, p]);
         buf.push(u8::try_from(self.cover.len())?);
-        for e in &self.cover {
+        for (i, e) in self.cover.iter().enumerate() {
             buf.push(e.level);
             buf.extend(e.last.to_be_bytes());
             buf.extend(e.hash.as_slice());
             for m in e.m {
                 buf.extend(m.to_be_bytes());
             }
+            if let Some(m7) = m7 {
+                buf.extend(m7[i].to_be_bytes());
+            }
         }
         let rec = finish(buf)?;
-        Self::decode(&rec)?;
+        Self::decode_kind(&rec, kind)?;
         Ok(rec)
     }
 
@@ -142,7 +159,24 @@ impl Version {
     /// after it ends, the oldest starting right after the base block; the number of chunks of
     /// every section the cut has between 1 and its groups, zero for the others.
     pub fn decode(buf: &[u8]) -> Result<Self> {
-        let mut r = reader(buf, KIND_VERSION)?;
+        Ok(Self::decode_kind(buf, KIND_VERSION)?.0)
+    }
+
+    /// Decodes a record of `kind`, 35 or 43, with kind 43's section-7 chunk counts (empty
+    /// for kind 35): at most [`MAX_STORAGE_COVER`] entries, and each count
+    /// between 1 and the section's groups (2^23 in the mainnet cut, 1 in the flat cut).
+    pub(crate) fn decode_kind(buf: &[u8], kind: u8) -> Result<(Self, Vec<u32>)> {
+        let storage = match kind {
+            KIND_VERSION => false,
+            KIND_STORAGE_VERSION => true,
+            k => bail!("state1: version record kind {k}"),
+        };
+        let max_cover = if storage {
+            MAX_STORAGE_COVER
+        } else {
+            MAX_COVER
+        };
+        let mut r = reader(buf, kind)?;
         let generation_start = r.u64()?;
         let generation_bits = r.u8()?;
         let cut = Cut::from_depths((r.u8()?, r.u8()?, r.u8()?))?;
@@ -151,8 +185,9 @@ impl Version {
             "state1: generation bits {generation_bits}"
         );
         let count = r.u8()? as usize;
-        ensure!(count <= MAX_COVER, "state1: a cover of {count} slices");
+        ensure!(count <= max_cover, "state1: a cover of {count} slices");
         let mut cover = Vec::with_capacity(count);
+        let mut m7s = Vec::new();
         for _ in 0..count {
             let level = r.u8()?;
             let last = r.u64()?;
@@ -160,6 +195,15 @@ impl Version {
             let mut m = [0u32; 5];
             for x in &mut m {
                 *x = r.u32()?;
+            }
+            if storage {
+                let m7 = r.u32()?;
+                let bits = section7_bits(cut);
+                ensure!(
+                    m7 >= 1 && m7 as u64 <= 1u64 << bits,
+                    "state1: section 7 in {m7} chunks"
+                );
+                m7s.push(m7);
             }
             ensure!(level <= MAX_LEVEL, "state1: slice level {level}");
             ensure!(
@@ -192,12 +236,15 @@ impl Version {
             );
             start = e.last;
         }
-        Ok(Self {
-            generation_start,
-            generation_bits,
-            cut,
-            cover,
-        })
+        Ok((
+            Self {
+                generation_start,
+                generation_bits,
+                cut,
+                cover,
+            },
+            m7s,
+        ))
     }
 
     /// The last block the cover reaches, `M`: the base block for an empty cover.
@@ -518,6 +565,51 @@ impl SliceNode {
         };
         end(&r)?;
         Ok(Self { path, body })
+    }
+}
+
+/// `VersionRecord` with storage: kind 35 with section 7's chunk count per cover entry.
+pub const KIND_STORAGE_VERSION: u8 = 43;
+
+/// The most entries a kind-43 cover has: 65 bytes an entry.
+pub const MAX_STORAGE_COVER: usize = 62;
+
+/// The bits of section 7's group key: the account bucket's prefix (23, or 0 in the flat
+/// cut).
+pub fn section7_bits(cut: Cut) -> u32 {
+    // Section 7 is grouped as section 0 is: by the account bucket.
+    group_bits(cut, 0).expect("every cut has a section 0")
+}
+
+/// `VersionRecord` with storage (kind 43).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageVersion {
+    pub version: Version,
+    /// Section 7's chunk count, one per cover entry, in cover order.
+    pub m7: Vec<u32>,
+}
+
+impl StorageVersion {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        self.version
+            .encode_kind(KIND_STORAGE_VERSION, Some(&self.m7))
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self> {
+        let (version, m7) = Version::decode_kind(buf, KIND_STORAGE_VERSION)?;
+        Ok(Self { version, m7 })
+    }
+}
+
+/// Decodes a version record of either kind, as an account reader must (docs/state1-storage.md,
+/// *`VersionRecord` (kind 43)*): the version, and section 7's chunk counts for kind 43.
+pub fn decode_any_version(buf: &[u8]) -> Result<(Version, Option<Vec<u32>>)> {
+    match buf.get(crate::format::HEADER_LEN - 1) {
+        Some(&KIND_STORAGE_VERSION) => {
+            let v = StorageVersion::decode(buf)?;
+            Ok((v.version, Some(v.m7)))
+        }
+        _ => Ok((Version::decode(buf)?, None)),
     }
 }
 
