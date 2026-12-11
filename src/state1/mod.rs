@@ -3,6 +3,7 @@
 //! in `ethswarm-verify`.
 
 pub mod base;
+pub mod code_stage;
 pub mod disk;
 #[cfg(test)]
 mod disk_tests;

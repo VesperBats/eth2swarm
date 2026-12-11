@@ -279,6 +279,27 @@ enum Command {
         #[arg(long)]
         records: bool,
     },
+    /// Stage the code records of a state1 base (docs/state1-storage.md, *Code*) into the
+    /// base's staging directory: from Erigon's dump's code.bin, and the code deployed after
+    /// it up to the base block from --rpc (our Erigon). Resumable: a run stops after --hours,
+    /// and the next run goes on.
+    State1CodeStage {
+        /// Erigon's dump's work directory (`state1-dump-erigon`: state.json, code.bin).
+        #[arg(long)]
+        erigon_work: std::path::PathBuf,
+        /// The base's account dump.
+        #[arg(long)]
+        dump: std::path::PathBuf,
+        /// The base's staging directory.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Chain ID used in the SOC identifiers.
+        #[arg(long, default_value_t = 1)]
+        chain: u64,
+        /// Hours a run works before it stops (at most 8).
+        #[arg(long, default_value_t = 8.0)]
+        hours: f64,
+    },
     /// Stage the storage records of a state1 base (docs/state1-storage.md) from the storage
     /// database at the base block into the base's staging directory (`storage.bin`).
     /// Resumable: a run stops after --hours, and the next run goes on.
@@ -1062,6 +1083,59 @@ async fn main() -> Result<()> {
                 eprintln!("{n} contracts, {:.0} s", started.elapsed().as_secs_f64())
             })?;
             println!("{}", serde_json::to_string_pretty(&stats)?);
+        }
+        Command::State1CodeStage {
+            erigon_work,
+            dump,
+            out,
+            chain,
+            hours,
+        } => {
+            anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
+            let e: state1::erigon::ErigonState = serde_json::from_slice(
+                &std::fs::read(erigon_work.join("state.json"))
+                    .context("the Erigon dump's state")?,
+            )?;
+            anyhow::ensure!(
+                e.done,
+                "the Erigon dump in {} is not done",
+                erigon_work.display()
+            );
+            let d = state1::dump::DumpState::load(&dump)?
+                .with_context(|| format!("{} has no state file", dump.display()))?;
+            let spec = state1::code_stage::CodeSpec {
+                chain,
+                block: d.block,
+                state_root: d.root.context("the dump has no state root")?,
+                erigon_block: e.block,
+                erigon_code_len: e.code_len,
+            };
+            let s = state1::code_stage::stage(
+                &provider.clone().erased(),
+                &erigon_work.join("code.bin"),
+                &dump,
+                &out,
+                spec,
+                hours,
+            )
+            .await?;
+            if s.done {
+                println!(
+                    "code of block {} staged in {}: {} records, {} chunks, {} too long{}",
+                    d.block,
+                    out.display(),
+                    s.records,
+                    s.chunks,
+                    s.too_long.len(),
+                    if s.too_long.is_empty() {
+                        ""
+                    } else {
+                        " (see code-build.json)"
+                    }
+                );
+            } else {
+                println!("stopped staging the code; run again to go on");
+            }
         }
         Command::State1StorageStage {
             db,
