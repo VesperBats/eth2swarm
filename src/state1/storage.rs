@@ -295,8 +295,7 @@ pub struct Store {
     db: Database,
     /// Whether durable commits save the allocator state (`open_quick_repair`).
     quick_repair: bool,
-    /// Whether opening it ran redb's full repair (read by the tests; the log says it).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Whether opening it ran redb's full repair.
     repaired: bool,
 }
 
@@ -397,7 +396,6 @@ impl Store {
     }
 
     /// Whether opening the database ran redb's full repair.
-    #[cfg(test)]
     pub fn repaired(&self) -> bool {
         self.repaired
     }

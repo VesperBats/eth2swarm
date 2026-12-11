@@ -1192,7 +1192,9 @@ async fn main() -> Result<()> {
             let start = std::time::Instant::now();
             let left = |start: std::time::Instant| hours - start.elapsed().as_secs_f64() / 3600.0;
             let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
-            if left(start) <= 0.0 {
+            // Only after a repair: it saves the allocator state, so the next open is quick
+            // and the next step makes progress.
+            if store.repaired() && left(start) <= 0.0 {
                 println!("stopped after the database repair; run again to go on");
                 return Ok(());
             }
