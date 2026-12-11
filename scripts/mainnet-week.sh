@@ -64,14 +64,16 @@ proxy_up() {
   if [ -n "$here" ] && [ "$here" = "$there" ] && [ "$PROXY_PORT" = "$UNIT_PORT" ]; then
     systemctl --user is-enabled --quiet "$PROXY_UNIT" 2>/dev/null && state=enabled
     case "$(systemctl --user show -p ActiveState --value "$PROXY_UNIT" 2>/dev/null)" in
-      active|activating|reloading) state=active ;;
+      active|activating|reloading|deactivating) state=active ;;
     esac
   fi
   if [ -n "$state" ]; then
     # The unit writes proxy.conf once its proxy answers: wait for both.
     for _ in $(seq 60); do
       have=$(cat "$DIR/proxy.conf" 2>/dev/null) || have=""
+      # A leftover proxy.conf may still be replaced: other settings fail only once it runs.
       [ -n "$have" ] && [ "$have" != "$conf" ] &&
+        [ "$(systemctl --user show -p ActiveState --value "$PROXY_UNIT" 2>/dev/null)" = active ] && proxy_answers &&
         { log "$PROXY_UNIT runs with other settings than these ($DIR/proxy.conf): align them"; exit 1; }
       [ -n "$have" ] && proxy_answers && return
       sleep 1
@@ -115,7 +117,9 @@ do_proxy() {
       rm -f "$DIR/proxy.conf"  # no caller may trust it in between
       kill "$pid" 2>/dev/null || true
       for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
-      kill -9 "$pid" 2>/dev/null || true ;;
+      case "$(ps -o args= -p "$pid" 2>/dev/null)" in  # still that proxy, not a reused pid
+        "python3 -I - $PROXY_PORT "*|"python3 -I $PROXY_PY $PROXY_PORT "*) kill -9 "$pid" 2>/dev/null || true ;;
+      esac ;;
   esac
   for _ in $(seq 20); do proxy_answers || break; sleep 0.5; done
   # Another proxy (this unit's, run twice) answers: leave it and its proxy.conf alone.
