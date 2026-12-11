@@ -21,6 +21,7 @@ use ethswarm_verify::state1::trie::{NodeRef, branch_rlp, extension_rlp, leaf_rlp
 use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Contracts of at most this many slots cache no subtree.
 pub const SMALL: u64 = 4096;
@@ -294,13 +295,27 @@ pub struct Store {
 }
 
 impl Store {
-    /// Opens (or creates) the database in `path`, with a cache of `cache` bytes.
+    /// Opens (or creates) the database in `path`, with a cache of `cache` bytes. Every
+    /// durable commit saves redb's allocator state (quick repair): after a crash, a reopen
+    /// then takes seconds, where a full repair walks the whole file (hours at 180 GB). A
+    /// database last written without it gets the full repair once, with its progress shown.
     pub fn open(path: &Path, cache: usize) -> Result<Self> {
+        let shown = std::cell::Cell::new(None::<Instant>);
         let db = Database::builder()
             .set_cache_size(cache)
+            .set_repair_callback(move |r| {
+                if shown
+                    .get()
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
+                {
+                    eprintln!("storage database repair: {:.1}%", r.progress() * 100.0);
+                    shown.set(Some(Instant::now()));
+                }
+            })
             .create(path)
             .with_context(|| format!("opening {}", path.display()))?;
-        let w = db.begin_write()?;
+        let mut w = db.begin_write()?;
+        w.set_quick_repair(true);
         {
             w.open_table(CONTRACTS)?;
             w.open_table(SLOTS)?;
@@ -357,15 +372,14 @@ impl Store {
         meta: &[(&str, u64)],
         hash: Option<B256>,
     ) -> Result<()> {
-        self.commit_durable(layer, meta, hash, true, false)
+        self.commit_durable(layer, meta, hash, true)
     }
 
     /// Commits block `number` (`hash`), durably or not. A commit that is not durable is
-    /// seen by every later read and kept by a clean close (redb's drop commits durably), but
-    /// a crash or a kill before the next durable one takes the database back to that one,
-    /// block number included: a replay then applies the same blocks again. A durable commit
-    /// here also saves redb's allocator state (quick repair), so reopening after a crash
-    /// takes seconds instead of a full repair, hours on a 180 GB database.
+    /// seen by every later read, and a clean close normally keeps it (redb's drop makes a
+    /// durable commit, but ignores its error). A crash, a kill or a failed close takes the
+    /// database back to the last durable commit, block number included: a replay then
+    /// applies the same blocks again.
     pub fn commit_block_durable(
         &self,
         layer: &Layer,
@@ -373,7 +387,7 @@ impl Store {
         hash: B256,
         durable: bool,
     ) -> Result<()> {
-        self.commit_durable(layer, &[("block", number)], Some(hash), durable, durable)
+        self.commit_durable(layer, &[("block", number)], Some(hash), durable)
     }
 
     fn commit_durable(
@@ -382,13 +396,14 @@ impl Store {
         meta: &[(&str, u64)],
         hash: Option<B256>,
         durable: bool,
-        quick_repair: bool,
     ) -> Result<()> {
         let mut w = self.db.begin_write()?;
-        if !durable {
+        if durable {
+            // Without it, a durable commit deletes the saved allocator state (see `open`).
+            w.set_quick_repair(true);
+        } else {
             w.set_durability(redb::Durability::None);
         }
-        w.set_quick_repair(quick_repair);
         {
             let mut contracts = w.open_table(CONTRACTS)?;
             for (k, c) in &layer.contracts {
@@ -848,7 +863,8 @@ mod tests {
                 .unwrap();
         }
         // Reopened after a clean close: the last commit is kept, and its slots agree with
-        // its block. (A crash would go back to block 10; redb offers no way to simulate one.)
+        // its block. A crash would go back to block 10; it is not simulated here, since a
+        // database leaked in this process keeps its file lock and cannot be reopened.
         let store = Store::open(&path, 1 << 24).unwrap();
         assert_eq!(store.block().unwrap(), Some(11));
         assert_eq!(store.counts().unwrap().1, 11);
