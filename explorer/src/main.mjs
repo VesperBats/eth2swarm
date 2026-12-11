@@ -57,6 +57,7 @@ const app = {
   synced: null, // where the light client's newest sync started (the worker's `sync` event)
   syncing: false, // a light client sync is running: the newest one started (`synced.id`) has not ended
   boot: null, // the start's loading steps, which the first page's steps carry on
+  nodeStep: null, // the start's Data node step, told when a fallback moves off Freedom's node
   funding: null, // the settings' batch funding (funding.mjs, wallet.mjs): the read and its RPC choice, the wallet, a running top-up; see `fundingSettings`
 };
 
@@ -121,8 +122,9 @@ async function answers(url) {
 
 /**
  * Asks the worker. If Freedom's node refuses reads (`4900`: Identity & Wallet off, or
- * its node stopped; `4100`: this page's origin may not use it), the app moves to the next
- * data node once and says why in the footer.
+ * its node stopped; `4100`: this page's origin may not use it; `4200`: a chunk read method
+ * it does not offer, transport.mjs), the app moves to the next data node once and says why
+ * in the footer and in the start's Data node step.
  */
 async function ask(op, args) {
   try {
@@ -133,6 +135,7 @@ async function ask(op, args) {
       app.freedomOff = e.message;
       if (await useNode()) {
         app.node.why += `; ${e.message}`;
+        app.nodeStep?.detail(`now ${app.node.kind === 'freedom' ? 'Freedom Browser' : app.node.url}: ${e.message}`);
         renderFooter();
       }
     })();
@@ -1927,6 +1930,7 @@ async function start() {
   // that reads carries them on (`render`).
   const boot = newSteps();
   const nodeStep = boot.add('Data node', 'choosing the Swarm node to read from');
+  app.nodeStep = nodeStep;
   const verifier = boot.add('Verifier', 'the wasm module that checks every chunk, and this browser\'s stores');
   app.boot = boot;
   clear(view);
