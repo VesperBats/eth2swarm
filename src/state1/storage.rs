@@ -357,7 +357,33 @@ impl Store {
         meta: &[(&str, u64)],
         hash: Option<B256>,
     ) -> Result<()> {
-        let w = self.db.begin_write()?;
+        self.commit_durable(layer, meta, hash, true)
+    }
+
+    /// Commits block `number` (`hash`), durably or not. A commit that is not durable is
+    /// seen by every later read, but a crash before the next durable one takes the database
+    /// back to that one, block number included: a replay then applies the same blocks again.
+    pub fn commit_block_durable(
+        &self,
+        layer: &Layer,
+        number: u64,
+        hash: B256,
+        durable: bool,
+    ) -> Result<()> {
+        self.commit_durable(layer, &[("block", number)], Some(hash), durable)
+    }
+
+    fn commit_durable(
+        &self,
+        layer: &Layer,
+        meta: &[(&str, u64)],
+        hash: Option<B256>,
+        durable: bool,
+    ) -> Result<()> {
+        let mut w = self.db.begin_write()?;
+        if !durable {
+            w.set_durability(redb::Durability::None);
+        }
         {
             let mut contracts = w.open_table(CONTRACTS)?;
             for (k, c) in &layer.contracts {
@@ -784,6 +810,43 @@ mod tests {
 
     fn expected(m: &BTreeMap<B256, Vec<u8>>) -> B256 {
         streamed_root(m.iter().map(|(k, v)| Ok((*k, rlp::bytes(v))))).unwrap()
+    }
+
+    #[test]
+    fn commits_that_are_not_durable_are_read_and_end_in_a_durable_one() {
+        let t = tmp("durable");
+        let path = t.0.join("s.redb");
+        let key = B256::repeat_byte(5);
+        let change = |i: u64| -> Changes {
+            [(
+                key,
+                ContractChange {
+                    wipe: false,
+                    slots: [(keccak256(i.to_be_bytes()), Some(vec![1]))].into(),
+                },
+            )]
+            .into()
+        };
+        {
+            let store = Store::open(&path, 1 << 24).unwrap();
+            for n in 1..=10u64 {
+                let layer = store.view(&[]).apply(&change(n)).unwrap();
+                store
+                    .commit_block_durable(&layer, n, B256::repeat_byte(n as u8), n == 10)
+                    .unwrap();
+                // Seen at once, durable or not.
+                assert_eq!(store.block().unwrap(), Some(n));
+            }
+            let layer = store.view(&[]).apply(&change(11)).unwrap();
+            store
+                .commit_block_durable(&layer, 11, B256::repeat_byte(11), false)
+                .unwrap();
+        }
+        // Reopened: at the durable block or after it, and its slots agree with its block.
+        let store = Store::open(&path, 1 << 24).unwrap();
+        let n = store.block().unwrap().unwrap();
+        assert!(n == 10 || n == 11, "block {n}");
+        assert_eq!(store.counts().unwrap().1, n);
     }
 
     #[test]
