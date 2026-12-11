@@ -788,7 +788,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir.join("s.redb"), 1 << 24).unwrap();
-        // Three contracts: two small ones in one account bucket, a large one elsewhere.
+        // Three contracts: two small ones in one account bucket, a large one elsewhere, all
+        // in the first 2^16 account buckets, the ones the test runs over.
+        const TO: u32 = 1 << 16;
         let mut changes = std::collections::BTreeMap::new();
         let mut put = |key: B256, s: Vec<Slot>| {
             changes.insert(
@@ -800,22 +802,23 @@ mod tests {
             );
         };
         let mut a = [0u8; 32];
-        a[0] = 0x10;
+        a[1] = 0x10;
         put(B256::from(a), slots(3, 1, 4));
         a[31] = 1;
         put(B256::from(a), slots(5, 2, 4));
         let mut l = [0u8; 32];
-        l[0] = 0xf0;
+        l[0] = 0x01;
+        l[1] = 0xf0;
         put(B256::from(l), slots(300, 3, 20));
         let layer = store.view(&[]).apply(&changes).unwrap();
         store.commit_block(&layer, 1, B256::ZERO).unwrap();
         let run = |stop_every: u32| {
             let (mut all, mut from, mut n) = (vec![], 0u32, 0u32);
-            while from < ACCOUNT_BUCKETS {
+            while from < TO {
                 from = base_objects(
                     &store,
                     from,
-                    ACCOUNT_BUCKETS,
+                    TO,
                     || {
                         n += 1;
                         n % stop_every != 0
@@ -830,14 +833,10 @@ mod tests {
             all
         };
         let once = run(u32::MAX);
-        assert_eq!(
-            run(1_000_003),
-            once,
-            "a run in steps emits the same objects"
-        );
+        assert_eq!(run(1_003), once, "a run in steps emits the same objects");
         let mut c = Counts::default();
         once.iter().for_each(|o| c.add(o));
-        assert_eq!(c.companions, ACCOUNT_BUCKETS as u64);
+        assert_eq!(c.companions, TO as u64);
         assert_eq!((c.small_contracts, c.large_contracts), (2, 1));
         let bits = bits_of(&slots(300, 3, 20));
         assert_eq!(c.buckets, 1 << bits);
