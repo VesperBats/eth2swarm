@@ -52,7 +52,9 @@ PROXY_UNIT=e2s-mainnet-beacon-proxy.service
 UNIT_DIR=$HOME/eth2swarm-mainnet UNIT_PORT=5098
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$DIR/run.log" >&2; }
-proxy_answers() { curl -s -m 3 -o /dev/null "http://127.0.0.1:$PROXY_PORT/eth/v1/node/version"; }
+# Something listens on the port: a TCP connect only, so that a slow beacon node behind the
+# proxy does not make a running proxy look dead.
+proxy_answers() { timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/$PROXY_PORT" 2>/dev/null; }
 proxy_up() {
   local conf="$PROXY_PORT $BEACON $LODESTAR $BLOCKS_BEACON" pid=""
   # Run by its own unit (enabled, or started by e2s-mainnet-follow's Wants=) for the unit's
@@ -69,8 +71,8 @@ proxy_up() {
   fi
   if [ -n "$state" ]; then
     # The unit writes proxy.conf once its proxy answers: wait for both.
-    local active
-    for _ in $(seq 60); do
+    local active end=$((SECONDS + 60))
+    while [ "$SECONDS" -lt "$end" ]; do
       active=$(systemctl --user show -p ActiveState --value "$PROXY_UNIT" 2>/dev/null)
       have=$(cat "$DIR/proxy.conf" 2>/dev/null) || have=""
       [ "$have" = "$conf" ] && proxy_answers && return
@@ -90,7 +92,7 @@ proxy_up() {
   [ -f "$DIR/proxy.pid" ] && pid=$(cat "$DIR/proxy.pid")
   # The recorded pid only if it is still this proxy (after a reboot it may be anything).
   [ -n "$pid" ] && case "$(ps -o args= -p "$pid" 2>/dev/null)" in
-    "python3 -I - $PROXY_PORT "*|"python3 -I $PROXY_PY $PROXY_PORT "*) ;;
+    "python3 -I - $PROXY_PORT "*|"python3 -I "*"/beacon-proxy.py $PROXY_PORT "*) ;;
     *) pid="" ;;
   esac
   if [ -n "$pid" ]; then
@@ -118,13 +120,13 @@ do_proxy() {
   # One started by proxy_up before the unit existed holds the port: hand it over (a job
   # using it, such as a manual `lc1`, sees the proxy gone for the seconds in between).
   [ -n "$pid" ] && case "$(ps -o args= -p "$pid" 2>/dev/null)" in
-    "python3 -I - $PROXY_PORT "*|"python3 -I $PROXY_PY $PROXY_PORT "*)
+    "python3 -I - $PROXY_PORT "*|"python3 -I "*"/beacon-proxy.py $PROXY_PORT "*)
       log "stopping the beacon proxy $pid that proxy_up started: the unit runs it now"
       rm -f "$DIR/proxy.conf"  # no caller may trust it in between
       kill "$pid" 2>/dev/null || true
       for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
       case "$(ps -o args= -p "$pid" 2>/dev/null)" in  # still that proxy, not a reused pid
-        "python3 -I - $PROXY_PORT "*|"python3 -I $PROXY_PY $PROXY_PORT "*) kill -9 "$pid" 2>/dev/null || true ;;
+        "python3 -I - $PROXY_PORT "*|"python3 -I "*"/beacon-proxy.py $PROXY_PORT "*) kill -9 "$pid" 2>/dev/null || true ;;
       esac ;;
   esac
   for _ in $(seq 20); do proxy_answers || break; sleep 0.5; done

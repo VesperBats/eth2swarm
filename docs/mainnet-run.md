@@ -64,8 +64,10 @@ and receipts once more, about 0.53 M chunks a day.
   proxy on 127.0.0.1:5098 (`scripts/mainnet/beacon-proxy.py`: Lodestar's
   historical_summaries for lc1, beacon blocks from public nodes, the rest from zbox's
   Nimbus). Before, the follower started it in the background, outside any unit, so a proxy
-  killed on its own stopped lc1 until the follower's next start. While this unit is enabled,
-  the follower only waits for it and checks its settings (`$DIR/proxy.conf`). Switching
+  killed on its own stopped lc1 until the follower's next start. While this unit is enabled
+  or running (also when only the follower's `Wants=` started it), the follower only waits
+  for it and checks its settings (`$DIR/proxy.conf`): an enabled unit that is stopped by
+  hand makes the follower fail and restart until it runs again. Switching
   over: install both units, `systemctl --user daemon-reload`, `systemctl --user enable --now
   e2s-mainnet-beacon-proxy` (it stops the proxy the follower started and takes the port
   over; lc1 and blocks1 retry the seconds in between).
