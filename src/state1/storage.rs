@@ -357,12 +357,15 @@ impl Store {
         meta: &[(&str, u64)],
         hash: Option<B256>,
     ) -> Result<()> {
-        self.commit_durable(layer, meta, hash, true)
+        self.commit_durable(layer, meta, hash, true, false)
     }
 
     /// Commits block `number` (`hash`), durably or not. A commit that is not durable is
-    /// seen by every later read, but a crash before the next durable one takes the database
-    /// back to that one, block number included: a replay then applies the same blocks again.
+    /// seen by every later read and kept by a clean close (redb's drop commits durably), but
+    /// a crash or a kill before the next durable one takes the database back to that one,
+    /// block number included: a replay then applies the same blocks again. A durable commit
+    /// here also saves redb's allocator state (quick repair), so reopening after a crash
+    /// takes seconds instead of a full repair, hours on a 180 GB database.
     pub fn commit_block_durable(
         &self,
         layer: &Layer,
@@ -370,7 +373,7 @@ impl Store {
         hash: B256,
         durable: bool,
     ) -> Result<()> {
-        self.commit_durable(layer, &[("block", number)], Some(hash), durable)
+        self.commit_durable(layer, &[("block", number)], Some(hash), durable, durable)
     }
 
     fn commit_durable(
@@ -379,11 +382,13 @@ impl Store {
         meta: &[(&str, u64)],
         hash: Option<B256>,
         durable: bool,
+        quick_repair: bool,
     ) -> Result<()> {
         let mut w = self.db.begin_write()?;
         if !durable {
             w.set_durability(redb::Durability::None);
         }
+        w.set_quick_repair(quick_repair);
         {
             let mut contracts = w.open_table(CONTRACTS)?;
             for (k, c) in &layer.contracts {
@@ -813,7 +818,7 @@ mod tests {
     }
 
     #[test]
-    fn commits_that_are_not_durable_are_read_and_end_in_a_durable_one() {
+    fn commits_that_are_not_durable_are_read_at_once_and_kept_by_a_clean_close() {
         let t = tmp("durable");
         let path = t.0.join("s.redb");
         let key = B256::repeat_byte(5);
@@ -842,11 +847,11 @@ mod tests {
                 .commit_block_durable(&layer, 11, B256::repeat_byte(11), false)
                 .unwrap();
         }
-        // Reopened: at the durable block or after it, and its slots agree with its block.
+        // Reopened after a clean close: the last commit is kept, and its slots agree with
+        // its block. (A crash would go back to block 10; redb offers no way to simulate one.)
         let store = Store::open(&path, 1 << 24).unwrap();
-        let n = store.block().unwrap().unwrap();
-        assert!(n == 10 || n == 11, "block {n}");
-        assert_eq!(store.counts().unwrap().1, n);
+        assert_eq!(store.block().unwrap(), Some(11));
+        assert_eq!(store.counts().unwrap().1, 11);
     }
 
     #[test]
