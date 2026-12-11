@@ -1,8 +1,8 @@
 //! Stages the code records of a state1 base (docs/state1-storage.md, *Code*): one per code
 //! hash of the base's accounts, inline up to 4,088 bytes, else naming the content-addressed
-//! chunks of the code, which are staged beside them. A code record is the same in every
-//! base (its identifier names only the chain and the hash), so a later base stages again
-//! only what an earlier one did not upload.
+//! chunks of the code, which are staged beside them, each distinct chunk once. A code record
+//! is the same in every base (its identifier names only the chain and the hash); each base
+//! stages all of its codes.
 //!
 //! The code comes from our own Erigon: its dump's `code.bin` ([`super::erigon`]) holds the
 //! code of every hash at the dump's block; the code deployed after it, up to the base block,
@@ -15,9 +15,11 @@
 //! 1. `need`: the code hashes of the base's account dump, sorted, into `code-need.bin`, and
 //!    those Erigon's dump lacks into `code-missing.bin`;
 //! 2. `find`: the blocks after Erigon's dump up to the base block, traced until every
-//!    missing hash is found, the cursor checkpointed;
+//!    missing hash is found, the cursor checkpointed: for each hash, up to
+//!    [`CANDIDATES`] accounts that took it, with their blocks (an account can change its code
+//!    again later in the same block);
 //! 3. `fetch`: the code of each found hash into `code-extra.bin` (`hash ‖ u32 length ‖
-//!    code`, as `code.bin`);
+//!    code`, as `code.bin`), read from its candidates until one hashes to it, checkpointed;
 //! 4. `stage`: `code-records.bin` (`identifier ‖ u16 length ‖ payload`, as
 //!    [`super::base`] stages) and `code-chunks.bin` (`address ‖ u16 length ‖ span ‖ data`),
 //!    from `code.bin` and `code-extra.bin` in file order, each needed hash once; the input
@@ -50,6 +52,10 @@ const FIND_STEP: u64 = 1000;
 const AHEAD: usize = 16;
 /// Codes staged between checkpoints.
 const STAGE_STEP: u64 = 100_000;
+/// Accounts kept per missing hash, to read its code from.
+pub const CANDIDATES: usize = 4;
+/// Codes fetched between checkpoints.
+const FETCH_STEP: usize = 100;
 
 /// What the code staging is of: the base's block and dump, and Erigon's dump.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,10 +75,15 @@ pub struct CodeState {
     /// Phase 1 done: the needed and missing hashes counted.
     pub need: Option<u64>,
     pub missing: Option<u64>,
-    /// Phase 2: the next block to trace, and what was found (hash → address and block).
+    /// Phase 2: the next block to trace, and what was found (hash → accounts that took it,
+    /// with their blocks).
     pub find_next: u64,
-    pub found: BTreeMap<B256, (Address, u64)>,
+    pub found: BTreeMap<B256, Vec<(Address, u64)>>,
     pub find_done: bool,
+    /// Phase 3: the hashes fetched (the first ones of `found`), and `code-extra.bin`'s
+    /// length.
+    pub fetched: usize,
+    pub extra_len: u64,
     pub fetch_done: bool,
     /// Phase 4: the offsets reached in `code.bin` and `code-extra.bin`, in
     /// `code-records.bin` and `code-chunks.bin`, and what was staged.
@@ -138,11 +149,7 @@ fn for_each_code(
 pub type Staged = (B256, Vec<u8>);
 
 /// The records of one code: its code record, and its data chunks (`address`, `span ‖ data`).
-pub fn code_objects(
-    chain: u64,
-    hash: &B256,
-    code: &[u8],
-) -> Result<(Staged, Vec<Staged>)> {
+pub fn code_objects(chain: u64, hash: &B256, code: &[u8]) -> Result<(Staged, Vec<Staged>)> {
     ensure!(
         keccak256(code) == *hash,
         "the code of {hash} does not hash to it"
@@ -173,6 +180,34 @@ pub fn code_objects(
         )
     };
     Ok(((id::code(chain, hash), rec.encode()?), chunks))
+}
+
+/// Adds to `found` the accounts of block `n`'s prestate diff `trace` that took a code hash
+/// in `missing`, up to [`CANDIDATES`] a hash.
+fn new_code(
+    trace: &serde_json::Value,
+    n: u64,
+    missing: &HashSet<B256>,
+    found: &mut BTreeMap<B256, Vec<(Address, u64)>>,
+) -> Result<()> {
+    for tx in trace.as_array().context("a block trace is not a list")? {
+        let post = tx["result"]["post"]
+            .as_object()
+            .context("a diff without post")?;
+        for (a, acc) in post {
+            if let Some(c) = acc.get("codeHash") {
+                let h = word(c)?;
+                if missing.contains(&h) {
+                    let a: Address = a.parse()?;
+                    let v = found.entry(h).or_default();
+                    if v.len() < CANDIDATES && !v.contains(&(a, n)) {
+                        v.push((a, n));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn put(w: &mut impl Write, key: &B256, payload: &[u8]) -> Result<u64> {
@@ -299,19 +334,7 @@ pub async fn stage(
                 .buffered(AHEAD);
             while let Some(r) = blocks.next().await {
                 let (n, t) = r?;
-                for tx in t.as_array().context("a block trace is not a list")? {
-                    let post = tx["result"]["post"]
-                        .as_object()
-                        .context("a diff without post")?;
-                    for (a, acc) in post {
-                        if let Some(c) = acc.get("codeHash") {
-                            let h = word(c)?;
-                            if missing.contains(&h) && !s.found.contains_key(&h) {
-                                s.found.insert(h, (a.parse()?, n));
-                            }
-                        }
-                    }
-                }
+                new_code(&t, n, &missing, &mut s.found)?;
             }
             s.find_next = to + 1;
             save(out, &s)?;
@@ -340,21 +363,42 @@ pub async fn stage(
         save(out, &s)?;
     }
 
-    // 3: their code, read at the block that deployed it.
+    // 3: their code, read from an account that took it, at the end of its block.
     if !s.fetch_done {
-        let mut buf = Vec::new();
-        for (h, (a, n)) in &s.found {
-            let c = call(erigon, "eth_getCode", json!([a, format!("{n:#x}")])).await?;
-            let code = alloy::primitives::hex::decode(c.as_str().context("eth_getCode")?)?;
-            ensure!(
-                keccak256(&code) == *h,
-                "eth_getCode of {a} at {n} is not {h}"
-            );
-            buf.extend_from_slice(h.as_slice());
-            buf.extend_from_slice(&u32::try_from(code.len())?.to_be_bytes());
-            buf.extend_from_slice(&code);
+        let mut w = resume_file(&out.join("code-extra.bin"), s.extra_len)?;
+        let todo: Vec<(B256, Vec<(Address, u64)>)> = s
+            .found
+            .iter()
+            .skip(s.fetched)
+            .map(|(h, c)| (*h, c.clone()))
+            .collect();
+        for step in todo.chunks(FETCH_STEP) {
+            for (h, cands) in step {
+                let mut code = None;
+                for (a, n) in cands {
+                    let c = call(erigon, "eth_getCode", json!([a, format!("{n:#x}")])).await?;
+                    let c = alloy::primitives::hex::decode(c.as_str().context("eth_getCode")?)?;
+                    if keccak256(&c) == *h {
+                        code = Some(c);
+                        break;
+                    }
+                }
+                let code = code.with_context(|| {
+                    format!("code {h}: none of its accounts {cands:?} holds it at its block's end")
+                })?;
+                w.write_all(h.as_slice())?;
+                w.write_all(&u32::try_from(code.len())?.to_be_bytes())?;
+                w.write_all(&code)?;
+                s.extra_len += 36 + code.len() as u64;
+            }
+            w.flush()?;
+            w.get_ref().sync_data()?;
+            s.fetched += step.len();
+            save(out, &s)?;
+            if over() {
+                return Ok(s);
+            }
         }
-        write_atomic(&out.join("code-extra.bin"), &buf)?;
         s.fetch_done = true;
         save(out, &s)?;
     }
@@ -365,7 +409,16 @@ pub async fn stage(
         let mut records = resume_file(&out.join("code-records.bin"), s.out_records)?;
         let mut chunks = resume_file(&out.join("code-chunks.bin"), s.out_chunks)?;
         let extra = out.join("code-extra.bin");
-        let extra_len = std::fs::metadata(&extra)?.len();
+        let extra_len = s.extra_len;
+        // Each distinct chunk once: the chunks staged before this run, read back.
+        let mut seen: HashSet<B256> = HashSet::new();
+        for r in super::base::staged_at(&out.join("code-chunks.bin"), 0)? {
+            let (a, _, at) = r?;
+            if at > s.out_chunks {
+                break;
+            }
+            seen.insert(a);
+        }
         let inputs = [
             (erigon_code.to_path_buf(), spec.erigon_code_len, false),
             (extra, extra_len, true),
@@ -387,8 +440,10 @@ pub async fn stage(
                             next.out_records += put(&mut records, &id, &rec)?;
                             next.records += 1;
                             for (a, wire) in cs {
-                                next.out_chunks += put(&mut chunks, &a, &wire)?;
-                                next.chunks += 1;
+                                if seen.insert(a) {
+                                    next.out_chunks += put(&mut chunks, &a, &wire)?;
+                                    next.chunks += 1;
+                                }
                             }
                         }
                     }
@@ -456,6 +511,37 @@ mod tests {
         assert_eq!(back, long);
 
         assert!(code_objects(1, &B256::ZERO, &long).is_err(), "wrong hash");
+    }
+
+    #[test]
+    fn new_code_is_found_in_a_prestate_diff() {
+        // As our Erigon traces block 26,573,000 (debug_traceBlockByNumber, the prestate
+        // tracer in diff mode, code and storage left out): a contract created.
+        let h: B256 = "0x1e483b601b94a17fd7e0c4aec5a4a99131ff675ff3a4c7abb0e6a65d540ba9d7"
+            .parse()
+            .unwrap();
+        let t = json!([
+            {"txHash": "0x01", "result": {"pre": {}, "post": {
+                "0xf1c8f2435822f656a82d2686e9eddd1049e6566e": {"codeHash": h, "nonce": 1},
+                "0x00000000000000000000000000000000000000aa": {"balance": "0x1"}}}},
+            {"txHash": "0x02", "result": {"pre": {}, "post": {
+                "0x00000000000000000000000000000000000000bb": {"codeHash": h, "nonce": 1}}}}
+        ]);
+        let missing: HashSet<B256> = [h].into();
+        let mut found = BTreeMap::new();
+        new_code(&t, 26_573_000, &missing, &mut found).unwrap();
+        new_code(&t, 26_573_000, &missing, &mut found).unwrap();
+        assert_eq!(found[&h].len(), 2, "each account once");
+        assert_eq!(
+            found[&h][0].0,
+            "0xf1c8f2435822f656a82d2686e9eddd1049e6566e"
+                .parse::<Address>()
+                .unwrap()
+        );
+        new_code(&t, 26_573_001, &missing, &mut found).unwrap();
+        new_code(&t, 26_573_002, &missing, &mut found).unwrap();
+        assert_eq!(found[&h].len(), CANDIDATES);
+        assert!(new_code(&json!({}), 1, &missing, &mut found).is_err());
     }
 
     #[test]
