@@ -300,20 +300,29 @@ impl Store {
     /// then takes seconds, where a full repair walks the whole file (hours at 180 GB). A
     /// database last written without it gets the full repair once, with its progress shown.
     pub fn open(path: &Path, cache: usize) -> Result<Self> {
-        let shown = std::cell::Cell::new(None::<Instant>);
+        let shown = std::rc::Rc::new(std::cell::Cell::new(None::<Instant>));
+        let seen = shown.clone();
         let db = Database::builder()
             .set_cache_size(cache)
-            .set_repair_callback(move |r| {
-                if shown
-                    .get()
-                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
-                {
-                    eprintln!("storage database repair: {:.1}%", r.progress() * 100.0);
-                    shown.set(Some(Instant::now()));
+            .set_repair_callback(move |r| match seen.get() {
+                None => {
+                    eprintln!(
+                        "storage database: a full repair of the whole file after an unclean \
+                         stop (hours on a large one)"
+                    );
+                    seen.set(Some(Instant::now()));
                 }
+                Some(t) if t.elapsed() >= Duration::from_secs(60) => {
+                    eprintln!("storage database repair: {:.1}%", r.progress() * 100.0);
+                    seen.set(Some(Instant::now()));
+                }
+                Some(_) => {}
             })
             .create(path)
             .with_context(|| format!("opening {}", path.display()))?;
+        if shown.get().is_some() {
+            eprintln!("storage database repair: done");
+        }
         let mut w = db.begin_write()?;
         w.set_quick_repair(true);
         {
@@ -377,7 +386,8 @@ impl Store {
 
     /// Commits block `number` (`hash`), durably or not. A commit that is not durable is
     /// seen by every later read, and a clean close normally keeps it (redb's drop makes a
-    /// durable commit, but ignores its error). A crash, a kill or a failed close takes the
+    /// durable commit, but ignores its error). A crash, a kill, a panic (redb's drop then
+    /// commits nothing) or a failed close takes the
     /// database back to the last durable commit, block number included: a replay then
     /// applies the same blocks again.
     pub fn commit_block_durable(
@@ -832,42 +842,79 @@ mod tests {
         streamed_root(m.iter().map(|(k, v)| Ok((*k, rlp::bytes(v))))).unwrap()
     }
 
+    /// Block `i`'s change: one new slot of one contract.
+    fn one_slot(i: u64) -> Changes {
+        [(
+            B256::repeat_byte(5),
+            ContractChange {
+                wipe: false,
+                slots: [(keccak256(i.to_be_bytes()), Some(vec![1]))].into(),
+            },
+        )]
+        .into()
+    }
+
     #[test]
     fn commits_that_are_not_durable_are_read_at_once_and_kept_by_a_clean_close() {
         let t = tmp("durable");
         let path = t.0.join("s.redb");
-        let key = B256::repeat_byte(5);
-        let change = |i: u64| -> Changes {
-            [(
-                key,
-                ContractChange {
-                    wipe: false,
-                    slots: [(keccak256(i.to_be_bytes()), Some(vec![1]))].into(),
-                },
-            )]
-            .into()
-        };
         {
             let store = Store::open(&path, 1 << 24).unwrap();
             for n in 1..=10u64 {
-                let layer = store.view(&[]).apply(&change(n)).unwrap();
+                let layer = store.view(&[]).apply(&one_slot(n)).unwrap();
                 store
                     .commit_block_durable(&layer, n, B256::repeat_byte(n as u8), n == 10)
                     .unwrap();
                 // Seen at once, durable or not.
                 assert_eq!(store.block().unwrap(), Some(n));
             }
-            let layer = store.view(&[]).apply(&change(11)).unwrap();
+            let layer = store.view(&[]).apply(&one_slot(11)).unwrap();
             store
                 .commit_block_durable(&layer, 11, B256::repeat_byte(11), false)
                 .unwrap();
         }
         // Reopened after a clean close: the last commit is kept, and its slots agree with
-        // its block. A crash would go back to block 10; it is not simulated here, since a
-        // database leaked in this process keeps its file lock and cannot be reopened.
+        // its block (`a_crash_goes_back_to_the_last_durable_commit` for a crash).
         let store = Store::open(&path, 1 << 24).unwrap();
         assert_eq!(store.block().unwrap(), Some(11));
         assert_eq!(store.counts().unwrap().1, 11);
+    }
+
+    /// The commits of `a_crash_goes_back_to_the_last_durable_commit`, run in a child process
+    /// that aborts after them; it does nothing in an ordinary test run.
+    #[test]
+    fn crash_child() {
+        let Some(path) = std::env::var_os("E2S_STORAGE_CRASH_DB") else {
+            return;
+        };
+        let store = Store::open(Path::new(&path), 1 << 24).unwrap();
+        for n in 1..=11u64 {
+            let layer = store.view(&[]).apply(&one_slot(n)).unwrap();
+            store
+                .commit_block_durable(&layer, n, B256::repeat_byte(n as u8), n == 10)
+                .unwrap();
+        }
+        // No drop: the commit of block 11 is never made durable.
+        std::process::abort();
+    }
+
+    #[test]
+    fn a_crash_goes_back_to_the_last_durable_commit() {
+        let t = tmp("crash");
+        let path = t.0.join("s.redb");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "state1::storage::tests::crash_child",
+                "--nocapture",
+            ])
+            .env("E2S_STORAGE_CRASH_DB", &path)
+            .status()
+            .unwrap();
+        assert!(!status.success(), "the child did not abort");
+        let store = Store::open(&path, 1 << 24).unwrap();
+        assert_eq!(store.block().unwrap(), Some(10));
+        assert_eq!(store.counts().unwrap().1, 10);
     }
 
     #[test]
