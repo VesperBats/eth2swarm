@@ -589,19 +589,20 @@ test('a joined file: its root read once, a miss ends the reads, a file over the 
   const n = calls.length;
   assert.equal(await src.bytes('0x' + root, file.length), null);
   assert.ok(calls.length - n <= 3 + 16, `${calls.length - n} reads for a file with a leaf missing`);
+  assert.ok(calls.length - n < chunks.size / 4, 'the reads stopped, far short of the tree');
 
   // Never more than 16 reads of one join out at once.
-  const slow = iosFreedom(fakeTree(file).chunks);
   const tree = fakeTree(file);
+  const ios = iosFreedom(tree.chunks);
   let out = 0;
   let most = 0;
-  const counting = { ...slow, async request(q) {
-    if (q.method === 'swarm_readData') throw Object.assign(new Error('Method not supported: swarm_readData'), { code: 4200 });
+  const counting = { ...ios, async request(q) {
+    if (q.method === 'swarm_readData') return ios.request(q);
     out++;
     most = Math.max(most, out);
     await new Promise((r) => setTimeout(r, 1));
     out--;
-    return iosFreedom(tree.chunks).request(q);
+    return ios.request(q);
   } };
   const src3 = freedomSource(bridged(counting), new ReadQueue({ maxInFlight: 64 }));
   assert.deepEqual(await src3.bytes('0x' + tree.root, file.length), file);

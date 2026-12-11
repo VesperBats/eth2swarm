@@ -276,8 +276,9 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
     const waiting = [];
     // One read of the join, once fewer than `JOIN_READS` are out; none after a miss or a failure.
     async function slot(address) {
+      // A slot freed is handed straight to the first waiter, so the count never passes the cap.
       if (reading >= JOIN_READS) await new Promise((resolve) => waiting.push(resolve));
-      reading++;
+      else reading++;
       try {
         if (missing || failed) return undefined;
         const c = await cac(address);
@@ -288,8 +289,9 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
         failed = true;
         throw e;
       } finally {
-        reading--;
-        waiting.shift()?.();
+        const next = waiting.shift();
+        if (next) next();
+        else reading--;
       }
     }
     async function fill(c, at, depth) {
@@ -302,22 +304,26 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
       while (child * 128n < c.span) child *= 128n;
       const n = Number((c.span + child - 1n) / child);
       if (depth >= JOIN_DEPTH || c.data.length !== 32 * n) throw new NodeError(`Freedom Browser: a chunk of ${reference} is not a file tree's`);
-      await Promise.all(Array.from({ length: n }, async (_, i) => {
+      const one = async (i) => {
         const span = i < n - 1 ? child : c.span - child * BigInt(n - 1);
         try {
+          // null: not there (`slot` said so), undefined: not read after a miss or a failure.
           const k = await slot(hex32(c.data.subarray(32 * i, 32 * i + 32)));
-          if (k === undefined) return;
-          if (k === null) {
-            missing = true;
-            return;
-          }
+          if (k == null) return;
           if (k.span !== span) throw new NodeError(`Freedom Browser: a chunk of ${reference} spans ${k.span} bytes, not ${span}`);
           await fill(k, at + Number(child) * i, depth + 1);
         } catch (e) {
           failed = true;
           throw e;
         }
-      }));
+      };
+      // At most `JOIN_READS` children of this chunk wait for a slot at once, so pending work
+      // stays small however large the file.
+      let next = 0;
+      const lane = async () => {
+        while (next < n && !missing && !failed) await one(next++);
+      };
+      await Promise.all(Array.from({ length: Math.min(JOIN_READS, n) }, lane));
     }
     try {
       await fill(root, 0, 0);
