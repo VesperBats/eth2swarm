@@ -69,17 +69,23 @@ proxy_up() {
   fi
   if [ -n "$state" ]; then
     # The unit writes proxy.conf once its proxy answers: wait for both.
+    local active
     for _ in $(seq 60); do
+      active=$(systemctl --user show -p ActiveState --value "$PROXY_UNIT" 2>/dev/null)
       have=$(cat "$DIR/proxy.conf" 2>/dev/null) || have=""
+      [ "$have" = "$conf" ] && proxy_answers && return
       # A leftover proxy.conf may still be replaced: other settings fail only once it runs.
-      [ -n "$have" ] && [ "$have" != "$conf" ] &&
-        [ "$(systemctl --user show -p ActiveState --value "$PROXY_UNIT" 2>/dev/null)" = active ] && proxy_answers &&
+      [ -n "$have" ] && [ "$active" = active ] && proxy_answers &&
         { log "$PROXY_UNIT runs with other settings than these ($DIR/proxy.conf): align them"; exit 1; }
-      [ -n "$have" ] && proxy_answers && return
+      # Started only through Wants= and stopped for good: start a proxy of our own.
+      [ "$state" = active ] && case "$active" in inactive|failed) ! systemctl --user is-enabled --quiet "$PROXY_UNIT" 2>/dev/null ;; *) false ;; esac &&
+        { state=""; break; }
       sleep 1
     done
-    log "$PROXY_UNIT ($(systemctl --user show -p ActiveState --value "$PROXY_UNIT" 2>/dev/null)) does not answer on port $PROXY_PORT (see $DIR/proxy.log, journalctl --user -u $PROXY_UNIT)"
-    exit 1
+    if [ -n "$state" ]; then
+      log "$PROXY_UNIT ($active) does not answer on port $PROXY_PORT with these settings (see $DIR/proxy.log, journalctl --user -u $PROXY_UNIT)"
+      exit 1
+    fi
   fi
   [ -f "$DIR/proxy.pid" ] && pid=$(cat "$DIR/proxy.pid")
   # The recorded pid only if it is still this proxy (after a reboot it may be anything).
