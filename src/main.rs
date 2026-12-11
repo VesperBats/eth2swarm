@@ -1187,15 +1187,17 @@ async fn main() -> Result<()> {
                 "the Erigon dump in {} is not done",
                 erigon_work.display()
             );
-            let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
+            // The step's clock starts before the open: a full repair (hours on a large
+            // database) is part of the step's 8 hours.
             let start = std::time::Instant::now();
             let left = |start: std::time::Instant| hours - start.elapsed().as_secs_f64() / 3600.0;
+            let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
             if !state1::storage_replay::load(
                 &store,
                 &erigon_work.join("storage.bin"),
                 state.storage_len,
                 (state.block, state.block_hash),
-                hours,
+                left(start),
             )? {
                 println!("stopped loading the storage dump; run again to go on");
                 return Ok(());
