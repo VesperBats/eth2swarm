@@ -59,18 +59,20 @@ proxy_up() {
   # directory and port: only wait until it answers (also between its restarts), and check
   # that it runs with these settings. Other directories or ports start a proxy of their own.
   local state=""
-  if [ "$DIR" = "$UNIT_DIR" ] && [ "$PROXY_PORT" = "$UNIT_PORT" ]; then
+  if [ "$(cd -P "$DIR" && pwd)" = "$(cd -P "$UNIT_DIR" 2>/dev/null && pwd)" ] && [ "$PROXY_PORT" = "$UNIT_PORT" ]; then
     systemctl --user is-enabled --quiet "$PROXY_UNIT" 2>/dev/null && state=enabled
     case "$(systemctl --user show -p ActiveState --value "$PROXY_UNIT" 2>/dev/null)" in
-      active|activating|reloading) state=active ;;
+      active|activating|reloading|deactivating) state=active ;;
     esac
   fi
   if [ -n "$state" ]; then
-    for _ in $(seq 60); do proxy_answers && break; sleep 1; done
+    # The unit writes proxy.conf once its proxy answers: wait for both.
+    for _ in $(seq 60); do
+      proxy_answers && [ "$(cat "$DIR/proxy.conf" 2>/dev/null)" = "$conf" ] && return
+      sleep 1
+    done
     proxy_answers || { log "$PROXY_UNIT does not answer on port $PROXY_PORT (see $DIR/proxy.log)"; exit 1; }
-    [ "$(cat "$DIR/proxy.conf" 2>/dev/null)" = "$conf" ] ||
-      { log "$PROXY_UNIT runs with other settings than these ($DIR/proxy.conf): align them"; exit 1; }
-    return
+    log "$PROXY_UNIT runs with other settings than these ($DIR/proxy.conf): align them"; exit 1
   fi
   [ -f "$DIR/proxy.pid" ] && pid=$(cat "$DIR/proxy.pid")
   # The recorded pid only if it is still this proxy (after a reboot it may be anything).
@@ -98,23 +100,24 @@ key() { tr -d '\n' <"$DIR/key"; }
 # comes back by itself after a kill instead of waiting for the follower's next start. The
 # unit runs it with the defaults ($UNIT_DIR, $UNIT_PORT).
 do_proxy() {
-  local conf="$PROXY_PORT $BEACON $LODESTAR $BLOCKS_BEACON" pid="" child
-  # proxy.conf says the unit's proxy runs: only once it is this process that answers.
-  rm -f "$DIR/proxy.conf"
+  local conf="$PROXY_PORT $BEACON $LODESTAR $BLOCKS_BEACON" pid="" child=""
   [ -f "$DIR/proxy.pid" ] && pid=$(cat "$DIR/proxy.pid")
-  # One started by proxy_up before the unit existed holds the port: hand it over.
+  # One started by proxy_up before the unit existed holds the port: hand it over (a job
+  # using it, such as a manual `lc1`, sees the proxy gone for the seconds in between).
   [ -n "$pid" ] && case "$(ps -o args= -p "$pid" 2>/dev/null)" in
     "python3 -I - $PROXY_PORT "*|"python3 -I $PROXY_PY $PROXY_PORT "*)
       log "stopping the beacon proxy $pid that proxy_up started: the unit runs it now"
       kill "$pid" 2>/dev/null || true ;;
   esac
-  rm -f "$DIR/proxy.pid"
   for _ in $(seq 20); do proxy_answers || break; sleep 0.5; done
+  # Another proxy (this unit's, run twice) answers: leave it and its proxy.conf alone.
   proxy_answers && { log "something else answers on port $PROXY_PORT: not starting the proxy"; exit 1; }
+  rm -f "$DIR/proxy.pid" "$DIR/proxy.conf"
+  # proxy.conf says the unit's proxy runs: only while this process's child answers.
+  trap 'rm -f "$DIR/proxy.conf"; [ -n "$child" ] && kill "$child" 2>/dev/null' EXIT
+  trap 'exit 0' TERM INT
   python3 -I "$PROXY_PY" "$PROXY_PORT" "$BEACON" "$LODESTAR" "$BLOCKS_BEACON" >>"$DIR/proxy.log" 2>&1 &
   child=$!
-  trap 'rm -f "$DIR/proxy.conf"; kill "$child" 2>/dev/null' EXIT
-  trap 'exit 0' TERM INT
   for _ in $(seq 20); do kill -0 "$child" 2>/dev/null && proxy_answers && break; sleep 0.5; done
   kill -0 "$child" 2>/dev/null && proxy_answers ||
     { log "the beacon proxy did not start (see $DIR/proxy.log)"; exit 1; }
