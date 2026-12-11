@@ -60,6 +60,15 @@ and receipts once more, about 0.53 M chunks a day.
 
 - `e2s-mainnet-follow`: `scripts/mainnet-week.sh export`, `follow --out` from the nuc's
   Erigon (addr1 with `--traces`) and zbox's Nimbus; resumes from its state directory.
+- `e2s-mainnet-beacon-proxy` (since 2026-12-11): `scripts/mainnet-week.sh proxy`, the beacon
+  proxy on 127.0.0.1:5098 (`scripts/mainnet/beacon-proxy.py`: Lodestar's
+  historical_summaries for lc1, beacon blocks from public nodes, the rest from zbox's
+  Nimbus). Before, the follower started it in the background, outside any unit, so a proxy
+  killed on its own stopped lc1 until the follower's next start. While this unit is enabled,
+  the follower only waits for it and checks its settings (`$DIR/proxy.conf`). Switching
+  over: install both units, `systemctl --user daemon-reload`, `systemctl --user enable --now
+  e2s-mainnet-beacon-proxy` (it stops the proxy the follower started and takes the port
+  over; lc1 and blocks1 retry the seconds in between).
 - `e2s-mainnet-lc1-upload`, `e2s-mainnet-upload`: `scripts/mainnet/upload-loop.sh`, which
   runs `addr-upload` every 30 s (resuming from each export's `uploaded.json`) and logs each
   batch's fill and remaining days, with `WARN` above 70 % or under 3 days.

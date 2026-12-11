@@ -1,0 +1,8 @@
+[Unit]
+Description=eth2swarm explorer on Swarm mainnet: beacon proxy on 127.0.0.1:5098 (lc1's historical_summaries, beacon blocks; for e2s-mainnet-follow)
+[Service]
+ExecStart=/home/biafra/eth2swarm/scripts/mainnet-week.sh proxy
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=default.target
