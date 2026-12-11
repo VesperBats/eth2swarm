@@ -48,7 +48,10 @@ export class Unavailable extends Error {
 /** `Unavailable.reason` of a read method this Freedom Browser does not offer (`4200`). */
 export const METHOD_UNSUPPORTED = 'method_unsupported';
 
-/** How many chunks of one intermediate chunk a join reads at once (`MAX_IN_FLIGHT`). */
+/**
+ * How many children of one intermediate chunk a join reads at once (`MAX_IN_FLIGHT`); the
+ * children of several intermediate chunks are read side by side, within the queue's limits.
+ */
 const JOIN_GROUP = 16;
 
 /** How many content-addressed chunks a Freedom source keeps for a join that follows. */
@@ -252,9 +255,10 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
   }
   async function cac(reference) {
     const c = await read(CAP.chunk, 'swarm_readChunk', { reference });
-    return c === null ? null : remember(reference, { span: spanValue(spanBytes(c.span)), data: payload(c.data) });
+    return c === null ? null : { span: spanValue(spanBytes(c.span)), data: payload(c.data) };
   }
-  const wire = (c) => (c === null ? null : concat(spanBytes(c.span), c.data));
+  // A chunk asked for from outside (`chunk`), kept for a join; a join's own reads are not.
+  const wire = (reference, c) => (c === null ? null : concat(spanBytes(c.span), remember(reference, c).data));
   // The file under `reference`, at most `length` bytes, read chunk by chunk down its tree
   // (4,096-byte leaves, 128 references of 32 bytes per intermediate chunk, each child but
   // the last full). Freedom checks each chunk against its address; the shape is checked
@@ -294,10 +298,13 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
           throw e;
         }
       };
-      // In groups, so a miss or a failure stops the reads of the groups after it.
-      for (let g = 0; g < n && !missing && !failed; g += JOIN_GROUP) {
-        await Promise.all(Array.from({ length: Math.min(JOIN_GROUP, n - g) }, (_, j) => one(g + j)));
-      }
+      // `JOIN_GROUP` children at a time, the next one started as one ends, so a miss or a
+      // failure stops the reads not yet started.
+      let next = 0;
+      const lane = async () => {
+        while (next < n && !missing && !failed) await one(next++);
+      };
+      await Promise.all(Array.from({ length: Math.min(JOIN_GROUP, n) }, lane));
     }
     try {
       await fill(root, 0, 0);
@@ -314,13 +321,13 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
     // it wants a content-addressed chunk passes `'cac'` and spends one request, not two.
     async chunk(address, kind) {
       const a = hex32(address);
-      if (kind === 'cac') return wire(await cac(a));
+      if (kind === 'cac') return wire(a, await cac(a));
       let r;
       try {
         r = await read(CAP.soc, 'swarm_readSingleOwnerChunk', { address: a });
       } catch (e) {
         if (e.reason !== 'chunk_type_mismatch') throw e;
-        return wire(await cac(a));
+        return wire(a, await cac(a));
       }
       if (r === null) return null;
       // The wire `/chunks` returns, which the module's SOC check takes.
