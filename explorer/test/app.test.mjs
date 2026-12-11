@@ -466,15 +466,16 @@ test('Freedom unavailable and refused methods', async () => {
 });
 
 /**
- * A file tree as Swarm builds it, under made-up addresses (Freedom checks each chunk's
- * address, not the transport): `{root, chunks}`, `chunks` mapping a hex address to
- * `{span, data}` as `swarm_readChunk` answers.
+ * A file tree as Swarm builds it (a level that ends in a single reference carries it up,
+ * crates/verify/src/file.rs `ChunkTree::finish`), under made-up addresses, unique across
+ * trees (Freedom checks each chunk's address, not the transport): `{root, chunks}`,
+ * `chunks` mapping a hex address to `{span, data}` as `swarm_readChunk` answers.
  */
+let fakeAddress = 1;
 function fakeTree(file) {
   const chunks = new Map();
-  let next = 1;
   const put = (span, data) => {
-    const a = (next++).toString(16).padStart(64, '0');
+    const a = (fakeAddress++).toString(16).padStart(64, '0');
     chunks.set(a, { span, data });
     return a;
   };
@@ -487,6 +488,10 @@ function fakeTree(file) {
     const up = [];
     for (let i = 0; i < level.length; i += 128) {
       const kids = level.slice(i, i + 128);
+      if (kids.length === 1) {
+        up.push(kids[0]);
+        continue;
+      }
       const data = new Uint8Array(32 * kids.length);
       kids.forEach((k, j) => data.set(Buffer.from(k.ref, 'hex'), 32 * j));
       const span = kids.reduce((n, k) => n + k.span, 0);
@@ -577,12 +582,37 @@ test('a joined file: its root read once, a miss ends the reads, a file over the 
   assert.deepEqual(await src.bytes('0x' + root, file.length), file);
   assert.equal(calls.filter((m) => m === 'swarm_readChunk').length, chunks.size);
 
-  // A leaf missing at the start: the reads after its group are not made.
+  // A leaf missing at the start: the join has at most 16 reads out, so at most those
+  // follow the miss (the root, two intermediate chunks, then leaves).
   const first = [...chunks.keys()][0];
   chunks.delete(first);
   const n = calls.length;
   assert.equal(await src.bytes('0x' + root, file.length), null);
-  assert.ok(calls.length - n < 40, `${calls.length - n} reads after a miss`);
+  assert.ok(calls.length - n <= 3 + 16, `${calls.length - n} reads for a file with a leaf missing`);
+
+  // Never more than 16 reads of one join out at once.
+  const slow = iosFreedom(fakeTree(file).chunks);
+  const tree = fakeTree(file);
+  let out = 0;
+  let most = 0;
+  const counting = { ...slow, async request(q) {
+    if (q.method === 'swarm_readData') throw Object.assign(new Error('Method not supported: swarm_readData'), { code: 4200 });
+    out++;
+    most = Math.max(most, out);
+    await new Promise((r) => setTimeout(r, 1));
+    out--;
+    return iosFreedom(tree.chunks).request(q);
+  } };
+  const src3 = freedomSource(bridged(counting), new ReadQueue({ maxInFlight: 64 }));
+  assert.deepEqual(await src3.bytes('0x' + tree.root, file.length), file);
+  assert.ok(most <= 16, `${most} reads out at once`);
+
+  // A level that ends in a single reference carries it up: 128 full leaves and one byte
+  // are a root over a full intermediate chunk and a leaf.
+  const odd = Uint8Array.from({ length: 4096 * 128 + 1 }, (_, i) => i & 0xff);
+  const t = fakeTree(odd);
+  assert.deepEqual(t.chunks.get(t.root).data.length, 64);
+  assert.deepEqual(await freedomSource(bridged(iosFreedom(t.chunks)), new ReadQueue()).bytes('0x' + t.root, odd.length), odd);
 
   // A file over the window's byte budget is joined over several windows, without asking
   // for it whole (which the queue would refuse), whatever Freedom offers.

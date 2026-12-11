@@ -48,11 +48,8 @@ export class Unavailable extends Error {
 /** `Unavailable.reason` of a read method this Freedom Browser does not offer (`4200`). */
 export const METHOD_UNSUPPORTED = 'method_unsupported';
 
-/**
- * How many children of one intermediate chunk a join reads at once (`MAX_IN_FLIGHT`); the
- * children of several intermediate chunks are read side by side, within the queue's limits.
- */
-const JOIN_GROUP = 16;
+/** How many reads one join has in the read queue at most (`MAX_IN_FLIGHT`). */
+const JOIN_READS = 16;
 
 /** How many content-addressed chunks a Freedom source keeps for a join that follows. */
 const RECENT = 16;
@@ -264,7 +261,10 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
   // the last full). Freedom checks each chunk against its address; the shape is checked
   // here, so a node cannot make the page read more than the root's span, which is at most
   // `length`, and the wasm module checks the joined file against `reference`.
-  // A missing chunk or a malformed one ends the join: the reads not yet made are not made.
+  // A missing chunk or a malformed one ends the join: the reads not yet handed to the queue
+  // are not made. The whole join has at most `JOIN_READS` reads in the queue at once, at
+  // any depth of the tree, so a miss costs at most those and a large file cannot put
+  // hundreds of reads ahead of the page's others.
   async function join(reference, length) {
     const root = recent.get(reference) ?? (await cac(reference));
     if (root === null) return null;
@@ -272,6 +272,26 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
     const out = new Uint8Array(Number(root.span));
     let missing = false;
     let failed = false;
+    let reading = 0;
+    const waiting = [];
+    // One read of the join, once fewer than `JOIN_READS` are out; none after a miss or a failure.
+    async function slot(address) {
+      if (reading >= JOIN_READS) await new Promise((resolve) => waiting.push(resolve));
+      reading++;
+      try {
+        if (missing || failed) return undefined;
+        const c = await cac(address);
+        // Said before the slot goes to the next read, which then is not made.
+        if (c === null) missing = true;
+        return c;
+      } catch (e) {
+        failed = true;
+        throw e;
+      } finally {
+        reading--;
+        waiting.shift()?.();
+      }
+    }
     async function fill(c, at, depth) {
       if (c.span <= 4096n) {
         if (c.data.length !== Number(c.span)) throw new NodeError(`Freedom Browser: a leaf of ${reference} has ${c.data.length} bytes, not its span's ${c.span}`);
@@ -282,11 +302,11 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
       while (child * 128n < c.span) child *= 128n;
       const n = Number((c.span + child - 1n) / child);
       if (depth >= JOIN_DEPTH || c.data.length !== 32 * n) throw new NodeError(`Freedom Browser: a chunk of ${reference} is not a file tree's`);
-      const one = async (i) => {
-        if (missing || failed) return;
+      await Promise.all(Array.from({ length: n }, async (_, i) => {
         const span = i < n - 1 ? child : c.span - child * BigInt(n - 1);
         try {
-          const k = await cac(hex32(c.data.subarray(32 * i, 32 * i + 32)));
+          const k = await slot(hex32(c.data.subarray(32 * i, 32 * i + 32)));
+          if (k === undefined) return;
           if (k === null) {
             missing = true;
             return;
@@ -297,14 +317,7 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
           failed = true;
           throw e;
         }
-      };
-      // `JOIN_GROUP` children at a time, the next one started as one ends, so a miss or a
-      // failure stops the reads not yet started.
-      let next = 0;
-      const lane = async () => {
-        while (next < n && !missing && !failed) await one(next++);
-      };
-      await Promise.all(Array.from({ length: Math.min(JOIN_GROUP, n) }, lane));
+      }));
     }
     try {
       await fill(root, 0, 0);

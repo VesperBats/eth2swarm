@@ -170,10 +170,23 @@ with a fake `window.swarm` for PR 110, whose description says what it showed.
   signature checked by Freedom (and again here).
 - `swarm_readChunk {reference}` → `{data, encoding: 'base64', span}`; `span` a number, or a
   BigInt above 2^53.
-- `swarm_readData {reference}` → `{data, encoding: 'base64'}`, the whole file.
+- `swarm_readData {reference}` → `{data, encoding: 'base64'}`, the whole file. Not in
+  Freedom on iOS, which answers `4200` "Method not supported" (`SwarmRouter.handle`,
+  freedom-browser-ios at `155e3c6`, read on 2026-12-11; refused before the budget counts
+  the read): the source then joins every file of more than one chunk from `swarm_readChunk`
+  reads, at most 16 of one join out at once, the tree's shape checked against the root's
+  span; a file over the window's whole byte budget is joined the same way on any Freedom.
+  On iOS the *request* budget then binds before the bytes: 120 requests of up to 4 KiB is
+  480 KiB a minute unconnected, and a first sync (13 updates and a bootstrap of 8 chunks
+  each, and their records) is about 126 requests, more than one unconnected window, where
+  it is 28 with `swarm_readData`. iOS's budget has the desktop's figures and counting
+  (`SwarmReadBudget.swift`, same commit). This path has run on no device yet: only a fake
+  provider (`explorer/test/app.test.mjs`) and the blocks1 fixture's chunk trees
+  (`explorer/test/join.test.mjs`) test it.
 - Errors carry `code` and `data.reason`: `chunk_not_found`, `chunk_type_mismatch` (asked
   for a SOC, got a content-addressed chunk, or the other way), `rate_limited`,
   `data_too_large`; `4900` when the node is not available or Identity & Wallet is off;
+  `4200` for a method this Freedom does not offer;
   `4100` ("Origin not permitted") on Android for a page neither `https` nor `http` on loopback.
 - The budget: 120 requests and 512 KiB per fixed 60 s window from the origin's first read,
   600 and 5 MiB once connected (`READ_BUDGETS` in `src/main/swarm/swarm-provider-ipc.js`,
@@ -197,7 +210,9 @@ after 300 s (the shim's own limit for `swarm_readData`). A chunk read tries the 
 first; a reader that wants a content-addressed chunk can say so (`chunk(address, 'cac')`)
 and spend one request instead of two. When Freedom's node refuses reads (`4900`, or
 `4100` for this page's origin), the app moves to the next node once and says why in the
-footer. A node chosen in the settings or accepted from a link is used only once it answers
+footer. A Freedom without a chunk read method (`4200` on `swarm_readChunk` or
+`swarm_readSingleOwnerChunk`) is treated the same; the start's *Data node* step names the
+node moved to as well. A node chosen in the settings or accepted from a link is used only once it answers
 `GET /health`, asked from the main thread, where Chrome shows its Local Network Access
 prompt.
 
@@ -207,7 +222,7 @@ prompt.
 cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
 explorer/build.sh                       # into target/explorer
 python3 -m http.server -d target/explorer 8080
-node --test explorer/test/*.test.mjs    # trust.test.mjs needs the module (E2S_WASM names another)
+node --test explorer/test/*.test.mjs    # trust and join.test.mjs need the module (E2S_WASM names another)
 ```
 
 Open `http://localhost:8080/`. Until lc1 is published the config names no lc1 owner and
