@@ -277,6 +277,29 @@ enum Command {
         #[arg(long)]
         records: bool,
     },
+    /// Stage the storage records of a state1 base (docs/state1-storage.md) from the storage
+    /// database at the base block into the base's staging directory (`storage.bin`).
+    /// Resumable: a run stops after --hours, and the next run goes on.
+    State1StorageStage {
+        /// The storage database (a copy at the base block: the follower holds the live one).
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// The base's staging directory.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Chain ID used in the SOC identifiers.
+        #[arg(long, default_value_t = 1)]
+        chain: u64,
+        /// The base block.
+        #[arg(long)]
+        block: u64,
+        /// The database's cache, in MiB.
+        #[arg(long, default_value_t = 4096)]
+        cache_mib: usize,
+        /// Hours a run works before it stops (at most 8).
+        #[arg(long, default_value_t = 8.0)]
+        hours: f64,
+    },
     /// Dump the accounts of BLOCK of a dev chain (bee-factory's Anvil, chain 1337 or 31337)
     /// from --rpc, for a test base: eth_getProof of every address in --addresses, the dump
     /// rooted in the block's verified header. The build checks that they were all of the
@@ -1017,6 +1040,7 @@ async fn main() -> Result<()> {
                 c.next_bucket = state1::storage_base::base_objects(
                     &store,
                     0,
+                    state1::storage_base::ACCOUNT_BUCKETS,
                     || {
                         seen += 1;
                         if seen.is_multiple_of(1 << 18) {
@@ -1036,6 +1060,35 @@ async fn main() -> Result<()> {
                 eprintln!("{n} contracts, {:.0} s", started.elapsed().as_secs_f64())
             })?;
             println!("{}", serde_json::to_string_pretty(&stats)?);
+        }
+        Command::State1StorageStage {
+            db,
+            out,
+            chain,
+            block,
+            cache_mib,
+            hours,
+        } => {
+            anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
+            let store = state1::storage::Store::open(&db, cache_mib << 20)?;
+            anyhow::ensure!(
+                store.meta("checked")? == Some(block),
+                "the storage in {} has not passed state1-storage's root check at block {block}",
+                db.display()
+            );
+            let s = state1::storage_stage::stage(&store, &out, chain, block, hours)?;
+            if s.done {
+                println!(
+                    "storage of block {block} staged in {}: {}",
+                    out.display(),
+                    serde_json::to_string(&s.counts)?
+                );
+            } else {
+                println!(
+                    "stopped staging the storage at account bucket {}; run again to go on",
+                    s.counts.next_bucket
+                );
+            }
         }
         Command::State1Storage {
             db,

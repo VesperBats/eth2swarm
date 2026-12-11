@@ -6,7 +6,7 @@
 //! Every object is a function of the storage alone, so a rerun emits the same ones.
 
 use alloy::primitives::{B256, U256};
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use ethswarm_verify::state1::rlp;
 use ethswarm_verify::state1::trie::{NodeRef, branch_rlp, nibbles, subtree_rlp};
 
@@ -78,12 +78,16 @@ pub enum Object {
     /// the branch nodes at depths 0 to `D − 1` on it.
     Path {
         account: B256,
+        /// The contract's bucket bits.
+        bits: u8,
         prefix: u64,
         groups: Vec<[NodeRef; 16]>,
     },
     /// A large contract's bucket of `b`-bit prefix `prefix`.
     Bucket {
         account: B256,
+        /// The contract's bucket bits.
+        bits: u8,
         prefix: u64,
         bucket: Bucket,
     },
@@ -224,12 +228,14 @@ pub fn large_objects(
         if fits(mine, BUCKET_ROOM) {
             emit(Object::Bucket {
                 account,
+                bits: bits as u8,
                 prefix: b,
                 bucket: Bucket::Slots(mine.to_vec()),
             })?;
         } else {
             emit(Object::Bucket {
                 account,
+                bits: bits as u8,
                 prefix: b,
                 bucket: Bucket::Split(top_nodes.iter().map(|(_, _, n)| n.clone()).collect()),
             })?;
@@ -270,6 +276,7 @@ pub fn large_objects(
             .collect();
         emit(Object::Path {
             account,
+            bits: bits as u8,
             prefix: q,
             groups: path,
         })?;
@@ -343,12 +350,14 @@ pub const ACCOUNT_BUCKETS: u32 = 1 << 23;
 
 /// The storage base's objects from account bucket `from` on, in account-key order: each
 /// large contract's objects as it comes, each bucket's companion after its contracts, an
-/// empty companion for every bucket without one. Stops at a bucket boundary once `go` says
-/// so, and returns the next bucket to start from (`ACCOUNT_BUCKETS` when done), so a run in
-/// steps emits every object once and the same ones.
+/// empty companion for every bucket without one, up to bucket `to` (`ACCOUNT_BUCKETS` for a
+/// whole base; less only in tests). Stops at a bucket boundary once `go` says so, and returns
+/// the next bucket to start from (`to` when done), so a run in steps emits every object once
+/// and the same ones.
 pub fn base_objects(
     store: &super::storage::Store,
     from: u32,
+    to: u32,
     mut go: impl FnMut() -> bool,
     emit: &mut dyn FnMut(Object) -> Result<()>,
 ) -> Result<u32> {
@@ -359,6 +368,9 @@ pub fn base_objects(
     let mut stopped = false;
     store.for_each_contract_slots(&B256::from(start), |key, _, slots| {
         let b = prefix(&key, 23) as u32;
+        if b >= to {
+            return Ok(false);
+        }
         if current.as_ref().map(|c| c.0) != Some(b) {
             if let Some((cb, entries)) = current.take() {
                 companion_objects(cb, &entries, emit)?;
@@ -387,7 +399,7 @@ pub fn base_objects(
         companion_objects(cb, &entries, emit)?;
         next = cb + 1;
     }
-    while next < ACCOUNT_BUCKETS {
+    while next < to {
         if !go() {
             return Ok(next);
         }
@@ -398,7 +410,7 @@ pub fn base_objects(
 }
 
 /// The base's objects counted by kind, from [`base_objects`]: what it takes in records.
-#[derive(Debug, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Counts {
     pub companions: u64,
     pub companion_splits: u64,
@@ -441,13 +453,8 @@ impl Counts {
 }
 
 /// The identifier and bytes of `object` in the base of block `s` on chain `chain` (mainnet
-/// cut), from the record codecs; `bits` names each large contract's cut, by account key.
-pub fn record(
-    chain: u64,
-    s: u64,
-    object: &Object,
-    bits: &dyn Fn(&B256) -> Option<u8>,
-) -> Result<(B256, Vec<u8>)> {
+/// cut), from the record codecs.
+pub fn record(chain: u64, s: u64, object: &Object) -> Result<(B256, Vec<u8>)> {
     use ethswarm_verify::state1::records::Cut;
     use ethswarm_verify::state1::storage as codec;
     let slots = |s: &[Slot]| -> Vec<codec::Slot> {
@@ -461,9 +468,6 @@ pub fn record(
             NodeRef::Hash(h) => Ok(*h),
             NodeRef::Inline(_) => bail!("storage: an embedded node at or above the cut"),
         }
-    };
-    let large = |account: &B256| -> Result<u8> {
-        bits(account).with_context(|| format!("storage: no cut for {account}"))
     };
     Ok(match object {
         Object::Companion {
@@ -507,6 +511,7 @@ pub fn record(
         }
         Object::Path {
             account,
+            bits,
             prefix,
             groups,
         } => {
@@ -525,11 +530,12 @@ pub fn record(
             };
             (
                 codec::id::path(chain, s, account, rec.prefix),
-                rec.encode(large(account)?)?,
+                rec.encode(*bits)?,
             )
         }
         Object::Bucket {
             account,
+            bits,
             prefix,
             bucket,
         } => {
@@ -544,7 +550,7 @@ pub fn record(
             };
             (
                 codec::id::bucket(chain, s, account, rec.prefix),
-                rec.encode(large(account)?)?,
+                rec.encode(*bits)?,
             )
         }
         Object::Node {
@@ -737,7 +743,7 @@ mod tests {
         // Every object is a record the codecs write and read back.
         let mut ids = std::collections::HashSet::new();
         for o in &objects {
-            let (id, rec) = record(1, 9, o, &|a| (*a == account).then_some(bits as u8)).unwrap();
+            let (id, rec) = record(1, 9, o).unwrap();
             assert!(rec.len() <= 4096);
             assert!(ids.insert(id), "one identifier per record");
         }
@@ -803,6 +809,7 @@ mod tests {
                 from = base_objects(
                     &store,
                     from,
+                    ACCOUNT_BUCKETS,
                     || {
                         n += 1;
                         n % stop_every != 0
@@ -896,7 +903,7 @@ mod tests {
         assert_eq!(listed, entries.iter().map(|e| e.0).collect::<Vec<_>>());
         // Each companion, the split ones too, is a record the codecs write and read back.
         for o in objects.iter().chain(&one_fit(bucket, &entries[..3])) {
-            record(1, 9, o, &|_| None).unwrap();
+            record(1, 9, o).unwrap();
         }
         // A bucket that fits: one list.
         let mut one = vec![];
