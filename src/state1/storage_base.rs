@@ -197,6 +197,9 @@ fn nodes_below(
     Ok(())
 }
 
+/// Memory: all of the contract's slots, and `2 · 16^D` references for its path records (at
+/// `D` = 6, about 1.3 GB; `D` = 7 only for a contract of over a hundred million slots).
+///
 /// The objects of one large contract cut at `bits`: every bucket (with node records below a
 /// split one) in prefix order, then every path record. `slots` sorted by key.
 pub fn large_objects(
@@ -361,6 +364,9 @@ pub fn base_objects(
     mut go: impl FnMut() -> bool,
     emit: &mut dyn FnMut(Object) -> Result<()>,
 ) -> Result<u32> {
+    if from >= to {
+        return Ok(from);
+    }
     let mut start = [0u8; 32];
     start[..4].copy_from_slice(&(from << 9).to_be_bytes());
     let mut next = from;

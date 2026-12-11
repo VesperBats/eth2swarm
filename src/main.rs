@@ -274,6 +274,8 @@ enum Command {
         cache_mib: usize,
         /// Count the storage base's records instead (docs/state1-storage.md, as written:
         /// companions, paths, buckets, splits), from the base builder's own traversal.
+        /// A measurement in one run (no checkpoints, a few hours on mainnet), not a job:
+        /// `state1-storage-stage` is the resumable one.
         #[arg(long)]
         records: bool,
     },

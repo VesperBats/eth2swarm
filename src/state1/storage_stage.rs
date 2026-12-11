@@ -64,6 +64,31 @@ fn stage_to(
         "the storage database is at block {at}, not the base block {block}"
     );
     std::fs::create_dir_all(out)?;
+    // One run at a time: two would cut and append the same file.
+    let _lock = super::upload::lock(out, "storage.lock", "another state1-storage-stage")?;
+    // The directory's base, if one is built or building there, is the base of this block.
+    ensure!(
+        !out.join("select.json").exists(),
+        "{} holds a part (state1-select), not a base",
+        out.display()
+    );
+    let build = out.join("build.json");
+    if build.exists() {
+        let b: super::base::BuildState = serde_json::from_slice(&std::fs::read(&build)?)
+            .with_context(|| format!("reading {}", build.display()))?;
+        ensure!(
+            (b.spec.chain, b.spec.block, b.spec.mainnet_cut) == (chain, block, true),
+            "{} is the base of chain {} block {}{}, not of chain {chain} block {block}",
+            out.display(),
+            b.spec.chain,
+            b.spec.block,
+            if b.spec.mainnet_cut {
+                ""
+            } else {
+                " (flat cut)"
+            }
+        );
+    }
     let path = out.join("storage-build.json");
     let mut state = if path.exists() {
         let s: StageState = serde_json::from_slice(&std::fs::read(&path)?)?;
@@ -84,14 +109,22 @@ fn stage_to(
             done: false,
         }
     };
+    let bin = out.join("storage.bin");
     if state.done {
+        let len = std::fs::metadata(&bin).map(|m| m.len()).unwrap_or(0);
+        ensure!(
+            len == state.offset,
+            "{} has {len} bytes, the finished staging {}",
+            bin.display(),
+            state.offset
+        );
         return Ok(state);
     }
     let file = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
-        .open(out.join("storage.bin"))?;
+        .open(&bin)?;
     let len = file.metadata()?.len();
     ensure!(
         len >= state.offset,
@@ -103,6 +136,7 @@ fn stage_to(
     let mut w = BufWriter::with_capacity(1 << 22, file);
     std::io::Seek::seek(&mut w, std::io::SeekFrom::Start(state.offset))?;
     let start = Instant::now();
+    let over = || start.elapsed().as_secs_f64() >= hours * 3600.0;
     // At least one step a run, so a run always gets on.
     while state.counts.next_bucket < to {
         let from = state.counts.next_bucket;
@@ -115,7 +149,9 @@ fn stage_to(
             to,
             || {
                 seen += 1;
-                seen <= STEP
+                // The clock is read every 1,024 buckets; the first of a step always goes, so
+                // a run gets on.
+                seen <= STEP && (!seen.is_multiple_of(1024) || !over())
             },
             &mut |o| {
                 let (id, payload) = record(chain, block, &o)?;
@@ -142,7 +178,7 @@ fn stage_to(
             "storage base: account bucket {next} of {to}, {} bytes staged",
             state.offset
         );
-        if start.elapsed().as_secs_f64() >= hours * 3600.0 {
+        if over() {
             break;
         }
     }
