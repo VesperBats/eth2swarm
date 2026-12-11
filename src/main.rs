@@ -258,6 +258,71 @@ enum Command {
         #[arg(long, default_value_t = 8.0)]
         hours: f64,
     },
+    /// Measure the storage tries of a copy of the follower's storage database for
+    /// docs/state1-storage.md (*Measurements*): slots per contract, which are small at each
+    /// threshold, companion fill, large contracts' cuts and record counts. Changes no data
+    /// (opening the database writes only its table definitions); writes JSON to stdout.
+    State1StorageStats {
+        /// The storage database (a copy: the follower holds the live one).
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// The largest contracts listed.
+        #[arg(long, default_value_t = 1000)]
+        top: usize,
+        /// The database's cache, in MiB.
+        #[arg(long, default_value_t = 4096)]
+        cache_mib: usize,
+        /// Count the storage base's records instead (docs/state1-storage.md, as written:
+        /// companions, paths, buckets, splits), from the base builder's own traversal.
+        /// A measurement in one run (no checkpoints, a few hours on mainnet), not a job:
+        /// `state1-storage-stage` is the resumable one.
+        #[arg(long)]
+        records: bool,
+    },
+    /// Stage the code records of a state1 base (docs/state1-storage.md, *Code*) into the
+    /// base's staging directory: from Erigon's dump's code.bin, and the code deployed after
+    /// it up to the base block from --rpc (our Erigon). Resumable: a run stops after --hours,
+    /// and the next run goes on.
+    State1CodeStage {
+        /// Erigon's dump's work directory (`state1-dump-erigon`: state.json, code.bin).
+        #[arg(long)]
+        erigon_work: std::path::PathBuf,
+        /// The base's account dump.
+        #[arg(long)]
+        dump: std::path::PathBuf,
+        /// The base's staging directory.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Chain ID used in the SOC identifiers.
+        #[arg(long, default_value_t = 1)]
+        chain: u64,
+        /// Hours a run works before it stops (at most 8).
+        #[arg(long, default_value_t = 8.0)]
+        hours: f64,
+    },
+    /// Stage the storage records of a state1 base (docs/state1-storage.md) from the storage
+    /// database at the base block into the base's staging directory (`storage.bin`).
+    /// Resumable: a run stops after --hours, and the next run goes on.
+    State1StorageStage {
+        /// The storage database (a copy at the base block: the follower holds the live one).
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// The base's staging directory.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Chain ID used in the SOC identifiers.
+        #[arg(long, default_value_t = 1)]
+        chain: u64,
+        /// The base block.
+        #[arg(long)]
+        block: u64,
+        /// The database's cache, in MiB.
+        #[arg(long, default_value_t = 4096)]
+        cache_mib: usize,
+        /// Hours a run works before it stops (at most 8).
+        #[arg(long, default_value_t = 8.0)]
+        hours: f64,
+    },
     /// Dump the accounts of BLOCK of a dev chain (bee-factory's Anvil, chain 1337 or 31337)
     /// from --rpc, for a test base: eth_getProof of every address in --addresses, the dump
     /// rooted in the block's verified header. The build checks that they were all of the
@@ -983,6 +1048,125 @@ async fn main() -> Result<()> {
                 s.accounts,
                 s.root.map_or("unknown".to_string(), |r| r.to_string())
             );
+        }
+        Command::State1StorageStats {
+            db,
+            top,
+            cache_mib,
+            records,
+        } => {
+            anyhow::ensure!(db.exists(), "no storage database at {}", db.display());
+            let store = state1::storage::Store::open(&db, cache_mib << 20)?;
+            let started = std::time::Instant::now();
+            if records {
+                let mut c = state1::storage_base::Counts::default();
+                let mut seen = 0u32;
+                c.next_bucket = state1::storage_base::base_objects(
+                    &store,
+                    0,
+                    state1::storage_base::ACCOUNT_BUCKETS,
+                    || {
+                        seen += 1;
+                        if seen.is_multiple_of(1 << 18) {
+                            eprintln!("{seen} buckets, {:.0} s", started.elapsed().as_secs_f64());
+                        }
+                        true
+                    },
+                    &mut |o| {
+                        c.add(&o);
+                        Ok(())
+                    },
+                )?;
+                println!("{}", serde_json::to_string_pretty(&c)?);
+                return Ok(());
+            }
+            let stats = state1::storage_stats::measure(&store, top, |n| {
+                eprintln!("{n} contracts, {:.0} s", started.elapsed().as_secs_f64())
+            })?;
+            println!("{}", serde_json::to_string_pretty(&stats)?);
+        }
+        Command::State1CodeStage {
+            erigon_work,
+            dump,
+            out,
+            chain,
+            hours,
+        } => {
+            anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
+            let e: state1::erigon::ErigonState = serde_json::from_slice(
+                &std::fs::read(erigon_work.join("state.json"))
+                    .context("the Erigon dump's state")?,
+            )?;
+            anyhow::ensure!(
+                e.done,
+                "the Erigon dump in {} is not done",
+                erigon_work.display()
+            );
+            let d = state1::dump::DumpState::load(&dump)?
+                .with_context(|| format!("{} has no state file", dump.display()))?;
+            let spec = state1::code_stage::CodeSpec {
+                chain,
+                block: d.block,
+                state_root: d.root.context("the dump has no state root")?,
+                erigon_block: e.block,
+                erigon_code_len: e.code_len,
+            };
+            let s = state1::code_stage::stage(
+                &provider.clone().erased(),
+                &erigon_work.join("code.bin"),
+                &dump,
+                &out,
+                spec,
+                hours,
+            )
+            .await?;
+            if s.done {
+                println!(
+                    "code of block {} staged in {}: {} records, {} chunks, {} too long{}",
+                    d.block,
+                    out.display(),
+                    s.records,
+                    s.chunks,
+                    s.too_long.len(),
+                    if s.too_long.is_empty() {
+                        ""
+                    } else {
+                        " (see code-build.json)"
+                    }
+                );
+            } else {
+                println!("stopped staging the code; run again to go on");
+            }
+        }
+        Command::State1StorageStage {
+            db,
+            out,
+            chain,
+            block,
+            cache_mib,
+            hours,
+        } => {
+            anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
+            anyhow::ensure!(db.exists(), "no storage database at {}", db.display());
+            let store = state1::storage::Store::open(&db, cache_mib << 20)?;
+            anyhow::ensure!(
+                store.meta("checked")? == Some(block),
+                "the storage in {} has not passed state1-storage's root check at block {block}",
+                db.display()
+            );
+            let s = state1::storage_stage::stage(&store, &out, chain, block, hours)?;
+            if s.done {
+                println!(
+                    "storage of block {block} staged in {}: {}",
+                    out.display(),
+                    serde_json::to_string(&s.counts)?
+                );
+            } else {
+                println!(
+                    "stopped staging the storage at account bucket {}; run again to go on",
+                    s.counts.next_bucket
+                );
+            }
         }
         Command::State1Storage {
             db,

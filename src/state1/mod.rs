@@ -3,6 +3,7 @@
 //! in `ethswarm-verify`.
 
 pub mod base;
+pub mod code_stage;
 pub mod disk;
 #[cfg(test)]
 mod disk_tests;
@@ -19,7 +20,10 @@ pub mod rpc_source;
 pub mod select;
 pub mod sidecar;
 pub mod storage;
+pub mod storage_base;
 pub mod storage_replay;
+pub mod storage_stage;
+pub mod storage_stats;
 pub mod upload;
 #[cfg(test)]
 mod vectors;

@@ -23,7 +23,7 @@ use ethswarm_verify::state1::rlp;
 use ethswarm_verify::state1::trie::nibbles;
 use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -36,7 +36,11 @@ const CONSOLIDATIONS: Address = address!("0x0000BBdDc7CE488642fb579F8B00f3a59000
 /// The ring buffers' length (EIP-4788, EIP-2935).
 const RING: u64 = 8191;
 /// Blocks fetched ahead of the one applied.
-const AHEAD: usize = 4;
+const AHEAD: usize = 16;
+/// Blocks whose reads are warmed ahead of the one applied.
+const WARM: usize = 8;
+/// Threads that warm a block's reads.
+const WARM_THREADS: usize = 16;
 /// Slots written per load transaction.
 const LOAD_GROUP: u64 = 4 << 20;
 
@@ -399,6 +403,41 @@ pub async fn block_changes(
     Ok((t, changes))
 }
 
+/// Reads what applying `changes` reads ([`super::storage::View::warm`]) on [`WARM_THREADS`]
+/// threads of `s`: only to bring their pages into the caches before the block is applied.
+/// Reads only, no hashing; the scope joins them with the apply of the block before, so a
+/// warm that outlasts it delays that block (to be measured on the nuc's replay).
+fn warm<'s, 'e: 's>(s: &'s std::thread::Scope<'s, 'e>, store: &'e Store, changes: &'e Changes) {
+    let mut parts: Vec<Changes> = vec![Changes::new(); WARM_THREADS];
+    for (i, (k, c)) in changes.iter().enumerate() {
+        parts[i % WARM_THREADS].insert(*k, c.clone());
+    }
+    for part in parts.into_iter().filter(|p| !p.is_empty()) {
+        s.spawn(move || {
+            let _ = store.view(&[]).warm(&part);
+        });
+    }
+}
+
+/// A spawned fetch, aborted when dropped.
+struct Abort<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for Abort<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl<T> std::future::Future for Abort<T> {
+    type Output = std::result::Result<T, tokio::task::JoinError>;
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        std::pin::Pin::new(&mut self.0).poll(cx)
+    }
+}
+
 /// Replays blocks from the database's block + 1 to `to` from `erigon`. Returns whether it
 /// reached `to`; a step ends after `hours`.
 pub async fn replay(store: &Store, erigon: DynProvider, to: u64, hours: f64) -> Result<bool> {
@@ -409,14 +448,57 @@ pub async fn replay(store: &Store, erigon: DynProvider, to: u64, hours: f64) -> 
     // The first block must be the child of the database's.
     let mut parent: Option<B256> = store.at()?.map(|(_, h)| h);
     let (start, mut report) = (Instant::now(), Instant::now());
+    // Fetches run as tasks of their own, so they go on while a block is applied; each is
+    // aborted when the replay returns.
     let mut blocks = futures::stream::iter(from..=to)
         .map(|n| {
             let e = erigon.clone();
-            async move { fetch(&e, n).await }
+            Abort(tokio::spawn(async move { fetch(&e, n).await }))
         })
         .buffered(AHEAD);
-    while let Some(f) = blocks.next().await {
-        let f = f?;
+    // A fetch that failed: the blocks before it are applied first.
+    let mut failed: Option<anyhow::Error> = None;
+    // Each block is warmed once, when it enters the queue, while the blocks before it are
+    // applied: its reads are spread over many threads, where applying it reads one slot at
+    // a time and waits on the disk for each.
+    let mut queue: VecDeque<Fetched> = VecDeque::new();
+    loop {
+        let mut fresh = Vec::new();
+        while failed.is_none() && queue.len() + fresh.len() <= WARM {
+            match blocks.next().await {
+                Some(f) => match f.context("a block fetch panicked").and_then(|f| f) {
+                    Ok(f) => fresh.push(f),
+                    Err(e) => failed = Some(e),
+                },
+                None => break,
+            }
+        }
+        if queue.is_empty() && fresh.is_empty() {
+            if let Some(e) = failed {
+                return Err(e);
+            }
+            break;
+        }
+        let new = fresh.len();
+        let f = match queue.pop_front() {
+            Some(f) => {
+                queue.extend(fresh);
+                f
+            }
+            None => {
+                let mut fresh = fresh.into_iter();
+                let f = fresh.next().context("no block")?;
+                queue.extend(fresh);
+                f
+            }
+        };
+        let warming: Vec<&Changes> = queue.iter().rev().take(new).map(|b| &b.changes).collect();
+        let layer = std::thread::scope(|s| {
+            for changes in warming {
+                warm(s, store, changes);
+            }
+            store.view(&[]).apply(&f.changes)
+        })?;
         if let Some(p) = parent {
             ensure!(
                 f.parent == p,
@@ -424,7 +506,6 @@ pub async fn replay(store: &Store, erigon: DynProvider, to: u64, hours: f64) -> 
                 f.number
             );
         }
-        let layer = store.view(&[]).apply(&f.changes)?;
         store.commit_block(&layer, f.number, f.hash)?;
         parent = Some(f.hash);
         if report.elapsed() >= Duration::from_secs(60) {

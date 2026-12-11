@@ -412,6 +412,39 @@ impl Store {
         ))
     }
 
+    /// Every contract from account key `from` on with its slots, in account-key order: the
+    /// account key, the contract, and its slot keys and values in key order (values
+    /// big-endian without leading zeros), until `f` returns false. Read-only; for the
+    /// storage base and `state1-storage-stats`.
+    pub fn for_each_contract_slots(
+        &self,
+        from: &B256,
+        mut f: impl FnMut(B256, Contract, &[(B256, Vec<u8>)]) -> Result<bool>,
+    ) -> Result<()> {
+        let r = self.db.begin_read()?;
+        let contracts = r.open_table(CONTRACTS)?;
+        let slots = r.open_table(SLOTS)?;
+        let mut buf = Vec::new();
+        let from: &[u8; 32] = from.as_ref();
+        for e in contracts.range::<&[u8; 32]>(from..)? {
+            let (k, c) = e?;
+            let c = Contract::decode(c.value());
+            let mut lo = [0u8; 36];
+            lo[..4].copy_from_slice(&c.id.to_be_bytes());
+            let mut hi = [0xffu8; 36];
+            hi[..4].copy_from_slice(&c.id.to_be_bytes());
+            buf.clear();
+            for s in slots.range::<&[u8; 36]>(&lo..=&hi)? {
+                let (sk, v) = s?;
+                buf.push((B256::from_slice(&sk.value()[4..]), v.value().to_vec()));
+            }
+            if !f(B256::from(*k.value()), c, &buf)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Every contract's storage root, in account-key order, from its cached subtrees or
     /// its slots.
     pub fn for_each_root(&self, mut f: impl FnMut(B256, B256) -> Result<()>) -> Result<()> {
@@ -428,6 +461,43 @@ impl Store {
 }
 
 impl View<'_> {
+    /// Reads what applying `changes` reads, the results dropped: only to bring their pages
+    /// into the caches. Each contract and its changed slots; for a contract with cached
+    /// subtrees, the slots under each changed prefix at its depth, and the subtrees of the
+    /// levels above, the root's included. No hashing. A wiped contract is skipped: the apply
+    /// reads none of it.
+    pub fn warm(&self, changes: &Changes) -> Result<()> {
+        let cur = Layer::default();
+        for (key, c) in changes.iter().filter(|(_, c)| !c.wipe) {
+            let Some(ct) = self.contract(&cur, key)? else {
+                continue;
+            };
+            for k in c.slots.keys() {
+                self.slot(&cur, ct.id, k)?;
+            }
+            if ct.depth == 0 {
+                continue;
+            }
+            let mut level: BTreeSet<u32> = c.slots.keys().map(|k| prefix_of(k, ct.depth)).collect();
+            for p in &level {
+                let (lo, hi) = prefix_range(*p, ct.depth);
+                self.slots(&cur, ct.id, lo, hi)?;
+            }
+            for d in (1..ct.depth).rev() {
+                level = level.iter().map(|p| p >> 4).collect();
+                for p in &level {
+                    for i in 0..16u32 {
+                        self.sub(&cur, ct.id, d + 1, (p << 4) | i)?;
+                    }
+                }
+            }
+            for i in 0..16u32 {
+                self.sub(&cur, ct.id, 1, i)?;
+            }
+        }
+        Ok(())
+    }
+
     fn contract(&self, cur: &Layer, key: &B256) -> Result<Option<Contract>> {
         if let Some(c) = cur.contracts.get(key) {
             return Ok(*c);
@@ -714,6 +784,38 @@ mod tests {
 
     fn expected(m: &BTreeMap<B256, Vec<u8>>) -> B256 {
         streamed_root(m.iter().map(|(k, v)| Ok((*k, rlp::bytes(v))))).unwrap()
+    }
+
+    #[test]
+    fn warming_reads_and_changes_nothing() {
+        let t = tmp("warm");
+        let store = Store::open(&t.0.join("s.redb"), 1 << 24).unwrap();
+        let key = B256::repeat_byte(3);
+        let slots = |n: u64, v: u8| ContractChange {
+            wipe: false,
+            slots: (0..n)
+                .map(|i| (keccak256(i.to_be_bytes()), Some(vec![v, 1])))
+                .collect(),
+        };
+        let layer = store
+            .view(&[])
+            .apply(&[(key, slots(20_000, 1))].into())
+            .unwrap();
+        store.commit_block(&layer, 1, B256::ZERO).unwrap();
+        let before = store.counts().unwrap();
+        let c: Changes = [(key, slots(50, 2)), (B256::repeat_byte(4), slots(2, 2))].into();
+        store.view(&[]).warm(&c).unwrap();
+        assert_eq!(store.counts().unwrap(), before);
+        assert!(
+            store
+                .view(&[])
+                .contract(&Layer::default(), &key)
+                .unwrap()
+                .unwrap()
+                .depth
+                >= 2,
+            "deep enough that the levels above the cached one are read too"
+        );
     }
 
     #[test]
