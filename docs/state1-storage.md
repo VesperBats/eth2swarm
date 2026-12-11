@@ -1,6 +1,8 @@
 # state1 storage and code: contract storage and code on Swarm (format proposal)
 
-**Status: proposal, for the owner's decision.** Nothing here is built yet. state1 publishes
+**Status: approved by the owner on 2026-12-11** (*Owner decisions*). The record codecs are
+built (`crates/verify/src/state1/storage.rs`, PR 150); the writers and the reader's proofs
+are not yet. state1 publishes
 the account trie: a base (state1.md) and, since PR 140, 143 and 146, a version at every
 block (state1-versions.md). This document adds the two parts still *planned* there:
 
@@ -405,6 +407,11 @@ document is updated with them before the writers.
 ## Owner decisions
 
 The answers are recorded here with their date, in writing; a merge alone is not one.
+
+**Answered 2026-12-11** by the owner, in writing ("Yes. Go ahead", on the text as revised
+after claude-review, 8971ed0, with the byte layout of 3f4da22): all five as recommended
+below. The format as written; every contract; code now; the storage database copied at the
+base block, for the storage base and the backfill; a collapse is a re-cut.
 
 1. **The format above**: two forms per contract (small inline in the companion, large cut
    at `b` bits), a contract's cut changed only by a re-cut written complete, code by hash
