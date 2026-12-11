@@ -45,6 +45,12 @@ export class Unavailable extends Error {
   }
 }
 
+/** `Unavailable.reason` of a read method this Freedom Browser does not offer (`4200`). */
+export const METHOD_UNSUPPORTED = 'method_unsupported';
+
+/** How deep a file tree joined from Freedom's chunks may be: 4,096 × 128⁷ bytes is past 2⁵³. */
+const JOIN_DEPTH = 8;
+
 /** `0x…` hex or bytes, as 64 lowercase hex digits without `0x`. */
 export function hex32(v) {
   let s;
@@ -120,6 +126,10 @@ function hexBytes(s, len, what) {
   return out;
 }
 
+function spanValue(bytes) {
+  return new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true);
+}
+
 function spanBytes(span) {
   let v;
   try {
@@ -174,12 +184,16 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
   // the cap it reserved beyond that goes back to the window. A file is counted at its
   // size, and one not found keeps that whole charge (below).
   const NOT_FOUND = Symbol('not found');
+  // A method this Freedom does not offer (`4200`, "Method not supported"): it is refused
+  // before Freedom counts the read against the budget, so it costs the window nothing.
+  const UNSUPPORTED = Symbol('unsupported');
   async function read(cap, method, params, tries = 0) {
     try {
       const r = await queue.run(
         cap,
         () => timed(method, params).catch((e) => {
           if (e?.data?.reason === 'chunk_not_found') return NOT_FOUND;
+          if (e?.code === 4200) return UNSUPPORTED;
           throw e;
         }),
         // A file not found keeps its whole charge. Freedom counts its root chunk and
@@ -188,8 +202,12 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
         // does not say which. The safe side: at worst the page waits for a minute Freedom
         // has not spent (a file named by a record and not there is rare: `readFile` has
         // most often just read its root chunk).
-        { priority: priority(), budgeted: true, used: (v) => (v === NOT_FOUND ? (method === 'swarm_readData' ? cap : 0) : v?.data?.length ?? cap) },
+        { priority: priority(), budgeted: true, used: (v) => (v === UNSUPPORTED ? 0 : v === NOT_FOUND ? (method === 'swarm_readData' ? cap : 0) : v?.data?.length ?? cap) },
       );
+      if (r === UNSUPPORTED) {
+        console.warn(`Freedom Browser: ${method}: 4200 Method not supported`);
+        throw new Unavailable(`Freedom Browser does not offer ${method}`, METHOD_UNSUPPORTED);
+      }
       return r === NOT_FOUND ? null : r;
     } catch (e) {
       const reason = e?.data?.reason;
@@ -203,12 +221,56 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
       if (reason === 'data_too_large') throw new TooLarge(`Freedom Browser: ${e.message}`);
       // Short reasons for the footer; Freedom's own words go to the console. Reads need no
       // `swarm_requestAccess`, so a `4100` on one is the origin refused (checked 2026-12-05).
+      if (e instanceof Unavailable) throw e;
       if (e?.code === 4900 || e?.code === 4100) console.warn(`Freedom Browser: ${method}: ${e.code} ${e.message}`);
       if (e?.code === 4900) throw new Unavailable("Freedom's node is not available: Settings → Advanced → Enable Identity & Wallet reads through it", reason);
       if (e?.code === 4100) throw new Unavailable("Freedom Browser does not let this page's origin read through its node", reason);
       if (e instanceof TooLarge || e instanceof NodeError) throw e;
       throw new NodeError(`Freedom Browser: ${e?.message ?? e}`, { reason });
     }
+  }
+  // Freedom on iOS has no `swarm_readData` (freedom-browser-ios `SwarmRouter.handle`, at
+  // 155e3c6, 2026-12-10: `swarm_readChunk` and `swarm_readSingleOwnerChunk` only, anything
+  // else `4200`). Once it said so, files are joined here from their chunks.
+  let joinFiles = false;
+  async function cac(reference) {
+    const c = await read(CAP.chunk, 'swarm_readChunk', { reference });
+    return c === null ? null : { span: spanValue(spanBytes(c.span)), data: payload(c.data) };
+  }
+  // The file under `reference`, at most `length` bytes, read chunk by chunk down its tree
+  // (4,096-byte leaves, 128 references of 32 bytes per intermediate chunk, each child but
+  // the last full). Freedom checks each chunk against its address; the shape is checked
+  // here, so a node cannot make the page read more than the root's span, which is at most
+  // `length`, and the wasm module checks the joined file against `reference`.
+  async function join(reference, length) {
+    const root = await cac(reference);
+    if (root === null) return null;
+    if (root.span > BigInt(length)) throw new TooLarge(`Freedom Browser: the file ${reference} is ${root.span} bytes, more than the ${length} expected`);
+    const out = new Uint8Array(Number(root.span));
+    let missing = false;
+    async function fill(c, at, depth) {
+      if (c.span <= 4096n) {
+        if (c.data.length !== Number(c.span)) throw new NodeError(`Freedom Browser: a leaf of ${reference} has ${c.data.length} bytes, not its span's ${c.span}`);
+        out.set(c.data, at);
+        return;
+      }
+      let child = 4096n;
+      while (child * 128n < c.span) child *= 128n;
+      const n = Number((c.span + child - 1n) / child);
+      if (depth >= JOIN_DEPTH || c.data.length !== 32 * n) throw new NodeError(`Freedom Browser: a chunk of ${reference} is not a file tree's`);
+      await Promise.all(Array.from({ length: n }, async (_, i) => {
+        const span = i < n - 1 ? child : c.span - child * BigInt(n - 1);
+        const k = await cac(hex32(c.data.subarray(32 * i, 32 * i + 32)));
+        if (k === null) {
+          missing = true;
+          return;
+        }
+        if (k.span !== span) throw new NodeError(`Freedom Browser: a chunk of ${reference} spans ${k.span} bytes, not ${span}`);
+        await fill(k, at + Number(child) * i, depth + 1);
+      }));
+    }
+    await fill(root, 0, 0);
+    return missing ? null : out;
   }
   return {
     kind: 'freedom',
@@ -235,7 +297,16 @@ export function freedomSource(call, queue, { priority = () => 0, timeoutMs = FRE
       return concat(hexBytes(r.identifier, 32, 'identifier'), hexBytes(r.signature, 65, 'signature'), spanBytes(r.span), payload(r.data));
     },
     async bytes(reference, length) {
-      const r = await read(length, 'swarm_readData', { reference: hex32(reference) });
+      const a = hex32(reference);
+      if (joinFiles) return join(a, length);
+      let r;
+      try {
+        r = await read(length, 'swarm_readData', { reference: a });
+      } catch (e) {
+        if (e?.reason !== METHOD_UNSUPPORTED) throw e;
+        joinFiles = true;
+        return join(a, length);
+      }
       if (r === null) return null;
       if (r.data.length > length) throw new TooLarge(`Freedom Browser returned ${r.data.length} bytes, more than the ${length} expected`);
       return r.data;

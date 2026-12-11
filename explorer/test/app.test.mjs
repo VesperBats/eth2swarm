@@ -8,7 +8,7 @@ import { parseRoute, href, classifySearch, parseAnchor } from '../src/routes.mjs
 import { parseConfig } from '../src/config.mjs';
 import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, pageNode, GATEWAY } from '../src/node.mjs';
 import { ReadQueue, readCapped, TooLarge, CAP } from '../src/queue.mjs';
-import { httpSource, freedomSource, NodeError, RateLimited, Unavailable } from '../src/transport.mjs';
+import { httpSource, freedomSource, NodeError, RateLimited, Unavailable, METHOD_UNSUPPORTED } from '../src/transport.mjs';
 import { connectFreedom, freedomCaller, freedomConnected, serveFreedom } from '../src/freedom.mjs';
 import { keepCheckpoint, checkKept } from '../src/keep.mjs';
 import { absent, absentStatus, timeoutSignal } from '../src/release.mjs';
@@ -463,6 +463,120 @@ test('Freedom unavailable and refused methods', async () => {
   serveFreedom(refusing, { isFreedomBrowser: true, async request() { throw Object.assign(new Error('Origin not permitted'), { code: 4100 }); } });
   const src2 = freedomSource(freedomCaller(worker2), new ReadQueue());
   await assert.rejects(src2.chunk('0x' + '12'.repeat(32)), (e) => e instanceof Unavailable && /origin/.test(e.message));
+});
+
+/**
+ * A file tree as Swarm builds it, under made-up addresses (Freedom checks each chunk's
+ * address, not the transport): `{root, chunks}`, `chunks` mapping a hex address to
+ * `{span, data}` as `swarm_readChunk` answers.
+ */
+function fakeTree(file) {
+  const chunks = new Map();
+  let next = 1;
+  const put = (span, data) => {
+    const a = (next++).toString(16).padStart(64, '0');
+    chunks.set(a, { span, data });
+    return a;
+  };
+  let level = [];
+  for (let at = 0; at < file.length || at === 0; at += 4096) {
+    const leaf = file.subarray(at, at + 4096);
+    level.push({ ref: put(leaf.length, leaf), span: leaf.length });
+  }
+  while (level.length > 1) {
+    const up = [];
+    for (let i = 0; i < level.length; i += 128) {
+      const kids = level.slice(i, i + 128);
+      const data = new Uint8Array(32 * kids.length);
+      kids.forEach((k, j) => data.set(Buffer.from(k.ref, 'hex'), 32 * j));
+      const span = kids.reduce((n, k) => n + k.span, 0);
+      up.push({ ref: put(span, data), span });
+    }
+    level = up;
+  }
+  return { root: level[0].ref, chunks };
+}
+
+/** A Freedom as on iOS: chunk reads only, `swarm_readData` refused with 4200. */
+function iosFreedom(chunks, calls = []) {
+  return {
+    isFreedomBrowser: true,
+    async request({ method, params }) {
+      calls.push(method);
+      if (method !== 'swarm_readChunk' && method !== 'swarm_readSingleOwnerChunk') {
+        throw Object.assign(new Error(`Method not supported: ${method}`), { code: 4200 });
+      }
+      const c = chunks.get(params.reference ?? params.address);
+      if (!c) throw Object.assign(new Error('nf'), { code: -32602, data: { reason: 'chunk_not_found' } });
+      return { data: Buffer.from(c.data).toString('base64'), encoding: 'base64', span: c.span };
+    },
+  };
+}
+
+function bridged(swarm) {
+  const pageSide = new EventTarget();
+  const workerSide = new EventTarget();
+  const deliver = (to) => (data) => queueMicrotask(() => to.dispatchEvent(Object.assign(new Event('message'), { data })));
+  pageSide.postMessage = deliver(workerSide);
+  workerSide.postMessage = deliver(pageSide);
+  serveFreedom(pageSide, swarm);
+  return freedomCaller(workerSide);
+}
+
+test('a Freedom without swarm_readData: files are joined from their chunks', async () => {
+  // 147 leaves: a root over two intermediate chunks, the first full (128 leaves).
+  const file = Uint8Array.from({ length: 4096 * 146 + 1000 }, (_, i) => (i * 7) & 0xff);
+  const { root, chunks } = fakeTree(file);
+  const calls = [];
+  const queue = new ReadQueue({ budget: { requests: 1000, bytes: 1 << 30, windowMs: 60_000 } });
+  const src = freedomSource(bridged(iosFreedom(chunks, calls)), queue);
+  const got = await src.bytes('0x' + root, file.length);
+  assert.deepEqual(got, file);
+  // One `swarm_readData`, refused, then a chunk read for each chunk of the tree.
+  assert.deepEqual([calls[0], calls.length], ['swarm_readData', 1 + chunks.size]);
+  assert.ok(calls.slice(1).every((m) => m === 'swarm_readChunk'));
+  // The refused read cost nothing; each chunk counts its payload, as Freedom counts it.
+  const payloads = [...chunks.values()].reduce((n, c) => n + c.data.length, 0);
+  assert.deepEqual([queue.window.requests, queue.window.bytes], [1 + chunks.size, payloads]);
+
+  // Once refused, `swarm_readData` is not asked again.
+  const small = fakeTree(file.subarray(0, 5000));
+  for (const [a, c] of small.chunks) chunks.set(a, c);
+  const n = calls.length;
+  assert.deepEqual(await src.bytes('0x' + small.root, 5000), file.subarray(0, 5000));
+  assert.deepEqual(calls.slice(n), ['swarm_readChunk', 'swarm_readChunk', 'swarm_readChunk']);
+
+  // A root wider than the length asked for is refused before anything else is read.
+  const m = calls.length;
+  await assert.rejects(src.bytes('0x' + root, file.length - 1), TooLarge);
+  assert.equal(calls.length - m, 1);
+  // A file not there, or with a chunk of it not there, is not there.
+  assert.equal(await src.bytes('0x' + 'ee'.repeat(32), 10), null);
+  const leaf = [...small.chunks.keys()][1];
+  const kept = small.chunks.get(leaf);
+  chunks.delete(leaf);
+  assert.equal(await src.bytes('0x' + small.root, 5000), null);
+  chunks.set(leaf, kept);
+  // A tree whose chunks do not add up is the node's error, not a file.
+  chunks.set(leaf, { span: kept.span - 1, data: kept.data.subarray(1) });
+  await assert.rejects(src.bytes('0x' + small.root, 5000), NodeError);
+  chunks.set(leaf, { span: kept.span, data: kept.data.subarray(1) });
+  await assert.rejects(src.bytes('0x' + small.root, 5000), NodeError);
+  const rootChunk = small.chunks.get(small.root);
+  chunks.set(small.root, { span: rootChunk.span, data: rootChunk.data.subarray(32) });
+  await assert.rejects(src.bytes('0x' + small.root, 5000), NodeError);
+});
+
+test('a Freedom without a chunk read method is unavailable: the next node', async () => {
+  const src = freedomSource(bridged({
+    isFreedomBrowser: true,
+    async request({ method }) {
+      throw Object.assign(new Error(`Method not supported: ${method}`), { code: 4200 });
+    },
+  }), new ReadQueue({ budget: { requests: 10, bytes: 1 << 20, windowMs: 60_000 } }));
+  for (const read of [() => src.chunk('0x' + '12'.repeat(32)), () => src.chunk('0x' + '12'.repeat(32), 'cac'), () => src.bytes('0x' + '12'.repeat(32), 10)]) {
+    await assert.rejects(read(), (e) => e instanceof Unavailable && e.reason === METHOD_UNSUPPORTED && /does not offer swarm_read/.test(e.message));
+  }
 });
 
 test('a Freedom read that never settles ends', async () => {
