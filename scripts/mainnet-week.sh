@@ -58,21 +58,26 @@ proxy_up() {
   # Run by its own unit (enabled, or started by e2s-mainnet-follow's Wants=) for the unit's
   # directory and port: only wait until it answers (also between its restarts), and check
   # that it runs with these settings. Other directories or ports start a proxy of their own.
-  local state=""
-  if [ "$(cd -P "$DIR" && pwd)" = "$(cd -P "$UNIT_DIR" 2>/dev/null && pwd)" ] && [ "$PROXY_PORT" = "$UNIT_PORT" ]; then
+  local state="" here there have
+  here=$(CDPATH='' cd -P "$DIR" 2>/dev/null && pwd -P) || here=""
+  there=$(CDPATH='' cd -P "$UNIT_DIR" 2>/dev/null && pwd -P) || there=""
+  if [ -n "$here" ] && [ "$here" = "$there" ] && [ "$PROXY_PORT" = "$UNIT_PORT" ]; then
     systemctl --user is-enabled --quiet "$PROXY_UNIT" 2>/dev/null && state=enabled
     case "$(systemctl --user show -p ActiveState --value "$PROXY_UNIT" 2>/dev/null)" in
-      active|activating|reloading|deactivating) state=active ;;
+      active|activating|reloading) state=active ;;
     esac
   fi
   if [ -n "$state" ]; then
     # The unit writes proxy.conf once its proxy answers: wait for both.
     for _ in $(seq 60); do
-      proxy_answers && [ "$(cat "$DIR/proxy.conf" 2>/dev/null)" = "$conf" ] && return
+      have=$(cat "$DIR/proxy.conf" 2>/dev/null) || have=""
+      [ -n "$have" ] && [ "$have" != "$conf" ] &&
+        { log "$PROXY_UNIT runs with other settings than these ($DIR/proxy.conf): align them"; exit 1; }
+      [ -n "$have" ] && proxy_answers && return
       sleep 1
     done
-    proxy_answers || { log "$PROXY_UNIT does not answer on port $PROXY_PORT (see $DIR/proxy.log)"; exit 1; }
-    log "$PROXY_UNIT runs with other settings than these ($DIR/proxy.conf): align them"; exit 1
+    log "$PROXY_UNIT ($(systemctl --user show -p ActiveState --value "$PROXY_UNIT" 2>/dev/null)) does not answer on port $PROXY_PORT (see $DIR/proxy.log, journalctl --user -u $PROXY_UNIT)"
+    exit 1
   fi
   [ -f "$DIR/proxy.pid" ] && pid=$(cat "$DIR/proxy.pid")
   # The recorded pid only if it is still this proxy (after a reboot it may be anything).
@@ -107,7 +112,10 @@ do_proxy() {
   [ -n "$pid" ] && case "$(ps -o args= -p "$pid" 2>/dev/null)" in
     "python3 -I - $PROXY_PORT "*|"python3 -I $PROXY_PY $PROXY_PORT "*)
       log "stopping the beacon proxy $pid that proxy_up started: the unit runs it now"
-      kill "$pid" 2>/dev/null || true ;;
+      rm -f "$DIR/proxy.conf"  # no caller may trust it in between
+      kill "$pid" 2>/dev/null || true
+      for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+      kill -9 "$pid" 2>/dev/null || true ;;
   esac
   for _ in $(seq 20); do proxy_answers || break; sleep 0.5; done
   # Another proxy (this unit's, run twice) answers: leave it and its proxy.conf alone.
