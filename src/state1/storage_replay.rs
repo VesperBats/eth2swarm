@@ -403,9 +403,10 @@ pub async fn block_changes(
     Ok((t, changes))
 }
 
-/// Reads the contracts and slots `changes` touch ([`super::storage::View::warm`]) on
-/// [`WARM_THREADS`] threads of `s`: only to bring their pages into the caches before the
-/// block is applied. Point reads only, no hashing, so it ends well before the apply.
+/// Reads what applying `changes` reads ([`super::storage::View::warm`]) on [`WARM_THREADS`]
+/// threads of `s`: only to bring their pages into the caches before the block is applied.
+/// Reads only, no hashing; the scope joins them with the apply of the block before, so a
+/// warm that outlasts it delays that block (to be measured on the nuc's replay).
 fn warm<'s, 'e: 's>(s: &'s std::thread::Scope<'s, 'e>, store: &'e Store, changes: &'e Changes) {
     let mut parts: Vec<Changes> = vec![Changes::new(); WARM_THREADS];
     for (i, (k, c)) in changes.iter().enumerate() {

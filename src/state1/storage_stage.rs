@@ -14,7 +14,8 @@
 
 use super::storage::Store;
 use super::storage_base::{
-    ACCOUNT_BUCKETS, BUCKET_ROOM, Counts, PER_BUCKET, SMALL_BYTES, base_objects, record,
+    ACCOUNT_BUCKETS, BUCKET_ROOM, COMPANION_ROOM, Counts, MAX_BITS, PER_BUCKET, SMALL_BYTES,
+    base_objects, record,
 };
 use crate::addr::io::write_atomic;
 use anyhow::{Context, Result, ensure};
@@ -27,21 +28,26 @@ use std::time::Instant;
 /// Account buckets holding contracts between checkpoints.
 const STEP: u32 = 1 << 14;
 
-/// The rule a staging cuts contracts by: `T`, the bytes a large contract's bucket averages
-/// at most, and the bucket room. A resume under another rule is refused, so `storage.bin`
+/// The rule a staging cuts contracts by: a version of the layout code, `T`, the bytes a
+/// large contract's bucket averages at most, the deepest cut and the records' rooms. A resume under another rule is refused, so `storage.bin`
 /// never holds contracts cut by two rules.
 pub fn rule() -> String {
     format!(
-        "T={} per_bucket={} bucket_room={}",
-        SMALL_BYTES, PER_BUCKET, BUCKET_ROOM
+        "v{RULE_VERSION} T={SMALL_BYTES} per_bucket={PER_BUCKET} max_bits={MAX_BITS} \
+         bucket_room={BUCKET_ROOM} companion_room={COMPANION_ROOM}"
     )
 }
+
+/// Raised with every change to how contracts are cut or laid out (`bits_of`,
+/// `large_objects`, `companion_objects`) or to the record codecs' bytes.
+const RULE_VERSION: u32 = 1;
 
 /// How far the staging got.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageState {
     pub chain: u64,
-    /// [`rule`] of the binary that began it.
+    /// [`rule`] of the binary that began it; empty in a state written before it was kept.
+    #[serde(default)]
     pub rule: String,
     /// The base block, whose storage the database must hold.
     pub block: u64,
@@ -73,10 +79,10 @@ pub(crate) fn check_base_dir(out: &Path, chain: u64, block: u64, mainnet: bool) 
             out.display(),
             b.spec.chain,
             b.spec.block,
-            if b.spec.mainnet_cut {
-                ""
-            } else {
+            if mainnet && !b.spec.mainnet_cut {
                 " (flat cut: storage records are of the mainnet cut only)"
+            } else {
+                ""
             }
         );
     }
@@ -120,9 +126,13 @@ fn stage_to(
         let s: StageState = serde_json::from_slice(&std::fs::read(&path)?)?;
         ensure!(
             s.rule == rule(),
-            "{} was staged under {}, this binary cuts by {}",
+            "{} was staged under {}, this binary cuts by {}: stage it again from the start",
             path.display(),
-            s.rule,
+            if s.rule.is_empty() {
+                "an unrecorded rule"
+            } else {
+                &s.rule
+            },
             rule()
         );
         ensure!(

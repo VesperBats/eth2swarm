@@ -9,7 +9,7 @@ use alloy::primitives::{B256, U256, keccak256};
 use anyhow::{Result, bail, ensure};
 use ethswarm_verify::state1::account::EMPTY_ROOT;
 use ethswarm_verify::state1::rlp;
-use ethswarm_verify::state1::trie::{NodeRef, branch_rlp, nibbles, subtree_rlp};
+use ethswarm_verify::state1::trie::{NodeRef, branch_rlp, nibbles, streamed_root, subtree_rlp};
 
 /// The deepest bucket bits.
 pub const MAX_BITS: u32 = 28;
@@ -452,13 +452,27 @@ pub fn base_objects(
         }
         let e = entry(slots);
         if let CompanionEntry::Large(bits) = e {
-            // The records must rebuild the root the database holds for the contract.
-            let root = large_objects(key, slots, bits as u32, emit)?;
-            let want = view.root(&contract)?;
+            // The records must rebuild the contract's storage root before any is written: the
+            // database's cached root, or for a contract without cached subtrees the root of
+            // the slots already read.
+            let mut objects = vec![];
+            let root = large_objects(key, slots, bits as u32, &mut |o| {
+                objects.push(o);
+                Ok(())
+            })?;
+            let want = if contract.depth == 0 {
+                streamed_root(slots.iter().map(|(k, v)| Ok((*k, rlp::bytes(v)))))?
+            } else {
+                view.root(&contract)?
+            };
             ensure!(
                 root == want,
-                "storage: the records of {key} rebuild {root}, its storage root is {want}"
+                "storage: account bucket {b}: the records of {key} rebuild {root}, its storage \
+                 root is {want}"
             );
+            for o in objects {
+                emit(o)?;
+            }
         }
         current.as_mut().expect("set").1.push((key, e));
         Ok(true)

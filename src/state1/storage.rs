@@ -464,10 +464,11 @@ impl View<'_> {
     /// Reads what applying `changes` reads, the results dropped: only to bring their pages
     /// into the caches. Each contract and its changed slots; for a contract with cached
     /// subtrees, the slots under each changed prefix at its depth, and the subtrees of the
-    /// levels above. No hashing.
+    /// levels above, the root's included. No hashing. A wiped contract is skipped: the apply
+    /// reads none of it.
     pub fn warm(&self, changes: &Changes) -> Result<()> {
         let cur = Layer::default();
-        for (key, c) in changes {
+        for (key, c) in changes.iter().filter(|(_, c)| !c.wipe) {
             let Some(ct) = self.contract(&cur, key)? else {
                 continue;
             };
@@ -489,6 +490,9 @@ impl View<'_> {
                         self.sub(&cur, ct.id, d + 1, (p << 4) | i)?;
                     }
                 }
+            }
+            for i in 0..16u32 {
+                self.sub(&cur, ct.id, 1, i)?;
             }
         }
         Ok(())
@@ -795,7 +799,7 @@ mod tests {
         };
         let layer = store
             .view(&[])
-            .apply(&[(key, slots(SMALL + 100, 1))].into())
+            .apply(&[(key, slots(20_000, 1))].into())
             .unwrap();
         store.commit_block(&layer, 1, B256::ZERO).unwrap();
         let before = store.counts().unwrap();
@@ -809,7 +813,8 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .depth
-                > 0
+                >= 2,
+            "deep enough that the levels above the cached one are read too"
         );
     }
 
