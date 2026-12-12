@@ -300,7 +300,7 @@ pub async fn check_with(
         {
             log(format!(
                 "note: batches:{h} is newer than the postage record used (postage:{}): its own \
-                 record was not found or did not verify",
+                 record was not found, did not verify, or did not prove every listed batch",
                 found.0
             ));
         }
@@ -427,12 +427,13 @@ async fn postage(
             Ok(proven) => {
                 // `strict`: batches whose absence fails the check; the others' absence
                 // passes this record over for an older one.
-                if strict.len() < batches.len() {
+                let lenient = batches.iter().any(|b| !strict.contains(b));
+                if lenient && !strict.is_empty() {
                     stamp::funding(&proven, strict).with_context(|| format!("postage:{h}"))?;
                 }
                 let funding = match stamp::funding(&proven, batches) {
                     Ok(f) => f,
-                    Err(err) if strict.len() < batches.len() => {
+                    Err(err) if lenient => {
                         log(format!("postage {h}: passed over, {err:#}"));
                         unproven.get_or_insert(format!("postage:{h}: {err:#}"));
                         continue;

@@ -80,18 +80,27 @@ struct Ledger {
 /// Reads `path`, resolving files and ledgers, with `extra` (`--lc1-postage`) proven besides.
 /// A `file` or `ledger` that cannot be read is left out (logged).
 pub fn read(path: &Path, extra: &[B256]) -> Result<Snapshot> {
-    read_with(path, extra, false)
+    read_with(path, extra, None)
 }
 
-/// [`read`]; with `strict`, a `file` or `ledger` that cannot be read fails the whole read, so
-/// that a re-read during a rewrite of one keeps the last list instead of dropping a batch
-/// for an interval. A ledger with no current batch yet is left out either way.
-fn read_with(path: &Path, extra: &[B256], strict: bool) -> Result<Snapshot> {
+/// [`read`]; a re-read with `last`, the list in use: a `file` or `ledger` that is there but
+/// cannot be read, or is gone while `last` lists its dataset, fails the whole read, so that a
+/// rewrite of one keeps the last list instead of dropping a batch for an interval. One that
+/// was never read is left out as by [`read`], and so is a ledger with no current batch yet.
+fn read_with(path: &Path, extra: &[B256], last: Option<&Snapshot>) -> Result<Snapshot> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let file: File = serde_json::from_slice(&bytes)
         .with_context(|| format!("{} is not a batch list", path.display()))?;
     let base = path.parent().unwrap_or(Path::new("."));
     let mut list = BatchList::default();
+    let strict = |p: &Path, dataset: &str| {
+        last.is_some_and(|l| {
+            p.exists()
+                || l.listed
+                    .as_ref()
+                    .is_some_and(|l| l.batches.iter().any(|b| b.label == dataset))
+        })
+    };
     for (i, e) in file.batches.into_iter().enumerate() {
         ensure!(
             label_ok(&e.dataset),
@@ -108,9 +117,7 @@ fn read_with(path: &Path, extra: &[B256], strict: bool) -> Result<Snapshot> {
                     .and_then(|t| Ok(t.trim().parse::<B256>()?));
                 match id {
                     Ok(id) => (id, e.rolling),
-                    // Strict for a file that is there but does not hold an ID (being
-                    // rewritten); one that is not there at all is left out, logged each read.
-                    Err(err) if strict && file.exists() => {
+                    Err(err) if strict(&file, &e.dataset) => {
                         return Err(err.context(format!("{} names no batch", file.display())));
                     }
                     Err(err) => {
@@ -138,7 +145,7 @@ fn read_with(path: &Path, extra: &[B256], strict: bool) -> Result<Snapshot> {
                         );
                         continue;
                     }
-                    Err(err) if strict && ledger.exists() => {
+                    Err(err) if strict(&ledger, &e.dataset) => {
                         return Err(err.context(format!("{} cannot be read", ledger.display())));
                     }
                     Err(err) => {
@@ -228,7 +235,7 @@ impl Source {
             return None;
         }
         self.read_at = Instant::now();
-        match read_with(&self.path, &self.extra, true) {
+        match read_with(&self.path, &self.extra, Some(&self.current)) {
             Ok(s) => {
                 if self.failing {
                     info!("lc1 batch list: {} reads again", self.path.display());
@@ -372,5 +379,17 @@ mod tests {
         src.read_at -= REREAD;
         assert!(src.refresh().is_none());
         assert_eq!(src.current().proven, vec![b, a]);
+        // Gone while listed: kept too (a rewrite by remove and create).
+        std::fs::remove_file(d.join("batch-c")).unwrap();
+        src.read_at -= REREAD;
+        assert!(src.refresh().is_none());
+        // A file never read does not hold up a change to the others.
+        std::fs::write(
+            &path,
+            format!(r#"{{"batches":[{{"dataset":"b","batch":"{a}"}},{{"dataset":"new","file":"batch-new"}}]}}"#),
+        )
+        .unwrap();
+        src.read_at -= REREAD;
+        assert_eq!(src.refresh().unwrap().proven, vec![a]);
     }
 }
