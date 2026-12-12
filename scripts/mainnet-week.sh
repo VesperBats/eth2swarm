@@ -10,6 +10,8 @@
 #   scripts/mainnet-week.sh upload [dataset...]  # addr-upload with $DIR/batch-<dataset>,
 #                                           # resumable from the export's uploaded.json
 #   scripts/mainnet-week.sh lc1             # lc1 alone, live, after the export
+#   scripts/mainnet-week.sh proxy           # the beacon proxy in the foreground (the unit
+#                                           # e2s-mainnet-beacon-proxy runs this)
 #   scripts/mainnet-week.sh status
 #
 # Settings (environment):
@@ -44,88 +46,106 @@ BEE=${BEE:-http://127.0.0.1:1633}
 CONCURRENCY=${CONCURRENCY:-8}
 DATASETS=(blocks1 tx1 addr1 lc1)
 UPLOAD_ORDER=(lc1 blocks1 tx1 addr1)
+PROXY_PY=$HERE/scripts/mainnet/beacon-proxy.py
+PROXY_UNIT=e2s-mainnet-beacon-proxy.service
+# The unit runs `proxy` with no settings of its own: these defaults.
+UNIT_DIR=$HOME/eth2swarm-mainnet UNIT_PORT=5098
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$DIR/run.log" >&2; }
+# Something listens on the port: a TCP connect only, so that a slow beacon node behind the
+# proxy does not make a running proxy look dead.
+proxy_answers() { timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/$PROXY_PORT" 2>/dev/null; }
 proxy_up() {
   local conf="$PROXY_PORT $BEACON $LODESTAR $BLOCKS_BEACON" pid=""
+  # Run by its own unit (enabled, or started by e2s-mainnet-follow's Wants=) for the unit's
+  # directory and port: only wait until it answers (also between its restarts), and check
+  # that it runs with these settings. Other directories or ports start a proxy of their own.
+  local state="" here there have
+  here=$(CDPATH='' cd -P "$DIR" 2>/dev/null && pwd -P) || here=""
+  there=$(CDPATH='' cd -P "$UNIT_DIR" 2>/dev/null && pwd -P) || there=""
+  if [ -n "$here" ] && [ "$here" = "$there" ] && [ "$PROXY_PORT" = "$UNIT_PORT" ]; then
+    systemctl --user is-enabled --quiet "$PROXY_UNIT" 2>/dev/null && state=enabled
+    case "$(systemctl --user show -p ActiveState --value "$PROXY_UNIT" 2>/dev/null)" in
+      active|activating|reloading|deactivating) state=active ;;
+    esac
+  fi
+  if [ -n "$state" ]; then
+    # The unit writes proxy.conf once its proxy answers: wait for both.
+    local active up end=$((SECONDS + 60))
+    while [ "$SECONDS" -lt "$end" ]; do
+      active=$(systemctl --user show -p ActiveState --value "$PROXY_UNIT" 2>/dev/null) || active=""
+      have=$(cat "$DIR/proxy.conf" 2>/dev/null) || have=""
+      up=0; proxy_answers && up=1
+      [ "$have" = "$conf" ] && [ $up = 1 ] && return
+      # A leftover proxy.conf may still be replaced: other settings fail only once it runs.
+      [ -n "$have" ] && [ "$have" != "$conf" ] && [ "$active" = active ] && [ $up = 1 ] &&
+        { log "$PROXY_UNIT runs with other settings than these ($DIR/proxy.conf): align them"; exit 1; }
+      # Started only through Wants= and stopped for good: start a proxy of our own.
+      [ "$state" = active ] && case "$active" in inactive|failed) ! systemctl --user is-enabled --quiet "$PROXY_UNIT" 2>/dev/null ;; *) false ;; esac &&
+        { state=""; break; }
+      sleep 1
+    done
+    if [ -n "$state" ]; then
+      log "$PROXY_UNIT ($active) does not answer on port $PROXY_PORT with these settings (see $DIR/proxy.log, journalctl --user -u $PROXY_UNIT)"
+      exit 1
+    fi
+  fi
   [ -f "$DIR/proxy.pid" ] && pid=$(cat "$DIR/proxy.pid")
   # The recorded pid only if it is still this proxy (after a reboot it may be anything).
   [ -n "$pid" ] && case "$(ps -o args= -p "$pid" 2>/dev/null)" in
-    "python3 -I - $PROXY_PORT "*) ;;
+    "python3 -I - $PROXY_PORT "*|"python3 -I "*"/beacon-proxy.py $PROXY_PORT "*) ;;
     *) pid="" ;;
   esac
   if [ -n "$pid" ]; then
     [ "$(cat "$DIR/proxy.conf" 2>/dev/null)" = "$conf" ] && return
     log "the beacon proxy runs with other settings: restarting it"; kill "$pid"; sleep 1
   fi
-  if curl -s -m 3 -o /dev/null "http://127.0.0.1:$PROXY_PORT/eth/v1/node/version"; then
+  if proxy_answers; then
     log "something else answers on port $PROXY_PORT: set PROXY_PORT"; exit 1
   fi
-  python3 -I - "$PROXY_PORT" "$BEACON" "$LODESTAR" "$BLOCKS_BEACON" >>"$DIR/proxy.log" 2>&1 <<'PY' &
-# Beacon proxy (also carries mainnet lc1's historical_summaries): Lodestar's historical_summaries route and the beacon blocks from
-# public nodes (retrying 429 and 5xx), everything else from the local beacon node.
-import http.server, socketserver, sys, time, urllib.error, urllib.request
-port, local, lodestar, blocks = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
-class H(http.server.BaseHTTPRequestHandler):
-    def get(self, base, hdrs):
-        try:
-            r = urllib.request.urlopen(urllib.request.Request(base + self.path, headers=hdrs), timeout=180)
-            return r.status, r.read(), r.headers
-        except urllib.error.HTTPError as e:
-            return e.code, e.read(), e.headers
-        except Exception as e:  # transport failure
-            return 502, str(e).encode(), {}
-    def handle_one_request(self):
-        try:
-            super().handle_one_request()
-        except (BrokenPipeError, ConnectionResetError):  # the client gave up
-            pass
-    def do_GET(self):
-        if self.path.startswith("/eth/v1/lodestar/"):
-            base = lodestar
-        elif self.path.startswith("/eth/v2/beacon/blocks/") and self.path[22:].isdigit():
-            base = blocks
-        else:
-            base = local
-        hdrs = {k: v for k, v in self.headers.items() if k.lower() == "accept"}
-        for wait in (0, 1, 2, 5, 10, 20, 30, 60):
-            time.sleep(wait)
-            code, body, rh = self.get(base, hdrs)
-            if base == local:
-                break
-            # Some of a public node's backends answer a block in JSON whatever Accept says.
-            ssz = base != blocks or code != 200 or (rh.get("content-type") or "").startswith("application/octet-stream")
-            if code == 404 and base == blocks:  # a missed slot, or a backend that pruned it:
-                code, body, rh = self.get(local, hdrs)  # the local node decides
-                break
-            if code != 429 and code < 500 and ssz:
-                break
-        else:
-            if base == blocks and blocks != local:  # the local node
-                code, body, rh = self.get(local, hdrs)
-        self.send_response(code)
-        for k in ("content-type", "eth-consensus-version"):
-            if rh.get(k):
-                self.send_header(k, rh.get(k))
-        self.send_header("content-length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-    def log_message(self, *a):
-        pass
-class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
-    daemon_threads = True
-S(("127.0.0.1", port), H).serve_forever()
-PY
+  python3 -I "$PROXY_PY" "$PROXY_PORT" "$BEACON" "$LODESTAR" "$BLOCKS_BEACON" >>"$DIR/proxy.log" 2>&1 &
   echo $! >"$DIR/proxy.pid"
   echo "$conf" >"$DIR/proxy.conf"
-  for _ in $(seq 20); do
-    curl -s -m 3 -o /dev/null "http://127.0.0.1:$PROXY_PORT/eth/v1/node/version" && return
-    sleep 0.5
-  done
+  for _ in $(seq 20); do proxy_answers && return; sleep 0.5; done
   log "the beacon proxy did not start (see $DIR/proxy.log)"; exit 1
 }
 
 key() { tr -d '\n' <"$DIR/key"; }
+
+# The proxy in the foreground, for e2s-mainnet-beacon-proxy (Restart=always), so that it
+# comes back by itself after a kill instead of waiting for the follower's next start. The
+# unit runs it with the defaults ($UNIT_DIR, $UNIT_PORT).
+do_proxy() {
+  local conf="$PROXY_PORT $BEACON $LODESTAR $BLOCKS_BEACON" pid="" child=""
+  [ -f "$DIR/proxy.pid" ] && pid=$(cat "$DIR/proxy.pid")
+  # One started by proxy_up before the unit existed holds the port: hand it over (a job
+  # using it, such as a manual `lc1`, sees the proxy gone for the seconds in between).
+  [ -n "$pid" ] && case "$(ps -o args= -p "$pid" 2>/dev/null)" in
+    "python3 -I - $PROXY_PORT "*|"python3 -I "*"/beacon-proxy.py $PROXY_PORT "*)
+      log "stopping the beacon proxy $pid that proxy_up started: the unit runs it now"
+      rm -f "$DIR/proxy.conf"  # no caller may trust it in between
+      kill "$pid" 2>/dev/null || true
+      for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+      case "$(ps -o args= -p "$pid" 2>/dev/null)" in  # still that proxy, not a reused pid
+        "python3 -I - $PROXY_PORT "*|"python3 -I "*"/beacon-proxy.py $PROXY_PORT "*) kill -9 "$pid" 2>/dev/null || true ;;
+      esac ;;
+  esac
+  for _ in $(seq 20); do proxy_answers || break; sleep 0.5; done
+  # Another proxy (this unit's, run twice) answers: leave it and its proxy.conf alone.
+  proxy_answers && { log "something else answers on port $PROXY_PORT: not starting the proxy"; exit 1; }
+  rm -f "$DIR/proxy.pid" "$DIR/proxy.conf"
+  # proxy.conf says the unit's proxy runs: only while this process's child answers.
+  trap 'rm -f "$DIR/proxy.conf"; [ -n "$child" ] && kill "$child" 2>/dev/null || true' EXIT
+  trap 'exit 0' TERM INT
+  python3 -I "$PROXY_PY" "$PROXY_PORT" "$BEACON" "$LODESTAR" "$BLOCKS_BEACON" >>"$DIR/proxy.log" 2>&1 &
+  child=$!
+  for _ in $(seq 20); do kill -0 "$child" 2>/dev/null && proxy_answers && break; sleep 0.5; done
+  kill -0 "$child" 2>/dev/null && proxy_answers ||
+    { log "the beacon proxy did not start (see $DIR/proxy.log)"; exit 1; }
+  echo "$conf" >"$DIR/proxy.conf"
+  local rc=0; wait "$child" || rc=$?
+  log "the beacon proxy exited ($rc)"; exit 1
+}
 
 do_export() {
   [ -f "$DIR/key" ] || { log "no key in $DIR/key"; exit 1; }
@@ -224,6 +244,7 @@ case "${1:-}" in
   plan) shift; do_plan "$@" ;;
   upload) shift; do_upload "$@" ;;
   lc1) do_lc1 ;;
+  proxy) do_proxy ;;
   status) do_status ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 2 ;;
 esac
