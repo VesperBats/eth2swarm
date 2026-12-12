@@ -11,7 +11,7 @@ publishes and which batches it stamps with (`.claude/agent/postage.md`, rule 3).
 | Window | from block 26,570,380, the first block of beacon period 1930; follows the finalized chain, no end set (owner: follow as long as the batches are funded) |
 | lc1 | anchored at period 1929's first slot (root `0x5bd86b4d…69a9`), so it writes period 1930's bootstrap; the app's anchor is period 1930, root `0x53b26278…2c18` |
 | Head | `ethswarm head`, optimistic and tip records under the same key |
-| lc1 of Gnosis Chain | chain 100's lc1 records with hourly postage proofs of the eight batches, under the same key, from block 49,697,832; the release's `funding.proof.anchor` is period 3852, root `0x1271b27e…1461` (*What runs*, `e2s-gnosis-lc1`) |
+| lc1 of Gnosis Chain | chain 100's lc1 records with hourly postage proofs of the eight batches of *Batches* (and the three they replaced), under the same key, from block 49,697,832; the release's `funding.proof.anchor` is period 3852, root `0x1271b27e…1461` (*What runs*, `e2s-gnosis-lc1`) |
 | state1 | the base at block 26,573,507 (state root `0xe88861ad…6cfd`), nibble 0 only (`state1-select --nibble 0`), 593,463 records; see *Departures from the plan* |
 | App | ENS `ethOnSwarm.eth` → the feed manifest `8a7201176f051d2cbb84ab7eccf4d940c9d4b13949fe7fba9f14dd0360e0b251` (topic `eth2swarm-webapp`, the owner key); each release updates the feed |
 
@@ -60,7 +60,8 @@ interval 45 epochs): a batch added or replaced here needs
 that list changed and a release ([explorer-funding.md](explorer-funding.md)), in this order:
 add the new batch to `scripts/mainnet/gnosis-lc1/run.sh`, install it in
 `~/eth2swarm-gnosis/` and restart `e2s-gnosis-lc1`, wait for its next postage record
-(`journalctl --user -u e2s-gnosis-lc1 | grep 'lc1: postage'` names the batch count), and
+(`journalctl --user -u e2s-gnosis-lc1 | grep 'lc1: postage'` names the batch count; a
+mistyped ID still counts, so check the new batch's days with `lc1-check --postage <id>`), and
 only then publish the release: a release that names a batch the newest record does not
 prove shows an error in place of the verified table.
 
@@ -113,7 +114,8 @@ and receipts once more, about 0.53 M chunks a day.
   nuc's Gnosis Erigon (RPC 8665, Caplin 5657) was shut down for good, to the mainnet Bee, under the webapp's
   owner key (passed as `ETH2SWARM_KEY`, never on the command line), on the Gnosis demo
   batch after `check-batch.sh`; it proves the eight batches of the table above every 45
-  epochs (an hour), and the three they replaced on 2026-12-12 until those expire. Window from block 49,697,832, writer anchor (`--lc1-anchor`)
+  epochs (an hour), and the three they replaced on 2026-12-12, which an expired batch does
+  not harm (it shows as expired), until the writer's list is changed again. Window from block 49,697,832, writer anchor (`--lc1-anchor`)
   `0x2dcda999567892ae76ca735c0529f8cce8a68430e72b3ef349e6677975bebaeb` (slot 31,563,328,
   checked against `rpc-gbc.gnosischain.com`). That is not the release's
   `funding.proof.anchor`, which is the block of the first `bootstrap:<p>` record it
