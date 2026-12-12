@@ -250,6 +250,13 @@ export class Chain {
             // (55 s: under the page's minute tick, so that tick searches again.)
             if (e?.name === 'Missing') {
               const lags = e.end || (e.noEnd && lc.state.blockNumber !== null && (!e.progress || e.progress.published !== e.progress.target));
+              // No end record either: blocks1 has not ended, it lags. The search reads
+              // finality records of the light client's current sync committee period only,
+              // so a blocks1 that stopped in an earlier period verifies nothing until it gets
+              // into this one. Said as that, not as the missing end record.
+              if (e.noEnd && lags) {
+                e.message = 'blocks1 has published no block of the light client\'s current sync committee period yet, so none of its blocks can be verified until it gets there';
+              }
               this.failed = { reader, epoch: lc.epoch, until: lags ? Infinity : this.now() + 55, error: e };
             }
             throw e;
@@ -361,18 +368,30 @@ export class Chain {
   async headBlocks(count = 10) {
     const reader = this.headReader;
     if (!reader) return null;
-    return this.#use(async ({ head: b }) => {
+    try {
+      return await this.#use(async ({ head: b }) => {
+        const top = await this.#optimistic();
+        if (!top) return { top: null, headers: [], reaches: false };
+        const { headers, reaches } = await reader.tips(top, count, { number: b.trusted.number, hash: b.trusted.hash });
+        this.tipWalk = { reader, top, at: this.now(), headers };
+        return {
+          top: this.#topOut(top),
+          headers: headers.map((h) => this.#headerOut(h)),
+          reaches,
+          finalized: b.trusted.number,
+        };
+      });
+    } catch (e) {
+      // blocks1 lags the light client (`#held` finds no finalized block of it to stop at):
+      // the head is shown all the same, walked down by parent hash from the optimistic
+      // update, with `finalized` null.
+      if (e?.name !== 'Missing' || !(e.noEnd || e.end)) throw e;
       const top = await this.#optimistic();
-      if (!top) return { top: null, headers: [], reaches: false };
-      const { headers, reaches } = await reader.tips(top, count, { number: b.trusted.number, hash: b.trusted.hash });
+      if (!top) return { top: null, headers: [], reaches: false, finalized: null };
+      const { headers } = await reader.tips(top, count, null);
       this.tipWalk = { reader, top, at: this.now(), headers };
-      return {
-        top: this.#topOut(top),
-        headers: headers.map((h) => this.#headerOut(h)),
-        reaches,
-        finalized: b.trusted.number,
-      };
-    });
+      return { top: this.#topOut(top), headers: headers.map((h) => this.#headerOut(h)), reaches: false, finalized: null };
+    }
   }
 
   // The newest optimistic update the synced light client verifies, or null (none within

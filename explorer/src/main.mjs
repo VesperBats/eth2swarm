@@ -1340,8 +1340,11 @@ function headSection() {
             h('td', {}, blockLink(x.number)), h('td', {}, h('code', {}, short(x.hash))), h('td', {}, age(x.timestamp)),
             h('td', {}, count(x.gasUsed)), h('td', {}, x.baseFeePerGas === null ? '—' : gwei(x.baseFeePerGas)), h('td', {}, addrCell(x.beneficiary)))),
         ));
-        const gap = r.top.blockNumber === null ? null : r.top.blockNumber - r.finalized;
-        if (!r.reaches && gap !== null && r.headers.length < gap) body.push(h('p', { class: 'todo' }, `The newest ${r.headers.length} of the ${count(gap)} blocks above the newest finalized block shown below.`));
+        const gap = r.top.blockNumber === null || r.finalized === null ? null : r.top.blockNumber - r.finalized;
+        // No finalized blocks1 block to link down to (blocks1 lags the light client): said
+        // below the head, where the finalized blocks would be.
+        if (r.finalized === null) body.push(h('p', { class: 'todo' }, `The newest ${r.headers.length} head blocks, linked by parent hash from the signed head; no finalized block of blocks1 to link them to yet (below).`));
+        else if (!r.reaches && gap !== null && r.headers.length < gap) body.push(h('p', { class: 'todo' }, `The newest ${r.headers.length} of the ${count(gap)} blocks above the newest finalized block shown below.`));
         else if (!r.reaches) body.push(h('p', { class: 'warn' }, 'These do not link down to the newest finalized block shown below: a reorg, or a record not published yet.'));
       }
     }
@@ -1485,6 +1488,8 @@ const pages = {
       // While blocks1 does not reach the light client yet (how far it has got), or a read
       // failed: checked again on the next minute's tick (a shown key no block matches).
       app.shown = null;
+      // The head does not need blocks1's finalized blocks: drawn above the reason they are missing.
+      if (app.config.owners.head) out.push(headSection(), h('h2', {}, 'Finalized'));
       return [...out, h('p', { class: 'warn' }, e.message), ...progressText(e.progress).map((s) => h('p', { class: 'guess' }, s))];
     }
     if (app.config.owners.head) out.push(headSection());

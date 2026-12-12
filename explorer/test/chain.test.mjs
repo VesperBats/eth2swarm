@@ -316,6 +316,7 @@ test('while blocks1 does not reach the light client: how far it has got, and whe
   const first = await c.recent(3).catch((e) => e);
   assert.equal(first.name, 'Missing');
   assert.deepEqual({ ...first.progress }, { published: 60, timestamp: 1060, target: 100, firstBlock: 50, perMinute: null, etaSeconds: null, stalledSince: null });
+  assert.match(first.message, /no block of the light client's current sync committee period yet/, 'a lag, not "end is not there"');
   now += 60;
   n = 70;
   const second = await c.recent(3).catch((e) => e);
@@ -677,6 +678,30 @@ test('head blocks: the optimistic head, walked down to the newest finalized bloc
   r.head = async () => null;
   assert.deepEqual(await c.headBlocks(5), { top: null, headers: [], reaches: false });
   assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).headBlocks(), null, 'no head publisher named');
+});
+
+test('head blocks: shown while blocks1 lags the light client, with no finalized block to stop at', async () => {
+  const log = [];
+  const r = readers({ log, published: () => 60 });
+  r.Blocks1.prototype.tips = async function (top, count, stopAt) {
+    log.push(['tips', top.blockNumber, count, stopAt]);
+    return { headers: [header(103), header(102)], reaches: false };
+  };
+  r.head = async () => ({ signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 });
+  const t = trust();
+  t.synced.client = { name: 'synced client' };
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r, now: () => 10_000 });
+  const out = await c.headBlocks(5);
+  assert.deepEqual(out.headers.map((x) => x.number), [103, 102]);
+  assert.equal(out.finalized, null, 'no finalized blocks1 block');
+  assert.equal(out.reaches, false);
+  assert.deepEqual(log.find((x) => x[0] === 'tips'), ['tips', 103, 5, null], 'walked without a block to stop at');
+  // A failure that is not blocks1's lag is still one.
+  const r2 = readers({ plain: 1, published: () => 60 });
+  r2.head = r.head;
+  r2.Blocks1.prototype.tips = r.Blocks1.prototype.tips;
+  const c2 = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r2, now: () => 10_000 });
+  await assert.rejects(c2.headBlocks(5), /did not return period:3/);
 });
 
 test('head blocks: a block above the finalized one has a page from the head, marked not final', async () => {
