@@ -151,7 +151,7 @@ function onWorkerMessage(event) {
     if (!c) return;
     app.calls.delete(m.id);
     if (m.ok) c.resolve(m.value);
-    else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name, progress: m.error.progress ?? null }));
+    else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name, progress: m.error.progress ?? null, lags: m.error.lags === true }));
   } else if (m?.type === 'event' && m.name === 'activity') {
     app.activity = { reads: m.reads, net: m.net, bytes: m.bytes, last: m.last };
     for (const fn of app.watchers) fn(app.activity);
@@ -1248,7 +1248,7 @@ const trusted = () => askx('trust');
 
 // What the page says for the readers' refusals (docs/wasm-readers.md, *Errors*).
 function explain(e) {
-  const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null });
+  const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null, lags: e.lags === true });
   // A checkpoint the user set: its bootstrap record is what refuses it, not the node.
   if (app.anchor && /bootstrap/.test(e.message ?? '')) {
     const p = app.anchor.period;
@@ -1299,7 +1299,12 @@ function lightClientLine(t) {
 // signed by the sync committee but not final. Filled in place, and again every slot while
 // the page is shown and visible.
 const SLOT_MS = 12_000;
+// A redraw of the home page while it is shown (the minute tick while blocks1 lags) takes the
+// head section as it is, filled, instead of a new one from its skeleton; coming back to the
+// home page from another one starts a new one.
+let headEl = null;
 function headSection() {
+  if (headEl?.isConnected) return headEl;
   const el = h('section', { class: 'head' }, h('h2', {}, 'Head, not finalized'),
     h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the head blocks the sync committee signed…'),
     skeletonTable(6, 4));
@@ -1340,21 +1345,32 @@ function headSection() {
             h('td', {}, blockLink(x.number)), h('td', {}, h('code', {}, short(x.hash))), h('td', {}, age(x.timestamp)),
             h('td', {}, count(x.gasUsed)), h('td', {}, x.baseFeePerGas === null ? '—' : gwei(x.baseFeePerGas)), h('td', {}, addrCell(x.beneficiary)))),
         ));
-        const gap = r.top.blockNumber === null ? null : r.top.blockNumber - r.finalized;
-        if (!r.reaches && gap !== null && r.headers.length < gap) body.push(h('p', { class: 'todo' }, `The newest ${r.headers.length} of the ${count(gap)} blocks above the newest finalized block shown below.`));
-        else if (!r.reaches) body.push(h('p', { class: 'warn' }, 'These do not link down to the newest finalized block shown below: a reorg, or a record not published yet.'));
+        const gap = r.top.blockNumber === null || r.finalized === null ? null : r.top.blockNumber - r.finalized;
+        // `finalized` null (blocks1 lags): said below the table instead.
+        if (r.finalized !== null) {
+          if (!r.reaches && gap !== null && r.headers.length < gap) body.push(h('p', { class: 'todo' }, `The newest ${r.headers.length} of the ${count(gap)} blocks above the newest finalized block shown below.`));
+          else if (!r.reaches) body.push(h('p', { class: 'warn' }, 'These do not link down to the newest finalized block shown below: a reorg, or a record not published yet.'));
+        }
       }
+    }
+    // No finalized blocks1 block to link down to (blocks1 lags the light client): said
+    // whether or not the walk found blocks.
+    if (r && !r.error && r.top && r.finalized === null) {
+      body.push(h('p', { class: 'todo' }, `Linked by parent hash from the signed head only: blocks1 has no finalized block the light client can verify yet (below).`));
     }
     clear(el);
     el.append(...body);
   };
   setTimeout(() => {
     fill();
+    // Until the section is left for a new one (away from the home page it reads nothing;
+    // a redraw that keeps it keeps its timer).
     const timer = setInterval(() => {
-      if (!el.isConnected) return clearInterval(timer);
-      if (!document.hidden) fill();
+      if (headEl !== el) return clearInterval(timer);
+      if (el.isConnected && !document.hidden) fill();
     }, SLOT_MS);
   }, 0);
+  headEl = el;
   return el;
 }
 
@@ -1485,6 +1501,9 @@ const pages = {
       // While blocks1 does not reach the light client yet (how far it has got), or a read
       // failed: checked again on the next minute's tick (a shown key no block matches).
       app.shown = null;
+      // While blocks1 lags the light client the head is read all the same (`headBlocks`):
+      // drawn above the reason the finalized blocks are missing.
+      if (e.lags && app.config.owners.head) out.push(headSection(), h('h2', {}, 'Finalized'));
       return [...out, h('p', { class: 'warn' }, e.message), ...progressText(e.progress).map((s) => h('p', { class: 'guess' }, s))];
     }
     if (app.config.owners.head) out.push(headSection());
@@ -1503,7 +1522,7 @@ const pages = {
     const b = await askx('block', { number: r.number });
     const x = b.header;
     const nav = h('p', {},
-      x.number > b.firstBlock ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, '← previous') : "the window's first block", ' ',
+      x.number > (b.firstBlock ?? 0) ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, '← previous') : "the window's first block", ' ',
       // `newest` is null when no head is held (a node change): next is offered.
       b.newest === null || x.number < b.newest ? h('a', { href: href({ page: 'block', number: x.number + 1 }) }, 'next →') : b.unfinal ? 'the head' : 'the newest verified block');
     return [
@@ -1512,7 +1531,7 @@ const pages = {
       nav,
       fields([
         ['Hash', copyable(x.hash)],
-        ['Parent', copyable(x.parentHash, x.number > b.firstBlock ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, h('code', {}, x.parentHash)) : undefined)],
+        ['Parent', copyable(x.parentHash, x.number > (b.firstBlock ?? 0) ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, h('code', {}, x.parentHash)) : undefined)],
         ['Time', `${new Date(x.timestamp * 1000).toISOString()} (${age(x.timestamp)})`],
         ['Fee recipient', addrLink(x.beneficiary)],
         ['Gas used', `${count(x.gasUsed)} of ${count(x.gasLimit)}`],

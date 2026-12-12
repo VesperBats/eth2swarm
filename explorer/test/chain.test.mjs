@@ -316,6 +316,7 @@ test('while blocks1 does not reach the light client: how far it has got, and whe
   const first = await c.recent(3).catch((e) => e);
   assert.equal(first.name, 'Missing');
   assert.deepEqual({ ...first.progress }, { published: 60, timestamp: 1060, target: 100, firstBlock: 50, perMinute: null, etaSeconds: null, stalledSince: null });
+  assert.match(first.message, /holds no block the light client can verify yet/, 'a lag, not "end is not there"');
   now += 60;
   n = 70;
   const second = await c.recent(3).catch((e) => e);
@@ -675,8 +676,74 @@ test('head blocks: the optimistic head, walked down to the newest finalized bloc
   assert.equal(client, t.synced.client, 'checked by the synced light client');
   assert.deepEqual(log.find((x) => x[0] === 'tips'), ['tips', addr(0xee), 103, 5, 100, hash(100)], 'down to the finalized block shown');
   r.head = async () => null;
-  assert.deepEqual(await c.headBlocks(5), { top: null, headers: [], reaches: false });
+  assert.deepEqual(await c.headBlocks(5), { top: null, headers: [], reaches: false, finalized: 100 });
   assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).headBlocks(), null, 'no head publisher named');
+});
+
+test('head blocks: shown while blocks1 lags the light client, with no finalized block to stop at', async () => {
+  const log = [];
+  const r = readers({ log, published: () => 60 });
+  r.Blocks1.prototype.tips = async function (top, count, stopAt) {
+    log.push(['tips', top.blockNumber, count, stopAt]);
+    return { headers: [header(103), header(102)], reaches: false };
+  };
+  r.head = async () => ({ signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 });
+  const t = trust();
+  t.synced.client = { name: 'synced client' };
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r, now: () => 10_000 });
+  const out = await c.headBlocks(5);
+  assert.deepEqual(out.headers.map((x) => x.number), [103, 102]);
+  assert.equal(out.finalized, null, 'no finalized blocks1 block');
+  assert.equal(out.reaches, false);
+  assert.deepEqual(log.find((x) => x[0] === 'tips'), ['tips', 103, 5, null], 'walked without a block to stop at');
+  // Refreshed while the lag is held: no upload check of its own.
+  const checks = log.filter((x) => x[0] === 'published').length;
+  await c.headBlocks(5);
+  assert.equal(log.filter((x) => x[0] === 'published').length, checks, 'the head refresh makes no upload check');
+  // Its rows have pages: from the head, marked not final.
+  const b = await c.block(102);
+  assert.equal(b.header.number, 102);
+  assert.equal(b.unfinal.blockNumber, 103);
+  // A block blocks1 has published: the lag is the reason, not the head.
+  await assert.rejects(c.block(55), /holds no block the light client can verify yet/);
+  // A transaction of a head row, from its link (block and position).
+  const tx = await c.tx(txHash(102, 1), { block: 102, index: 1 });
+  assert.equal(tx.tx.hash, txHash(102, 1));
+  assert.equal(tx.unfinal.blockNumber, 103);
+  // A failure that is not blocks1's lag is still one.
+  const r2 = readers({ plain: 1, published: () => 60 });
+  r2.head = r.head;
+  r2.Blocks1.prototype.tips = r.Blocks1.prototype.tips;
+  const c2 = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r2, now: () => 10_000 });
+  await assert.rejects(c2.headBlocks(5), /did not return period:3/);
+});
+
+test('blocks1 lag: an upload check that failed is no lag, and keeps the end record\'s message', async () => {
+  const r = readers({ published: () => { throw new Error('the node did not answer'); } });
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: r, now: () => 10_000 });
+  const e = await c.recent(3).catch((x) => x);
+  assert.equal(e.name, 'Missing');
+  assert.equal(e.lags, false);
+  assert.match(e.message, /end is not there/);
+});
+
+test('blocks1 lag: a later upload check that fails in the same epoch keeps the lag, and the head shown', async () => {
+  let now = 10_000;
+  let n = 60;
+  const published = () => { if (n === null) throw named('Missing', 'gone'); return n; };
+  const r = readers({ published });
+  r.Blocks1.prototype.tips = async () => ({ headers: [header(103)], reaches: false });
+  r.head = async () => ({ signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 });
+  const t = trust();
+  t.synced.client = { name: 'synced client' };
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r, now: () => now });
+  assert.equal((await c.recent(3).catch((x) => x)).lags, true);
+  now += 61;
+  n = null;
+  const e = await c.recent(3).catch((x) => x);
+  assert.equal(e.lags, true, 'the earlier verdict, not "no lag"');
+  assert.match(e.message, /holds no block the light client can verify yet/);
+  assert.equal((await c.headBlocks(5)).finalized, null, 'the head still shown');
 });
 
 test('head blocks: a block above the finalized one has a page from the head, marked not final', async () => {

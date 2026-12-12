@@ -21,6 +21,25 @@ export class NoDataset extends Error {
   }
 }
 
+// A blocks1 that lags the light client: no end record (`noEnd`), and the upload check shows
+// it below the light client's block (or nothing published). It has not ended: the search
+// reads finality records of the light client's current sync committee period only, so a
+// blocks1 that stopped in an earlier period verifies nothing until it gets into this one.
+// Marked `lags` (the head is shown all the same, `headBlocks`) and said as that, not as the
+// missing end record (kept as `endMessage`). An unknown upload state (no check could be
+// made, nor an earlier one of the same reader and block used) keeps `before`, the same held
+// failure's verdict; with none, it is no lag.
+function lagError(e, before = false) {
+  const p = e.progress;
+  const lags = Boolean(e.noEnd && (p ? p.published === null || p.published < p.target : before));
+  e.endMessage ??= e.message;
+  e.lags = lags;
+  e.message = lags
+    ? 'blocks1 holds no block the light client can verify yet: none of the light client\'s current sync committee period, and no end record'
+    : e.endMessage;
+  return e;
+}
+
 /**
  * `trust`: the page session's light client (trust.mjs). `readers`: `{Blocks1, Tx1,
  * checkSummaries}` from crates/wasm/js. `now()`: unix seconds.
@@ -214,11 +233,15 @@ export class Chain {
         // A node change, a disposed chain or a head found by another read meanwhile: the top
         // of the loop decides again (a node change and dispose clear `failed`, a head does too).
         if (this.disposed || this.failed !== f) continue;
-        if (f.error.noEnd && progress && progress.published === progress.target) {
+        if (f.error.noEnd && progress && progress.published !== null && progress.published >= progress.target) {
           this.failed = null; // caught up since: the head is searched again
           continue;
         }
-        throw Object.assign(new Error(f.error.message), { name: f.error.name, end: f.error.end, noEnd: f.error.noEnd, progress });
+        // Lags or not by this check's progress (`lagError`; a check that failed falls back
+        // to the last one of this reader and block, `last`, and with none keeps this
+        // failure's verdict: the page and the head's shortcut agree on it).
+        const again = Object.assign(new Error(f.error.endMessage ?? f.error.message), { name: f.error.name, end: f.error.end, noEnd: f.error.noEnd, progress });
+        throw lagError(again, f.error.lags);
       }
       if (!this.pendingHead) {
         const reader = this.blocks1;
@@ -238,19 +261,23 @@ export class Chain {
             // The failure of a node since left is not this read's: the loop tries the new one.
             if (left()) return;
             // blocks1 holds nothing the light client reaches yet: how far it has got.
-            if (e?.name === 'Missing' && (e.end || e.noEnd)) e.progress = await this.#progress(reader, lc.state.blockNumber, e.end).catch(() => null);
+            // A check that fails falls back to the last one of this reader and block, if any.
+            const F = lc.state.blockNumber;
+            const last = () => (this.progress?.reader === reader && this.progress.target === F ? this.progress.out : null);
+            if (e?.name === 'Missing' && (e.end || e.noEnd)) e.progress = await this.#progress(reader, F, e.end).catch(e.end ? () => null : last);
             // Not searched again for a while: a read answers with a fresh progress check
             // only (the page asks every minute). For the rest of the epoch, or until progress
             // shows it caught up, when blocks1 has not got there yet: its end record waits for
             // the light client (`end`), or there is no end record (`noEnd`, the last thing the
-            // search reads) and the progress shows blocks1 below the light client, or could not
-            // be checked (the next reads check it again). Any other
-            // miss (a period record, a proofs chunk, the origin, the summaries) is a read that
-            // failed for a dataset that is there: kept for a minute.
+            // search reads) and the progress shows blocks1 below the light client (`lags`,
+            // `lagError`) or could not be checked (the next reads check it again; no lag until
+            // one shows it). Any other miss (a period record, a proofs chunk, the origin, the
+            // summaries) is a read that failed for a dataset that is there: kept for a minute.
             // (55 s: under the page's minute tick, so that tick searches again.)
             if (e?.name === 'Missing') {
-              const lags = e.end || (e.noEnd && lc.state.blockNumber !== null && (!e.progress || e.progress.published !== e.progress.target));
-              this.failed = { reader, epoch: lc.epoch, until: lags ? Infinity : this.now() + 55, error: e };
+              lagError(e);
+              const wait = e.end || e.lags || (e.noEnd && lc.state.blockNumber !== null && !e.progress);
+              this.failed = { reader, epoch: lc.epoch, until: wait ? Infinity : this.now() + 55, error: e };
             }
             throw e;
           }
@@ -355,24 +382,50 @@ export class Chain {
    * The home page's head (docs/explorer-live.md, *Head blocks*): the newest optimistic
    * update the light client verifies (signed by the sync committee, not final), and up to
    * `count` blocks from it down by parent hash, stopping above the newest finalized block
-   * shown. `{top: {slot, blockNumber, participants}, headers, reaches}`; `top` null when no
-   * head is within reach; null when the release names no head publisher.
+   * shown. `{top: {slot, blockNumber, participants}, headers, reaches, finalized}`; `top`
+   * null when no head is within reach; null when the release names no head publisher.
+   * `finalized` is that finalized block's number, or null while blocks1 lags the light
+   * client (no finalized block of it to stop at: the walk takes `count` blocks).
    */
   async headBlocks(count = 10) {
     const reader = this.headReader;
     if (!reader) return null;
-    return this.#use(async ({ head: b }) => {
-      const top = await this.#optimistic();
-      if (!top) return { top: null, headers: [], reaches: false };
-      const { headers, reaches } = await reader.tips(top, count, { number: b.trusted.number, hash: b.trusted.hash });
-      this.tipWalk = { reader, top, at: this.now(), headers };
-      return {
-        top: this.#topOut(top),
-        headers: headers.map((h) => this.#headerOut(h)),
-        reaches,
-        finalized: b.trusted.number,
-      };
-    });
+    // A lag held for this epoch (`failed`): the head needs no fresh upload check (the page's
+    // minute tick, `recent`, makes those and clears the failure once blocks1 is there).
+    const held = this.failed;
+    if (held && held.reader === this.blocks1 && held.error.lags && held.epoch === this.trust.epoch && this.now() < held.until && !this.pendingHead) {
+      return this.#headOnly(reader, count);
+    }
+    try {
+      return await this.#use(async ({ head: b }) => {
+        const top = await this.#optimistic();
+        if (!top) return { top: null, headers: [], reaches: false, finalized: b.trusted.number };
+        const { headers, reaches } = await reader.tips(top, count, { number: b.trusted.number, hash: b.trusted.hash });
+        this.tipWalk = { reader, top, at: this.now(), headers };
+        return {
+          top: this.#topOut(top),
+          headers: headers.map((h) => this.#headerOut(h)),
+          reaches,
+          finalized: b.trusted.number,
+        };
+      });
+    } catch (e) {
+      // blocks1 lags the light client (`#held` finds no finalized block of it to stop at,
+      // `lags`): the head is shown all the same, walked down by parent hash from the
+      // optimistic update, with `finalized` null. Any other failure stays one.
+      if (e?.name !== 'Missing' || !e.lags) throw e;
+      return this.#headOnly(reader, count);
+    }
+  }
+
+  // The head with no finalized block of blocks1 to stop at (blocks1 lags): walked down by
+  // parent hash from the optimistic update, `finalized` null.
+  async #headOnly(reader, count) {
+    const top = await this.#optimistic();
+    if (!top) return { top: null, headers: [], reaches: false, finalized: null };
+    const { headers } = await reader.tips(top, count, null);
+    this.tipWalk = { reader, top, at: this.now(), headers };
+    return { top: this.#topOut(top), headers: headers.map((h) => this.#headerOut(h)), reaches: false, finalized: null };
   }
 
   // The newest optimistic update the synced light client verifies, or null (none within
@@ -387,6 +440,28 @@ export class Chain {
       // if no record verified: read once more with the new one.
       if (top || i > 0 || this.trust.synced?.client === client) return top;
     }
+  }
+
+  // The window's first block while blocks1 lags (`e`): its origin may not be there either
+  // (nothing published) or not be read: then the upload check's, else null. It only sets the
+  // page's "previous" link and judges a link's block, so the page is not lost over it; a
+  // chain disposed meanwhile is.
+  async #lagFirst(e) {
+    const first = await this.#firstBlock().catch(() => e.progress?.firstBlock ?? null);
+    if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
+    return first;
+  }
+
+  // `e` is blocks1's lag behind the light client (`lags`) and block `n` lies above what it
+  // has published: a block only the head can show yet.
+  #lagsBelow(e, n) {
+    if (e?.name !== 'Missing' || !e.lags) return false;
+    // No progress (a lag kept from an earlier verdict while the check fails): any block may
+    // be one only the head shows, as on the home page, whose rows link here. The head is
+    // tried; where it does not reach, the lag stays the reason.
+    if (!e.progress) return true;
+    const published = e.progress.published;
+    return published === null || (typeof published === 'number' && n > published);
   }
 
   // The newest head block of a walk of the last few minutes, or null. Looser than the 15 s
@@ -522,11 +597,22 @@ export class Chain {
     try {
       b = await this.#block(n);
     } catch (e) {
-      // Above the newest finalized block: from the head, if one is within reach.
-      if (e?.name !== 'OutOfWindow' || !this.headReader || !(this.head?.trusted.number < n)) throw e;
-      const t = await this.#headBlock(n);
+      // Above the newest finalized block: from the head, if one is within reach. So too while
+      // blocks1 lags the light client (`lags`, no finalized block of it): the home page
+      // links the head blocks it shows then.
+      const above = e?.name === 'OutOfWindow' && this.head?.trusted.number < n;
+      const lagging = this.#lagsBelow(e, n);
+      if (!this.headReader || !(above || lagging)) throw e;
+      // While blocks1 lags, a head that does not reach `n`, or cannot be read, leaves the lag
+      // as the reason.
+      const t = await this.#headBlock(n).catch((err) => (lagging && err?.name !== 'Replaced' ? null : Promise.reject(err)));
+      // A chain disposed meanwhile fails the head's reads in any way: said as `Replaced`.
+      if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
       if (!t) throw e;
-      b = { ...t, firstBlock: await this.#firstBlock() };
+      // While blocks1 lags, its origin may not be there either (nothing published): the
+      // upload check's first block, else none (the page then offers "previous").
+      const firstBlock = lagging ? await this.#lagFirst(e) : await this.#firstBlock();
+      b = { ...t, firstBlock };
     }
     const { header, body, receipts, firstBlock } = b;
     return {
@@ -562,7 +648,8 @@ export class Chain {
    * must hash to `hash`. A hint shown wrong (another transaction there, no such position,
    * a block below the window, or past an ended window) is noted and the hash is looked up
    * through tx1. A block above the trusted one of a window still open is not verified yet:
-   * looked up through tx1, and `NotYet` (to retry) if tx1 does not find it either. Any
+   * looked up through tx1, and `NotYet` (to retry) if tx1 does not find it either; while
+   * blocks1 lags the light client (`Missing` with `lags`), that lag is thrown instead. Any
    * other failure (`Missing`: the node did not return a record) is thrown, to retry.
    */
   async tx(hash, hint) {
@@ -575,14 +662,22 @@ export class Chain {
         if (tx && tx.hash === hash) return { tx: this.#txOut(tx, receipts[hint.index]), header: this.#headerOut(header), hintWrong };
         hintWrong = true;
       } catch (e) {
-        if (e?.name !== 'OutOfWindow') throw e;
+        const lagging = this.#lagsBelow(e, hint.block);
+        if (e?.name !== 'OutOfWindow' && !lagging) throw e;
         // A head block (not final): the transaction at the position, checked against it.
-        const t = this.headReader && this.head?.trusted.number < hint.block ? await this.#headBlock(hint.block).catch((err) => (err?.name === 'BelowHead' ? null : Promise.reject(err))) : null;
+        // While blocks1 lags, a head that cannot show the block leaves the lag as the reason.
+        const t = this.headReader && (lagging || this.head?.trusted.number < hint.block) ? await this.#headBlock(hint.block).catch((err) => ((lagging && err?.name !== 'Replaced') || err?.name === 'BelowHead' ? null : Promise.reject(err))) : null;
+        if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
         const tx = t?.body.transactions[hint.index];
         if (tx && tx.hash === hash) return { tx: this.#txOut(tx, t.receipts[hint.index]), header: this.#headerOut(t.header), hintWrong, unfinal: t.top };
-        const firstBlock = await this.#firstBlock();
-        if (hint.block < firstBlock || this.head?.ended) hintWrong = true;
-        else notYet = Object.assign(new Error(`Block ${hint.block} is newer than the newest block verified yet: try again in a few minutes`), { name: 'NotYet' });
+        const firstBlock = lagging ? await this.#lagFirst(e) : await this.#firstBlock();
+        if ((firstBlock !== null && hint.block < firstBlock) || this.head?.ended) hintWrong = true;
+        // While blocks1 lags the hint is not called newer than what is verified: the lag is
+        // the reason (without tx1 at once; with it, if its lookup does not find the hash).
+        else if (lagging) {
+          if (!this.tx1) throw e;
+          notYet = e;
+        } else notYet = Object.assign(new Error(`Block ${hint.block} is newer than the newest block verified yet: try again in a few minutes`), { name: 'NotYet' });
       }
     }
     if (!this.tx1) {
