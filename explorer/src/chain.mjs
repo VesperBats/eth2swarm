@@ -606,6 +606,8 @@ export class Chain {
       // While blocks1 lags, a head that does not reach `n`, or cannot be read, leaves the lag
       // as the reason.
       const t = await this.#headBlock(n).catch((err) => (lagging && err?.name !== 'Replaced' ? null : Promise.reject(err)));
+      // A chain disposed meanwhile fails the head's reads in any way: said as `Replaced`.
+      if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
       if (!t) throw e;
       // While blocks1 lags, its origin may not be there either (nothing published): the
       // upload check's first block, else none (the page then offers "previous").
@@ -646,7 +648,8 @@ export class Chain {
    * must hash to `hash`. A hint shown wrong (another transaction there, no such position,
    * a block below the window, or past an ended window) is noted and the hash is looked up
    * through tx1. A block above the trusted one of a window still open is not verified yet:
-   * looked up through tx1, and `NotYet` (to retry) if tx1 does not find it either. Any
+   * looked up through tx1, and `NotYet` (to retry) if tx1 does not find it either; while
+   * blocks1 lags the light client (`Missing` with `lags`), that lag is thrown instead. Any
    * other failure (`Missing`: the node did not return a record) is thrown, to retry.
    */
   async tx(hash, hint) {
@@ -664,6 +667,7 @@ export class Chain {
         // A head block (not final): the transaction at the position, checked against it.
         // While blocks1 lags, a head that cannot show the block leaves the lag as the reason.
         const t = this.headReader && (lagging || this.head?.trusted.number < hint.block) ? await this.#headBlock(hint.block).catch((err) => ((lagging && err?.name !== 'Replaced') || err?.name === 'BelowHead' ? null : Promise.reject(err))) : null;
+        if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
         const tx = t?.body.transactions[hint.index];
         if (tx && tx.hash === hash) return { tx: this.#txOut(tx, t.receipts[hint.index]), header: this.#headerOut(t.header), hintWrong, unfinal: t.top };
         const firstBlock = lagging ? await this.#lagFirst(e) : await this.#firstBlock();
