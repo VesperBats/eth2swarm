@@ -232,6 +232,11 @@ last interval published), so a crash re-uploads the saved record, never a second
 
 ## Sources
 
+On Swarm mainnet since 2026-12-12: zbox's Gnosis geth (`:8562`, which serves `eth_getProof`
+at its head and the `debug` namespace's `debug_getRawHeader`) and Nimbus (`:5053`), after the
+nuc's Gnosis Erigon was shut down for good (docs/mainnet-run.md, `e2s-gnosis-lc1`). What
+follows is the first setup, which the quirks below are about.
+
 The owner's own nodes, no public RPC:
 
 - **Execution:** the nuc's Gnosis Erigon (`127.0.0.1:8665`), with `eth_getProof` and
