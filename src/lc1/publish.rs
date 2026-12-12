@@ -102,6 +102,8 @@ pub struct Publisher {
     /// The head proofs postage records are made from, and their interval in epochs
     /// ([`Self::with_postage`]).
     postage: Option<(HeadProofs, u64)>,
+    /// The batches the last interval's postage record proves (its fill record's).
+    interval_batches: Option<std::sync::Arc<super::list::Snapshot>>,
     /// A short-lived postage record every epoch besides the interval's
     /// ([`Self::with_fast_postage`]).
     fast: bool,
@@ -129,6 +131,7 @@ impl Publisher {
             stall: None,
             summaries: true,
             postage: None,
+            interval_batches: None,
             fast: false,
         })
     }
@@ -144,6 +147,7 @@ impl Publisher {
             stall: None,
             summaries: true,
             postage: None,
+            interval_batches: None,
             fast: false,
         })
     }
@@ -188,6 +192,11 @@ impl Publisher {
         spec.period_of(now.saturating_sub(spec.slots_per_epoch))
     }
 
+    /// The batches the last interval's postage record proves, for its fill record.
+    pub fn interval_batches(&self) -> Option<std::sync::Arc<super::list::Snapshot>> {
+        self.interval_batches.clone()
+    }
+
     /// Whether period updates due at `now` are still to be published (a backfill).
     pub fn behind(&self, now: u64) -> bool {
         self.state.next_update < self.due_period(now)
@@ -204,6 +213,7 @@ impl Publisher {
         let spec = self.spec().clone();
         self.verifier = Verifier::restore(&spec, &store)?;
         self.state = state;
+        self.interval_batches = None; // the record it went with is not stored
         Ok(())
     }
 
@@ -411,7 +421,7 @@ impl Publisher {
             return Ok(Vec::new());
         };
         let object = head.object(proofs.contract, update)?;
-        let batches = proofs.batches.clone();
+        let batches = head.batches.proven.clone();
         let encoded = object.encode()?;
         let mut out = Vec::new();
         // Each checked as a reader will: against the store, for its key and this clock.
@@ -439,10 +449,23 @@ impl Publisher {
                 Publication::new(&spec, Kind::Postage, key, f.attested_slot, &encoded)?;
             record.short = short;
             out.push(record);
+            // The interval's batch list, under its key: what this record proves, as the
+            // operator named it (docs/lc1-postage.md, *Batch lists*). Written ahead with
+            // it, so once, like it.
+            if !short && let Some(list) = &head.batches.listed {
+                out.push(Publication::new(
+                    &spec,
+                    Kind::Batches,
+                    key,
+                    f.attested_slot,
+                    &list.encode()?,
+                )?);
+            }
         }
         // Only once the records exist: a failure leaves them to a later epoch.
         if interval_due {
             self.state.last_postage = Some(h);
+            self.interval_batches = Some(head.batches.clone());
         }
         if fast_due {
             self.state.last_fast = Some(e);

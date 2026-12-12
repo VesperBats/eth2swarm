@@ -10,7 +10,7 @@
 // `{type: 'freedom', …}` (freedom.mjs).
 
 import { load } from '../wasm/e2s.mjs';
-import { clock, checkSummaries, head, postage, fill, readObject, KIND, Missing } from '../wasm/lc1.mjs';
+import { clock, checkSummaries, head, postage, fill, batchList, readObject, KIND, Missing } from '../wasm/lc1.mjs';
 import { absent, absentStatus } from './release.mjs';
 import { readSoc } from '../wasm/swarm.mjs';
 import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
@@ -362,12 +362,14 @@ const ops = {
   },
 
   /**
-   * The release's batches as the newest postage record proves them (docs/lc1-postage.md):
-   * a light client of Gnosis Chain (chain 100) synced from the release's `funding.proof`
-   * anchor, kept for the worker's life, then lc1.mjs's `postage`. Throws when the release
-   * names none, or no record within reach verifies.
+   * The batches `ids` (hex; default the release's) as the newest postage record proves
+   * them (docs/lc1-postage.md): a light client of Gnosis Chain (chain 100) synced from the
+   * release's `funding.proof` anchor, kept for the worker's life, then lc1.mjs's `postage`.
+   * `listed`: the ids come from the publisher's batch-list record, which the record of its
+   * interval proves, so a newer record that does not prove them is passed over. Throws when
+   * the release names no proofs, or no record within reach verifies.
    */
-  async postage() {
+  async postage({ ids = null, listed = false } = {}) {
     ready();
     const funding = state.config.funding;
     const p = funding?.proof;
@@ -385,7 +387,9 @@ const ops = {
       if (e?.name !== 'Stale') throw e;
       throw Object.assign(new Error(`this release's Gnosis anchor is older than the demo's two months (${e.message}): a newer release of the explorer is needed`), { name: 'Stale' });
     }
-    const r = await postage(state.e2s, state.source, g.synced, { chainId: GNOSIS, owner: p.owner, now, batches: funding.batches.map((b) => b.id), interval: p.interval, fast: p.fast });
+    if (ids !== null && !(Array.isArray(ids) && ids.length && ids.every((id) => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id)))) throw new Error('not a list of batch IDs');
+    const batches = ids ?? funding.batches.map((b) => b.id);
+    const r = await postage(state.e2s, state.source, g.synced, { chainId: GNOSIS, owner: p.owner, now, batches, interval: p.interval, fast: p.fast, strict: !listed });
     if (!r) throw new Error('no postage record of the last hours verifies: the Gnosis publisher is behind');
     return r;
   },
@@ -401,6 +405,19 @@ const ops = {
     const p = state.config.funding?.proof;
     if (!p) throw new Error('this release publishes no postage proofs');
     return fill(state.e2s, state.source, { chainId: GNOSIS, owner: p.owner, now: Date.now() / 1000, interval: p.interval });
+  },
+
+  /**
+   * The publisher's current batch list (docs/lc1-postage.md, *Batch lists*): its newest
+   * batch-list record, `{interval, batches: [{id, label, rolling}]}`, signed, not proven;
+   * `null` when none is within reach (a publisher that writes none). Needs no light client:
+   * only the SOC's owner is checked.
+   */
+  async batches() {
+    ready();
+    const p = state.config.funding?.proof;
+    if (!p) throw new Error('this release publishes no postage proofs');
+    return batchList(state.e2s, state.source, { chainId: GNOSIS, owner: p.owner, now: Date.now() / 1000, interval: p.interval });
   },
 
   /** The chain's clock now: `{slot, epoch, period}`. */

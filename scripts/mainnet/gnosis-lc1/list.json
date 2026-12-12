@@ -1,0 +1,10 @@
+{"batches": [
+  {"dataset": "webapp", "file": "../eth2swarm-mainnet/batch-webapp"},
+  {"dataset": "lc1", "file": "../eth2swarm-mainnet/batch-lc1"},
+  {"dataset": "blocks1", "file": "../eth2swarm-mainnet/batch-blocks1"},
+  {"dataset": "tx1", "file": "../eth2swarm-mainnet/batch-tx1"},
+  {"dataset": "addr1", "file": "../eth2swarm-mainnet/batch-addr1"},
+  {"dataset": "head", "file": "../eth2swarm-mainnet/batch-head"},
+  {"dataset": "state1 nibble 0", "file": "../eth2swarm-mainnet/batch-state1"},
+  {"dataset": "lc1 Gnosis", "file": "batch-lc1"}
+]}

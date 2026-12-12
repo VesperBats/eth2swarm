@@ -43,6 +43,15 @@ verified.
   release, read from Swarm's postage records as soon as the settings open, and verified
   (docs/lc1-postage.md). Otherwise, or for newer figures, read only once the visitor chose
   an RPC: their own (Myotis on localhost, any https RPC) or the release's public ones.
+- **The current batches** (2026-12-12, the owner's request): with `funding.proof`, the
+  table shows the publisher's batch-list record (docs/lc1-postage.md, *Batch lists*), which
+  the Gnosis writer renews every hour from a list file it re-reads, so a new or replaced
+  batch shows without a release; the release's `funding.batches` is the fallback, and the
+  page says which list it shows. The list is signed, not proven; the balances stay proven.
+  A rolling batch (marked in the list) is shown with "rolling, renewed by the publisher" and
+  offers no top-up. The list picks the top-up targets, so its key, `funding.proof.owner`, is
+  assumed to be one of the release's own `owners` (it is on mainnet); when it is not, the
+  page names that key.
 - **Fill** (2026-12-10, the owner's request): per batch its fullest bucket, "49 of 64",
   flagged nearly full from 70 % of that bucket (where the operator's scripts warn) and full
   where this project's streaming publishers (`follow`, `head`) stop stamping at the default
@@ -104,7 +113,10 @@ open.
 Also by the owner, 2026-12-08 (plan, decision 8): the batch list stays in the release's
 config for now, with no funding feed; a new or replaced batch needs a release (today an
 update of the webapp's feed, `docs/mainnet-run.md`). To be revisited if that causes
-trouble.
+trouble. Revisited on 2026-12-12, when it did (the page offered a top-up of a replaced
+batch): the owner asked for the list to follow batch changes, rolling batches included;
+built as a signed batch-list record beside the hourly postage proofs (*Built*, *The
+current batches*).
 
 Open from the design doc:
 
@@ -118,10 +130,6 @@ Open from the design doc:
 
 ## Steps still to come
 
-- A signed funding record on a feed (`eth2swarm-funding`), written from the nuc's batch
-  records, so the list follows batches without a release: not now (owner, 2026-12-08),
-  only if releasing for each batch change causes trouble. (The postage records of PR 121
-  already spare the visitor an RPC; the list of batches still comes with the release.)
 - A banner above the search box ("Data funded until …"), once the read is decided for it.
 - Donations spread over several batches (the one that runs out first, first).
 - The BZZ price in USD from Uniswap v3 on Ethereum (never CoinGecko), later proven against

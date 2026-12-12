@@ -15,6 +15,7 @@ use alloy::primitives::{Address, B256};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use super::list;
 use super::postage::HeadProofs;
 use super::publish::{self, Publisher};
 use super::record::{Kind, identifier};
@@ -53,6 +54,10 @@ pub struct Options {
     /// `--lc1-postage`: the postage batches whose PostageStamp slots a postage record
     /// proves, from --rpc's head proofs. Empty: no postage records.
     pub postage: Vec<B256>,
+    /// `--lc1-postage-list`: a file naming the batches to prove and list, read again while
+    /// the publisher runs (docs/lc1-postage.md, *Batch lists*); `postage` batches it does not
+    /// name are proven besides, not listed.
+    pub postage_list: Option<std::path::PathBuf>,
     /// `--lc1-postage-interval`: epochs between postage records; `None`, an hour.
     pub postage_interval: Option<u64>,
     /// `--lc1-postage-every-epoch`: also a short-lived postage record every epoch, on
@@ -76,8 +81,11 @@ pub struct Lc1 {
     /// The last call's step published nothing and was held up ([`Publisher::stalled`]);
     /// `None` after a call that did not step.
     stall: Option<String>,
-    /// The Bee node fill records are read from, and their batches (`--lc1-postage-fill`).
-    fill: Option<(Bee, Vec<B256>)>,
+    /// The Bee node fill records are read from (`--lc1-postage-fill`), for the batches
+    /// the postage records prove.
+    fill: Option<Bee>,
+    /// The head proofs' batches, and the list file they follow (`--lc1-postage-list`).
+    postage: Option<(HeadProofs, Option<list::Source>)>,
 }
 
 impl Lc1 {
@@ -102,7 +110,12 @@ impl Lc1 {
             spec.chain_id,
             o.chain_id
         );
-        let postage = if options.postage.is_empty() {
+        let list = options
+            .postage_list
+            .clone()
+            .map(|path| list::Source::open(path, options.postage.clone()))
+            .transpose()?;
+        let postage = if options.postage.is_empty() && list.is_none() {
             None
         } else {
             ensure!(
@@ -112,8 +125,15 @@ impl Lc1 {
                 o.chain_id
             );
             Some(
-                HeadProofs::start(o.provider.clone(), POSTAGE_STAMP, options.postage.clone())
-                    .await?,
+                HeadProofs::start(
+                    o.provider.clone(),
+                    POSTAGE_STAMP,
+                    list.as_ref().map_or_else(
+                        || std::sync::Arc::new(list::Snapshot::fixed(options.postage.clone())),
+                        list::Source::current,
+                    ),
+                )
+                .await?,
             )
         };
         let interval = options.postage_interval.unwrap_or(spec.postage_interval());
@@ -125,10 +145,11 @@ impl Lc1 {
             let bee = o
                 .bee
                 .context("--lc1-postage-fill reads the batches' fill from --bee, not --out")?;
-            Some((bee.clone(), options.postage.clone()))
+            Some(bee.clone())
         } else {
             None
         };
+        let held = postage.clone().map(|p| (p, list));
         let configure = |p: Publisher, summaries: bool| {
             let p = if summaries { p } else { p.without_summaries() };
             match postage.clone() {
@@ -161,6 +182,7 @@ impl Lc1 {
                     backfilling: false,
                     stall: None,
                     fill,
+                    postage: held,
                 })
             }
             Some(v) => {
@@ -194,6 +216,7 @@ impl Lc1 {
                     backfilling: false,
                     stall: None,
                     fill,
+                    postage: held,
                 })
             }
         }
@@ -214,6 +237,13 @@ impl Lc1 {
             return Ok(Vec::new());
         }
         self.last_step = Some(slot);
+        // A changed batch list goes to the head proofs: the records of heads proven from now
+        // on prove and list it.
+        if let Some((proofs, Some(list))) = &mut self.postage
+            && let Some(batches) = list.refresh()
+        {
+            proofs.set_batches(batches);
+        }
         let before = self.publisher.state().clone();
         let mut publications = self.publisher.step(slot).await?;
         self.stall = self.publisher.stalled().map(str::to_owned);
@@ -221,12 +251,14 @@ impl Lc1 {
         // ahead with it, so once, like it. A step has at most one (one finality epoch a
         // step, `Publisher::postage_of`). One that cannot be read now (within `FILL_WAIT`)
         // is skipped, not retried: the next interval's comes an interval later.
-        if let Some((bee, batches)) = &self.fill
+        if let Some(bee) = &self.fill
+            && let Some(snapshot) = self.publisher.interval_batches()
             && let Some(h) = publications
                 .iter()
                 .find(|p| p.kind == Kind::Postage && !p.short)
                 .map(|p| p.key)
         {
+            let batches = &snapshot.proven;
             match fill_publication(self.publisher.spec(), bee, batches, h, slot, FILL_WAIT).await {
                 Ok(p) => publications.push(p),
                 Err(e) => tracing::warn!("lc1: no fill record for postage:{h}: {e:#}"),
@@ -314,7 +346,7 @@ async fn fill_record(bee: &Bee, batches: &[B256]) -> Result<Fill> {
     }
     ensure!(
         !out.is_empty(),
-        "the Bee node lists none of the --lc1-postage batches (is --bee the node that owns them?)"
+        "the Bee node lists none of the proven batches (--lc1-postage, --lc1-postage-list; is --bee the node that owns them?)"
     );
     Ok(Fill {
         at: now,

@@ -128,6 +128,16 @@ test('a batch the record does not prove is thrown, not stepped back over', async
   s.client.drop();
 });
 
+test('not strict (a batch list), a record that does not prove a batch is passed over; with none older, thrown', async () => {
+  const src = source();
+  const s = await synced(src);
+  const other = `0x${'07'.repeat(32)}`;
+  await assert.rejects(postage(e2s, src, s, { chainId: 100, owner, now, batches: [...batches, other], strict: false }), /prove/);
+  // The batches it does prove: read as when strict.
+  assert.ok(await postage(e2s, src, s, { chainId: 100, owner, now, batches, strict: false }));
+  s.client.drop();
+});
+
 test('the interval the release names is used: another one finds no record', async () => {
   const src = source();
   const s = await synced(src);

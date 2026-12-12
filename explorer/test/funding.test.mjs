@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { fillStatus, publisherReserve, parseFunding, parseBzz, walletRow, provenFunding, readFunding, fundingRows, fundingDue, worstBlocks, topUpHint, READ_AGAIN, NO_BLOCK, UNKNOWN, bzz, POSTAGE, GNOSIS_RPC, FRESH_MS } from '../src/funding.mjs';
+import { fillStatus, currentBatches, publisherReserve, parseFunding, parseBzz, walletRow, provenFunding, readFunding, fundingRows, fundingDue, worstBlocks, topUpHint, READ_AGAIN, NO_BLOCK, UNKNOWN, bzz, POSTAGE, GNOSIS_RPC, FRESH_MS } from '../src/funding.mjs';
 import { parseConfig } from '../src/config.mjs';
 import { readdirSync, readFileSync } from 'node:fs';
 
@@ -130,6 +130,9 @@ test('a batch run out but not yet deleted is expired; a short or oversized answe
   const read = await readFunding(funding, { fetchFn: fakeRpc({ price: 10n, batches }).fetchFn });
   assert.deepEqual(read.batches.map((b) => [b.exists, b.remaining]), [[true, 1000n], [true, 0n]]);
   assert.deepEqual(fundingRows(read).rows.map((r) => r.status), ['expired', 'critical']);
+  // A rolling batch with days left is neither low nor critical; one run out is expired.
+  const rolling = { ...read, batches: read.batches.map((b) => ({ ...b, rolling: true })) };
+  assert.deepEqual(fundingRows(rolling).rows.map((r) => r.status), ['expired', 'rolling']);
   const short = fakeRpc({ price: 10n, batches, short: true });
   await assert.rejects(readFunding(funding, { fetchFn: short.fetchFn }), /ABI result/);
   assert.ok(GNOSIS_RPC.every((u) => short.calls.includes(u)), 'both RPCs were asked');
@@ -311,4 +314,19 @@ test('a batch is full where the streaming publishers stop by default, nearly ful
   assert.equal(fillStatus({ utilization: 89, capacity: 128 }), 'room');
   assert.equal(fillStatus({ utilization: 90, capacity: 128 }), 'nearly');
   assert.equal(fillStatus({ utilization: 113, capacity: 128 }), 'full');
+});
+
+test("the table shows the publisher's current list, else the release's", () => {
+  const funding = parseFunding({ batches: [{ dataset: 'head', batch: ID('a') }] });
+  assert.deepEqual(currentBatches(funding, null), [{ dataset: 'head', id: ID('a'), rolling: false }]);
+  assert.deepEqual(currentBatches(funding, { interval: 45, batches: [] }), [{ dataset: 'head', id: ID('a'), rolling: false }]);
+  const list = { interval: 45, batches: [{ id: ID('b'), label: 'head', rolling: false }, { id: ID('c'), label: 'lc1 per epoch', rolling: true }] };
+  assert.deepEqual(currentBatches(funding, list), [{ dataset: 'head', id: ID('b'), rolling: false }, { dataset: 'lc1 per epoch', id: ID('c'), rolling: true }]);
+  // The rows keep `rolling`, so the table offers no top-up for it.
+  const answer = {
+    interval: 45, blockNumber: 1, timestamp: 1_765_240_000, lastPrice: '212488',
+    batches: [ID('b'), ID('c')].map((id) => ({ id: '0x' + id, owner: '0x' + '12'.repeat(20), depth: 20, immutable: true, remaining: '43853397473' })),
+  };
+  const { rows } = fundingRows(provenFunding(answer, { ...funding, batches: currentBatches(funding, list) }));
+  assert.deepEqual(rows.map((r) => [r.dataset, r.rolling]), [['head', false], ['lc1 per epoch', true]]);
 });
