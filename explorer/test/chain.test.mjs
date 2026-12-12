@@ -316,7 +316,7 @@ test('while blocks1 does not reach the light client: how far it has got, and whe
   const first = await c.recent(3).catch((e) => e);
   assert.equal(first.name, 'Missing');
   assert.deepEqual({ ...first.progress }, { published: 60, timestamp: 1060, target: 100, firstBlock: 50, perMinute: null, etaSeconds: null, stalledSince: null });
-  assert.match(first.message, /no block of the light client's current sync committee period yet/, 'a lag, not "end is not there"');
+  assert.match(first.message, /holds no block the light client can verify yet/, 'a lag, not "end is not there"');
   now += 60;
   n = 70;
   const second = await c.recent(3).catch((e) => e);
@@ -696,12 +696,16 @@ test('head blocks: shown while blocks1 lags the light client, with no finalized 
   assert.equal(out.finalized, null, 'no finalized blocks1 block');
   assert.equal(out.reaches, false);
   assert.deepEqual(log.find((x) => x[0] === 'tips'), ['tips', 103, 5, null], 'walked without a block to stop at');
+  // Refreshed while the lag is held: no upload check of its own.
+  const checks = log.filter((x) => x[0] === 'published').length;
+  await c.headBlocks(5);
+  assert.equal(log.filter((x) => x[0] === 'published').length, checks, 'the head refresh makes no upload check');
   // Its rows have pages: from the head, marked not final.
   const b = await c.block(102);
   assert.equal(b.header.number, 102);
   assert.equal(b.unfinal.blockNumber, 103);
   // A block blocks1 has published: the lag is the reason, not the head.
-  await assert.rejects(c.block(55), /current sync committee period/);
+  await assert.rejects(c.block(55), /holds no block the light client can verify yet/);
   // A transaction of a head row, from its link (block and position).
   const tx = await c.tx(txHash(102, 1), { block: 102, index: 1 });
   assert.equal(tx.tx.hash, txHash(102, 1));
@@ -738,7 +742,7 @@ test('blocks1 lag: a later upload check that fails in the same epoch keeps the l
   n = null;
   const e = await c.recent(3).catch((x) => x);
   assert.equal(e.lags, true, 'the earlier verdict, not "no lag"');
-  assert.match(e.message, /current sync committee period/);
+  assert.match(e.message, /holds no block the light client can verify yet/);
   assert.equal((await c.headBlocks(5)).finalized, null, 'the head still shown');
 });
 

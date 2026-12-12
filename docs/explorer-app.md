@@ -265,6 +265,15 @@ checks in between read only header records (checks less than 20 s apart share on
 the check shows it at the light client's block, or after a miss it does not explain, the
 head is searched again within a minute. When the end record is there but the light client
 has not finalized past its period, the page says when it will: about two epochs into the
-next period (the clock and the period the end record names). Each record read is the
+next period (the clock and the period the end record names). While blocks1 lags this way (no end
+record, and the check shows it below the light client's block), the page says "blocks1 holds
+no block the light client can verify yet: none of the light client's current sync committee
+period, and no end record": the head search reads finality records of the light client's
+current period only, so a blocks1 that stopped in an earlier period verifies again once it
+gets into this one (or once its end record is there). The head section is shown above that
+all the same, walked down by parent hash from the signed head with no finalized block to
+link to, and its block and transaction pages work for blocks above what blocks1 has
+published; its 12 s refresh makes no upload check of its own (2026-12-12, after the nuc's
+Erigon fell a period behind). Each record read is the
 owner's SOC for the block asked for, but its header is not checked against the chain, so
 the page labels it as a guess.

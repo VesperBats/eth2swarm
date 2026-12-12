@@ -26,15 +26,15 @@ export class NoDataset extends Error {
 // reads finality records of the light client's current sync committee period only, so a
 // blocks1 that stopped in an earlier period verifies nothing until it gets into this one.
 // Marked `lags` (the head is shown all the same, `headBlocks`) and said as that, not as the
-// missing end record (kept as `endMessage`). An unknown upload state (the check failed)
-// keeps what `before` said, the same failure's earlier verdict; with none, it is no lag.
-function lagError(e, before = false) {
+// missing end record (kept as `endMessage`). An unknown upload state (no check could be
+// made, nor an earlier one of the same reader and block used) is no lag.
+function lagError(e) {
   const p = e.progress;
-  const lags = Boolean(e.noEnd && (p ? p.published === null || p.published < p.target : before));
+  const lags = Boolean(e.noEnd && p && (p.published === null || p.published < p.target));
   e.endMessage ??= e.message;
   e.lags = lags;
   e.message = lags
-    ? 'blocks1 has published no block of the light client\'s current sync committee period yet, so none of its blocks can be verified until it gets there'
+    ? 'blocks1 holds no block the light client can verify yet: none of the light client\'s current sync committee period, and no end record'
     : e.endMessage;
   return e;
 }
@@ -236,10 +236,10 @@ export class Chain {
           this.failed = null; // caught up since: the head is searched again
           continue;
         }
-        // Lags or not by this check's progress (`lagError`); a check that failed keeps the
-        // earlier verdict.
+        // Lags or not by this check's progress (`lagError`; a check that failed falls back
+        // to the last one of this reader and block, `last`).
         const again = Object.assign(new Error(f.error.endMessage ?? f.error.message), { name: f.error.name, end: f.error.end, noEnd: f.error.noEnd, progress });
-        throw lagError(again, f.error.lags);
+        throw lagError(again);
       }
       if (!this.pendingHead) {
         const reader = this.blocks1;
@@ -388,6 +388,10 @@ export class Chain {
   async headBlocks(count = 10) {
     const reader = this.headReader;
     if (!reader) return null;
+    // A lag held for this epoch (`failed`): the head needs no fresh upload check (the page's
+    // minute tick, `recent`, makes those and clears the failure once blocks1 is there).
+    const held = this.failed;
+    if (held && held.reader === this.blocks1 && held.error.lags && this.now() < held.until) return this.#headOnly(reader, count);
     try {
       return await this.#use(async ({ head: b }) => {
         const top = await this.#optimistic();
@@ -406,12 +410,18 @@ export class Chain {
       // `lags`): the head is shown all the same, walked down by parent hash from the
       // optimistic update, with `finalized` null. Any other failure stays one.
       if (e?.name !== 'Missing' || !e.lags) throw e;
-      const top = await this.#optimistic();
-      if (!top) return { top: null, headers: [], reaches: false, finalized: null };
-      const { headers } = await reader.tips(top, count, null);
-      this.tipWalk = { reader, top, at: this.now(), headers };
-      return { top: this.#topOut(top), headers: headers.map((h) => this.#headerOut(h)), reaches: false, finalized: null };
+      return this.#headOnly(reader, count);
     }
+  }
+
+  // The head with no finalized block of blocks1 to stop at (blocks1 lags): walked down by
+  // parent hash from the optimistic update, `finalized` null.
+  async #headOnly(reader, count) {
+    const top = await this.#optimistic();
+    if (!top) return { top: null, headers: [], reaches: false, finalized: null };
+    const { headers } = await reader.tips(top, count, null);
+    this.tipWalk = { reader, top, at: this.now(), headers };
+    return { top: this.#topOut(top), headers: headers.map((h) => this.#headerOut(h)), reaches: false, finalized: null };
   }
 
   // The newest optimistic update the synced light client verifies, or null (none within
@@ -578,7 +588,10 @@ export class Chain {
       // While blocks1 lags, a head that does not reach `n` leaves the lag as the reason.
       const t = await this.#headBlock(n).catch((err) => (lagging && err?.name === 'BelowHead' ? null : Promise.reject(err)));
       if (!t) throw e;
-      b = { ...t, firstBlock: await this.#firstBlock() };
+      // While blocks1 lags, its origin may not be there either (nothing published): the
+      // upload check's first block, else none (the page then offers "previous").
+      const firstBlock = lagging ? await this.#firstBlock().catch(() => e.progress?.firstBlock ?? null) : await this.#firstBlock();
+      b = { ...t, firstBlock };
     }
     const { header, body, receipts, firstBlock } = b;
     return {
