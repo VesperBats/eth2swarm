@@ -249,7 +249,7 @@ export class Chain {
             // failed for a dataset that is there: kept for a minute.
             // (55 s: under the page's minute tick, so that tick searches again.)
             if (e?.name === 'Missing') {
-              const lags = e.end || (e.noEnd && lc.state.blockNumber !== null && (!e.progress || e.progress.published !== e.progress.target));
+              const lags = e.end || (e.noEnd && lc.state.blockNumber !== null && (!e.progress || e.progress.published === null || e.progress.published < e.progress.target));
               // No end record either, and blocks1 below the light client's block: it has
               // not ended, it lags (`lags` on the error: the head is shown all the same,
               // `headBlocks`). The search reads finality records of the light client's
@@ -258,9 +258,7 @@ export class Chain {
               // the missing end record, when the upload check shows it below.
               if (e.noEnd && lags) {
                 e.lags = true;
-                if (e.progress && e.progress.published !== null && e.progress.published < e.progress.target) {
-                  e.message = 'blocks1 has published no block of the light client\'s current sync committee period yet, so none of its blocks can be verified until it gets there';
-                }
+                e.message = 'blocks1 has published no block of the light client\'s current sync committee period yet, so none of its blocks can be verified until it gets there';
               }
               this.failed = { reader, epoch: lc.epoch, until: lags ? Infinity : this.now() + 55, error: e };
             }
@@ -415,6 +413,14 @@ export class Chain {
     }
   }
 
+  // `e` is blocks1's lag behind the light client (`lags`) and block `n` lies above what it
+  // has published: a block only the head can show yet.
+  #lagsBelow(e, n) {
+    if (e?.name !== 'Missing' || !e.lags) return false;
+    const published = e.progress?.published;
+    return published === null || published === undefined || n > published;
+  }
+
   // The newest head block of a walk of the last few minutes, or null. Looser than the 15 s
   // `#headBlock` reuses a walk for: this only says a block page has a `next`, and following
   // it reads the head again (a reorg since then: the page says what it finds).
@@ -552,9 +558,10 @@ export class Chain {
       // blocks1 lags the light client (`lags`, no finalized block of it): the home page
       // links the head blocks it shows then.
       const above = e?.name === 'OutOfWindow' && this.head?.trusted.number < n;
-      const lagging = e?.name === 'Missing' && e.lags;
+      const lagging = this.#lagsBelow(e, n);
       if (!this.headReader || !(above || lagging)) throw e;
-      const t = await this.#headBlock(n);
+      // While blocks1 lags, a head that does not reach `n` leaves the lag as the reason.
+      const t = await this.#headBlock(n).catch((err) => (lagging && err?.name === 'BelowHead' ? null : Promise.reject(err)));
       if (!t) throw e;
       b = { ...t, firstBlock: await this.#firstBlock() };
     }
@@ -605,9 +612,10 @@ export class Chain {
         if (tx && tx.hash === hash) return { tx: this.#txOut(tx, receipts[hint.index]), header: this.#headerOut(header), hintWrong };
         hintWrong = true;
       } catch (e) {
-        if (e?.name !== 'OutOfWindow') throw e;
+        const lagging = this.#lagsBelow(e, hint.block);
+        if (e?.name !== 'OutOfWindow' && !lagging) throw e;
         // A head block (not final): the transaction at the position, checked against it.
-        const t = this.headReader && this.head?.trusted.number < hint.block ? await this.#headBlock(hint.block).catch((err) => (err?.name === 'BelowHead' ? null : Promise.reject(err))) : null;
+        const t = this.headReader && (lagging || this.head?.trusted.number < hint.block) ? await this.#headBlock(hint.block).catch((err) => (err?.name === 'BelowHead' ? null : Promise.reject(err))) : null;
         const tx = t?.body.transactions[hint.index];
         if (tx && tx.hash === hash) return { tx: this.#txOut(tx, t.receipts[hint.index]), header: this.#headerOut(t.header), hintWrong, unfinal: t.top };
         const firstBlock = await this.#firstBlock();

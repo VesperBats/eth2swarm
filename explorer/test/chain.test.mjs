@@ -700,6 +700,8 @@ test('head blocks: shown while blocks1 lags the light client, with no finalized 
   const b = await c.block(102);
   assert.equal(b.header.number, 102);
   assert.equal(b.unfinal.blockNumber, 103);
+  // A block blocks1 has published: the lag is the reason, not the head.
+  await assert.rejects(c.block(55), /current sync committee period/);
   // A failure that is not blocks1's lag is still one.
   const r2 = readers({ plain: 1, published: () => 60 });
   r2.head = r.head;
