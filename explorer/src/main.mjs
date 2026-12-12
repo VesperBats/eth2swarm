@@ -715,8 +715,12 @@ function listLine() {
   const f = app.funding;
   if (!app.config.funding.proof) return null;
   if (f.list?.batches?.length) {
-    return h('p', { class: 'muted' }, h('strong', {}, 'Which batches: '),
+    // The list picks the top-up targets: said when its key publishes none of this release's data.
+    const owner = String(app.config.funding.proof.owner).toLowerCase();
+    const ours = Object.values(app.config.owners ?? {}).some((o) => typeof o === 'string' && o.toLowerCase() === owner);
+    return h('p', { class: ours ? 'muted' : 'warn' }, h('strong', {}, 'Which batches: '),
       'the publisher\'s current list, from a record on Swarm signed with its key and renewed every hour, so a new or replaced batch shows without a new release. ',
+      ours ? null : `That key (${owner}) publishes none of this release's data; this release trusts it for the list. `,
       'Signed, not proven: the publisher could leave a batch out or name another. The balances above are proven for every batch it names.');
   }
   return h('p', { class: 'muted' }, h('strong', {}, 'Which batches: '),

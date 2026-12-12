@@ -12,11 +12,13 @@
 //! ```
 //!
 //! An entry names a batch (`batch`), a file that holds a batch ID in hex (`file`, as the
-//! mainnet run's `batch-<index>`, which its scripts rewrite when they switch batches), or a
+//! mainnet run's `batch-<index>`, rewritten by hand when the run switches batches), or a
 //! rolling manager's ledger (`ledger`, docs/rolling-batches.md), whose current batch it
-//! stands for, marked rolling. A file or ledger that names no batch, or cannot be read,
-//! leaves its entry out (logged). `"rolling": true` marks a batch named by `batch` or `file`
-//! as rolling too. A relative path is taken from the list file's directory.
+//! stands for, marked rolling. On a first read, a file or ledger that names no batch, or
+//! cannot be read, leaves its entry out (logged); on a re-read one the list in use names
+//! keeps that list for [`HOLD`] re-reads first ([`Source::refresh`]). `"rolling": true` marks
+//! a batch named by `batch` or `file` as rolling too. A relative path is taken from the list
+//! file's directory.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

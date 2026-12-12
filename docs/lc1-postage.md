@@ -183,7 +183,9 @@ marked rolling. `"rolling": true` marks a `batch` or `file` entry as rolling. A 
 ledger that names no batch is left out with a warning; on a re-read, one the list in use
 names keeps the last list for five re-reads (a file being rewritten), then is left out. A
 list file that does not parse, or names a batch twice, keeps the last list (warned hourly),
-and only the first read must succeed. `--lc1-postage` batches the file does not name are proven besides, not listed (a
+and only the first read must succeed. To switch a batch by hand, write the new ID to a
+temporary file and move it over `batch-<index>` (`echo <id> > batch-tx1.new && mv
+batch-tx1.new batch-tx1`); a plain overwrite is covered too, by the hold. `--lc1-postage` batches the file does not name are proven besides, not listed (a
 replaced batch a release still names). A changed list goes to the head proofs: heads proven
 from then on prove it. Each `HeadProof` keeps the list it was proven for, so a record and
 its list always agree, whatever changed since.
@@ -215,8 +217,10 @@ publisher replaces it.
 **Trust.** The list is the publisher's word, like a fill record: signed with the key of the
 release's `funding.proof` owner, not proven. It could leave a batch out or name another one,
 and so it decides which batches the page offers a top-up for; every balance it shows is still
-proven. That key is named by the release, as the webapp feed key that published the release's own
-list is.
+proven. That is no new power where the proof owner is one of the release's own publishers
+(`owners`; on mainnet the Gnosis writer runs under the owner key that also updates the webapp
+feed). The app checks this: when `funding.proof.owner` is none of the release's `owners`, the
+page names the key the list is signed with.
 
 `lc1-check --postage-list` reads the newest list, prints it, and proves its batches as the
 app does: a newer postage record that does not prove them all is passed over, `--postage`
