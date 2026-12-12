@@ -361,8 +361,10 @@ export function decodeBatches(bytes) {
  * publisher's word, like a fill record; their balances come from the postage record of the
  * same key, which proves them. Read under the postage intervals' keys, from the clock's back
  * over `POSTAGE_LOOKBACK` more. Returns `{interval, batches}` (`decodeBatches`), or `null`
- * when none is within reach (a publisher that writes none). A record that is there but not
- * the owner's or not well formed is thrown. `read` is `readObject`'s shape, for tests.
+ * when none is within reach (a publisher that writes none). A record that is there but
+ * cannot be read, is not the owner's or not well formed is passed over for an older one, as
+ * `lc1-check --postage-list` does; the first such error is thrown when no older one reads.
+ * `read` is `readObject`'s shape, for tests.
  */
 export async function batchList(e2s, src, { chainId, owner, now, interval = null }, read = readObject) {
   const spec = e2s.chain(chainId);
@@ -370,16 +372,16 @@ export async function batchList(e2s, src, { chainId, owner, now, interval = null
   const every = interval ?? spec.postageInterval;
   if (!Number.isSafeInteger(every) || every < 1) throw new Error(`not a postage interval: ${every}`);
   const first = Math.floor(t.epoch / every);
+  let failed = null;
   for (let i = first; i >= 0 && i >= first - POSTAGE_LOOKBACK; i--) {
-    let object;
     try {
-      object = await read(e2s, src, { chainId, owner }, KIND.batches, i * every);
+      const object = await read(e2s, src, { chainId, owner }, KIND.batches, i * every);
+      return { interval: i * every, ...decodeBatches(object) };
     } catch (err) {
-      if (err instanceof Missing) continue;
-      throw err;
+      if (!(err instanceof Missing)) failed ??= err;
     }
-    return { interval: i * every, ...decodeBatches(object) };
   }
+  if (failed) throw failed;
   return null;
 }
 

@@ -252,14 +252,14 @@ impl Lc1 {
         // step, `Publisher::postage_of`). One that cannot be read now (within `FILL_WAIT`)
         // is skipped, not retried: the next interval's comes an interval later.
         if let Some(bee) = &self.fill
-            && let Some((proofs, _)) = &self.postage
+            && let Some(snapshot) = self.publisher.interval_batches()
             && let Some(h) = publications
                 .iter()
                 .find(|p| p.kind == Kind::Postage && !p.short)
                 .map(|p| p.key)
         {
-            let batches = proofs.batches().proven.clone();
-            match fill_publication(self.publisher.spec(), bee, &batches, h, slot, FILL_WAIT).await {
+            let batches = &snapshot.proven;
+            match fill_publication(self.publisher.spec(), bee, batches, h, slot, FILL_WAIT).await {
                 Ok(p) => publications.push(p),
                 Err(e) => tracing::warn!("lc1: no fill record for postage:{h}: {e:#}"),
             }

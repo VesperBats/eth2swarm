@@ -77,8 +77,16 @@ struct Ledger {
     current: Option<B256>,
 }
 
-/// Reads `path`, resolving ledgers, with `extra` (`--lc1-postage`) proven besides.
+/// Reads `path`, resolving files and ledgers, with `extra` (`--lc1-postage`) proven besides.
+/// A `file` or `ledger` that cannot be read is left out (logged).
 pub fn read(path: &Path, extra: &[B256]) -> Result<Snapshot> {
+    read_with(path, extra, false)
+}
+
+/// [`read`]; with `strict`, a `file` or `ledger` that cannot be read fails the whole read, so
+/// that a re-read during a rewrite of one keeps the last list instead of dropping a batch
+/// for an interval. A ledger with no current batch yet is left out either way.
+fn read_with(path: &Path, extra: &[B256], strict: bool) -> Result<Snapshot> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let file: File = serde_json::from_slice(&bytes)
         .with_context(|| format!("{} is not a batch list", path.display()))?;
@@ -100,6 +108,9 @@ pub fn read(path: &Path, extra: &[B256]) -> Result<Snapshot> {
                     .and_then(|t| Ok(t.trim().parse::<B256>()?));
                 match id {
                     Ok(id) => (id, e.rolling),
+                    Err(err) if strict => {
+                        return Err(err.context(format!("{} names no batch", file.display())));
+                    }
                     Err(err) => {
                         warn!(
                             "lc1 batch list: {} names no batch ({err:#}): {} left out",
@@ -124,6 +135,9 @@ pub fn read(path: &Path, extra: &[B256]) -> Result<Snapshot> {
                             e.dataset
                         );
                         continue;
+                    }
+                    Err(err) if strict => {
+                        return Err(err.context(format!("{} cannot be read", ledger.display())));
                     }
                     Err(err) => {
                         warn!(
@@ -212,7 +226,7 @@ impl Source {
             return None;
         }
         self.read_at = Instant::now();
-        match read(&self.path, &self.extra) {
+        match read_with(&self.path, &self.extra, true) {
             Ok(s) => {
                 if self.failing {
                     info!("lc1 batch list: {} reads again", self.path.display());
@@ -343,5 +357,18 @@ mod tests {
         assert_eq!(src.refresh().unwrap().proven, vec![b]);
         src.read_at -= REREAD;
         assert!(src.refresh().is_none(), "unchanged");
+        // A batch file that is being rewritten keeps the last list, not one without it.
+        std::fs::write(d.join("batch-c"), alloy::hex::encode(a)).unwrap();
+        std::fs::write(
+            &path,
+            format!(r#"{{"batches":[{{"dataset":"b","batch":"{b}"}},{{"dataset":"c","file":"batch-c"}}]}}"#),
+        )
+        .unwrap();
+        src.read_at -= REREAD;
+        assert_eq!(src.refresh().unwrap().proven, vec![b, a]);
+        std::fs::write(d.join("batch-c"), "").unwrap();
+        src.read_at -= REREAD;
+        assert!(src.refresh().is_none());
+        assert_eq!(src.current().proven, vec![b, a]);
     }
 }

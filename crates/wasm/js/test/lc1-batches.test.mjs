@@ -68,8 +68,10 @@ test('batchList() takes the newest interval with a record, and steps back past m
   asked.length = 0;
   assert.equal(await batchList(e2s, null, { chainId: 100, owner: 'o', now }, read([])), null);
   assert.equal(asked.length, 3);
-  // A record that is there but does not decode is not stepped past.
-  await assert.rejects(batchList(e2s, null, { chainId: 100, owner: 'o', now }, async () => bytes(GOLDEN.slice(0, -2))));
+  // A record that does not decode is passed over for an older one; with none, its error is thrown.
+  const brokenNewest = async (_e, _s, _w, _k, key) => (key === h ? bytes(GOLDEN.slice(0, -2)) : bytes(GOLDEN));
+  assert.equal((await batchList(e2s, null, { chainId: 100, owner: 'o', now }, brokenNewest)).interval, h - spec.postageInterval);
+  await assert.rejects(batchList(e2s, null, { chainId: 100, owner: 'o', now }, async () => bytes(GOLDEN.slice(0, -2))), /truncated/);
 });
 
 test('the batch-list kind has an identifier', () => {

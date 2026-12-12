@@ -266,7 +266,6 @@ pub async fn check_with(
         let interval = options.postage_interval.unwrap_or(spec.postage_interval());
         anyhow::ensure!(interval > 0, "a postage interval of 0 epochs");
         let mut batches = options.postage.clone();
-        let mut at = None;
         if options.postage_list {
             let (h, list) = batch_list(reader, spec, now_slot, interval, log).await?;
             for b in &list.batches {
@@ -280,18 +279,15 @@ pub async fn check_with(
                     batches.push(b.id);
                 }
             }
-            at = Some(h);
+            log(format!("  (from batches:{h})"));
         }
-        let found = postage(reader, spec, &walked, now_slot, interval, &batches, log).await?;
-        // The list's own interval's record proves it; a newer record may prove a newer list.
-        if let Some(h) = at
-            && found.0 < h
-        {
-            bail!(
-                "batches:{h} is newer than the newest postage record that verifies                  (postage:{}): the publisher wrote the list without its record",
-                found.0
-            );
-        }
+        // As the app does: the list's own interval's record proves it, and a newer record
+        // that may prove a newer list is passed over (docs/lc1-postage.md, *Batch lists*).
+        let strict = !options.postage_list;
+        let found = postage(
+            reader, spec, &walked, now_slot, interval, &batches, strict, log,
+        )
+        .await?;
         walk.postage = Some(found);
     }
 
@@ -380,7 +376,9 @@ async fn batch_list(
 /// The newest postage record that verifies, from the clock's interval (of `interval`
 /// epochs) back [`POSTAGE_STEP_BACK`] more, each tried on a copy of `walked` (the store after the period
 /// walk). One that is missing, attested too early, or wrong is skipped with its reason; a
-/// record that verifies but lacks a batch fails the check.
+/// record that verifies but lacks a batch fails the check, or with `strict` false is passed
+/// over for an older one (a list read from a batch-list record).
+#[allow(clippy::too_many_arguments)]
 async fn postage(
     reader: &Reader,
     spec: &ChainSpec,
@@ -388,8 +386,10 @@ async fn postage(
     now_slot: u64,
     interval: u64,
     batches: &[B256],
+    strict: bool,
     log: &mut dyn FnMut(String),
 ) -> Result<(u64, Funding)> {
+    let mut unproven = None;
     let now = spec.epoch_of(now_slot) / interval;
     for h in (now.saturating_sub(POSTAGE_STEP_BACK)..=now)
         .rev()
@@ -405,8 +405,15 @@ async fn postage(
         };
         match found.await {
             Ok(proven) => {
-                let funding =
-                    stamp::funding(&proven, batches).with_context(|| format!("postage:{h}"))?;
+                let funding = match stamp::funding(&proven, batches) {
+                    Ok(f) => f,
+                    Err(err) if !strict => {
+                        log(format!("postage {h}: passed over, {err:#}"));
+                        unproven.get_or_insert(format!("postage:{h}: {err:#}"));
+                        continue;
+                    }
+                    Err(err) => return Err(err.context(format!("postage:{h}"))),
+                };
                 log(format!(
                     "postage {h}: block {} ({}), price {}",
                     proven.block_number, proven.block_hash, funding.last_price
@@ -428,6 +435,9 @@ async fn postage(
             }
             Err(err) => log(format!("postage {h}: skipped, {err:#}")),
         }
+    }
+    if let Some(first) = unproven {
+        bail!("no postage record within reach proves every listed batch; the newest: {first}");
     }
     bail!(
         "no postage record verifies in the {} intervals up to postage:{}: the publisher is \

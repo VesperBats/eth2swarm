@@ -652,7 +652,7 @@ function drawFunding() {
     const gone = rows.filter((r) => !r.rolling && r.status === 'expired');
     out.push(h('p', { class: needy.length || gone.length ? 'warn' : null },
       needy.length
-        ? `${needy.length} of ${rows.length} batches ${needy.length === 1 ? 'needs' : 'need'} a top-up: ${needy.map((r) => r.dataset).join(', ')}. `
+        ? `${needy.length} of ${rows.filter((r) => !r.rolling).length} batches ${needy.length === 1 ? 'needs' : 'need'} a top-up: ${needy.map((r) => r.dataset).join(', ')}${rows.some((r) => r.rolling) ? ' (rolling batches not counted: the publisher replaces them)' : ''}. `
         : gone.length ? '' : `At today's price every batch is paid for at least ${LOW_DAYS} more days.`,
       gone.length ? `Expired (a top-up cannot bring a batch back; its data is going or gone): ${gone.map((r) => r.dataset).join(', ')}.` : null));
     out.push(h('div', { class: 'scroll' }, labelCells(h('table', { class: 'funding cards' },

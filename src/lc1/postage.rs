@@ -107,11 +107,6 @@ impl HeadProofs {
         *self.batches.lock().unwrap() = batches;
     }
 
-    /// The batches the next heads are proven for.
-    pub fn batches(&self) -> Arc<Snapshot> {
-        self.batches.lock().unwrap().clone()
-    }
-
     /// The kept proof of the block `hash`.
     pub fn get(&self, hash: &B256) -> Option<HeadProof> {
         let kept = self.kept.lock().unwrap();

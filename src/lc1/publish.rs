@@ -102,6 +102,8 @@ pub struct Publisher {
     /// The head proofs postage records are made from, and their interval in epochs
     /// ([`Self::with_postage`]).
     postage: Option<(HeadProofs, u64)>,
+    /// The batches the last interval's postage record proves (its fill record's).
+    interval_batches: Option<std::sync::Arc<super::list::Snapshot>>,
     /// A short-lived postage record every epoch besides the interval's
     /// ([`Self::with_fast_postage`]).
     fast: bool,
@@ -129,6 +131,7 @@ impl Publisher {
             stall: None,
             summaries: true,
             postage: None,
+            interval_batches: None,
             fast: false,
         })
     }
@@ -144,6 +147,7 @@ impl Publisher {
             stall: None,
             summaries: true,
             postage: None,
+            interval_batches: None,
             fast: false,
         })
     }
@@ -186,6 +190,11 @@ impl Publisher {
     pub fn due_period(&self, now: u64) -> u64 {
         let spec = self.spec();
         spec.period_of(now.saturating_sub(spec.slots_per_epoch))
+    }
+
+    /// The batches the last interval's postage record proves, for its fill record.
+    pub fn interval_batches(&self) -> Option<std::sync::Arc<super::list::Snapshot>> {
+        self.interval_batches.clone()
     }
 
     /// Whether period updates due at `now` are still to be published (a backfill).
@@ -455,6 +464,7 @@ impl Publisher {
         // Only once the records exist: a failure leaves them to a later epoch.
         if interval_due {
             self.state.last_postage = Some(h);
+            self.interval_batches = Some(head.batches.clone());
         }
         if fast_due {
             self.state.last_fast = Some(e);
