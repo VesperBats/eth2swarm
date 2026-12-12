@@ -21,19 +21,16 @@ export class NoDataset extends Error {
   }
 }
 
-/**
- * `trust`: the page session's light client (trust.mjs). `readers`: `{Blocks1, Tx1,
- * checkSummaries}` from crates/wasm/js. `now()`: unix seconds.
- */
 // A blocks1 that lags the light client: no end record (`noEnd`), and the upload check shows
 // it below the light client's block (or nothing published). It has not ended: the search
 // reads finality records of the light client's current sync committee period only, so a
 // blocks1 that stopped in an earlier period verifies nothing until it gets into this one.
 // Marked `lags` (the head is shown all the same, `headBlocks`) and said as that, not as the
-// missing end record (kept as `endMessage`). An unknown upload state is no lag.
-function lagError(e) {
+// missing end record (kept as `endMessage`). An unknown upload state (the check failed)
+// keeps what `before` said, the same failure's earlier verdict; with none, it is no lag.
+function lagError(e, before = false) {
   const p = e.progress;
-  const lags = Boolean(e.noEnd && p && (p.published === null || p.published < p.target));
+  const lags = Boolean(e.noEnd && (p ? p.published === null || p.published < p.target : before));
   e.endMessage ??= e.message;
   e.lags = lags;
   e.message = lags
@@ -42,6 +39,10 @@ function lagError(e) {
   return e;
 }
 
+/**
+ * `trust`: the page session's light client (trust.mjs). `readers`: `{Blocks1, Tx1,
+ * checkSummaries}` from crates/wasm/js. `now()`: unix seconds.
+ */
 export class Chain {
   constructor({ e2s, src, config, trust, readers, now = () => Date.now() / 1000 }) {
     this.e2s = e2s;
@@ -235,9 +236,10 @@ export class Chain {
           this.failed = null; // caught up since: the head is searched again
           continue;
         }
-        // Lags or not by this check's progress (`lagError`), not the first one's.
+        // Lags or not by this check's progress (`lagError`); a check that failed keeps the
+        // earlier verdict.
         const again = Object.assign(new Error(f.error.endMessage ?? f.error.message), { name: f.error.name, end: f.error.end, noEnd: f.error.noEnd, progress });
-        throw lagError(again);
+        throw lagError(again, f.error.lags);
       }
       if (!this.pendingHead) {
         const reader = this.blocks1;
@@ -257,19 +259,22 @@ export class Chain {
             // The failure of a node since left is not this read's: the loop tries the new one.
             if (left()) return;
             // blocks1 holds nothing the light client reaches yet: how far it has got.
-            if (e?.name === 'Missing' && (e.end || e.noEnd)) e.progress = await this.#progress(reader, lc.state.blockNumber, e.end).catch(() => null);
+            // A check that fails falls back to the last one of this reader and block, if any.
+            const F = lc.state.blockNumber;
+            const last = () => (this.progress?.reader === reader && this.progress.target === F ? this.progress.out : null);
+            if (e?.name === 'Missing' && (e.end || e.noEnd)) e.progress = await this.#progress(reader, F, e.end).catch(last);
             // Not searched again for a while: a read answers with a fresh progress check
             // only (the page asks every minute). For the rest of the epoch, or until progress
             // shows it caught up, when blocks1 has not got there yet: its end record waits for
             // the light client (`end`), or there is no end record (`noEnd`, the last thing the
-            // search reads) and the progress shows blocks1 below the light client, or could not
-            // be checked (the next reads check it again). Any other
-            // miss (a period record, a proofs chunk, the origin, the summaries) is a read that
-            // failed for a dataset that is there: kept for a minute.
+            // search reads) and the progress shows blocks1 below the light client (`lags`,
+            // `lagError`) or could not be checked (the next reads check it again; no lag until
+            // one shows it). Any other miss (a period record, a proofs chunk, the origin, the
+            // summaries) is a read that failed for a dataset that is there: kept for a minute.
             // (55 s: under the page's minute tick, so that tick searches again.)
             if (e?.name === 'Missing') {
-              const wait = e.end || (e.noEnd && lc.state.blockNumber !== null && (!e.progress || e.progress.published !== e.progress.target));
               lagError(e);
+              const wait = e.end || e.lags || (e.noEnd && lc.state.blockNumber !== null && !e.progress);
               this.failed = { reader, epoch: lc.epoch, until: wait ? Infinity : this.now() + 55, error: e };
             }
             throw e;
