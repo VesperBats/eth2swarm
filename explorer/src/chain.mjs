@@ -27,10 +27,11 @@ export class NoDataset extends Error {
 // blocks1 that stopped in an earlier period verifies nothing until it gets into this one.
 // Marked `lags` (the head is shown all the same, `headBlocks`) and said as that, not as the
 // missing end record (kept as `endMessage`). An unknown upload state (no check could be
-// made, nor an earlier one of the same reader and block used) is no lag.
-function lagError(e) {
+// made, nor an earlier one of the same reader and block used) keeps `before`, the same held
+// failure's verdict; with none, it is no lag.
+function lagError(e, before = false) {
   const p = e.progress;
-  const lags = Boolean(e.noEnd && p && (p.published === null || p.published < p.target));
+  const lags = Boolean(e.noEnd && (p ? p.published === null || p.published < p.target : before));
   e.endMessage ??= e.message;
   e.lags = lags;
   e.message = lags
@@ -237,9 +238,10 @@ export class Chain {
           continue;
         }
         // Lags or not by this check's progress (`lagError`; a check that failed falls back
-        // to the last one of this reader and block, `last`).
+        // to the last one of this reader and block, `last`, and with none keeps this
+        // failure's verdict: the page and the head's shortcut agree on it).
         const again = Object.assign(new Error(f.error.endMessage ?? f.error.message), { name: f.error.name, end: f.error.end, noEnd: f.error.noEnd, progress });
-        throw lagError(again);
+        throw lagError(again, f.error.lags);
       }
       if (!this.pendingHead) {
         const reader = this.blocks1;
@@ -391,7 +393,9 @@ export class Chain {
     // A lag held for this epoch (`failed`): the head needs no fresh upload check (the page's
     // minute tick, `recent`, makes those and clears the failure once blocks1 is there).
     const held = this.failed;
-    if (held && held.reader === this.blocks1 && held.error.lags && this.now() < held.until) return this.#headOnly(reader, count);
+    if (held && held.reader === this.blocks1 && held.error.lags && held.epoch === this.trust.epoch && this.now() < held.until && !this.pendingHead) {
+      return this.#headOnly(reader, count);
+    }
     try {
       return await this.#use(async ({ head: b }) => {
         const top = await this.#optimistic();
@@ -436,6 +440,12 @@ export class Chain {
       // if no record verified: read once more with the new one.
       if (top || i > 0 || this.trust.synced?.client === client) return top;
     }
+  }
+
+  // The window's first block while blocks1 lags (`e`): its origin may not be there either
+  // (nothing published), then the upload check's, else null. Other failures stay failures.
+  async #lagFirst(e) {
+    return this.#firstBlock().catch((err) => (err?.name === 'Missing' ? e.progress?.firstBlock ?? null : Promise.reject(err)));
   }
 
   // `e` is blocks1's lag behind the light client (`lags`) and block `n` lies above what it
@@ -590,7 +600,7 @@ export class Chain {
       if (!t) throw e;
       // While blocks1 lags, its origin may not be there either (nothing published): the
       // upload check's first block, else none (the page then offers "previous").
-      const firstBlock = lagging ? await this.#firstBlock().catch(() => e.progress?.firstBlock ?? null) : await this.#firstBlock();
+      const firstBlock = lagging ? await this.#lagFirst(e) : await this.#firstBlock();
       b = { ...t, firstBlock };
     }
     const { header, body, receipts, firstBlock } = b;
@@ -646,8 +656,8 @@ export class Chain {
         const t = this.headReader && (lagging || this.head?.trusted.number < hint.block) ? await this.#headBlock(hint.block).catch((err) => (err?.name === 'BelowHead' ? null : Promise.reject(err))) : null;
         const tx = t?.body.transactions[hint.index];
         if (tx && tx.hash === hash) return { tx: this.#txOut(tx, t.receipts[hint.index]), header: this.#headerOut(t.header), hintWrong, unfinal: t.top };
-        const firstBlock = await this.#firstBlock();
-        if (hint.block < firstBlock || this.head?.ended) hintWrong = true;
+        const firstBlock = lagging ? await this.#lagFirst(e) : await this.#firstBlock();
+        if ((firstBlock !== null && hint.block < firstBlock) || this.head?.ended) hintWrong = true;
         else notYet = Object.assign(new Error(`Block ${hint.block} is newer than the newest block verified yet: try again in a few minutes`), { name: 'NotYet' });
       }
     }

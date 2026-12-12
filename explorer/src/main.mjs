@@ -1299,11 +1299,12 @@ function lightClientLine(t) {
 // signed by the sync committee but not final. Filled in place, and again every slot while
 // the page is shown and visible.
 const SLOT_MS = 12_000;
-// One head section for the page's life: a redraw of the home page (the minute tick while
-// blocks1 lags) takes it as it is, filled, instead of a new one from its skeleton.
+// A redraw of the home page while it is shown (the minute tick while blocks1 lags) takes the
+// head section as it is, filled, instead of a new one from its skeleton; coming back to the
+// home page from another one starts a new one.
 let headEl = null;
 function headSection() {
-  if (headEl) return headEl;
+  if (headEl?.isConnected) return headEl;
   const el = h('section', { class: 'head' }, h('h2', {}, 'Head, not finalized'),
     h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Reading the head blocks the sync committee signed…'),
     skeletonTable(6, 4));
@@ -1362,8 +1363,10 @@ function headSection() {
   };
   setTimeout(() => {
     fill();
-    // Kept while it is the page's head section: away from the home page it reads nothing.
-    setInterval(() => {
+    // Until the section is left for a new one (away from the home page it reads nothing;
+    // a redraw that keeps it keeps its timer).
+    const timer = setInterval(() => {
+      if (headEl !== el) return clearInterval(timer);
       if (el.isConnected && !document.hidden) fill();
     }, SLOT_MS);
   }, 0);
@@ -1519,7 +1522,7 @@ const pages = {
     const b = await askx('block', { number: r.number });
     const x = b.header;
     const nav = h('p', {},
-      (b.firstBlock === null || x.number > b.firstBlock) ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, '← previous') : "the window's first block", ' ',
+      x.number > (b.firstBlock ?? 0) ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, '← previous') : "the window's first block", ' ',
       // `newest` is null when no head is held (a node change): next is offered.
       b.newest === null || x.number < b.newest ? h('a', { href: href({ page: 'block', number: x.number + 1 }) }, 'next →') : b.unfinal ? 'the head' : 'the newest verified block');
     return [
@@ -1528,7 +1531,7 @@ const pages = {
       nav,
       fields([
         ['Hash', copyable(x.hash)],
-        ['Parent', copyable(x.parentHash, b.firstBlock === null || x.number > b.firstBlock ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, h('code', {}, x.parentHash)) : undefined)],
+        ['Parent', copyable(x.parentHash, x.number > (b.firstBlock ?? 0) ? h('a', { href: href({ page: 'block', number: x.number - 1 }) }, h('code', {}, x.parentHash)) : undefined)],
         ['Time', `${new Date(x.timestamp * 1000).toISOString()} (${age(x.timestamp)})`],
         ['Fee recipient', addrLink(x.beneficiary)],
         ['Gas used', `${count(x.gasUsed)} of ${count(x.gasLimit)}`],
