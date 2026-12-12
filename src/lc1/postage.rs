@@ -19,6 +19,8 @@ use tracing::{debug, info, warn};
 
 use ethswarm_verify::lc1::postage::{StorageProof, stamp};
 
+use super::list::Snapshot;
+
 /// Head proofs kept: Gnosis Chain finalizes some 3 epochs (48 blocks, 4 minutes) behind
 /// the head; 256 blocks are 21 minutes.
 pub const KEEP: usize = 256;
@@ -34,6 +36,9 @@ pub struct HeadProof {
     pub header: Vec<u8>,
     pub account_proof: Vec<Vec<u8>>,
     pub storage_proofs: Vec<(B256, Vec<Vec<u8>>)>,
+    /// The batches proven, and the list they came from (`--lc1-postage-list`), as they
+    /// were when this head was asked for.
+    pub batches: Arc<Snapshot>,
 }
 
 impl HeadProof {
@@ -54,7 +59,8 @@ impl HeadProof {
 pub struct HeadProofs {
     kept: Arc<Mutex<VecDeque<HeadProof>>>,
     pub contract: Address,
-    pub batches: Vec<B256>,
+    /// The batches the next heads are proven for ([`Self::set_batches`]).
+    batches: Arc<Mutex<Arc<Snapshot>>>,
     /// Shared by the clones: the last one dropped stops the task.
     task: Arc<AbortOnDrop>,
 }
@@ -74,25 +80,36 @@ impl HeadProofs {
     pub async fn start<P: Provider + Clone + 'static>(
         provider: P,
         contract: Address,
-        batches: Vec<B256>,
+        batches: Arc<Snapshot>,
     ) -> Result<Self> {
-        let slots = stamp::slots(&batches);
-        let first = head_proof(&provider, contract, &slots)
+        let first = head_proof(&provider, contract, batches.clone())
             .await
             .context("the postage proofs need eth_getProof and debug_getRawHeader of --rpc")?;
         info!(
             "lc1 postage: proving {} slots of {contract} at every head, from block {}",
-            slots.len(),
+            first.storage_proofs.len(),
             first.number
         );
         let kept = Arc::new(Mutex::new(VecDeque::from([first])));
-        let task = tokio::spawn(poll(provider, contract, slots, kept.clone()));
+        let batches = Arc::new(Mutex::new(batches));
+        let task = tokio::spawn(poll(provider, contract, batches.clone(), kept.clone()));
         Ok(HeadProofs {
             kept,
             contract,
             batches,
             task: Arc::new(AbortOnDrop(task)),
         })
+    }
+
+    /// Proves `batches` from the next head on; the heads kept keep the batches they were
+    /// proven for.
+    pub fn set_batches(&self, batches: Arc<Snapshot>) {
+        *self.batches.lock().unwrap() = batches;
+    }
+
+    /// The batches the next heads are proven for.
+    pub fn batches(&self) -> Arc<Snapshot> {
+        self.batches.lock().unwrap().clone()
     }
 
     /// The kept proof of the block `hash`.
@@ -116,7 +133,7 @@ impl HeadProofs {
 async fn poll<P: Provider>(
     provider: P,
     contract: Address,
-    slots: Vec<B256>,
+    batches: Arc<Mutex<Arc<Snapshot>>>,
     kept: Arc<Mutex<VecDeque<HeadProof>>>,
 ) {
     let mut failures = 0u32;
@@ -131,7 +148,8 @@ async fn poll<P: Provider>(
                 continue;
             }
         }
-        match head_proof(&provider, contract, &slots).await {
+        let now = batches.lock().unwrap().clone();
+        match head_proof(&provider, contract, now).await {
             Ok(p) => {
                 failures = 0;
                 let mut kept = kept.lock().unwrap();
@@ -157,13 +175,14 @@ async fn poll<P: Provider>(
     }
 }
 
-/// The proof of `slots` at the node's head, checked: the header is the head's, and the
-/// proofs reach its state root.
+/// The proof of the slots of `batches` at the node's head, checked: the header is the
+/// head's, and the proofs reach its state root.
 async fn head_proof<P: Provider>(
     provider: &P,
     contract: Address,
-    slots: &[B256],
+    batches: Arc<Snapshot>,
 ) -> Result<HeadProof> {
+    let slots = &stamp::slots(&batches.proven);
     let number = provider.get_block_number().await?;
     let proof = provider
         .get_proof(contract, slots.to_vec())
@@ -203,6 +222,7 @@ async fn head_proof<P: Provider>(
         header,
         account_proof: proof.account_proof.iter().map(|n| n.to_vec()).collect(),
         storage_proofs,
+        batches,
     };
     // A proof that does not reach the header's state root is the "witness" race of a head
     // that moved under the call: refused here, asked again at the next head.

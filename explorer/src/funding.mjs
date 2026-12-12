@@ -328,6 +328,17 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
   throw new Error(`no Gnosis RPC answered (${errors.join('; ')})`);
 }
 
+/**
+ * The batches the funding table shows: the publisher's current list (`list`, the worker's
+ * `batches`, docs/lc1-postage.md, *Batch lists*) when it names any, else the release's
+ * `funding.batches`. Each `{dataset, id, rolling}`; `rolling` a batch the publisher replaces
+ * by itself (docs/rolling-batches.md), never to be topped up.
+ */
+export function currentBatches(funding, list) {
+  if (list?.batches?.length) return list.batches.map((b) => ({ dataset: b.label, id: b.id, rolling: !!b.rolling }));
+  return funding.batches.map((b) => ({ ...b, rolling: false }));
+}
+
 /** How long a read stays fresh while the settings are open. */
 export const FRESH_MS = 10 * 60 * 1000;
 

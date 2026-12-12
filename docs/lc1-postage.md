@@ -159,6 +159,65 @@ bucket (docs/explorer-funding.md, *Built*). Kind 34: 32 and 33 are reserved by t
 
 **Volume:** one chunk an hour, 24 a day, on the dataset's own batch.
 
+## Batch lists
+
+Owner's request, 2026-12-12 (project thread, after the tx1, addr1 and head batches were
+replaced and the explorer still offered a top-up of the old head batch): the funding table
+always shows the batches in use, even when they change, without a release.
+
+**Writer.** `follow --lc1-postage-list <file>` names the batches to prove in a JSON file it
+reads again every minute (`src/lc1/list.rs`), each with the dataset the table shows:
+
+```json
+{"batches": [
+  {"dataset": "webapp", "batch": "e011be99…"},
+  {"dataset": "head", "file": "batch-head"},
+  {"dataset": "lc1 Gnosis per epoch", "ledger": "state/rolling-lc1.json"}
+]}
+```
+
+An entry gives the ID itself (`batch`), a file holding it in hex (`file`, such as the
+mainnet run's `batch-<index>`, which its scripts rewrite when they switch batches), or a
+rolling manager's ledger (`ledger`, docs/rolling-batches.md), standing for its current batch,
+marked rolling. `"rolling": true` marks a `batch` or `file` entry as rolling. A file or
+ledger that names no batch is left out with a warning; a list file that does not parse, or
+names a batch twice, keeps the last list (one warning), and only the first read must
+succeed. `--lc1-postage` batches the file does not name are proven besides, not listed (a
+replaced batch a release still names). A changed list goes to the head proofs: heads proven
+from then on prove it. Each `HeadProof` keeps the list it was proven for, so a record and
+its list always agree, whatever changed since.
+
+**Record.** With each interval's postage record `postage:<h>`, under the same key and from the
+same head proof, a batch-list record lists exactly the listed batches that record proves.
+Written ahead with it, so once. None for the per-epoch records: a reader takes the list of
+the interval and passes over a newer record that does not prove it (below).
+
+| Record | Identifier | Kind | Holds |
+|---|---|---|---|
+| Batch list | `eth:<chain>:lc1:batches:<h>` | 46 | a `BatchList` (below), inline |
+
+**`BatchList`** (`crates/verify/src/lc1/batches.rs`): `count (1)`, at most 48, then per batch
+`id (32) ‖ flags (1) ‖ label_length (1) ‖ label`; flags bit 0 a rolling batch, the other bits
+0; a label 1 to 40 bytes of ASCII letters, digits, space, `_`, `.`, `-`; an ID once. At most
+3,553 bytes, so always inline. Kind 46: 35 to 45 are state1's (docs/state1-storage.md).
+
+**Reader.** The app (`batchList()` in `crates/wasm/js/lc1.mjs`, the worker's `batches` op)
+reads `batches:<h>` for the clock's interval and the two before it, checks only that the SOC
+is the release's publisher's, and shows that list in place of the release's
+`funding.batches`, which stays the fallback for a publisher that writes none (or none in the
+last hours; the page says which). The balances are then read for those IDs:
+`postage()` with `strict` false passes over a record that does not prove them all (a newer
+one may prove a newer list) and fails only when none within reach does. Through an RPC the
+same list is read. A rolling batch gets no top-up and no "needs a top-up" warning: its
+publisher replaces it.
+
+**Trust.** The list is the publisher's word, like a fill record: signed with its key, not
+proven. It could leave a batch out or name another one; every balance it shows is still
+proven. The release's own list was no better (the same key updates the webapp feed).
+
+`lc1-check --postage-list` reads the newest list, prints it, and checks that the postage
+record of its interval proves every batch it names.
+
 ## Interval
 
 `I` is the publisher's `--lc1-postage-interval`, in epochs; by default an hour of the

@@ -411,7 +411,7 @@ impl Publisher {
             return Ok(Vec::new());
         };
         let object = head.object(proofs.contract, update)?;
-        let batches = proofs.batches.clone();
+        let batches = head.batches.proven.clone();
         let encoded = object.encode()?;
         let mut out = Vec::new();
         // Each checked as a reader will: against the store, for its key and this clock.
@@ -439,6 +439,18 @@ impl Publisher {
                 Publication::new(&spec, Kind::Postage, key, f.attested_slot, &encoded)?;
             record.short = short;
             out.push(record);
+            // The interval's batch list, under its key: what this record proves, as the
+            // operator named it (docs/lc1-postage.md, *Batch lists*). Written ahead with
+            // it, so once, like it.
+            if !short && let Some(list) = &head.batches.listed {
+                out.push(Publication::new(
+                    &spec,
+                    Kind::Batches,
+                    key,
+                    f.attested_slot,
+                    &list.encode()?,
+                )?);
+            }
         }
         // Only once the records exist: a failure leaves them to a later epoch.
         if interval_due {

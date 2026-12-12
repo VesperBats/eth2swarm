@@ -598,21 +598,28 @@ enum Command {
         /// debug_getRawHeader (docs/lc1-postage.md).
         #[arg(long = "lc1-postage")]
         lc1_postage: Vec<B256>,
+        /// lc1 on Gnosis Chain: a JSON file naming the batches the postage records prove,
+        /// each with its dataset, read again every minute, so a new or replaced batch needs
+        /// no restart (docs/lc1-postage.md, *Batch lists*). With each interval's postage
+        /// record a batch-list record says which batches it proves; the explorer shows that
+        /// list. --lc1-postage batches the file does not name are proven besides, unlisted.
+        #[arg(long)]
+        lc1_postage_list: Option<std::path::PathBuf>,
         /// lc1: epochs between postage records (default: an hour, 45 on Gnosis Chain). May
         /// change between runs: a record is named by the first epoch of its interval, and the
         /// app's release names the interval it expects.
-        #[arg(long, requires = "lc1_postage", value_parser = clap::value_parser!(u64).range(1..))]
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         lc1_postage_interval: Option<u64>,
         /// lc1: also a short-lived postage record every epoch, keyed by that epoch, on
         /// rolling batches the follower buys itself (--rolling-depth; docs/lc1-postage.md,
         /// *Every epoch*, and docs/rolling-batches.md). A top-up then shows once Gnosis
         /// Chain finalizes it.
-        #[arg(long, requires_all = ["lc1_postage", "rolling_depth"])]
+        #[arg(long, requires = "rolling_depth")]
         lc1_postage_every_epoch: bool,
         /// lc1: with each interval's postage record, a fill record: how full each
         /// --lc1-postage batch is, as --bee reports it (its fullest bucket;
         /// docs/lc1-postage.md, *Fill records*). The publisher's word, not a proof.
-        #[arg(long, requires = "lc1_postage")]
+        #[arg(long)]
         lc1_postage_fill: bool,
         /// Rolling batches (docs/rolling-batches.md).
         #[command(flatten)]
@@ -818,9 +825,14 @@ enum Command {
         /// this batch (repeatable).
         #[arg(long)]
         postage: Vec<B256>,
+        /// Also read the newest batch-list record (`follow --lc1-postage-list`,
+        /// docs/lc1-postage.md, *Batch lists*), print it, and check that the postage record
+        /// of its interval proves every batch it lists.
+        #[arg(long)]
+        postage_list: bool,
         /// Epochs between postage records, as the publisher's --lc1-postage-interval
         /// (default: an hour).
-        #[arg(long, requires = "postage", value_parser = clap::value_parser!(u64).range(1..))]
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         postage_interval: Option<u64>,
     },
     /// Read a published explorer window back the way a client does and verify it: lc1 from
@@ -1565,6 +1577,7 @@ async fn main() -> Result<()> {
             lc1_anchor,
             lc1_no_summaries,
             lc1_postage,
+            lc1_postage_list,
             lc1_postage_interval,
             lc1_postage_every_epoch,
             lc1_postage_fill,
@@ -1610,9 +1623,23 @@ async fn main() -> Result<()> {
             };
             ensure!(
                 datasets.iter().any(|d| d == "lc1")
-                    || (lc1_anchor.is_none() && !lc1_no_summaries && lc1_postage.is_empty()),
-                "--lc1-anchor, --lc1-no-summaries and --lc1-postage are for the lc1 dataset, \
-                 which --datasets does not name"
+                    || (lc1_anchor.is_none()
+                        && !lc1_no_summaries
+                        && lc1_postage.is_empty()
+                        && lc1_postage_list.is_none()),
+                "--lc1-anchor, --lc1-no-summaries, --lc1-postage and --lc1-postage-list are for \
+                 the lc1 dataset, which --datasets does not name"
+            );
+            // What `requires = "lc1_postage"` said before --lc1-postage-list: these need
+            // postage records, from either.
+            ensure!(
+                !lc1_postage.is_empty()
+                    || lc1_postage_list.is_some()
+                    || (lc1_postage_interval.is_none()
+                        && !lc1_postage_every_epoch
+                        && !lc1_postage_fill),
+                "--lc1-postage-interval, --lc1-postage-every-epoch and --lc1-postage-fill need \
+                 --lc1-postage or --lc1-postage-list"
             );
             ensure!(
                 datasets.iter().any(|d| d == "blocks1") || blocks1_codec.is_none(),
@@ -1637,6 +1664,7 @@ async fn main() -> Result<()> {
                 lc1_options: lc1::dataset::Options {
                     no_summaries: lc1_no_summaries,
                     postage: lc1_postage,
+                    postage_list: lc1_postage_list,
                     postage_interval: lc1_postage_interval,
                     postage_every_epoch: lc1_postage_every_epoch,
                     postage_fill: lc1_postage_fill,
@@ -1815,8 +1843,13 @@ async fn main() -> Result<()> {
             beacon,
             no_summaries,
             postage,
+            postage_list,
             postage_interval,
         } => {
+            ensure!(
+                !postage.is_empty() || postage_list || postage_interval.is_none(),
+                "--postage-interval needs --postage or --postage-list"
+            );
             let spec = lc1::source::BeaconApi::new(beacon.as_str())?
                 .chain_spec()
                 .await?;
@@ -1832,6 +1865,7 @@ async fn main() -> Result<()> {
             let options = lc1::read::CheckOptions {
                 summaries: !no_summaries,
                 postage,
+                postage_list,
                 postage_interval,
             };
             let walk =

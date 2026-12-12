@@ -66,14 +66,15 @@ The explorer's settings show these batches' funding from `funding.batches` in
 `explorer/configs/mainnet.json`, a copy of this table, verified from the Gnosis writer's
 postage records (`funding.proof`: its owner, the period 3852 bootstrap block
 `0x1271b27edcf8f4227431b5e4218e41ef4ef8788d798913ec32e3e40308751461` at slot 31,563,344,
-interval 45 epochs): a batch added or replaced here needs
-that list changed and a release ([explorer-funding.md](explorer-funding.md)), in this order:
-add the new batch to `scripts/mainnet/gnosis-lc1/run.sh`, install it in
-`~/eth2swarm-gnosis/` and restart `e2s-gnosis-lc1`, wait for its next postage record
-(`journalctl --user -u e2s-gnosis-lc1 | grep 'lc1: postage'` names the batch count; a
-mistyped ID still counts, so check the new batch's days with `lc1-check --postage <id>`), and
-only then publish the release: a release that names a batch the newest record does not
-prove shows an error in place of the verified table.
+interval 45 epochs). Once the writer runs with `--lc1-postage-list` (below), the settings
+show its signed batch list instead, and `funding.batches` is only the fallback
+([lc1-postage.md](lc1-postage.md), *Batch lists*): a batch switched in a `batch-<index>`
+file shows within the hour, with no restart and no release. A new index is a new entry in
+`scripts/mainnet/gnosis-lc1/list.json`, installed beside `run.sh` (read again within a
+minute); check it with `lc1-check --postage-list`. Before then, a batch added or replaced
+here needed that list changed and a release, in this order: the writer first, then the
+release after its next postage record (a release that names a batch the newest record does
+not prove shows an error in place of the verified table).
 
 Depths from `ethswarm stamps plan` on the export of the first 3,096 blocks (blocks1:
 242,086 chunks, fullest bucket 46), with room for the window to grow; blocks1's batch is
@@ -123,7 +124,9 @@ and receipts once more, about 0.53 M chunks a day.
   from `~/eth2swarm-gnosis`, not from the units' checkout, with a binary of its own
   (`~/eth2swarm-gnosis/ethswarm`, its commit in `ethswarm.commit` beside it), so no build
   elsewhere changes what it runs; replacing that binary and restarting the unit is how it
-  is updated. `follow --datasets lc1 --lc1-no-summaries` from zbox's Gnosis geth (RPC
+  is updated. Its batches come from `list.json` beside it (`--lc1-postage-list`, the run's
+  `batch-<index>` files and the Gnosis batch; going live with the first binary that has it),
+  besides the replaced ones in `run.sh`. `follow --datasets lc1 --lc1-no-summaries` from zbox's Gnosis geth (RPC
   `zbox.tail2ab6c8.ts.net:8562`) and Nimbus (beacon API `:5053`) since 2026-12-12, when the
   nuc's Gnosis Erigon (RPC 8665, Caplin 5657) was shut down for good, to the mainnet Bee, under the webapp's
   owner key (passed as `ETH2SWARM_KEY`, never on the command line), on the Gnosis demo

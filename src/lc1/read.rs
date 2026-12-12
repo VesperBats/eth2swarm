@@ -10,6 +10,7 @@ use super::verify::Verifier;
 use crate::swarm::bee::Bee;
 use crate::swarm::file::read_leaves;
 use crate::swarm::soc::{self, soc_address};
+use ethswarm_verify::lc1::batches::BatchList;
 use ethswarm_verify::lc1::postage::StorageProof;
 use ethswarm_verify::lc1::postage::stamp::{self, Funding};
 
@@ -126,6 +127,9 @@ pub struct CheckOptions {
     pub summaries: bool,
     /// Postage batches: the newest postage record is read and must prove each of them.
     pub postage: Vec<B256>,
+    /// The newest batch-list record is read too, and its batches must be proven by the
+    /// postage record of its interval (docs/lc1-postage.md, *Batch lists*).
+    pub postage_list: bool,
     /// Epochs between postage records; `None`, the chain's default (an hour).
     pub postage_interval: Option<u64>,
 }
@@ -135,6 +139,7 @@ impl Default for CheckOptions {
         CheckOptions {
             summaries: true,
             postage: Vec::new(),
+            postage_list: false,
             postage_interval: None,
         }
     }
@@ -257,21 +262,37 @@ pub async fn check_with(
     walk.finalized_slot = h.slot;
     walk.finalized_root = r;
 
-    if !options.postage.is_empty() {
+    if !options.postage.is_empty() || options.postage_list {
         let interval = options.postage_interval.unwrap_or(spec.postage_interval());
         anyhow::ensure!(interval > 0, "a postage interval of 0 epochs");
-        walk.postage = Some(
-            postage(
-                reader,
-                spec,
-                &walked,
-                now_slot,
-                interval,
-                &options.postage,
-                log,
-            )
-            .await?,
-        );
+        let mut batches = options.postage.clone();
+        let mut at = None;
+        if options.postage_list {
+            let (h, list) = batch_list(reader, spec, now_slot, interval, log).await?;
+            for b in &list.batches {
+                log(format!(
+                    "  listed {}: {}{}",
+                    b.id,
+                    b.label,
+                    if b.rolling { " (rolling)" } else { "" }
+                ));
+                if !batches.contains(&b.id) {
+                    batches.push(b.id);
+                }
+            }
+            at = Some(h);
+        }
+        let found = postage(reader, spec, &walked, now_slot, interval, &batches, log).await?;
+        // The list's own interval's record proves it; a newer record may prove a newer list.
+        if let Some(h) = at
+            && found.0 < h
+        {
+            bail!(
+                "batches:{h} is newer than the newest postage record that verifies                  (postage:{}): the publisher wrote the list without its record",
+                found.0
+            );
+        }
+        walk.postage = Some(found);
     }
 
     let p = spec.period_of(h.slot);
@@ -320,6 +341,40 @@ pub async fn check_with(
     walk.bootstrap_slot = Some(slot);
     walk.block_summary_roots = proof.summaries.iter().map(|(b, _)| *b).collect();
     Ok(walk)
+}
+
+/// The newest batch-list record, from the clock's interval (of `interval` epochs) back
+/// [`POSTAGE_STEP_BACK`] more: its key and list. Only the SOC's owner vouches for it.
+async fn batch_list(
+    reader: &Reader,
+    spec: &ChainSpec,
+    now_slot: u64,
+    interval: u64,
+    log: &mut dyn FnMut(String),
+) -> Result<(u64, BatchList)> {
+    let now = spec.epoch_of(now_slot) / interval;
+    for h in (now.saturating_sub(POSTAGE_STEP_BACK)..=now)
+        .rev()
+        .map(|i| i * interval)
+    {
+        match reader.object(Kind::Batches, h).await {
+            Ok((_, data)) => {
+                let list = BatchList::decode(&data).with_context(|| format!("batches:{h}"))?;
+                log(format!(
+                    "batches {h}: {} batches listed",
+                    list.batches.len()
+                ));
+                return Ok((h, list));
+            }
+            Err(err) => log(format!("batches {h}: skipped, {err:#}")),
+        }
+    }
+    bail!(
+        "no batch-list record in the {} intervals up to batches:{}: the publisher writes none \
+         (no --lc1-postage-list), or is behind",
+        POSTAGE_STEP_BACK + 1,
+        now * interval
+    )
 }
 
 /// The newest postage record that verifies, from the clock's interval (of `interval`

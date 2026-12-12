@@ -13,7 +13,7 @@ import { Missing, readFile, readSoc } from './swarm.mjs';
 
 export { Missing };
 
-export const KIND = { update: 16, finality: 17, optimistic: 18, summaries: 19, bootstrap: 20, postage: 31, fill: 34 };
+export const KIND = { update: 16, finality: 17, optimistic: 18, summaries: 19, bootstrap: 20, postage: 31, fill: 34, batches: 46 };
 
 /** How many postage intervals `postage()` steps back from the clock's (docs/lc1-postage.md). */
 export const POSTAGE_LOOKBACK = 2;
@@ -255,9 +255,12 @@ export async function head(e2s, src, client, { chainId, owner, now }) {
  * from `synced.walked` (the state after the period walk; dropped afterwards). Returns the
  * module's answer with `interval`, or `null` when none is within reach (the publisher is
  * behind). `batches` are the ids (hex) the record must prove; one it does not prove, or a
- * record that is not the owner's SOC, is thrown.
+ * record that is not the owner's SOC, is thrown. With `strict` false, a record that does not
+ * prove them all is passed over for an older one, and the error thrown only when none
+ * within reach does: for a list read from a batch-list record (`batchList`), which the
+ * record of its own interval proves, while a newer record may prove a newer list.
  */
-export async function postage(e2s, src, synced, { chainId, owner, now, batches, interval = null, fast = 0 }) {
+export async function postage(e2s, src, synced, { chainId, owner, now, batches, interval = null, fast = 0, strict = true }) {
   const spec = e2s.chain(chainId);
   const t = clock(spec, now);
   const every = interval ?? spec.postageInterval;
@@ -277,6 +280,7 @@ export async function postage(e2s, src, synced, { chainId, owner, now, batches, 
   // The per-epoch keys are asked for at once: once those records are gone (their batch
   // expired), the misses then cost about one round trip, not `fast`. Checked newest first.
   const early = keys.slice(0, nFast).map((h) => read(h).then((o) => ({ o }), (err) => ({ err })));
+  let unproven = null; // the first verified record's missing batches, with `strict` false
   for (const [i, h] of keys.entries()) {
     let object;
     try {
@@ -304,9 +308,77 @@ export async function postage(e2s, src, synced, { chainId, owner, now, batches, 
     // A verified record without a batch the release lists: the publisher's list lags the
     // release's, which an older record will not mend.
     if (answer.unproven.length) {
+      if (!strict) {
+        unproven ??= answer.unproven;
+        continue;
+      }
       throw new Error(`the Gnosis publisher's postage records do not prove batch ${answer.unproven.join(', ')}`);
     }
     return { interval: h, ...answer };
+  }
+  if (unproven) throw new Error(`the Gnosis publisher's postage records do not prove batch ${unproven.join(', ')}`);
+  return null;
+}
+
+/** The most batches a batch-list record lists (crates/verify/src/lc1/batches.rs, `BATCHES_MAX`). */
+const LIST_BATCHES_MAX = 48;
+const LIST_LABEL = /^[A-Za-z0-9_ .-]{1,40}$/;
+
+/**
+ * Decodes the object of a batch-list record (kind 46, docs/lc1-postage.md, *Batch lists*):
+ * `count (1) ‖ (id (32) ‖ flags (1) ‖ label length (1) ‖ label) · count`, flags bit 0 a
+ * rolling batch. Returns `{batches: [{id, label, rolling}]}`, `id` lowercase hex. Throws on
+ * anything the format does not allow, as the Rust decoder does.
+ */
+export function decodeBatches(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 1) throw new Error('an empty batch list object');
+  const count = bytes[0];
+  if (count > LIST_BATCHES_MAX) throw new Error(`a batch list of ${count} batches, at most ${LIST_BATCHES_MAX}`);
+  const batches = [];
+  const seen = new Set();
+  let o = 1;
+  for (let i = 0; i < count; i++) {
+    if (bytes.length < o + 34) throw new Error(`batch list entry ${i} truncated`);
+    const id = Array.from(bytes.subarray(o, o + 32), (b) => b.toString(16).padStart(2, '0')).join('');
+    const flags = bytes[o + 32];
+    const len = bytes[o + 33];
+    if (flags & ~1) throw new Error(`batch list entry ${i}: flags ${flags}`);
+    if (bytes.length < o + 34 + len) throw new Error(`batch list entry ${i}: label truncated`);
+    const label = String.fromCharCode(...bytes.subarray(o + 34, o + 34 + len));
+    if (!LIST_LABEL.test(label)) throw new Error(`batch list entry ${i}: a label the format does not allow`);
+    if (seen.has(id)) throw new Error(`batch ${id} is listed twice`);
+    seen.add(id);
+    batches.push({ id, label, rolling: (flags & 1) === 1 });
+    o += 34 + len;
+  }
+  if (o !== bytes.length) throw new Error(`${bytes.length - o} bytes after the batch list's ${count} entries`);
+  return { batches };
+}
+
+/**
+ * The newest batch-list record of `owner` (docs/lc1-postage.md, *Batch lists*): the batches
+ * the publisher's funding table should show, each with its dataset. Signed, not proven: the
+ * publisher's word, like a fill record; their balances come from the postage record of the
+ * same key, which proves them. Read under the postage intervals' keys, from the clock's back
+ * over `POSTAGE_LOOKBACK` more. Returns `{interval, batches}` (`decodeBatches`), or `null`
+ * when none is within reach (a publisher that writes none). A record that is there but not
+ * the owner's or not well formed is thrown. `read` is `readObject`'s shape, for tests.
+ */
+export async function batchList(e2s, src, { chainId, owner, now, interval = null }, read = readObject) {
+  const spec = e2s.chain(chainId);
+  const t = clock(spec, now);
+  const every = interval ?? spec.postageInterval;
+  if (!Number.isSafeInteger(every) || every < 1) throw new Error(`not a postage interval: ${every}`);
+  const first = Math.floor(t.epoch / every);
+  for (let i = first; i >= 0 && i >= first - POSTAGE_LOOKBACK; i--) {
+    let object;
+    try {
+      object = await read(e2s, src, { chainId, owner }, KIND.batches, i * every);
+    } catch (err) {
+      if (err instanceof Missing) continue;
+      throw err;
+    }
+    return { interval: i * every, ...decodeBatches(object) };
   }
   return null;
 }
