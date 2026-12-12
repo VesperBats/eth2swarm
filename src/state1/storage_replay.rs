@@ -14,7 +14,7 @@
 //!
 //! Every read of the node is bounded: one block's trace, single slots.
 
-use super::storage::{Changes, Contract, Layer, Store, depth_for, sub_of};
+use super::storage::{BlockCommit, Changes, Contract, Layer, Store, depth_for, sub_of};
 use alloy::primitives::{Address, B256, U256, address, keccak256};
 use alloy::providers::{DynProvider, Provider};
 use anyhow::{Context, Result, bail, ensure};
@@ -39,6 +39,8 @@ const RING: u64 = 8191;
 const AHEAD: usize = 16;
 /// Blocks whose reads are warmed ahead of the one applied.
 const WARM: usize = 8;
+/// Blocks between durable commits of the replay.
+const DURABLE_EVERY: u64 = 64;
 /// Threads that warm a block's reads.
 const WARM_THREADS: usize = 16;
 /// Slots written per load transaction.
@@ -506,13 +508,22 @@ pub async fn replay(store: &Store, erigon: DynProvider, to: u64, hours: f64) -> 
                 f.number
             );
         }
-        store.commit_block(&layer, f.number, f.hash)?;
+        // Durable every DURABLE_EVERY blocks and at the step's end: the fsync of a 180 GB
+        // database every block was most of a block's time on the nuc.
+        let stop = f.number < to && start.elapsed().as_secs_f64() >= hours * 3600.0;
+        let durable = f.number == to || stop || f.number.is_multiple_of(DURABLE_EVERY);
+        let how = if durable {
+            BlockCommit::Durable
+        } else {
+            BlockCommit::Deferred
+        };
+        store.commit_block_as(&layer, f.number, f.hash, how)?;
         parent = Some(f.hash);
         if report.elapsed() >= Duration::from_secs(60) {
             eprintln!("storage replay: block {} of {to}", f.number);
             report = Instant::now();
         }
-        if f.number < to && start.elapsed().as_secs_f64() >= hours * 3600.0 {
+        if stop {
             return Ok(false);
         }
     }

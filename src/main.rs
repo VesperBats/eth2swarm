@@ -1187,15 +1187,23 @@ async fn main() -> Result<()> {
                 "the Erigon dump in {} is not done",
                 erigon_work.display()
             );
-            let store = state1::storage::Store::open(&db, cache_mib << 20)?;
+            // The step's clock starts before the open: a full repair (hours on a large
+            // database) is part of the step's 8 hours.
             let start = std::time::Instant::now();
             let left = |start: std::time::Instant| hours - start.elapsed().as_secs_f64() / 3600.0;
+            let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
+            // Only after a repair: it saves the allocator state, so the next open is quick
+            // and the next step makes progress.
+            if store.repaired() && left(start) <= 0.0 {
+                println!("stopped after the database repair; run again to go on");
+                return Ok(());
+            }
             if !state1::storage_replay::load(
                 &store,
                 &erigon_work.join("storage.bin"),
                 state.storage_len,
                 (state.block, state.block_hash),
-                hours,
+                left(start),
             )? {
                 println!("stopped loading the storage dump; run again to go on");
                 return Ok(());
@@ -1395,6 +1403,10 @@ async fn main() -> Result<()> {
                 .connect_http(geth)
                 .erased();
             let rt = tokio::runtime::Handle::current();
+            // Without quick repair (`Store::open_quick_repair`): with a durable commit per
+            // block it would write the allocator state of the whole file each block. A crash
+            // then costs a full repair on the next start (hours at 180 GB); which of the two
+            // the follower takes is the owner's decision (PR 155).
             let store = state1::storage::Store::open(&storage, cache_mib << 20)?;
             // Checked at the copy's base: the follower moves the storage on from there
             // itself, and a check at another block says nothing of this one.
