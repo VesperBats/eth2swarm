@@ -38,11 +38,19 @@ Both from the owner's instructions in the project thread on 2026-12-06:
 | webapp and its feed | `e011be99da6843a86b1d3d3d7ba568ed600fd1781c020b91b92df2ab986cd759` | 18 | 14 days |
 | lc1 | `f372e245cd3f8bcb62273a97e6bdaadf8cb380c86af585c7cfe520708c43e094` | 19 | 14 days |
 | blocks1 | `fcf80226297f34c919f464a7908ae3ab4a3c265e57bd2ed787e463bd0b078871` | 23 | 14 days |
-| tx1 | `39afb52bb1fb00fdca9a947699e10d0ea082967346e3f0941e450df0ef903e1a` | 20 | 14 days |
-| addr1 | `2bdaae500511be0f9208fe39d7660ae96c1f974941c7cf5713de68eb10866844` | 21 | 14 days |
-| head | `63e65b3af48109b10d94409463101f76c21bac0c4455bdc54c0f232a78026402` | 22 | 5 days |
+| tx1 (since 2026-12-12 09:15 UTC) | `a25db92d9f512c6cdc1a0c308ddc90ece70f8259512fb7b11b303dcfbef4a972` | 21 | 9 days |
+| addr1 (since 2026-12-12 09:15 UTC) | `2fb42a43ed88c9eebce237c55870ee116222b223de6f5fa54bfaefc402e5907e` | 22 | 9 days |
+| head (since 2026-12-12 09:15 UTC) | `9950cb114cc08eae35a3da413f2d199cd4201475b4512e0ef9d7d767722c1923` | 23 | 5 days |
 | state1 nibble 0 | `e738451d4dfea6eada462bc9d2bdf63b94e91ea6c749dc8b7bdfeb9cdd5da301` | 22 | 14 days |
 | lc1 of Gnosis Chain, with the postage proofs (demo, bought 2026-12-09; permanent role, `--state ~/eth2swarm-gnosis/state`, mainnet Bee) | `3fab2fe6024704809635a537f02c8e7e82a9a2a84a843c6e26b72891ba13acc0` | 21 | 70 days |
+
+Replaced on 2026-12-12 09:15 UTC and left to expire with what they hold (`batch-<index>.1`
+on the nuc): tx1 `39afb52bb1fb00fdca9a947699e10d0ea082967346e3f0941e450df0ef903e1a` (depth
+20), addr1 `2bdaae500511be0f9208fe39d7660ae96c1f974941c7cf5713de68eb10866844` (21), head
+`63e65b3af48109b10d94409463101f76c21bac0c4455bdc54c0f232a78026402` (22, runs out on
+2026-12-14). Nobody needs to top them up: no new data goes to them, and tx1's and addr1's
+exports are uploaded again onto the new batches (`~/eth2swarm-mainnet/restamp.sh`). The Gnosis writer keeps
+proving them until they expire, so that a release that still names them reads.
 
 The explorer's settings show these batches' funding from `funding.batches` in
 `explorer/configs/mainnet.json`, a copy of this table, verified from the Gnosis writer's
