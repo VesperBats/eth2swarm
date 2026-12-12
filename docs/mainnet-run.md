@@ -48,9 +48,18 @@ Replaced on 2026-12-12 09:15 UTC and left to expire with what they hold (`batch-
 on the nuc): tx1 `39afb52bb1fb00fdca9a947699e10d0ea082967346e3f0941e450df0ef903e1a` (depth
 20), addr1 `2bdaae500511be0f9208fe39d7660ae96c1f974941c7cf5713de68eb10866844` (21), head
 `63e65b3af48109b10d94409463101f76c21bac0c4455bdc54c0f232a78026402` (22, runs out on
-2026-12-14). Nobody needs to top them up: no new data goes to them, and tx1's and addr1's
-exports are uploaded again onto the new batches (`~/eth2swarm-mainnet/restamp.sh`). The Gnosis writer keeps
-proving them until they expire, so that a release that still names them reads.
+2026-12-14). No new data goes to them. The old head batch holds only short-lived head
+records and needs no top-up. tx1's and addr1's exports are uploaded again, from the start,
+onto the new batches by `scripts/mainnet/restamp.sh` (run once from
+`~/eth2swarm-mainnet`; log `restamp.log`, progress in `export/<index>/uploaded.json`,
+resumed by running it again): tx1 finished 2026-12-12 10:54 UTC, addr1 was still running at
+13:30 UTC. Until addr1's has finished, the old addr1 batch alone holds the window's first
+addr1 records: it must not run out before then (8.7 days left on 2026-12-12).
+`e2s-mainnet-batch-watch` keeps watching the replaced batches (`batch-<index>.1`), so their
+WARNs (the old head's under 3 days) are expected; once a re-upload has finished, move that
+index's `.1` files out of `~/eth2swarm-mainnet` (say to `retired/`) and the watch stops.
+The Gnosis writer keeps proving them, so that a release that still names them reads; take
+them out of its `replaced` list once no release names them.
 
 The explorer's settings show these batches' funding from `funding.batches` in
 `explorer/configs/mainnet.json`, a copy of this table, verified from the Gnosis writer's
@@ -67,7 +76,10 @@ prove shows an error in place of the verified table.
 
 Depths from `ethswarm stamps plan` on the export of the first 3,096 blocks (blocks1:
 242,086 chunks, fullest bucket 46), with room for the window to grow; blocks1's batch is
-expected to fill in about ten days of following. The head batch takes each block's body
+expected to fill in about ten days of following. tx1's and addr1's first batches were
+nearly full on 2026-12-12 (fullest bucket 14 of 16 and 29 of 32): their second batches are
+one depth deeper and take the whole history again (the re-upload above) and what follows; the head's second batch is
+one deeper too. The head batch takes each block's body
 and receipts once more, about 0.53 M chunks a day.
 
 ## What runs (user units on the nuc, `scripts/mainnet/systemd/`)
@@ -122,8 +134,9 @@ and receipts once more, about 0.53 M chunks a day.
   published (period 3852, `0x1271b27e…1461`; lc1-postage.md, *Running it*, step 3). The
   batch is watched by `e2s-mainnet-batch-watch` through
   `~/eth2swarm-mainnet/batch-gnosis-lc1`; whether records still go out is not watched yet
-  (`journalctl --user -u e2s-gnosis-lc1`): a writer more than a period behind after a Caplin
-  restart cannot walk forward (lc1-postage.md, *Running it*).
+  (`journalctl --user -u e2s-gnosis-lc1`). With Caplin, a writer more than a period behind
+  after a Caplin restart could not walk forward (lc1-postage.md, *Running it*); how zbox's
+  Nimbus serves past periods' updates is not tested yet.
 - `e2s-mainnet-state1` (one-shot, finished 2026-12-07): `state1-upload` of the nibble.
 - The state1 dump ran on zbox through `scripts/mainnet/state1-dump-zbox.sh` (sudo, geth
   stopped for about 40 minutes).
@@ -151,7 +164,9 @@ running `publish-webapp.sh` in a later conversation first asks the owner for the
 again (`postage.md`, rule 4).
 
 Bee (`bee-mainnet`) read Gnosis from the nuc's Gnosis Erigon from 2026-12-07, when zbox
-was offline, until that node was shut down on 2026-12-12. Everything above depends on zbox
+was offline, until that node was shut down on 2026-12-12; since then from zbox's Gnosis
+geth (`blockchain-rpc-endpoint: http://100.108.254.12:8562` in `~/bee-mainnet/bee.yaml`), so
+a zbox outage also cuts Bee off from the chain (new batches, top-ups, expiry). Everything above depends on zbox
 (its Nimbus for beacon data, the Gnosis writer on its Gnosis geth and Nimbus too); after that outage
 the follower and the head publisher recovered by themselves once zbox's Nimbus and geth had
 caught up.
