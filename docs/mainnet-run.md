@@ -51,8 +51,9 @@ on the nuc): tx1 `39afb52bb1fb00fdca9a947699e10d0ea082967346e3f0941e450df0ef903e
 2026-12-14). No new data goes to them. The old head batch holds only short-lived head
 records and needs no top-up. tx1's and addr1's exports are uploaded again, from the start,
 onto the new batches by `scripts/mainnet/restamp.sh` (run once from
-`~/eth2swarm-mainnet`; log `restamp.log`, progress in `export/<index>/uploaded.json`,
-resumed by running it again): tx1 finished 2026-12-12 10:54 UTC, addr1 was still running at
+`~/eth2swarm-mainnet` with `e2s-mainnet-upload` stopped, which takes the same exports' lock;
+log `restamp.log`, progress in `export/<index>/uploaded.json`, resumed by running it again;
+start the unit again once both have finished): tx1 finished 2026-12-12 10:54 UTC, addr1 was still running at
 13:30 UTC. Until addr1's has finished, the old addr1 batch alone holds the window's first
 addr1 records: it must not run out before then (8.7 days left on 2026-12-12).
 `e2s-mainnet-batch-watch` keeps watching the replaced batches (`batch-<index>.1`), so their
@@ -111,8 +112,9 @@ and receipts once more, about 0.53 M chunks a day.
   Erigon stalled under IO load), beacon updates from zbox's Nimbus; `e2s-mainnet-head-watch`
   restarts it after 3 minutes without a published slot.
 - `e2s-mainnet-batch-watch`: `scripts/mainnet/batch-watch.sh`, every 10 minutes the fill and
-  remaining days of every batch in use (`journalctl --user -u e2s-mainnet-batch-watch | grep WARN`);
-  a replaced batch (`batch-<index>.1`, *Batches*) is not watched.
+  remaining days of every batch in `~/eth2swarm-mainnet` (`journalctl --user -u
+  e2s-mainnet-batch-watch | grep WARN`), replaced ones (`batch-<index>.1`, *Batches*) included
+  until their files are moved out.
 - `e2s-gnosis-lc1` (since 2026-12-09): the Gnosis lc1 writer of
   [lc1-postage.md](lc1-postage.md), *Running it*. Its script and unit are in
   `scripts/mainnet/gnosis-lc1/`, installed by copying: `run.sh` to `~/eth2swarm-gnosis/`, the
