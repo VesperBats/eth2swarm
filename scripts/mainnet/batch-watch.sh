@@ -5,7 +5,8 @@ DIR=${DIR:-$HOME/eth2swarm-mainnet}
 BEE=${BEE:-http://127.0.0.1:1633}
 while true; do
   for f in "$DIR"/batch-*; do
-    case "$f" in *.json) continue ;; esac
+    # batch-<index>.1: a batch that was replaced and is left to expire (docs/mainnet-run.md).
+    case "${f##*/}" in *.json|*.json.*|batch-*.[0-9]*) continue ;; esac
     i=${f##*/batch-}
     curl -sf -m 30 "$BEE/stamps/$(tr -d '\n' < "$f")" | python3 -c 'import json,sys,time
 t=time.strftime("%FT%TZ",time.gmtime())

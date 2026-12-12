@@ -57,7 +57,12 @@ The explorer's settings show these batches' funding from `funding.batches` in
 postage records (`funding.proof`: its owner, the period 3852 bootstrap block
 `0x1271b27edcf8f4227431b5e4218e41ef4ef8788d798913ec32e3e40308751461` at slot 31,563,344,
 interval 45 epochs): a batch added or replaced here needs
-that list changed and a release ([explorer-funding.md](explorer-funding.md)).
+that list changed and a release ([explorer-funding.md](explorer-funding.md)), in this order:
+add the new batch to `scripts/mainnet/gnosis-lc1/run.sh`, install it in
+`~/eth2swarm-gnosis/` and restart `e2s-gnosis-lc1`, wait for its next postage record
+(`journalctl --user -u e2s-gnosis-lc1 | grep 'lc1: postage'` names the batch count), and
+only then publish the release: a release that names a batch the newest record does not
+prove shows an error in place of the verified table.
 
 Depths from `ethswarm stamps plan` on the export of the first 3,096 blocks (blocks1:
 242,086 chunks, fullest bucket 46), with room for the window to grow; blocks1's batch is
@@ -93,7 +98,8 @@ and receipts once more, about 0.53 M chunks a day.
   Erigon stalled under IO load), beacon updates from zbox's Nimbus; `e2s-mainnet-head-watch`
   restarts it after 3 minutes without a published slot.
 - `e2s-mainnet-batch-watch`: `scripts/mainnet/batch-watch.sh`, every 10 minutes the fill and
-  remaining days of all eight batches (`journalctl --user -u e2s-mainnet-batch-watch | grep WARN`).
+  remaining days of every batch in use (`journalctl --user -u e2s-mainnet-batch-watch | grep WARN`);
+  a replaced batch (`batch-<index>.1`, *Batches*) is not watched.
 - `e2s-gnosis-lc1` (since 2026-12-09): the Gnosis lc1 writer of
   [lc1-postage.md](lc1-postage.md), *Running it*. Its script and unit are in
   `scripts/mainnet/gnosis-lc1/`, installed by copying: `run.sh` to `~/eth2swarm-gnosis/`, the
@@ -102,11 +108,12 @@ and receipts once more, about 0.53 M chunks a day.
   from `~/eth2swarm-gnosis`, not from the units' checkout, with a binary of its own
   (`~/eth2swarm-gnosis/ethswarm`, its commit in `ethswarm.commit` beside it), so no build
   elsewhere changes what it runs; replacing that binary and restarting the unit is how it
-  is updated. `follow --datasets lc1 --lc1-no-summaries` from the nuc's Gnosis Erigon (RPC
-  8665, Caplin beacon API 5657, not zbox's Nimbus) to the mainnet Bee, under the webapp's
+  is updated. `follow --datasets lc1 --lc1-no-summaries` from zbox's Gnosis geth (RPC
+  `zbox.tail2ab6c8.ts.net:8562`) and Nimbus (beacon API `:5053`) since 2026-12-12, when the
+  nuc's Gnosis Erigon (RPC 8665, Caplin 5657) was shut down for good, to the mainnet Bee, under the webapp's
   owner key (passed as `ETH2SWARM_KEY`, never on the command line), on the Gnosis demo
-  batch after `check-batch.sh`; it proves all eight batches above every 45 epochs (an
-  hour). Window from block 49,697,832, writer anchor (`--lc1-anchor`)
+  batch after `check-batch.sh`; it proves the eight batches of the table above every 45
+  epochs (an hour), and the three they replaced on 2026-12-12 until those expire. Window from block 49,697,832, writer anchor (`--lc1-anchor`)
   `0x2dcda999567892ae76ca735c0529f8cce8a68430e72b3ef349e6677975bebaeb` (slot 31,563,328,
   checked against `rpc-gbc.gnosischain.com`). That is not the release's
   `funding.proof.anchor`, which is the block of the first `bootstrap:<p>` record it
@@ -141,8 +148,9 @@ build or branch switch there goes live at their next restart. Restarting a stamp
 running `publish-webapp.sh` in a later conversation first asks the owner for the batches
 again (`postage.md`, rule 4).
 
-Bee (`bee-mainnet`) reads Gnosis from the nuc's Gnosis Erigon since 2026-12-07, when zbox
-was offline. Everything above but the Gnosis writer depends on zbox's Nimbus for beacon data; after that outage
+Bee (`bee-mainnet`) read Gnosis from the nuc's Gnosis Erigon from 2026-12-07, when zbox
+was offline, until that node was shut down on 2026-12-12. Everything above depends on zbox
+(its Nimbus for beacon data, the Gnosis writer on its Gnosis geth and Nimbus too); after that outage
 the follower and the head publisher recovered by themselves once zbox's Nimbus and geth had
 caught up.
 
