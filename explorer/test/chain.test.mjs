@@ -723,7 +723,7 @@ test('blocks1 lag: an upload check that failed is no lag, and keeps the end reco
   assert.match(e.message, /end is not there/);
 });
 
-test('blocks1 lag: a later upload check that fails keeps the lag, and the head shown', async () => {
+test('blocks1 lag: a later upload check that fails in the same epoch keeps the lag, and the head shown', async () => {
   let now = 10_000;
   let n = 60;
   const published = () => { if (n === null) throw named('Missing', 'gone'); return n; };

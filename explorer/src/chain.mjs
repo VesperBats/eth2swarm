@@ -273,9 +273,7 @@ export class Chain {
             // summaries) is a read that failed for a dataset that is there: kept for a minute.
             // (55 s: under the page's minute tick, so that tick searches again.)
             if (e?.name === 'Missing') {
-              // An earlier failure of this reader that lagged keeps that verdict while the
-              // upload state cannot be checked (a new epoch's search).
-              lagError(e, this.failed?.reader === reader && this.failed.error.lags === true);
+              lagError(e);
               const wait = e.end || e.lags || (e.noEnd && lc.state.blockNumber !== null && !e.progress);
               this.failed = { reader, epoch: lc.epoch, until: wait ? Infinity : this.now() + 55, error: e };
             }
