@@ -702,12 +702,25 @@ test('head blocks: shown while blocks1 lags the light client, with no finalized 
   assert.equal(b.unfinal.blockNumber, 103);
   // A block blocks1 has published: the lag is the reason, not the head.
   await assert.rejects(c.block(55), /current sync committee period/);
+  // A transaction of a head row, from its link (block and position).
+  const tx = await c.tx(txHash(102, 1), { block: 102, index: 1 });
+  assert.equal(tx.tx.hash, txHash(102, 1));
+  assert.equal(tx.unfinal.blockNumber, 103);
   // A failure that is not blocks1's lag is still one.
   const r2 = readers({ plain: 1, published: () => 60 });
   r2.head = r.head;
   r2.Blocks1.prototype.tips = r.Blocks1.prototype.tips;
   const c2 = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r2, now: () => 10_000 });
   await assert.rejects(c2.headBlocks(5), /did not return period:3/);
+});
+
+test('blocks1 lag: an upload check that failed is no lag, and keeps the end record\'s message', async () => {
+  const r = readers({ published: () => { throw new Error('the node did not answer'); } });
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: r, now: () => 10_000 });
+  const e = await c.recent(3).catch((x) => x);
+  assert.equal(e.name, 'Missing');
+  assert.equal(e.lags, false);
+  assert.match(e.message, /end is not there/);
 });
 
 test('head blocks: a block above the finalized one has a page from the head, marked not final', async () => {

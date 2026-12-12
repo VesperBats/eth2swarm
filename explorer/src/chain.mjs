@@ -25,6 +25,23 @@ export class NoDataset extends Error {
  * `trust`: the page session's light client (trust.mjs). `readers`: `{Blocks1, Tx1,
  * checkSummaries}` from crates/wasm/js. `now()`: unix seconds.
  */
+// A blocks1 that lags the light client: no end record (`noEnd`), and the upload check shows
+// it below the light client's block (or nothing published). It has not ended: the search
+// reads finality records of the light client's current sync committee period only, so a
+// blocks1 that stopped in an earlier period verifies nothing until it gets into this one.
+// Marked `lags` (the head is shown all the same, `headBlocks`) and said as that, not as the
+// missing end record (kept as `endMessage`). An unknown upload state is no lag.
+function lagError(e) {
+  const p = e.progress;
+  const lags = Boolean(e.noEnd && p && (p.published === null || p.published < p.target));
+  e.endMessage ??= e.message;
+  e.lags = lags;
+  e.message = lags
+    ? 'blocks1 has published no block of the light client\'s current sync committee period yet, so none of its blocks can be verified until it gets there'
+    : e.endMessage;
+  return e;
+}
+
 export class Chain {
   constructor({ e2s, src, config, trust, readers, now = () => Date.now() / 1000 }) {
     this.e2s = e2s;
@@ -214,11 +231,13 @@ export class Chain {
         // A node change, a disposed chain or a head found by another read meanwhile: the top
         // of the loop decides again (a node change and dispose clear `failed`, a head does too).
         if (this.disposed || this.failed !== f) continue;
-        if (f.error.noEnd && progress && progress.published === progress.target) {
+        if (f.error.noEnd && progress && progress.published !== null && progress.published >= progress.target) {
           this.failed = null; // caught up since: the head is searched again
           continue;
         }
-        throw Object.assign(new Error(f.error.message), { name: f.error.name, end: f.error.end, noEnd: f.error.noEnd, lags: f.error.lags, progress });
+        // Lags or not by this check's progress (`lagError`), not the first one's.
+        const again = Object.assign(new Error(f.error.endMessage ?? f.error.message), { name: f.error.name, end: f.error.end, noEnd: f.error.noEnd, progress });
+        throw lagError(again);
       }
       if (!this.pendingHead) {
         const reader = this.blocks1;
@@ -249,18 +268,9 @@ export class Chain {
             // failed for a dataset that is there: kept for a minute.
             // (55 s: under the page's minute tick, so that tick searches again.)
             if (e?.name === 'Missing') {
-              const lags = e.end || (e.noEnd && lc.state.blockNumber !== null && (!e.progress || e.progress.published === null || e.progress.published < e.progress.target));
-              // No end record either, and blocks1 below the light client's block: it has
-              // not ended, it lags (`lags` on the error: the head is shown all the same,
-              // `headBlocks`). The search reads finality records of the light client's
-              // current sync committee period only, so a blocks1 that stopped in an earlier
-              // period verifies nothing until it gets into this one: said as that, not as
-              // the missing end record, when the upload check shows it below.
-              if (e.noEnd && lags) {
-                e.lags = true;
-                e.message = 'blocks1 has published no block of the light client\'s current sync committee period yet, so none of its blocks can be verified until it gets there';
-              }
-              this.failed = { reader, epoch: lc.epoch, until: lags ? Infinity : this.now() + 55, error: e };
+              const wait = e.end || (e.noEnd && lc.state.blockNumber !== null && (!e.progress || e.progress.published !== e.progress.target));
+              lagError(e);
+              this.failed = { reader, epoch: lc.epoch, until: wait ? Infinity : this.now() + 55, error: e };
             }
             throw e;
           }
@@ -418,7 +428,7 @@ export class Chain {
   #lagsBelow(e, n) {
     if (e?.name !== 'Missing' || !e.lags) return false;
     const published = e.progress?.published;
-    return published === null || published === undefined || n > published;
+    return published === null || (typeof published === 'number' && n > published);
   }
 
   // The newest head block of a walk of the last few minutes, or null. Looser than the 15 s
