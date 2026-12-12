@@ -443,16 +443,19 @@ export class Chain {
   }
 
   // The window's first block while blocks1 lags (`e`): its origin may not be there either
-  // (nothing published), then the upload check's, else null. Other failures stay failures.
+  // (nothing published), or not be read: then the upload check's, else null. It only sets the
+  // page's "previous" link; a light client replaced meanwhile stays a failure.
   async #lagFirst(e) {
-    return this.#firstBlock().catch((err) => (err?.name === 'Missing' ? e.progress?.firstBlock ?? null : Promise.reject(err)));
+    return this.#firstBlock().catch((err) => (err?.name === 'Replaced' ? Promise.reject(err) : e.progress?.firstBlock ?? null));
   }
 
   // `e` is blocks1's lag behind the light client (`lags`) and block `n` lies above what it
   // has published: a block only the head can show yet.
   #lagsBelow(e, n) {
     if (e?.name !== 'Missing' || !e.lags) return false;
-    const published = e.progress?.published;
+    // No progress at all: a lag held from an earlier check (`lagError`'s `before`).
+    if (!e.progress) return true;
+    const published = e.progress.published;
     return published === null || (typeof published === 'number' && n > published);
   }
 
