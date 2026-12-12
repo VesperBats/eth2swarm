@@ -605,7 +605,7 @@ export class Chain {
       if (!this.headReader || !(above || lagging)) throw e;
       // While blocks1 lags, a head that does not reach `n`, or cannot be read, leaves the lag
       // as the reason.
-      const t = await this.#headBlock(n).catch((err) => (lagging ? null : Promise.reject(err)));
+      const t = await this.#headBlock(n).catch((err) => (lagging && err?.name !== 'Replaced' ? null : Promise.reject(err)));
       if (!t) throw e;
       // While blocks1 lags, its origin may not be there either (nothing published): the
       // upload check's first block, else none (the page then offers "previous").
@@ -663,15 +663,16 @@ export class Chain {
         if (e?.name !== 'OutOfWindow' && !lagging) throw e;
         // A head block (not final): the transaction at the position, checked against it.
         // While blocks1 lags, a head that cannot show the block leaves the lag as the reason.
-        const t = this.headReader && (lagging || this.head?.trusted.number < hint.block) ? await this.#headBlock(hint.block).catch((err) => (lagging || err?.name === 'BelowHead' ? null : Promise.reject(err))) : null;
+        const t = this.headReader && (lagging || this.head?.trusted.number < hint.block) ? await this.#headBlock(hint.block).catch((err) => ((lagging && err?.name !== 'Replaced') || err?.name === 'BelowHead' ? null : Promise.reject(err))) : null;
         const tx = t?.body.transactions[hint.index];
         if (tx && tx.hash === hash) return { tx: this.#txOut(tx, t.receipts[hint.index]), header: this.#headerOut(t.header), hintWrong, unfinal: t.top };
         const firstBlock = lagging ? await this.#lagFirst(e) : await this.#firstBlock();
         if ((firstBlock !== null && hint.block < firstBlock) || this.head?.ended) hintWrong = true;
         // While blocks1 lags the hint is not called newer than what is verified: the lag is
-        // the reason (without tx1 at once; with it, its lookup meets the same lag).
+        // the reason (without tx1 at once; with it, if its lookup does not find the hash).
         else if (lagging) {
           if (!this.tx1) throw e;
+          notYet = e;
         } else notYet = Object.assign(new Error(`Block ${hint.block} is newer than the newest block verified yet: try again in a few minutes`), { name: 'NotYet' });
       }
     }
