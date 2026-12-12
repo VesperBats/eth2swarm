@@ -218,7 +218,7 @@ export class Chain {
           this.failed = null; // caught up since: the head is searched again
           continue;
         }
-        throw Object.assign(new Error(f.error.message), { name: f.error.name, end: f.error.end, noEnd: f.error.noEnd, progress });
+        throw Object.assign(new Error(f.error.message), { name: f.error.name, end: f.error.end, noEnd: f.error.noEnd, lags: f.error.lags, progress });
       }
       if (!this.pendingHead) {
         const reader = this.blocks1;
@@ -250,12 +250,17 @@ export class Chain {
             // (55 s: under the page's minute tick, so that tick searches again.)
             if (e?.name === 'Missing') {
               const lags = e.end || (e.noEnd && lc.state.blockNumber !== null && (!e.progress || e.progress.published !== e.progress.target));
-              // No end record either: blocks1 has not ended, it lags. The search reads
-              // finality records of the light client's current sync committee period only,
-              // so a blocks1 that stopped in an earlier period verifies nothing until it gets
-              // into this one. Said as that, not as the missing end record.
+              // No end record either, and blocks1 below the light client's block: it has
+              // not ended, it lags (`lags` on the error: the head is shown all the same,
+              // `headBlocks`). The search reads finality records of the light client's
+              // current sync committee period only, so a blocks1 that stopped in an earlier
+              // period verifies nothing until it gets into this one: said as that, not as
+              // the missing end record, when the upload check shows it below.
               if (e.noEnd && lags) {
-                e.message = 'blocks1 has published no block of the light client\'s current sync committee period yet, so none of its blocks can be verified until it gets there';
+                e.lags = true;
+                if (e.progress && e.progress.published !== null && e.progress.published < e.progress.target) {
+                  e.message = 'blocks1 has published no block of the light client\'s current sync committee period yet, so none of its blocks can be verified until it gets there';
+                }
               }
               this.failed = { reader, epoch: lc.epoch, until: lags ? Infinity : this.now() + 55, error: e };
             }
@@ -362,8 +367,10 @@ export class Chain {
    * The home page's head (docs/explorer-live.md, *Head blocks*): the newest optimistic
    * update the light client verifies (signed by the sync committee, not final), and up to
    * `count` blocks from it down by parent hash, stopping above the newest finalized block
-   * shown. `{top: {slot, blockNumber, participants}, headers, reaches}`; `top` null when no
-   * head is within reach; null when the release names no head publisher.
+   * shown. `{top: {slot, blockNumber, participants}, headers, reaches, finalized}`; `top`
+   * null when no head is within reach; null when the release names no head publisher.
+   * `finalized` is that finalized block's number, or null while blocks1 lags the light
+   * client (no finalized block of it to stop at: the walk takes `count` blocks).
    */
   async headBlocks(count = 10) {
     const reader = this.headReader;
@@ -371,7 +378,7 @@ export class Chain {
     try {
       return await this.#use(async ({ head: b }) => {
         const top = await this.#optimistic();
-        if (!top) return { top: null, headers: [], reaches: false };
+        if (!top) return { top: null, headers: [], reaches: false, finalized: b.trusted.number };
         const { headers, reaches } = await reader.tips(top, count, { number: b.trusted.number, hash: b.trusted.hash });
         this.tipWalk = { reader, top, at: this.now(), headers };
         return {
@@ -382,10 +389,10 @@ export class Chain {
         };
       });
     } catch (e) {
-      // blocks1 lags the light client (`#held` finds no finalized block of it to stop at):
-      // the head is shown all the same, walked down by parent hash from the optimistic
-      // update, with `finalized` null.
-      if (e?.name !== 'Missing' || !(e.noEnd || e.end)) throw e;
+      // blocks1 lags the light client (`#held` finds no finalized block of it to stop at,
+      // `lags`): the head is shown all the same, walked down by parent hash from the
+      // optimistic update, with `finalized` null. Any other failure stays one.
+      if (e?.name !== 'Missing' || !e.lags) throw e;
       const top = await this.#optimistic();
       if (!top) return { top: null, headers: [], reaches: false, finalized: null };
       const { headers } = await reader.tips(top, count, null);
@@ -541,8 +548,12 @@ export class Chain {
     try {
       b = await this.#block(n);
     } catch (e) {
-      // Above the newest finalized block: from the head, if one is within reach.
-      if (e?.name !== 'OutOfWindow' || !this.headReader || !(this.head?.trusted.number < n)) throw e;
+      // Above the newest finalized block: from the head, if one is within reach. So too while
+      // blocks1 lags the light client (`lags`, no finalized block of it): the home page
+      // links the head blocks it shows then.
+      const above = e?.name === 'OutOfWindow' && this.head?.trusted.number < n;
+      const lagging = e?.name === 'Missing' && e.lags;
+      if (!this.headReader || !(above || lagging)) throw e;
       const t = await this.#headBlock(n);
       if (!t) throw e;
       b = { ...t, firstBlock: await this.#firstBlock() };

@@ -4,7 +4,7 @@
 // and the batches' fill (the `fill` op), which the publisher reports and nothing proves.
 //
 // Messages from the page: `{type: 'call', id, op, args}`, answered with
-// `{type: 'reply', id, ok, value}` or `{…, ok: false, error: {name, message, progress}}`
+// `{type: 'reply', id, ok, value}` or `{…, ok: false, error: {name, message, progress, lags}}`
 // (`progress` on a `Missing` of blocks1 that waits, else null). Events the
 // page did not ask for: `{type: 'event', name, …}`. Freedom reads go out as
 // `{type: 'freedom', …}` (freedom.mjs).
@@ -420,6 +420,6 @@ self.addEventListener('message', async (event) => {
     self.postMessage({ type: 'reply', id: m.id, ok: true, value });
   } catch (e) {
     flushActivity();
-    self.postMessage({ type: 'reply', id: m.id, ok: false, error: { name: e?.name ?? 'Error', message: String(e?.message ?? e), progress: e?.progress ?? null } });
+    self.postMessage({ type: 'reply', id: m.id, ok: false, error: { name: e?.name ?? 'Error', message: String(e?.message ?? e), progress: e?.progress ?? null, lags: e?.lags === true } });
   }
 });

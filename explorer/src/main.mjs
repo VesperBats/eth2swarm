@@ -151,7 +151,7 @@ function onWorkerMessage(event) {
     if (!c) return;
     app.calls.delete(m.id);
     if (m.ok) c.resolve(m.value);
-    else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name, progress: m.error.progress ?? null }));
+    else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name, progress: m.error.progress ?? null, lags: m.error.lags === true }));
   } else if (m?.type === 'event' && m.name === 'activity') {
     app.activity = { reads: m.reads, net: m.net, bytes: m.bytes, last: m.last };
     for (const fn of app.watchers) fn(app.activity);
@@ -1248,7 +1248,7 @@ const trusted = () => askx('trust');
 
 // What the page says for the readers' refusals (docs/wasm-readers.md, *Errors*).
 function explain(e) {
-  const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null });
+  const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null, lags: e.lags === true });
   // A checkpoint the user set: its bootstrap record is what refuses it, not the node.
   if (app.anchor && /bootstrap/.test(e.message ?? '')) {
     const p = app.anchor.period;
@@ -1341,12 +1341,17 @@ function headSection() {
             h('td', {}, count(x.gasUsed)), h('td', {}, x.baseFeePerGas === null ? '—' : gwei(x.baseFeePerGas)), h('td', {}, addrCell(x.beneficiary)))),
         ));
         const gap = r.top.blockNumber === null || r.finalized === null ? null : r.top.blockNumber - r.finalized;
-        // No finalized blocks1 block to link down to (blocks1 lags the light client): said
-        // below the head, where the finalized blocks would be.
-        if (r.finalized === null) body.push(h('p', { class: 'todo' }, `The newest ${r.headers.length} head blocks, linked by parent hash from the signed head; no finalized block of blocks1 to link them to yet (below).`));
-        else if (!r.reaches && gap !== null && r.headers.length < gap) body.push(h('p', { class: 'todo' }, `The newest ${r.headers.length} of the ${count(gap)} blocks above the newest finalized block shown below.`));
-        else if (!r.reaches) body.push(h('p', { class: 'warn' }, 'These do not link down to the newest finalized block shown below: a reorg, or a record not published yet.'));
+        // `finalized` null (blocks1 lags): said below the table instead.
+        if (r.finalized !== null) {
+          if (!r.reaches && gap !== null && r.headers.length < gap) body.push(h('p', { class: 'todo' }, `The newest ${r.headers.length} of the ${count(gap)} blocks above the newest finalized block shown below.`));
+          else if (!r.reaches) body.push(h('p', { class: 'warn' }, 'These do not link down to the newest finalized block shown below: a reorg, or a record not published yet.'));
+        }
       }
+    }
+    // No finalized blocks1 block to link down to (blocks1 lags the light client): said
+    // whether or not the walk found blocks.
+    if (r && !r.error && r.top && r.finalized === null) {
+      body.push(h('p', { class: 'todo' }, `Linked by parent hash from the signed head only: blocks1 has no finalized block the light client can verify yet (below).`));
     }
     clear(el);
     el.append(...body);
@@ -1488,8 +1493,9 @@ const pages = {
       // While blocks1 does not reach the light client yet (how far it has got), or a read
       // failed: checked again on the next minute's tick (a shown key no block matches).
       app.shown = null;
-      // The head does not need blocks1's finalized blocks: drawn above the reason they are missing.
-      if (app.config.owners.head) out.push(headSection(), h('h2', {}, 'Finalized'));
+      // While blocks1 lags the light client the head is read all the same (`headBlocks`):
+      // drawn above the reason the finalized blocks are missing.
+      if (e.lags && app.config.owners.head) out.push(headSection(), h('h2', {}, 'Finalized'));
       return [...out, h('p', { class: 'warn' }, e.message), ...progressText(e.progress).map((s) => h('p', { class: 'guess' }, s))];
     }
     if (app.config.owners.head) out.push(headSection());

@@ -676,7 +676,7 @@ test('head blocks: the optimistic head, walked down to the newest finalized bloc
   assert.equal(client, t.synced.client, 'checked by the synced light client');
   assert.deepEqual(log.find((x) => x[0] === 'tips'), ['tips', addr(0xee), 103, 5, 100, hash(100)], 'down to the finalized block shown');
   r.head = async () => null;
-  assert.deepEqual(await c.headBlocks(5), { top: null, headers: [], reaches: false });
+  assert.deepEqual(await c.headBlocks(5), { top: null, headers: [], reaches: false, finalized: 100 });
   assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).headBlocks(), null, 'no head publisher named');
 });
 
@@ -696,6 +696,10 @@ test('head blocks: shown while blocks1 lags the light client, with no finalized 
   assert.equal(out.finalized, null, 'no finalized blocks1 block');
   assert.equal(out.reaches, false);
   assert.deepEqual(log.find((x) => x[0] === 'tips'), ['tips', 103, 5, null], 'walked without a block to stop at');
+  // Its rows have pages: from the head, marked not final.
+  const b = await c.block(102);
+  assert.equal(b.header.number, 102);
+  assert.equal(b.unfinal.blockNumber, 103);
   // A failure that is not blocks1's lag is still one.
   const r2 = readers({ plain: 1, published: () => 60 });
   r2.head = r.head;
