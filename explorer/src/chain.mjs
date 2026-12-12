@@ -603,8 +603,9 @@ export class Chain {
       const above = e?.name === 'OutOfWindow' && this.head?.trusted.number < n;
       const lagging = this.#lagsBelow(e, n);
       if (!this.headReader || !(above || lagging)) throw e;
-      // While blocks1 lags, a head that does not reach `n` leaves the lag as the reason.
-      const t = await this.#headBlock(n).catch((err) => (lagging && err?.name === 'BelowHead' ? null : Promise.reject(err)));
+      // While blocks1 lags, a head that does not reach `n`, or cannot be read, leaves the lag
+      // as the reason.
+      const t = await this.#headBlock(n).catch((err) => (lagging ? null : Promise.reject(err)));
       if (!t) throw e;
       // While blocks1 lags, its origin may not be there either (nothing published): the
       // upload check's first block, else none (the page then offers "previous").
@@ -661,14 +662,15 @@ export class Chain {
         const lagging = this.#lagsBelow(e, hint.block);
         if (e?.name !== 'OutOfWindow' && !lagging) throw e;
         // A head block (not final): the transaction at the position, checked against it.
-        const t = this.headReader && (lagging || this.head?.trusted.number < hint.block) ? await this.#headBlock(hint.block).catch((err) => (err?.name === 'BelowHead' ? null : Promise.reject(err))) : null;
+        // While blocks1 lags, a head that cannot show the block leaves the lag as the reason.
+        const t = this.headReader && (lagging || this.head?.trusted.number < hint.block) ? await this.#headBlock(hint.block).catch((err) => (lagging || err?.name === 'BelowHead' ? null : Promise.reject(err))) : null;
         const tx = t?.body.transactions[hint.index];
         if (tx && tx.hash === hash) return { tx: this.#txOut(tx, t.receipts[hint.index]), header: this.#headerOut(t.header), hintWrong, unfinal: t.top };
         const firstBlock = lagging ? await this.#lagFirst(e) : await this.#firstBlock();
         if ((firstBlock !== null && hint.block < firstBlock) || this.head?.ended) hintWrong = true;
-        // No first block known (blocks1 lags with no origin): the hint is not judged, and
-        // without tx1 the lag is the reason.
-        else if (firstBlock === null) {
+        // While blocks1 lags the hint is not called newer than what is verified: the lag is
+        // the reason (without tx1 at once; with it, its lookup meets the same lag).
+        else if (lagging) {
           if (!this.tx1) throw e;
         } else notYet = Object.assign(new Error(`Block ${hint.block} is newer than the newest block verified yet: try again in a few minutes`), { name: 'NotYet' });
       }

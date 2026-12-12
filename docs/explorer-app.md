@@ -273,7 +273,8 @@ current period only, so a blocks1 that stopped in an earlier period verifies aga
 gets into this one (or once its end record is there). The head section is shown above that
 all the same, walked down by parent hash from the signed head with no finalized block to
 link to, and its block and transaction pages work for blocks above what blocks1 has
-published; its 12 s refresh makes no upload check of its own (2026-12-12, after the nuc's
+published (for any block the head reaches when the last upload check failed; elsewhere the
+lag is the reason); its 12 s refresh makes no upload check of its own (2026-12-12, after the nuc's
 Erigon fell a period behind). Each record read is the
 owner's SOC for the block asked for, but its header is not checked against the chain, so
 the page labels it as a guess.
