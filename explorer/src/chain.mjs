@@ -443,19 +443,23 @@ export class Chain {
   }
 
   // The window's first block while blocks1 lags (`e`): its origin may not be there either
-  // (nothing published): then the upload check's, else null. Any other failure to read it
-  // stays one.
+  // (nothing published) or not be read: then the upload check's, else null. It only sets the
+  // page's "previous" link and judges a link's block, so the page is not lost over it; a
+  // chain disposed meanwhile is.
   async #lagFirst(e) {
-    return this.#firstBlock().catch((err) => (err?.name === 'Missing' ? e.progress?.firstBlock ?? null : Promise.reject(err)));
+    const first = await this.#firstBlock().catch(() => e.progress?.firstBlock ?? null);
+    if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
+    return first;
   }
 
   // `e` is blocks1's lag behind the light client (`lags`) and block `n` lies above what it
   // has published: a block only the head can show yet.
   #lagsBelow(e, n) {
     if (e?.name !== 'Missing' || !e.lags) return false;
-    // No progress (a lag kept from an earlier verdict while the check fails): not known to
-    // be above what blocks1 has published, so the lag stays the reason.
-    if (!e.progress) return false;
+    // No progress (a lag kept from an earlier verdict while the check fails): any block may
+    // be one only the head shows, as on the home page, whose rows link here. The head is
+    // tried; where it does not reach, the lag stays the reason.
+    if (!e.progress) return true;
     const published = e.progress.published;
     return published === null || (typeof published === 'number' && n > published);
   }
@@ -662,9 +666,11 @@ export class Chain {
         if (tx && tx.hash === hash) return { tx: this.#txOut(tx, t.receipts[hint.index]), header: this.#headerOut(t.header), hintWrong, unfinal: t.top };
         const firstBlock = lagging ? await this.#lagFirst(e) : await this.#firstBlock();
         if ((firstBlock !== null && hint.block < firstBlock) || this.head?.ended) hintWrong = true;
-        // No first block known (blocks1 lags with no origin): the hint is not judged.
-        else if (firstBlock === null) notYet = null;
-        else notYet = Object.assign(new Error(`Block ${hint.block} is newer than the newest block verified yet: try again in a few minutes`), { name: 'NotYet' });
+        // No first block known (blocks1 lags with no origin): the hint is not judged, and
+        // without tx1 the lag is the reason.
+        else if (firstBlock === null) {
+          if (!this.tx1) throw e;
+        } else notYet = Object.assign(new Error(`Block ${hint.block} is newer than the newest block verified yet: try again in a few minutes`), { name: 'NotYet' });
       }
     }
     if (!this.tx1) {
