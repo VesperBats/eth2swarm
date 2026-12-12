@@ -346,7 +346,7 @@ async fn fill_record(bee: &Bee, batches: &[B256]) -> Result<Fill> {
     }
     ensure!(
         !out.is_empty(),
-        "the Bee node lists none of the --lc1-postage batches (is --bee the node that owns them?)"
+        "the Bee node lists none of the proven batches (--lc1-postage, --lc1-postage-list; is --bee the node that owns them?)"
     );
     Ok(Fill {
         at: now,

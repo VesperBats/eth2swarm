@@ -177,12 +177,13 @@ reads again every minute (`src/lc1/list.rs`), each with the dataset the table sh
 ```
 
 An entry gives the ID itself (`batch`), a file holding it in hex (`file`, such as the
-mainnet run's `batch-<index>`, which its scripts rewrite when they switch batches), or a
+mainnet run's `batch-<index>`, rewritten by hand when the run switches batches), or a
 rolling manager's ledger (`ledger`, docs/rolling-batches.md), standing for its current batch,
 marked rolling. `"rolling": true` marks a `batch` or `file` entry as rolling. A file or
-ledger that names no batch is left out with a warning; a list file that does not parse, or
-names a batch twice, keeps the last list (one warning), and only the first read must
-succeed. `--lc1-postage` batches the file does not name are proven besides, not listed (a
+ledger that names no batch is left out with a warning; on a re-read, one the list in use
+names keeps the last list for five re-reads (a file being rewritten), then is left out. A
+list file that does not parse, or names a batch twice, keeps the last list (warned hourly),
+and only the first read must succeed. `--lc1-postage` batches the file does not name are proven besides, not listed (a
 replaced batch a release still names). A changed list goes to the head proofs: heads proven
 from then on prove it. Each `HeadProof` keeps the list it was proven for, so a record and
 its list always agree, whatever changed since.
@@ -211,12 +212,15 @@ one may prove a newer list) and fails only when none within reach does. Through 
 same list is read. A rolling batch gets no top-up and no "needs a top-up" warning: its
 publisher replaces it.
 
-**Trust.** The list is the publisher's word, like a fill record: signed with its key, not
-proven. It could leave a batch out or name another one; every balance it shows is still
-proven. The release's own list was no better (the same key updates the webapp feed).
+**Trust.** The list is the publisher's word, like a fill record: signed with the key of the
+release's `funding.proof` owner, not proven. It could leave a batch out or name another one,
+and so it decides which batches the page offers a top-up for; every balance it shows is still
+proven. That key is named by the release, as the webapp feed key that published the release's own
+list is.
 
-`lc1-check --postage-list` reads the newest list, prints it, and checks that the postage
-record of its interval proves every batch it names.
+`lc1-check --postage-list` reads the newest list, prints it, and proves its batches as the
+app does: a newer postage record that does not prove them all is passed over, `--postage`
+batches stay strict, and a list newer than the record used is noted.
 
 ## Interval
 

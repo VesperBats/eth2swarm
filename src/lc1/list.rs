@@ -101,7 +101,26 @@ fn read_with(path: &Path, extra: &[B256], last: Option<&Snapshot>) -> Result<Sna
                     .is_some_and(|l| l.batches.iter().any(|b| b.label == dataset))
         })
     };
+    // A left-out entry is warned about on a first read; on a re-read only while the list in
+    // use still has it (so once, not every minute), else logged at debug level.
+    let was_listed = |dataset: &str| {
+        last.is_none_or(|l| {
+            l.listed
+                .as_ref()
+                .is_some_and(|l| l.batches.iter().any(|b| b.label == dataset))
+        })
+    };
     for (i, e) in file.batches.into_iter().enumerate() {
+        let loud = was_listed(&e.dataset);
+        macro_rules! left_out {
+            ($($t:tt)*) => {
+                if loud {
+                    warn!($($t)*)
+                } else {
+                    tracing::debug!($($t)*)
+                }
+            };
+        }
         ensure!(
             label_ok(&e.dataset),
             "{} entry {i}: dataset {:?} is not 1 to 40 letters, digits, spaces, _ . -",
@@ -121,7 +140,7 @@ fn read_with(path: &Path, extra: &[B256], last: Option<&Snapshot>) -> Result<Sna
                         return Err(err.context(format!("{} names no batch", file.display())));
                     }
                     Err(err) => {
-                        warn!(
+                        left_out!(
                             "lc1 batch list: {} names no batch ({err:#}): {} left out",
                             file.display(),
                             e.dataset
@@ -138,7 +157,7 @@ fn read_with(path: &Path, extra: &[B256], last: Option<&Snapshot>) -> Result<Sna
                 match current {
                     Ok(Some(id)) => (id, true),
                     Ok(None) => {
-                        warn!(
+                        left_out!(
                             "lc1 batch list: {} has no current batch yet: {} left out",
                             ledger.display(),
                             e.dataset
@@ -149,7 +168,7 @@ fn read_with(path: &Path, extra: &[B256], last: Option<&Snapshot>) -> Result<Sna
                         return Err(err.context(format!("{} cannot be read", ledger.display())));
                     }
                     Err(err) => {
-                        warn!(
+                        left_out!(
                             "lc1 batch list: {} cannot be read ({err:#}): {} left out",
                             ledger.display(),
                             e.dataset
