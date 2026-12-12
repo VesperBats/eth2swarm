@@ -198,14 +198,23 @@ fn read_with(path: &Path, extra: &[B256], last: Option<&Snapshot>) -> Result<Sna
 }
 
 /// `--lc1-postage-list`, read again every [`REREAD`]. A read that fails keeps the last
-/// snapshot (and says so); only the first read must succeed.
+/// snapshot (and says so, again every hour while it lasts); a listed `file` or `ledger` still
+/// unreadable after [`HOLD`] re-reads is left out instead. Only the first read must succeed.
 pub struct Source {
     path: PathBuf,
     extra: Vec<B256>,
     current: Arc<Snapshot>,
     read_at: Instant,
-    failing: bool,
+    /// Re-reads that failed in a row, and when that was last logged.
+    failing: u32,
+    warned_at: Option<Instant>,
 }
+
+/// Re-reads that keep the last list (a file being rewritten) before a listed `file` or
+/// `ledger` that is still gone or unreadable is left out, so the others stay current.
+pub const HOLD: u32 = 5;
+/// How often a failing re-read is logged again while it lasts.
+const WARN_AGAIN: Duration = Duration::from_secs(3600);
 
 impl Source {
     pub fn open(path: PathBuf, extra: Vec<B256>) -> Result<Self> {
@@ -221,7 +230,8 @@ impl Source {
             extra,
             current,
             read_at: Instant::now(),
-            failing: false,
+            failing: 0,
+            warned_at: None,
         })
     }
 
@@ -235,11 +245,21 @@ impl Source {
             return None;
         }
         self.read_at = Instant::now();
-        match read_with(&self.path, &self.extra, Some(&self.current)) {
+        let strict = read_with(&self.path, &self.extra, Some(&self.current));
+        let read = match strict {
+            Err(e) if self.failing >= HOLD => {
+                // Held long enough: what still cannot be read is left out (logged by `read`).
+                warn!("lc1 batch list: still {e:#}; going on without it");
+                read(&self.path, &self.extra)
+            }
+            r => r,
+        };
+        match read {
             Ok(s) => {
-                if self.failing {
+                if self.failing > 0 {
                     info!("lc1 batch list: {} reads again", self.path.display());
-                    self.failing = false;
+                    self.failing = 0;
+                    self.warned_at = None;
                 }
                 if s == *self.current {
                     return None;
@@ -253,9 +273,10 @@ impl Source {
                 Some(self.current.clone())
             }
             Err(e) => {
-                if !self.failing {
+                self.failing += 1;
+                if self.warned_at.is_none_or(|t| t.elapsed() >= WARN_AGAIN) {
                     warn!("lc1 batch list: keeping the last one: {e:#}");
-                    self.failing = true;
+                    self.warned_at = Some(Instant::now());
                 }
                 None
             }
@@ -379,10 +400,19 @@ mod tests {
         src.read_at -= REREAD;
         assert!(src.refresh().is_none());
         assert_eq!(src.current().proven, vec![b, a]);
-        // Gone while listed: kept too (a rewrite by remove and create).
+        // Gone while listed: kept too (a rewrite by remove and create), for HOLD re-reads;
+        // then left out, so that a change to the others goes on.
         std::fs::remove_file(d.join("batch-c")).unwrap();
+        for _ in 1..HOLD {
+            // (the empty file above was the first)
+            src.read_at -= REREAD;
+            assert!(src.refresh().is_none());
+        }
         src.read_at -= REREAD;
-        assert!(src.refresh().is_none());
+        assert_eq!(src.refresh().unwrap().proven, vec![b]);
+        std::fs::write(d.join("batch-c"), alloy::hex::encode(a)).unwrap();
+        src.read_at -= REREAD;
+        assert_eq!(src.refresh().unwrap().proven, vec![b, a]);
         // A file never read does not hold up a change to the others.
         std::fs::write(
             &path,

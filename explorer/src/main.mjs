@@ -549,9 +549,9 @@ async function refreshFunding() {
     if (app.config.funding.proof) {
       try {
         const list = await askx('batches', {});
-        if (gen === f.gen) [f.list, f.listError] = [list, null];
+        if (gen === f.gen) { [f.list, f.listError] = [list, null]; renderFooter(); }
       } catch (e) {
-        if (gen === f.gen) [f.list, f.listError] = [null, shownAsData(e?.message ?? e, 200)];
+        if (gen === f.gen) { [f.list, f.listError] = [null, shownAsData(e?.message ?? e, 200)]; renderFooter(); }
       }
     }
     const listed = !!f.list?.batches?.length;
@@ -647,13 +647,15 @@ function drawFunding() {
       f.source === 'swarm' ? 'Verifying the batches from Swarm (a light client of Gnosis Chain)…' : 'Reading the batches from Gnosis Chain…'));
   } else if (f.read) {
     const { rows, total } = fundingRows(f.read, Date.now());
-    // A rolling batch is replaced by the publisher before it runs out: never a top-up.
-    const needy = rows.filter((r) => !r.rolling && (r.status === 'low' || r.status === 'critical'));
-    const gone = rows.filter((r) => !r.rolling && r.status === 'expired');
+    // A rolling batch is replaced by the publisher before it runs out: never a top-up, and
+    // never low (status 'rolling'); one that expired was not renewed, and is said.
+    const needy = rows.filter((r) => r.status === 'low' || r.status === 'critical');
+    const gone = rows.filter((r) => r.status === 'expired');
+    const rolling = rows.some((r) => r.rolling);
     out.push(h('p', { class: needy.length || gone.length ? 'warn' : null },
       needy.length
-        ? `${needy.length} of ${rows.filter((r) => !r.rolling).length} batches ${needy.length === 1 ? 'needs' : 'need'} a top-up: ${needy.map((r) => r.dataset).join(', ')}${rows.some((r) => r.rolling) ? ' (rolling batches not counted: the publisher replaces them)' : ''}. `
-        : gone.length ? '' : `At today's price every batch is paid for at least ${LOW_DAYS} more days.`,
+        ? `${needy.length} of ${rows.filter((r) => !r.rolling).length} batches ${needy.length === 1 ? 'needs' : 'need'} a top-up: ${needy.map((r) => r.dataset).join(', ')}${rolling ? ' (rolling batches not counted: the publisher replaces them)' : ''}. `
+        : gone.length ? '' : `At today's price every batch${rolling ? ' but the rolling ones (short by design, replaced by the publisher)' : ''} is paid for at least ${LOW_DAYS} more days.`,
       gone.length ? `Expired (a top-up cannot bring a batch back; its data is going or gone): ${gone.map((r) => r.dataset).join(', ')}.` : null));
     out.push(h('div', { class: 'scroll' }, labelCells(h('table', { class: 'funding cards' },
       h('thead', {}, h('tr', {}, FUNDING_COLUMNS.map((t) => h('th', {}, t)))),

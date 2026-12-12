@@ -420,7 +420,8 @@ export function fundingRows(read, now = read.at) {
       worstUntil: at + (worst + since) * BLOCK_SECONDS * 1000,
       costPerDay: price * BigInt(DAY_BLOCKS) * chunks,
       topUp: blocks >= target ? 0n : (target - blocks) * price * chunks,
-      status: days < CRITICAL_DAYS ? 'critical' : days < LOW_DAYS ? 'low' : 'ok',
+      // A rolling batch is short by design and replaced before it runs out: never low.
+      status: b.rolling ? 'rolling' : days < CRITICAL_DAYS ? 'critical' : days < LOW_DAYS ? 'low' : 'ok',
     };
   });
   rows.sort((a, b) => a.days - b.days);

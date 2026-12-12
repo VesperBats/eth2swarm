@@ -130,6 +130,9 @@ test('a batch run out but not yet deleted is expired; a short or oversized answe
   const read = await readFunding(funding, { fetchFn: fakeRpc({ price: 10n, batches }).fetchFn });
   assert.deepEqual(read.batches.map((b) => [b.exists, b.remaining]), [[true, 1000n], [true, 0n]]);
   assert.deepEqual(fundingRows(read).rows.map((r) => r.status), ['expired', 'critical']);
+  // A rolling batch with days left is neither low nor critical; one run out is expired.
+  const rolling = { ...read, batches: read.batches.map((b) => ({ ...b, rolling: true })) };
+  assert.deepEqual(fundingRows(rolling).rows.map((r) => r.status), ['expired', 'rolling']);
   const short = fakeRpc({ price: 10n, batches, short: true });
   await assert.rejects(readFunding(funding, { fetchFn: short.fetchFn }), /ABI result/);
   assert.ok(GNOSIS_RPC.every((u) => short.calls.includes(u)), 'both RPCs were asked');

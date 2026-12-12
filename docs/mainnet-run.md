@@ -69,7 +69,12 @@ postage records (`funding.proof`: its owner, the period 3852 bootstrap block
 interval 45 epochs). Once the writer runs with `--lc1-postage-list` (below), the settings
 show its signed batch list instead, and `funding.batches` is only the fallback
 ([lc1-postage.md](lc1-postage.md), *Batch lists*): a batch switched in a `batch-<index>`
-file shows within the hour, with no restart and no release. A new index is a new entry in
+file shows within the hour, with no restart and no release. The release's own list is still
+the fallback when the list record cannot be read, and the live release before the first with
+the list reader has only that: until no live release names a switched-out batch, add it to
+`replaced` in `run.sh` (a writer restart), as for the three above, or that table shows an
+error in place of the batches. A `batch-<index>` file that is gone or unreadable keeps the last
+list for five minutes (a rewrite), then is left out and logged hourly. A new index is a new entry in
 `scripts/mainnet/gnosis-lc1/list.json`, installed beside `run.sh` (read again within a
 minute); check it with `lc1-check --postage-list`. Before then, a batch added or replaced
 here needed that list changed and a release, in this order: the writer first, then the
