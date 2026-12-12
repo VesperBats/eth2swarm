@@ -108,7 +108,9 @@ fn read_with(path: &Path, extra: &[B256], strict: bool) -> Result<Snapshot> {
                     .and_then(|t| Ok(t.trim().parse::<B256>()?));
                 match id {
                     Ok(id) => (id, e.rolling),
-                    Err(err) if strict => {
+                    // Strict for a file that is there but does not hold an ID (being
+                    // rewritten); one that is not there at all is left out, logged each read.
+                    Err(err) if strict && file.exists() => {
                         return Err(err.context(format!("{} names no batch", file.display())));
                     }
                     Err(err) => {
@@ -136,7 +138,7 @@ fn read_with(path: &Path, extra: &[B256], strict: bool) -> Result<Snapshot> {
                         );
                         continue;
                     }
-                    Err(err) if strict => {
+                    Err(err) if strict && ledger.exists() => {
                         return Err(err.context(format!("{} cannot be read", ledger.display())));
                     }
                     Err(err) => {

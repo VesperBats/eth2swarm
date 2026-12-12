@@ -213,6 +213,7 @@ impl Publisher {
         let spec = self.spec().clone();
         self.verifier = Verifier::restore(&spec, &store)?;
         self.state = state;
+        self.interval_batches = None; // the record it went with is not stored
         Ok(())
     }
 
