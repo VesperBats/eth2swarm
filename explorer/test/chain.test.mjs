@@ -723,6 +723,25 @@ test('blocks1 lag: an upload check that failed is no lag, and keeps the end reco
   assert.match(e.message, /end is not there/);
 });
 
+test('blocks1 lag: a later upload check that fails keeps the lag, and the head shown', async () => {
+  let now = 10_000;
+  let n = 60;
+  const published = () => { if (n === null) throw named('Missing', 'gone'); return n; };
+  const r = readers({ published });
+  r.Blocks1.prototype.tips = async () => ({ headers: [header(103)], reaches: false });
+  r.head = async () => ({ signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 });
+  const t = trust();
+  t.synced.client = { name: 'synced client' };
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r, now: () => now });
+  assert.equal((await c.recent(3).catch((x) => x)).lags, true);
+  now += 61;
+  n = null;
+  const e = await c.recent(3).catch((x) => x);
+  assert.equal(e.lags, true, 'the earlier verdict, not "no lag"');
+  assert.match(e.message, /current sync committee period/);
+  assert.equal((await c.headBlocks(5)).finalized, null, 'the head still shown');
+});
+
 test('head blocks: a block above the finalized one has a page from the head, marked not final', async () => {
   const log = [];
   const r = readers({ log });

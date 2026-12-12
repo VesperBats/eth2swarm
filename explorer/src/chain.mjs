@@ -262,7 +262,7 @@ export class Chain {
             // A check that fails falls back to the last one of this reader and block, if any.
             const F = lc.state.blockNumber;
             const last = () => (this.progress?.reader === reader && this.progress.target === F ? this.progress.out : null);
-            if (e?.name === 'Missing' && (e.end || e.noEnd)) e.progress = await this.#progress(reader, F, e.end).catch(last);
+            if (e?.name === 'Missing' && (e.end || e.noEnd)) e.progress = await this.#progress(reader, F, e.end).catch(e.end ? () => null : last);
             // Not searched again for a while: a read answers with a fresh progress check
             // only (the page asks every minute). For the rest of the epoch, or until progress
             // shows it caught up, when blocks1 has not got there yet: its end record waits for
@@ -273,7 +273,9 @@ export class Chain {
             // summaries) is a read that failed for a dataset that is there: kept for a minute.
             // (55 s: under the page's minute tick, so that tick searches again.)
             if (e?.name === 'Missing') {
-              lagError(e);
+              // An earlier failure of this reader that lagged keeps that verdict while the
+              // upload state cannot be checked (a new epoch's search).
+              lagError(e, this.failed?.reader === reader && this.failed.error.lags === true);
               const wait = e.end || e.lags || (e.noEnd && lc.state.blockNumber !== null && !e.progress);
               this.failed = { reader, epoch: lc.epoch, until: wait ? Infinity : this.now() + 55, error: e };
             }
