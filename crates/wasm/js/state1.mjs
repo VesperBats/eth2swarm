@@ -83,7 +83,7 @@ export class State1 {
    * Runs step `h` until it is done, fetching what it asks for. `ahead(id, get)` may start
    * fetches of records the step will ask for next. Steps that share `fetched` (identifier →
    * the promise of its payload) fetch a record they all ask for once; steps that share
-   * `stop` end at their next record once `stop.error` is set. A refusal throws `VerifyError`, with
+   * `stop` end at their next record once `stop.failed` is set. A refusal throws `VerifyError`, with
    * `over` true when it ended the step.
    */
   async #drive(h, ahead, fetched = new Map(), stop = null) {
@@ -99,7 +99,7 @@ export class State1 {
     };
     for (;;) {
       // A step run beside others stops once one of them failed.
-      if (stop?.error) throw stop.error;
+      if (stop?.failed) throw stop.error;
       const step = this.#json([], () => this.#x().s1_next(h));
       if (step.need === 'done') return step.done;
       ahead?.(step.id, get);
@@ -301,39 +301,44 @@ export class State1 {
    * there `Missing`.
    */
   async storage(address, slots, header) {
-    // The positions are copied now: a caller that changes `slots` meanwhile changes nothing.
-    const asked = slots.map((s) => [s, bytes(s, 32)]);
-    if (asked.length === 0) return this.#account(address, header, async () => ({ slots: new Map() }));
+    // The positions are copied now (a caller that changes `slots` or its bytes meanwhile
+    // changes nothing), and each is read once however often it is asked for.
+    const unique = new Map();
+    const keys = slots.map((s) => {
+      const b = bytes(s, 32).slice();
+      const k = hex(b);
+      if (!unique.has(k)) unique.set(k, b);
+      return k;
+    });
+    if (unique.size === 0) return this.#account(address, header, async () => ({ slots: new Map() }));
     return this.#account(address, header, async (read) => {
-      // One fetch per record the slots share: a small contract's companion, say. The steps
-      // are made SLOT_STEPS at a time (each holds a copy of the base and of every record it
-      // is fed, so the module holds no more than a batch), and the first failure ends the
-      // batch and the ones after it. `read` is alive for the whole of this function.
+      // One fetch per record the slots share: a small contract's companion, say. At most
+      // SLOT_STEPS steps live at once (each holds a copy of the base and of every record it
+      // is fed), a new one made as soon as one ends; the first failure ends the rest at
+      // their next record. `read` is alive for the whole of this function.
       const fetched = new Map();
+      const stop = { failed: false, error: null };
       const values = new Map();
-      for (let at = 0; at < asked.length; at += SLOT_STEPS) {
-        const batch = asked.slice(at, at + SLOT_STEPS);
-        const positions = new Uint8Array(32 * batch.length);
-        batch.forEach(([, b], i) => positions.set(b, 32 * i));
-        // All of the batch's steps or none.
-        const out = this.e2s._call([positions], (p, n) => this.#x().s1s_read(read, p, n));
-        const hs = batch.map((_, i) => u32(out.slice(4 * i, 4 * i + 4)));
-        const stop = { error: null };
-        const runs = hs.map((h) =>
-          this.#drive(h, null, fetched, stop).then(
-            (v) => v,
-            (e) => {
-              stop.error ??= e;
-            },
-          ),
-        );
-        // Every step settles before its handle is dropped: a running step calls the module.
-        const got = await Promise.all(runs);
-        for (const h of hs) this.#drop(h);
-        if (stop.error) throw stop.error;
-        batch.forEach(([s], i) => values.set(s, BigInt(got[i])));
-      }
-      return { slots: values };
+      const todo = [...unique];
+      let next = 0;
+      const worker = async () => {
+        while (next < todo.length && !stop.failed) {
+          const [k, pos] = todo[next++];
+          let h;
+          try {
+            h = u32(this.e2s._call([pos], (p, n) => this.#x().s1s_read(read, p, n)));
+            values.set(k, BigInt(await this.#drive(h, null, fetched, stop)));
+          } catch (e) {
+            if (!stop.failed) Object.assign(stop, { failed: true, error: e });
+          } finally {
+            // Its step has settled: nothing calls the module with it any more.
+            if (h !== undefined) this.#drop(h);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(SLOT_STEPS, todo.length) }, worker));
+      if (stop.failed) throw stop.error;
+      return { slots: new Map(slots.map((s, i) => [s, values.get(keys[i])])) };
     });
   }
 
