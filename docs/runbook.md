@@ -421,9 +421,10 @@ put to the owner in the PR that adds this step (PR 112); the answer and its date
   records is about 3 minutes, and a stop loses about that.
 - **The state1 storage and code upload** (`state1-upload-storage`, beside a base whose
   `state1-upload` is done; PR on 2026-12-14): resumes from `upload-storage.json` in the same
-  way, a group of 4,096 objects at a time, its unit test stops after the run and resumes. Not
-  checked yet: an interrupt in each phase on a real base, and its rate (the first run is the
-  full base's storage and code on Wasp, 2026-12-14/15, to be measured there).
+  way, a group of 4,096 objects at a time. Its unit test stops it after a saved group in each
+  phase (stored, fetched back) against an in-process Wasp and resumes it to the end. Not
+  checked yet: an interrupt on a real base, and its rate (the first run is the full base's
+  storage and code on Wasp, 2026-12-14/15, to be measured there).
 
 ## Open, as of 2026-11-22
 

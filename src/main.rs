@@ -432,6 +432,10 @@ enum Command {
         /// Objects uploaded, and fetched back, in parallel.
         #[arg(long, default_value_t = 16)]
         concurrency: usize,
+        /// Upload although the code staging left out code longer than EIP-170 allows
+        /// (`too_long` in code-build.json): readers of those accounts get no code.
+        #[arg(long)]
+        allow_too_long: bool,
     },
     /// Follow the chain with state1 versions (docs/state1-versions.md, *As built*): keeps a
     /// working copy of the account trie at the finalized block in --work, and for every
@@ -1370,8 +1374,16 @@ async fn main() -> Result<()> {
             dir,
             key,
             concurrency,
+            allow_too_long,
         } => {
-            let s = state1::upload_storage::upload_storage(&bee, &dir, key, concurrency).await?;
+            let s = state1::upload_storage::upload_storage(
+                &bee,
+                &dir,
+                key,
+                concurrency,
+                allow_too_long,
+            )
+            .await?;
             println!(
                 "state1 storage and code uploaded under owner {} with batch {}: {} objects, {} \
                  fetched back",

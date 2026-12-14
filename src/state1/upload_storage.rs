@@ -14,7 +14,9 @@
 //! offset reached. A resume sends the group in progress again, byte for byte (chunks are
 //! content-addressed and SOC signatures deterministic). A stop loses at most one group.
 
-use super::base::{load_done, staged_at};
+use super::base::{BaseSpec, load_done, staged_at};
+use super::code_stage::CodeState;
+use super::storage_stage::StageState;
 use super::upload::{UploadState, fetch_back, lock};
 use crate::addr::io::write_atomic;
 use crate::addr::stamps::{GRACE_DAYS, SLOT_SECS, Stamps};
@@ -64,19 +66,71 @@ impl StorageUploadState {
     }
 }
 
-/// Whether the staging that writes `json` in `dir` is done.
-fn staging_done(dir: &Path, json: &str, command: &str) -> Result<()> {
+/// Reads the state a staging wrote in `dir` (`json`), as `command` names it.
+fn read_state<T: serde::de::DeserializeOwned>(dir: &Path, json: &str, command: &str) -> Result<T> {
     let p = dir.join(json);
-    let v: serde_json::Value = serde_json::from_slice(
+    serde_json::from_slice(
         &std::fs::read(&p).with_context(|| format!("reading {} ({command})", p.display()))?,
     )
-    .with_context(|| format!("reading {}", p.display()))?;
+    .with_context(|| format!("reading {}", p.display()))
+}
+
+/// The length of `name` in `dir`.
+fn len(dir: &Path, name: &str) -> Result<u64> {
+    Ok(std::fs::metadata(dir.join(name))
+        .with_context(|| format!("{}", dir.join(name).display()))?
+        .len())
+}
+
+/// Checks that both stagings in `dir` are done, of the base's chain and block, and that the
+/// staged files are exactly what they recorded; returns the code hashes left out for their
+/// length (`too_long`).
+fn check_stagings(dir: &Path, spec: &BaseSpec) -> Result<Vec<B256>> {
+    let st: StageState = read_state(dir, "storage-build.json", "state1-storage-stage")?;
     ensure!(
-        v["done"].as_bool() == Some(true),
-        "the staging in {} is not done: run {command} to finish it",
+        st.done,
+        "the storage staging in {} is not done: run state1-storage-stage to finish it",
         dir.display()
     );
-    Ok(())
+    ensure!(
+        (st.chain, st.block) == (spec.chain, spec.block),
+        "the storage in {} is staged for block {} of chain {}, the base is of block {} of \
+         chain {}",
+        dir.display(),
+        st.block,
+        st.chain,
+        spec.block,
+        spec.chain
+    );
+    ensure!(
+        len(dir, "storage.bin")? == st.offset,
+        "storage.bin in {} is not the length its staging recorded ({})",
+        dir.display(),
+        st.offset
+    );
+    let code: CodeState = read_state(dir, "code-build.json", "state1-code-stage")?;
+    ensure!(
+        code.done,
+        "the code staging in {} is not done: run state1-code-stage to finish it",
+        dir.display()
+    );
+    let cs = code.spec.as_ref().context("code-build.json has no spec")?;
+    ensure!(
+        (cs.chain, cs.block, cs.state_root) == (spec.chain, spec.block, spec.state_root),
+        "the code in {} is staged for block {} of chain {}, the base is of block {} of chain {}",
+        dir.display(),
+        cs.block,
+        cs.chain,
+        spec.block,
+        spec.chain
+    );
+    ensure!(
+        len(dir, "code-records.bin")? == code.out_records
+            && len(dir, "code-chunks.bin")? == code.out_chunks,
+        "the code files in {} are not the lengths their staging recorded",
+        dir.display()
+    );
+    Ok(code.too_long)
 }
 
 /// The address an object of `file` is stored under: a chunk's own, a record's SOC address.
@@ -90,15 +144,24 @@ fn address(chunk: bool, id: &B256, owner: &Address) -> B256 {
 
 /// Uploads the staged storage and code records in `dir` to `bee`, signed by `signer`, with
 /// the batch and owner of the base's own upload there. Resumes an upload that stopped.
+///
+/// Code longer than EIP-170's limit has no record form, and the code staging leaves it out
+/// (`too_long`): the upload refuses unless `allow_too_long`, so the owner decides.
 pub async fn upload_storage(
     bee: &Bee,
     dir: &Path,
     signer: PrivateKeySigner,
     concurrency: usize,
+    allow_too_long: bool,
 ) -> Result<StorageUploadState> {
+    ensure!(
+        dir.join("build.json").is_file(),
+        "{} is not a staging directory of state1-build (no build.json)",
+        dir.display()
+    );
     let _upload = lock(dir, "upload.lock", "another state1-upload")?;
     let _build = lock(dir, "build.lock", "a state1-build or a state1-select")?;
-    load_done(dir)?;
+    let spec = load_done(dir)?.spec;
     let base: UploadState = serde_json::from_slice(
         &std::fs::read(dir.join("upload.json"))
             .with_context(|| format!("{}: the account base is not uploaded", dir.display()))?,
@@ -117,9 +180,50 @@ pub async fn upload_storage(
         dir.display(),
         base.owner
     );
-    staging_done(dir, "storage-build.json", "state1-storage-stage")?;
-    staging_done(dir, "code-build.json", "state1-code-stage")?;
-    send(bee, dir, signer, base.batch, concurrency).await
+    let too_long = check_stagings(dir, &spec)?;
+    if !too_long.is_empty() {
+        ensure!(
+            allow_too_long,
+            "{} code hashes of the base are longer than EIP-170 allows and have no record (the \
+             first: {}): readers of those accounts get no code. Pass --allow-too-long to upload \
+             the rest",
+            too_long.len(),
+            too_long[0]
+        );
+        eprintln!(
+            "state1 storage upload: {} code hashes left out for their length (--allow-too-long)",
+            too_long.len()
+        );
+    }
+    let base_files: Vec<std::path::PathBuf> = [
+        "buckets.bin",
+        "paths.bin",
+        "crown.bin",
+        "head.bin",
+        "origin.bin",
+    ]
+    .iter()
+    .map(|f| dir.join(f))
+    .filter(|p| p.exists())
+    .collect();
+    send(
+        bee,
+        dir,
+        signer,
+        base.batch,
+        concurrency,
+        &base_files,
+        &Stop::default(),
+    )
+    .await
+}
+
+/// Where a test stops the upload: after this many saved groups of each phase.
+#[derive(Default)]
+struct Stop {
+    stored: Option<u64>,
+    checked: Option<u64>,
+    group: Option<usize>,
 }
 
 /// Sends the three staged files in `dir` with `batch`, then fetches every object back;
@@ -130,6 +234,8 @@ async fn send(
     signer: PrivateKeySigner,
     batch: B256,
     concurrency: usize,
+    base_files: &[std::path::PathBuf],
+    stop: &Stop,
 ) -> Result<StorageUploadState> {
     let owner = signer.address();
     let lens = FILES
@@ -175,10 +281,11 @@ async fn send(
         return Ok(state);
     }
     let stamps = Stamps::open(bee.clone(), batch, Vec::new(), GRACE_DAYS, SLOT_SECS).await?;
-    check_capacity(bee, dir, owner, batch, resumed).await?;
+    check_capacity(bee, dir, owner, batch, resumed, base_files).await?;
     state.save(dir)?;
     let sink = Sink::bee(bee.clone(), Arc::new(stamps), signer, concurrency);
-    let group = super::upload::group();
+    let group = stop.group.unwrap_or_else(super::upload::group);
+    let (mut stored_groups, mut checked_groups) = (0u64, 0u64);
 
     // 1. Every object, file by file, group by group.
     let mut report = Instant::now();
@@ -211,6 +318,8 @@ async fn send(
             state.offset = end;
             state.stored += n;
             state.save(dir)?;
+            stored_groups += 1;
+            ensure!(stop.stored != Some(stored_groups), "stopped (test)");
             if report.elapsed() >= Duration::from_secs(60) {
                 eprintln!(
                     "state1 storage upload: {} objects stored, {name} at byte {}",
@@ -249,6 +358,8 @@ async fn send(
             state.check_offset = end;
             state.checked += n;
             state.save(dir)?;
+            checked_groups += 1;
+            ensure!(stop.checked != Some(checked_groups), "stopped (test)");
             if report.elapsed() >= Duration::from_secs(60) {
                 eprintln!(
                     "state1 storage upload: {} objects fetched back, {name} at byte {}",
@@ -296,15 +407,26 @@ async fn chunk_back(bee: &Bee, sink: &Sink, address: B256, wire: Vec<u8>) -> Res
 
 /// Refuses an upload the batch cannot take (`.claude/agent/postage.md`): every object of the
 /// three files, counted per bucket, on top of what the batch holds (the base's records
-/// among them).
+/// among them). A resumed upload has stored some of them already, so it counts the larger
+/// of what the batch holds and the base's records together with these: exact on a batch
+/// that serves this base only, as `postage.md` asks.
 async fn check_capacity(
     bee: &Bee,
     dir: &Path,
     owner: Address,
     batch: B256,
     resumed: bool,
+    base_files: &[std::path::PathBuf],
 ) -> Result<()> {
     let mut load = BucketLoad::default();
+    if resumed {
+        for f in base_files {
+            for r in staged_at(f, 0)? {
+                let (id, _, _) = r?;
+                load.add(&soc::soc_address(&id, &owner));
+            }
+        }
+    }
     for (name, chunk) in FILES {
         for r in staged_at(&dir.join(name), 0)? {
             let (id, _, _) = r?;
@@ -352,8 +474,14 @@ mod tests {
         std::fs::write(path, f).unwrap();
     }
 
+    fn records(n: u8, k: u8) -> Vec<(B256, Vec<u8>)> {
+        (0..n)
+            .map(|i| (B256::repeat_byte(k + i), vec![k, i, 7]))
+            .collect()
+    }
+
     #[tokio::test]
-    async fn the_storage_and_code_go_to_the_node_and_come_back() {
+    async fn the_storage_and_code_go_to_the_node_and_come_back_after_stops() {
         let node = crate::wasp::tests::tempdir();
         let bee = crate::wasp::tests::start_default(node.to_path_buf()).await;
         let batch = bee.default_batch("test").await.unwrap();
@@ -366,17 +494,35 @@ mod tests {
                 (crate::swarm::bmt::cac_address(d.len() as u64, &d), wire)
             })
             .collect();
-        let records = |n: u8, k: u8| -> Vec<(B256, Vec<u8>)> {
-            (0..n)
-                .map(|i| (B256::repeat_byte(k + i), vec![k, i, 7]))
-                .collect()
-        };
         write(&dir.join("code-chunks.bin"), &chunks);
         write(&dir.join("code-records.bin"), &records(2, 0x10));
         write(&dir.join("storage.bin"), &records(3, 0x20));
+        // The base's records, which a resumed upload counts in the batch's capacity.
+        write(&dir.join("buckets.bin"), &records(2, 0x40));
+        let base = [dir.join("buckets.bin")];
         let signer = PrivateKeySigner::random();
         let owner = signer.address();
-        let s = send(&bee, &dir, signer.clone(), batch, 2).await.unwrap();
+        // Groups of one object: stopped after the third stored, then after the second
+        // fetched back; each resume goes on from what upload-storage.json saved.
+        let at = |stored, checked| Stop {
+            stored,
+            checked,
+            group: Some(1),
+        };
+        let run = |stop| send(&bee, &dir, signer.clone(), batch, 2, &base, stop);
+        let (first, second, last, none) = (
+            at(Some(3), None),
+            at(None, Some(2)),
+            at(None, None),
+            Stop::default(),
+        );
+        assert!(run(&first).await.is_err());
+        let saved: StorageUploadState =
+            serde_json::from_slice(&std::fs::read(dir.join("upload-storage.json")).unwrap())
+                .unwrap();
+        assert_eq!((saved.file, saved.stored, saved.checked), (1, 3, 0));
+        assert!(run(&second).await.is_err());
+        let s = run(&last).await.unwrap();
         assert!(s.done);
         assert_eq!((s.stored, s.checked), (7, 7));
         for (address, wire) in &chunks {
@@ -387,26 +533,87 @@ mod tests {
             let raw = bee.get_chunk(&a).await.unwrap();
             assert_eq!(soc::verify(&raw, &a, &owner).unwrap(), payload);
         }
-        // Done: a second run sends nothing; files staged again are refused.
-        assert_eq!(send(&bee, &dir, signer.clone(), batch, 2).await.unwrap(), s);
+        // Done: a further run sends nothing; files staged again are refused.
+        assert_eq!(run(&none).await.unwrap(), s);
         write(&dir.join("storage.bin"), &records(4, 0x20));
-        let e = send(&bee, &dir, signer, batch, 2).await.unwrap_err();
+        let e = run(&none).await.unwrap_err();
         assert!(e.to_string().contains("staged again"), "{e}");
     }
 
+    #[test]
+    fn stagings_of_another_block_or_length_are_refused() {
+        let dir = crate::wasp::tests::tempdir();
+        let spec = BaseSpec {
+            chain: 1,
+            block: 7,
+            block_hash: B256::ZERO,
+            state_root: B256::repeat_byte(3),
+            mainnet_cut: true,
+        };
+        let storage = |block: u64, offset: u64, done: bool| {
+            let st = StageState {
+                chain: 1,
+                rule: String::new(),
+                block,
+                offset,
+                counts: Default::default(),
+                done,
+            };
+            std::fs::write(
+                dir.join("storage-build.json"),
+                serde_json::to_vec(&st).unwrap(),
+            )
+            .unwrap();
+        };
+        let code = |block: u64, too_long: Vec<B256>| {
+            let c = CodeState {
+                spec: Some(super::super::code_stage::CodeSpec {
+                    chain: 1,
+                    block,
+                    state_root: B256::repeat_byte(3),
+                    erigon_block: 5,
+                    erigon_code_len: 0,
+                }),
+                out_records: 6,
+                out_chunks: 0,
+                too_long,
+                done: true,
+                ..Default::default()
+            };
+            std::fs::write(dir.join("code-build.json"), serde_json::to_vec(&c).unwrap()).unwrap();
+        };
+        std::fs::write(dir.join("storage.bin"), [0u8; 4]).unwrap();
+        std::fs::write(dir.join("code-records.bin"), [0u8; 6]).unwrap();
+        std::fs::write(dir.join("code-chunks.bin"), []).unwrap();
+        let err = |want: &str| {
+            let e = check_stagings(&dir, &spec).unwrap_err().to_string();
+            assert!(e.contains(want), "{e}");
+        };
+        storage(7, 4, false);
+        code(7, vec![]);
+        err("not done");
+        storage(8, 4, true);
+        err("block 8");
+        storage(7, 5, true);
+        err("not the length");
+        storage(7, 4, true);
+        code(9, vec![]);
+        err("block 9");
+        code(7, vec![B256::repeat_byte(1)]);
+        assert_eq!(
+            check_stagings(&dir, &spec).unwrap(),
+            vec![B256::repeat_byte(1)]
+        );
+    }
+
     #[tokio::test]
-    async fn an_unfinished_base_or_staging_is_refused() {
+    async fn a_directory_that_is_not_a_staging_directory_is_left_alone() {
         let dir = crate::wasp::tests::tempdir();
         let bee = Bee::new("http://127.0.0.1:1/".parse().unwrap()).unwrap();
-        // No build.json: not a staging directory of a done build.
-        let e = upload_storage(&bee, &dir, PrivateKeySigner::random(), 1)
+        let e = upload_storage(&bee, &dir, PrivateKeySigner::random(), 1, false)
             .await
             .unwrap_err();
-        assert!(e.to_string().contains("build.json"), "{e:#}");
-        std::fs::write(dir.join("storage-build.json"), br#"{"done": false}"#).unwrap();
-        let e = staging_done(&dir, "storage-build.json", "state1-storage-stage").unwrap_err();
-        assert!(e.to_string().contains("not done"), "{e}");
-        std::fs::write(dir.join("storage-build.json"), br#"{"done": true}"#).unwrap();
-        staging_done(&dir, "storage-build.json", "state1-storage-stage").unwrap();
+        assert!(e.to_string().contains("not a staging directory"), "{e:#}");
+        assert!(!dir.join("upload.lock").exists());
     }
 }
