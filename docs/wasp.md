@@ -36,7 +36,7 @@ ETH2SWARM_BEE_TOKEN=$(cat wasp.token) ethswarm --bee http://<tailnet name>:1833 
 - `--tailscale` binds the full API (`--listen`'s port, 1833) to this machine's Tailscale IPv4
   address only. It refuses a `--listen` address other than `127.0.0.1`, which it would replace.
 - `--read-listen 0.0.0.0:1834` adds a listener on every address that serves only `GET`/`HEAD` on
-  chunks, SOCs, bytes, stamps and the status endpoints. A write path there answers `404`, another
+  chunks, SOCs, bytes, `/bzz`, stamps and the status endpoints. A write path there answers `404`, another
   method on a read path `405`. It needs its own port when it covers `--listen`'s address, or Wasp refuses to start.
 - `--write-token` (or `WASP_WRITE_TOKEN`) makes every request but a `GET` or `HEAD` on `--listen`
   carry `Authorization: Bearer <token>`, or get `401`. ethswarm sends it with `--bee-token` (or
@@ -60,15 +60,48 @@ chunks and files they point to are unsigned.
 | `GET /soc/{owner}/{id}` | yes | the payload, with `Swarm-Soc-Signature` |
 | `POST /bytes` | partly | always the plain chunk tree: `Swarm-Redundancy-Level` is ignored (Bee erasure-codes unless it is 0), encryption is refused |
 | `GET`, `HEAD /bytes/{reference}` | partly | the whole file, no `Range` |
+| `GET`, `HEAD /bzz/{reference}/{path}` | partly | Mantaray 0.2 manifests and sequence feeds (below); the whole file, no `Range`; no ENS names |
 | `GET /stamps`, `/stamps/{id}`, `/stamps/{id}/buckets` | yes | |
 | `POST /stamps/{amount}/{depth}?label=` | yes | free; `immutable` header (default true) |
 | `GET /chainstate`, `/wallet`, `/health`, `/readiness`, `/node`, `/status` | yes | fixed values; `/wallet` reports `--chain-id`, `/readiness` is `503` during a stop |
 
 Anything else answers `404 {"code":404,"message":"Not Found"}` and logs a warning
-(`not served by wasp: …`), so a client that needs more shows up in the log. Not served: `bzz`
-and manifests, feeds, tags, pins, stewardship, pss, ACT, top-ups and dilutions, the chequebook
+(`not served by wasp: …`), so a client that needs more shows up in the log. Not served: uploads to `bzz`, `/feeds`, tags, pins, stewardship, pss, ACT, top-ups and dilutions, the chequebook
 and the peers. `Swarm-Tag`, `Swarm-Pin` and `Swarm-Deferred-Upload` are accepted and ignored;
 pre-signed stamps (`Swarm-Postage-Stamp`) are refused.
+
+## Websites
+
+`GET /bzz/{reference}/{path}` serves a website the way Bee 2.8.3 does, from chunks already in the
+store (Wasp takes no `/bzz` uploads; `bzz-copy` below fills it):
+
+- The manifest is read as Mantaray 0.2 (Bee 2.x and bee-js), obfuscated or not; encrypted
+  references are refused. A file is read from its data chunks, also when it is erasure-coded
+  (a top byte `0x80 | level` in its intermediate chunks' spans, which Bee 2.8.3 writes for
+  `/bzz` uploads by default): parities are never read or decoded, so a file with a missing data
+  chunk is a `404`, where Bee would recover it.
+- An empty path serves the root's `website-index-document`. A path that is no file is tried as
+  a directory holding it (`path/index.html`), then the `website-error-document` is served with
+  `404`; otherwise `404 address not found or incorrect`. `Content-Type` and the file name come
+  from the manifest, the type from the name's extension when the manifest names none.
+  `/bzz/{reference}` redirects (`308`) to `{reference}/`, a relative location that still
+  works behind a proxy serving Wasp below a path prefix.
+- A feed manifest (`swarm-feed-owner`, `swarm-feed-topic`, type `Sequence`) serves the content
+  of its newest update, with `Swarm-Feed-Index` and `Swarm-Feed-Resolved-Version`. The newest is
+  the last before the first missing index, found by doubling and halving (some 2·log₂ n
+  lookups): updates are taken to have no gaps. A v1 update (`timestamp ‖ reference`, what
+  bee-js's `uploadReference` writes) and a v2 one (the content's root chunk itself) are both
+  read; the owner's signature is checked.
+
+`ethswarm --bee <wasp> bzz-copy --from <bee> --batch <wasp batch> <reference>` copies a site
+chunk by chunk from a Bee node, so that Wasp serves it under the same reference: the manifest,
+its files and their parities (those the source has), and for a feed manifest every update up
+to the newest and the newest update's content (an older update's content is not copied). It
+reads from Wasp whatever Wasp has, and copies a feed's updates after their content, so that a
+feed whose newest update Wasp has costs the source one lookup (the next index), some 2 s on a
+Bee node, where it misses. Every run resumes the last. The explorer's webapp feed
+(`docs/mainnet-run.md`) took 12 s and 454 chunks from the nuc's Bee on 2026-12-14, and its
+32 files were then byte for byte those Bee serves.
 
 ## Postage batches
 

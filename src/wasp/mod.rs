@@ -572,7 +572,10 @@ fn router(app: Shared, read_only: bool) -> Router {
         .route("/stamps/{id}/buckets", get(stamp_buckets))
         .route("/chunks/{address}", get(get_chunk))
         .route("/soc/{owner}/{id}", get(get_soc))
-        .route("/bytes/{address}", get(get_bytes));
+        .route("/bytes/{address}", get(get_bytes))
+        .route("/bzz/{address}", get(bzz_root))
+        .route("/bzz/{address}/", get(bzz_index))
+        .route("/bzz/{address}/{*path}", get(bzz_path));
     if read_only {
         return reads
             .fallback(unknown)
@@ -1092,6 +1095,13 @@ impl ChunkSource for StoreSource {
     }
 }
 
+impl crate::swarm::bzz::ChunkProbe for StoreSource {
+    async fn chunk_if_any(&self, address: B256) -> Result<Option<Vec<u8>>> {
+        let store = self.0.clone();
+        Ok(tokio::task::spawn_blocking(move || store.get(&address)).await??)
+    }
+}
+
 async fn get_bytes(
     State(app): State<Shared>,
     Path(address): Path<String>,
@@ -1119,6 +1129,178 @@ async fn get_bytes(
         HeaderValue::from_str(&format!("\"{}\"", hex::encode(root))).unwrap(),
     );
     Ok(resp)
+}
+
+/// `GET /bzz/{address}`: like Bee, a redirect to `/bzz/{address}/`, so that the page's
+/// relative links resolve below its reference. The location is relative (`{address}/`): it
+/// stays right behind a proxy that serves Wasp below a path prefix.
+async fn bzz_root(Path(address): Path<String>) -> Result<Response, ApiError> {
+    hex32(&address)?;
+    Ok((
+        StatusCode::PERMANENT_REDIRECT,
+        [(
+            header::LOCATION,
+            HeaderValue::from_str(&format!("{address}/"))
+                .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid path params"))?,
+        )],
+    )
+        .into_response())
+}
+
+async fn bzz_index(
+    State(app): State<Shared>,
+    Path(address): Path<String>,
+) -> Result<Response, ApiError> {
+    bzz(app, address, String::new()).await
+}
+
+async fn bzz_path(
+    State(app): State<Shared>,
+    Path((address, path)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    bzz(app, address, path).await
+}
+
+/// Bee's answer for a path a manifest does not hold.
+fn not_in_manifest() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "address not found or incorrect")
+}
+
+/// `GET /bzz/{address}/{path}`: the file at `path` in the Mantaray manifest `address`, as Bee
+/// serves it. A feed manifest is first resolved to its newest update's content
+/// (`Swarm-Feed-Index`, `Swarm-Feed-Resolved-Version`). An empty path is the manifest's
+/// `website-index-document`; a path that is not a file is tried as a directory holding it
+/// (`path/index.html`), then the `website-error-document` is served, with `404`.
+async fn bzz(app: Shared, address: String, path: String) -> Result<Response, ApiError> {
+    use crate::swarm::bzz::{self, Feed, WithChunk};
+    let mut root = hex32(&address)?;
+    let store = StoreSource(app.store.clone());
+    let fail = |e: anyhow::Error| {
+        tracing::debug!("bzz {address}/{path}: {e:#}");
+        not_in_manifest()
+    };
+    if read(&app, root).await?.is_none() {
+        return Err(not_in_manifest());
+    }
+    let mut src = WithChunk {
+        inner: store.clone(),
+        extra: None,
+    };
+    let mut meta = bzz::root_metadata(&src, root).await.map_err(fail)?;
+    let mut feed_headers = None;
+    if let Some(feed) = Feed::from_metadata(&meta).map_err(fail)? {
+        let Some((index, wire)) = feed.latest(&store, None).await.map_err(fail)? else {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "feed not found"));
+        };
+        let w = bzz::wrapped(&feed, index, &wire).map_err(fail)?;
+        root = w.address;
+        src.extra = w.chunk.map(|c| (root, Arc::new(c)));
+        meta = bzz::root_metadata(&src, root).await.map_err(fail)?;
+        feed_headers = Some((index, w.version));
+    }
+    let index_doc = meta.get("website-index-document").cloned();
+    let error_doc = meta.get("website-error-document").cloned();
+    let mut candidates = Vec::new();
+    match (&index_doc, path.is_empty()) {
+        (Some(doc), true) => candidates.push(doc.clone()),
+        (None, true) => {}
+        (doc, false) => {
+            candidates.push(path.clone());
+            if let Some(doc) = doc {
+                candidates.push(format!("{}/{doc}", path.trim_end_matches('/')));
+            }
+        }
+    }
+    let mut found = None;
+    for c in &candidates {
+        if let Some(f) = bzz::lookup_file(&src, root, c.as_bytes())
+            .await
+            .map_err(fail)?
+        {
+            found = Some((f, StatusCode::OK));
+            break;
+        }
+    }
+    if found.is_none()
+        && let Some(doc) = &error_doc
+        && let Some(f) = bzz::lookup_file(&src, root, doc.as_bytes())
+            .await
+            .map_err(fail)?
+    {
+        found = Some((f, StatusCode::NOT_FOUND));
+    }
+    let Some(((file, file_meta), code)) = found else {
+        return Err(not_in_manifest());
+    };
+    let data = bzz::read_file(&src, file, app.max_body as u64)
+        .await
+        .map_err(|e| {
+            tracing::warn!("bzz {address}/{path}: file {file}: {e:#}");
+            ApiError::new(StatusCode::NOT_FOUND, "wasp: file unreadable")
+        })?;
+    let filename = file_meta
+        .get("Filename")
+        .cloned()
+        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or_default().to_owned());
+    let content_type = file_meta
+        .get("Content-Type")
+        .cloned()
+        .unwrap_or_else(|| guess_type(&filename).to_owned());
+    let mut resp = (code, data).into_response();
+    let h = resp.headers_mut();
+    let value = |s: &str| HeaderValue::from_str(s).ok();
+    if let Some(v) = value(&content_type) {
+        h.insert(header::CONTENT_TYPE, v);
+    }
+    if let Some(v) = value(&format!(
+        "inline; filename=\"{}\"",
+        filename.replace(['"', '\\'], "_")
+    )) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    h.insert(
+        header::ETAG,
+        HeaderValue::from_str(&format!("\"{}\"", hex::encode(file))).unwrap(),
+    );
+    if let Some((index, version)) = feed_headers {
+        h.insert(
+            "swarm-feed-index",
+            HeaderValue::from_str(&format!("{index:016x}")).unwrap(),
+        );
+        h.insert(
+            "swarm-feed-resolved-version",
+            HeaderValue::from_static(version),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("Swarm-Feed-Index, Swarm-Feed-Resolved-Version"),
+        );
+    }
+    Ok(resp)
+}
+
+/// A content type from a file name's extension, for a manifest entry that names none.
+fn guess_type(name: &str) -> &'static str {
+    let ext = name
+        .rsplit_once('.')
+        .map_or("", |(_, e)| e)
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "wasm" => "application/wasm",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "txt" => "text/plain; charset=utf-8",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    }
 }
 
 #[cfg(test)]
