@@ -404,7 +404,11 @@ document is updated with them before the writers.
   state (revm measured at about 400 KB gzip on top of today's 355 KB, loadable after the
   page is shown).
 - **Storage at the base only** (no versions) is not proposed: the follower writes versions
-  anyway, and a base-only read shows a value days old.
+  anyway, and a base-only read shows a value days old. Until the follower writes storage,
+  the browser reads it at the base (`State1.storage()`, `.code()`), and the explorer shows
+  ERC-20 balances at the base's block, labelled with that block (the owner's decision,
+  2026-12-14, in the project chat: "yes on both", to base-block balances first and a
+  fixed token list with a box for any token): an interim, not the design.
 
 ## Owner decisions
 

@@ -295,42 +295,45 @@ export class State1 {
    * against the account's storage root. An absent account, or one outside a part, has no
    * `slots`: it holds no storage. The slots are read eight at a time, each a step of its
    * own, fetching a record they share once; the first failure ends the rest, and the base
-   * is kept whatever they find. A
-   * record that does not verify is a `VerifyError` (with `over` when a large contract's
-   * records do not fit together: read again from another source), one not there `Missing`.
+   * is kept whatever they find. A record that does not verify is a `VerifyError` (with
+   * `over` when a large contract's records do not fit together: read the slots again from
+   * another source; unlike `account()`'s, this `over` does not forget the base), one not
+   * there `Missing`.
    */
   async storage(address, slots, header) {
-    const positions = new Uint8Array(32 * slots.length);
-    slots.forEach((s, i) => positions.set(bytes(s, 32), 32 * i));
-    if (slots.length === 0) return this.#account(address, header, async () => ({ slots: new Map() }));
+    // The positions are copied now: a caller that changes `slots` meanwhile changes nothing.
+    const asked = slots.map((s) => [s, bytes(s, 32)]);
+    if (asked.length === 0) return this.#account(address, header, async () => ({ slots: new Map() }));
     return this.#account(address, header, async (read) => {
-      // Every step is made in one call, while `read` is alive: all of them or none.
-      const out = this.e2s._call([positions], (p, n) => this.#x().s1s_read(read, p, n));
-      const hs = slots.map((_, i) => u32(out.slice(4 * i, 4 * i + 4)));
-      // One fetch per record the slots share: a small contract's companion, say. At most
-      // SLOT_STEPS run at once, and the first failure stops the rest.
+      // One fetch per record the slots share: a small contract's companion, say. The steps
+      // are made SLOT_STEPS at a time (each holds a copy of the base and of every record it
+      // is fed, so the module holds no more than a batch), and the first failure ends the
+      // batch and the ones after it. `read` is alive for the whole of this function.
       const fetched = new Map();
-      const stop = { error: null };
-      const values = new Array(hs.length);
-      let next = 0;
-      const worker = async () => {
-        while (next < hs.length && !stop.error) {
-          const i = next++;
-          try {
-            values[i] = await this.#drive(hs[i], null, fetched, stop);
-          } catch (e) {
-            stop.error ??= e;
-          }
-        }
-      };
-      try {
-        // Every worker settles before a handle is dropped: a running step calls the module.
-        await Promise.all(Array.from({ length: Math.min(SLOT_STEPS, hs.length) }, worker));
-        if (stop.error) throw stop.error;
-        return { slots: new Map(slots.map((s, i) => [s, BigInt(values[i])])) };
-      } finally {
+      const values = new Map();
+      for (let at = 0; at < asked.length; at += SLOT_STEPS) {
+        const batch = asked.slice(at, at + SLOT_STEPS);
+        const positions = new Uint8Array(32 * batch.length);
+        batch.forEach(([, b], i) => positions.set(b, 32 * i));
+        // All of the batch's steps or none.
+        const out = this.e2s._call([positions], (p, n) => this.#x().s1s_read(read, p, n));
+        const hs = batch.map((_, i) => u32(out.slice(4 * i, 4 * i + 4)));
+        const stop = { error: null };
+        const runs = hs.map((h) =>
+          this.#drive(h, null, fetched, stop).then(
+            (v) => v,
+            (e) => {
+              stop.error ??= e;
+            },
+          ),
+        );
+        // Every step settles before its handle is dropped: a running step calls the module.
+        const got = await Promise.all(runs);
         for (const h of hs) this.#drop(h);
+        if (stop.error) throw stop.error;
+        batch.forEach(([s], i) => values.set(s, BigInt(got[i])));
       }
+      return { slots: values };
     });
   }
 

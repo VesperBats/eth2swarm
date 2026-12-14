@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { load, hex, VerifyError } from '../e2s.mjs';
+import { load, bytes, hex, VerifyError } from '../e2s.mjs';
 import { Blocks1 } from '../blocks1.mjs';
 import { Missing, NoParts, State1 } from '../state1.mjs';
 
@@ -550,6 +550,24 @@ test('storage slots and code of a contract, each proved', async () => {
   assert.equal(got.account.codeHash, token.codeHash);
   for (const [p, v] of token.slots) assert.equal(got.slots.get(p), BigInt(v), p);
   assert.equal(got.slots.get(unset), 0n, 'a slot the contract does not hold');
+  // The balance mapping's slot as a page computes it, keccak256(holder ‖ 0): the one proved.
+  const key = new Uint8Array(64);
+  key.set(bytes(meta.holder, 20), 12);
+  const mapped = hex(e2s.keccak256(key));
+  assert.equal((await state.storage(token.address, [mapped], header)).slots.get(mapped), BigInt(token.slots[0][1]));
+  // Past one batch of eight: every slot answered, the companion still read once.
+  const many = Array.from({ length: 19 }, (_, i) => word(i));
+  seen.length = 0;
+  const all = await state.storage(token.address, many, header);
+  assert.equal(all.slots.size, 19);
+  assert.equal(all.slots.get(word(2)), BigInt(token.slots[1][1]));
+  assert.equal(all.slots.get(word(3)), BigInt(token.slots[2][1]));
+  assert.equal(all.slots.get(word(5)), 0n);
+  assert.equal(seen.filter((a) => a === companion).length, 1, 'the companion, once for 19');
+  // No slots asked: the account alone.
+  const none0 = await state.storage(token.address, [], header);
+  assert.equal(none0.slots.size, 0);
+  assert.equal(none0.account.codeHash, token.codeHash);
   // A contract without storage: every slot zero, no record read for it.
   seen.length = 0;
   const none = await state.storage(long.address, [unset], header);
@@ -585,6 +603,8 @@ test('a changed code chunk is a VerifyError, a missing one Missing; the base is 
   await assert.rejects(dropped.state.code(long.address, dropped.header), Missing);
   dropped.state.close();
 });
+
+const word = (n) => '0x' + n.toString(16).padStart(64, '0');
 
 test('a changed or missing companion fails storage(); the base is kept', async () => {
   const [token] = meta.contracts;
