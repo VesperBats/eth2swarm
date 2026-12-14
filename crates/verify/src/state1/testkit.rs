@@ -227,3 +227,49 @@ pub fn keys_under(prefix: &B256, bits: usize, n: u64, seed: u64) -> Vec<B256> {
         })
         .collect()
 }
+
+/// A small contract's storage (docs/state1-storage.md, *The shape of storage*): `slots` as
+/// `(position, value)`, zero values left out, by key (`keccak256(position)`), and the storage
+/// root they make.
+pub fn small_storage(
+    slots: &[(B256, alloy_primitives::U256)],
+) -> (Vec<super::storage::Slot>, B256) {
+    let mut by_key: Vec<super::storage::Slot> = slots
+        .iter()
+        .filter(|(_, v)| !v.is_zero())
+        .map(|(p, v)| (super::sproof::slot_key(p), *v))
+        .collect();
+    by_key.sort();
+    let root = super::trie::streamed_root(
+        by_key
+            .iter()
+            .map(|(k, v)| Ok((*k, super::sproof::slot_leaf(*v).expect("not zero")))),
+    )
+    .expect("sorted, distinct keys");
+    (by_key, root)
+}
+
+/// The companion record of a flat-cut base listing the small contracts `contracts`
+/// (account key, slots by key, as [`small_storage`] gives them): its identifier and payload.
+pub fn flat_companion(
+    chain: u64,
+    s: u64,
+    contracts: &[(B256, Vec<super::storage::Slot>)],
+) -> (B256, Vec<u8>) {
+    use super::storage::{Companion, Contract, Place};
+    let mut list: Vec<(B256, Contract)> = contracts
+        .iter()
+        .map(|(k, slots)| (*k, Contract::Small(slots.clone())))
+        .collect();
+    list.sort_by_key(|(k, _)| *k);
+    let place = Place::Bucket {
+        cut: Cut::Flat,
+        prefix: 0,
+    };
+    (
+        super::storage::id::companion(chain, s, 0),
+        Companion::List(list)
+            .encode(place)
+            .expect("a companion that fits"),
+    )
+}

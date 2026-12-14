@@ -2,7 +2,8 @@
 
 **Status: approved by the owner on 2026-12-11** (*Owner decisions*). The record codecs are
 built (`crates/verify/src/state1/storage.rs`, PR 150), and so are the reader's slot and code
-proofs on a base (`sproof.rs`, `sread.rs`, `SlotRead` and `CodeRead` in `step.rs`); the
+proofs on a base (`sproof.rs`, `sread.rs`, `SlotRead` and `CodeRead` in `step.rs`), and the
+browser's `State1.storage()` and `State1.code()` over them (wasm-readers.md, *state1*); the
 writers and the reads at a version (kinds 43 to 45) are not yet. state1 publishes
 the account trie: a base (state1.md) and, since PR 140, 143 and 146, a version at every
 block (state1-versions.md). This document adds the two parts still *planned* there:
@@ -403,7 +404,11 @@ document is updated with them before the writers.
   state (revm measured at about 400 KB gzip on top of today's 355 KB, loadable after the
   page is shown).
 - **Storage at the base only** (no versions) is not proposed: the follower writes versions
-  anyway, and a base-only read shows a value days old.
+  anyway, and a base-only read shows a value days old. Until the follower writes storage,
+  the browser reads it at the base (`State1.storage()`, `.code()`), and the explorer shows
+  ERC-20 balances at the base's block, labelled with that block (the owner's decision,
+  2026-12-14, in the project chat: "yes on both", to base-block balances first and a
+  fixed token list with a box for any token): an interim, not the design.
 
 ## Owner decisions
 

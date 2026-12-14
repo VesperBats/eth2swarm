@@ -15,6 +15,11 @@
 //! with a head of another block (the open is refused after the origin), and the flat base
 //! at another block hash (its origin names a hash the chain does not have).
 //!
+//! The flat base also holds two contracts with real storage and code
+//! (docs/state1-storage.md): one whose three slots (a balance mapping's entry among them)
+//! are in the base's companion record and whose code is inline, and one without storage
+//! whose 9,000 bytes of code are in three chunks.
+//!
 //! Above the mainnet-cut base, under its owner, the versions a follower publishes for
 //! blocks 24,000,051 to 24,000,054 (`follow_tests::fixture_records`): an account changed,
 //! an absent one created in its empty bucket, a block that changes nothing, and an account
@@ -33,6 +38,7 @@ use ethswarm_verify::state1::records::{Body, Crown, Cut, Head, NodeRec, id, unde
 use ethswarm_verify::state1::testkit::{self, Synthetic, keys_under};
 use serde_json::{Value, json};
 
+use super::code_stage::code_objects;
 use super::follow::Header;
 use super::follow_tests::{fixture_records, fixture_roots};
 use crate::blocks1::publish::tests::{SLOT0, block};
@@ -190,6 +196,43 @@ fn fixture() -> Vec<u8> {
         wanted.push(account_json("flat", a, &acct));
         flat_accounts.push((key(a), acct));
     }
+    // Two contracts of the flat base with real storage and code: a small one, its slots in
+    // the base's companion and its code inline; and one without storage whose code takes
+    // three chunks.
+    let (token, long) = (Address::repeat_byte(0x14), Address::repeat_byte(0x15));
+    let holder = Address::repeat_byte(0x77);
+    let mut mapping = [0u8; 64];
+    // The balance mapping at slot 0: keccak256(holder ‖ 0).
+    mapping[12..32].copy_from_slice(holder.as_slice());
+    let positions: Vec<(B256, U256)> = vec![
+        (keccak256(mapping), U256::from(1_234_567u64)),
+        (B256::from(U256::from(2u64)), U256::MAX - U256::from(5u64)),
+        (B256::from(U256::from(3u64)), U256::from(18u64)),
+    ];
+    let (token_slots, token_root) = testkit::small_storage(&positions);
+    let token_code: Vec<u8> = (0..200u32).map(|i| (i * 7 + 1) as u8).collect();
+    let long_code: Vec<u8> = (0..9_000u32).map(|i| (i * 13 + 5) as u8).collect();
+    let mut contracts = Vec::new();
+    for (a, root, code, slots) in [
+        (token, token_root, &token_code, &positions[..]),
+        (long, EMPTY_ROOT, &long_code, &[][..]),
+    ] {
+        let acct = Account {
+            nonce: 1,
+            // Past 2^64, as every account the Node test reads.
+            balance: U256::from(1u128 << 70),
+            storage_root: root,
+            code_hash: keccak256(code),
+        };
+        wanted.push(account_json("flat", &a, &acct));
+        flat_accounts.push((key(&a), acct.clone()));
+        contracts.push(json!({
+            "address": a.to_string().to_lowercase(),
+            "codeHash": acct.code_hash.to_string(),
+            "code": format!("0x{}", alloy::hex::encode(code)),
+            "slots": slots.iter().map(|(p, v)| json!([p.to_string(), format!("{v:#x}")])).collect::<Vec<_>>(),
+        }));
+    }
 
     // blocks1, the two state roots in their blocks' headers; each base's block hash is
     // known only once its header is, so a base is built twice: for its root, then for
@@ -249,6 +292,18 @@ fn fixture() -> Vec<u8> {
     let flat = testkit::flat(1, FLAT_AT, hashes[&FLAT_AT], &flat_accounts);
     assert_eq!(flat.root, flat_root);
     store.base(&flat_owner, &flat);
+    let (cid, companion) = testkit::flat_companion(1, FLAT_AT, &[(key(&token), token_slots)]);
+    store.soc(&flat_owner, cid, companion);
+    let mut code_chunks = Vec::new();
+    for code in [&token_code, &long_code] {
+        let ((rid, rec), chunks) = code_objects(1, &keccak256(code), code).unwrap();
+        store.soc(&flat_owner, rid, rec);
+        for (address, wire) in chunks {
+            code_chunks.push(address.to_string());
+            store.0.insert(address, wire);
+        }
+    }
+    assert_eq!(code_chunks.len(), 3);
 
     // The forged bases.
     let signer = |b: u8| PrivateKeySigner::from_bytes(&B256::repeat_byte(b)).unwrap();
@@ -311,6 +366,10 @@ fn fixture() -> Vec<u8> {
         "absent": { "mainnet": absent.to_string().to_lowercase(), "flat": flat_absent.to_string().to_lowercase() },
         "versions": versions,
         "slot0": SLOT0,
+        "contracts": contracts,
+        "holder": holder.to_string().to_lowercase(),
+        "codeChunks": code_chunks,
+        "companion": cid.to_string(),
     });
 
     let mut out = Vec::new();

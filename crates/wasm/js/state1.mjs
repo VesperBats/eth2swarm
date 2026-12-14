@@ -1,6 +1,7 @@
 // state1 in the browser (docs/wasm-readers.md, *state1*): an account at the base's block, or
 // its absence, proved against the state root of that block's verified header; and, where a
-// follower publishes versions (docs/state1-versions.md), the same at any later block. The module
+// follower publishes versions (docs/state1-versions.md), the same at any later block. At the
+// base's block, also a contract's storage slots and its code (docs/state1-storage.md). The module
 // runs the reader of `ethswarm_verify::state1::step` and asks for one record at a time; this
 // file fetches each (a SOC of the dataset's owner, checked by the module) and fetches ahead
 // where the step API allows it (the crown's other two parts, the bucket beside the path).
@@ -23,6 +24,9 @@ export class NoParts extends TypeError {
     this.name = 'NoParts';
   }
 }
+
+/** The most slot reads of one `storage()` call under way at once. */
+const SLOT_STEPS = 8;
 
 /** Kinds of `state1_identifier`. */
 const KIND = { crown: 1, path: 2, bucket: 3 };
@@ -77,11 +81,12 @@ export class State1 {
 
   /**
    * Runs step `h` until it is done, fetching what it asks for. `ahead(id, get)` may start
-   * fetches of records the step will ask for next. A refusal throws `VerifyError`, with
+   * fetches of records the step will ask for next. Steps that share `fetched` (identifier →
+   * the promise of its payload) fetch a record they all ask for once; steps that share
+   * `stop` end at their next record once `stop.failed` is set. A refusal throws `VerifyError`, with
    * `over` true when it ended the step.
    */
-  async #drive(h, ahead) {
-    const fetched = new Map();
+  async #drive(h, ahead, fetched = new Map(), stop = null) {
     const get = (id) => {
       let p = fetched.get(id);
       if (!p) {
@@ -93,6 +98,8 @@ export class State1 {
       return p;
     };
     for (;;) {
+      // A step run beside others stops once one of them failed.
+      if (stop?.failed) throw stop.error;
       const step = this.#json([], () => this.#x().s1_next(h));
       if (step.need === 'done') return step.done;
       ahead?.(step.id, get);
@@ -212,6 +219,14 @@ export class State1 {
    * `NoParts`.
    */
   async account(address, header) {
+    return this.#account(address, header, null);
+  }
+
+  /**
+   * `account()`, then, for a present account, `then(h, at)` with the done read `h`, before it
+   * is dropped: slot and code reads start from it (`s1s_read`, `s1c_read`).
+   */
+  async #account(address, header, then) {
     const key = this.key(address);
     const p = this.#opened();
     const { h: open, base } = await p;
@@ -232,6 +247,7 @@ export class State1 {
       this.#drop(h);
       return { ...at, outside: true };
     }
+    let reading = true;
     try {
       const prefix = ((key[0] << 24) | (key[1] << 16) | (key[2] << 8) | key[3]) >>> 0;
       const path = base.cut === 'mainnet' ? this.#id(KIND.path, base.block, prefix >>> 12) : null;
@@ -239,7 +255,7 @@ export class State1 {
         // A mainnet-cut read that asks for its path record reads its bucket next.
         if (id === path) get(this.#id(KIND.bucket, base.block, prefix >>> 9));
       });
-      return {
+      const result = {
         ...at,
         account: a && {
           nonce: BigInt(a.nonce),
@@ -248,12 +264,125 @@ export class State1 {
           codeHash: a.codeHash,
         },
       };
+      // A slot or code read that ends says nothing about the base: it is not forgotten.
+      if (then && a) {
+        reading = false;
+        Object.assign(result, await then(h, result));
+      }
+      return result;
     } catch (e) {
-      if (e.over) this.#forget(p);
+      if (reading && e.over) this.#forget(p);
       throw e;
     } finally {
       this.#drop(h);
     }
+  }
+
+  /** Runs the new step whose handle `out` holds to its end, and drops it. */
+  async #step(out, f) {
+    const h = u32(out);
+    try {
+      return await f(h);
+    } finally {
+      this.#drop(h);
+    }
+  }
+
+  /**
+   * Storage slots of the contract at `address` at the base's block (docs/state1-storage.md,
+   * *Reading*): `account()`'s answer, with `slots`, a `Map` from each slot asked for (`0x`
+   * hex, 32 bytes, as given) to its value (`bigint`, `0n` when it holds none), each proved
+   * against the account's storage root. An absent account, or one outside a part, has no
+   * `slots`: it holds no storage. Each position is read once, a step of its own, at most
+   * eight at a time, fetching a record they share once; the first failure ends the rest,
+   * and the base is kept whatever they find. A record that does not verify is a `VerifyError` (with
+   * `over` when a large contract's records do not fit together: read the slots again from
+   * another source; unlike `account()`'s, this `over` does not forget the base), one not
+   * there `Missing`.
+   */
+  async storage(address, slots, header) {
+    // The positions are copied now (a caller that changes `slots` or its bytes meanwhile
+    // changes nothing), and each is read once however often it is asked for.
+    const unique = new Map();
+    const asked = slots.map((s) => {
+      const b = bytes(s, 32).slice();
+      const k = hex(b);
+      if (!unique.has(k)) unique.set(k, b);
+      return [s, k];
+    });
+    if (unique.size === 0) return this.#account(address, header, async () => ({ slots: new Map() }));
+    return this.#account(address, header, async (read) => {
+      // One fetch per record the slots share: a small contract's companion, say. At most
+      // SLOT_STEPS steps live at once (each holds a copy of the base and of every record it
+      // is fed), a new one made as soon as one ends; the first failure ends the rest at
+      // their next record. `read` is alive for the whole of this function.
+      const fetched = new Map();
+      const stop = { failed: false, error: null };
+      const values = new Map();
+      const todo = [...unique];
+      let next = 0;
+      const worker = async () => {
+        while (next < todo.length && !stop.failed) {
+          const [k, pos] = todo[next++];
+          let h;
+          try {
+            h = u32(this.e2s._call([pos], (p, n) => this.#x().s1s_read(read, p, n)));
+            values.set(k, BigInt(await this.#drive(h, null, fetched, stop)));
+          } catch (e) {
+            if (!stop.failed) Object.assign(stop, { failed: true, error: e });
+          } finally {
+            // Its step has settled: nothing calls the module with it any more.
+            if (h !== undefined) this.#drop(h);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(SLOT_STEPS, todo.length) }, worker));
+      if (stop.failed) throw stop.error;
+      return { slots: new Map(asked.map(([s, k]) => [s, values.get(k)])) };
+    });
+  }
+
+  /**
+   * The code of the account at `address` at the base's block: `account()`'s answer, with
+   * `code` (`Uint8Array`, empty for an account without code), proved against its code hash:
+   * an inline code record, or the record and the data chunks it names (one more round
+   * trip), checked together. An absent account, or one outside a part, has no `code`.
+   * A code record or chunk that does not verify is a `VerifyError` (with `over` when the
+   * chunks do not fit the record: either may be wrong), one not there `Missing`. The base
+   * is kept.
+   */
+  async code(address, header) {
+    return this.#account(address, header, (read) =>
+      this.#step(
+        this.e2s._call([], () => this.#x().s1c_read(read)),
+        async (h) => {
+          const c = await this.#drive(h);
+          if (c.kind === 'empty') return { code: new Uint8Array(0) };
+          if (c.kind === 'inline') return { code: bytes(c.code) };
+          const parts = await Promise.all(
+            c.chunks.map(async (address) => {
+              const wire = await this.src.chunk(bytes(address, 32), 'cac');
+              if (!wire) throw new Missing(`a code chunk (${address}) is not there`);
+              return wire.subarray(8);
+            }),
+          );
+          const data = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+          let o = 0;
+          for (const part of parts) {
+            data.set(part, o);
+            o += part.length;
+          }
+          try {
+            return { code: this.e2s._call([data], (p, n) => this.#x().s1c_chunks(h, p, n)) };
+          } catch (e) {
+            // The code record or a chunk is wrong, and nothing says which: read the code
+            // again from another source.
+            if (e instanceof VerifyError) e.over = true;
+            throw e;
+          }
+        },
+      ),
+    );
   }
 
   /**
