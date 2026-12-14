@@ -186,9 +186,13 @@ impl Bee {
     /// counts as none.
     pub fn with_token(mut self, token: Option<&str>) -> Result<Self> {
         match token.map(str::trim) {
-            Some("") => tracing::warn!(
-                "the Bee token (--bee-token, ETH2SWARM_BEE_TOKEN) is blank: Bee requests carry none"
-            ),
+            Some("") => {
+                tracing::warn!(
+                    "the Bee token (--bee-token, ETH2SWARM_BEE_TOKEN) is blank: Bee requests carry none"
+                );
+                self.headers = Default::default();
+                self.http = http_client(Default::default())?;
+            }
             Some(t) => {
                 self.headers = auth_headers(t)?;
                 self.http = http_client(self.headers.clone())?;
