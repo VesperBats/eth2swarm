@@ -369,6 +369,7 @@ fn fixture() -> Vec<u8> {
         "contracts": contracts,
         "holder": holder.to_string().to_lowercase(),
         "codeChunks": code_chunks,
+        "companion": cid.to_string(),
     });
 
     let mut out = Vec::new();

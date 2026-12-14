@@ -77,11 +77,11 @@ export class State1 {
 
   /**
    * Runs step `h` until it is done, fetching what it asks for. `ahead(id, get)` may start
-   * fetches of records the step will ask for next. A refusal throws `VerifyError`, with
+   * fetches of records the step will ask for next. Steps that share `fetched` (identifier →
+   * the promise of its payload) fetch a record they all ask for once. A refusal throws `VerifyError`, with
    * `over` true when it ended the step.
    */
-  async #drive(h, ahead) {
-    const fetched = new Map();
+  async #drive(h, ahead, fetched = new Map()) {
     const get = (id) => {
       let p = fetched.get(id);
       if (!p) {
@@ -286,22 +286,31 @@ export class State1 {
    * *Reading*): `account()`'s answer, with `slots`, a `Map` from each slot asked for (`0x`
    * hex, 32 bytes, as given) to its value (`bigint`, `0n` when it holds none), each proved
    * against the account's storage root. An absent account, or one outside a part, has no
-   * `slots`: it holds no storage. The slots are read at once, each a step of its own; a
+   * `slots`: it holds no storage. The slots are read at once, each a step of its own,
+   * fetching a record they share once; the base is kept whatever they find. A
    * record that does not verify is a `VerifyError` (with `over` when a large contract's
    * records do not fit together: read again from another source), one not there `Missing`.
    */
   async storage(address, slots, header) {
-    const positions = slots.map((s) => bytes(s, 32));
+    const positions = new Uint8Array(32 * slots.length);
+    slots.forEach((s, i) => positions.set(bytes(s, 32), 32 * i));
+    if (slots.length === 0) return this.#account(address, header, async () => ({ slots: new Map() }));
     return this.#account(address, header, async (read) => {
-      // Every step starts in this turn, while `read` is alive; each drives on its own.
-      const reads = positions.map((pos) =>
-        this.#step(
-          this.e2s._call([pos], (sp) => this.#x().s1s_read(read, sp)),
-          (h) => this.#drive(h),
-        ),
-      );
-      const values = await Promise.all(reads);
-      return { slots: new Map(slots.map((s, i) => [s, BigInt(values[i])])) };
+      // Every step is made in one call, while `read` is alive: all of them or none.
+      const out = this.e2s._call([positions], (p, n) => this.#x().s1s_read(read, p, n));
+      const hs = slots.map((_, i) => u32(out.slice(4 * i, 4 * i + 4)));
+      // One fetch per record the slots share: a small contract's companion, say.
+      const fetched = new Map();
+      const runs = hs.map((h) => this.#drive(h, null, fetched));
+      for (const r of runs) r.catch(() => {});
+      try {
+        const values = await Promise.all(runs);
+        return { slots: new Map(slots.map((s, i) => [s, BigInt(values[i])])) };
+      } finally {
+        // Not while a step still runs: it calls the module with its handle.
+        await Promise.allSettled(runs);
+        for (const h of hs) this.#drop(h);
+      }
     });
   }
 
@@ -310,7 +319,9 @@ export class State1 {
    * `code` (`Uint8Array`, empty for an account without code), proved against its code hash:
    * an inline code record, or the record and the data chunks it names (one more round
    * trip), checked together. An absent account, or one outside a part, has no `code`.
-   * A code record or chunk that does not verify is a `VerifyError`, one not there `Missing`.
+   * A code record or chunk that does not verify is a `VerifyError` (with `over` when the
+   * chunks do not fit the record: either may be wrong), one not there `Missing`. The base
+   * is kept.
    */
   async code(address, header) {
     return this.#account(address, header, (read) =>
@@ -333,7 +344,14 @@ export class State1 {
             data.set(part, o);
             o += part.length;
           }
-          return { code: this.e2s._call([data], (p, n) => this.#x().s1c_chunks(h, p, n)) };
+          try {
+            return { code: this.e2s._call([data], (p, n) => this.#x().s1c_chunks(h, p, n)) };
+          } catch (e) {
+            // The code record or a chunk is wrong, and nothing says which: read the code
+            // again from another source.
+            if (e instanceof VerifyError) e.over = true;
+            throw e;
+          }
         },
       ),
     );

@@ -377,21 +377,37 @@ fn proved(read: u32) -> anyhow::Result<(Base, B256, Account)> {
     })
 }
 
-/// A new read of storage slot `slot` (the 32-byte position, not its hash) of the account
-/// that read `read` proved at the base's block (docs/state1-storage.md, *Reading*). `read`
-/// must be done and the account present (an absent one holds no storage: every slot is
-/// zero), and it stays as it was. Returns the handle (`u32` LE); [`s1_next`] gives the
-/// value once done.
+/// New reads of storage slots (the 32-byte positions, not their hashes; the input is
+/// their concatenation) of the account that read `read` proved at the base's block
+/// (docs/state1-storage.md, *Reading*). `read` must be done and the account present (an
+/// absent one holds no storage: every slot is zero), and it stays as it was. Returns a
+/// handle (`u32` LE) per slot, in order; [`s1_next`] gives each value once done. Either
+/// every handle is made or none.
 ///
 /// # Safety
 /// See the module's calling convention.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn s1s_read(read: u32, slot: *const u8) -> i32 {
+pub unsafe extern "C" fn s1s_read(read: u32, ptr: *const u8, len: usize) -> i32 {
+    // SAFETY: the caller's input.
+    let slots = unsafe { input(ptr, len) };
     finish((|| {
-        // SAFETY: the caller's input.
-        let slot = B256::from(unsafe { fixed::<32>(slot)? });
+        anyhow::ensure!(
+            !slots.is_empty() && slots.len() % 32 == 0,
+            "state1: {} bytes are not a list of 32-byte slots",
+            slots.len()
+        );
         let (base, key, account) = proved(read)?;
-        Ok(keep(Step::Slot(SlotRead::new(base, key, account, slot))))
+        Ok(slots
+            .chunks(32)
+            .flat_map(|s| {
+                keep(Step::Slot(SlotRead::new(
+                    base.clone(),
+                    key,
+                    account.clone(),
+                    B256::from_slice(s),
+                )))
+            })
+            .collect())
     })())
 }
 

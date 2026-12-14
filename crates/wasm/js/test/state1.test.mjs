@@ -535,18 +535,26 @@ test('versions: a block without a version is Missing, a header that is not one r
 });
 
 test('storage slots and code of a contract, each proved', async () => {
-  const { state, header } = await setup('flat');
+  const seen = [];
+  const { state, header } = await setup('flat', { seen });
   const [token, long] = meta.contracts;
   const asked = token.slots.map(([p]) => p);
   const unset = '0x' + '00'.repeat(31) + '09';
+  await state.account(token.address, header);
+  seen.length = 0;
   const got = await state.storage(token.address, [...asked, unset], header);
+  // The account's two reads, then the companion once for all four slots.
+  const companion = hex(e2s.socAddress(meta.companion, meta.flatOwner));
+  assert.equal(seen.filter((a) => a === companion).length, 1, 'the companion, once');
   assert.equal(got.block, meta.flatAt);
   assert.equal(got.account.codeHash, token.codeHash);
   for (const [p, v] of token.slots) assert.equal(got.slots.get(p), BigInt(v), p);
   assert.equal(got.slots.get(unset), 0n, 'a slot the contract does not hold');
   // A contract without storage: every slot zero, no record read for it.
+  seen.length = 0;
   const none = await state.storage(long.address, [unset], header);
   assert.equal(none.slots.get(unset), 0n);
+  assert.ok(!seen.includes(companion), 'no storage record read');
   // Inline code, then code in three chunks.
   assert.equal(hex((await state.code(token.address, header)).code), token.code);
   assert.equal(hex((await state.code(long.address, header)).code), long.code);
@@ -571,6 +579,27 @@ test('a changed code chunk is a VerifyError, a missing one Missing; the base is 
   // The base stays open: the next read reads no base record again.
   await tampered.state.account(long.address, tampered.header);
   assert.ok(!seen.includes(recordAddress('flat', 0, 0)), 'the base is kept');
+  await assert.rejects(tampered.state.code(long.address, tampered.header), (e) => e instanceof VerifyError && e.over === true);
+  tampered.state.close();
   const dropped = await setup('flat', { drop: [chunk] });
   await assert.rejects(dropped.state.code(long.address, dropped.header), Missing);
+  dropped.state.close();
+});
+
+test('a changed or missing companion fails storage(); the base is kept', async () => {
+  const [token] = meta.contracts;
+  const companion = hex(e2s.socAddress(meta.companion, meta.flatOwner));
+  const slots = token.slots.map(([p]) => p);
+  for (const [opts, error] of [
+    [{ tamper: [companion] }, VerifyError],
+    [{ drop: [companion] }, Missing],
+  ]) {
+    const seen = [];
+    const { state, header } = await setup('flat', { ...opts, seen });
+    await assert.rejects(state.storage(token.address, slots, header), error);
+    seen.length = 0;
+    await state.account(token.address, header);
+    assert.ok(!seen.includes(recordAddress('flat', 0, 0)), 'the base is kept');
+    state.close();
+  }
 });
