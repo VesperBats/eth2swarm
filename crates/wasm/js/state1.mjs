@@ -293,9 +293,9 @@ export class State1 {
    * *Reading*): `account()`'s answer, with `slots`, a `Map` from each slot asked for (`0x`
    * hex, 32 bytes, as given) to its value (`bigint`, `0n` when it holds none), each proved
    * against the account's storage root. An absent account, or one outside a part, has no
-   * `slots`: it holds no storage. The slots are read eight at a time, each a step of its
-   * own, fetching a record they share once; the first failure ends the rest, and the base
-   * is kept whatever they find. A record that does not verify is a `VerifyError` (with
+   * `slots`: it holds no storage. Each position is read once, a step of its own, at most
+   * eight at a time, fetching a record they share once; the first failure ends the rest,
+   * and the base is kept whatever they find. A record that does not verify is a `VerifyError` (with
    * `over` when a large contract's records do not fit together: read the slots again from
    * another source; unlike `account()`'s, this `over` does not forget the base), one not
    * there `Missing`.
@@ -304,11 +304,11 @@ export class State1 {
     // The positions are copied now (a caller that changes `slots` or its bytes meanwhile
     // changes nothing), and each is read once however often it is asked for.
     const unique = new Map();
-    const keys = slots.map((s) => {
+    const asked = slots.map((s) => {
       const b = bytes(s, 32).slice();
       const k = hex(b);
       if (!unique.has(k)) unique.set(k, b);
-      return k;
+      return [s, k];
     });
     if (unique.size === 0) return this.#account(address, header, async () => ({ slots: new Map() }));
     return this.#account(address, header, async (read) => {
@@ -338,7 +338,7 @@ export class State1 {
       };
       await Promise.all(Array.from({ length: Math.min(SLOT_STEPS, todo.length) }, worker));
       if (stop.failed) throw stop.error;
-      return { slots: new Map(slots.map((s, i) => [s, values.get(keys[i])])) };
+      return { slots: new Map(asked.map(([s, k]) => [s, values.get(k)])) };
     });
   }
 

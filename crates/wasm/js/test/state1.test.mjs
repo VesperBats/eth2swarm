@@ -564,7 +564,7 @@ test('storage slots and code of a contract, each proved', async () => {
   assert.equal(all.slots.get(word(3)), BigInt(token.slots[2][1]));
   assert.equal(all.slots.get(word(5)), 0n);
   assert.equal(seen.filter((a) => a === companion).length, 1, 'the companion, once for 19');
-  // A position asked twice, once in capitals, is read once and answered under each key.
+  // A position asked twice, once in capitals, is answered under each key as given.
   const twice = [word(2), word(2), word(2).toUpperCase().replace('0X', '0x')];
   const dup = await state.storage(token.address, twice, header);
   for (const k of twice) assert.equal(dup.slots.get(k), BigInt(token.slots[1][1]));
