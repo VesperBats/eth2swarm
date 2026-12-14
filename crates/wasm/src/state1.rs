@@ -18,7 +18,11 @@ use ethswarm_verify::alloy_primitives::{B256, keccak256};
 use ethswarm_verify::state1::account::Account;
 use ethswarm_verify::state1::read::Base;
 use ethswarm_verify::state1::records::{Cut, id};
-use ethswarm_verify::state1::step::{Need, OpenBase, StateRead, VersionRead, read_over};
+use ethswarm_verify::state1::sread::{Code, check_code_chunks};
+use ethswarm_verify::state1::step::{
+    CodeRead, Need, OpenBase, SlotRead, StateRead, VersionRead, read_over,
+};
+use ethswarm_verify::state1::storage::CODE_CHUNK;
 use ethswarm_verify::state1::versions::{self, Ready};
 use serde_json::{Value, json};
 
@@ -29,6 +33,8 @@ enum Step {
     Open(OpenBase),
     Read(StateRead),
     Version(VersionRead),
+    Slot(SlotRead),
+    Code(CodeRead),
 }
 
 thread_local! {
@@ -72,6 +78,27 @@ fn account_json(a: &Option<Account>) -> Value {
             "codeHash": a.code_hash.to_string(),
         })
     })
+}
+
+fn code_json(c: &Code) -> Value {
+    match c {
+        Code::Empty => json!({ "kind": "empty" }),
+        Code::Inline(code) => json!({ "kind": "inline", "code": hex(code) }),
+        Code::Chunks { length, chunks } => json!({
+            "kind": "chunks",
+            "length": length,
+            "chunks": chunks.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
+        }),
+    }
+}
+
+fn hex(b: &[u8]) -> String {
+    let mut s = String::with_capacity(2 + 2 * b.len());
+    s.push_str("0x");
+    for x in b {
+        s.push_str(&format!("{x:02x}"));
+    }
+    s
 }
 
 fn base_json(b: &Base) -> Value {
@@ -172,7 +199,10 @@ pub unsafe extern "C" fn s1_read(open: u32, ptr: *const u8, len: usize, key: *co
 /// to feed, `0x` hex), or `{need: "done", done}`: for an open the base, `{block, blockHash,
 /// cut}` (`cut` `"mainnet"` or `"flat"`), whose header the caller verifies before a read;
 /// for a read the account, `{nonce, balance, storageRoot, codeHash}`, or `null` (proved
-/// absent). Fails once the step is over ([`s1_over`]).
+/// absent); for a slot read the value, `0x` hex (`0x0` when the slot holds none); for a
+/// code read `{kind: "empty"}`, `{kind: "inline", code}` (`0x` hex, checked against the
+/// code hash) or `{kind: "chunks", length, chunks}` (the addresses of its data chunks,
+/// checked with [`s1c_chunks`]). Fails once the step is over ([`s1_over`]).
 #[unsafe(no_mangle)]
 pub extern "C" fn s1_next(h: u32) -> i32 {
     finish(with_step(h, |s| {
@@ -180,6 +210,8 @@ pub extern "C" fn s1_next(h: u32) -> i32 {
             Step::Open(o) => need_json(o.next()?, base_json),
             Step::Read(r) => need_json(r.next()?, account_json),
             Step::Version(v) => need_json(v.next()?, account_json),
+            Step::Slot(r) => need_json(r.next()?, |v| Value::from(format!("{v:#x}"))),
+            Step::Code(r) => need_json(r.next()?, code_json),
         })
     }))
 }
@@ -199,6 +231,8 @@ pub unsafe extern "C" fn s1_feed(h: u32, id: *const u8, ptr: *const u8, len: usi
             Step::Open(o) => o.feed(id, payload),
             Step::Read(r) => r.feed(id, payload),
             Step::Version(v) => v.feed(id, payload),
+            Step::Slot(r) => r.feed(id, payload),
+            Step::Code(r) => r.feed(id, payload),
         })?;
         Ok(Vec::new())
     })())
@@ -214,6 +248,8 @@ pub extern "C" fn s1_over(h: u32) -> i32 {
             Step::Open(o) => o.next().map(|_| ()),
             Step::Read(r) => r.next().map(|_| ()),
             Step::Version(v) => v.next().map(|_| ()),
+            Step::Slot(r) => r.next().map(|_| ()),
+            Step::Code(r) => r.next().map(|_| ()),
         };
         Ok(vec![matches!(next, Err(e) if read_over(&e)) as u8])
     }))
@@ -320,5 +356,81 @@ pub extern "C" fn s1v_wave(h: u32) -> i32 {
         _ => Err(anyhow::anyhow!(
             "state1 step {h} is not a read at a version"
         )),
+    }))
+}
+
+/// The account a read `read` proved, which must be done and present, with its key and base.
+fn proved(read: u32) -> anyhow::Result<(Base, B256, Account)> {
+    with_step(read, |s| match s {
+        Step::Read(r) => match r.next()? {
+            Need::Done(Some(a)) => Ok((r.base().clone(), r.key(), a)),
+            Need::Done(None) => Err(anyhow::anyhow!(
+                "state1 step {read}: the account is absent, it has no storage and no code"
+            )),
+            Need::Record(_) => Err(anyhow::anyhow!(
+                "state1 step {read}: the account is not read yet"
+            )),
+        },
+        _ => Err(anyhow::anyhow!(
+            "state1 step {read} is not a read of a base"
+        )),
+    })
+}
+
+/// A new read of storage slot `slot` (the 32-byte position, not its hash) of the account
+/// that read `read` proved at the base's block (docs/state1-storage.md, *Reading*). `read`
+/// must be done and the account present (an absent one holds no storage: every slot is
+/// zero), and it stays as it was. Returns the handle (`u32` LE); [`s1_next`] gives the
+/// value once done.
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn s1s_read(read: u32, slot: *const u8) -> i32 {
+    finish((|| {
+        // SAFETY: the caller's input.
+        let slot = B256::from(unsafe { fixed::<32>(slot)? });
+        let (base, key, account) = proved(read)?;
+        Ok(keep(Step::Slot(SlotRead::new(base, key, account, slot))))
+    })())
+}
+
+/// A new read of the code of the account that read `read` proved at the base's block, as
+/// [`s1s_read`] takes it. Returns the handle (`u32` LE).
+#[unsafe(no_mangle)]
+pub extern "C" fn s1c_read(read: u32) -> i32 {
+    finish((|| {
+        let (base, _, account) = proved(read)?;
+        Ok(keep(Step::Code(CodeRead::new(base, account))))
+    })())
+}
+
+/// The code of code read `h`, done with `{kind: "chunks"}`, from the data of its chunks:
+/// the input is their data (each chunk without its 8-byte span), joined in the record's
+/// order, 4,096 bytes each but the last. Checks each chunk's data against its address and
+/// the whole against the account's code hash (`check_code_chunks`); returns the code. A
+/// refusal says one of the chunks or the code record is wrong, and nothing says which: the
+/// caller reads the code again from another source.
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn s1c_chunks(h: u32, ptr: *const u8, len: usize) -> i32 {
+    // SAFETY: the caller's input.
+    let data = unsafe { input(ptr, len) };
+    finish(with_step(h, |s| match s {
+        Step::Code(r) => match r.next()? {
+            Need::Done(Code::Chunks { length, chunks }) => {
+                let parts: Vec<Vec<u8>> = data.chunks(CODE_CHUNK).map(<[u8]>::to_vec).collect();
+                check_code_chunks(r.account().code_hash, length, &chunks, &parts)
+            }
+            Need::Done(_) => Err(anyhow::anyhow!(
+                "state1 step {h}: the code is not in chunks"
+            )),
+            Need::Record(_) => Err(anyhow::anyhow!(
+                "state1 step {h}: the code record is not read yet"
+            )),
+        },
+        _ => Err(anyhow::anyhow!("state1 step {h} is not a code read")),
     }))
 }

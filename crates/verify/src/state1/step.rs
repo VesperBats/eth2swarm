@@ -240,6 +240,11 @@ impl StateRead {
         &self.base
     }
 
+    /// The key (keccak256 of the address) this read proves the account of.
+    pub fn key(&self) -> B256 {
+        self.key
+    }
+
     /// The next record to fetch, or the account (`None`: proved absent).
     pub fn next(&self) -> Result<Need<Option<Account>>> {
         read(&self.base, self.state_root, &self.key, &self.fed)
@@ -386,6 +391,11 @@ impl CodeRead {
             account,
             fed: Fed::default(),
         }
+    }
+
+    /// The account whose code this read proves, as [`CodeRead::new`] took it.
+    pub fn account(&self) -> &Account {
+        &self.account
     }
 
     /// The code record to fetch, or the code (for long code, the chunks to fetch and check

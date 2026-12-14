@@ -533,3 +533,44 @@ test('versions: a block without a version is Missing, a header that is not one r
   await assert.rejects(state.accountAt(meta.split, { number: 1 }), TypeError);
   state.close();
 });
+
+test('storage slots and code of a contract, each proved', async () => {
+  const { state, header } = await setup('flat');
+  const [token, long] = meta.contracts;
+  const asked = token.slots.map(([p]) => p);
+  const unset = '0x' + '00'.repeat(31) + '09';
+  const got = await state.storage(token.address, [...asked, unset], header);
+  assert.equal(got.block, meta.flatAt);
+  assert.equal(got.account.codeHash, token.codeHash);
+  for (const [p, v] of token.slots) assert.equal(got.slots.get(p), BigInt(v), p);
+  assert.equal(got.slots.get(unset), 0n, 'a slot the contract does not hold');
+  // A contract without storage: every slot zero, no record read for it.
+  const none = await state.storage(long.address, [unset], header);
+  assert.equal(none.slots.get(unset), 0n);
+  // Inline code, then code in three chunks.
+  assert.equal(hex((await state.code(token.address, header)).code), token.code);
+  assert.equal(hex((await state.code(long.address, header)).code), long.code);
+  // An account without code has empty code; an absent one neither slots nor code.
+  const eoa = meta.accounts.find((a) => a.base === 'flat' && a.codeHash === '0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470');
+  assert.ok(eoa, 'a flat account without code');
+  assert.equal((await state.code(eoa.address, header)).code.length, 0);
+  const absent = await state.storage(meta.absent.flat, [unset], header);
+  assert.equal(absent.account, null);
+  assert.equal(absent.slots, undefined);
+  assert.equal((await state.code(meta.absent.flat, header)).code, undefined);
+  state.close();
+});
+
+test('a changed code chunk is a VerifyError, a missing one Missing; the base is kept', async () => {
+  const [, long] = meta.contracts;
+  const chunk = meta.codeChunks.at(-1);
+  const seen = [];
+  const tampered = await setup('flat', { tamper: [chunk], seen });
+  await assert.rejects(tampered.state.code(long.address, tampered.header), VerifyError);
+  seen.length = 0;
+  // The base stays open: the next read reads no base record again.
+  await tampered.state.account(long.address, tampered.header);
+  assert.ok(!seen.includes(recordAddress('flat', 0, 0)), 'the base is kept');
+  const dropped = await setup('flat', { drop: [chunk] });
+  await assert.rejects(dropped.state.code(long.address, dropped.header), Missing);
+});

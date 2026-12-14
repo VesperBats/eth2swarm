@@ -212,6 +212,14 @@ export class State1 {
    * `NoParts`.
    */
   async account(address, header) {
+    return this.#account(address, header, null);
+  }
+
+  /**
+   * `account()`, then, for a present account, `then(h, at)` with the done read `h`, before it
+   * is dropped: slot and code reads start from it (`s1s_read`, `s1c_read`).
+   */
+  async #account(address, header, then) {
     const key = this.key(address);
     const p = this.#opened();
     const { h: open, base } = await p;
@@ -232,6 +240,7 @@ export class State1 {
       this.#drop(h);
       return { ...at, outside: true };
     }
+    let reading = true;
     try {
       const prefix = ((key[0] << 24) | (key[1] << 16) | (key[2] << 8) | key[3]) >>> 0;
       const path = base.cut === 'mainnet' ? this.#id(KIND.path, base.block, prefix >>> 12) : null;
@@ -239,7 +248,7 @@ export class State1 {
         // A mainnet-cut read that asks for its path record reads its bucket next.
         if (id === path) get(this.#id(KIND.bucket, base.block, prefix >>> 9));
       });
-      return {
+      const result = {
         ...at,
         account: a && {
           nonce: BigInt(a.nonce),
@@ -248,12 +257,86 @@ export class State1 {
           codeHash: a.codeHash,
         },
       };
+      // A slot or code read that ends says nothing about the base: it is not forgotten.
+      if (then && a) {
+        reading = false;
+        Object.assign(result, await then(h, result));
+      }
+      return result;
     } catch (e) {
-      if (e.over) this.#forget(p);
+      if (reading && e.over) this.#forget(p);
       throw e;
     } finally {
       this.#drop(h);
     }
+  }
+
+  /** Runs the new step whose handle `out` holds to its end, and drops it. */
+  async #step(out, f) {
+    const h = u32(out);
+    try {
+      return await f(h);
+    } finally {
+      this.#drop(h);
+    }
+  }
+
+  /**
+   * Storage slots of the contract at `address` at the base's block (docs/state1-storage.md,
+   * *Reading*): `account()`'s answer, with `slots`, a `Map` from each slot asked for (`0x`
+   * hex, 32 bytes, as given) to its value (`bigint`, `0n` when it holds none), each proved
+   * against the account's storage root. An absent account, or one outside a part, has no
+   * `slots`: it holds no storage. The slots are read at once, each a step of its own; a
+   * record that does not verify is a `VerifyError` (with `over` when a large contract's
+   * records do not fit together: read again from another source), one not there `Missing`.
+   */
+  async storage(address, slots, header) {
+    const positions = slots.map((s) => bytes(s, 32));
+    return this.#account(address, header, async (read) => {
+      // Every step starts in this turn, while `read` is alive; each drives on its own.
+      const reads = positions.map((pos) =>
+        this.#step(
+          this.e2s._call([pos], (sp) => this.#x().s1s_read(read, sp)),
+          (h) => this.#drive(h),
+        ),
+      );
+      const values = await Promise.all(reads);
+      return { slots: new Map(slots.map((s, i) => [s, BigInt(values[i])])) };
+    });
+  }
+
+  /**
+   * The code of the account at `address` at the base's block: `account()`'s answer, with
+   * `code` (`Uint8Array`, empty for an account without code), proved against its code hash:
+   * an inline code record, or the record and the data chunks it names (one more round
+   * trip), checked together. An absent account, or one outside a part, has no `code`.
+   * A code record or chunk that does not verify is a `VerifyError`, one not there `Missing`.
+   */
+  async code(address, header) {
+    return this.#account(address, header, (read) =>
+      this.#step(
+        this.e2s._call([], () => this.#x().s1c_read(read)),
+        async (h) => {
+          const c = await this.#drive(h);
+          if (c.kind === 'empty') return { code: new Uint8Array(0) };
+          if (c.kind === 'inline') return { code: bytes(c.code) };
+          const parts = await Promise.all(
+            c.chunks.map(async (address) => {
+              const wire = await this.src.chunk(bytes(address, 32), 'cac');
+              if (!wire) throw new Missing(`a code chunk (${address}) is not there`);
+              return wire.subarray(8);
+            }),
+          );
+          const data = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+          let o = 0;
+          for (const part of parts) {
+            data.set(part, o);
+            o += part.length;
+          }
+          return { code: this.e2s._call([data], (p, n) => this.#x().s1c_chunks(h, p, n)) };
+        },
+      ),
+    );
   }
 
   /**
