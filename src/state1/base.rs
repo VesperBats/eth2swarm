@@ -159,7 +159,8 @@ pub fn build(dump: &Path, out: &Path, spec: &BaseSpec) -> Result<BuildState> {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
             bail!(
-                "another state1-build, a state1-upload or a state1-select holds {}",
+                "another state1-build, a state1-upload, a state1-upload-storage or a state1-select \
+                 holds {}",
                 lock_path.display()
             )
         }

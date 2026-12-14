@@ -231,6 +231,17 @@ pub async fn upload_storage(
         dir.display(),
         base.owner
     );
+    // A finished upload is reported as such, whatever binary reads it now.
+    if let Ok(b) = std::fs::read(dir.join("upload-storage.json"))
+        && let Ok(s) = serde_json::from_slice::<StorageUploadState>(&b)
+        && s.done
+    {
+        eprintln!(
+            "state1 storage and code already uploaded: {} objects",
+            s.stored
+        );
+        return Ok(s);
+    }
     let too_long = check_stagings(dir, &spec)?;
     if !too_long.is_empty() {
         ensure!(
@@ -334,11 +345,7 @@ async fn send(
         return Ok(state);
     }
     let stamps = Stamps::open(bee.clone(), batch, Vec::new(), GRACE_DAYS, SLOT_SECS).await?;
-    // Nothing new to stamp once every file is stored: an object sent again in the check
-    // goes into the slot it has.
-    if state.file < FILES.len() {
-        check_capacity(bee, dir, owner, batch, resumed, base_files).await?;
-    }
+    check_capacity(bee, dir, owner, batch, resumed, base_files).await?;
     state.save(dir)?;
     let sink = Sink::bee(bee.clone(), Arc::new(stamps), signer, concurrency);
     let group = stop.group.unwrap_or_else(super::upload::group);
@@ -776,7 +783,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_command_refuses_another_base_batch_or_owner_and_runs_to_the_end() {
+    async fn the_command_refuses_no_origin_another_batch_or_owner_or_long_code_then_runs() {
         let node = crate::wasp::tests::tempdir();
         let bee = crate::wasp::tests::start_default(node.to_path_buf()).await;
         let batch = bee.default_batch("test").await.unwrap();
@@ -831,10 +838,26 @@ mod tests {
         // Allowed: the run goes to the end through the command.
         let dir = crate::wasp::tests::tempdir();
         staging_dir(&dir, owner, batch, true, vec![B256::repeat_byte(1)]);
-        let s = upload_storage(&bee, &dir, signer, batch, 1, true)
+        let s = upload_storage(&bee, &dir, signer.clone(), batch, 1, true)
             .await
             .unwrap();
         assert!(s.done);
+        // Finished: reported as such, even when a later binary cuts by another rule.
+        let mut st: StageState =
+            serde_json::from_slice(&std::fs::read(dir.join("storage-build.json")).unwrap())
+                .unwrap();
+        st.rule = String::new();
+        std::fs::write(
+            dir.join("storage-build.json"),
+            serde_json::to_vec(&st).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            upload_storage(&bee, &dir, signer, batch, 1, true)
+                .await
+                .unwrap(),
+            s
+        );
         assert_eq!((s.stored, s.checked), (5, 5));
         let (id, payload) = &records(3, 0x20)[2];
         let a = soc::soc_address(id, &owner);
