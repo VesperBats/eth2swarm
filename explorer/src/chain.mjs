@@ -816,21 +816,20 @@ export class Chain {
     const bases = this.state1;
     if (!bases.length) return null;
     // A replaced chain hands the read on (the worker reads again on the new one); a new
-    // source of this chain closed the reader meanwhile: read once more with its new one.
+    // source of this chain meanwhile (its readers closed): read again with its bases, at
+    // most three times.
     const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
-    const swapped = () => !retried && bases !== this.state1;
+    const swapped = () => retried < 3 && bases !== this.state1;
     let r;
     try {
       r = await this.#readBases(bases, address);
     } catch (e) {
       if (this.disposed) throw replaced();
-      if (e?.name === 'Swapped' && retried >= 3) throw e;
-      if (e?.name === 'Swapped') return this.balance(address, retried + 1);
-      if (swapped()) return this.balance(address, true);
+      if (swapped()) return this.balance(address, retried + 1);
       throw e;
     }
     if (this.disposed) throw replaced();
-    if (swapped()) return this.balance(address, true);
+    if (swapped()) return this.balance(address, retried + 1);
     return r;
   }
 
@@ -915,7 +914,11 @@ export class Chain {
       }
       // An answer for a source no longer in use, or overtaken by a newer ask, is dropped.
       if (probes === this.probeSource && (b.there === asked || (background && b.there === false))) {
-        b.unsure = !there && wait === 60;
+        // Unsure (not known whether the node has it) only after a first failed probe: a
+        // node that keeps failing so (a retrieval that times out for a chunk it does not
+        // have) counts as not having the base, and its addresses as outside.
+        b.fails = there || wait === 600 ? 0 : (b.fails ?? 0) + 1;
+        b.unsure = b.fails === 1;
         if (there) b.there = Promise.resolve(true);
         else {
           b.there = false;

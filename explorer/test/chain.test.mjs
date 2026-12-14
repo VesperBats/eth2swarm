@@ -952,6 +952,11 @@ test('balance: a list of bases, the first the node has that holds the address', 
   c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => clock });
   assert.equal((await c.balance(addr(7))).owner, addr(0x51));
   assert.match((await c.balance(addr(0xf)).catch((e) => e)).message, /did not answer whether it has state1 base/, 'not known: never "outside"');
+  // Failing so again: not there, its addresses outside.
+  clock += 61;
+  await c.balance(addr(7));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal((await c.balance(addr(0xf))).outside, true, 'a node that keeps failing so');
   whole = 'there';
   assert.equal((await c.balance(addr(7))).owner, addr(0x51), 'not asked within the minute');
   clock += 61;
@@ -976,6 +981,20 @@ test('balance: a list of bases, the first the node has that holds the address', 
   const behind = new Chain({ e2s, src: { node: 'with', uncached: { node: 'without' } }, config: cfg, trust: trust(), readers: r, now: () => clock });
   assert.equal((await behind.balance(addr(7))).owner, addr(0x51));
   assert.equal(await behind.wholeBase(), null);
+  // A source replaced during the read: read again with the new bases, at most three times.
+  let swaps = 0;
+  const swapping = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => clock });
+  await swapping.wholeBase();
+  const account0 = r.State1.prototype.account;
+  r.State1.prototype.account = async function (a) {
+    if (swaps-- > 0) swapping.setSource({});
+    return account0.call(this, a);
+  };
+  swaps = 1;
+  assert.equal((await swapping.balance(addr(0xf))).account.balance, 2n, 'read again once');
+  swaps = 5;
+  assert.equal((await swapping.balance(addr(0xf))).account.balance, 2n, 'the fourth read stands');
+  r.State1.prototype.account = account0;
   // wholeBase: the first whole base the node has.
   assert.equal((await c.wholeBase()).owner, addr(0x52));
   // A new source asks again, at once.
