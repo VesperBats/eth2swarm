@@ -17,9 +17,9 @@ never be one of theirs.
 It is a test double. It checks what Bee checks on upload (chunk addresses, SOC signatures,
 batches), so a client that works against it sends what Bee takes, but it cannot show that a
 client works against Bee: the end-to-end test against bee-factory
-(`scripts/e2e-bee-factory.sh`) stays the check for that. Wasp reuses eth2swarm's own BMT and
-chunker (`src/swarm/`), so a bug there would show on both sides; it is bee-factory that tests
-those.
+(`scripts/e2e-bee-factory.sh`) stays the check for that. Wasp reuses eth2swarm's own BMT,
+chunker and SOC code (`crates/verify`, re-exported by `src/swarm/`), which the browser's wasm
+reader uses too, so a bug there would show on every side; it is bee-factory that tests those.
 
 ## Reads for everyone, writes for you
 

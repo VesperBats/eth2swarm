@@ -382,6 +382,13 @@ async fn reads_writes_token_and_disk_floor() {
     assert!(wrong.upload_chunk(&batch, wire.clone()).await.is_err());
     let writer = open.clone().with_token(Some("s3cret")).unwrap();
     let address = writer.upload_chunk(&batch, wire.clone()).await.unwrap();
+    // A purchase too: it goes out on a client of its own (Bee::buy_batch_within).
+    let e = format!(
+        "{:#}",
+        open.buy_batch(420_000_000, 17, "t").await.unwrap_err()
+    );
+    assert!(e.contains("401"), "{e}");
+    writer.buy_batch(420_000_000, 17, "t").await.unwrap();
     // Reads need no token.
     assert_eq!(open.get_chunk(&address).await.unwrap(), wire);
     // The scheme is case-insensitive; a bare token or another scheme is refused.

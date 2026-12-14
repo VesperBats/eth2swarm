@@ -24,6 +24,8 @@ async fn backoff(attempt: u32) {
 pub struct Bee {
     base: Url,
     http: reqwest::Client,
+    /// Sent with every request, by `http` and by the purchase's own client.
+    headers: reqwest::header::HeaderMap,
     retries: u32,
 }
 
@@ -142,14 +144,17 @@ pub(crate) fn big_number(v: &serde_json::Value, what: &str) -> Result<u128> {
     .with_context(|| format!("{what}: not a non-negative integer: {v}"))
 }
 
-fn http_client(token: Option<&str>) -> Result<reqwest::Client> {
-    let mut headers = reqwest::header::HeaderMap::new();
-    if let Some(t) = token {
-        let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {t}"))
-            .context("the Bee token is not a valid header value")?;
-        value.set_sensitive(true);
-        headers.insert(reqwest::header::AUTHORIZATION, value);
-    }
+/// The `Authorization: Bearer <token>` header.
+fn auth_headers(token: &str) -> Result<reqwest::header::HeaderMap> {
+    let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+        .context("the Bee token is not a valid header value")?;
+    value.set_sensitive(true);
+    Ok([(reqwest::header::AUTHORIZATION, value)]
+        .into_iter()
+        .collect())
+}
+
+fn http_client(headers: reqwest::header::HeaderMap) -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         // Per read, not per request: a large body arriving slowly but steadily completes, and
@@ -169,7 +174,8 @@ impl Bee {
         }
         Ok(Self {
             base,
-            http: http_client(None)?,
+            http: http_client(Default::default())?,
+            headers: Default::default(),
             retries: RETRIES,
         })
     }
@@ -183,7 +189,10 @@ impl Bee {
             Some("") => tracing::warn!(
                 "the Bee token (--bee-token, ETH2SWARM_BEE_TOKEN) is blank: Bee requests carry none"
             ),
-            Some(t) => self.http = http_client(Some(t))?,
+            Some(t) => {
+                self.headers = auth_headers(t)?;
+                self.http = http_client(self.headers.clone())?;
+            }
             None => {}
         }
         Ok(self)
@@ -372,6 +381,7 @@ impl Bee {
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(wait)
             .timeout(wait)
+            .default_headers(self.headers.clone())
             .build()
             .context("building HTTP client")?;
         let resp = http

@@ -1035,7 +1035,7 @@ async fn get_soc(
 }
 
 /// `POST /bytes`: the data as a chunk tree without erasure coding or encryption, whatever
-/// `Swarm-Redundancy-Level` says (the reference is the one `swarm::file` computes).
+/// `Swarm-Redundancy-Level` says (the reference is the one `ethswarm_verify::file` computes).
 async fn post_bytes(
     State(app): State<Shared>,
     headers: HeaderMap,
