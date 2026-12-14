@@ -830,13 +830,12 @@ export class Chain {
   }
 
   // Reads the address from the first base, in the config's order, that holds its key and
-  // that this node has; else from the last, which answers (`outside` for a key it does not
-  // hold, `Missing` for a base not there). A base before the last that fails hands the read
-  // on to the next, but for a wrong record or a wrong config (`VerifyError`, `NoParts`,
-  // `TypeError`), which are thrown. A record of it not there (an upload under way) is
-  // remembered like a base not there. If the last base then cannot answer for the address
-  // (`outside`) or fails, the first failure is thrown: an error to retry, never "not in the
-  // state data" for an address a base holds.
+  // that this node has (its origin there: `#hasBase`); else from the last, which answers
+  // (`outside` for a key it does not hold, `Missing` for a base not there). A base before
+  // the last whose read fails hands the read on to the next, but for a wrong record or a
+  // wrong config (`VerifyError`, `NoParts`), which are thrown. When the last base does not
+  // hold the address, that first failure is thrown: an error to retry, never "not in the
+  // state data" for an address a base this node has holds.
   async #readBases(bases, address) {
     let failed = null;
     for (const b of bases.slice(0, -1)) {
@@ -846,27 +845,20 @@ export class Chain {
         return await this.#balance(b, address);
       } catch (e) {
         if (e?.name === 'Replaced' || this.disposed) throw e;
-        if (['VerifyError', 'NoParts', 'TypeError'].includes(e?.name)) throw e;
-        if (e?.name === 'Missing') this.#notThere(b);
+        if (e?.name === 'VerifyError' || e?.name === 'NoParts') throw e;
         failed ??= e;
       }
     }
-    if (!failed) return this.#balance(bases.at(-1), address);
-    const r = await this.#balance(bases.at(-1), address).catch(() => null);
-    if (!r || r.outside) throw failed;
-    return r;
+    const last = bases.at(-1);
+    if (failed && !last.reader.covers(address)) throw failed;
+    return this.#balance(last, address);
   }
 
-  #notThere(b) {
-    b.there = false;
-    b.notUntil = this.now() + 600;
-  }
-
-  // Whether this node has base `b`: its origin record read once (the reader keeps it). Not
-  // there (`Missing`) is remembered for 10 minutes; after that it is asked again in the
-  // background while the page goes on without it (a node that was still connecting, or an
-  // upload that ended). Another failure rejects, for `#readBases`, and is asked again next
-  // time.
+  // Whether this node has base `b`, as a promise: its origin record read once (the reader
+  // keeps it). Not there (`Missing`) is remembered for 10 minutes; after that it is asked
+  // again in the background while the page goes on without it (a node that was still
+  // connecting, or an upload that ended). Another failure rejects, for `#readBases`, and is
+  // asked again next time.
   #hasBase(b) {
     if (b.there === false) {
       if (b.notUntil <= this.now()) {
@@ -879,18 +871,26 @@ export class Chain {
   }
 
   #askBase(b) {
+    const background = b.there === false;
     const asked = (async () => {
       try {
         await (b.reader.origin ? b.reader.origin() : b.reader.base());
-        if (b.there === asked || b.there === false) b.there = true;
+        if (b.there === asked || b.there === false) b.there = asked;
         return true;
       } catch (e) {
-        if (e?.name !== 'Missing') throw e;
-        if (b.there === asked) this.#notThere(b);
+        if (e?.name !== 'Missing') {
+          // A background ask that failed: asked again by the next read.
+          if (background && b.there === false) b.there = null;
+          throw e;
+        }
+        if (b.there === asked || b.there === false) {
+          b.there = false;
+          b.notUntil = this.now() + 600;
+        }
         return false;
       }
     })();
-    if (b.there !== false) b.there = asked;
+    if (!background) b.there = asked;
     asked.catch(() => {
       if (b.there === asked) b.there = null;
     });

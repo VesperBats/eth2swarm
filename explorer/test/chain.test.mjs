@@ -957,17 +957,13 @@ test('balance: a list of bases, the first the node has that holds the address', 
   c.setSource({ n: 3 });
   assert.equal((await c.balance(addr(0xf)).catch((e) => e)).message, 'not there');
   whole = 'there';
-  // Its origin there, a record of it not (an upload under way): the next base answers, and
-  // the base is left out for 10 minutes.
+  // Its origin there, a record of it not (an upload under way): the next base answers for
+  // an address it holds, and the error stands for one it does not.
   missingAccount = true;
   assert.equal((await c.balance(addr(7))).owner, addr(0x51));
+  assert.equal((await c.balance(addr(0xf)).catch((e) => e)).name, 'Missing');
   missingAccount = false;
-  const reads = log.filter((x) => x[0] === 'account' && x[1] === addr(0x52)).length;
-  assert.equal((await c.balance(addr(7))).owner, addr(0x51));
-  assert.equal(log.filter((x) => x[0] === 'account' && x[1] === addr(0x52)).length, reads, 'not tried within the 10 minutes');
-  clock += 601;
-  await c.balance(addr(7));
-  await new Promise((r) => setTimeout(r, 0));
+  assert.equal((await c.balance(addr(7))).owner, addr(0x52), 'the base is read again');
   // A record that does not verify is the publisher's: thrown, never handed on.
   badAccount = true;
   assert.equal((await c.balance(addr(7)).catch((e) => e)).name, 'VerifyError');
