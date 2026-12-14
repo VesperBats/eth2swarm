@@ -13,8 +13,10 @@ crate-type = ["cdylib", "rlib"]
 # Its Bytes, the type of myotis-evm's code cache (revm's own).
 alloy-primitives = { version = "1.7.3", default-features = false }
 anyhow = "1.0.104"
-# Myotis's EVM (revm behind a SnapStateOracle), pinned by commit like the light-client
-# verifier ethswarm-verify takes from the same repository.
+# Myotis's EVM (revm behind a SnapStateOracle), pinned to a commit of Myotis's main:
+# 0e02436a (2026-12-14). ethswarm-verify pins myotis-consensus at another commit of main
+# (8a28636c). The two pins move apart, each in a reviewed PR of its own: they share no
+# crate today (Cargo.lock), and a bump of one says nothing about the other.
 myotis-evm = { git = "https://github.com/VesperBats/myotis", rev = "0e02436a7e288f154007136aae3d6f0d454da394" }
 # Its trie constants and keccak256, from the same commit.
 myotis-core = { git = "https://github.com/VesperBats/myotis", rev = "0e02436a7e288f154007136aae3d6f0d454da394" }

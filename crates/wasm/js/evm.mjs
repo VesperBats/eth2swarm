@@ -80,25 +80,34 @@ function items(state) {
     if (a === undefined) throw new TypeError('an account read gave no account: null for a proved absence');
     return (
       a && {
-      nonce: '0x' + BigInt(a.nonce).toString(16),
-      balance: '0x' + BigInt(a.balance).toString(16),
+        nonce: '0x' + BigInt(a.nonce).toString(16),
+        balance: '0x' + BigInt(a.balance).toString(16),
         storageRoot: a.storageRoot,
         codeHash: a.codeHash,
       }
     );
   };
+  if (typeof state?.stateRoot !== 'string') throw new TypeError('a read without the state root it was proved at');
   return {
-    accounts: (state.accounts ?? []).map(({ address, account: a }) => ({ address, account: account(a) })),
-    slots: (state.slots ?? []).map(({ address, slot, value }) => ({ address, slot, value: '0x' + BigInt(value).toString(16) })),
+    stateRoot: state.stateRoot,
+    accounts: (state.accounts ?? []).map(({ address, account: a }) => ({ address: addr(address), account: account(a) })),
+    slots: (state.slots ?? []).map(({ address, slot, value }) => ({ address: addr(address), slot, value: '0x' + BigInt(value).toString(16) })),
     code: (state.code ?? []).map((c) => (typeof c === 'string' ? c : hex(c))),
   };
 }
+
+/** An address in the one form the module names it: `0x`, lower-case hex. */
+const addr = (a) => hex(bytes(a, 20));
+
+/** What a round asks for, as a string to compare rounds by. */
+const asked = (n) =>
+  JSON.stringify([n.accounts, n.slots.map((x) => [x.address, x.slot]), n.code.map((x) => x.hash)]);
 
 export class World {
   constructor(evm, h, coinbase) {
     this.evm = evm;
     this.h = h;
-    this.coinbase = coinbase.toLowerCase();
+    this.coinbase = addr(coinbase);
     this.known = new Set();
   }
 
@@ -106,27 +115,39 @@ export class World {
     return this.evm.e2s.x;
   }
 
-  /** Hands in proved state (`read`'s answer, below). */
+  /**
+   * Hands in proved state (`read`'s answer, below), with `stateRoot`, the root it was
+   * proved at: the world's, or the module refuses it. All of it or none. A refusal is an
+   * `EvmError`; a read without an account or a state root a `TypeError`.
+   */
   put(state) {
     const it = items(state);
     const json = new TextEncoder().encode(JSON.stringify(it));
-    this.evm.e2s._call([json], (p, n) => this.#x().evm_put(this.h, p, n));
-    for (const { address } of it.accounts) this.known.add(address.toLowerCase());
+    try {
+      this.evm.e2s._call([json], (p, n) => this.#x().evm_put(this.h, p, n));
+    } catch (e) {
+      if (e.name === 'VerifyError') throw new EvmError(e.message);
+      throw e;
+    }
+    for (const { address } of it.accounts) this.known.add(address);
   }
 
   /**
-   * `eth_call` of `data` to `to`, from `from` (default the zero address), over this
-   * world's state: `{status: 'done' | 'reverted', output}` (`output` `0x` hex). When the
-   * module needs state it does not hold, `read(needs)` is asked for it and the call runs
-   * again, at most `rounds` times. `needs` is `{accounts, slots: [{address, slot}], code:
-   * [{hash, from}]}` (read code `hash` through any account in `from`); `read` resolves to
-   * `{accounts: [{address, account}], slots: [{address, slot, value}], code: [bytes or 0x
-   * hex]}`, `account` `{nonce, balance, storageRoot, codeHash}` or `null` (proved absent),
-   * every value proved at the world's block. The module takes code only for a code hash an
-   * account handed in has. `read` may hand in a contract's code with its account
-   * (`State1.code()` reads both): a call mostly runs the contracts it reaches, so that saves
-   * a round per contract.
-   * Throws `EvmError` for a call the module cannot run, or that needs more rounds.
+   * `eth_call` of `data` to `to`, from `from` (default the zero address; both as bytes or
+   * hex), over this world's state: `{status: 'done' | 'reverted', output}` (`output` `0x`
+   * hex). When the module needs state it does not hold, `read(needs)` is asked for it and
+   * the call runs again, at most `rounds` runs. `needs` is `{accounts, slots: [{address,
+   * slot}], code: [{hash, from}]}` (read code `hash` through any account in `from`); `read`
+   * resolves to `{stateRoot, accounts: [{address, account}], slots: [{address, slot,
+   * value}], code: [bytes or 0x hex]}`: `stateRoot` the root it proved them at (the
+   * world's), `account` `{nonce, balance, storageRoot, codeHash}` or `null` (proved
+   * absent). The module takes code only for a code hash an account handed in has. `read`
+   * may hand in a contract's code with its account (`State1.code()` reads both): a call
+   * mostly runs the contracts it reaches, so that saves a round per contract. The first
+   * round asks for the caller, the target and the block's coinbase.
+   * Throws `EvmError` for a call the module cannot run, state it refuses, a round that asks
+   * for what the round before asked (the read did not answer it), or more runs than
+   * `rounds`; `TypeError` for a read without an account or a state root.
    */
   async call(to, data, read, { from = ZERO, rounds = 16 } = {}) {
     const input = new Uint8Array(40 + bytes(data).length);
@@ -134,9 +155,10 @@ export class World {
     input.set(bytes(to, 20), 20);
     input.set(bytes(data), 40);
     // The caller, the target and the coinbase are read by every call: ask for them at once.
-    const first = [from, to, this.coinbase].map((a) => a.toLowerCase()).filter((a) => !this.known.has(a));
-    if (first.length) this.put(await read({ accounts: [...new Set(first)], slots: [], code: [] }));
-    for (let round = 0; round < rounds; round++) {
+    const first = [...new Set([addr(from), addr(to), this.coinbase])].filter((a) => !this.known.has(a));
+    if (first.length) this.put(await read({ accounts: first, slots: [], code: [] }));
+    let last = null;
+    for (let run = 1; ; run++) {
       let out;
       try {
         out = this.evm.e2s._json(this.evm.e2s._call([input], (p, n) => this.#x().evm_call(this.h, p, n)));
@@ -145,11 +167,14 @@ export class World {
         throw e;
       }
       if (out.status !== 'needs') return out;
+      // No read for a run that will not be made.
+      if (run >= rounds) throw new EvmError(`no answer in ${rounds} runs`);
+      const now = asked(out);
+      if (now === last) throw new EvmError(`the read did not answer what the call asks for: ${now}`);
+      last = now;
       this.put(await read({ accounts: out.accounts, slots: out.slots, code: out.code }));
     }
-    throw new EvmError(`no answer in ${rounds} rounds`);
   }
-
   /** Drops the world from the module. */
   close() {
     if (!this.evm.e2s.trapped) this.evm.e2s._call([], () => this.#x().evm_drop(this.h));

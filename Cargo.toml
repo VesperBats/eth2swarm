@@ -1,15 +1,18 @@
 [workspace]
 # The tool (this package), the verification core it shares with the browser, the wasm
 # module built from that core (docs/wasm-verifier.md), and the browser's EVM, a wasm
-# module of its own (docs/wasm-evm.md). `cargo test` and `cargo clippy` at the root
-# cover all four.
+# module of its own (docs/wasm-evm.md). `cargo test` and `cargo clippy` at the root cover
+# the first three; the EVM, which the tool does not use, is no default member (a root
+# build never compiles revm): `--workspace` covers all four, as CI runs them.
 members = ["crates/verify", "crates/wasm", "crates/evm"]
-default-members = [".", "crates/verify", "crates/wasm", "crates/evm"]
+default-members = [".", "crates/verify", "crates/wasm"]
 # Git worktrees of this repository inside a checkout are packages of their own, not members.
 exclude = [".claude"]
 
-# The browser's modules: `cargo build -p ethswarm-wasm -p ethswarm-evm --target
-# wasm32-unknown-unknown --profile wasm`. Small and self-contained: whole-program LTO, no unwinding.
+# The browser's modules, each by a cargo build of its own (one build of both would unify
+# their shared dependencies' features, and the verifier would no longer be built as it
+# ships): `cargo build -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm`,
+# then the same with `-p ethswarm-evm`. Small and self-contained: whole-program LTO, no unwinding.
 [profile.wasm]
 inherits = "release"
 lto = true

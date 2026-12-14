@@ -32,12 +32,26 @@ function reader(log = [], change = (x) => x) {
       hashes.add(hash);
     }
     return change({
+      stateRoot: world.header.stateRoot,
       accounts: got,
       slots: needs.slots.map(({ address, slot }) => ({ address, slot, value: BigInt(storage.get(`${address}:${slot}`) ?? 0) })),
       code: [...hashes].map((h) => code.get(h)),
     });
   };
 }
+
+test('addresses as bytes or as hex without 0x are one address', async () => {
+  const w = evm.world(world.header, world.chainId);
+  const c = world.calls[0];
+  const log = [];
+  const to = Uint8Array.from(Buffer.from(c.to.slice(2), 'hex'));
+  assert.deepEqual(await w.call(to, c.data, reader(log), { from: '00'.repeat(20) }), c.outcome);
+  // The same call by hex: nothing new to read.
+  log.length = 0;
+  assert.deepEqual(await w.call(c.to, c.data, reader(log)), c.outcome);
+  assert.equal(log.length, 0);
+  w.close();
+});
 
 test('every call of the Rust tests gives the same answer here', async () => {
   const w = evm.world(world.header, world.chainId);
@@ -71,10 +85,23 @@ test('code of no account, or an account read without one, is refused; too few ro
   const c = world.calls[0];
   const w = evm.world(world.header, world.chainId);
   const forged = reader([], (s) => ({ ...s, code: s.code.map((x) => x.slice(0, -2) + '00') }));
-  await assert.rejects(w.call(c.to, c.data, forged), /no account handed in has/);
+  await assert.rejects(w.call(c.to, c.data, forged), (e) => e instanceof EvmError && /no account handed in has/.test(e.message));
   const blank = reader([], (s) => ({ ...s, accounts: s.accounts.map(({ address }) => ({ address })) }));
   await assert.rejects(w.call(c.to, c.data, blank), TypeError);
   w.close();
+  // A read that answers nothing: ended at the second round that asks the same, not after
+  // every round; a read of another root, refused.
+  const quiet = evm.world(world.header, world.chainId);
+  let reads = 0;
+  const nothing = async () => {
+    reads++;
+    return { stateRoot: world.header.stateRoot, accounts: [], slots: [], code: [] };
+  };
+  await assert.rejects(quiet.call(c.to, c.data, nothing), /did not answer/);
+  assert.ok(reads <= 3, `${reads} reads`);
+  await assert.rejects(quiet.call(c.to, c.data, reader([], (s) => ({ ...s, stateRoot: '0x' + '00'.repeat(32) }))), (e) => e instanceof EvmError && /handed to a world at/.test(e.message));
+  await assert.rejects(quiet.call(c.to, c.data, reader([], (s) => ({ ...s, stateRoot: undefined }))), TypeError);
+  quiet.close();
   const short = evm.world(world.header, world.chainId);
   await assert.rejects(short.call(world.calls[1].to, world.calls[1].data, reader(), { rounds: 1 }), EvmError);
   short.close();

@@ -401,6 +401,51 @@ fn code_of_no_account_an_account_left_out_or_a_list_that_is_not_one_is_refused()
 }
 
 #[test]
+fn a_hand_in_is_for_the_world_s_root_and_all_or_nothing() {
+    let s = Session::new(ctx());
+    let w = s.world();
+    // State proved at another block's root is refused.
+    assert!(
+        w.put_all(&[0; 32], vec![Item::Account(TOKEN, None)])
+            .is_err()
+    );
+    // A batch with one refused item leaves nothing behind.
+    let batch = vec![
+        Item::Account(PROXY, None),
+        Item::Slot(TOKEN, word(1), U256::from(1u64)),
+        Item::Code(token()), // no account has its hash
+    ];
+    assert!(w.put_all(&ROOT, batch).is_err());
+    assert!(w.get_account(&ROOT, &PROXY).is_none());
+    // Code whose account comes in the same batch is taken.
+    let t = token();
+    let acct = OracleAccount {
+        nonce: 1,
+        balance: U256::ZERO,
+        code_hash: keccak256(&t),
+        storage_root: EMPTY_ROOT,
+    };
+    w.put_all(
+        &ROOT,
+        vec![Item::Code(t.clone()), Item::Account(TOKEN, Some(acct))],
+    )
+    .unwrap();
+    assert_eq!(
+        BytecodeCache::get(w, &keccak256(&t)).map(|b| b.to_vec()),
+        Some(t)
+    );
+}
+
+#[test]
+fn hex_is_ascii_digits_only() {
+    assert_eq!(unhex("0x0aFf").unwrap(), vec![0x0a, 0xff]);
+    assert_eq!(unhex("0aff").unwrap(), vec![0x0a, 0xff]);
+    for bad in ["0x1\u{e9}1", "0x+f+f", "0x123"] {
+        assert!(unhex(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn json_in_and_out() {
     let v = json!({
         "stateRoot": hex0x(&ROOT), "number": 24_000_000, "parentHash": hex0x(&[0x11; 32]),

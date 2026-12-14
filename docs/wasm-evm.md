@@ -1,8 +1,9 @@
 # The browser's EVM
 
-Status: **built** (2026-12-14): the module and `evm.mjs`. The explorer uses it from
-ERC-20 balances on (roadmap P6). Step P5 of the roadmap: `eth_call` in the browser, over
-state the page proved from state1, without any RPC.
+Status: **built** (2026-12-14): the module and `evm.mjs`, for the explorer's ERC-20
+balances (`eth_call` in the browser over state the page proved from state1, without any
+RPC). Where the EVM lives (Myotis's `myotis-evm`, as a module of its own) waits for the
+owner's written yes: see *Owner decisions*.
 
 ## Shape
 
@@ -32,8 +33,10 @@ state the page proved from state1, without any RPC.
 ## What the module trusts
 
 It verifies nothing on its own. Every account and slot handed in is taken as proved at the
-world's state root; code is taken only for a code hash an account handed in has, so code
-that is not what its account names is refused. The page hands in only what the verifier module proved
+world's state root, and each hand-in names the root it was proved at: state of another
+block is refused. Code is taken only for a code hash an account handed in has, so code that
+is not what its account names is refused. And no answer comes from a run that missed
+anything: a run that noted a miss asks for it, whatever it ended with. The page hands in only what the verifier module proved
 (`State1.account()`, `.storage()`, `.code()`), from the verified header whose state root
 and fields make the call's context. The trust boundary is the page's JavaScript, which
 already decides what the page shows.
@@ -46,13 +49,14 @@ fee, beneficiary, mixHash, gas limit).
 
 | Method | Returns | Notes |
 |---|---|---|
-| `world.call(to, data, read, { from, rounds })` | `{ status, output }` | `status` `'done'` or `'reverted'` (a revert is an answer), `output` `0x` hex. `read(needs)` is asked for what the call needs, `{ accounts, slots: [{ address, slot }], code: [{ hash, from }] }` (code through any account in `from`), and resolves to `{ accounts: [{ address, account }], slots: [{ address, slot, value }], code }`, `account` `null` for a proved absence. The first round asks for the caller and the target; at most `rounds` (16) rounds. `EvmError` for a call the module cannot run (an unsupported fork, out of gas), or one that needs more rounds |
-| `world.put(state)` | | hands in state as `read` returns it |
+| `world.call(to, data, read, { from, rounds })` | `{ status, output }` | `status` `'done'` or `'reverted'` (a revert is an answer), `output` `0x` hex; `to` and `from` (default the zero address) as bytes or hex. `read(needs)` is asked for what the call needs, `{ accounts, slots: [{ address, slot }], code: [{ hash, from }] }` (code through any account in `from`), and resolves to `{ stateRoot, accounts: [{ address, account }], slots: [{ address, slot, value }], code }`: `stateRoot` the root it proved them at, `account` `null` for a proved absence. The first round asks for the caller, the target and the coinbase. At most `rounds` (16) runs, and no read for a run that will not be made. `EvmError` for a call the module cannot run (an unsupported fork, out of gas), state it refuses (another root, code of no account), a round that asks for what the round before asked (the read did not answer it), or more runs; `TypeError` for a read without an account or a state root |
+| `world.put(state)` | | hands in state as `read` returns it, all of it or none; a refusal is an `EvmError` |
 | `world.close()` | | drops the world and its state |
 
 ## Exports
 
-`evm_new` (a world from the context's JSON), `evm_put` (state as JSON), `evm_call`
+`evm_new` (a world from the context's JSON), `evm_put` (state as JSON, with the
+`stateRoot` it was proved at), `evm_call`
 (`from ‖ to ‖ calldata`: `{status: "done" | "reverted", output}` or `{status: "needs",
 accounts, slots, code}`), `evm_drop`; `e2s_alloc`, `e2s_free`, `e2s_out_ptr`,
 `e2s_out_len` as in the verifier.
@@ -65,3 +69,25 @@ way the page does, from a made-up chain: a proxy reaches its implementation's ad
 then its code, then the slots in its own storage. It writes the same world and the answers
 to `crates/evm/tests/world.json`; `crates/wasm/js/test/evm.test.mjs` runs the calls in the
 module through `evm.mjs` and expects the same answers.
+
+## Building and checking
+
+Each module is built by a cargo invocation of its own: one build of both would unify the
+features of their shared dependencies (k256, `rand_core`), and the verifier would no longer
+be built as it ships.
+
+```
+cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
+cargo build --locked -p ethswarm-evm --target wasm32-unknown-unknown --profile wasm
+```
+
+`crates/evm` is no default member (the tool does not use it, and a root build would compile
+revm): its tests and clippy run with `--workspace`, as CI runs them.
+
+## Owner decisions
+
+Open, put to the owner on 2026-12-14: the EVM is Myotis's `myotis-evm`, pinned by commit,
+not revm used directly in this repository; it is a wasm module of its own, loaded on the
+first call; revm and its tree are a dependency of this workspace (not of the tool). The
+roadmap recommended the first; this PR shows its cost. Until the owner's written yes this
+PR is not ready to merge.

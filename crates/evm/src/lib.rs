@@ -19,8 +19,9 @@
 //! is handed is taken as proved at the context's state root. The page hands in only what
 //! the verifier module (`crates/wasm`) proved, so the trust boundary is the page's
 //! JavaScript, which decides what to show anyway. The module checks what it can on its own:
-//! code only for a hash an account handed in has ([`World::put`]), and a call's state root
-//! against the one its state was handed for.
+//! state is handed in with the root it was proved at, refused for a world at another
+//! ([`World::put_all`]); code is taken only for a hash an account handed in has; and no
+//! answer comes from a run that missed anything (`Session::call`).
 //!
 //! The calling convention is `crates/wasm`'s, with the same names (`e2s_alloc`,
 //! `e2s_free`, `e2s_out_ptr`, `e2s_out_len`), so `js/e2s.mjs`'s wrapper drives both
@@ -50,8 +51,9 @@ const EMPTY_CODE: [u8; 32] = myotis_core::trie::EMPTY_CODE_HASH;
 /// The root of an empty trie: the storage root of an account without storage.
 const EMPTY_ROOT: [u8; 32] = myotis_core::trie::EMPTY_TRIE_ROOT;
 
-/// The most items one round may ask for. A call's reads are bounded by its gas (about
-/// 14,000 slots in 30 M); a page reads far fewer for one view call, and asks again.
+/// The most items one round may ask for: a call that needs more at once fails. A call's
+/// reads are bounded by its gas (about 14,000 slots in 30 M); a view call a page runs reads
+/// far fewer.
 pub const MAX_NEEDS: usize = 4_096;
 
 // -------------------------------------------------------------------------------------
@@ -142,47 +144,75 @@ impl World {
         }
     }
 
-    /// Hands in proved state: an account (`None`: absent), a slot of an account, code.
-    /// Code is taken only for a code hash an account handed in has, which ties it to that
-    /// hash; accounts and slots are taken as proved at this world's root. A value handed in again replaces the earlier one only if it is
-    /// the same (the state of one block does not change): another is refused.
-    pub fn put(&self, item: Item) -> Result<()> {
+    /// Hands in proved state at `root`, which must be this world's state root: accounts
+    /// (`None`: absent), slots of accounts, code. Code is taken only for a code hash an
+    /// account holds (in the world, or among `items`), which ties it to that hash; accounts
+    /// and slots are taken as proved at `root`. A value handed in again must be the same
+    /// (the state of one block does not change). All of `items` or none: a refused one
+    /// leaves the world as it was.
+    pub fn put_all(&self, root: &[u8; 32], items: Vec<Item>) -> Result<()> {
+        ensure!(
+            *root == self.root,
+            "state proved at root 0x{}, handed to a world at 0x{}",
+            hex(root),
+            hex(&self.root)
+        );
         let mut s = self.state();
-        match item {
-            Item::Account(address, account) => {
-                if let Some(had) = s.accounts.get(&address) {
-                    ensure!(
-                        *had == account,
-                        "account 0x{} handed in twice, differently",
-                        hex(&address)
-                    );
+        let mut accounts: HashMap<[u8; 20], Option<OracleAccount>> = HashMap::new();
+        let mut storage: HashMap<([u8; 20], [u8; 32]), U256> = HashMap::new();
+        let mut code: Vec<([u8; 32], Vec<u8>)> = Vec::new();
+        for item in items {
+            match item {
+                Item::Account(address, account) => {
+                    if let Some(had) = s.accounts.get(&address).or(accounts.get(&address)) {
+                        ensure!(
+                            *had == account,
+                            "account 0x{} handed in twice, differently",
+                            hex(&address)
+                        );
+                    }
+                    accounts.insert(address, account);
                 }
-                s.accounts.insert(address, account);
-            }
-            Item::Slot(address, slot, value) => {
-                if let Some(had) = s.storage.get(&(address, slot)) {
-                    ensure!(
-                        *had == value,
-                        "slot 0x{} of 0x{} handed in twice, differently",
-                        hex(&slot),
-                        hex(&address)
-                    );
+                Item::Slot(address, slot, value) => {
+                    if let Some(had) = s
+                        .storage
+                        .get(&(address, slot))
+                        .or(storage.get(&(address, slot)))
+                    {
+                        ensure!(
+                            *had == value,
+                            "slot 0x{} of 0x{} handed in twice, differently",
+                            hex(&slot),
+                            hex(&address)
+                        );
+                    }
+                    storage.insert((address, slot), value);
                 }
-                s.storage.insert((address, slot), value);
-            }
-            Item::Code(code) => {
-                // Only code an account holds: anything else is a reader's mistake, named
-                // here rather than left to run the call out of rounds.
-                let hash = myotis_core::keccak::keccak256(&code);
-                ensure!(
-                    s.accounts.values().flatten().any(|a| a.code_hash == hash),
-                    "code with hash 0x{} that no account handed in has",
-                    hex(&hash)
-                );
-                s.code.insert(hash, code);
+                Item::Code(c) => code.push((myotis_core::keccak::keccak256(&c), c)),
             }
         }
+        for (hash, _) in &code {
+            // Only code an account holds: anything else is a reader's mistake, named here
+            // rather than left to run the call out of rounds.
+            ensure!(
+                s.accounts
+                    .values()
+                    .chain(accounts.values())
+                    .flatten()
+                    .any(|a| a.code_hash == *hash),
+                "code with hash 0x{} that no account handed in has",
+                hex(hash)
+            );
+        }
+        s.accounts.extend(accounts);
+        s.storage.extend(storage);
+        s.code.extend(code);
         Ok(())
+    }
+
+    /// [`World::put_all`] of one item, at this world's root.
+    pub fn put(&self, item: Item) -> Result<()> {
+        self.put_all(&self.root.clone(), vec![item])
     }
 
     /// Forgets what the last call found missing.
@@ -380,23 +410,24 @@ impl Session {
             .executor
             .call_view_from(from, to, calldata, U256::ZERO, &self.ctx);
         let needs = self.world.take_needs();
+        // An answer only over state that was handed in, whatever the executor made of a
+        // miss: a run that noted one asks for it, even if it ended with an answer or an
+        // error. At worst a round more, for what a discovery pass read and the real run
+        // did not.
+        if !needs.is_empty() {
+            ensure!(
+                needs.len() <= MAX_NEEDS,
+                "the call needs {} items at once, more than {MAX_NEEDS}",
+                needs.len()
+            );
+            return Ok(Outcome::Needs(needs));
+        }
         match result {
             Ok(out) => Ok(Outcome::Done(out)),
             Err(EvmError::Reverted { data }) => Ok(Outcome::Reverted(data)),
-            Err(e) if missing(&e) => {
-                // A miss is always noted where it is refused; an empty list would ask the
-                // page for nothing and loop.
-                ensure!(
-                    !needs.is_empty(),
-                    "the call misses state it did not name: {e}"
-                );
-                ensure!(
-                    needs.len() <= MAX_NEEDS,
-                    "the call needs {} items at once",
-                    needs.len()
-                );
-                Ok(Outcome::Needs(needs))
-            }
+            // A miss is always noted where it is refused: one without a note would ask the
+            // page for nothing and loop.
+            Err(e) if missing(&e) => bail!("the call misses state it did not name: {e}"),
             Err(e) => bail!("{e}"),
         }
     }
@@ -419,24 +450,16 @@ fn missing(e: &EvmError) -> bool {
 // JSON in and out.
 
 fn hex(b: &[u8]) -> String {
-    let mut s = String::with_capacity(2 * b.len());
-    for x in b {
-        s.push_str(&format!("{x:02x}"));
-    }
-    s
+    alloy_primitives::hex::encode(b)
 }
 
 fn hex0x(b: &[u8]) -> String {
     format!("0x{}", hex(b))
 }
 
+/// Hex, with or without `0x`: ASCII hex digits only (no signs, nothing else).
 fn unhex(s: &str) -> Result<Vec<u8>> {
-    let s = s.strip_prefix("0x").unwrap_or(s);
-    ensure!(s.len().is_multiple_of(2), "odd hex: {s}");
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| anyhow!("not hex: {e}")))
-        .collect()
+    alloy_primitives::hex::decode(s).map_err(|e| anyhow!("not hex: {e}"))
 }
 
 fn fixed<const N: usize>(v: &Value, what: &str) -> Result<[u8; N]> {
@@ -656,9 +679,8 @@ pub unsafe extern "C" fn evm_new(ptr: *const u8, len: usize) -> i32 {
     })())
 }
 
-/// Hands world `h` proved state, the input as JSON ([`items`]). Code is checked against
-/// its own hash; the rest is taken as proved at the world's state root. All of it or
-/// nothing from the first item refused on.
+/// Hands world `h` proved state, the input as JSON ([`items`]) with `stateRoot`, the root
+/// it was proved at, which must be the world's ([`World::put_all`]). All of it or nothing.
 ///
 /// # Safety
 /// See the module's calling convention.
@@ -667,11 +689,11 @@ pub unsafe extern "C" fn evm_put(h: u32, ptr: *const u8, len: usize) -> i32 {
     // SAFETY: the caller's input.
     let b = unsafe { input(ptr, len) };
     finish((|| {
-        let items = items(&json_in(b)?)?;
+        let v = json_in(b)?;
+        let root = fixed(&v["stateRoot"], "stateRoot")?;
+        let items = items(&v)?;
         with_session(h, |s| {
-            for item in items {
-                s.world().put(item)?;
-            }
+            s.world().put_all(&root, items)?;
             Ok(Vec::new())
         })
     })())
