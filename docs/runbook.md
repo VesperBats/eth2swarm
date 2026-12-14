@@ -419,12 +419,16 @@ put to the owner in the PR that adds this step (PR 112); the answer and its date
   staged file to the next. Estimate from this run on the nuc's Bee: 593,463 records in about
   8 hours (2026-12-06/07, with an RPC outage in between), so one saved group of 4,096
   records is about 3 minutes, and a stop loses about that.
-- **The state1 storage and code upload** (`state1-upload-storage`, beside a base whose
-  `state1-upload` is done; PR on 2026-12-14): resumes from `upload-storage.json` in the same
-  way, a group of 4,096 objects at a time. Its unit test stops it after a saved group in each
-  phase (stored, fetched back) against an in-process Wasp and resumes it to the end. Not
-  checked yet: an interrupt on a real base, and its rate (the first run is the full base's
-  storage and code on Wasp, 2026-12-14/15, to be measured there).
+- **On Wasp, not mainnet: the state1 storage and code upload** (`state1-upload-storage`,
+  beside a base whose `state1-upload` is done; PR 167, 2026-12-14): resumes from
+  `upload-storage.json`, a group of 4,096 objects at a time. Its unit test stops it after a
+  saved group in each phase (stored, fetched back) against an in-process Wasp and resumes it
+  to the end. A stop loses one group, and a restart reads every staged file once more for the
+  batch's capacity (skipped once every file is stored): for the full base hundreds of GB,
+  the real cost of a stop. It has no `--hours`: whether a saved group counts as a step of
+  `.claude/agent/long-jobs.md` is the owner's to sign off, as for `state1-upload`
+  (docs/state1.md, *Running it*); open. Not checked yet: an interrupt on a real base, and its
+  rate (to be measured on the full base's run on Wasp).
 
 ## Open, as of 2026-11-22
 

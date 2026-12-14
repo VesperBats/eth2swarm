@@ -119,7 +119,11 @@ fn stage_to(
     );
     std::fs::create_dir_all(out)?;
     // One run at a time: two would cut and append the same file.
-    let _lock = super::upload::lock(out, "storage.lock", "another state1-storage-stage")?;
+    let _lock = super::upload::lock(
+        out,
+        "storage.lock",
+        "another state1-storage-stage or a state1-upload-storage",
+    )?;
     check_base_dir(out, chain, block, true)?;
     let path = out.join("storage-build.json");
     let mut state = if path.exists() {

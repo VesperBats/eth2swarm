@@ -91,6 +91,7 @@ fn len(dir: &Path, name: &str) -> Result<u64> {
 /// length (`too_long`).
 fn check_stagings(dir: &Path, spec: &BaseSpec) -> Result<Vec<B256>> {
     let st: StageState = read_state(dir, "storage-build.json", "state1-storage-stage")?;
+    let begun = dir.join("upload-storage.json").exists();
     ensure!(
         st.done,
         "the storage staging in {} is not done: run state1-storage-stage to finish it",
@@ -98,15 +99,19 @@ fn check_stagings(dir: &Path, spec: &BaseSpec) -> Result<Vec<B256>> {
     );
     ensure!(
         st.rule == super::storage_stage::rule(),
-        "the storage in {} was staged under {}, this binary cuts by {}: stage it again from \
-         the start",
+        "the storage in {} was staged under {}, this binary cuts by {}: {}",
         dir.display(),
         if st.rule.is_empty() {
             "an unrecorded rule"
         } else {
             &st.rule
         },
-        super::storage_stage::rule()
+        super::storage_stage::rule(),
+        if begun {
+            "its upload began, so resume it with the binary that began it"
+        } else {
+            "stage it again from the start"
+        }
     );
     ensure!(
         (st.chain, st.block) == (spec.chain, spec.block),
@@ -179,11 +184,27 @@ pub async fn upload_storage(
         "{} is not a staging directory of state1-build (no build.json)",
         dir.display()
     );
-    let _upload = lock(dir, "upload.lock", "another state1-upload")?;
-    let _build = lock(dir, "build.lock", "a state1-build or a state1-select")?;
+    let _upload = lock(
+        dir,
+        "upload.lock",
+        "another state1-upload or a state1-upload-storage",
+    )?;
+    let _build = lock(
+        dir,
+        "build.lock",
+        "a state1-build, state1-select, state1-upload or state1-upload-storage",
+    )?;
     // No staging may rewrite its files while they are sent.
-    let _storage = lock(dir, "storage.lock", "a state1-storage-stage")?;
-    let _code = lock(dir, "code.lock", "a state1-code-stage")?;
+    let _storage = lock(
+        dir,
+        "storage.lock",
+        "a state1-storage-stage or a state1-upload-storage",
+    )?;
+    let _code = lock(
+        dir,
+        "code.lock",
+        "a state1-code-stage or a state1-upload-storage",
+    )?;
     let spec = load_done(dir)?.spec;
     let base: UploadState = serde_json::from_slice(
         &std::fs::read(dir.join("upload.json"))
@@ -313,7 +334,11 @@ async fn send(
         return Ok(state);
     }
     let stamps = Stamps::open(bee.clone(), batch, Vec::new(), GRACE_DAYS, SLOT_SECS).await?;
-    check_capacity(bee, dir, owner, batch, resumed, base_files).await?;
+    // Nothing new to stamp once every file is stored: an object sent again in the check
+    // goes into the slot it has.
+    if state.file < FILES.len() {
+        check_capacity(bee, dir, owner, batch, resumed, base_files).await?;
+    }
     state.save(dir)?;
     let sink = Sink::bee(bee.clone(), Arc::new(stamps), signer, concurrency);
     let group = stop.group.unwrap_or_else(super::upload::group);
@@ -663,6 +688,158 @@ mod tests {
             check_stagings(&dir, &spec).unwrap(),
             vec![B256::repeat_byte(1)]
         );
+    }
+
+    /// A fabricated staging directory: a done flat-cut base of block 7 uploaded under
+    /// `owner` with `batch` (origin stored or not), and done stagings of its storage and
+    /// code (`too_long` as given).
+    fn staging_dir(
+        dir: &Path,
+        owner: Address,
+        batch: B256,
+        origin: bool,
+        too_long: Vec<B256>,
+    ) -> BaseSpec {
+        let spec = BaseSpec {
+            chain: 1,
+            block: 7,
+            block_hash: B256::repeat_byte(4),
+            state_root: B256::repeat_byte(3),
+            mainnet_cut: false,
+        };
+        write(&dir.join("buckets.bin"), &records(2, 0x40));
+        write(&dir.join("head.bin"), &records(1, 0x50));
+        write(&dir.join("origin.bin"), &records(1, 0x60));
+        let build = super::super::base::BuildState {
+            spec: spec.clone(),
+            dump_accounts: 0,
+            dump_len: 0,
+            dump_last_key: None,
+            next_bucket: 0,
+            accounts: 0,
+            dump_offset: 0,
+            buckets_offset: std::fs::metadata(dir.join("buckets.bin")).unwrap().len(),
+            records: 2,
+            splits: 0,
+            root_checked: true,
+            done: true,
+        };
+        std::fs::write(dir.join("build.json"), serde_json::to_vec(&build).unwrap()).unwrap();
+        let base = UploadState {
+            spec: spec.clone(),
+            owner,
+            batch,
+            lens: vec![],
+            file: 1,
+            offset: 0,
+            stored: 4,
+            head: true,
+            check_file: 2,
+            check_offset: 0,
+            checked: 3,
+            origin,
+        };
+        std::fs::write(dir.join("upload.json"), serde_json::to_vec(&base).unwrap()).unwrap();
+        write(&dir.join("code-chunks.bin"), &[]);
+        write(&dir.join("code-records.bin"), &records(2, 0x10));
+        write(&dir.join("storage.bin"), &records(3, 0x20));
+        let len = |f: &str| std::fs::metadata(dir.join(f)).unwrap().len();
+        let st = StageState {
+            chain: 1,
+            rule: super::super::storage_stage::rule(),
+            block: 7,
+            offset: len("storage.bin"),
+            counts: Default::default(),
+            done: true,
+        };
+        std::fs::write(
+            dir.join("storage-build.json"),
+            serde_json::to_vec(&st).unwrap(),
+        )
+        .unwrap();
+        let c = CodeState {
+            spec: Some(super::super::code_stage::CodeSpec {
+                chain: 1,
+                block: 7,
+                state_root: spec.state_root,
+                erigon_block: 5,
+                erigon_code_len: 0,
+            }),
+            out_records: len("code-records.bin"),
+            out_chunks: 0,
+            too_long,
+            done: true,
+            ..Default::default()
+        };
+        std::fs::write(dir.join("code-build.json"), serde_json::to_vec(&c).unwrap()).unwrap();
+        spec
+    }
+
+    #[tokio::test]
+    async fn the_command_refuses_another_base_batch_or_owner_and_runs_to_the_end() {
+        let node = crate::wasp::tests::tempdir();
+        let bee = crate::wasp::tests::start_default(node.to_path_buf()).await;
+        let batch = bee.default_batch("test").await.unwrap();
+        let signer = PrivateKeySigner::random();
+        let owner = signer.address();
+        let refused = |origin: bool,
+                       too_long: Vec<B256>,
+                       key: PrivateKeySigner,
+                       b: B256,
+                       allow: bool,
+                       want: &'static str| {
+            let bee = bee.clone();
+            async move {
+                let dir = crate::wasp::tests::tempdir();
+                staging_dir(&dir, owner, batch, origin, too_long);
+                let e = upload_storage(&bee, &dir, key, b, 1, allow)
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                assert!(e.contains(want), "{want}: {e}");
+                assert!(!dir.join("upload-storage.json").exists(), "{want}");
+            }
+        };
+        refused(false, vec![], signer.clone(), batch, false, "no origin").await;
+        refused(
+            true,
+            vec![],
+            signer.clone(),
+            B256::repeat_byte(9),
+            false,
+            "would stamp",
+        )
+        .await;
+        refused(
+            true,
+            vec![],
+            PrivateKeySigner::random(),
+            batch,
+            false,
+            "is uploaded under owner",
+        )
+        .await;
+        refused(
+            true,
+            vec![B256::repeat_byte(1)],
+            signer.clone(),
+            batch,
+            false,
+            "--allow-too-long",
+        )
+        .await;
+        // Allowed: the run goes to the end through the command.
+        let dir = crate::wasp::tests::tempdir();
+        staging_dir(&dir, owner, batch, true, vec![B256::repeat_byte(1)]);
+        let s = upload_storage(&bee, &dir, signer, batch, 1, true)
+            .await
+            .unwrap();
+        assert!(s.done);
+        assert_eq!((s.stored, s.checked), (5, 5));
+        let (id, payload) = &records(3, 0x20)[2];
+        let a = soc::soc_address(id, &owner);
+        let raw = bee.get_chunk(&a).await.unwrap();
+        assert_eq!(&soc::verify(&raw, &a, &owner).unwrap(), payload);
     }
 
     #[tokio::test]

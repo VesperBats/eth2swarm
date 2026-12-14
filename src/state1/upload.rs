@@ -144,8 +144,16 @@ pub async fn upload(
         "{} is not a staging directory of state1-build (no build.json)",
         dir.display()
     );
-    let _upload = lock(dir, "upload.lock", "another state1-upload")?;
-    let _build = lock(dir, "build.lock", "a state1-build or a state1-select")?;
+    let _upload = lock(
+        dir,
+        "upload.lock",
+        "another state1-upload or a state1-upload-storage",
+    )?;
+    let _build = lock(
+        dir,
+        "build.lock",
+        "a state1-build, state1-select, state1-upload or state1-upload-storage",
+    )?;
     let build = load_done(dir)?;
     let spec = build.spec.clone();
     let owner = signer.address();
