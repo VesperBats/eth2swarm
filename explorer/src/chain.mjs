@@ -78,11 +78,10 @@ export class Chain {
     this.tx1 = this.segs.tx1.at(-1)?.reader ?? null;
     this.addr1 = this.segs.addr1.at(-1)?.reader ?? null;
     this.#closeState1();
-    // state1's bases in the config's order (config.mjs, `state1Sources`). A config without
-    // them names at most one, `owners.state1` with `state1Nibble`.
-    const bases = this.config.state1Sources ?? (owners.state1 ? [{ owner: owners.state1, nibble: this.config.state1Nibble ?? null }] : []);
+    // state1's bases in the config's order (config.mjs, `state1Sources`).
+    const bases = this.config.state1Sources ?? [];
     this.state1 = this.readers.State1
-      ? bases.map(({ owner, nibble }) => ({ owner, nibble, reader: new this.readers.State1(this.e2s, src, { chainId: chain, owner, nibble }), there: null, noVersionsUntil: 0 }))
+      ? bases.map(({ owner, nibble }) => ({ owner, nibble, reader: new this.readers.State1(this.e2s, src, { chainId: chain, owner, nibble }), there: null, notUntil: 0, noVersionsUntil: 0 }))
       : [];
     // Whether this node has a base that is not the last is asked at once, off the page's
     // path: a node that has none (mainnet Swarm, for a base only one node holds) then costs
@@ -819,7 +818,7 @@ export class Chain {
     const swapped = () => !retried && bases !== this.state1;
     let r;
     try {
-      r = await this.#balance(await this.#pickBase(bases, address), address);
+      r = await this.#readBases(bases, address);
     } catch (e) {
       if (this.disposed) throw replaced();
       if (swapped()) return this.balance(address, true);
@@ -830,35 +829,53 @@ export class Chain {
     return r;
   }
 
-  // The base an address is read from: the first, in the config's order, that holds its key
-  // and that this node has; else the last, which answers (`outside` for a key it does not
-  // hold, `Missing` for a base not there).
-  async #pickBase(bases, address) {
+  // Reads the address from the first base, in the config's order, that holds its key and
+  // that this node has; else from the last, which answers (`outside` for a key it does not
+  // hold, `Missing` for a base not there). A base before the last that fails in any way
+  // (its origin not there, a record of it not there yet, a node error) hands the read on to
+  // the next: the last base answers as a release with only that one would.
+  async #readBases(bases, address) {
     for (const b of bases.slice(0, -1)) {
       if (!b.reader.covers(address)) continue;
-      if (await this.#hasBase(b)) return b;
+      try {
+        if (!(await this.#hasBase(b))) continue;
+        return await this.#balance(b, address);
+      } catch (e) {
+        if (e?.name === 'Replaced' || this.disposed) throw e;
+        // Wrong records are the publisher's, never handed on in silence.
+        if (e?.name === 'VerifyError') throw e;
+        continue;
+      }
     }
-    return bases.at(-1);
+    return this.#balance(bases.at(-1), address);
   }
 
-  // Whether this node has base `b`: its origin record read once per source (the reader
-  // keeps it). Not there (`Missing`) is remembered; another failure is thrown, and asked
-  // again next time.
+  // Whether this node has base `b`: its origin record read once (the reader keeps it). Not
+  // there (`Missing`) is remembered for 10 minutes, then asked again (a node that was still
+  // connecting); another failure is thrown, and asked again next time.
   #hasBase(b) {
-    b.there ??= (async () => {
-      try {
-        await (b.reader.origin ? b.reader.origin() : b.reader.base());
-        return true;
-      } catch (e) {
-        if (e?.name === 'Missing') return false;
-        throw e;
-      }
-    })();
-    const asked = b.there;
-    asked.catch(() => {
-      if (b.there === asked) b.there = null;
-    });
-    return asked;
+    if (b.there === false && b.notUntil > this.now()) return Promise.resolve(false);
+    if (b.there === false) b.there = null;
+    if (!b.there) {
+      const asked = (async () => {
+        try {
+          await (b.reader.origin ? b.reader.origin() : b.reader.base());
+          return true;
+        } catch (e) {
+          if (e?.name !== 'Missing') throw e;
+          if (b.there === asked) {
+            b.there = false;
+            b.notUntil = this.now() + 600;
+          }
+          return false;
+        }
+      })();
+      b.there = asked;
+      asked.catch(() => {
+        if (b.there === asked) b.there = null;
+      });
+    }
+    return b.there === false ? Promise.resolve(false) : b.there;
   }
 
   async #balance(b, address) {
@@ -913,8 +930,10 @@ export class Chain {
       }
     } catch (e) {
       // The head, a ready record or a header that cannot be read: the base, which never
-      // needed them. A replaced light client is handed on.
+      // needed them, and no ready record asked for again within the minute. A replaced
+      // light client is handed on.
       if (e?.name === 'Replaced' || this.disposed) throw e;
+      b.noVersionsUntil = this.now() + 60;
       return null;
     }
     try {

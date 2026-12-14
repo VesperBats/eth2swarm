@@ -800,7 +800,7 @@ test('balance: the account at state1\'s block, against that block\'s verified he
       return { block: 90, blockHash: hash(90), account: { nonce: 3n, balance: 10n ** 18n, storageRoot: hash(0), codeHash: hash(7) } };
     }
   };
-  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Nibble: 4 }, trust: trust(), readers: r });
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: 4 }] }, trust: trust(), readers: r });
   const b = await c.balance(addr(7));
   assert.deepEqual(b, { block: 90, blockHash: hash(90), head: false, account: { nonce: 3n, balance: 10n ** 18n, contract: true }, owner: addr(0x51) });
   assert.deepEqual(log.find((x) => x[0] === 'state1'), ['state1', addr(0x51), 4]);
@@ -848,7 +848,7 @@ test('balance: at the newest block with a stored version, finalized or from the 
   const t = trust();
   t.synced.client = {};
   let clock = 1000;
-  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) } }, trust: t, readers: r, now: () => clock });
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: t, readers: r, now: () => clock });
   // Above the finalized block (100): its header from the head, walked down by parent hash.
   assert.deepEqual(await c.balance(addr(7)), { block: 102, blockHash: hash(102), head: true, account: { nonce: 4n, balance: 5n, contract: false }, owner: addr(0x51) });
   assert.deepEqual(log.find((x) => x[0] === 'ready'), ['ready', 900], 'from the head\'s slot');
@@ -882,7 +882,7 @@ test('balance: at the newest block with a stored version, finalized or from the 
   // A part of a base never has versions: no ready record is read.
   let partRead = false;
   r.State1.prototype.ready = async () => { partRead = true; return null; };
-  const part = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Nibble: 0 }, trust: t, readers: r });
+  const part = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: 0 }] }, trust: t, readers: r });
   assert.equal((await part.balance(addr(7))).block, 90);
   assert.equal(partRead, false);
 });
@@ -893,6 +893,9 @@ test('balance: a list of bases, the first the node has that holds the address', 
   // The whole base 0x52 is on the node when `whole` says so; the part 0x51 (nibble 0)
   // holds the addresses below 0x8.
   let whole = 'there';
+  let missingAccount = false;
+  let badAccount = false;
+  let clock = 1000;
   r.State1 = class {
     constructor(e2s, src, { owner, nibble }) {
       this.owner = owner;
@@ -909,6 +912,8 @@ test('balance: a list of bases, the first the node has that holds the address', 
     covers(a) { return this.nibble === null || Number(BigInt(a)) < 8; }
     async account(a) {
       log.push(['account', this.owner, a]);
+      if (this.owner === addr(0x52) && missingAccount) throw Object.assign(new Error('not there'), { name: 'Missing' });
+      if (this.owner === addr(0x52) && badAccount) throw Object.assign(new Error('a wrong record'), { name: 'VerifyError' });
       return { block: 90, blockHash: hash(90), account: { nonce: 1n, balance: 2n, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH } };
     }
   };
@@ -916,7 +921,7 @@ test('balance: a list of bases, the first the node has that holds the address', 
   const cfg = { ...config, owners: { ...config.owners, state1: addr(0x52) }, state1Sources: sources };
   const origins = () => log.filter((x) => x[0] === 'origin' && x[1] === addr(0x52)).length;
   // The node has the whole base: every address is read from it.
-  let c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r });
+  let c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => clock });
   assert.equal(origins(), 1, 'asked at once');
   assert.equal((await c.balance(addr(7))).owner, addr(0x52));
   assert.equal((await c.balance(addr(0xf))).owner, addr(0x52));
@@ -924,20 +929,33 @@ test('balance: a list of bases, the first the node has that holds the address', 
   // rest. The miss is asked once, at the start.
   whole = 'Missing';
   log.length = 0;
-  c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r });
+  c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => clock });
   const b = await c.balance(addr(7));
   assert.deepEqual([b.owner, b.account.balance], [addr(0x51), 2n]);
   assert.deepEqual(await c.balance(addr(0xf)), { block: 90, blockHash: hash(90), outside: true, owner: addr(0x51) });
   await c.balance(addr(3));
   assert.equal(origins(), 1, 'a base not there is remembered');
   assert.equal(log.filter((x) => x[0] === 'account' && x[1] === addr(0x52)).length, 0);
-  // Another failure is not "not there": thrown, and asked again next time.
+  // Asked again after 10 minutes (a node that was still connecting).
+  clock += 601;
+  whole = 'there';
+  assert.equal((await c.balance(addr(3))).owner, addr(0x52));
+  // Another failure of a base before the last is not remembered: the read goes on to the
+  // next base, and the base is asked again next time.
   whole = 'Error';
   log.length = 0;
-  c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r });
-  assert.equal((await c.balance(addr(7)).catch((e) => e)).message, 'not there');
+  c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => clock });
+  assert.equal((await c.balance(addr(7))).owner, addr(0x51));
   whole = 'there';
   assert.equal((await c.balance(addr(7))).owner, addr(0x52), 'asked again');
+  // Its origin there, a record of it not (an upload under way): the next base answers.
+  missingAccount = true;
+  assert.equal((await c.balance(addr(7))).owner, addr(0x51));
+  missingAccount = false;
+  // A record that does not verify is the publisher's: thrown, never handed on.
+  badAccount = true;
+  assert.equal((await c.balance(addr(7)).catch((e) => e)).name, 'VerifyError');
+  badAccount = false;
   // A new source asks again, at once.
   const asked = origins();
   c.setSource({ n: 2 });

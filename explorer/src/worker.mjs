@@ -99,6 +99,8 @@ const state = { e2s: null, spec: null, config: null, source: null, store: null, 
 // Every owner the release names, whose SOCs the cache keeps (cache.mjs).
 function owners(config) {
   const out = Object.values(config.owners);
+  // Each state1 base's (config.mjs, `state1Sources`): `owners.state1` is only the first.
+  out.push(...(config.state1Sources ?? []).map((b) => b.owner));
   for (const list of Object.values(config.segments ?? {})) out.push(...list.map((g) => g.owner));
   // The Gnosis light client's and postage records' publisher (docs/lc1-postage.md).
   if (config.funding?.proof) out.push(config.funding.proof.owner);
