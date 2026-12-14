@@ -275,14 +275,12 @@ pub fn trace_changes(trace: &Value) -> Result<Changes> {
             if is_new(pre, a, after)? {
                 // Created by this transaction, so it held nothing before it: not what an
                 // earlier transaction of the block left for a contract that Erigon kept in
-                // `post` although it self-destructed there (see [`block_changes`]). A
-                // contract (code or slots) is also wiped, for a database the replay before
-                // PR 162 built, which may hold such a contract's slots; an account's first
-                // transaction (about 25 a block) only has its slots cleared, adding no change.
+                // `post` although it self-destructed there (see [`block_changes`]). Its
+                // slots are cleared, without a wipe: a database this code builds holds none
+                // for it, and an account's first transaction (about 25 a block) adds no
+                // change. (The one database the replay before PR 162 built is at its target
+                // and repaired by the check's `--wipe-absent`; none is resumed.)
                 c.slots.clear();
-                if has_code(after)? || after["storage"].as_object().is_some_and(|m| !m.is_empty()) {
-                    c.wipe = true;
-                }
             }
             let before = pre.get(a).and_then(|p| p["storage"].as_object());
             let now = after["storage"].as_object();
@@ -892,8 +890,8 @@ mod tests {
         let s = |v: &str| keccak256(word(&json!(v)).unwrap());
         for t in [t, paid] {
             let c = &trace_changes(&t).unwrap()[&keccak256(x.parse::<Address>().unwrap())];
-            // A contract: wiped too (a database the old replay built may hold its slots).
-            assert!(c.wipe);
+            // Cleared, not wiped: the database holds nothing for it.
+            assert!(!c.wipe);
             assert_eq!(c.slots.len(), 1);
             assert_eq!(c.slots[&s(one)], Some(vec![1]));
         }
