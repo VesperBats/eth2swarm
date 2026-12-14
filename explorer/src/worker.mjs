@@ -140,10 +140,21 @@ async function loadReaders() {
       console.warn('state1.mjs did not load:', e);
     }
   }
+  // The EVM (docs/wasm-evm.md): a module of its own, loaded on the first token balance only.
+  // A build without it shows no token balances.
+  let loadEvm = null;
+  if (await there(new URL('../wasm/evm.mjs', import.meta.url))) {
+    loadEvm = async () => {
+      const { load: loadModule } = await import('../wasm/evm.mjs');
+      const wasm = await fetch(new URL('../wasm/ethswarm_evm.wasm', import.meta.url));
+      if (!wasm.ok) throw new Error(`the EVM module did not load: HTTP ${wasm.status}`);
+      return loadModule(new Uint8Array(await wasm.arrayBuffer()));
+    };
+  }
   // A reader missing while the site says this worker's own file is not there either: the
   // release is gone (a page kept from an earlier one), which says nothing about its readers.
   if ((!Tx1 || !Addr1 || !State1) && (await gone())) throw releaseGone();
-  return { Blocks1, Tx1, Addr1, State1, checkSummaries, head };
+  return { Blocks1, Tx1, Addr1, State1, loadEvm, checkSummaries, head };
 }
 
 // A read whose chain was replaced meanwhile (a checkpoint accepted) runs on the new one.
@@ -279,6 +290,11 @@ const ops = {
   /** The address page's balance from state1 (`Chain.balance`). */
   balance({ address }) {
     return onChain((c) => c.balance(address));
+  },
+
+  /** The address page's ERC-20 balances at state1's base block (`Chain.tokenBalances`). */
+  tokenBalances({ address, tokens }) {
+    return onChain((c) => c.tokenBalances(address, tokens));
   },
 
   /** One claim of the address page checked against its block (`Chain.verifyEntry`). */

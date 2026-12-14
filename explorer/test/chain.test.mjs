@@ -821,6 +821,52 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   assert.equal((await late.catch((e) => e)).name, 'Replaced');
 });
 
+test('token balances: one EVM world at the base\'s block, its module loaded once', async () => {
+  const log = [];
+  const r = readers({ log });
+  r.State1 = class {
+    close() {}
+    async base() { return { block: 90, blockHash: hash(90), cut: 'flat' }; }
+  };
+  let loads = 0;
+  const worlds = [];
+  r.loadEvm = async () => {
+    loads++;
+    return {
+      world(header, chainId) {
+        const w = {
+          header, chainId, closed: false, calls: [],
+          async call(to, data) {
+            w.calls.push([to, data]);
+            // balanceOf 7, decimals 6, a string symbol.
+            if (data.startsWith('0x70a08231')) return { status: 'done', output: '0x' + '7'.padStart(64, '0') };
+            if (data === '0x313ce567') return { status: 'done', output: '0x' + '6'.padStart(64, '0') };
+            return { status: 'done', output: '0x' + '20'.padStart(64, '0') + '3'.padStart(64, '0') + Buffer.from('TOK').toString('hex').padEnd(64, '0') };
+          },
+          close() { w.closed = true; },
+        };
+        worlds.push(w);
+        return w;
+      },
+    };
+  };
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) } }, trust: trust(), readers: r });
+  const token = addr(0x14);
+  const got = await c.tokenBalances(addr(7), [{ address: token }]);
+  assert.deepEqual(got, { block: 90, blockHash: hash(90), tokens: [{ address: token, symbol: 'TOK', decimals: 6, balance: 7n }] });
+  assert.equal(worlds[0].header.number, 90, 'the base\'s verified header');
+  await c.tokenBalances(addr(8), [{ address: token }]);
+  assert.equal(loads, 1);
+  assert.equal(worlds.length, 1, 'the same world for the same base');
+  c.dispose();
+  assert.equal(worlds[0].closed, true);
+  // No state1, or no EVM in the build: no token balances.
+  assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).tokenBalances(addr(7), []), null);
+  const bare = readers({ log });
+  bare.State1 = r.State1;
+  assert.equal(await new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) } }, trust: trust(), readers: bare }).tokenBalances(addr(7), []), null);
+});
+
 test('balance: at the newest block with a stored version, finalized or from the head; else at the base', async () => {
   const log = [];
   const r = readers({ log });

@@ -17,7 +17,8 @@ import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { fillStatus, currentBatches, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
-import { age, count, eth, gwei, progressText, roleNames, short, size, TRACE, TX_ROLES, verdict, MISMATCH, shownAsData } from './format.mjs';
+import { age, count, eth, gwei, progressText, roleNames, short, size, TRACE, TX_ROLES, units, verdict, MISMATCH, shownAsData } from './format.mjs';
+import { tokensOf, tokenAddress } from './tokens.mjs';
 
 const app = {
   config: null,
@@ -1271,6 +1272,71 @@ function balanceLine(address) {
   return el;
 }
 
+// The address's ERC-20 balances (docs/explorer-app.md, *Token balances*): each token's own
+// balanceOf, decimals and symbol run in the browser's EVM over state proved from state1, at
+// the base's block. Read on request: each token takes a few rounds of state reads. A fixed
+// list for the chain, and any token's address pasted in.
+function tokenSection(address) {
+  // A call reads more than the token (its caller, the block's coinbase, a proxy's
+  // implementation): a part of the base cannot run one.
+  if (app.config.state1Nibble != null) {
+    return h('section', { class: 'tokens' }, h('h2', {}, 'Token balances'),
+      h('p', { class: 'muted' }, 'Token balances need the whole state with contract storage and code, which this release does not publish yet.'));
+  }
+  const fixed = tokensOf(app.config.chain);
+  const extra = [];
+  const body = h('div', {});
+  const input = h('input', { type: 'text', placeholder: '0x… token address', size: 44, spellcheck: 'false', autocomplete: 'off', 'aria-label': 'A token\'s address' });
+  let busy = false;
+  const read = async (tokens) => {
+    if (busy) return;
+    busy = true;
+    clear(body);
+    body.append(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), `Running balanceOf for ${tokens.length === 1 ? 'the token' : `${tokens.length} tokens`} in the browser, over state proved from state1…`));
+    let r;
+    try {
+      r = await askx('tokenBalances', { address, tokens });
+    } catch (e) {
+      clear(body);
+      busy = false;
+      if (e.name === 'Missing') return void body.append(h('p', { class: 'muted' }, 'Token balances: the contract state is not readable from this node yet.'));
+      return void body.append(h('p', { class: 'warn' }, `The token balances could not be read: ${e.message}`));
+    }
+    busy = false;
+    clear(body);
+    if (!r) return void body.append(h('p', { class: 'muted' }, 'This release reads no contract state.'));
+    const missing = r.tokens.filter((t) => t.missing).length;
+    body.append(
+      h('p', {}, 'As of block ', blockLink(r.block), ', the state1 base, verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root. Not the current balance.'),
+      h('div', { class: 'scroll' }, labelCells(h('table', { class: 'tokens cards' },
+        h('thead', {}, h('tr', {}, ['Token', 'Balance', 'Contract'].map((t) => h('th', {}, t)))),
+        h('tbody', {}, r.tokens.map((t) => h('tr', {},
+          h('td', {}, t.symbol ?? '(no symbol)'),
+          h('td', {}, t.error
+            ? h('span', { class: t.missing ? 'muted' : 'warn' }, t.missing ? 'not readable from this node yet' : t.outside ? 'not in the state data this explorer reads' : t.error)
+            : t.decimals === null ? `${count(t.balance)} (raw: the token states no decimals)` : units(t.balance, t.decimals)),
+          h('td', {}, addrLink(t.address)))))))),
+      missing ? h('p', { class: 'muted' }, `${missing} of ${r.tokens.length} could not be read: contract storage and code are not all on this node yet.`) : null);
+  };
+  const add = () => {
+    let a;
+    try {
+      a = tokenAddress(input.value);
+    } catch (e) {
+      clear(body);
+      return void body.append(h('p', { class: 'warn' }, e.message));
+    }
+    input.value = '';
+    if (!fixed.some((t) => t.address === a) && !extra.some((t) => t.address === a)) extra.push({ address: a });
+    read([{ address: a }]);
+  };
+  return h('section', { class: 'tokens' },
+    h('h2', {}, 'Token balances'),
+    fixed.length ? h('p', {}, h('button', { onclick: () => read([...fixed, ...extra]) }, `Read ${fixed.length + extra.length} token balances`), ` (${fixed.map((t) => t.symbol).join(', ')}${extra.length ? ', and the ones you added' : ''})`) : null,
+    h('form', { onsubmit: (e) => { e.preventDefault(); add(); } }, input, ' ', h('button', { type: 'submit' }, 'Read this token')),
+    body);
+}
+
 // ---- Pages ----
 
 /** Asks the worker (`ask`: a refusing Freedom node is left once); refusals explained for the page. */
@@ -1649,7 +1715,7 @@ const pages = {
 
   async address(r, seq) {
     const out = [h('h1', {}, 'Address'), h('p', {}, copyable(r.address))];
-    if (app.config.owners.state1) out.push(balanceLine(r.address));
+    if (app.config.owners.state1) out.push(balanceLine(r.address), tokenSection(r.address));
     let a;
     try {
       a = await askx('addressEntries', { address: r.address, before: r.before, limit: 25 });

@@ -7,6 +7,7 @@
 // what to read and shapes the answers for the page.
 
 import { eip55 } from './format.mjs';
+import { balances, stateReader } from './tokens.mjs';
 
 /** How many verified blocks (header, body, receipts) the worker keeps for the pages. */
 export const BLOCK_CACHE = 16;
@@ -90,6 +91,8 @@ export class Chain {
   /** Frees what this chain holds in the module (a new light client replaces it). */
   dispose() {
     this.disposed = true;
+    this.evmWorld?.world.close();
+    this.evmWorld = null;
     this.state1?.close?.();
     this.state1 = null;
     this.#retireSegments();
@@ -814,6 +817,35 @@ export class Chain {
     if (this.disposed) throw replaced();
     if (swapped()) return this.balance(address, true);
     return r;
+  }
+
+  /**
+   * ERC-20 balances of `holder` (tokens.mjs, `balances`) at state1's base block, from local
+   * eth_calls in the browser's EVM over state proved against that block's verified header
+   * (Dirk's decision, 2026-12-14: the base block first). `{block, blockHash, tokens}`, or
+   * null when the release names no state1 or ships no EVM. The EVM module loads on the first
+   * call; one world per base, kept while the base is, so a second token reuses what the
+   * first read (a proxy's implementation, the caller, the coinbase).
+   */
+  async tokenBalances(holder, tokens) {
+    const state = this.state1;
+    if (!state || !this.readers.loadEvm) return null;
+    const base = await state.base();
+    const header = await this.#header(base.block);
+    if (!this.evm) {
+      this.evm = this.readers.loadEvm();
+      // A module that did not load is tried again on the next call.
+      this.evm.catch(() => { this.evm = null; });
+    }
+    const evm = await this.evm;
+    if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
+    let w = this.evmWorld;
+    if (!w || w.state !== state || w.blockHash !== base.blockHash) {
+      w?.world.close();
+      w = this.evmWorld = { state, blockHash: base.blockHash, world: evm.world(header, this.config.chain) };
+    }
+    const read = stateReader(state, header);
+    return { block: base.block, blockHash: base.blockHash, tokens: await balances(w.world, read, holder, tokens) };
   }
 
   async #balance(state, address) {

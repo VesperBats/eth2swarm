@@ -6,6 +6,7 @@
 #   index.html
 #   v/<version>/style.css  v/<version>/src/*.mjs
 #   v/<version>/wasm/*.mjs (crates/wasm/js)  v/<version>/wasm/ethswarm_wasm.wasm
+#   v/<version>/wasm/ethswarm_evm.wasm (the EVM, when built)
 #   src/main.mjs: a shim for an index.html from before versioned URLs (below)
 #
 # <version> is the first 16 hex digits of the SHA-256 over every file under it, so each
@@ -17,13 +18,14 @@
 # Usage: explorer/build.sh [out-dir]   (default target/explorer)
 # E2S_CONFIG=<file.json> puts that trust config into index.html in place of the shipped
 # one: a test build, such as explorer/configs/bee-factory.json (docs/explorer-app.md).
-# Needs the wasm module built first:
-#   cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
+# Needs the wasm modules built first (the EVM's is optional):
+#   cargo build --locked -p ethswarm-wasm -p ethswarm-evm --target wasm32-unknown-unknown --profile wasm
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$repo/target/explorer}
 wasm=${E2S_WASM:-$repo/target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm}
+evm=${E2S_EVM_WASM:-$repo/target/wasm32-unknown-unknown/wasm/ethswarm_evm.wasm}
 
 [ -f "$wasm" ] || { echo "no wasm module at $wasm: build it first (see the header)" >&2; exit 1; }
 
@@ -53,6 +55,14 @@ fi
 cp "$repo"/explorer/src/*.mjs "$stage/src/"
 cp "$repo"/crates/wasm/js/*.mjs "$stage/wasm/"
 cp "$wasm" "$stage/wasm/ethswarm_wasm.wasm"
+# The EVM (docs/wasm-evm.md), loaded on the first token balance. A build without it ships
+# no evm.mjs either, and its address pages read no token balances.
+if [ -f "$evm" ]; then
+  cp "$evm" "$stage/wasm/ethswarm_evm.wasm"
+else
+  echo "no EVM module at $evm: this build reads no token balances" >&2
+  rm -f -- "$stage/wasm/evm.mjs"
+fi
 # The version: names and contents of every file of the release, in a fixed order.
 version=$(cd "$stage" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
 mv -- "$stage" "$out/v/$version"

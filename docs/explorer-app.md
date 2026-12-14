@@ -34,6 +34,16 @@ Five part PRs into `feature/explorer-week`:
    owner's request, 2026-12-07: a row never looked at reads no block). A claimed role the block does not show is
    shown as the index's wrong claim; `TRACE` stays the importer's claim.
 
+**Token balances** (2026-12-14, roadmap P6): the address page reads ERC-20 balances on
+request, with a button for the chain's fixed list (USDC, USDT, DAI, WETH, WBTC, stETH,
+wstETH, LINK, UNI, MKR, BZZ on mainnet, each address checked on chain) and a box for any
+token's address (Dirk's decisions, 2026-12-14). Each token's own `balanceOf`, `decimals`
+and `symbol` run in the browser's EVM ([wasm-evm.md](wasm-evm.md)) over state proved from
+state1 at the base's block, labelled "as of block N" (current balances wait for storage
+slices). No RPC, and no per-token code: a proxy runs its implementation. A release whose
+state1 is a part of the base says it cannot run them: a call reads more accounts than the
+token's. The balance is proved; the token list is not a claim of what the address holds.
+
 Uploading the site and the ENS contenthash (M8c) came with M9 on 2026-12-06: ENS names a
 feed manifest, and each release updates the feed ([mainnet-run.md](mainnet-run.md)).
 
@@ -134,7 +144,8 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/src/config.mjs` | Checks the trust config's shape. |
 | `explorer/src/funding.mjs` | The settings' batch funding: the config's `funding` list, the worker's verified read of the release's postage records (`provenFunding`, docs/lc1-postage.md) or `eth_call`s of PostageStamp on Gnosis Chain through the RPC the visitor chose, their own or the release's public ones in turn (unverified, and said so), and the days left, worst case, cost a day and top-up per batch. Never signs or sends a transaction. |
 | `explorer/src/wallet.mjs` | Topping up a batch from the reader's browser wallet: EIP-6963 or `window.ethereum`, the switch to Gnosis Chain, an exact approval, a dry run, then `topUp`, after checking first what the contract would refuse; the wallet signs every transaction. The provider comes in as an argument, tested with a fake. `metamaskLink` and `isMobile`: the MetaMask app's link, offered on a phone with no wallet. |
-| `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept, a read in flight shared), across dataset segments; the head blocks above the newest finalized one (tip headers kept by hash); the address page's claims and their checks; an account's balance from state1. |
+| `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept, a read in flight shared), across dataset segments; the head blocks above the newest finalized one (tip headers kept by hash); the address page's claims and their checks; an account's balance from state1; ERC-20 balances at state1's base block, run in the browser's EVM (docs/wasm-evm.md), its module loaded on the first one. |
+| `explorer/src/tokens.mjs` | The address page's ERC-20 balances (*Token balances*): the fixed token list per chain, the ABI of `balanceOf`, `decimals` and `symbol` (a `string` or a `bytes32`), and the state read an EVM world asks for, through `State1.code()` and `.storage()`. |
 | `explorer/src/format.mjs` | EIP-55 addresses, ETH and gwei amounts, counts, ages; role names and the address page's verdicts; which failures are a user checkpoint's own; text from outside shown as data (`shownAsData`, `plain`, `cut`). |
 | `explorer/src/keep.mjs` | "Use and keep" in the settings: starts from a checkpoint and keeps it in this browser only once the light client started from it; a refused one is not used, another failure leaves it for the session. At start, `checkKept` removes a kept checkpoint that is broken (past the bound, or a bootstrap that does not match); one whose bootstrap this node did not return stays kept, and the visit goes on from the shipped anchor as a session one (`fallback`, no state stored). Its outside world comes in as arguments, tested with fakes. |
 | `explorer/configs/` | Trust configs of test builds (`E2S_CONFIG`). |
