@@ -91,7 +91,7 @@ function items(state) {
   return {
     stateRoot: state.stateRoot,
     accounts: (state.accounts ?? []).map(({ address, account: a }) => ({ address: addr(address), account: account(a) })),
-    slots: (state.slots ?? []).map(({ address, slot, value }) => ({ address: addr(address), slot, value: '0x' + BigInt(value).toString(16) })),
+    slots: (state.slots ?? []).map(({ address, slot, value }) => ({ address: addr(address), slot: hex(bytes(slot, 32)), value: '0x' + BigInt(value).toString(16) })),
     code: (state.code ?? []).map((c) => (typeof c === 'string' ? c : hex(c))),
   };
 }
@@ -131,7 +131,7 @@ export class World {
       throw e;
     }
     for (const { address } of it.accounts) this.known.add(address);
-    for (const { address, slot } of it.slots) this.slots.add(`${address}:${slot.toLowerCase()}`);
+    for (const { address, slot } of it.slots) this.slots.add(`${address}:${slot}`);
   }
 
   /**

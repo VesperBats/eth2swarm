@@ -423,32 +423,37 @@ impl Session {
             .executor
             .call_view_from(from, to, calldata, U256::ZERO, &self.ctx);
         let (needs, refused) = self.world.take();
-        // An answer only over state that was handed in, whatever the executor made of a
-        // refused read: a run in which one was refused asks for what it noted, even if it
-        // ended with an answer or an error. What a discovery wave alone noted (a pass on
-        // placeholders) does not hold back an answer the real run made over held state.
-        let blocked = match &result {
-            Ok(_) | Err(EvmError::Reverted { .. }) => refused,
-            Err(e) => refused || missing(e),
-        };
-        if blocked {
-            ensure!(
-                !needs.is_empty(),
-                "the call misses state it did not name: {}",
-                result.err().map_or_else(String::new, |e| e.to_string())
-            );
-            ensure!(
-                needs.len() <= MAX_NEEDS,
-                "the call needs {} items at once, more than {MAX_NEEDS}",
-                needs.len()
-            );
-            return Ok(Outcome::Needs(needs));
-        }
-        match result {
-            Ok(out) => Ok(Outcome::Done(out)),
-            Err(EvmError::Reverted { data }) => Ok(Outcome::Reverted(data)),
-            Err(e) => bail!("{e}"),
-        }
+        outcome(result, needs, refused)
+    }
+}
+
+/// What a run came to, from its result, what it noted missing and whether a read of it was
+/// refused. An answer only over state that was handed in, whatever the executor made of a
+/// refused read: a run in which one was refused asks for what it noted, even if it ended
+/// with an answer or an error. What a discovery wave alone noted (a pass on placeholders)
+/// does not hold back an answer the real run made over held state.
+fn outcome(result: Result<Vec<u8>, EvmError>, needs: Needs, refused: bool) -> Result<Outcome> {
+    let blocked = match &result {
+        Ok(_) | Err(EvmError::Reverted { .. }) => refused,
+        Err(e) => refused || missing(e),
+    };
+    if blocked {
+        ensure!(
+            !needs.is_empty(),
+            "the call misses state it did not name: {}",
+            result.err().map_or_else(String::new, |e| e.to_string())
+        );
+        ensure!(
+            needs.len() <= MAX_NEEDS,
+            "the call needs {} items at once, more than {MAX_NEEDS}",
+            needs.len()
+        );
+        return Ok(Outcome::Needs(needs));
+    }
+    match result {
+        Ok(out) => Ok(Outcome::Done(out)),
+        Err(EvmError::Reverted { data }) => Ok(Outcome::Reverted(data)),
+        Err(e) => bail!("{e}"),
     }
 }
 

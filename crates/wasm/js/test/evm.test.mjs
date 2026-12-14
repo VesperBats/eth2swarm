@@ -102,6 +102,12 @@ test('code of no account, or an account read without one, is refused; too few ro
   await assert.rejects(quiet.call(c.to, c.data, reader([], (s) => ({ ...s, stateRoot: '0x' + '00'.repeat(32) }))), (e) => e instanceof EvmError && /handed to a world at/.test(e.message));
   await assert.rejects(quiet.call(c.to, c.data, reader([], (s) => ({ ...s, stateRoot: undefined }))), TypeError);
   await assert.rejects(quiet.call(c.to, c.data, reader(), { rounds: NaN }), TypeError);
+  // A read that answers another slot than the one asked for: the same ask again ends it.
+  const wrongSlot = evm.world(world.header, world.chainId);
+  const swapped = reader([], (s) => ({ ...s, slots: s.slots.map((x) => ({ ...x, slot: '0x' + '00'.repeat(31) + '01' })) }));
+  await wrongSlot.call(c.to, '0x313ce567', reader()).catch(() => {});
+  await assert.rejects(wrongSlot.call(world.calls[1].to, world.calls[1].data, swapped), /did not answer/);
+  wrongSlot.close();
   await assert.rejects(quiet.call(c.to, c.data, reader(), { rounds: 0 }), TypeError);
   quiet.close();
   const short = evm.world(world.header, world.chainId);

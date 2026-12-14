@@ -437,6 +437,53 @@ fn a_hand_in_is_for_the_world_s_root_and_all_or_nothing() {
 }
 
 #[test]
+fn an_answer_is_held_back_by_a_refused_read_not_by_a_wave_s_notes() {
+    let noted = Needs {
+        slots: [(TOKEN, word(1))].into(),
+        ..Default::default()
+    };
+    let unavailable = || {
+        EvmError::Oracle(OracleError::StateUnavailable {
+            state_root: ROOT,
+            address: TOKEN,
+            slot: None,
+        })
+    };
+    // Only a wave noted it: the answer stands.
+    assert_eq!(
+        outcome(Ok(vec![7]), noted.clone(), false).unwrap(),
+        Outcome::Done(vec![7])
+    );
+    assert_eq!(
+        outcome(
+            Err(EvmError::Reverted { data: vec![1] }),
+            noted.clone(),
+            false
+        )
+        .unwrap(),
+        Outcome::Reverted(vec![1])
+    );
+    // A read was refused: no answer or revert, whatever the executor made of it.
+    for r in [
+        Ok(vec![7]),
+        Err(EvmError::Reverted { data: vec![] }),
+        Err(EvmError::OutOfGas),
+    ] {
+        assert_eq!(
+            outcome(r, noted.clone(), true).unwrap(),
+            Outcome::Needs(noted.clone())
+        );
+    }
+    assert_eq!(
+        outcome(Err(unavailable()), noted.clone(), false).unwrap(),
+        Outcome::Needs(noted.clone())
+    );
+    // A miss that names nothing, or another failure, is an error.
+    assert!(outcome(Err(unavailable()), Needs::default(), true).is_err());
+    assert!(outcome(Err(EvmError::OutOfGas), Needs::default(), false).is_err());
+}
+
+#[test]
 fn hex_is_ascii_digits_only() {
     assert_eq!(unhex("0x0aFf").unwrap(), vec![0x0a, 0xff]);
     assert_eq!(unhex("0aff").unwrap(), vec![0x0a, 0xff]);
