@@ -231,6 +231,7 @@ prompt.
 
 ```bash
 cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
+cargo build --locked -p ethswarm-evm --target wasm32-unknown-unknown --profile wasm
 explorer/build.sh                       # into target/explorer
 python3 -m http.server -d target/explorer 8080
 node --test explorer/test/*.test.mjs    # trust and join.test.mjs need the module (E2S_WASM names another)

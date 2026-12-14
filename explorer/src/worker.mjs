@@ -110,6 +110,26 @@ function owners(config) {
 const gone = async () => (await absent(import.meta.url)) === true;
 const releaseGone = () => Object.assign(new Error('this release of the explorer is no longer on the site'), { name: 'ReleaseGone' });
 
+// The EVM (docs/wasm-evm.md): one module for the worker, whatever chain reads with it (it
+// holds no state between worlds), looked for and loaded on the first token balance only,
+// so no visit pays for it at start. A build without it (`NoEvm`) is remembered; another
+// failure is tried again on the next call.
+let evmModule = null;
+async function openEvm() {
+  const there = (url) => fetch(url, { method: 'HEAD' }).then((r) => r.ok, () => false);
+  const noEvm = (why) => Object.assign(new Error(`this build has no EVM: ${why}`), { name: 'NoEvm' });
+  try {
+    if (!(await there(new URL('../wasm/evm.mjs', import.meta.url)))) throw noEvm('no evm.mjs');
+    const { load: loadModule } = await import('../wasm/evm.mjs');
+    const wasm = await fetch(new URL('../wasm/ethswarm_evm.wasm', import.meta.url));
+    if (!wasm.ok) throw new Error(`the EVM module did not load: HTTP ${wasm.status}`);
+    return await loadModule(new Uint8Array(await wasm.arrayBuffer()));
+  } catch (e) {
+    if (e.name !== 'NoEvm') evmModule = null;
+    throw e;
+  }
+}
+
 // M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs, state1.mjs and
 // addr1.mjs are optional until a build has them, and a load failure other than their
 // absence is reported.
@@ -143,14 +163,7 @@ async function loadReaders() {
   // The EVM (docs/wasm-evm.md): a module of its own, looked for and loaded on the first
   // token balance only, so no visit pays for it at start. A build without it shows no token
   // balances (`NoEvm`).
-  const loadEvm = async () => {
-    const noEvm = (why) => Object.assign(new Error(`this build has no EVM: ${why}`), { name: 'NoEvm' });
-    if (!(await there(new URL('../wasm/evm.mjs', import.meta.url)))) throw noEvm('no evm.mjs');
-    const { load: loadModule } = await import('../wasm/evm.mjs');
-    const wasm = await fetch(new URL('../wasm/ethswarm_evm.wasm', import.meta.url));
-    if (!wasm.ok) throw new Error(`the EVM module did not load: HTTP ${wasm.status}`);
-    return loadModule(new Uint8Array(await wasm.arrayBuffer()));
-  };
+  const loadEvm = () => (evmModule ??= openEvm());
   // A reader missing while the site says this worker's own file is not there either: the
   // release is gone (a page kept from an earlier one), which says nothing about its readers.
   if ((!Tx1 || !Addr1 || !State1) && (await gone())) throw releaseGone();

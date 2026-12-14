@@ -118,6 +118,17 @@ test('a token whose calls read more than the budget is refused before the reads'
   await assert.rejects(read({ ...many, accounts: many.accounts.slice(0, 1) }), (e) => e.name === 'OverBudget', 'the budget is spent');
 });
 
+test('an account whose code is not on the node is handed in without it', async () => {
+  const acct = { nonce: 1n, balance: 0n, storageRoot: '0x' + '22'.repeat(32), codeHash: '0x' + '33'.repeat(32) };
+  const state = {
+    code: async () => { throw Object.assign(new Error('a code chunk is not there'), { name: 'Missing' }); },
+    account: async () => ({ account: acct }),
+  };
+  const r = await stateReader(state, { stateRoot: '0x' + '11'.repeat(32) })({ accounts: ['0x' + '01'.repeat(20)], slots: [], code: [] });
+  assert.deepEqual(r.accounts, [{ address: '0x' + '01'.repeat(20), account: acct }]);
+  assert.deepEqual(r.code, []);
+});
+
 test('a record the node does not have is a missing token, not a wrong balance', async () => {
   const src = source();
   const blocks = new Blocks1(e2s, src, { chainId: 1, owner: meta.blocks1Owner });

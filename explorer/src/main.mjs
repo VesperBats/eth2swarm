@@ -1311,12 +1311,13 @@ function tokenSection(address) {
     } catch (e) {
       clear(body);
       if (e.name === 'Missing') return void body.append(h('p', { class: 'muted' }, 'Token balances: the contract state is not readable from this node yet.'));
+      if (e.name === 'NoEvm') return void body.append(h('p', { class: 'muted' }, 'This build of the explorer does not include the EVM that runs token contracts.'));
       return void body.append(h('p', { class: 'warn' }, `The token balances could not be read: ${e.message}`));
     } finally {
       busy(false);
     }
     clear(body);
-    if (!r) return void body.append(h('p', { class: 'muted' }, 'This build of the explorer does not include the EVM that runs token contracts.'));
+    if (!r) return void body.append(h('p', { class: 'muted' }, 'This release reads no contract state.'));
     const missing = r.tokens.filter((t) => t.missing).length;
     body.append(
       h('p', {}, 'As of block ', blockLink(r.block), ', the state1 base, verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root. Not the current balance.'),

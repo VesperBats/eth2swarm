@@ -132,7 +132,15 @@ function reader(state, header, budget) {
     const codeFrom = new Set(needs.code.map((c) => c.from[0]));
     const [accounts, slots, code] = await Promise.all([
       Promise.all(needs.accounts.map(async (address) => {
-        const r = await state.code(address, header);
+        // With its code, which a call mostly runs; code not on the node fails only a call
+        // that asks for it (the account alone then, read from the same records).
+        let r;
+        try {
+          r = await state.code(address, header);
+        } catch (e) {
+          if (e?.name !== 'Missing') throw e;
+          r = await state.account(address, header);
+        }
         if (r.outside) throw outside(address);
         return r;
       })),

@@ -17,6 +17,9 @@ cd "$HERE"
 git diff --quiet HEAD || { echo "uncommitted changes in $HERE: commit first" >&2; exit 1; }
 commit=$(git rev-parse HEAD)
 nice -n 19 cargo build --locked -j 3 -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
+# The EVM (docs/wasm-evm.md), a build of its own: build.sh ships whatever module target/
+# holds, so it is built from this commit too.
+nice -n 19 cargo build --locked -j 3 -p ethswarm-evm --target wasm32-unknown-unknown --profile wasm
 E2S_CONFIG=explorer/configs/mainnet.json explorer/build.sh "$DIR/site"
 cd "$DIR/site"
 # The members are named: a top-level entry build.sh adds later fails here, never left out.

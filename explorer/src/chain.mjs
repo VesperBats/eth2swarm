@@ -9,6 +9,9 @@
 import { eip55 } from './format.mjs';
 import { balances, stateReader } from './tokens.mjs';
 
+/** The token-balance reads one EVM world serves before a new one is made. */
+const WORLD_READS = 50;
+
 /** How many verified blocks (header, body, receipts) the worker keeps for the pages. */
 export const BLOCK_CACHE = 16;
 /** The most head blocks a block page walks down from the head for (`#headBlock`). */
@@ -823,7 +826,8 @@ export class Chain {
    * ERC-20 balances of `holder` (tokens.mjs, `balances`) at state1's base block, from local
    * eth_calls in the browser's EVM over state proved against that block's verified header
    * (Dirk's decision, 2026-12-14: the base block first). `{block, blockHash, tokens}`, or
-   * null when the release names no state1 or ships no EVM (`NoEvm` from `loadEvm`). The EVM module loads on the first
+   * null when the release names no state1 or this build reads none; a build without the
+   * EVM throws `NoEvm`. The EVM module loads on the first
    * call; one world per base, kept while the base is, so a second token reuses what the
    * first read (a proxy's implementation, the caller, the coinbase).
    */
@@ -840,7 +844,6 @@ export class Chain {
     } catch (e) {
       if (this.disposed) throw replaced();
       if (swapped()) return this.tokenBalances(holder, tokens, true);
-      if (e?.name === 'NoEvm') return null;
       throw e;
     }
     if (this.disposed) throw replaced();
@@ -859,12 +862,15 @@ export class Chain {
     const evm = await this.evm;
     if (this.disposed) throw new Error('the light client was replaced');
     let w = this.evmWorld;
-    if (!w || w.state !== state || w.blockHash !== base.blockHash) {
+    // A world keeps all it was handed: a new one after WORLD_READS reads, so a long visit
+    // does not grow the module's memory without end.
+    if (!w || w.state !== state || w.blockHash !== base.blockHash || w.reads >= WORLD_READS) {
       if (w) this.#retireWorld(w);
-      w = this.evmWorld = { state, blockHash: base.blockHash, world: evm.world(header, this.config.chain), uses: 0, retired: false };
+      w = this.evmWorld = { state, blockHash: base.blockHash, world: evm.world(header, this.config.chain), uses: 0, reads: 0, retired: false };
     }
     // A world is closed only once no read runs in it.
     w.uses++;
+    w.reads++;
     try {
       return { block: base.block, blockHash: base.blockHash, tokens: await balances(w.world, stateReader(state, header), holder, tokens) };
     } finally {

@@ -865,17 +865,21 @@ test('token balances: one EVM world at the base\'s block, its module loaded once
   // handed on as Replaced.
   const during = c.tokenBalances(addr(9), [{ address: token }]);
   during.catch(() => {});
-  while (!worlds[0].calls.some(([, d]) => d.endsWith(addr(9).slice(2)))) await new Promise((r) => setTimeout(r, 1));
+  for (let i = 0; !worlds[0].calls.some(([, d]) => d.endsWith(addr(9).slice(2))); i++) {
+    assert.ok(i < 1000, 'the read reached its call');
+    await new Promise((r) => setTimeout(r, 1));
+  }
   c.dispose();
   assert.equal(worlds[0].closed, false, 'not while a read runs in it');
   open();
   assert.equal((await during.catch((e) => e)).name, 'Replaced');
   assert.equal(worlds[0].closed, true);
-  // A build without the EVM: null, as for no state1.
+  // A build without the EVM: NoEvm for the page to name.
   const noEvm = readers({ log });
   noEvm.State1 = r.State1;
   noEvm.loadEvm = async () => { throw Object.assign(new Error('this build has no EVM: no evm.mjs'), { name: 'NoEvm' }); };
-  assert.equal(await new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) } }, trust: trust(), readers: noEvm }).tokenBalances(addr(7), [{ address: token }]), null);
+  const ne = await new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) } }, trust: trust(), readers: noEvm }).tokenBalances(addr(7), [{ address: token }]).catch((e) => e);
+  assert.equal(ne.name, 'NoEvm');
   // No state1, or no EVM in the build: no token balances.
   assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).tokenBalances(addr(7), []), null);
   const bare = readers({ log });
