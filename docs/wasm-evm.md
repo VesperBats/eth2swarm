@@ -2,8 +2,8 @@
 
 Status: **built** (2026-12-14): the module and `evm.mjs`, for the explorer's ERC-20
 balances (`eth_call` in the browser over state the page proved from state1, without any
-RPC). Where the EVM lives (Myotis's `myotis-evm`, as a module of its own) waits for the
-owner's written yes: see *Owner decisions*.
+RPC). Where the EVM lives (Myotis's `myotis-evm`, as a module of its own): the owner's
+decision of 2026-12-14 (*Owner decisions*).
 
 ## Shape
 
@@ -86,8 +86,9 @@ revm): its tests and clippy run with `--workspace`, as CI runs them.
 
 ## Owner decisions
 
-Open, put to the owner on 2026-12-14: the EVM is Myotis's `myotis-evm`, pinned by commit,
-not revm used directly in this repository; it is a wasm module of its own, loaded on the
-first call; revm and its tree are a dependency of this workspace (not of the tool). The
-roadmap recommended the first; this PR shows its cost. Until the owner's written yes this
-PR is not ready to merge.
+**Answered 2026-12-14** by the owner, in writing in the project chat ("ok on all three",
+on PR 165): the EVM is Myotis's `myotis-evm`, pinned by commit, not revm used directly in
+this repository; it is a wasm module of its own, loaded on the first call; revm and its
+tree are a dependency of this workspace (not of the tool). The same answer read the PR's
+`ci.yml` diff and approved `--workspace` in the local checks of
+`.claude/agent/pull-requests.md` and `security-fixes.md`.
