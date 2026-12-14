@@ -35,8 +35,8 @@ owner's written yes: see *Owner decisions*.
 It verifies nothing on its own. Every account and slot handed in is taken as proved at the
 world's state root, and each hand-in names the root it was proved at: state of another
 block is refused. Code is taken only for a code hash an account handed in has, so code that
-is not what its account names is refused. And no answer comes from a run that missed
-anything: a run that noted a miss asks for it, whatever it ended with. The page hands in only what the verifier module proved
+is not what its account names is refused. And no answer comes from a run in which a
+read was refused: such a run asks for what it noted, whatever it ended with. The page hands in only what the verifier module proved
 (`State1.account()`, `.storage()`, `.code()`), from the verified header whose state root
 and fields make the call's context. The trust boundary is the page's JavaScript, which
 already decides what the page shows.
@@ -49,7 +49,7 @@ fee, beneficiary, mixHash, gas limit).
 
 | Method | Returns | Notes |
 |---|---|---|
-| `world.call(to, data, read, { from, rounds })` | `{ status, output }` | `status` `'done'` or `'reverted'` (a revert is an answer), `output` `0x` hex; `to` and `from` (default the zero address) as bytes or hex. `read(needs)` is asked for what the call needs, `{ accounts, slots: [{ address, slot }], code: [{ hash, from }] }` (code through any account in `from`), and resolves to `{ stateRoot, accounts: [{ address, account }], slots: [{ address, slot, value }], code }`: `stateRoot` the root it proved them at, `account` `null` for a proved absence. The first round asks for the caller, the target and the coinbase. At most `rounds` (16) runs, and no read for a run that will not be made. `EvmError` for a call the module cannot run (an unsupported fork, out of gas), state it refuses (another root, code of no account), a round that asks for what the round before asked (the read did not answer it), or more runs; `TypeError` for a read without an account or a state root |
+| `world.call(to, data, read, { from, rounds })` | `{ status, output }` | `status` `'done'` or `'reverted'` (a revert is an answer), `output` `0x` hex; `to` and `from` (default the zero address) as bytes or hex. `read(needs)` is asked for what the call needs, `{ accounts, slots: [{ address, slot }], code: [{ hash, from }] }` (code through any account in `from`), and resolves to `{ stateRoot, accounts: [{ address, account }], slots: [{ address, slot, value }], code }`: `stateRoot` the root it proved them at, `account` `null` for a proved absence. The first round asks for the caller, the target and the coinbase. At most `rounds` (16) runs, and no read for a run that will not be made. `EvmError` for a call the module cannot run (an unsupported fork, out of gas), state it refuses (another root, code of no account), a round that asks for what the round before asked or for an account or slot already handed in (the read did not answer it), or more runs; `TypeError` for a read without an account or a state root, or `rounds` not a whole number from 1 |
 | `world.put(state)` | | hands in state as `read` returns it, all of it or none; a refusal is an `EvmError` |
 | `world.close()` | | drops the world and its state |
 

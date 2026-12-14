@@ -109,6 +109,7 @@ export class World {
     this.h = h;
     this.coinbase = addr(coinbase);
     this.known = new Set();
+    this.slots = new Set();
   }
 
   #x() {
@@ -130,6 +131,7 @@ export class World {
       throw e;
     }
     for (const { address } of it.accounts) this.known.add(address);
+    for (const { address, slot } of it.slots) this.slots.add(`${address}:${slot.toLowerCase()}`);
   }
 
   /**
@@ -146,10 +148,12 @@ export class World {
    * mostly runs the contracts it reaches, so that saves a round per contract. The first
    * round asks for the caller, the target and the block's coinbase.
    * Throws `EvmError` for a call the module cannot run, state it refuses, a round that asks
-   * for what the round before asked (the read did not answer it), or more runs than
-   * `rounds`; `TypeError` for a read without an account or a state root.
+   * for what the round before asked or for an account or slot already handed in (the read
+   * did not answer it), or more runs than `rounds`; `TypeError` for a read without an
+   * account or a state root, or `rounds` that is not a whole number from 1.
    */
   async call(to, data, read, { from = ZERO, rounds = 16 } = {}) {
+    if (!Number.isInteger(rounds) || rounds < 1) throw new TypeError(`rounds must be a whole number from 1, not ${rounds}`);
     const input = new Uint8Array(40 + bytes(data).length);
     input.set(bytes(from, 20), 0);
     input.set(bytes(to, 20), 20);
@@ -169,8 +173,11 @@ export class World {
       if (out.status !== 'needs') return out;
       // No read for a run that will not be made.
       if (run >= rounds) throw new EvmError(`no answer in ${rounds} runs`);
+      // A read that does not answer: the same ask again, or an account or slot it handed in
+      // already asked for once more (the module holds what it was handed).
       const now = asked(out);
-      if (now === last) throw new EvmError(`the read did not answer what the call asks for: ${now}`);
+      const again = [...out.accounts.filter((a) => this.known.has(a)), ...out.slots.map((x) => `${x.address}:${x.slot}`).filter((k) => this.slots.has(k))];
+      if (now === last || again.length) throw new EvmError(`the read did not answer what the call asks for: ${again.length ? again.join(', ') : now}`);
       last = now;
       this.put(await read({ accounts: out.accounts, slots: out.slots, code: out.code }));
     }

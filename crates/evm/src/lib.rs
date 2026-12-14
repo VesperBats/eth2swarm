@@ -21,7 +21,7 @@
 //! JavaScript, which decides what to show anyway. The module checks what it can on its own:
 //! state is handed in with the root it was proved at, refused for a world at another
 //! ([`World::put_all`]); code is taken only for a hash an account handed in has; and no
-//! answer comes from a run that missed anything (`Session::call`).
+//! answer comes from a run in which a read was refused (`Session::call`).
 //!
 //! The calling convention is `crates/wasm`'s, with the same names (`e2s_alloc`,
 //! `e2s_free`, `e2s_out_ptr`, `e2s_out_len`), so `js/e2s.mjs`'s wrapper drives both
@@ -51,9 +51,9 @@ const EMPTY_CODE: [u8; 32] = myotis_core::trie::EMPTY_CODE_HASH;
 /// The root of an empty trie: the storage root of an account without storage.
 const EMPTY_ROOT: [u8; 32] = myotis_core::trie::EMPTY_TRIE_ROOT;
 
-/// The most items one round may ask for: a call that needs more at once fails. A call's
-/// reads are bounded by its gas (about 14,000 slots in 30 M); a view call a page runs reads
-/// far fewer.
+/// The most items one round may ask for: a call held back by a refused read that names
+/// more at once (with what its discovery passes noted) fails. A call's reads are bounded by
+/// its gas (about 14,000 slots in 30 M); a view call a page runs reads far fewer.
 pub const MAX_NEEDS: usize = 4_096;
 
 // -------------------------------------------------------------------------------------
@@ -85,6 +85,9 @@ struct State {
     storage: HashMap<([u8; 20], [u8; 32]), U256>,
     code: HashMap<[u8; 32], Vec<u8>>,
     needs: Needs,
+    /// Whether a read was refused since the last [`World::take`]: the executor went on
+    /// without state it asked for. A discovery wave's notes alone do not set it.
+    refused: bool,
 }
 
 impl State {
@@ -215,9 +218,16 @@ impl World {
         self.put_all(&self.root.clone(), vec![item])
     }
 
-    /// Forgets what the last call found missing.
+    /// What the last call found missing, forgotten here.
     pub fn take_needs(&self) -> Needs {
-        std::mem::take(&mut self.state().needs)
+        self.take().0
+    }
+
+    /// What the last call found missing, and whether a read of it was refused (not only
+    /// noted by a discovery wave); both forgotten here.
+    pub fn take(&self) -> (Needs, bool) {
+        let mut s = self.state();
+        (std::mem::take(&mut s.needs), std::mem::take(&mut s.refused))
     }
 
     /// The accounts the world holds whose code hash is `hash`: where a page reads that code.
@@ -286,6 +296,7 @@ impl SnapStateOracle for World {
             Some(a) => Ok(a.clone()),
             None => {
                 s.needs.accounts.insert(address);
+                s.refused = true;
                 Err(OracleError::StateUnavailable {
                     state_root: *state_root,
                     address,
@@ -308,6 +319,7 @@ impl SnapStateOracle for World {
             Some(v) => Ok(v),
             None => {
                 s.need_slot(address, slot);
+                s.refused = true;
                 Err(OracleError::StateUnavailable {
                     state_root: *state_root,
                     address,
@@ -326,6 +338,7 @@ impl SnapStateOracle for World {
             Some(c) => Ok(c.clone()),
             None => {
                 s.needs.code.insert(*code_hash);
+                s.refused = true;
                 Err(OracleError::BytecodeUnavailable {
                     code_hash: *code_hash,
                 })
@@ -405,16 +418,25 @@ impl Session {
     /// Runs `calldata` against `to` from `from` (zero: an anonymous caller), as `eth_call`
     /// does, over the state handed in so far.
     pub fn call(&self, from: [u8; 20], to: [u8; 20], calldata: &[u8]) -> Result<Outcome> {
-        self.world.take_needs();
+        self.world.take();
         let result = self
             .executor
             .call_view_from(from, to, calldata, U256::ZERO, &self.ctx);
-        let needs = self.world.take_needs();
+        let (needs, refused) = self.world.take();
         // An answer only over state that was handed in, whatever the executor made of a
-        // miss: a run that noted one asks for it, even if it ended with an answer or an
-        // error. At worst a round more, for what a discovery pass read and the real run
-        // did not.
-        if !needs.is_empty() {
+        // refused read: a run in which one was refused asks for what it noted, even if it
+        // ended with an answer or an error. What a discovery wave alone noted (a pass on
+        // placeholders) does not hold back an answer the real run made over held state.
+        let blocked = match &result {
+            Ok(_) | Err(EvmError::Reverted { .. }) => refused,
+            Err(e) => refused || missing(e),
+        };
+        if blocked {
+            ensure!(
+                !needs.is_empty(),
+                "the call misses state it did not name: {}",
+                result.err().map_or_else(String::new, |e| e.to_string())
+            );
             ensure!(
                 needs.len() <= MAX_NEEDS,
                 "the call needs {} items at once, more than {MAX_NEEDS}",
@@ -425,9 +447,6 @@ impl Session {
         match result {
             Ok(out) => Ok(Outcome::Done(out)),
             Err(EvmError::Reverted { data }) => Ok(Outcome::Reverted(data)),
-            // A miss is always noted where it is refused: one without a note would ask the
-            // page for nothing and loop.
-            Err(e) if missing(&e) => bail!("the call misses state it did not name: {e}"),
             Err(e) => bail!("{e}"),
         }
     }

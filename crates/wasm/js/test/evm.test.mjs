@@ -101,6 +101,8 @@ test('code of no account, or an account read without one, is refused; too few ro
   assert.ok(reads <= 3, `${reads} reads`);
   await assert.rejects(quiet.call(c.to, c.data, reader([], (s) => ({ ...s, stateRoot: '0x' + '00'.repeat(32) }))), (e) => e instanceof EvmError && /handed to a world at/.test(e.message));
   await assert.rejects(quiet.call(c.to, c.data, reader([], (s) => ({ ...s, stateRoot: undefined }))), TypeError);
+  await assert.rejects(quiet.call(c.to, c.data, reader(), { rounds: NaN }), TypeError);
+  await assert.rejects(quiet.call(c.to, c.data, reader(), { rounds: 0 }), TypeError);
   quiet.close();
   const short = evm.world(world.header, world.chainId);
   await assert.rejects(short.call(world.calls[1].to, world.calls[1].data, reader(), { rounds: 1 }), EvmError);
