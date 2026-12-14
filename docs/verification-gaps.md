@@ -122,8 +122,10 @@ block. When newer versions are read ([state1-versions.md](state1-versions.md)), 
 one was withheld will not be provable: an older one would be shown, labelled with its
 block.
 
-Not covered yet: the explorer reads one sixteenth of the accounts at the base block (one
-first nibble of the key); an address outside it is said to be outside, not absent. Storage
+Not covered yet: on mainnet Swarm the explorer reads one sixteenth of the accounts at the
+base block (one first nibble of the key); an address outside it is said to be outside, not
+absent. On a node that holds the whole base (Wasp), every account is read
+([mainnet-run.md](mainnet-run.md), *state1, whole base*). Storage
 slots and contract code are not published yet ([state-on-swarm.md](state-on-swarm.md)).
 
 ## Postage funding (settings)

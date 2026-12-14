@@ -83,6 +83,9 @@ export class Chain {
     this.state1 = this.readers.State1
       ? bases.map(({ owner, nibble }) => ({ owner, nibble, reader: new this.readers.State1(this.e2s, src, { chainId: chain, owner, nibble }), there: null, notUntil: 0, noVersionsUntil: 0 }))
       : [];
+    // Whether the node has a base is asked of the node itself, past the cache, which keeps
+    // what any node served (worker.mjs, cache.mjs `uncached`).
+    this.probeSource = src?.uncached ?? src;
     // Whether this node has a base that is not the last is asked at once, off the page's
     // path: a node that has none (mainnet Swarm, for a base only one node holds) then costs
     // the address page no wait. The last base is read without asking.
@@ -821,6 +824,7 @@ export class Chain {
       r = await this.#readBases(bases, address);
     } catch (e) {
       if (this.disposed) throw replaced();
+      if (e?.name === 'Swapped' && retried) throw e;
       if (swapped()) return this.balance(address, true);
       throw e;
     }
@@ -830,22 +834,26 @@ export class Chain {
   }
 
   // Reads the address from the first base, in the config's order, that holds its key and
-  // that this node has (its origin there: `#hasBase`); else from the last, which answers
-  // (`outside` for a key it does not hold, `Missing` for a base not there). A base before
-  // the last whose read fails hands the read on to the next, but for a wrong record or a
-  // wrong config (`VerifyError`, `NoParts`), which are thrown. When the last base does not
-  // hold the address, that first failure is thrown: an error to retry, never "not in the
-  // state data" for an address a base this node has holds.
+  // that this node has (`#hasBase`); else from the last, which answers (`outside` for a key
+  // it does not hold, `Missing` for a base not there). A base before the last whose read
+  // fails, a record that does not verify included, hands the read on to the next. When the
+  // last base does not hold the address, that first failure is thrown: an error to retry,
+  // never "not in the state data" for an address a base this node has holds, and a wrong
+  // record of a base is shown only for the addresses it alone holds.
   async #readBases(bases, address) {
+    const gone = () => bases !== this.state1 || this.disposed;
     let failed = null;
     for (const b of bases.slice(0, -1)) {
       if (!b.reader.covers(address)) continue;
+      // A new source or light client meanwhile: `balance` reads again with its bases.
+      if (gone()) throw Object.assign(new Error('the source was replaced'), { name: 'Swapped' });
       try {
         if (!(await this.#hasBase(b))) continue;
+        if (gone()) throw Object.assign(new Error('the source was replaced'), { name: 'Swapped' });
         return await this.#balance(b, address);
       } catch (e) {
-        if (e?.name === 'Replaced' || this.disposed) throw e;
-        if (e?.name === 'VerifyError' || e?.name === 'NoParts') throw e;
+        if (e?.name === 'Replaced' || e?.name === 'Swapped' || this.disposed) throw e;
+        console.warn(`state1 base ${b.owner}${b.nibble === null ? '' : ` nibble ${b.nibble}`}: ${e?.message ?? e}; the next base answers`);
         failed ??= e;
       }
     }
@@ -854,16 +862,28 @@ export class Chain {
     return this.#balance(last, address);
   }
 
-  // Whether this node has base `b`, as a promise: its origin record read once (the reader
-  // keeps it). Not there (`Missing`) is remembered for 10 minutes; after that it is asked
-  // again in the background while the page goes on without it (a node that was still
-  // connecting, or an upload that ended). Another failure rejects, for `#readBases`, and is
-  // asked again next time.
+  /**
+   * The first whole base (no nibble), in the config's order, that this node has: its reader
+   * and owner, `{reader, owner}`, or null. For reads that need every account of a base.
+   */
+  async wholeBase() {
+    for (const b of this.state1) {
+      if (b.nibble !== null) continue;
+      if (b === this.state1.at(-1) || (await this.#hasBase(b))) return { reader: b.reader, owner: b.owner };
+    }
+    return null;
+  }
+
+  // Whether this node has base `b`, as a promise that never rejects: its origin record read
+  // from the node, past the cache (`probeSource`), once. Not there (`Missing`) is remembered
+  // for 10 minutes; a probe that failed otherwise (a timeout, a gateway's 502) for a minute,
+  // the base left out meanwhile. Once that time is up the node is asked again in the
+  // background, and the page goes on without the base.
   #hasBase(b) {
     if (b.there === false) {
       if (b.notUntil <= this.now()) {
-        b.notUntil = this.now() + 600;
-        this.#askBase(b).catch(() => {});
+        b.notUntil = this.now() + 60;
+        this.#askBase(b);
       }
       return Promise.resolve(false);
     }
@@ -872,28 +892,31 @@ export class Chain {
 
   #askBase(b) {
     const background = b.there === false;
+    const probes = this.probeSource;
     const asked = (async () => {
+      const probe = new this.readers.State1(this.e2s, probes, { chainId: this.config.chain, owner: b.owner, nibble: b.nibble });
+      let there;
+      let wait = 0;
       try {
-        await (b.reader.origin ? b.reader.origin() : b.reader.base());
-        if (b.there === asked || b.there === false) b.there = asked;
-        return true;
+        await (probe.origin ? probe.origin() : probe.base());
+        there = true;
       } catch (e) {
-        if (e?.name !== 'Missing') {
-          // A background ask that failed: asked again by the next read.
-          if (background && b.there === false) b.there = null;
-          throw e;
-        }
-        if (b.there === asked || b.there === false) {
-          b.there = false;
-          b.notUntil = this.now() + 600;
-        }
-        return false;
+        there = false;
+        wait = e?.name === 'Missing' ? 600 : 60;
+      } finally {
+        probe.close?.();
       }
+      // An answer for a source no longer in use, or overtaken by a newer ask, is dropped.
+      if (probes === this.probeSource && (b.there === asked || (background && b.there === false))) {
+        if (there) b.there = Promise.resolve(true);
+        else {
+          b.there = false;
+          b.notUntil = this.now() + wait;
+        }
+      }
+      return there;
     })();
     if (!background) b.there = asked;
-    asked.catch(() => {
-      if (b.there === asked) b.there = null;
-    });
     return asked;
   }
 

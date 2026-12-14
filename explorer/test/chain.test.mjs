@@ -898,6 +898,7 @@ test('balance: a list of bases, the first the node has that holds the address', 
   let clock = 1000;
   r.State1 = class {
     constructor(e2s, src, { owner, nibble }) {
+      this.src = src;
       this.owner = owner;
       this.nibble = nibble;
       log.push(['state1', owner, nibble]);
@@ -905,7 +906,7 @@ test('balance: a list of bases, the first the node has that holds the address', 
     close() {}
     async origin() {
       log.push(['origin', this.owner]);
-      if (this.owner === addr(0x52) && whole !== 'there') throw Object.assign(new Error('not there'), { name: whole });
+      if (this.owner === addr(0x52) && (whole !== 'there' || this.src?.node === 'without')) throw Object.assign(new Error('not there'), { name: whole === 'there' ? 'Missing' : whole });
       return { block: 90, blockHash: hash(90) };
     }
     async base() { return { block: 90, blockHash: hash(90), cut: 'test' }; }
@@ -944,19 +945,19 @@ test('balance: a list of bases, the first the node has that holds the address', 
   assert.equal(origins(), 2, 'asked again');
   await new Promise((r) => setTimeout(r, 0));
   assert.equal((await c.balance(addr(3))).owner, addr(0x52));
-  // Another failure of a base before the last is not remembered: the read goes on to the
-  // next base, and the base is asked again next time.
+  // A probe that failed otherwise (a timeout, a gateway's 502): the base is left out for a
+  // minute, then asked again in the background.
   whole = 'Error';
   log.length = 0;
   c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => clock });
   assert.equal((await c.balance(addr(7))).owner, addr(0x51));
+  assert.deepEqual(await c.balance(addr(0xf)), { block: 90, blockHash: hash(90), outside: true, owner: addr(0x51) });
   whole = 'there';
+  assert.equal((await c.balance(addr(7))).owner, addr(0x51), 'not asked within the minute');
+  clock += 61;
+  assert.equal((await c.balance(addr(7))).owner, addr(0x51));
+  await new Promise((r) => setTimeout(r, 0));
   assert.equal((await c.balance(addr(7))).owner, addr(0x52), 'asked again');
-  // A failure of it for an address only it holds: that failure, never "outside".
-  whole = 'Error';
-  c.setSource({ n: 3 });
-  assert.equal((await c.balance(addr(0xf)).catch((e) => e)).message, 'not there');
-  whole = 'there';
   // Its origin there, a record of it not (an upload under way): the next base answers for
   // an address it holds, and the error stands for one it does not.
   missingAccount = true;
@@ -964,10 +965,19 @@ test('balance: a list of bases, the first the node has that holds the address', 
   assert.equal((await c.balance(addr(0xf)).catch((e) => e)).name, 'Missing');
   missingAccount = false;
   assert.equal((await c.balance(addr(7))).owner, addr(0x52), 'the base is read again');
-  // A record that does not verify is the publisher's: thrown, never handed on.
+  // A record that does not verify: handed on for an address the next base holds, thrown for
+  // one only this base holds.
   badAccount = true;
-  assert.equal((await c.balance(addr(7)).catch((e) => e)).name, 'VerifyError');
+  assert.equal((await c.balance(addr(7))).owner, addr(0x51));
+  assert.equal((await c.balance(addr(0xf)).catch((e) => e)).name, 'VerifyError');
   badAccount = false;
+  // The node is asked past the cache (`uncached`): a cache that holds the whole base's
+  // origin from another node does not answer for this one.
+  const behind = new Chain({ e2s, src: { node: 'with', uncached: { node: 'without' } }, config: cfg, trust: trust(), readers: r, now: () => clock });
+  assert.equal((await behind.balance(addr(7))).owner, addr(0x51));
+  assert.equal(await behind.wholeBase(), null);
+  // wholeBase: the first whole base the node has.
+  assert.equal((await c.wholeBase()).owner, addr(0x52));
   // A new source asks again, at once.
   const asked = origins();
   c.setSource({ n: 2 });
