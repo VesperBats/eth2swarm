@@ -36,6 +36,13 @@ export function tokenAddress(s) {
   return a.toLowerCase();
 }
 
+/**
+ * The most accounts, slots and code one token's three calls may read, over all their rounds:
+ * a proxied token reads about ten. A pasted address whose code reads more is refused rather
+ * than read through the page's request budget.
+ */
+export const READ_BUDGET = 64;
+
 /** Calldata of the three calls. */
 export const calls = {
   balanceOf: (holder) => '0x70a08231' + tokenAddress(holder).slice(2).padStart(64, '0'),
@@ -105,8 +112,17 @@ function hexBytes(s) {
  * fails with `Outside`.
  */
 export function stateReader(state, header) {
+  const make = (budget) => Object.assign(reader(state, header, budget), { withBudget: make });
+  return make({ left: Infinity });
+}
+
+function reader(state, header, budget) {
   const outside = (a) => Object.assign(new Error(`the state data this explorer reads does not hold ${a}`), { name: 'Outside' });
   return async (needs) => {
+    // A bound on what one token may cost the page: accounts, slots and code read, all rounds.
+    const n = needs.accounts.length + needs.slots.length + needs.code.length;
+    if (n > budget.left) throw Object.assign(new Error(`the call reads more state than a token balance may (${READ_BUDGET} items)`), { name: 'OverBudget' });
+    budget.left -= n;
     const bySlots = new Map();
     for (const { address, slot } of needs.slots) {
       if (!bySlots.has(address)) bySlots.set(address, []);
@@ -132,6 +148,8 @@ export function stateReader(state, header) {
       })),
     ]);
     return {
+      // What they were proved against: the module refuses them for a world at another root.
+      stateRoot: header.stateRoot,
       accounts: accounts.map((r, i) => ({ address: needs.accounts[i], account: r.account })),
       slots: slots.flat(),
       code: [...accounts, ...code].filter((r) => r.code?.length).map((r) => r.code),
@@ -151,9 +169,12 @@ export async function balances(world, read, holder, tokens) {
   const out = [];
   for (const t of tokens) {
     const address = tokenAddress(t.address);
+    // A budget per token (`READ_BUDGET`): `read` may be a `stateReader` or any function.
+    const budget = { left: READ_BUDGET };
+    const readOne = typeof read === 'function' && read.withBudget ? read.withBudget(budget) : read;
     try {
       const run = async (data) => {
-        const r = await world.call(address, data, read);
+        const r = await world.call(address, data, readOne);
         return r.status === 'done' ? r.output : null;
       };
       const balance = decodeUint((await run(calls.balanceOf(holder))) ?? '0x');

@@ -18,8 +18,9 @@
 # Usage: explorer/build.sh [out-dir]   (default target/explorer)
 # E2S_CONFIG=<file.json> puts that trust config into index.html in place of the shipped
 # one: a test build, such as explorer/configs/bee-factory.json (docs/explorer-app.md).
-# Needs the wasm modules built first (the EVM's is optional):
-#   cargo build --locked -p ethswarm-wasm -p ethswarm-evm --target wasm32-unknown-unknown --profile wasm
+# Needs the wasm modules built first, each by a build of its own (the EVM's is optional):
+#   cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
+#   cargo build --locked -p ethswarm-evm --target wasm32-unknown-unknown --profile wasm
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)

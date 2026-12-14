@@ -2,7 +2,8 @@
 // module over a state1 base, each account, slot and code proved by State1 from the store
 // the Rust tests write (crates/wasm/tests/state1-store.bin: its flat base holds a token the
 // EVM runs). Run after building both wasm modules:
-//   cargo build -p ethswarm-wasm -p ethswarm-evm --target wasm32-unknown-unknown --profile wasm
+//   cargo build -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
+//   cargo build -p ethswarm-evm --target wasm32-unknown-unknown --profile wasm
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -103,6 +104,18 @@ test('balanceOf run in the EVM over state proved from state1', async () => {
   assert.equal(asked[0].slots.length, 1);
   world.close();
   state.close();
+});
+
+test('a token whose calls read more than the budget is refused before the reads', async () => {
+  let reads = 0;
+  const state = { code: async () => { reads++; return { account: null }; }, storage: async () => { reads++; return { account: null }; } };
+  const read = stateReader(state, { stateRoot: '0x' + '11'.repeat(32) }).withBudget({ left: 2 });
+  const many = { accounts: ['0x' + '01'.repeat(20), '0x' + '02'.repeat(20), '0x' + '03'.repeat(20)], slots: [], code: [] };
+  await assert.rejects(read(many), (e) => e.name === 'OverBudget');
+  assert.equal(reads, 0);
+  const two = await read({ ...many, accounts: many.accounts.slice(0, 2) });
+  assert.equal(two.stateRoot, '0x' + '11'.repeat(32));
+  await assert.rejects(read({ ...many, accounts: many.accounts.slice(0, 1) }), (e) => e.name === 'OverBudget', 'the budget is spent');
 });
 
 test('a record the node does not have is a missing token, not a wrong balance', async () => {
