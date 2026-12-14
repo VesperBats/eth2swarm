@@ -1175,10 +1175,13 @@ async fn bzz(app: Shared, address: String, path: String) -> Result<Response, Api
     use crate::swarm::bzz::{self, Feed, WithChunk};
     let mut root = hex32(&address)?;
     let store = StoreSource(app.store.clone());
-    // A manifest that cannot be read is Bee's 404. A store error behind it is logged as a
-    // warning; anything else (a reference that is no manifest) is the client's, at debug.
+    // A manifest that cannot be read is Bee's 404. A store error or a chunk missing below a
+    // stored root (a copy that stopped halfway) is logged as a warning; anything else (a
+    // reference that is no manifest) is the client's, at debug.
     let fail = |e: anyhow::Error| {
-        if e.chain().any(|c| c.is::<std::io::Error>()) {
+        if e.chain()
+            .any(|c| c.is::<std::io::Error>() || c.to_string().contains(" not found"))
+        {
             tracing::warn!("bzz {address}/{path}: {e:#}");
         } else {
             tracing::debug!("bzz {address}/{path}: {e:#}");

@@ -460,6 +460,11 @@ pub fn wrapped(feed: &Feed, index: u64, wire: &[u8]) -> Result<Wrapped> {
         "feed update {index} is not signed by the feed's owner {}",
         feed.owner
     );
+    // A v1 update with an encrypted reference (8 + 64 bytes).
+    ensure!(
+        s.payload.len() != 72,
+        "feed update {index} names an encrypted reference, which is not supported"
+    );
     if s.payload.len() == 40 {
         return Ok(Wrapped {
             address: B256::from_slice(&s.payload[8..]),
