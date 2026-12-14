@@ -324,6 +324,12 @@ waits until the base is built.
   4,088 bytes.
 - Resumable in steps of at most 8 hours (long-jobs.md): progress kept by account key, every
   record a function of the state alone, so a rerun writes the same bytes.
+- Staged by `state1-storage-stage` (`storage.bin`) and `state1-code-stage`
+  (`code-records.bin`, `code-chunks.bin`) into the account base's staging directory, and
+  uploaded by `state1-upload-storage` once `state1-upload` has stored the base's origin: the
+  code's chunks, the code records, the storage records, each group saved in
+  `upload-storage.json`, then every object fetched back. They take the base's owner and
+  batch; the batch must take them all, which the command checks first.
 
 ### The follower
 
