@@ -91,6 +91,16 @@ pub fn trace_fields(trace: &Value) -> Result<BTreeMap<B256, Fields>> {
                 };
                 continue;
             };
+            if !pre.contains_key(a) && after.get("nonce").map(nonce).transpose()?.unwrap_or(0) >= 1
+            {
+                // Created by this transaction, so nothing before it counts: also not what an
+                // earlier transaction left for a contract Erigon kept in `post` although it
+                // self-destructed there ([`mark_vanished`]).
+                *f = Fields {
+                    wipe: true,
+                    ..Fields::default()
+                };
+            }
             if let Some(n) = after.get("nonce") {
                 f.nonce = Some(nonce(n)?);
             }
@@ -334,6 +344,22 @@ mod tests {
             Fields {
                 wipe: true,
                 balance: Some(U256::ZERO),
+                ..Fields::default()
+            }
+        );
+        // Created again by a later transaction, without value: nothing of the first is left.
+        let t = json!([
+            {"txHash": "0x01", "result": {"pre": {},
+                "post": {gone: {"codeHash": code, "nonce": 1, "balance": "0x5"}}}},
+            {"txHash": "0x02", "result": {"pre": {},
+                "post": {gone: {"codeHash": code, "nonce": 2}}}}
+        ]);
+        assert_eq!(
+            trace_fields(&t).unwrap()[&k],
+            Fields {
+                wipe: true,
+                nonce: Some(2),
+                code_hash: Some(code.parse().unwrap()),
                 ..Fields::default()
             }
         );
