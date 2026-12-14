@@ -18,7 +18,7 @@ const OPTIONAL = new Set(['wasm/tx1.mjs', 'wasm/addr1.mjs', 'wasm/state1.mjs']);
 // Where a site path comes from in the repository (build.sh).
 function origin(sitePath) {
   if (sitePath.startsWith('src/')) return `${repo}explorer/${sitePath}`;
-  if (sitePath === 'wasm/ethswarm_wasm.wasm') return null; // built by cargo
+  if (sitePath === 'wasm/ethswarm_wasm.wasm' || sitePath === 'wasm/ethswarm_evm.wasm') return null; // built by cargo
   if (sitePath.startsWith('wasm/')) return `${repo}crates/wasm/js/${sitePath.slice(5)}`;
   return `${repo}explorer/${sitePath}`;
 }
