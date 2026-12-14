@@ -232,9 +232,18 @@ pub async fn upload_storage(
         base.owner
     );
     // A finished upload is reported as such, whatever binary reads it now.
+    // (Of these same files, owner and batch: a restaging after it goes on to the checks,
+    // which refuse it.)
+    let now = FILES
+        .iter()
+        .map(|(f, _)| len(dir, f))
+        .collect::<Result<Vec<u64>>>()?;
     if let Ok(b) = std::fs::read(dir.join("upload-storage.json"))
         && let Ok(s) = serde_json::from_slice::<StorageUploadState>(&b)
         && s.done
+        && s.lens == now
+        && s.owner == signer.address()
+        && s.batch == batch
     {
         eprintln!(
             "state1 storage and code already uploaded: {} objects",
@@ -853,10 +862,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            upload_storage(&bee, &dir, signer, batch, 1, true)
+            upload_storage(&bee, &dir, signer.clone(), batch, 1, true)
                 .await
                 .unwrap(),
             s
+        );
+        // Files staged again after it are refused, not reported as uploaded.
+        st.rule = super::super::storage_stage::rule();
+        std::fs::write(
+            dir.join("storage-build.json"),
+            serde_json::to_vec(&st).unwrap(),
+        )
+        .unwrap();
+        write(&dir.join("code-records.bin"), &records(3, 0x10));
+        let e = upload_storage(&bee, &dir, signer, batch, 1, true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("not the lengths") || e.contains("staged again"),
+            "{e}"
         );
         assert_eq!((s.stored, s.checked), (5, 5));
         let (id, payload) = &records(3, 0x20)[2];
