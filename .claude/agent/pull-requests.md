@@ -129,8 +129,10 @@ that produced this note.
     say so in the PR. The merge queue runs the test on every queued PR,
     whatever it touches.
   - `claude-review` (below).
-  Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D
-  warnings` and `cargo test --locked` on the head of a PR you author (never
+  Run `cargo fmt --check`, `cargo clippy --locked --workspace --all-targets
+  -- -D warnings` and `cargo test --locked --workspace` on the head of a PR
+  you author (`--workspace` covers `crates/evm`, no default member; owner's
+  decision, 2026-12-14, PR 165) (never
   on a fork PR's tree) before opening it as well: CI is the gate, not a
   substitute for running them.
   `claude-review` itself needs the one-time setup in the header of
