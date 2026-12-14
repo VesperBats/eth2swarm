@@ -31,7 +31,11 @@ use futures::stream::{self, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+/// Set once a test's miss was taken.
+static MISSED: AtomicBool = AtomicBool::new(false);
 
 /// The staged files, in upload order, and whether each holds chunks (`address ‖ length ‖
 /// span ‖ data`) rather than records (`identifier ‖ length ‖ payload`).
@@ -93,6 +97,18 @@ fn check_stagings(dir: &Path, spec: &BaseSpec) -> Result<Vec<B256>> {
         dir.display()
     );
     ensure!(
+        st.rule == super::storage_stage::rule(),
+        "the storage in {} was staged under {}, this binary cuts by {}: stage it again from \
+         the start",
+        dir.display(),
+        if st.rule.is_empty() {
+            "an unrecorded rule"
+        } else {
+            &st.rule
+        },
+        super::storage_stage::rule()
+    );
+    ensure!(
         (st.chain, st.block) == (spec.chain, spec.block),
         "the storage in {} is staged for block {} of chain {}, the base is of block {} of \
          chain {}",
@@ -117,12 +133,15 @@ fn check_stagings(dir: &Path, spec: &BaseSpec) -> Result<Vec<B256>> {
     let cs = code.spec.as_ref().context("code-build.json has no spec")?;
     ensure!(
         (cs.chain, cs.block, cs.state_root) == (spec.chain, spec.block, spec.state_root),
-        "the code in {} is staged for block {} of chain {}, the base is of block {} of chain {}",
+        "the code in {} is staged for block {} of chain {} (state root {}), the base is of \
+         block {} of chain {} (state root {})",
         dir.display(),
         cs.block,
         cs.chain,
+        cs.state_root,
         spec.block,
-        spec.chain
+        spec.chain,
+        spec.state_root
     );
     ensure!(
         len(dir, "code-records.bin")? == code.out_records
@@ -151,6 +170,7 @@ pub async fn upload_storage(
     bee: &Bee,
     dir: &Path,
     signer: PrivateKeySigner,
+    batch: B256,
     concurrency: usize,
     allow_too_long: bool,
 ) -> Result<StorageUploadState> {
@@ -161,6 +181,9 @@ pub async fn upload_storage(
     );
     let _upload = lock(dir, "upload.lock", "another state1-upload")?;
     let _build = lock(dir, "build.lock", "a state1-build or a state1-select")?;
+    // No staging may rewrite its files while they are sent.
+    let _storage = lock(dir, "storage.lock", "a state1-storage-stage")?;
+    let _code = lock(dir, "code.lock", "a state1-code-stage")?;
     let spec = load_done(dir)?.spec;
     let base: UploadState = serde_json::from_slice(
         &std::fs::read(dir.join("upload.json"))
@@ -172,6 +195,13 @@ pub async fn upload_storage(
         "the account base in {} is not uploaded to its end (no origin): finish state1-upload \
          first",
         dir.display()
+    );
+    ensure!(
+        batch == base.batch,
+        "the account base in {} is stamped with batch {}; --batch {batch} would stamp its \
+         storage and code elsewhere",
+        dir.display(),
+        base.batch
     );
     let owner = signer.address();
     ensure!(
@@ -224,6 +254,8 @@ struct Stop {
     stored: Option<u64>,
     checked: Option<u64>,
     group: Option<usize>,
+    /// The first chunk checked acts as if Bee did not have it.
+    miss: bool,
 }
 
 /// Sends the three staged files in `dir` with `batch`, then fetches every object back;
@@ -346,8 +378,9 @@ async fn send(
             let sink = &sink;
             stream::iter(some)
                 .map(|(id, payload, _)| async move {
+                    let missed = stop.miss && chunk && !MISSED.swap(true, Ordering::Relaxed);
                     if chunk {
-                        chunk_back(bee, sink, id, payload).await
+                        chunk_back(bee, sink, id, payload, missed).await
                     } else {
                         fetch_back(bee, sink, id, payload).await
                     }
@@ -379,10 +412,16 @@ async fn send(
 
 /// Fetches chunk `address` back and checks it is the staged one; one Bee does not have is
 /// sent again and fetched once more.
-async fn chunk_back(bee: &Bee, sink: &Sink, address: B256, wire: Vec<u8>) -> Result<()> {
+async fn chunk_back(
+    bee: &Bee,
+    sink: &Sink,
+    address: B256,
+    wire: Vec<u8>,
+    missed: bool,
+) -> Result<()> {
     let raw = match bee.get_chunk_if_any(&address).await {
-        Ok(Some(raw)) => raw,
-        Ok(None) => {
+        Ok(Some(raw)) if !missed => raw,
+        Ok(_) => {
             eprintln!("state1 storage upload: chunk {address} not found, sending it again");
             sink.put(
                 Object::Chunk {
@@ -409,7 +448,8 @@ async fn chunk_back(bee: &Bee, sink: &Sink, address: B256, wire: Vec<u8>) -> Res
 /// three files, counted per bucket, on top of what the batch holds (the base's records
 /// among them). A resumed upload has stored some of them already, so it counts the larger
 /// of what the batch holds and the base's records together with these: exact on a batch
-/// that serves this base only, as `postage.md` asks.
+/// that serves this base only, as `postage.md` asks (on bee-factory's shared default batch,
+/// or a batch holding anything else, a resume may pass and the batch refuse a chunk later).
 async fn check_capacity(
     bee: &Bee,
     dir: &Path,
@@ -502,18 +542,24 @@ mod tests {
         let base = [dir.join("buckets.bin")];
         let signer = PrivateKeySigner::random();
         let owner = signer.address();
-        // Groups of one object: stopped after the third stored, then after the second
+        // Groups of one object: stopped after the third stored, then after the first
         // fetched back; each resume goes on from what upload-storage.json saved.
         let at = |stored, checked| Stop {
             stored,
             checked,
             group: Some(1),
+            miss: false,
         };
         let run = |stop| send(&bee, &dir, signer.clone(), batch, 2, &base, stop);
         let (first, second, last, none) = (
             at(Some(3), None),
-            at(None, Some(2)),
-            at(None, None),
+            at(None, Some(1)),
+            // The last resume checks from the second chunk on: it is taken as missing and
+            // sent again.
+            Stop {
+                miss: true,
+                ..at(None, None)
+            },
             Stop::default(),
         );
         assert!(run(&first).await.is_err());
@@ -523,6 +569,7 @@ mod tests {
         assert_eq!((saved.file, saved.stored, saved.checked), (1, 3, 0));
         assert!(run(&second).await.is_err());
         let s = run(&last).await.unwrap();
+        assert!(MISSED.load(Ordering::Relaxed));
         assert!(s.done);
         assert_eq!((s.stored, s.checked), (7, 7));
         for (address, wire) in &chunks {
@@ -553,7 +600,7 @@ mod tests {
         let storage = |block: u64, offset: u64, done: bool| {
             let st = StageState {
                 chain: 1,
-                rule: String::new(),
+                rule: super::super::storage_stage::rule(),
                 block,
                 offset,
                 counts: Default::default(),
@@ -592,6 +639,18 @@ mod tests {
         storage(7, 4, false);
         code(7, vec![]);
         err("not done");
+        // A storage.bin cut under another rule (here: none recorded).
+        let mut st: StageState =
+            serde_json::from_slice(&std::fs::read(dir.join("storage-build.json")).unwrap())
+                .unwrap();
+        st.rule = String::new();
+        st.done = true;
+        std::fs::write(
+            dir.join("storage-build.json"),
+            serde_json::to_vec(&st).unwrap(),
+        )
+        .unwrap();
+        err("an unrecorded rule");
         storage(8, 4, true);
         err("block 8");
         storage(7, 5, true);
@@ -610,7 +669,7 @@ mod tests {
     async fn a_directory_that_is_not_a_staging_directory_is_left_alone() {
         let dir = crate::wasp::tests::tempdir();
         let bee = Bee::new("http://127.0.0.1:1/".parse().unwrap()).unwrap();
-        let e = upload_storage(&bee, &dir, PrivateKeySigner::random(), 1, false)
+        let e = upload_storage(&bee, &dir, PrivateKeySigner::random(), B256::ZERO, 1, false)
             .await
             .unwrap_err();
         assert!(e.to_string().contains("not a staging directory"), "{e:#}");

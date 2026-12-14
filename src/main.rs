@@ -429,6 +429,9 @@ enum Command {
         /// Private key of the SOC owner: the account base's.
         #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
         key: PrivateKeySigner,
+        /// Postage batch ID: the account base's (its upload.json), named here as approved.
+        #[arg(long)]
+        batch: B256,
         /// Objects uploaded, and fetched back, in parallel.
         #[arg(long, default_value_t = 16)]
         concurrency: usize,
@@ -1373,6 +1376,7 @@ async fn main() -> Result<()> {
         Command::State1UploadStorage {
             dir,
             key,
+            batch,
             concurrency,
             allow_too_long,
         } => {
@@ -1380,6 +1384,7 @@ async fn main() -> Result<()> {
                 &bee,
                 &dir,
                 key,
+                batch,
                 concurrency,
                 allow_too_long,
             )
