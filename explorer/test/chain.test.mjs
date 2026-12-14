@@ -936,9 +936,13 @@ test('balance: a list of bases, the first the node has that holds the address', 
   await c.balance(addr(3));
   assert.equal(origins(), 1, 'a base not there is remembered');
   assert.equal(log.filter((x) => x[0] === 'account' && x[1] === addr(0x52)).length, 0);
-  // Asked again after 10 minutes (a node that was still connecting).
+  // Asked again after 10 minutes (a node that was still connecting), in the background: the
+  // page that asks goes on without it, the next one reads it.
   clock += 601;
   whole = 'there';
+  assert.equal((await c.balance(addr(3))).owner, addr(0x51));
+  assert.equal(origins(), 2, 'asked again');
+  await new Promise((r) => setTimeout(r, 0));
   assert.equal((await c.balance(addr(3))).owner, addr(0x52));
   // Another failure of a base before the last is not remembered: the read goes on to the
   // next base, and the base is asked again next time.
@@ -948,10 +952,22 @@ test('balance: a list of bases, the first the node has that holds the address', 
   assert.equal((await c.balance(addr(7))).owner, addr(0x51));
   whole = 'there';
   assert.equal((await c.balance(addr(7))).owner, addr(0x52), 'asked again');
-  // Its origin there, a record of it not (an upload under way): the next base answers.
+  // A failure of it for an address only it holds: that failure, never "outside".
+  whole = 'Error';
+  c.setSource({ n: 3 });
+  assert.equal((await c.balance(addr(0xf)).catch((e) => e)).message, 'not there');
+  whole = 'there';
+  // Its origin there, a record of it not (an upload under way): the next base answers, and
+  // the base is left out for 10 minutes.
   missingAccount = true;
   assert.equal((await c.balance(addr(7))).owner, addr(0x51));
   missingAccount = false;
+  const reads = log.filter((x) => x[0] === 'account' && x[1] === addr(0x52)).length;
+  assert.equal((await c.balance(addr(7))).owner, addr(0x51));
+  assert.equal(log.filter((x) => x[0] === 'account' && x[1] === addr(0x52)).length, reads, 'not tried within the 10 minutes');
+  clock += 601;
+  await c.balance(addr(7));
+  await new Promise((r) => setTimeout(r, 0));
   // A record that does not verify is the publisher's: thrown, never handed on.
   badAccount = true;
   assert.equal((await c.balance(addr(7)).catch((e) => e)).name, 'VerifyError');

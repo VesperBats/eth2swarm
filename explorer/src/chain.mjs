@@ -807,7 +807,7 @@ export class Chain {
    * proved absent; `head` true for a block above the newest finalized one), `{block,
    * outside: true}` for an address the base does not hold (a part, at S), or null when the
    * release names no state1. Each answer names the `owner` of the base it was read from
-   * (`#pickBase`).
+   * (`#readBases`).
    */
   async balance(address, retried = false) {
     const bases = this.state1;
@@ -831,10 +831,14 @@ export class Chain {
 
   // Reads the address from the first base, in the config's order, that holds its key and
   // that this node has; else from the last, which answers (`outside` for a key it does not
-  // hold, `Missing` for a base not there). A base before the last that fails in any way
-  // (its origin not there, a record of it not there yet, a node error) hands the read on to
-  // the next: the last base answers as a release with only that one would.
+  // hold, `Missing` for a base not there). A base before the last that fails hands the read
+  // on to the next, but for a wrong record or a wrong config (`VerifyError`, `NoParts`,
+  // `TypeError`), which are thrown. A record of it not there (an upload under way) is
+  // remembered like a base not there. If the last base then cannot answer for the address
+  // (`outside`) or fails, the first failure is thrown: an error to retry, never "not in the
+  // state data" for an address a base holds.
   async #readBases(bases, address) {
+    let failed = null;
     for (const b of bases.slice(0, -1)) {
       if (!b.reader.covers(address)) continue;
       try {
@@ -842,40 +846,55 @@ export class Chain {
         return await this.#balance(b, address);
       } catch (e) {
         if (e?.name === 'Replaced' || this.disposed) throw e;
-        // Wrong records are the publisher's, never handed on in silence.
-        if (e?.name === 'VerifyError') throw e;
-        continue;
+        if (['VerifyError', 'NoParts', 'TypeError'].includes(e?.name)) throw e;
+        if (e?.name === 'Missing') this.#notThere(b);
+        failed ??= e;
       }
     }
-    return this.#balance(bases.at(-1), address);
+    if (!failed) return this.#balance(bases.at(-1), address);
+    const r = await this.#balance(bases.at(-1), address).catch(() => null);
+    if (!r || r.outside) throw failed;
+    return r;
+  }
+
+  #notThere(b) {
+    b.there = false;
+    b.notUntil = this.now() + 600;
   }
 
   // Whether this node has base `b`: its origin record read once (the reader keeps it). Not
-  // there (`Missing`) is remembered for 10 minutes, then asked again (a node that was still
-  // connecting); another failure is thrown, and asked again next time.
+  // there (`Missing`) is remembered for 10 minutes; after that it is asked again in the
+  // background while the page goes on without it (a node that was still connecting, or an
+  // upload that ended). Another failure rejects, for `#readBases`, and is asked again next
+  // time.
   #hasBase(b) {
-    if (b.there === false && b.notUntil > this.now()) return Promise.resolve(false);
-    if (b.there === false) b.there = null;
-    if (!b.there) {
-      const asked = (async () => {
-        try {
-          await (b.reader.origin ? b.reader.origin() : b.reader.base());
-          return true;
-        } catch (e) {
-          if (e?.name !== 'Missing') throw e;
-          if (b.there === asked) {
-            b.there = false;
-            b.notUntil = this.now() + 600;
-          }
-          return false;
-        }
-      })();
-      b.there = asked;
-      asked.catch(() => {
-        if (b.there === asked) b.there = null;
-      });
+    if (b.there === false) {
+      if (b.notUntil <= this.now()) {
+        b.notUntil = this.now() + 600;
+        this.#askBase(b).catch(() => {});
+      }
+      return Promise.resolve(false);
     }
-    return b.there === false ? Promise.resolve(false) : b.there;
+    return b.there ?? this.#askBase(b);
+  }
+
+  #askBase(b) {
+    const asked = (async () => {
+      try {
+        await (b.reader.origin ? b.reader.origin() : b.reader.base());
+        if (b.there === asked || b.there === false) b.there = true;
+        return true;
+      } catch (e) {
+        if (e?.name !== 'Missing') throw e;
+        if (b.there === asked) this.#notThere(b);
+        return false;
+      }
+    })();
+    if (b.there !== false) b.there = asked;
+    asked.catch(() => {
+      if (b.there === asked) b.there = null;
+    });
+    return asked;
   }
 
   async #balance(b, address) {
@@ -930,10 +949,8 @@ export class Chain {
       }
     } catch (e) {
       // The head, a ready record or a header that cannot be read: the base, which never
-      // needed them, and no ready record asked for again within the minute. A replaced
-      // light client is handed on.
+      // needed them. A replaced light client is handed on.
       if (e?.name === 'Replaced' || this.disposed) throw e;
-      b.noVersionsUntil = this.now() + 60;
       return null;
     }
     try {
