@@ -385,13 +385,21 @@ async fn reads_writes_token_and_disk_floor() {
         .unwrap()
         .with_token(Some(" "))
         .unwrap();
-    assert!(cleared.upload_chunk(&batch, wire.clone()).await.is_err());
+    let e = format!(
+        "{:#}",
+        cleared
+            .upload_chunk(&batch, wire.clone())
+            .await
+            .unwrap_err()
+    );
+    assert!(e.contains("401"), "{e}");
     // On the purchase's own client too.
     let e = cleared.buy_batch(420_000_000, 17, "t").await.unwrap_err();
     assert!(
         e.downcast_ref::<crate::swarm::bee::Refused>().is_some(),
         "{e:#}"
     );
+    assert!(format!("{e:#}").contains("401"), "{e:#}");
     let wrong = open.clone().with_token(Some("nope")).unwrap();
     assert!(wrong.upload_chunk(&batch, wire.clone()).await.is_err());
     let writer = open.clone().with_token(Some("s3cret")).unwrap();
