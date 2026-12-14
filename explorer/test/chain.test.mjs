@@ -990,11 +990,14 @@ test('balance: a list of bases, the first the node has that holds the address', 
     if (swaps-- > 0) swapping.setSource({});
     return account0.call(this, a);
   };
-  swaps = 1;
-  assert.equal((await swapping.balance(addr(0xf))).account.balance, 2n, 'read again once');
-  swaps = 5;
-  assert.equal((await swapping.balance(addr(0xf))).account.balance, 2n, 'the fourth read stands');
-  r.State1.prototype.account = account0;
+  try {
+    swaps = 1;
+    assert.equal((await swapping.balance(addr(0xf))).account.balance, 2n, 'read again once');
+    swaps = 5;
+    assert.equal((await swapping.balance(addr(0xf)).catch((e) => e)).name, 'Swapped', 'no answer of an old source after three reads');
+  } finally {
+    r.State1.prototype.account = account0;
+  }
   // wholeBase: the first whole base the node has.
   assert.equal((await c.wholeBase()).owner, addr(0x52));
   // A new source asks again, at once.

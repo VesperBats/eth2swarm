@@ -830,6 +830,8 @@ export class Chain {
     }
     if (this.disposed) throw replaced();
     if (swapped()) return this.balance(address, retried + 1);
+    // Still another source after three reads: no answer of the old one is shown.
+    if (bases !== this.state1) throw Object.assign(new Error('the node changed during the read: try again'), { name: 'Swapped' });
     return r;
   }
 
@@ -840,7 +842,10 @@ export class Chain {
   // read on to the next (and says so in the console). When the
   // last base does not hold the address, that first failure is thrown: an error to retry,
   // never "not in the state data" for an address a base this node has holds, and a wrong
-  // record of a base is shown only for the addresses it alone holds.
+  // record of a base is shown only for the addresses it alone holds. A base whose probe
+  // failed once (`unsure`) counts as such a failure; one whose probe failed twice in a row
+  // counts as not there (`#askBase`), so a node that never answers for it does not turn
+  // every address outside the last base into an error.
   async #readBases(bases, address) {
     const gone = () => bases !== this.state1 || this.disposed;
     let failed = null;
@@ -883,8 +888,9 @@ export class Chain {
   // Whether this node has base `b`, as a promise that never rejects: its origin record read
   // from the node, past the cache (`probeSource`), once. Not there (`Missing`) is remembered
   // for 10 minutes; a probe that failed otherwise (a timeout, a gateway's 502) for a minute,
-  // the base left out meanwhile. Once that time is up the node is asked again in the
-  // background, and the page goes on without the base.
+  // the base left out meanwhile (unsure after the first such failure, not there after the
+  // second in a row). Once that time is up the node is asked again in the background, and
+  // the page goes on without the base.
   #hasBase(b) {
     if (b.there === false) {
       if (b.notUntil <= this.now()) {
