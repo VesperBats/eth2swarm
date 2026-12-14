@@ -24,6 +24,8 @@ async fn backoff(attempt: u32) {
 pub struct Bee {
     base: Url,
     http: reqwest::Client,
+    /// Sent with every request, by `http` and by the purchase's own client.
+    headers: reqwest::header::HeaderMap,
     retries: u32,
 }
 
@@ -142,25 +144,62 @@ pub(crate) fn big_number(v: &serde_json::Value, what: &str) -> Result<u128> {
     .with_context(|| format!("{what}: not a non-negative integer: {v}"))
 }
 
+/// The `Authorization: Bearer <token>` header.
+fn auth_headers(token: &str) -> Result<reqwest::header::HeaderMap> {
+    let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+        .context("the Bee token is not a valid header value")?;
+    value.set_sensitive(true);
+    Ok([(reqwest::header::AUTHORIZATION, value)]
+        .into_iter()
+        .collect())
+}
+
+fn http_client(headers: reqwest::header::HeaderMap) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        // Per read, not per request: a large body arriving slowly but steadily completes, and
+        // only a connection that stalls for this long fails (and is retried). It also bounds
+        // the wait for an upload's answer.
+        .read_timeout(Duration::from_secs(120))
+        .default_headers(headers)
+        .build()
+        .context("building HTTP client")
+}
+
 impl Bee {
     pub fn new(mut base: Url) -> Result<Self> {
         // `Url::join` replaces the last path segment unless the base ends with '/'.
         if !base.path().ends_with('/') {
             base.set_path(&format!("{}/", base.path()));
         }
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            // Per read, not per request: a large body arriving slowly but steadily
-            // completes, and only a connection that stalls for this long fails (and is
-            // retried). It also bounds the wait for an upload's answer.
-            .read_timeout(Duration::from_secs(120))
-            .build()
-            .context("building HTTP client")?;
         Ok(Self {
             base,
-            http,
+            http: http_client(Default::default())?,
+            headers: Default::default(),
             retries: RETRIES,
         })
+    }
+
+    /// Sends `Authorization: Bearer <token>` with every request: a Wasp node started with
+    /// `--write-token` takes uploads and purchases only with it (`docs/wasp.md`).
+    /// Surrounding whitespace is dropped, as Wasp does with its `--write-token`; a blank token
+    /// clears an earlier one, `None` leaves it as it is.
+    pub fn with_token(mut self, token: Option<&str>) -> Result<Self> {
+        match token.map(str::trim) {
+            Some("") => {
+                tracing::warn!(
+                    "the Bee token (--bee-token, ETH2SWARM_BEE_TOKEN) is blank: Bee requests carry none"
+                );
+                self.headers = Default::default();
+                self.http = http_client(Default::default())?;
+            }
+            Some(t) => {
+                self.headers = auth_headers(t)?;
+                self.http = http_client(self.headers.clone())?;
+            }
+            None => {}
+        }
+        Ok(self)
     }
 
     /// Number of attempts for reads (default 5). Interactive tools use 1 to fail fast.
@@ -346,6 +385,7 @@ impl Bee {
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(wait)
             .timeout(wait)
+            .default_headers(self.headers.clone())
             .build()
             .context("building HTTP client")?;
         let resp = http

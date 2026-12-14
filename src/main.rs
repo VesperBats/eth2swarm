@@ -20,6 +20,7 @@ mod stamps;
 mod state1;
 mod swarm;
 mod tx;
+mod wasp;
 
 use alloy::primitives::{Address, B256};
 use alloy::providers::{Provider, ProviderBuilder};
@@ -59,6 +60,17 @@ struct Cli {
         default_value = "http://localhost:1635"
     )]
     bee: Url,
+
+    /// A token sent as `Authorization: Bearer <token>` to the Bee API: what a Wasp node started
+    /// with `--write-token` asks of uploads (docs/wasp.md). It goes to whatever node --bee names.
+    /// A blank one is ignored with a warning.
+    #[arg(
+        long,
+        global = true,
+        env = "ETH2SWARM_BEE_TOKEN",
+        hide_env_values = true
+    )]
+    bee_token: Option<String>,
 
     #[command(subcommand)]
     command: Command,
@@ -990,6 +1002,11 @@ enum Command {
         #[command(flatten)]
         source: Source,
     },
+    /// Wasp: a fake Bee node for tests at scale. It serves the part of Bee's HTTP API that
+    /// these tools use (chunks, SOCs, bytes, postage batches, wallet and status), stores the
+    /// chunks in plain files that hold hundreds of millions of them, and simulates the batches
+    /// for free. Responses can be delayed or failed at random. See docs/wasp.md.
+    Wasp(wasp::Options),
     /// Local web UI to inspect SOCs, blocks, epochs, raw references and the address index on
     /// Swarm nodes, and a node's wallet, chequebook and postage batches (read only).
     Serve {
@@ -1044,7 +1061,7 @@ async fn main() -> Result<()> {
     if let Some(url) = &cli.receipts_rpc {
         addr::fetch::set_receipts_rpc(url.clone())?;
     }
-    let bee = Bee::new(cli.bee.clone())?;
+    let bee = Bee::new(cli.bee.clone())?.with_token(cli.bee_token.as_deref())?;
 
     match cli.command {
         Command::State1Dump {
@@ -2050,6 +2067,7 @@ async fn main() -> Result<()> {
                 headers.last().map_or(0, |h| h.number)
             );
         }
+        Command::Wasp(opts) => wasp::run(opts).await?,
         Command::Serve {
             listen,
             tailscale,
