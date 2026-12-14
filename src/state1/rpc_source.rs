@@ -108,16 +108,17 @@ pub fn trace_fields(trace: &Value) -> Result<BTreeMap<B256, Fields>> {
 }
 
 /// Takes the contracts in `vanished` (created in the block and gone at its end,
-/// [`super::storage_replay::block_changes`]) as deleted, whatever the trace's `post` gave
-/// them: Erigon keeps a contract created and self-destructed in one transaction there. A
-/// balance one of them was paid later in the block would be lost, and the block's root
-/// check would refuse it.
-pub fn mark_vanished(fields: &mut BTreeMap<B256, Fields>, vanished: &[Address]) {
-    for a in vanished {
+/// [`super::storage_replay::block_changes`]) as what is left of them at the block's end,
+/// whatever the trace's `post` gave them (Erigon keeps a contract created and
+/// self-destructed in one transaction there): no nonce, code or storage, and the balance
+/// read at the block's end, withdrawals included. A zero balance removes the account.
+pub fn mark_vanished(fields: &mut BTreeMap<B256, Fields>, vanished: &[(Address, U256)]) {
+    for (a, balance) in vanished {
         fields.insert(
             keccak256(a),
             Fields {
                 wipe: true,
+                balance: Some(*balance),
                 ..Fields::default()
             },
         );
@@ -254,15 +255,22 @@ impl Source for RpcSource {
 
     fn changes(&mut self, h: &Header) -> Result<Vec<(B256, Edit)>> {
         let (trace, headers, at, n) = (self.trace.clone(), self.headers.clone(), h.hash, h.number);
-        let (b, (t, storage, vanished)) = self.rt.block_on(async move {
+        let (b, (t, storage, _), vanished) = self.rt.block_on(async move {
             let b = call(&headers, "eth_getBlockByHash", json!([at, false])).await?;
             ensure!(hash(&b, "hash")? == at, "geth has no block {at}");
             let ts = num(&b, "timestamp")?;
             // By hash on Erigon too: a node on another fork fails here.
-            Ok::<_, anyhow::Error>((b, block_changes(&trace, n, at, ts).await?))
+            let changes = block_changes(&trace, n, at, ts).await?;
+            // What is left of each contract gone by the block's end: its balance there.
+            let mut vanished = vec![];
+            for a in &changes.2 {
+                let v = call(&trace, "eth_getBalance", json!([a, {"blockHash": at}])).await?;
+                let b: U256 = v.as_str().context("a balance")?.parse()?;
+                vanished.push((*a, b));
+            }
+            Ok::<_, anyhow::Error>((b, changes, vanished))
         })?;
         let mut fields = trace_fields(&t)?;
-        mark_vanished(&mut fields, &vanished);
         for (k, root) in self.storage_roots(h, &storage)? {
             fields.entry(k).or_default().storage_root = Some(root);
         }
@@ -272,6 +280,8 @@ impl Source for RpcSource {
             fields.entry(keccak256(a)).or_default().add +=
                 U256::from(gwei) * U256::from(1_000_000_000u64);
         }
+        // Last: the balances read at the block's end hold its withdrawals already.
+        mark_vanished(&mut fields, &vanished);
         Ok(fields
             .into_iter()
             .map(|(k, f)| (k, Edit::Fields(f)))
@@ -313,14 +323,19 @@ mod tests {
         let mut f = trace_fields(&t).unwrap();
         let k = keccak256(gone.parse::<Address>().unwrap());
         assert_eq!(f[&k].nonce, Some(1));
-        mark_vanished(&mut f, &[gone.parse().unwrap()]);
+        mark_vanished(&mut f, &[(gone.parse().unwrap(), U256::ZERO)]);
         assert_eq!(
             f[&k],
             Fields {
                 wipe: true,
+                balance: Some(U256::ZERO),
                 ..Fields::default()
             }
         );
+        // Paid later in the block: an account with that balance and nothing else.
+        mark_vanished(&mut f, &[(gone.parse().unwrap(), U256::from(9))]);
+        assert_eq!(f[&k].balance, Some(U256::from(9)));
+        assert!(f[&k].wipe && f[&k].nonce.is_none() && f[&k].code_hash.is_none());
     }
 
     #[test]
