@@ -25,6 +25,7 @@ use alloy::providers::DynProvider;
 use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::chain::ChainSpec;
 use ethswarm_verify::state1::account::EMPTY_CODE;
+use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
@@ -262,12 +263,16 @@ impl Source for RpcSource {
             // By hash on Erigon too: a node on another fork fails here.
             let changes = block_changes(&trace, n, at, ts).await?;
             // What is left of each contract gone by the block's end: its balance there.
-            let mut vanished = vec![];
-            for a in &changes.2 {
-                let v = call(&trace, "eth_getBalance", json!([a, {"blockHash": at}])).await?;
-                let b: U256 = v.as_str().context("a balance")?.parse()?;
-                vanished.push((*a, b));
-            }
+            let trace = &trace;
+            let vanished: Vec<(Address, U256)> = futures::stream::iter(changes.2.iter().copied())
+                .map(|a| async move {
+                    let v = call(trace, "eth_getBalance", json!([a, {"blockHash": at}])).await?;
+                    let b: U256 = v.as_str().context("a balance")?.parse()?;
+                    Ok::<_, anyhow::Error>((a, b))
+                })
+                .buffered(8)
+                .try_collect()
+                .await?;
             Ok::<_, anyhow::Error>((b, changes, vanished))
         })?;
         let mut fields = trace_fields(&t)?;

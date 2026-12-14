@@ -251,8 +251,9 @@ pub fn check_deleted(address: &str, pre: &Value) -> Result<()> {
 }
 
 /// A block's storage changes from its transactions' `prestateTracer` diffs, in order: an
-/// account in a diff's `pre` and not in its `post` was deleted ([`check_deleted`]); a slot
-/// in `pre` and not in `post` became zero.
+/// account in a diff's `pre` and not in its `post` was deleted ([`check_deleted`]), one in
+/// `post` with nonce 1 and not in `pre` was created with nothing before; a slot in `pre`
+/// and not in `post` became zero.
 pub fn trace_changes(trace: &Value) -> Result<Changes> {
     let mut out = Changes::new();
     for tx in trace.as_array().context("a block trace is not a list")? {
@@ -277,6 +278,13 @@ pub fn trace_changes(trace: &Value) -> Result<Changes> {
                 c.slots.clear();
                 continue;
             };
+            if !pre.contains_key(a) && nonce_of(&after["nonce"])? == 1 {
+                // Created by this transaction, so it held nothing before it: also not what
+                // an earlier transaction of the block left for a contract that Erigon kept
+                // in `post` although it self-destructed there (see [`block_changes`]).
+                c.wipe = true;
+                c.slots.clear();
+            }
             let before = pre.get(a).and_then(|p| p["storage"].as_object());
             let now = after["storage"].as_object();
             for (slot, v) in now.into_iter().flatten() {
@@ -294,32 +302,37 @@ pub fn trace_changes(trace: &Value) -> Result<Changes> {
     Ok(out)
 }
 
+/// A nonce as a diff gives it: none (0), a number, or a hex string (`"0x"`: 0).
+fn nonce_of(v: &Value) -> Result<u64> {
+    Ok(match v {
+        Value::Null => 0,
+        Value::Number(n) => n.as_u64().context("a nonce")?,
+        Value::String(s) => match s.trim_start_matches("0x") {
+            "" => 0,
+            h => u64::from_str_radix(h, 16).with_context(|| format!("a nonce: {s}"))?,
+        },
+        v => bail!("a nonce: {v}"),
+    })
+}
+
+/// Whether a diff's account has code.
+fn has_code(v: &Value) -> Result<bool> {
+    Ok(match &v["codeHash"] {
+        Value::Null => false,
+        h => {
+            let c = word(h)?;
+            c != B256::ZERO && c != ethswarm_verify::state1::account::EMPTY_CODE
+        }
+    })
+}
+
 /// The contracts a block's transactions created: an account that a diff's `post` gives a
-/// nonce of at least 1 and that was not in its `pre` (code is not required: a constructor
-/// that self-destructs leaves none), or was there with nonce 0 and no code, an address paid
-/// before its contract was deployed, when `post` gives it code or slots. That condition
-/// leaves out an account's first transaction (about 25 a block, nuc's Erigon, 2026-12-14),
-/// so a block asks about 4 of them (at most 7 in a sample of 20). Not found: a contract
-/// deployed at a paid address whose constructor self-destructs without writing a slot;
-/// the follower's root check refuses its block.
+/// nonce of at least 1 and that had none before (not in its `pre`, or there with nonce 0 and
+/// no code: an address paid before its contract was deployed). Code is not required: a
+/// constructor that self-destructs leaves none. This takes in every account's first
+/// transaction too (about 25 a block on nuc's Erigon, 2026-12-14): each costs one nonce
+/// read, made eight at a time, next to the block's trace of about 2 s.
 pub fn created_contracts(trace: &Value) -> Result<Vec<Address>> {
-    let nonce_of = |v: &Value| -> Result<u64> {
-        Ok(match v {
-            Value::Null => 0,
-            Value::Number(n) => n.as_u64().context("a nonce")?,
-            Value::String(s) => u64::from_str_radix(s.trim_start_matches("0x"), 16)?,
-            v => bail!("a nonce: {v}"),
-        })
-    };
-    let has_code = |v: &Value| -> Result<bool> {
-        Ok(match &v["codeHash"] {
-            Value::Null => false,
-            h => {
-                let c = word(h)?;
-                c != B256::ZERO && c != ethswarm_verify::state1::account::EMPTY_CODE
-            }
-        })
-    };
     let mut out = vec![];
     for tx in trace.as_array().context("a block trace is not a list")? {
         let r = &tx["result"];
@@ -333,12 +346,7 @@ pub fn created_contracts(trace: &Value) -> Result<Vec<Address>> {
             }
             let new = match pre.get(a) {
                 None => true,
-                Some(before) => {
-                    nonce_of(&before["nonce"])? == 0
-                        && !has_code(before)?
-                        && (has_code(after)?
-                            || after["storage"].as_object().is_some_and(|m| !m.is_empty()))
-                }
+                Some(before) => nonce_of(&before["nonce"])? == 0 && !has_code(before)?,
             };
             if new {
                 out.push(
@@ -651,7 +659,8 @@ pub fn check(store: &Store, dump: &Path, root: B256, wipe_absent: bool) -> Resul
     let mut ours: Vec<(B256, B256)> = vec![];
     let mut contracts = 0u64;
     let mut bad: Vec<String> = vec![];
-    let mut absent: Vec<B256> = vec![];
+    // Accounts to wipe, with what the dump has of them.
+    let mut absent: Vec<(B256, &str)> = vec![];
     let mut next_dump = || -> Result<Option<(B256, B256)>> {
         Ok(d.next_sized()
             .transpose()?
@@ -671,7 +680,7 @@ pub fn check(store: &Store, dump: &Path, root: B256, wipe_absent: bool) -> Resul
         }
         match *cur {
             Some((k, r)) if k == key && r == EMPTY_ROOT && root != EMPTY_ROOT && wipe_absent => {
-                absent.push(key);
+                absent.push((key, "in the dump without storage"));
                 *cur = next_dump()?;
             }
             Some((k, r)) if k == key => {
@@ -680,7 +689,7 @@ pub fn check(store: &Store, dump: &Path, root: B256, wipe_absent: bool) -> Resul
                 }
                 *cur = next_dump()?;
             }
-            _ if root != EMPTY_ROOT && wipe_absent => absent.push(key),
+            _ if root != EMPTY_ROOT && wipe_absent => absent.push((key, "not in the dump")),
             _ if root != EMPTY_ROOT && bad.len() < 20 => {
                 bad.push(format!("{key}: not in the dump, ours {root}"))
             }
@@ -718,11 +727,11 @@ pub fn check(store: &Store, dump: &Path, root: B256, wipe_absent: bool) -> Resul
             "{} accounts have storage and none in the dump (the first: {}): more than \
              --wipe-absent wipes ({WIPE_ABSENT_MAX}); refused",
             absent.len(),
-            absent[0]
+            absent[0].0
         );
         let changes: Changes = absent
             .iter()
-            .map(|k| {
+            .map(|(k, _)| {
                 (
                     *k,
                     super::storage::ContractChange {
@@ -733,15 +742,15 @@ pub fn check(store: &Store, dump: &Path, root: B256, wipe_absent: bool) -> Resul
             })
             .collect();
         let layer = store.view(&[]).apply(&changes)?;
-        for k in &absent {
+        for (k, _) in &absent {
             ensure!(
                 layer.roots.get(k) == Some(&EMPTY_ROOT),
                 "{k}: still has storage after its wipe"
             );
         }
         store.commit_block(&layer, number, hash)?;
-        for k in &absent {
-            eprintln!("{k}: not in the dump, its storage wiped");
+        for (k, what) in &absent {
+            eprintln!("{k}: {what}, its storage wiped");
         }
         contracts -= absent.len() as u64;
     }
@@ -824,14 +833,35 @@ mod tests {
         let created = created_contracts(&t).unwrap();
         let p = |a: &str| a.parse::<Address>().unwrap();
         let (gone, kept) = (p(gone), p(kept));
-        // Accounts that had no nonce before and have one now, with code or without; not an
-        // existing contract, an account's first transaction, nor new accounts only paid.
-        assert_eq!(created, vec![p(ctor), p(funded), gone, kept]);
+        // Accounts that had no nonce before and have one now, with code or without (and an
+        // account's first transaction); not an existing contract, nor new accounts only paid.
+        assert_eq!(created, vec![p(ctor), p(first), p(funded), gone, kept]);
         let mut c = trace_changes(&t).unwrap();
         assert!(c.contains_key(&keccak256(gone)));
         drop_vanished(&mut c, &[gone]);
         assert!(!c.contains_key(&keccak256(gone)));
         assert!(c.contains_key(&keccak256(kept)));
+    }
+
+    #[test]
+    fn a_contract_created_again_in_the_block_keeps_nothing_of_the_first() {
+        let zero = "0x0000000000000000000000000000000000000000000000000000000000000000";
+        let one = "0x0000000000000000000000000000000000000000000000000000000000000001";
+        let code = "0xe61c8bfa9fe203356df44cebf4bef5906f9131d54aaeaf64251a083a5fbc7af7";
+        let x = "0x1047f735bd66a19689e78a710a2fa5de4cadf0ef";
+        // Created and self-destructed by the first transaction (Erigon keeps it in post),
+        // created again at the same address by the second.
+        let t = json!([
+            {"txHash": "0x01", "result": {"pre": {},
+                "post": {x: {"codeHash": code, "nonce": 1, "storage": {zero: one}}}}},
+            {"txHash": "0x02", "result": {"pre": {},
+                "post": {x: {"codeHash": code, "nonce": 1, "storage": {one: one}}}}}
+        ]);
+        let c = &trace_changes(&t).unwrap()[&keccak256(x.parse::<Address>().unwrap())];
+        let s = |v: &str| keccak256(word(&json!(v)).unwrap());
+        assert!(c.wipe);
+        assert_eq!(c.slots.len(), 1);
+        assert_eq!(c.slots[&s(one)], Some(vec![1]));
     }
 
     #[tokio::test]
