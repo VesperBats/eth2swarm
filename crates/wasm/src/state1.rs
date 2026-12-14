@@ -4,11 +4,13 @@
 //! its payload, until the step is done. The module keeps the records a step was fed, so a
 //! handle lives until [`s1_drop`].
 //!
-//! Three kinds of step, one handle space: an open ([`s1_open`]: the origin, the head and the
+//! Five kinds of step, one handle space: an open ([`s1_open`]: the origin, the head and the
 //! crown, giving the base), a read ([`s1_read`]: one account, or its absence, proved
-//! against the state root of the base's block, from an open that is done) and a read at a
+//! against the state root of the base's block, from an open that is done), a read at a
 //! version ([`s1v_read`]: the same at any block from the base up, docs/state1-versions.md,
-//! *Reading an account at a version*). Numbers that can pass 2^53 (a nonce, a balance) are
+//! *Reading an account at a version*), and, from a read that is done, a slot read
+//! ([`s1s_read`]) and a code read ([`s1c_read`], the code's chunks checked with
+//! [`s1c_chunks`]) at the base's block (docs/state1-storage.md, *Reading*). Numbers that can pass 2^53 (a nonce, a balance) are
 //! written as `0x` hex strings.
 
 use std::cell::RefCell;
@@ -27,7 +29,7 @@ use ethswarm_verify::state1::versions::{self, Ready};
 use serde_json::{Value, json};
 
 use crate::blocks1::header_rlp;
-use crate::{finish, fixed, input, json_out};
+use crate::{finish, fixed, hex, input, json_out};
 
 enum Step {
     Open(OpenBase),
@@ -90,15 +92,6 @@ fn code_json(c: &Code) -> Value {
             "chunks": chunks.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
         }),
     }
-}
-
-fn hex(b: &[u8]) -> String {
-    let mut s = String::with_capacity(2 + 2 * b.len());
-    s.push_str("0x");
-    for x in b {
-        s.push_str(&format!("{x:02x}"));
-    }
-    s
 }
 
 fn base_json(b: &Base) -> Value {

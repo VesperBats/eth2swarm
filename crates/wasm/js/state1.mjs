@@ -1,6 +1,7 @@
 // state1 in the browser (docs/wasm-readers.md, *state1*): an account at the base's block, or
 // its absence, proved against the state root of that block's verified header; and, where a
-// follower publishes versions (docs/state1-versions.md), the same at any later block. The module
+// follower publishes versions (docs/state1-versions.md), the same at any later block. At the
+// base's block, also a contract's storage slots and its code (docs/state1-storage.md). The module
 // runs the reader of `ethswarm_verify::state1::step` and asks for one record at a time; this
 // file fetches each (a SOC of the dataset's owner, checked by the module) and fetches ahead
 // where the step API allows it (the crown's other two parts, the bucket beside the path).
@@ -23,6 +24,9 @@ export class NoParts extends TypeError {
     this.name = 'NoParts';
   }
 }
+
+/** The most slot reads of one `storage()` call under way at once. */
+const SLOT_STEPS = 8;
 
 /** Kinds of `state1_identifier`. */
 const KIND = { crown: 1, path: 2, bucket: 3 };
@@ -78,10 +82,11 @@ export class State1 {
   /**
    * Runs step `h` until it is done, fetching what it asks for. `ahead(id, get)` may start
    * fetches of records the step will ask for next. Steps that share `fetched` (identifier →
-   * the promise of its payload) fetch a record they all ask for once. A refusal throws `VerifyError`, with
+   * the promise of its payload) fetch a record they all ask for once; steps that share
+   * `stop` end at their next record once `stop.error` is set. A refusal throws `VerifyError`, with
    * `over` true when it ended the step.
    */
-  async #drive(h, ahead, fetched = new Map()) {
+  async #drive(h, ahead, fetched = new Map(), stop = null) {
     const get = (id) => {
       let p = fetched.get(id);
       if (!p) {
@@ -93,6 +98,8 @@ export class State1 {
       return p;
     };
     for (;;) {
+      // A step run beside others stops once one of them failed.
+      if (stop?.error) throw stop.error;
       const step = this.#json([], () => this.#x().s1_next(h));
       if (step.need === 'done') return step.done;
       ahead?.(step.id, get);
@@ -286,8 +293,9 @@ export class State1 {
    * *Reading*): `account()`'s answer, with `slots`, a `Map` from each slot asked for (`0x`
    * hex, 32 bytes, as given) to its value (`bigint`, `0n` when it holds none), each proved
    * against the account's storage root. An absent account, or one outside a part, has no
-   * `slots`: it holds no storage. The slots are read at once, each a step of its own,
-   * fetching a record they share once; the base is kept whatever they find. A
+   * `slots`: it holds no storage. The slots are read eight at a time, each a step of its
+   * own, fetching a record they share once; the first failure ends the rest, and the base
+   * is kept whatever they find. A
    * record that does not verify is a `VerifyError` (with `over` when a large contract's
    * records do not fit together: read again from another source), one not there `Missing`.
    */
@@ -299,16 +307,28 @@ export class State1 {
       // Every step is made in one call, while `read` is alive: all of them or none.
       const out = this.e2s._call([positions], (p, n) => this.#x().s1s_read(read, p, n));
       const hs = slots.map((_, i) => u32(out.slice(4 * i, 4 * i + 4)));
-      // One fetch per record the slots share: a small contract's companion, say.
+      // One fetch per record the slots share: a small contract's companion, say. At most
+      // SLOT_STEPS run at once, and the first failure stops the rest.
       const fetched = new Map();
-      const runs = hs.map((h) => this.#drive(h, null, fetched));
-      for (const r of runs) r.catch(() => {});
+      const stop = { error: null };
+      const values = new Array(hs.length);
+      let next = 0;
+      const worker = async () => {
+        while (next < hs.length && !stop.error) {
+          const i = next++;
+          try {
+            values[i] = await this.#drive(hs[i], null, fetched, stop);
+          } catch (e) {
+            stop.error ??= e;
+          }
+        }
+      };
       try {
-        const values = await Promise.all(runs);
+        // Every worker settles before a handle is dropped: a running step calls the module.
+        await Promise.all(Array.from({ length: Math.min(SLOT_STEPS, hs.length) }, worker));
+        if (stop.error) throw stop.error;
         return { slots: new Map(slots.map((s, i) => [s, BigInt(values[i])])) };
       } finally {
-        // Not while a step still runs: it calls the module with its handle.
-        await Promise.allSettled(runs);
         for (const h of hs) this.#drop(h);
       }
     });
