@@ -802,11 +802,11 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   };
   const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Nibble: 4 }, trust: trust(), readers: r });
   const b = await c.balance(addr(7));
-  assert.deepEqual(b, { block: 90, blockHash: hash(90), head: false, account: { nonce: 3n, balance: 10n ** 18n, contract: true } });
+  assert.deepEqual(b, { block: 90, blockHash: hash(90), head: false, account: { nonce: 3n, balance: 10n ** 18n, contract: true }, owner: addr(0x51) });
   assert.deepEqual(log.find((x) => x[0] === 'state1'), ['state1', addr(0x51), 4]);
   assert.deepEqual(log.find((x) => x[0] === 'header'), ['header', 90], 'S\'s header, read through blocks1');
   assert.equal((await c.balance(addr(0xe))).account, null, 'proved absent');
-  assert.deepEqual(await c.balance(addr(0xf)), { block: 90, blockHash: hash(90), outside: true });
+  assert.deepEqual(await c.balance(addr(0xf)), { block: 90, blockHash: hash(90), outside: true, owner: addr(0x51) });
   assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).balance(addr(7)), null, 'no state1 named');
   // A new source during the read: read again once, with the new reader.
   const before = log.filter((x) => x[0] === 'state1').length;
@@ -850,12 +850,12 @@ test('balance: at the newest block with a stored version, finalized or from the 
   let clock = 1000;
   const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) } }, trust: t, readers: r, now: () => clock });
   // Above the finalized block (100): its header from the head, walked down by parent hash.
-  assert.deepEqual(await c.balance(addr(7)), { block: 102, blockHash: hash(102), head: true, account: { nonce: 4n, balance: 5n, contract: false } });
+  assert.deepEqual(await c.balance(addr(7)), { block: 102, blockHash: hash(102), head: true, account: { nonce: 4n, balance: 5n, contract: false }, owner: addr(0x51) });
   assert.deepEqual(log.find((x) => x[0] === 'ready'), ['ready', 900], 'from the head\'s slot');
   assert.deepEqual(log.find((x) => x[0] === 'accountAt'), ['accountAt', addr(7), 102, 'tip']);
   // At or below the finalized block: its header from blocks1.
   ready = { ...ready, block: 99, blockHash: hash(99) };
-  assert.deepEqual(await c.balance(addr(7)), { block: 99, blockHash: hash(99), head: false, account: { nonce: 4n, balance: 5n, contract: false } });
+  assert.deepEqual(await c.balance(addr(7)), { block: 99, blockHash: hash(99), head: false, account: { nonce: 4n, balance: 5n, contract: false }, owner: addr(0x51) });
   assert.notEqual(log.filter((x) => x[0] === 'accountAt').at(-1)[3], 'tip', 'blocks1\'s header, not a tip');
   // A version not there, or no ready record: the base.
   ready = { ...ready, block: 101, blockHash: hash(101) };
@@ -885,6 +885,63 @@ test('balance: at the newest block with a stored version, finalized or from the 
   const part = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Nibble: 0 }, trust: t, readers: r });
   assert.equal((await part.balance(addr(7))).block, 90);
   assert.equal(partRead, false);
+});
+
+test('balance: a list of bases, the first the node has that holds the address', async () => {
+  const log = [];
+  const r = readers({ log });
+  // The whole base 0x52 is on the node when `whole` says so; the part 0x51 (nibble 0)
+  // holds the addresses below 0x8.
+  let whole = 'there';
+  r.State1 = class {
+    constructor(e2s, src, { owner, nibble }) {
+      this.owner = owner;
+      this.nibble = nibble;
+      log.push(['state1', owner, nibble]);
+    }
+    close() {}
+    async origin() {
+      log.push(['origin', this.owner]);
+      if (this.owner === addr(0x52) && whole !== 'there') throw Object.assign(new Error('not there'), { name: whole });
+      return { block: 90, blockHash: hash(90) };
+    }
+    async base() { return { block: 90, blockHash: hash(90), cut: 'test' }; }
+    covers(a) { return this.nibble === null || Number(BigInt(a)) < 8; }
+    async account(a) {
+      log.push(['account', this.owner, a]);
+      return { block: 90, blockHash: hash(90), account: { nonce: 1n, balance: 2n, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH } };
+    }
+  };
+  const sources = [{ owner: addr(0x52), nibble: null }, { owner: addr(0x51), nibble: 0 }];
+  const cfg = { ...config, owners: { ...config.owners, state1: addr(0x52) }, state1Sources: sources };
+  const origins = () => log.filter((x) => x[0] === 'origin' && x[1] === addr(0x52)).length;
+  // The node has the whole base: every address is read from it.
+  let c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r });
+  assert.equal(origins(), 1, 'asked at once');
+  assert.equal((await c.balance(addr(7))).owner, addr(0x52));
+  assert.equal((await c.balance(addr(0xf))).owner, addr(0x52));
+  // A node without it (mainnet Swarm): the part, for an address it holds; outside for the
+  // rest. The miss is asked once, at the start.
+  whole = 'Missing';
+  log.length = 0;
+  c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r });
+  const b = await c.balance(addr(7));
+  assert.deepEqual([b.owner, b.account.balance], [addr(0x51), 2n]);
+  assert.deepEqual(await c.balance(addr(0xf)), { block: 90, blockHash: hash(90), outside: true, owner: addr(0x51) });
+  await c.balance(addr(3));
+  assert.equal(origins(), 1, 'a base not there is remembered');
+  assert.equal(log.filter((x) => x[0] === 'account' && x[1] === addr(0x52)).length, 0);
+  // Another failure is not "not there": thrown, and asked again next time.
+  whole = 'Error';
+  log.length = 0;
+  c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r });
+  assert.equal((await c.balance(addr(7)).catch((e) => e)).message, 'not there');
+  whole = 'there';
+  assert.equal((await c.balance(addr(7))).owner, addr(0x52), 'asked again');
+  // A new source asks again, at once.
+  const asked = origins();
+  c.setSource({ n: 2 });
+  assert.equal(origins(), asked + 1);
 });
 
 test('an address row reads its block\'s receipts only when its roles need them', async () => {

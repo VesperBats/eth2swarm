@@ -94,9 +94,20 @@ test('config', () => {
   assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { lc1: '0x1' } })), /owner/);
   assert.deepEqual(c.segments.blocks1, []);
   const st = parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { state1: { owner: A, nibble: 3 } } }));
-  assert.deepEqual([st.owners.state1, st.state1Nibble], [A.toLowerCase(), 3]);
-  assert.equal(c.state1Nibble, null);
+  assert.deepEqual([st.owners.state1, st.state1Sources], [A.toLowerCase(), [{ owner: A.toLowerCase(), nibble: 3 }]]);
+  assert.deepEqual(c.state1Sources, []);
   assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { state1: { owner: A, nibble: 16 } } })), /nibble/);
+  // A list of bases, tried in order: a whole one, then a part.
+  const W = '0x' + 'c'.repeat(40);
+  const s1 = (state1) => JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { state1 } });
+  const two = parseConfig(s1([W, { owner: A, nibble: 0 }]));
+  assert.deepEqual(two.state1Sources, [{ owner: W, nibble: null }, { owner: A.toLowerCase(), nibble: 0 }]);
+  assert.equal(two.owners.state1, W, 'the first base\'s owner');
+  assert.deepEqual(parseConfig(s1(A)).state1Sources, [{ owner: A.toLowerCase(), nibble: null }]);
+  assert.throws(() => parseConfig(s1([])), /no base/);
+  assert.throws(() => parseConfig(s1([W, '0x1'])), /owner/);
+  assert.throws(() => parseConfig(s1([{ owner: W, nibble: -1 }])), /nibble/);
+  assert.throws(() => parseConfig(s1([A, A.toLowerCase()])), /twice/);
   // Segments: an ended dataset, then the live one (docs/explorer-live.md).
   const B = '0x' + 'b'.repeat(40);
   const cfg = (blocks1) => JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { blocks1, tx1: A } });

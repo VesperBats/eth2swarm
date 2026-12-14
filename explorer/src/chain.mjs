@@ -77,8 +77,17 @@ export class Chain {
     this.blocks1 = this.segs.blocks1.at(-1)?.reader ?? null;
     this.tx1 = this.segs.tx1.at(-1)?.reader ?? null;
     this.addr1 = this.segs.addr1.at(-1)?.reader ?? null;
-    this.state1?.close?.();
-    this.state1 = owners.state1 && this.readers.State1 ? new this.readers.State1(this.e2s, src, { chainId: chain, owner: owners.state1, nibble: this.config.state1Nibble ?? null }) : null;
+    this.#closeState1();
+    // state1's bases in the config's order (config.mjs, `state1Sources`). A config without
+    // them names at most one, `owners.state1` with `state1Nibble`.
+    const bases = this.config.state1Sources ?? (owners.state1 ? [{ owner: owners.state1, nibble: this.config.state1Nibble ?? null }] : []);
+    this.state1 = this.readers.State1
+      ? bases.map(({ owner, nibble }) => ({ owner, nibble, reader: new this.readers.State1(this.e2s, src, { chainId: chain, owner, nibble }), there: null, noVersionsUntil: 0 }))
+      : [];
+    // Whether this node has a base that is not the last is asked at once, off the page's
+    // path: a node that has none (mainnet Swarm, for a base only one node holds) then costs
+    // the address page no wait. The last base is read without asking.
+    for (const b of this.state1.slice(0, -1)) this.#hasBase(b).catch(() => {});
     this.headReader = owners.head && this.readers.head ? keepTips(new this.readers.Blocks1(this.e2s, src, { chainId: chain, owner: owners.head })) : null;
     this.#retire(this.head);
     this.head = null;
@@ -87,11 +96,15 @@ export class Chain {
     this.failed = null;
   }
 
+  #closeState1() {
+    for (const b of this.state1 ?? []) b.reader.close?.();
+  }
+
   /** Frees what this chain holds in the module (a new light client replaces it). */
   dispose() {
     this.disposed = true;
-    this.state1?.close?.();
-    this.state1 = null;
+    this.#closeState1();
+    this.state1 = [];
     this.#retireSegments();
     this.#retire(this.head);
     this.head = null;
@@ -794,18 +807,19 @@ export class Chain {
    * `{block, blockHash, account, head}` (`account` `{nonce, balance}` as bigints, or null:
    * proved absent; `head` true for a block above the newest finalized one), `{block,
    * outside: true}` for an address the base does not hold (a part, at S), or null when the
-   * release names no state1.
+   * release names no state1. Each answer names the `owner` of the base it was read from
+   * (`#pickBase`).
    */
   async balance(address, retried = false) {
-    const state = this.state1;
-    if (!state) return null;
+    const bases = this.state1;
+    if (!bases.length) return null;
     // A replaced chain hands the read on (the worker reads again on the new one); a new
     // source of this chain closed the reader meanwhile: read once more with its new one.
     const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
-    const swapped = () => !retried && state !== this.state1;
+    const swapped = () => !retried && bases !== this.state1;
     let r;
     try {
-      r = await this.#balance(state, address);
+      r = await this.#balance(await this.#pickBase(bases, address), address);
     } catch (e) {
       if (this.disposed) throw replaced();
       if (swapped()) return this.balance(address, true);
@@ -816,13 +830,44 @@ export class Chain {
     return r;
   }
 
-  async #balance(state, address) {
+  // The base an address is read from: the first, in the config's order, that holds its key
+  // and that this node has; else the last, which answers (`outside` for a key it does not
+  // hold, `Missing` for a base not there).
+  async #pickBase(bases, address) {
+    for (const b of bases.slice(0, -1)) {
+      if (!b.reader.covers(address)) continue;
+      if (await this.#hasBase(b)) return b;
+    }
+    return bases.at(-1);
+  }
+
+  // Whether this node has base `b`: its origin record read once per source (the reader
+  // keeps it). Not there (`Missing`) is remembered; another failure is thrown, and asked
+  // again next time.
+  #hasBase(b) {
+    b.there ??= (async () => {
+      try {
+        await (b.reader.origin ? b.reader.origin() : b.reader.base());
+        return true;
+      } catch (e) {
+        if (e?.name === 'Missing') return false;
+        throw e;
+      }
+    })();
+    const asked = b.there;
+    asked.catch(() => {
+      if (b.there === asked) b.there = null;
+    });
+    return asked;
+  }
+
+  async #balance(b, address) {
     // The base read starts beside the version read. A release whose state1 is a part, or
     // that had no ready record within the last minute, reads no version at all.
-    const base = this.#baseBalance(state, address);
+    const base = this.#baseBalance(b.reader, address);
     base.catch(() => {});
-    const v = await this.#versionBalance(state, address);
-    return v ?? base;
+    const v = await this.#versionBalance(b, address);
+    return { ...(v ?? (await base)), owner: b.owner };
   }
 
   async #baseBalance(state, address) {
@@ -840,12 +885,13 @@ export class Chain {
   // ready record within 8 slots of the head, a head, ready record or header that cannot be
   // read, or a version or record not there (the base is read then). A version's record
   // that does not verify is thrown, as for the base.
-  async #versionBalance(state, address) {
+  async #versionBalance(b, address) {
+    const state = b.reader;
     // A part of a base never has versions (a follower starts from a whole base), and a
     // release that had no ready record a minute ago is not asked again yet: no misses on
     // every page.
-    if (!this.headReader || typeof state.ready !== 'function' || this.config.state1Nibble != null) return null;
-    if (this.noVersionsUntil > this.now()) return null;
+    if (!this.headReader || typeof state.ready !== 'function' || b.nibble !== null) return null;
+    if (b.noVersionsUntil > this.now()) return null;
     let header, n, finalized;
     try {
       // The light client synced first (`#use`): the head is read only from a synced one.
@@ -854,7 +900,7 @@ export class Chain {
       if (!top || top.blockNumber === null) return null;
       const ready = await state.ready(top.signatureSlot);
       if (!ready) {
-        this.noVersionsUntil = this.now() + 60;
+        b.noVersionsUntil = this.now() + 60;
         return null;
       }
       n = Math.min(ready.block, top.blockNumber);

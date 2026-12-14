@@ -717,7 +717,8 @@ function listLine() {
   if (f.list?.batches?.length) {
     // The list picks the top-up targets: said when its key publishes none of this release's data.
     const owner = String(app.config.funding.proof.owner).toLowerCase();
-    const ours = Object.values(app.config.owners ?? {}).some((o) => typeof o === 'string' && o.toLowerCase() === owner);
+    const keys = [...Object.values(app.config.owners ?? {}), ...(app.config.state1Sources ?? []).map((b) => b.owner)];
+    const ours = keys.some((o) => typeof o === 'string' && o.toLowerCase() === owner);
     return h('p', { class: ours ? 'muted' : 'warn' }, h('strong', {}, 'Which batches: '),
       'the publisher\'s current list, from a record on Swarm signed with its key and renewed every hour, so a new or replaced batch shows without a new release. ',
       ours ? null : `That key (${owner}) publishes none of this release's data; this release trusts it for the list. `,
@@ -1263,7 +1264,9 @@ function balanceLine(address) {
     clear(el);
     el.className = '';
     if (!b) return el.remove();
-    const at = ['as of block ', blockLink(b.block)];
+    // A release with more than one state1 base says which key's base this was.
+    const by = (app.config.state1Sources?.length ?? 0) > 1 && b.owner ? [' from the state1 base of ', h('code', { title: b.owner }, short(b.owner, 4))] : [];
+    const at = ['as of block ', blockLink(b.block), ...by];
     if (b.outside) el.append('Balance: not in the state data this explorer reads, which holds one sixteenth of the accounts (', ...at, ').');
     else if (!b.account) el.append('No account: the state proves this address empty ', ...at, b.head ? ' (not final yet)' : '', ', verified.');
     else el.append('Balance: ', h('strong', {}, eth(b.account.balance)), `, nonce ${count(b.account.nonce)}`, b.account.contract ? ', a contract' : '', ', ', ...at, b.head ? ' (not final yet)' : '', ', verified.');

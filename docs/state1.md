@@ -422,7 +422,8 @@ base. Every record is the whole base's, so an account in the part is proved agai
 state root exactly as in the whole; an account outside it finds no path record, which a
 reader cannot tell from a record not yet stored. So the app names the part's nibble in its
 configuration (`owners.state1` as `{owner, nibble}`, PR 106) and shows no balance for an
-address outside it;
+address outside it (a list of bases can put a whole one first, read where a node has it:
+[explorer-app.md](explorer-app.md), *Balance*);
 `state-get` does not know of parts and waits out the missing record. The select reads the
 staged base once and writes the part under temporary names, `build.json` last; a stopped
 one is run again whole.
