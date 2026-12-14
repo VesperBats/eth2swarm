@@ -951,7 +951,7 @@ test('balance: a list of bases, the first the node has that holds the address', 
   log.length = 0;
   c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => clock });
   assert.equal((await c.balance(addr(7))).owner, addr(0x51));
-  assert.deepEqual(await c.balance(addr(0xf)), { block: 90, blockHash: hash(90), outside: true, owner: addr(0x51) });
+  assert.match((await c.balance(addr(0xf)).catch((e) => e)).message, /did not answer whether it has state1 base/, 'not known: never "outside"');
   whole = 'there';
   assert.equal((await c.balance(addr(7))).owner, addr(0x51), 'not asked within the minute');
   clock += 61;

@@ -1777,9 +1777,11 @@ const pages = {
       ], 'a Merkle path per bucket plus a daily on-chain commitment (one view for everyone), fraud proofs, zero-knowledge validity proofs (complete for every role but traces), or a second importer.'),
       ...part('State (state1)', 'an account, and an account\'s absence, against the block\'s state root.', [
         'Not current: the balance is as of one fixed block, named on the page, which does not follow the chain.',
-        (app.config.state1Sources?.length ?? 0) > 1
+        (app.config.state1Sources ?? []).some((b) => b.nibble === null) && (app.config.state1Sources ?? []).some((b) => b.nibble !== null)
           ? 'Coverage: every account at the base block on a node that holds the whole base; elsewhere the part, an address outside it said to be outside, not absent. Storage and contract code are not published yet.'
-          : 'Coverage: one sixteenth of the accounts at the base block; an address outside it is said to be outside, not absent. Storage and contract code are not published yet.',
+          : (app.config.state1Sources ?? []).length && app.config.state1Sources.every((b) => b.nibble === null)
+            ? 'Coverage: every account at the base block. Storage and contract code are not published yet.'
+            : 'Coverage: one sixteenth of the accounts at the base block; an address outside it is said to be outside, not absent. Storage and contract code are not published yet.',
       ]),
       ...part('Postage funding (settings)', 'the batches\' balances and the storage price, proven from Gnosis Chain (its light client and storage proofs, hourly).', [
         'Fill (how full a batch is): the publisher\'s Bee node\'s report, signed but not provable, since it is not on chain. Marked "reported, not proven".',

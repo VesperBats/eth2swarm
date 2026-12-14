@@ -812,7 +812,7 @@ export class Chain {
    * release names no state1. Each answer names the `owner` of the base it was read from
    * (`#readBases`).
    */
-  async balance(address, retried = false) {
+  async balance(address, retried = 0) {
     const bases = this.state1;
     if (!bases.length) return null;
     // A replaced chain hands the read on (the worker reads again on the new one); a new
@@ -824,7 +824,8 @@ export class Chain {
       r = await this.#readBases(bases, address);
     } catch (e) {
       if (this.disposed) throw replaced();
-      if (e?.name === 'Swapped' && retried) throw e;
+      if (e?.name === 'Swapped' && retried >= 3) throw e;
+      if (e?.name === 'Swapped') return this.balance(address, retried + 1);
       if (swapped()) return this.balance(address, true);
       throw e;
     }
@@ -836,7 +837,8 @@ export class Chain {
   // Reads the address from the first base, in the config's order, that holds its key and
   // that this node has (`#hasBase`); else from the last, which answers (`outside` for a key
   // it does not hold, `Missing` for a base not there). A base before the last whose read
-  // fails, a record that does not verify included, hands the read on to the next. When the
+  // fails, a record that does not verify or a wrong config (`NoParts`) included, hands the
+  // read on to the next (and says so in the console). When the
   // last base does not hold the address, that first failure is thrown: an error to retry,
   // never "not in the state data" for an address a base this node has holds, and a wrong
   // record of a base is shown only for the addresses it alone holds.
@@ -848,7 +850,11 @@ export class Chain {
       // A new source or light client meanwhile: `balance` reads again with its bases.
       if (gone()) throw Object.assign(new Error('the source was replaced'), { name: 'Swapped' });
       try {
-        if (!(await this.#hasBase(b))) continue;
+        if (!(await this.#hasBase(b))) {
+          // Not known, rather than not there: an answer of `outside` is no answer for it.
+          if (b.unsure) failed ??= Object.assign(new Error(`the node did not answer whether it has state1 base ${b.owner}: try again shortly`), { name: 'NodeError' });
+          continue;
+        }
         if (gone()) throw Object.assign(new Error('the source was replaced'), { name: 'Swapped' });
         return await this.#balance(b, address);
       } catch (e) {
@@ -867,9 +873,10 @@ export class Chain {
    * and owner, `{reader, owner}`, or null. For reads that need every account of a base.
    */
   async wholeBase() {
-    for (const b of this.state1) {
+    const bases = this.state1;
+    for (const b of bases) {
       if (b.nibble !== null) continue;
-      if (b === this.state1.at(-1) || (await this.#hasBase(b))) return { reader: b.reader, owner: b.owner };
+      if (b === bases.at(-1) || (await this.#hasBase(b))) return bases === this.state1 && !this.disposed ? { reader: b.reader, owner: b.owner } : null;
     }
     return null;
   }
@@ -908,6 +915,7 @@ export class Chain {
       }
       // An answer for a source no longer in use, or overtaken by a newer ask, is dropped.
       if (probes === this.probeSource && (b.there === asked || (background && b.there === false))) {
+        b.unsure = !there && wait === 60;
         if (there) b.there = Promise.resolve(true);
         else {
           b.there = false;
