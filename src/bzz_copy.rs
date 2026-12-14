@@ -21,12 +21,16 @@ use crate::swarm::soc::{self, SignedSoc};
 
 /// Files copied at most this large (the webapp's largest, its wasm, is a few MB).
 const MAX_FILE: u64 = 256 << 20;
+/// Attempts at a chunk the source may not have (a feed update, a parity): Bee answers
+/// `500 read chunk failed` both for a chunk that does not exist and for one it could not
+/// retrieve this time, so one answer is not enough to call it missing.
+const SOURCE_PROBES: u32 = 3;
 
 /// Reads a chunk from the target, else from the source, and then stores it on the target.
 #[derive(Clone)]
 struct Copying {
     from: Bee,
-    /// The source, asked once: for feed updates and parities, where missing is an answer.
+    /// The source, asked SOURCE_PROBES times: for feed updates and parities.
     from_probe: Bee,
     to: Bee,
     /// The target, asked once: a chunk it lacks is the common case, not worth retrying.
@@ -69,9 +73,18 @@ pub struct Report {
 }
 
 /// Copies the site at `reference` from `from` to `to`, stamping with `batch` on `to`.
+/// `to` must be Wasp: a Bee node answers `GET /chunks` for chunks it does not hold by
+/// fetching them from the network, so the copy would take them as present.
 pub async fn run(from: Bee, to: Bee, batch: B256, reference: B256) -> Result<Report> {
+    let health = to.get_value("health").await?;
+    let version = health["version"].as_str().unwrap_or_default();
+    anyhow::ensure!(
+        version.ends_with("-wasp"),
+        "{} reports version {version:?}, not Wasp's: bzz-copy copies to Wasp only",
+        to.base_url()
+    );
     let c = Copying {
-        from_probe: from.clone().with_retries(1),
+        from_probe: from.clone().with_retries(SOURCE_PROBES),
         from,
         to_probe: to.clone().with_retries(1),
         to,
@@ -125,7 +138,16 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
         }
         match c.from_probe.get_chunk_if_any(&p).await? {
             Some(w) => {
-                c.to.upload_chunk(&c.batch, w).await?;
+                anyhow::ensure!(
+                    w.len() >= 8
+                        && crate::swarm::bmt::cac_address(
+                            u64::from_le_bytes(w[..8].try_into().unwrap()),
+                            &w[8..]
+                        ) == p,
+                    "parity chunk {p} from the source does not hash to its address"
+                );
+                let got = c.to.upload_chunk(&c.batch, w).await?;
+                anyhow::ensure!(got == p, "the target stored parity chunk {p} as {got}");
                 c.copied.fetch_add(1, Ordering::Relaxed);
             }
             None => missing += 1,
@@ -149,12 +171,11 @@ async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, 
             }
             None => "the feed has no update on the source".to_owned(),
         })?;
+    let w = content(c, feed, newest, &wire).await?;
     if have == Some(newest) {
         tracing::info!("feed at update {newest} on both nodes");
-        let w = bzz::wrapped(feed, newest, &wire)?;
         return Ok((newest, w.address));
     }
-    let w = bzz::wrapped(feed, newest, &wire)?;
     let extra = w.chunk.clone().map(|ch| (w.address, Arc::new(ch)));
     *missing += copy_site(c, w.address, extra).await?;
     // Older updates first, so that the target never shows a newest update whose content or
@@ -178,8 +199,26 @@ async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, 
             signature: s.signature,
             payload: s.payload,
         };
-        c.to.upload_soc(&c.batch, &feed.owner, &signed).await?;
+        let got = c.to.upload_soc(&c.batch, &feed.owner, &signed).await?;
+        anyhow::ensure!(
+            got == feed.address(i),
+            "the target stored feed update {i} as {got}"
+        );
         c.copied.fetch_add(1, Ordering::Relaxed);
     }
     Ok((newest, w.address))
+}
+
+/// The reading of an update whose content exists: v1 if its reference is on either node,
+/// else v2 ([`bzz::wrapped`]).
+async fn content(c: &Copying, feed: &Feed, index: u64, wire: &[u8]) -> Result<bzz::Wrapped> {
+    for w in bzz::wrapped(feed, index, wire)? {
+        if w.chunk.is_some()
+            || c.to_probe.get_chunk_if_any(&w.address).await?.is_some()
+            || c.from_probe.get_chunk_if_any(&w.address).await?.is_some()
+        {
+            return Ok(w);
+        }
+    }
+    unreachable!("wrapped() ends with the v2 reading, which carries its chunk")
 }

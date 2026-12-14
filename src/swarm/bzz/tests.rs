@@ -313,9 +313,10 @@ async fn finds_the_newest_feed_update() {
         assert_eq!(i, newest);
         let got = wrapped(&feed, i, &w).unwrap();
         assert_eq!(
-            (got.address, got.version),
+            (got[0].address, got[0].version),
             (B256::repeat_byte(newest as u8), "v1")
         );
+        assert_eq!(got[1].version, "v2");
         assert_eq!(
             feed.latest(&mem, Some(newest / 2))
                 .await

@@ -408,7 +408,7 @@ impl Feed {
         src: &P,
         from: Option<u64>,
     ) -> Result<Option<(u64, Vec<u8>)>> {
-        let start = from.unwrap_or(0);
+        let start = from.unwrap_or(0).min(MAX_FEED_INDEX);
         let Some(mut best) = src.chunk_if_any(self.address(start)).await? else {
             return Ok(None);
         };
@@ -443,22 +443,26 @@ impl Feed {
 /// v2 update (the SOC wraps the content's root chunk itself), its wire form. A v1 update
 /// (payload `timestamp(8) ‖ reference(32)`, what bee-js's `uploadReference` writes) names
 /// only the reference.
+#[derive(Clone)]
 pub struct Wrapped {
     pub address: B256,
     pub chunk: Option<Vec<u8>>,
     pub version: &'static str,
 }
 
-/// The content a feed update (a SOC of `feed`, in wire form) points at.
-pub fn wrapped(feed: &Feed, index: u64, wire: &[u8]) -> Result<Wrapped> {
+/// The content a feed update (a SOC of `feed`, in wire form) may point at, in the order to
+/// try them: a payload of 40 bytes reads as v1 first, and as v2 (a wrapped chunk of 40 bytes)
+/// when the v1 reference is on no node; any other payload is v2.
+pub fn wrapped(feed: &Feed, index: u64, wire: &[u8]) -> Result<Vec<Wrapped>> {
     let s = soc::parse(wire)?;
     ensure!(
         s.signer == Some(feed.owner) && s.identifier == feed.identifier(index),
         "feed update {index} is not signed by the feed's owner {}",
         feed.owner
     );
+    let mut out = Vec::new();
     if s.payload.len() == 40 {
-        return Ok(Wrapped {
+        out.push(Wrapped {
             address: B256::from_slice(&s.payload[8..]),
             chunk: None,
             version: "v1",
@@ -466,11 +470,12 @@ pub fn wrapped(feed: &Feed, index: u64, wire: &[u8]) -> Result<Wrapped> {
     }
     let mut chunk = (s.span).to_le_bytes().to_vec();
     chunk.extend_from_slice(&s.payload);
-    Ok(Wrapped {
+    out.push(Wrapped {
         address: s.cac_address,
         chunk: Some(chunk),
         version: "v2",
-    })
+    });
+    Ok(out)
 }
 
 /// A source with one extra chunk in front of it (a v2 feed update's wrapped root chunk).

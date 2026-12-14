@@ -1175,8 +1175,10 @@ async fn bzz(app: Shared, address: String, path: String) -> Result<Response, Api
     use crate::swarm::bzz::{self, Feed, WithChunk};
     let mut root = hex32(&address)?;
     let store = StoreSource(app.store.clone());
+    // A manifest that cannot be read is Bee's 404; the cause is logged, since it may also be
+    // the store's (a shard that cannot be read).
     let fail = |e: anyhow::Error| {
-        tracing::debug!("bzz {address}/{path}: {e:#}");
+        tracing::warn!("bzz {address}/{path}: {e:#}");
         not_in_manifest()
     };
     if read(&app, root).await?.is_none() {
@@ -1192,7 +1194,14 @@ async fn bzz(app: Shared, address: String, path: String) -> Result<Response, Api
         let Some((index, wire)) = feed.latest(&store, None).await.map_err(fail)? else {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "feed not found"));
         };
-        let w = bzz::wrapped(&feed, index, &wire).map_err(fail)?;
+        let mut w = None;
+        for c in bzz::wrapped(&feed, index, &wire).map_err(fail)? {
+            if c.chunk.is_some() || read(&app, c.address).await?.is_some() {
+                w = Some(c);
+                break;
+            }
+        }
+        let w = w.expect("wrapped() ends with the v2 reading, which carries its chunk");
         root = w.address;
         src.extra = w.chunk.map(|c| (root, Arc::new(c)));
         meta = bzz::root_metadata(&src, root).await.map_err(fail)?;
@@ -1217,7 +1226,7 @@ async fn bzz(app: Shared, address: String, path: String) -> Result<Response, Api
             .await
             .map_err(fail)?
         {
-            found = Some((f, StatusCode::OK));
+            found = Some((f, c.clone(), StatusCode::OK));
             break;
         }
     }
@@ -1227,9 +1236,9 @@ async fn bzz(app: Shared, address: String, path: String) -> Result<Response, Api
             .await
             .map_err(fail)?
     {
-        found = Some((f, StatusCode::NOT_FOUND));
+        found = Some((f, doc.clone(), StatusCode::NOT_FOUND));
     }
-    let Some(((file, file_meta), code)) = found else {
+    let Some(((file, file_meta), served, code)) = found else {
         return Err(not_in_manifest());
     };
     let data = bzz::read_file(&src, file, app.max_body as u64)
@@ -1241,7 +1250,7 @@ async fn bzz(app: Shared, address: String, path: String) -> Result<Response, Api
     let filename = file_meta
         .get("Filename")
         .cloned()
-        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or_default().to_owned());
+        .unwrap_or_else(|| served.rsplit('/').next().unwrap_or_default().to_owned());
     let content_type = file_meta
         .get("Content-Type")
         .cloned()
