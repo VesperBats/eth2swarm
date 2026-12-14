@@ -1,0 +1,141 @@
+// The browser's EVM (crates/evm, docs/wasm-evm.md): `eth_call` run locally over state the
+// page proved, in a wasm module of its own that the page loads only when it runs a call.
+// The module answers a call, or names the accounts, slots and code it needs; `call()` asks
+// `read` for them, hands them in and runs the call again. It contacts no node and no RPC:
+// `read` decides where state comes from (state1, proved against the block's state root).
+
+import { load as loadModule, bytes, hex } from './e2s.mjs';
+
+export { hex };
+
+const u32 = (out) => new DataView(out.buffer).getUint32(0, true);
+const ZERO = '0x' + '00'.repeat(20);
+
+/** A call that the module could not run: not a revert, which is an answer. */
+export class EvmError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'EvmError';
+  }
+}
+
+/** Loads the EVM module from its bytes, a fetch Response, or a URL. */
+export async function load(source) {
+  return new Evm(await loadModule(source));
+}
+
+/**
+ * The module's block context from `header`, a verified header as blocks1.mjs gives it:
+ * its state root, number, parent hash, timestamp, base fee, beneficiary, mixHash
+ * (PREVRANDAO) and gas limit.
+ */
+export function context(header, chainId) {
+  for (const k of ['stateRoot', 'parentHash', 'beneficiary', 'mixHash']) {
+    if (typeof header?.[k] !== 'string') throw new TypeError(`a header without ${k}`);
+  }
+  return {
+    stateRoot: header.stateRoot,
+    number: header.number,
+    parentHash: header.parentHash,
+    timestamp: header.timestamp,
+    baseFee: header.baseFeePerGas ?? '0x0',
+    coinbase: header.beneficiary,
+    prevRandao: header.mixHash,
+    gasLimit: header.gasLimit,
+    chainId,
+  };
+}
+
+/** The module, and the worlds (one block's state each) made in it. */
+export class Evm {
+  constructor(e2s) {
+    this.e2s = e2s;
+  }
+
+  #x() {
+    return this.e2s.x;
+  }
+
+  /**
+   * A world at the block of `header` (a verified header, `context()`), on chain `chainId`:
+   * it holds what calls in it were handed, until `close()`.
+   */
+  world(header, chainId) {
+    const ctx = new TextEncoder().encode(JSON.stringify(context(header, chainId)));
+    return new World(this, u32(this.e2s._call([ctx], (p, n) => this.#x().evm_new(p, n))));
+  }
+}
+
+/** Accounts, slots and code that `read` returns, as the module takes them. */
+function items(state) {
+  const account = (a) =>
+    a && {
+      nonce: '0x' + BigInt(a.nonce).toString(16),
+      balance: '0x' + BigInt(a.balance).toString(16),
+      storageRoot: a.storageRoot,
+      codeHash: a.codeHash,
+    };
+  return {
+    accounts: (state.accounts ?? []).map(({ address, account: a }) => ({ address, account: account(a) })),
+    slots: (state.slots ?? []).map(({ address, slot, value }) => ({ address, slot, value: '0x' + BigInt(value).toString(16) })),
+    code: (state.code ?? []).map((c) => (typeof c === 'string' ? c : hex(c))),
+  };
+}
+
+export class World {
+  constructor(evm, h) {
+    this.evm = evm;
+    this.h = h;
+    this.known = new Set();
+  }
+
+  #x() {
+    return this.evm.e2s.x;
+  }
+
+  /** Hands in proved state (`read`'s answer, below). */
+  put(state) {
+    const it = items(state);
+    const json = new TextEncoder().encode(JSON.stringify(it));
+    this.evm.e2s._call([json], (p, n) => this.#x().evm_put(this.h, p, n));
+    for (const { address } of it.accounts) this.known.add(address.toLowerCase());
+  }
+
+  /**
+   * `eth_call` of `data` to `to`, from `from` (default the zero address), over this
+   * world's state: `{status: 'done' | 'reverted', output}` (`output` `0x` hex). When the
+   * module needs state it does not hold, `read(needs)` is asked for it and the call runs
+   * again, at most `rounds` times. `needs` is `{accounts, slots: [{address, slot}], code:
+   * [{hash, from}]}` (read code `hash` through any account in `from`); `read` resolves to
+   * `{accounts: [{address, account}], slots: [{address, slot, value}], code: [bytes or 0x
+   * hex]}`, `account` `{nonce, balance, storageRoot, codeHash}` or `null` (proved absent),
+   * every value proved at the world's block: the module checks only code against its hash.
+   * Throws `EvmError` for a call the module cannot run, or that needs more rounds.
+   */
+  async call(to, data, read, { from = ZERO, rounds = 16 } = {}) {
+    const input = new Uint8Array(40 + bytes(data).length);
+    input.set(bytes(from, 20), 0);
+    input.set(bytes(to, 20), 20);
+    input.set(bytes(data), 40);
+    // The caller, the target and the coinbase are read by every call: ask for them at once.
+    const first = [from, to].map((a) => a.toLowerCase()).filter((a) => !this.known.has(a));
+    if (first.length) this.put(await read({ accounts: [...new Set(first)], slots: [], code: [] }));
+    for (let round = 0; round < rounds; round++) {
+      let out;
+      try {
+        out = this.evm.e2s._json(this.evm.e2s._call([input], (p, n) => this.#x().evm_call(this.h, p, n)));
+      } catch (e) {
+        if (e.name === 'VerifyError') throw new EvmError(e.message);
+        throw e;
+      }
+      if (out.status !== 'needs') return out;
+      this.put(await read({ accounts: out.accounts, slots: out.slots, code: out.code }));
+    }
+    throw new EvmError(`no answer in ${rounds} rounds`);
+  }
+
+  /** Drops the world from the module. */
+  close() {
+    if (!this.evm.e2s.trapped) this.evm.e2s._call([], () => this.#x().evm_drop(this.h));
+  }
+}

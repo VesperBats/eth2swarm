@@ -1,0 +1,26 @@
+[package]
+name = "ethswarm-evm"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "The browser's EVM: Myotis's myotis-evm over state the page proved from state1, as a wasm module of its own (docs/wasm-evm.md)"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1.0.104"
+# Myotis's EVM (revm behind a SnapStateOracle), pinned by commit like the light-client
+# verifier ethswarm-verify takes from the same repository.
+myotis-evm = { git = "https://github.com/VesperBats/myotis", rev = "0e02436a7e288f154007136aae3d6f0d454da394" }
+# Its trie constants and keccak256, from the same commit.
+myotis-core = { git = "https://github.com/VesperBats/myotis", rev = "0e02436a7e288f154007136aae3d6f0d454da394" }
+serde_json = "1.0.154"
+
+# k256's rand_core asks getrandom 0.2 for entropy, which has no source on
+# wasm32-unknown-unknown without JavaScript. The module needs none (a view call signs
+# nothing): `custom` with a source that always refuses (src/lib.rs), so the module still
+# imports nothing.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.2", features = ["custom"] }

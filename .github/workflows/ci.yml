@@ -102,20 +102,22 @@ jobs:
           clang --version | head -1
           node --version
 
+      # The verifier, and the EVM (crates/evm, docs/wasm-evm.md), a module of its own.
       - name: Build
-        run: cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
+        run: cargo build --locked -p ethswarm-wasm -p ethswarm-evm --target wasm32-unknown-unknown --profile wasm
 
       - name: Size and imports
         run: |
           set -euo pipefail
-          wasm=target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm
-          echo "raw $(stat -c %s "$wasm") bytes, gzip -9 $(gzip -9c "$wasm" | wc -c) bytes"
-          # A module that imports from JavaScript would need glue the app does not ship.
-          node -e '
-            const m = new WebAssembly.Module(require("fs").readFileSync(process.argv[1]));
-            const i = WebAssembly.Module.imports(m);
-            if (i.length) { console.error("::error::the module imports", JSON.stringify(i)); process.exit(1); }
-          ' "$wasm"
+          for wasm in target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm target/wasm32-unknown-unknown/wasm/ethswarm_evm.wasm; do
+            echo "$(basename "$wasm"): raw $(stat -c %s "$wasm") bytes, gzip -9 $(gzip -9c "$wasm" | wc -c) bytes"
+            # A module that imports from JavaScript would need glue the app does not ship.
+            node -e '
+              const m = new WebAssembly.Module(require("fs").readFileSync(process.argv[1]));
+              const i = WebAssembly.Module.imports(m);
+              if (i.length) { console.error("::error::the module imports", JSON.stringify(i)); process.exit(1); }
+            ' "$wasm"
+          done
 
       # As in the Rust tests: a run that passed no test fails. TAP, whatever Node's
       # default reporter: the count is read from its "# pass N" line. The explorer's
