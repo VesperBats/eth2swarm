@@ -10,10 +10,10 @@
 //!   EIP-7251 at its end), read at the block's end with `eth_getStorageAt`; each block
 //!   committed with its number;
 //! - `check`: every account's storage root against a dump of the target block (geth's, of
-//!   its own state), so nothing the replay derived is trusted unchecked; with
-//!   `--wipe-absent` it also wipes the storage of at most 16 accounts the dump does not have
-//!   (or has bare), when they are the only difference, and it refuses a dump of another
-//!   block than the database's.
+//!   its own state), so nothing the replay derived is trusted unchecked. It refuses a dump
+//!   of another block than the database's. With `--wipe-absent` it also wipes the storage
+//!   of at most 16 accounts the dump does not have (or has bare), when they are the only
+//!   difference.
 //!
 //! A contract created and self-destructed in one transaction stays in Erigon's diff `post`;
 //! each account a block gives its first nonce is therefore asked for its nonce at the
@@ -275,10 +275,14 @@ pub fn trace_changes(trace: &Value) -> Result<Changes> {
             if is_new(pre, a, after)? {
                 // Created by this transaction, so it held nothing before it: not what an
                 // earlier transaction of the block left for a contract that Erigon kept in
-                // `post` although it self-destructed there (see [`block_changes`]). Its
-                // slots are cleared, without a wipe: the database holds none for it, and an
-                // account's first transaction (about 25 a block) adds no change this way.
+                // `post` although it self-destructed there (see [`block_changes`]). A
+                // contract (code or slots) is also wiped, for a database the replay before
+                // PR 162 built, which may hold such a contract's slots; an account's first
+                // transaction (about 25 a block) only has its slots cleared, adding no change.
                 c.slots.clear();
+                if has_code(after)? || after["storage"].as_object().is_some_and(|m| !m.is_empty()) {
+                    c.wipe = true;
+                }
             }
             let before = pre.get(a).and_then(|p| p["storage"].as_object());
             let now = after["storage"].as_object();
@@ -474,7 +478,12 @@ pub async fn block_changes(
                 json!([a, {"blockHash": hash}]),
             )
             .await?;
-            ensure!(n.is_string(), "a nonce: {n}");
+            // A nonce of 0 drops the contract: an empty answer is refused, not read as 0.
+            ensure!(
+                n.as_str()
+                    .is_some_and(|s| s.len() > 2 && s.starts_with("0x")),
+                "a nonce: {n}"
+            );
             nonce_of(&n)
         })
         .buffered(8)
@@ -883,8 +892,8 @@ mod tests {
         let s = |v: &str| keccak256(word(&json!(v)).unwrap());
         for t in [t, paid] {
             let c = &trace_changes(&t).unwrap()[&keccak256(x.parse::<Address>().unwrap())];
-            // Cleared, not wiped: the database holds nothing for it.
-            assert!(!c.wipe);
+            // A contract: wiped too (a database the old replay built may hold its slots).
+            assert!(c.wipe);
             assert_eq!(c.slots.len(), 1);
             assert_eq!(c.slots[&s(one)], Some(vec![1]));
         }

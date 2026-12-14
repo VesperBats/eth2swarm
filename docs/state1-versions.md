@@ -209,8 +209,8 @@ resumes from its work directory.
 - **The storage at the base** (`ethswarm state1-storage`): Erigon's storage dump of block
   26,476,544 loaded, every block after it replayed to the base block 26,573,507 from the
   traces as above, then every storage root compared with the base's own account dump
-  (geth's), which must be of the database's block. Each step resumes from what the
-  database records, a run stops after at most 8 hours. `--wipe-absent` repairs a database
+  (geth's); a dump of another block is refused. Each step resumes from what the database
+  records, a run stops after at most 8 hours. `--wipe-absent` repairs a database
   the replay before PR 162 built: in the check it wipes the storage of at most 16 accounts
   the dump does not have, or has bare (no nonce, no code, no storage), when they are the
   only difference (the base's database, 2026-12-14: the four contracts of blocks

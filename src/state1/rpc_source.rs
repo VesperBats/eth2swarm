@@ -339,7 +339,8 @@ mod tests {
             gone: {"codeHash": code, "nonce": 1, "balance": "0x5", "storage": {zero: code}},
             kept: {"codeHash": code, "nonce": 1}}}}]);
         // Erigon: the trace, each new account's nonce at the end (address order), the
-        // system calls' eleven slots, then the vanished contract's balance there.
+        // system calls' eleven slots, then the vanished contract's balance there. The mock
+        // answers in the order requests are sent, and `buffered` sends them in order.
         let mut answers = vec![trace, json!("0x0"), json!("0x1")];
         answers.extend(std::iter::repeat_n(json!(zero), 11));
         answers.push(json!("0x9"));

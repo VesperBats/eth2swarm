@@ -1198,17 +1198,18 @@ async fn main() -> Result<()> {
             // database) is part of the step's 8 hours.
             let start = std::time::Instant::now();
             let left = |start: std::time::Instant| hours - start.elapsed().as_secs_f64() / 3600.0;
-            // --wipe-absent acts in the check only: a run that ends before it says so.
-            let not_applied = || {
+            // --wipe-absent acts in the check only: a run that does not reach it says so.
+            let not_applied = |why: &str| {
                 if wipe_absent {
-                    println!("--wipe-absent: not applied, this run ends before the check");
+                    println!("--wipe-absent: not applied, {why}");
                 }
             };
+            let before = "this run ends before the check";
             let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
             // Only after a repair: it saves the allocator state, so the next open is quick
             // and the next step makes progress.
             if store.repaired() && left(start) <= 0.0 {
-                not_applied();
+                not_applied(before);
                 println!("stopped after the database repair; run again to go on");
                 return Ok(());
             }
@@ -1219,7 +1220,7 @@ async fn main() -> Result<()> {
                 (state.block, state.block_hash),
                 left(start),
             )? {
-                not_applied();
+                not_applied(before);
                 println!("stopped loading the storage dump; run again to go on");
                 return Ok(());
             }
@@ -1230,7 +1231,7 @@ async fn main() -> Result<()> {
             );
             let erigon = provider.clone().erased();
             if !state1::storage_replay::replay(&store, erigon, to, left(start)).await? {
-                not_applied();
+                not_applied(before);
                 println!(
                     "stopped the replay at block {}; run again to go on",
                     store.block()?.unwrap_or(0)
@@ -1244,7 +1245,7 @@ async fn main() -> Result<()> {
                 store.block()?
             );
             if store.meta("checked")? == Some(to) {
-                not_applied();
+                not_applied("the storage is checked already");
                 println!(
                     "the storage of block {to} in {} is checked already",
                     db.display()
@@ -1254,7 +1255,7 @@ async fn main() -> Result<()> {
             // The check is one pass over every root and the dump: about an hour; it is
             // left to the next run when less is left of this one.
             if left(start) < 1.5f64.min(hours) {
-                not_applied();
+                not_applied(before);
                 println!("stopped before the root check; run again to go on");
                 return Ok(());
             }
