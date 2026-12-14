@@ -450,19 +450,18 @@ pub struct Wrapped {
     pub version: &'static str,
 }
 
-/// The content a feed update (a SOC of `feed`, in wire form) may point at, in the order to
-/// try them: a payload of 40 bytes reads as v1 first, and as v2 (a wrapped chunk of 40 bytes)
-/// when the v1 reference is on no node; any other payload is v2.
-pub fn wrapped(feed: &Feed, index: u64, wire: &[u8]) -> Result<Vec<Wrapped>> {
+/// The content a feed update (a SOC of `feed`, in wire form) points at. A payload of 40 bytes
+/// is v1: read as v2 it would wrap a chunk of 40 bytes, which can be neither a manifest node
+/// (64 bytes at least) nor an intermediate chunk (a multiple of 32), so no `/bzz` content.
+pub fn wrapped(feed: &Feed, index: u64, wire: &[u8]) -> Result<Wrapped> {
     let s = soc::parse(wire)?;
     ensure!(
         s.signer == Some(feed.owner) && s.identifier == feed.identifier(index),
         "feed update {index} is not signed by the feed's owner {}",
         feed.owner
     );
-    let mut out = Vec::new();
     if s.payload.len() == 40 {
-        out.push(Wrapped {
+        return Ok(Wrapped {
             address: B256::from_slice(&s.payload[8..]),
             chunk: None,
             version: "v1",
@@ -470,12 +469,11 @@ pub fn wrapped(feed: &Feed, index: u64, wire: &[u8]) -> Result<Vec<Wrapped>> {
     }
     let mut chunk = (s.span).to_le_bytes().to_vec();
     chunk.extend_from_slice(&s.payload);
-    out.push(Wrapped {
+    Ok(Wrapped {
         address: s.cac_address,
         chunk: Some(chunk),
         version: "v2",
-    });
-    Ok(out)
+    })
 }
 
 /// A source with one extra chunk in front of it (a v2 feed update's wrapped root chunk).

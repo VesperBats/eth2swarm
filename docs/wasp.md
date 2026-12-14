@@ -91,15 +91,17 @@ store (Wasp takes no `/bzz` uploads; `bzz-copy` below fills it):
   the last before the first missing index, found by doubling and halving (some 2·log₂ n
   lookups): updates are taken to have no gaps. A v1 update (`timestamp ‖ reference`, what
   bee-js's `uploadReference` writes) and a v2 one (the content's root chunk itself) are both
-  read; the owner's signature is checked.
+  read (a 40-byte payload is v1: a 40-byte chunk can be no manifest); the owner's signature is
+  checked.
 
 `ethswarm --bee <wasp> bzz-copy --from <bee> --batch <wasp batch> <reference>` copies a site
 chunk by chunk from a Bee node, so that Wasp serves it under the same reference: the manifest,
 its files and their parities (those the source has), and for a feed manifest every update up
 to the newest and the newest update's content (an older update's content is not copied). It
 reads from Wasp whatever Wasp has, and copies a feed's updates after their content, so that a
-feed whose newest update Wasp has costs the source one lookup (the next index), some 2 s on a
-Bee node, where it misses. Every run resumes the last. The explorer's webapp feed
+feed whose newest update Wasp has costs the source one lookup (the next index). Bee answers a
+missing chunk after some 2 s, with a `500` it also gives for a chunk it failed to retrieve, so a
+miss is asked three times: some 8 s a run. Every run resumes the last. The explorer's webapp feed
 (`docs/mainnet-run.md`) took 12 s and 454 chunks from the nuc's Bee on 2026-12-14, and its
 32 files were then byte for byte those Bee serves.
 

@@ -1175,10 +1175,14 @@ async fn bzz(app: Shared, address: String, path: String) -> Result<Response, Api
     use crate::swarm::bzz::{self, Feed, WithChunk};
     let mut root = hex32(&address)?;
     let store = StoreSource(app.store.clone());
-    // A manifest that cannot be read is Bee's 404; the cause is logged, since it may also be
-    // the store's (a shard that cannot be read).
+    // A manifest that cannot be read is Bee's 404. A store error behind it is logged as a
+    // warning; anything else (a reference that is no manifest) is the client's, at debug.
     let fail = |e: anyhow::Error| {
-        tracing::warn!("bzz {address}/{path}: {e:#}");
+        if e.chain().any(|c| c.is::<std::io::Error>()) {
+            tracing::warn!("bzz {address}/{path}: {e:#}");
+        } else {
+            tracing::debug!("bzz {address}/{path}: {e:#}");
+        }
         not_in_manifest()
     };
     if read(&app, root).await?.is_none() {
@@ -1194,14 +1198,7 @@ async fn bzz(app: Shared, address: String, path: String) -> Result<Response, Api
         let Some((index, wire)) = feed.latest(&store, None).await.map_err(fail)? else {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "feed not found"));
         };
-        let mut w = None;
-        for c in bzz::wrapped(&feed, index, &wire).map_err(fail)? {
-            if c.chunk.is_some() || read(&app, c.address).await?.is_some() {
-                w = Some(c);
-                break;
-            }
-        }
-        let w = w.expect("wrapped() ends with the v2 reading, which carries its chunk");
+        let w = bzz::wrapped(&feed, index, &wire).map_err(fail)?;
         root = w.address;
         src.extra = w.chunk.map(|c| (root, Arc::new(c)));
         meta = bzz::root_metadata(&src, root).await.map_err(fail)?;
