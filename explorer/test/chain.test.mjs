@@ -834,7 +834,10 @@ test('token balances: one EVM world at the base\'s block, its module loaded once
   const gate = new Promise((resolve) => { open = resolve; });
   // As the worker's: one module, loaded once.
   let module = null;
-  r.loadEvm = async () => (module ??= makeModule());
+  r.loadEvm = async () => {
+    if (module?.e2s?.trapped) module = null;
+    return (module ??= makeModule());
+  };
   const makeModule = () => {
     loads++;
     return {
@@ -864,6 +867,16 @@ test('token balances: one EVM world at the base\'s block, its module loaded once
   await c.tokenBalances(addr(8), [{ address: token }]);
   assert.equal(loads, 1);
   assert.equal(worlds.length, 1, 'the same world for the same base');
+  // A module that trapped: the next read gets a new module (the worker's loadEvm loads it
+  // again) and a new world; the trapped world is not closed (the module refuses all calls).
+  const first = worlds[0];
+  first.closed = false;
+  module.e2s = { trapped: 'unreachable' };
+  await c.tokenBalances(addr(8), [{ address: token }]);
+  assert.equal(loads, 2);
+  assert.equal(worlds.length, 2);
+  assert.equal(first.closed, false, 'a world of a trapped module is not closed');
+  worlds.shift();
   // A dispose during a read closes the world only once the read is over, and the read is
   // handed on as Replaced.
   const during = c.tokenBalances(addr(9), [{ address: token }]);

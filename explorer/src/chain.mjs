@@ -831,23 +831,24 @@ export class Chain {
    * call; one world per base, kept while the base is, so a second token reuses what the
    * first read (a proxy's implementation, the caller, the coinbase).
    */
-  async tokenBalances(holder, tokens, retried = false) {
+  async tokenBalances(holder, tokens, retried = 0) {
     const state = this.state1;
     if (!state || !this.readers.loadEvm) return null;
     // As `balance`: a replaced chain hands the read on, a reader swapped meanwhile (a new
     // source) reads once more with the new one.
     const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
-    const swapped = () => !retried && state !== this.state1;
+    // A few times: a source changed again during the read is read once more.
+    const swapped = () => retried < 3 && state !== this.state1;
     let r;
     try {
       r = await this.#tokenBalances(state, holder, tokens);
     } catch (e) {
       if (this.disposed) throw replaced();
-      if (swapped()) return this.tokenBalances(holder, tokens, true);
+      if (swapped()) return this.tokenBalances(holder, tokens, retried + 1);
       throw e;
     }
     if (this.disposed) throw replaced();
-    if (swapped()) return this.tokenBalances(holder, tokens, true);
+    if (swapped()) return this.tokenBalances(holder, tokens, retried + 1);
     return r;
   }
 

@@ -1,12 +1,14 @@
 // ERC-20 balances on the address page (docs/explorer-app.md, *Token balances*): the
-// token's own `balanceOf`, `decimals` and `symbol` run as local eth_calls in the browser's
-// EVM (crates/wasm/js/evm.mjs) over state proved from state1. No RPC, no per-token layout:
+// token's own `balanceOf` and `decimals` (and, for a token not on the list, `symbol`) run as
+// local eth_calls in the browser's EVM (crates/wasm/js/evm.mjs) over state proved from
+// state1. No RPC, no per-token layout:
 // proxies (USDC) and odd tokens run their own code.
 
 /**
  * The tokens every address page offers, per chain (the owner's decision, 2026-12-14: a fixed
  * list plus a box for any token's address). Each address and its symbol and decimals
- * checked against mainnet on 2026-12-14; the page shows what the token itself answers.
+ * checked against mainnet on 2026-12-14. A listed token's symbol is the list's; its balance
+and decimals are what the token answers.
  */
 export const TOKENS = {
   1: [
@@ -219,7 +221,12 @@ export async function balances(world, read, holder, tokens, stop = () => false) 
         return decode((await run(data)) ?? '0x');
       } catch (e) {
         if (notTheToken(e)) throw e;
-        notes.push(e.name === 'Missing' ? `${name} not readable from this node yet` : `${name} not answered`);
+        const why = {
+          Missing: 'not readable from this node yet',
+          Outside: 'not in the state data this explorer reads',
+          OverBudget: 'past the reads a token may take',
+        }[e.name] ?? 'not answered';
+        notes.push(`${name} ${why}`);
         return null;
       }
     };

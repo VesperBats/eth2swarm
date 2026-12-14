@@ -1343,9 +1343,11 @@ function tokenSection(address) {
       return void body.append(h('p', { class: 'warn' }, e.message));
     }
     input.value = '';
-    if (!fixed.some((t) => t.address === a) && !extra.some((t) => t.address === a)) extra.push({ address: a });
+    // A listed token pasted in is read as the list has it.
+    const listed = fixed.find((t) => t.address === a);
+    if (!listed && !extra.some((t) => t.address === a)) extra.push({ address: a });
     label();
-    read([{ address: a }]);
+    read([listed ?? { address: a }]);
   };
   return h('section', { class: 'tokens' },
     h('h2', {}, 'Token balances'),

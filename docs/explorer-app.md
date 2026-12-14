@@ -37,8 +37,8 @@ Five part PRs into `feature/explorer-week`:
 **Token balances** (2026-12-14): the address page reads ERC-20 balances on
 request, with a button for the chain's fixed list (USDC, USDT, DAI, WETH, WBTC, stETH,
 wstETH, LINK, UNI, MKR, BZZ on mainnet, each address checked on chain) and a box for any
-token's address (the owner's decisions, 2026-12-14). Each token's own `balanceOf`, `decimals`
-and `symbol` run in the browser's EVM ([wasm-evm.md](wasm-evm.md)) over state proved from
+token's address (the owner's decisions, 2026-12-14). Each token's own `balanceOf` and
+`decimals` (and a pasted token's `symbol`; a listed one's is the list's) run in the browser's EVM ([wasm-evm.md](wasm-evm.md)) over state proved from
 state1 at the base's block, labelled "as of block N" (current balances wait for storage
 slices). No RPC, and no per-token code: a proxy runs its implementation. A release whose
 state1 is a part of the base says it cannot run them: a call reads more accounts than the

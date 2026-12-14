@@ -117,16 +117,20 @@ const releaseGone = () => Object.assign(new Error('this release of the explorer 
 // since is `ReleaseGone`; any other failure, and a module that trapped, is tried again.
 let evmModule = null;
 async function openEvm() {
-  const url = new URL('../wasm/evm.mjs', import.meta.url);
   try {
-    if ((await absent(url)) === true) {
-      if (await gone()) throw releaseGone();
-      throw Object.assign(new Error('this build has no EVM: no evm.mjs'), { name: 'NoEvm' });
+    try {
+      const { load: loadModule } = await import('../wasm/evm.mjs');
+      const wasm = await fetch(new URL('../wasm/ethswarm_evm.wasm', import.meta.url));
+      if (!wasm.ok) throw new Error(`the EVM module did not load: HTTP ${wasm.status}`);
+      return await loadModule(new Uint8Array(await wasm.arrayBuffer()));
+    } catch (e) {
+      // Only on failure: whether the site says it has no evm.mjs.
+      if ((await absent(new URL('../wasm/evm.mjs', import.meta.url))) === true) {
+        if (await gone()) throw releaseGone();
+        throw Object.assign(new Error('this build has no EVM: no evm.mjs'), { name: 'NoEvm' });
+      }
+      throw e;
     }
-    const { load: loadModule } = await import('../wasm/evm.mjs');
-    const wasm = await fetch(new URL('../wasm/ethswarm_evm.wasm', import.meta.url));
-    if (!wasm.ok) throw new Error(`the EVM module did not load: HTTP ${wasm.status}`);
-    return await loadModule(new Uint8Array(await wasm.arrayBuffer()));
   } catch (e) {
     if (e.name !== 'NoEvm') evmModule = null;
     throw e;
