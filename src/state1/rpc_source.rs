@@ -5,7 +5,8 @@
 //! - **What a block changed**: Erigon's `debug_traceBlockByHash` with the prestate tracer
 //!   in diff mode (code left out; one block's answer is a few hundred KB): each
 //!   transaction's changed nonce, balance, code hash and slots, an account in `pre` and
-//!   not in `post` deleted. Outside its transactions a block pays its withdrawals (from its
+//!   not in `post` deleted, and so a contract the block created that is gone at its end
+//!   ([`mark_vanished`]). Outside its transactions a block pays its withdrawals (from its
 //!   body) and writes the system contracts' slots (read at its end,
 //!   [`super::storage_replay::block_changes`]).
 //! - **Storage roots**: the follower's own storage tries ([`super::storage`]): the
@@ -17,13 +18,14 @@
 
 use super::follow::{Header, Source};
 use super::storage::{Changes, Layer, Store};
-use super::storage_replay::{block_changes, call, word};
+use super::storage_replay::{block_changes, call, nonce_of, word};
 use super::work::{Edit, Fields};
 use alloy::primitives::{Address, B256, U256, keccak256};
 use alloy::providers::DynProvider;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use ethswarm_verify::chain::ChainSpec;
 use ethswarm_verify::state1::account::EMPTY_CODE;
+use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
@@ -55,15 +57,6 @@ fn hash(v: &Value, field: &str) -> Result<B256> {
         .with_context(|| format!("{field} in {v}"))
 }
 
-/// A nonce as a trace gives it: a number, or a hex string.
-fn nonce(v: &Value) -> Result<u64> {
-    match v {
-        Value::Number(n) => n.as_u64().context("a nonce"),
-        Value::String(s) => Ok(u64::from_str_radix(s.trim_start_matches("0x"), 16)?),
-        _ => bail!("a nonce: {v}"),
-    }
-}
-
 /// The fields each account's transactions changed, from a block's prestate diff trace, in
 /// order. Storage roots are left to the storage tries.
 pub fn trace_fields(trace: &Value) -> Result<BTreeMap<B256, Fields>> {
@@ -89,8 +82,19 @@ pub fn trace_fields(trace: &Value) -> Result<BTreeMap<B256, Fields>> {
                 };
                 continue;
             };
+            // Only an account not in `pre`: one there may keep a balance that `post` leaves
+            // out (an EIP-7702 delegation paid for by another account).
+            if !pre.contains_key(a) && nonce_of(&after["nonce"])? >= 1 {
+                // Created by this transaction, so nothing before it counts: also not what an
+                // earlier transaction left for a contract Erigon kept in `post` although it
+                // self-destructed there ([`mark_vanished`]).
+                *f = Fields {
+                    wipe: true,
+                    ..Fields::default()
+                };
+            }
             if let Some(n) = after.get("nonce") {
-                f.nonce = Some(nonce(n)?);
+                f.nonce = Some(nonce_of(n)?);
             }
             if let Some(b) = after.get("balance") {
                 let b: U256 = b.as_str().context("a balance")?.parse()?;
@@ -104,6 +108,24 @@ pub fn trace_fields(trace: &Value) -> Result<BTreeMap<B256, Fields>> {
         }
     }
     Ok(out)
+}
+
+/// Takes the contracts in `vanished` (created in the block and gone at its end,
+/// [`super::storage_replay::block_changes`]) as what is left of them at the block's end,
+/// whatever the trace's `post` gave them (Erigon keeps a contract created and
+/// self-destructed in one transaction there): no nonce, code or storage, and the balance
+/// read at the block's end, withdrawals included. A zero balance removes the account.
+pub fn mark_vanished(fields: &mut BTreeMap<B256, Fields>, vanished: &[(Address, U256)]) {
+    for (a, balance) in vanished {
+        fields.insert(
+            keccak256(a),
+            Fields {
+                wipe: true,
+                balance: Some(*balance),
+                ..Fields::default()
+            },
+        );
+    }
 }
 
 impl RpcSource {
@@ -236,12 +258,24 @@ impl Source for RpcSource {
 
     fn changes(&mut self, h: &Header) -> Result<Vec<(B256, Edit)>> {
         let (trace, headers, at, n) = (self.trace.clone(), self.headers.clone(), h.hash, h.number);
-        let (b, (t, storage)) = self.rt.block_on(async move {
+        let (b, (t, storage, _), vanished) = self.rt.block_on(async move {
             let b = call(&headers, "eth_getBlockByHash", json!([at, false])).await?;
             ensure!(hash(&b, "hash")? == at, "geth has no block {at}");
             let ts = num(&b, "timestamp")?;
             // By hash on Erigon too: a node on another fork fails here.
-            Ok::<_, anyhow::Error>((b, block_changes(&trace, n, at, ts).await?))
+            let changes = block_changes(&trace, n, at, ts).await?;
+            // What is left of each contract gone by the block's end: its balance there.
+            let trace = &trace;
+            let vanished: Vec<(Address, U256)> = futures::stream::iter(changes.2.iter().copied())
+                .map(|a| async move {
+                    let v = call(trace, "eth_getBalance", json!([a, {"blockHash": at}])).await?;
+                    let b: U256 = v.as_str().context("a balance")?.parse()?;
+                    Ok::<_, anyhow::Error>((a, b))
+                })
+                .buffered(8)
+                .try_collect()
+                .await?;
+            Ok::<_, anyhow::Error>((b, changes, vanished))
         })?;
         let mut fields = trace_fields(&t)?;
         for (k, root) in self.storage_roots(h, &storage)? {
@@ -253,6 +287,8 @@ impl Source for RpcSource {
             fields.entry(keccak256(a)).or_default().add +=
                 U256::from(gwei) * U256::from(1_000_000_000u64);
         }
+        // Last: the balances read at the block's end hold its withdrawals already.
+        mark_vanished(&mut fields, &vanished);
         Ok(fields
             .into_iter()
             .map(|(k, f)| (k, Edit::Fields(f)))
@@ -284,6 +320,114 @@ impl Source for RpcSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blocks_changes_read_the_balance_left_to_a_vanished_contract() {
+        let dir = std::env::temp_dir().join(format!("e2s-rpcvanish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hash = B256::repeat_byte(7);
+        let storage = Store::open(&dir.join("s.redb"), 1 << 24).unwrap();
+        storage
+            .commit_block(&storage.view(&[]).apply(&Changes::new()).unwrap(), 7, hash)
+            .unwrap();
+        let zero = "0x0000000000000000000000000000000000000000000000000000000000000000";
+        let code = "0xe61c8bfa9fe203356df44cebf4bef5906f9131d54aaeaf64251a083a5fbc7af7";
+        let gone = "0x1047f735bd66a19689e78a710a2fa5de4cadf0ef";
+        let kept = "0x3d2d6a2fb6c186f2fc45e496606719c1e1b729eb";
+        let trace = json!([{"txHash": "0x01", "result": {"pre": {}, "post": {
+            gone: {"codeHash": code, "nonce": 1, "balance": "0x5", "storage": {zero: code}},
+            kept: {"codeHash": code, "nonce": 1}}}}]);
+        // Erigon: the trace, each new account's nonce at the end (address order), the
+        // system calls' eleven slots, then the vanished contract's balance there. The mock
+        // answers in the order requests are sent, and `buffered` sends them in order.
+        let mut answers = vec![trace, json!("0x0"), json!("0x1")];
+        answers.extend(std::iter::repeat_n(json!(zero), 11));
+        answers.push(json!("0x9"));
+        let erigon = crate::chain::mocked(&answers);
+        let geth = crate::chain::mocked(&[json!({
+            "hash": hash, "number": "0x7", "timestamp": "0x6553f100",
+            "withdrawals": [{"address": gone, "amount": "0x1"}]})]);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut source = RpcSource::new(rt.handle().clone(), erigon, geth, 1, storage).unwrap();
+        let h = Header {
+            number: 7,
+            hash,
+            parent: B256::ZERO,
+            state_root: B256::ZERO,
+            slot: 0,
+        };
+        let edits: BTreeMap<B256, Edit> = source.changes(&h).unwrap().into_iter().collect();
+        let k = |a: &str| keccak256(a.parse::<Address>().unwrap());
+        // Gone: what is left is the balance read at the end, withdrawal included once.
+        assert_eq!(
+            edits[&k(gone)],
+            Edit::Fields(Fields {
+                wipe: true,
+                balance: Some(U256::from(9)),
+                ..Fields::default()
+            })
+        );
+        let Edit::Fields(f) = &edits[&k(kept)] else {
+            panic!("fields")
+        };
+        assert_eq!(f.nonce, Some(1));
+        drop(source);
+        drop(rt);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_contract_gone_by_the_blocks_end_is_deleted_whatever_post_says() {
+        let code = "0xe61c8bfa9fe203356df44cebf4bef5906f9131d54aaeaf64251a083a5fbc7af7";
+        let gone = "0x1047f735bd66a19689e78a710a2fa5de4cadf0ef";
+        let t = json!([{"txHash": "0x01", "result": {
+            "pre": {}, "post": {gone: {"codeHash": code, "nonce": 1}}}}]);
+        let mut f = trace_fields(&t).unwrap();
+        let k = keccak256(gone.parse::<Address>().unwrap());
+        assert_eq!(f[&k].nonce, Some(1));
+        mark_vanished(&mut f, &[(gone.parse().unwrap(), U256::ZERO)]);
+        assert_eq!(
+            f[&k],
+            Fields {
+                wipe: true,
+                balance: Some(U256::ZERO),
+                ..Fields::default()
+            }
+        );
+        // Created again by a later transaction, without value: nothing of the first is left.
+        let t = json!([
+            {"txHash": "0x01", "result": {"pre": {},
+                "post": {gone: {"codeHash": code, "nonce": 1, "balance": "0x5"}}}},
+            {"txHash": "0x02", "result": {"pre": {},
+                "post": {gone: {"codeHash": code, "nonce": 2}}}}
+        ]);
+        assert_eq!(
+            trace_fields(&t).unwrap()[&k],
+            Fields {
+                wipe: true,
+                nonce: Some(2),
+                code_hash: Some(code.parse().unwrap()),
+                ..Fields::default()
+            }
+        );
+        // Paid by an earlier transaction, then given its nonce: in that one's pre, so not
+        // reset, and the balance `post` leaves out is kept (unlike the storage side's
+        // `is_new`, which also takes such an account as new).
+        let paid = json!([
+            {"txHash": "0x01", "result": {"pre": {}, "post": {gone: {"balance": "0x5"}}}},
+            {"txHash": "0x02", "result": {"pre": {gone: {"balance": "0x5"}},
+                "post": {gone: {"codeHash": code, "nonce": 1}}}}
+        ]);
+        let p = &trace_fields(&paid).unwrap()[&k];
+        assert!(!p.wipe);
+        assert_eq!(p.balance, Some(U256::from(5)));
+        assert_eq!(p.nonce, Some(1));
+        // Paid later in the block: an account with that balance and nothing else.
+        mark_vanished(&mut f, &[(gone.parse().unwrap(), U256::from(9))]);
+        assert_eq!(f[&k].balance, Some(U256::from(9)));
+        assert!(f[&k].wipe && f[&k].nonce.is_none() && f[&k].code_hash.is_none());
+    }
 
     #[test]
     fn a_trace_gives_each_accounts_last_fields_and_deletions() {

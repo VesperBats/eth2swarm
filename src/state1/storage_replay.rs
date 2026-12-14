@@ -10,9 +10,16 @@
 //!   EIP-7251 at its end), read at the block's end with `eth_getStorageAt`; each block
 //!   committed with its number;
 //! - `check`: every account's storage root against a dump of the target block (geth's, of
-//!   its own state), so nothing the replay derived is trusted unchecked.
+//!   its own state), so nothing the replay derived is trusted unchecked. It refuses a dump
+//!   of another block than the database's. With `--wipe-absent` it also wipes the storage
+//!   of at most 16 accounts the dump does not have (or has bare), when they are the only
+//!   difference.
 //!
-//! Every read of the node is bounded: one block's trace, single slots.
+//! A contract created and self-destructed in one transaction stays in Erigon's diff `post`;
+//! each account a block gives its first nonce is therefore asked for its nonce at the
+//! block's end, and one at 0 is gone ([`block_changes`]).
+//!
+//! Every read of the node is bounded: one block's trace, single slots, single nonces.
 
 use super::storage::{BlockCommit, Changes, Contract, Layer, Store, depth_for, sub_of};
 use alloy::primitives::{Address, B256, U256, address, keccak256};
@@ -226,21 +233,8 @@ impl<R: Read> Read for CountingReader<'_, R> {
 /// deletion (a tracer that leaves a contract out of `post` for a SELFDESTRUCT that did not
 /// remove it would otherwise wipe its storage unseen).
 pub fn check_deleted(address: &str, pre: &Value) -> Result<()> {
-    let nonce = match &pre["nonce"] {
-        Value::Null => 0,
-        Value::Number(n) => n.as_u64().context("a nonce")?,
-        Value::String(s) => u64::from_str_radix(s.trim_start_matches("0x"), 16)?,
-        v => bail!("a nonce: {v}"),
-    };
-    let code = match &pre["codeHash"] {
-        Value::Null => false,
-        v => {
-            let c = word(v)?;
-            c != B256::ZERO && c != ethswarm_verify::state1::account::EMPTY_CODE
-        }
-    } || pre["code"]
-        .as_str()
-        .is_some_and(|c| !c.is_empty() && c != "0x");
+    let nonce = nonce_of(&pre["nonce"])?;
+    let code = has_code(pre)?;
     let slots = pre["storage"].as_object().is_some_and(|m| !m.is_empty());
     ensure!(
         nonce == 0 && !code && !slots,
@@ -251,8 +245,9 @@ pub fn check_deleted(address: &str, pre: &Value) -> Result<()> {
 }
 
 /// A block's storage changes from its transactions' `prestateTracer` diffs, in order: an
-/// account in a diff's `pre` and not in its `post` was deleted ([`check_deleted`]); a slot
-/// in `pre` and not in `post` became zero.
+/// account in a diff's `pre` and not in its `post` was deleted ([`check_deleted`]), one in
+/// `post` with a nonce that had none before was created with nothing before ([`is_new`]); a
+/// slot in `pre` and not in `post` became zero.
 pub fn trace_changes(trace: &Value) -> Result<Changes> {
     let mut out = Changes::new();
     for tx in trace.as_array().context("a block trace is not a list")? {
@@ -277,6 +272,16 @@ pub fn trace_changes(trace: &Value) -> Result<Changes> {
                 c.slots.clear();
                 continue;
             };
+            if is_new(pre, a, after)? {
+                // Created by this transaction, so it held nothing before it: not what an
+                // earlier transaction of the block left for a contract that Erigon kept in
+                // `post` although it self-destructed there (see [`block_changes`]). Its
+                // slots are cleared, without a wipe: a database this code builds holds none
+                // for it, and an account's first transaction (about 25 a block) adds no
+                // change. (The one database the replay before PR 162 built is at its target
+                // and repaired by the check's `--wipe-absent`; none is resumed.)
+                c.slots.clear();
+            }
             let before = pre.get(a).and_then(|p| p["storage"].as_object());
             let now = after["storage"].as_object();
             for (slot, v) in now.into_iter().flatten() {
@@ -292,6 +297,82 @@ pub fn trace_changes(trace: &Value) -> Result<Changes> {
     }
     out.retain(|_, c| c.wipe || !c.slots.is_empty());
     Ok(out)
+}
+
+/// A nonce as a diff gives it: none (0), a number, or a hex string (`"0x"`: 0).
+pub(super) fn nonce_of(v: &Value) -> Result<u64> {
+    Ok(match v {
+        Value::Null => 0,
+        Value::Number(n) => n.as_u64().context("a nonce")?,
+        Value::String(s) => match s.trim_start_matches("0x") {
+            "" => 0,
+            h => u64::from_str_radix(h, 16).with_context(|| format!("a nonce: {s}"))?,
+        },
+        v => bail!("a nonce: {v}"),
+    })
+}
+
+/// Whether a diff's account has code: a code hash (Erigon gives zero for none) or the code.
+fn has_code(v: &Value) -> Result<bool> {
+    Ok(match &v["codeHash"] {
+        Value::Null => false,
+        h => {
+            let c = word(h)?;
+            c != B256::ZERO && c != ethswarm_verify::state1::account::EMPTY_CODE
+        }
+    } || v["code"]
+        .as_str()
+        .is_some_and(|c| !c.is_empty() && c != "0x"))
+}
+
+/// Whether a transaction's diff shows `a` created: given a nonce in `post` and none before
+/// (not in `pre`, or there with nonce 0 and no code: an address paid before). Such an
+/// account held no storage before the transaction: storage needs code or a nonce (a
+/// contract's own, or an EIP-7702 delegation's).
+fn is_new(pre: &serde_json::Map<String, Value>, a: &str, after: &Value) -> Result<bool> {
+    if nonce_of(&after["nonce"])? == 0 {
+        return Ok(false);
+    }
+    Ok(match pre.get(a) {
+        None => true,
+        Some(before) => nonce_of(&before["nonce"])? == 0 && !has_code(before)?,
+    })
+}
+
+/// The contracts a block's transactions created: an account that a diff's `post` gives a
+/// nonce of at least 1 and that had none before (not in its `pre`, or there with nonce 0 and
+/// no code: an address paid before its contract was deployed). Code is not required: a
+/// constructor that self-destructs leaves none. This takes in every account's first
+/// transaction too (about 25 a block on nuc's Erigon, 2026-12-14): each costs one nonce
+/// read, made eight at a time, next to the block's trace of about 2 s.
+pub fn created_contracts(trace: &Value) -> Result<Vec<Address>> {
+    let mut out = vec![];
+    for tx in trace.as_array().context("a block trace is not a list")? {
+        let r = &tx["result"];
+        let (pre, post) = (
+            r["pre"].as_object().context("a diff without pre")?,
+            r["post"].as_object().context("a diff without post")?,
+        );
+        for (a, after) in post {
+            if is_new(pre, a, after)? {
+                out.push(
+                    a.parse::<Address>()
+                        .with_context(|| format!("address {a}"))?,
+                );
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// Drops from `changes` the contracts in `vanished`: created in the block and gone at its
+/// end, so they had no storage before it and have none after.
+pub fn drop_vanished(changes: &mut Changes, vanished: &[Address]) {
+    for a in vanished {
+        changes.remove(&keccak256(a));
+    }
 }
 
 /// The slots the system calls of block `number` (at `timestamp`) write.
@@ -354,7 +435,7 @@ async fn fetch(erigon: &DynProvider, number: u64) -> Result<Fetched> {
             .trim_start_matches("0x"),
         16,
     )?;
-    let (_, changes) = block_changes(erigon, number, hash, ts).await?;
+    let (_, changes, _) = block_changes(erigon, number, hash, ts).await?;
     Ok(Fetched {
         number,
         hash,
@@ -363,14 +444,21 @@ async fn fetch(erigon: &DynProvider, number: u64) -> Result<Fetched> {
     })
 }
 
-/// Block `number` (`hash`, at `ts`): its trace, and its storage changes from the trace and
-/// the system calls.
+/// Block `number` (`hash`, at `ts`): its trace, its storage changes from the trace and the
+/// system calls, and the contracts it created that are gone at its end.
+///
+/// Erigon's diff keeps a contract created and self-destructed in the same transaction
+/// (EIP-6780) in `post`, with its code, nonce 1 and the slots it wrote, where geth leaves it
+/// out (blocks 26,524,765, 26,526,831, 26,526,836 and 26,526,840: four such contracts gave
+/// the replay storage of accounts the target's state does not have). So every contract the
+/// block created is asked for its nonce at the block's end: a contract starts at nonce 1
+/// (EIP-161), so 0 means it is gone, and its storage is dropped.
 pub async fn block_changes(
     erigon: &DynProvider,
     number: u64,
     hash: B256,
     ts: u64,
-) -> Result<(Value, Changes)> {
+) -> Result<(Value, Changes, Vec<Address>)> {
     let t = call(
         erigon,
         "debug_traceBlockByHash",
@@ -379,6 +467,33 @@ pub async fn block_changes(
     )
     .await?;
     let mut changes = trace_changes(&t)?;
+    let created = created_contracts(&t)?;
+    let nonces: Vec<u64> = futures::stream::iter(created.iter().cloned())
+        .map(|a| async move {
+            let n = call(
+                erigon,
+                "eth_getTransactionCount",
+                json!([a, {"blockHash": hash}]),
+            )
+            .await?;
+            // A nonce of 0 drops the contract: an empty answer is refused, not read as 0.
+            ensure!(
+                n.as_str()
+                    .is_some_and(|s| s.len() > 2 && s.starts_with("0x")),
+                "a nonce: {n}"
+            );
+            nonce_of(&n)
+        })
+        .buffered(8)
+        .try_collect()
+        .await?;
+    let vanished: Vec<Address> = created
+        .into_iter()
+        .zip(nonces)
+        .filter(|(_, n)| *n == 0)
+        .map(|(a, _)| a)
+        .collect();
+    drop_vanished(&mut changes, &vanished);
     let sys = system_slots(number, ts);
     let values: Vec<B256> = futures::stream::iter(sys.iter().cloned())
         .map(|(a, s)| async move {
@@ -402,7 +517,7 @@ pub async fn block_changes(
             .slots
             .insert(keccak256(s), trimmed(&v));
     }
-    Ok((t, changes))
+    Ok((t, changes, vanished))
 }
 
 /// Reads what applying `changes` reads ([`super::storage::View::warm`]) on [`WARM_THREADS`]
@@ -530,22 +645,45 @@ pub async fn replay(store: &Store, erigon: DynProvider, to: u64, hours: f64) -> 
     Ok(true)
 }
 
+/// The most accounts `--wipe-absent` wipes: more points at a wrong dump or database, not
+/// at a few contracts the replay kept by mistake.
+pub const WIPE_ABSENT_MAX: usize = 16;
+
 /// Compares every account's storage root with `dump` (of the database's block). Returns
 /// the number of accounts with storage, or the first mismatches.
-pub fn check(store: &Store, dump: &Path, root: B256) -> Result<u64> {
-    let mut d = super::dump::DumpReader::open(dump, root)?;
+///
+/// With `wipe_absent`, accounts that have storage here and none in the dump (not in it at
+/// all, or in it bare: no nonce, no code, the empty root) are not mismatches but wiped, in one commit at the
+/// database's block, when they are the only difference and at most [`WIPE_ABSENT_MAX`]: the
+/// dump's state gives them no storage (the repair of the contracts the replay kept before
+/// [`block_changes`] dropped those gone by their block's end).
+pub fn check(store: &Store, dump: &Path, root: B256, wipe_absent: bool) -> Result<u64> {
+    let (number, hash) = store.at()?.context("the storage has no block")?;
+    let (file, state) = super::dump::open_complete(dump, root)?;
+    ensure!(
+        state.block == number,
+        "the dump {} is of block {}, the storage of block {number}",
+        dump.display(),
+        state.block
+    );
+    let mut d = super::dump::DumpReader::new(BufReader::with_capacity(1 << 20, file));
     let mut ours: Vec<(B256, B256)> = vec![];
     let mut contracts = 0u64;
     let mut bad: Vec<String> = vec![];
-    let mut next_dump = || -> Result<Option<(B256, B256)>> {
-        Ok(d.next_sized()
-            .transpose()?
-            .map(|(k, a, _)| (k, a.storage_root)))
+    // Accounts to wipe, with what the dump has of them.
+    let mut absent: Vec<(B256, &str)> = vec![];
+    // Each account of the dump: its key, storage root, and whether it is bare (no nonce and
+    // no code, as what is left of a contract gone by its block's end and paid since).
+    let mut next_dump = || -> Result<Option<(B256, B256, bool)>> {
+        Ok(d.next_sized().transpose()?.map(|(k, a, _)| {
+            let bare = a.nonce == 0 && a.code_hash == ethswarm_verify::state1::account::EMPTY_CODE;
+            (k, a.storage_root, bare)
+        }))
     };
     let mut cur = next_dump()?;
-    let mut compare = |key: B256, root: B256, cur: &mut Option<(B256, B256)>| -> Result<()> {
+    let mut compare = |key: B256, root: B256, cur: &mut Option<(B256, B256, bool)>| -> Result<()> {
         // Accounts of the dump before `key` have no storage of ours.
-        while let Some((k, r)) = *cur {
+        while let Some((k, r, _)) = *cur {
             if k >= key {
                 break;
             }
@@ -555,17 +693,31 @@ pub fn check(store: &Store, dump: &Path, root: B256) -> Result<u64> {
             *cur = next_dump()?;
         }
         match *cur {
-            Some((k, r)) if k == key => {
+            Some((k, r, true))
+                if k == key && r == EMPTY_ROOT && root != EMPTY_ROOT && wipe_absent =>
+            {
+                absent.push((key, "in the dump bare"));
+                *cur = next_dump()?;
+            }
+            Some((k, r, _)) if k == key => {
                 if r != root && bad.len() < 20 {
                     bad.push(format!("{k}: dump {r}, ours {root}"));
                 }
                 *cur = next_dump()?;
             }
+            _ if root != EMPTY_ROOT && wipe_absent => absent.push((key, "not in the dump")),
             _ if root != EMPTY_ROOT && bad.len() < 20 => {
                 bad.push(format!("{key}: not in the dump, ours {root}"))
             }
             _ => {}
         }
+        // Refused at once, not after the whole pass.
+        ensure!(
+            absent.len() <= WIPE_ABSENT_MAX,
+            "more than {WIPE_ABSENT_MAX} accounts have storage and none in the dump (the first: \
+             {}): more than --wipe-absent wipes; refused",
+            absent[0].0
+        );
         Ok(())
     };
     store.for_each_root(|k, r| {
@@ -581,7 +733,7 @@ pub fn check(store: &Store, dump: &Path, root: B256) -> Result<u64> {
     for (k, r) in ours.drain(..) {
         compare(k, r, &mut cur)?;
     }
-    while let Some((k, r)) = cur {
+    while let Some((k, r, _)) = cur {
         if r != EMPTY_ROOT && bad.len() < 20 {
             bad.push(format!("{k}: dump {r}, ours none"));
         }
@@ -589,9 +741,39 @@ pub fn check(store: &Store, dump: &Path, root: B256) -> Result<u64> {
     }
     ensure!(
         bad.is_empty(),
-        "storage roots differ from the dump:\n{}",
-        bad.join("\n")
+        "storage roots differ from the dump:\n{}{}",
+        bad.join("\n"),
+        absent
+            .iter()
+            .map(|(k, what)| format!("\n{k}: {what}, would be wiped"))
+            .collect::<String>()
     );
+    if !absent.is_empty() {
+        let changes: Changes = absent
+            .iter()
+            .map(|(k, _)| {
+                (
+                    *k,
+                    super::storage::ContractChange {
+                        wipe: true,
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        let layer = store.view(&[]).apply(&changes)?;
+        for (k, _) in &absent {
+            ensure!(
+                layer.roots.get(k) == Some(&EMPTY_ROOT),
+                "{k}: still has storage after its wipe"
+            );
+        }
+        store.commit_block(&layer, number, hash)?;
+        for (k, what) in &absent {
+            eprintln!("{k}: {what}, its storage wiped");
+        }
+        contracts -= absent.len() as u64;
+    }
     Ok(contracts)
 }
 
@@ -634,6 +816,257 @@ mod tests {
             assert!(trace_changes(&t).is_err());
             assert!(super::super::rpc_source::trace_fields(&t).is_err());
         }
+    }
+
+    #[test]
+    fn a_contract_created_and_gone_by_the_blocks_end_leaves_no_storage() {
+        let zero = "0x0000000000000000000000000000000000000000000000000000000000000000";
+        let slot = "0x0000000000000000000000000000000000000000000000000000000000000025";
+        let code = "0xe61c8bfa9fe203356df44cebf4bef5906f9131d54aaeaf64251a083a5fbc7af7";
+        // Block 26,524,765's transaction 21, as Erigon gives it: 0x1047… created and
+        // self-destructed, still in post.
+        let gone = "0x1047f735bd66a19689e78a710a2fa5de4cadf0ef";
+        let kept = "0x3d2d6a2fb6c186f2fc45e496606719c1e1b729eb";
+        let old = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2";
+        // A constructor that wrote a slot and self-destructed: nonce 1, no code.
+        let ctor = "0x00000000000000000000000000000000000000c1";
+        // An address paid before its contract was deployed there.
+        let funded = "0x00000000000000000000000000000000000000f1";
+        // An account's first transaction: not a contract.
+        let first = "0x00000000000000000000000000000000000000e1";
+        let t = json!([{"txHash": "0x01", "result": {
+        "pre": {
+            old: {"balance": "0x1", "codeHash": code, "nonce": 1},
+            funded: {"balance": "0x9"},
+            first: {"balance": "0x9"}
+        },
+        "post": {
+            gone: {"codeHash": code, "nonce": 1, "storage": {zero: slot}},
+            kept: {"codeHash": code, "nonce": 1, "storage": {zero: slot}},
+            ctor: {"nonce": 1, "codeHash": zero, "storage": {zero: slot}},
+            funded: {"codeHash": code, "nonce": 1},
+            first: {"balance": "0x1", "nonce": 1},
+            old: {"balance": "0x2", "nonce": 2},
+            "0x00000000000000000000000000000000000000aa": {"balance": "0x5"},
+            "0x00000000000000000000000000000000000000bb": {"balance": "0x5", "codeHash": zero}
+        }}}]);
+        let created = created_contracts(&t).unwrap();
+        let p = |a: &str| a.parse::<Address>().unwrap();
+        let (gone, kept) = (p(gone), p(kept));
+        // Accounts that had no nonce before and have one now, with code or without (and an
+        // account's first transaction); not an existing contract, nor new accounts only paid.
+        assert_eq!(created, vec![p(ctor), p(first), p(funded), gone, kept]);
+        let mut c = trace_changes(&t).unwrap();
+        // An account's first transaction adds no storage change.
+        assert!(!c.contains_key(&keccak256(p(first))));
+        assert!(c.contains_key(&keccak256(gone)));
+        drop_vanished(&mut c, &[gone]);
+        assert!(!c.contains_key(&keccak256(gone)));
+        assert!(c.contains_key(&keccak256(kept)));
+    }
+
+    #[test]
+    fn a_contract_created_again_in_the_block_keeps_nothing_of_the_first() {
+        let zero = "0x0000000000000000000000000000000000000000000000000000000000000000";
+        let one = "0x0000000000000000000000000000000000000000000000000000000000000001";
+        let code = "0xe61c8bfa9fe203356df44cebf4bef5906f9131d54aaeaf64251a083a5fbc7af7";
+        let x = "0x1047f735bd66a19689e78a710a2fa5de4cadf0ef";
+        // Created and self-destructed by the first transaction (Erigon keeps it in post),
+        // created again at the same address by the second (its constructor deploying one).
+        let t = json!([
+            {"txHash": "0x01", "result": {"pre": {},
+                "post": {x: {"codeHash": code, "nonce": 1, "storage": {zero: one}}}}},
+            {"txHash": "0x02", "result": {"pre": {},
+                "post": {x: {"codeHash": code, "nonce": 2, "storage": {one: one}}}}}
+        ]);
+        // Paid in between: in the third transaction's pre, bare.
+        let paid = json!([
+            {"txHash": "0x01", "result": {"pre": {},
+                "post": {x: {"codeHash": code, "nonce": 1, "storage": {zero: one}}}}},
+            {"txHash": "0x02", "result": {"pre": {}, "post": {x: {"balance": "0x5"}}}},
+            {"txHash": "0x03", "result": {"pre": {x: {"balance": "0x5"}},
+                "post": {x: {"codeHash": code, "nonce": 1, "storage": {one: one}}}}}
+        ]);
+        let s = |v: &str| keccak256(word(&json!(v)).unwrap());
+        for t in [t, paid] {
+            let c = &trace_changes(&t).unwrap()[&keccak256(x.parse::<Address>().unwrap())];
+            // Cleared, not wiped: the database holds nothing for it.
+            assert!(!c.wipe);
+            assert_eq!(c.slots.len(), 1);
+            assert_eq!(c.slots[&s(one)], Some(vec![1]));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_block_drops_the_contracts_it_created_that_are_gone_at_its_end() {
+        let zero = "0x0000000000000000000000000000000000000000000000000000000000000000";
+        let code = "0xe61c8bfa9fe203356df44cebf4bef5906f9131d54aaeaf64251a083a5fbc7af7";
+        let gone = "0x1047f735bd66a19689e78a710a2fa5de4cadf0ef";
+        let kept = "0x3d2d6a2fb6c186f2fc45e496606719c1e1b729eb";
+        let trace = json!([{"txHash": "0x01", "result": {"pre": {}, "post": {
+            gone: {"codeHash": code, "nonce": 1, "storage": {zero: code}},
+            kept: {"codeHash": code, "nonce": 1, "storage": {zero: code}}}}}]);
+        // The trace, each created contract's nonce at the block's end (in address order),
+        // then the system calls' eleven slots.
+        let mut responses = vec![trace, json!("0x0"), json!("0x1")];
+        responses.extend(std::iter::repeat_n(json!(zero), 11));
+        let erigon = crate::chain::mocked(&responses);
+        let (_, changes, vanished) = block_changes(&erigon, 26_524_765, B256::ZERO, 1_700_000_000)
+            .await
+            .unwrap();
+        let (gone, kept) = (
+            gone.parse::<Address>().unwrap(),
+            kept.parse::<Address>().unwrap(),
+        );
+        assert_eq!(vanished, vec![gone]);
+        assert!(!changes.contains_key(&keccak256(gone)));
+        assert!(changes.contains_key(&keccak256(kept)));
+    }
+
+    /// The four blocks whose contracts gave the replay storage of accounts that do not
+    /// exist (2026-12-14), against a live Erigon archive.
+    #[tokio::test]
+    #[ignore = "needs a live Erigon archive (ETH2SWARM_ERIGON)"]
+    async fn the_four_blocks_drop_their_vanished_contracts() {
+        let url = std::env::var("ETH2SWARM_ERIGON").expect("ETH2SWARM_ERIGON");
+        let erigon = alloy::providers::ProviderBuilder::new()
+            .connect_http(url.parse().unwrap())
+            .erased();
+        for (n, a) in [
+            (26_524_765u64, "0x1047f735bd66a19689e78a710a2fa5de4cadf0ef"),
+            (26_526_831, "0x6cea505584f63f39fbfe79cedd7c30504d72d41c"),
+            (26_526_836, "0xeb93341cfe84d01e0830fa4088683e417aca024c"),
+            (26_526_840, "0xa31875600b68a2bfbd80a335b105ce1994146381"),
+        ] {
+            let b = call(
+                &erigon,
+                "eth_getBlockByNumber",
+                json!([format!("{n:#x}"), false]),
+            )
+            .await
+            .unwrap();
+            let ts = u64::from_str_radix(
+                b["timestamp"].as_str().unwrap().trim_start_matches("0x"),
+                16,
+            )
+            .unwrap();
+            let (_, changes, vanished) = block_changes(&erigon, n, word(&b["hash"]).unwrap(), ts)
+                .await
+                .unwrap();
+            let a: Address = a.parse().unwrap();
+            assert!(!changes.contains_key(&keccak256(a)), "block {n}: {a} kept");
+            assert!(vanished.contains(&a), "block {n}: {a} not found gone");
+        }
+    }
+
+    #[test]
+    fn the_check_wipes_accounts_the_dump_does_not_have_only_when_asked() {
+        use ethswarm_verify::state1::account::{Account, EMPTY_CODE};
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("e2s-wipeabsent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = B256::repeat_byte(9);
+        // A dump of `block` of these accounts (sorted; the state root is not checked here).
+        let write_dump = |name: &str, block: u64, accounts: &[(B256, B256, u64)]| {
+            let path = dir.join(name);
+            let mut f = std::fs::File::create(&path).unwrap();
+            for (k, storage_root, nonce) in accounts {
+                let slim = Account {
+                    nonce: *nonce,
+                    balance: U256::ZERO,
+                    storage_root: *storage_root,
+                    code_hash: EMPTY_CODE,
+                }
+                .slim_rlp();
+                f.write_all(k.as_slice()).unwrap();
+                f.write_all(&[slim.len() as u8]).unwrap();
+                f.write_all(&slim).unwrap();
+            }
+            drop(f);
+            let st = super::super::dump::DumpState {
+                block,
+                root: Some(root),
+                offset: std::fs::metadata(&path).unwrap().len(),
+                accounts: accounts.len() as u64,
+                last_key: accounts.last().map(|(k, _, _)| *k),
+                done: true,
+            };
+            std::fs::write(
+                path.with_extension("bin.state.json"),
+                serde_json::to_vec(&st).unwrap(),
+            )
+            .unwrap();
+            path
+        };
+        let slot = |v: u8| super::super::storage::ContractChange {
+            wipe: false,
+            slots: [(keccak256([v]), Some(vec![v]))].into_iter().collect(),
+        };
+        let hash = B256::repeat_byte(7);
+        // Stores of block 7 with `kept`, and with `gone`, which a dump lacks (0), has bare
+        // (1), or has with a nonce and no storage (2: a live contract, never wiped).
+        for i in 0..3u64 {
+            let store = Store::open(&dir.join(format!("s{i}.redb")), 1 << 24).unwrap();
+            let (kept, gone) = (keccak256([1u8]), keccak256([2u8]));
+            let changes: Changes = [(kept, slot(5)), (gone, slot(6))].into_iter().collect();
+            let layer = store.view(&[]).apply(&changes).unwrap();
+            let kept_root = layer.roots[&kept];
+            store.commit_block(&layer, 7, hash).unwrap();
+            let mut accounts = vec![(kept, kept_root, 1)];
+            if i > 0 {
+                accounts.push((gone, EMPTY_ROOT, i - 1));
+                accounts.sort();
+            }
+            let path = write_dump(&format!("d{i}.bin"), 7, &accounts);
+            let e = check(&store, &path, root, false).unwrap_err().to_string();
+            assert!(e.contains(&gone.to_string()), "{e}");
+            // Of another block: refused before anything is read, let alone wiped.
+            let other = write_dump(&format!("o{i}.bin"), 8, &accounts);
+            let e = check(&store, &other, root, true).unwrap_err().to_string();
+            assert!(e.contains("is of block 8"), "{e}");
+            if i == 2 {
+                assert!(check(&store, &path, root, true).is_err());
+                continue;
+            }
+            assert_eq!(check(&store, &path, root, true).unwrap(), 1);
+            // Wiped and committed at the same block: a plain check passes now.
+            assert_eq!(store.at().unwrap(), Some((7, hash)));
+            assert_eq!(check(&store, &path, root, false).unwrap(), 1);
+        }
+        // Beside another difference nothing is wiped, and the account is named.
+        {
+            let store = Store::open(&dir.join("s3.redb"), 1 << 24).unwrap();
+            let (kept, gone) = (keccak256([1u8]), keccak256([2u8]));
+            let changes: Changes = [(kept, slot(5)), (gone, slot(6))].into_iter().collect();
+            store
+                .commit_block(&store.view(&[]).apply(&changes).unwrap(), 7, hash)
+                .unwrap();
+            let path = write_dump("d3.bin", 7, &[(kept, B256::repeat_byte(1), 1)]);
+            let e = check(&store, &path, root, true).unwrap_err().to_string();
+            assert!(
+                e.contains(&format!("{gone}: not in the dump, would be wiped")),
+                "{e}"
+            );
+            let e = check(&store, &path, root, false).unwrap_err().to_string();
+            assert!(e.contains(&format!("{gone}: not in the dump, ours")), "{e}");
+        }
+        // More than WIPE_ABSENT_MAX: refused, nothing wiped.
+        {
+            let store = Store::open(&dir.join("s4.redb"), 1 << 24).unwrap();
+            let changes: Changes = (0..=WIPE_ABSENT_MAX as u8)
+                .map(|i| (keccak256([100 + i]), slot(i + 1)))
+                .collect();
+            store
+                .commit_block(&store.view(&[]).apply(&changes).unwrap(), 7, hash)
+                .unwrap();
+            let path = write_dump("d4.bin", 7, &[]);
+            let e = check(&store, &path, root, true).unwrap_err().to_string();
+            assert!(e.contains("more than 16"), "{e}");
+            let e = check(&store, &path, root, false).unwrap_err().to_string();
+            assert!(e.contains("not in the dump, ours"), "{e}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

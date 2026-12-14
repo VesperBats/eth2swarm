@@ -193,7 +193,12 @@ resumes from its work directory.
   mode (each transaction's nonce, balance, code hash and slots; an account in `pre` and
   not in `post` deleted), the block's withdrawals, and the slots the system calls write
   (EIP-4788 and EIP-2935 at its start, EIP-7002 and EIP-7251 at its end), read at the
-  block's end with `eth_getStorageAt`. Headers and finality from geth.
+  block's end with `eth_getStorageAt`. Erigon keeps a contract created and self-destructed
+  in one transaction in `post` (found 2026-12-14, PR 162), so every account a block gives
+  its first nonce (about 25 a block) is asked for its nonce at the block's end
+  (`eth_getTransactionCount`): at 0 it is gone, its storage changes are dropped, and its
+  fields are what its balance there (`eth_getBalance`) leaves. Headers and finality from
+  geth.
 - **Storage roots** come from the follower's own storage tries (owner's decision,
   2026-12-10, in redb): every contract's slots, and for a contract of more than 4,096 slots
   its trie's subtrees cached at every depth down to one where a subtree holds about 1,024
@@ -204,8 +209,12 @@ resumes from its work directory.
 - **The storage at the base** (`ethswarm state1-storage`): Erigon's storage dump of block
   26,476,544 loaded, every block after it replayed to the base block 26,573,507 from the
   traces as above, then every storage root compared with the base's own account dump
-  (geth's). Each step resumes from what the database records, a run stops after at most 8
-  hours.
+  (geth's); a dump of another block is refused. Each step resumes from what the database
+  records, a run stops after at most 8 hours. `--wipe-absent` repairs a database
+  the replay before PR 162 built: in the check it wipes the storage of at most 16 accounts
+  the dump does not have, or has bare (no nonce, no code, no storage), when they are the
+  only difference (the base's database, 2026-12-14: the four contracts of blocks
+  26,524,765, 26,526,831, 26,526,836 and 26,526,840).
 - **Output**: records go to a Bee node, every one stamped with the batch `--batch` names
   (never a node's default; no lower batch: all its records are permanent, and a full
   batch stops the follower), or to an export directory (`--out`). The version and the

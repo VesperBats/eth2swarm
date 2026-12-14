@@ -269,6 +269,12 @@ enum Command {
         /// The longest a run goes on before it stops at a checkpoint, at most 8.
         #[arg(long, default_value_t = 8.0)]
         hours: f64,
+        /// In the check, wipe the storage of accounts the dump does not have, or has bare
+        /// (no nonce, no code, no storage): at most 16, and only when they are the only
+        /// difference. The repair of contracts the replay kept although they were gone at
+        /// their block's end.
+        #[arg(long)]
+        wipe_absent: bool,
     },
     /// Measure the storage tries of a copy of the follower's storage database for
     /// docs/state1-storage.md (*Measurements*): slots per contract, which are small at each
@@ -1205,6 +1211,7 @@ async fn main() -> Result<()> {
             state_root,
             cache_mib,
             hours,
+            wipe_absent,
         } => {
             anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
             let state: state1::erigon::ErigonState = serde_json::from_slice(
@@ -1220,10 +1227,18 @@ async fn main() -> Result<()> {
             // database) is part of the step's 8 hours.
             let start = std::time::Instant::now();
             let left = |start: std::time::Instant| hours - start.elapsed().as_secs_f64() / 3600.0;
+            // --wipe-absent acts in the check only: a run that does not reach it says so.
+            let not_applied = |why: &str| {
+                if wipe_absent {
+                    println!("--wipe-absent: not applied, {why}");
+                }
+            };
+            let before = "this run ends before the check";
             let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
             // Only after a repair: it saves the allocator state, so the next open is quick
             // and the next step makes progress.
             if store.repaired() && left(start) <= 0.0 {
+                not_applied(before);
                 println!("stopped after the database repair; run again to go on");
                 return Ok(());
             }
@@ -1234,6 +1249,7 @@ async fn main() -> Result<()> {
                 (state.block, state.block_hash),
                 left(start),
             )? {
+                not_applied(before);
                 println!("stopped loading the storage dump; run again to go on");
                 return Ok(());
             }
@@ -1244,6 +1260,7 @@ async fn main() -> Result<()> {
             );
             let erigon = provider.clone().erased();
             if !state1::storage_replay::replay(&store, erigon, to, left(start)).await? {
+                not_applied(before);
                 println!(
                     "stopped the replay at block {}; run again to go on",
                     store.block()?.unwrap_or(0)
@@ -1257,6 +1274,7 @@ async fn main() -> Result<()> {
                 store.block()?
             );
             if store.meta("checked")? == Some(to) {
+                not_applied("the storage is checked already");
                 println!(
                     "the storage of block {to} in {} is checked already",
                     db.display()
@@ -1266,10 +1284,11 @@ async fn main() -> Result<()> {
             // The check is one pass over every root and the dump: about an hour; it is
             // left to the next run when less is left of this one.
             if left(start) < 1.5f64.min(hours) {
+                not_applied(before);
                 println!("stopped before the root check; run again to go on");
                 return Ok(());
             }
-            let n = state1::storage_replay::check(&store, &check, state_root)?;
+            let n = state1::storage_replay::check(&store, &check, state_root, wipe_absent)?;
             store.commit(&Default::default(), &[("checked", to)])?;
             println!(
                 "the storage of block {to} is in {}: {n} contracts, every root checked",
