@@ -9,15 +9,17 @@
 //! `.code()`, each proved against the block's state root or code hash), hands them in, and
 //! runs the call again. `myotis-evm`'s own convergence loop finds what a call reads in
 //! passes that hand out placeholders for missing state; its prefetch waves, which on a
-//! node fetch in parallel, here only note what each pass found. So one round trip of the
-//! page usually brings a whole hop of the call's data dependencies (a proxy's
-//! implementation, then that contract's slots), not one read at a time.
+//! node fetch in parallel, here only note what each pass found. The world is also the
+//! executor's caches, so those passes run on everything handed in so far. One round trip
+//! of the page then brings a whole hop of the call's data dependencies (a proxy's
+//! implementation slot; then that contract, with its code; then its slots), not one read
+//! at a time.
 //!
 //! **What the module trusts.** It verifies nothing itself: every account, slot and code it
 //! is handed is taken as proved at the context's state root. The page hands in only what
 //! the verifier module (`crates/wasm`) proved, so the trust boundary is the page's
 //! JavaScript, which decides what to show anyway. The module checks what it can on its own:
-//! code against the hash the account names ([`World::put`]), and a call's state root
+//! code only for a hash an account handed in has ([`World::put`]), and a call's state root
 //! against the one its state was handed for.
 //!
 //! The calling convention is `crates/wasm`'s, with the same names (`e2s_alloc`,
@@ -30,8 +32,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
+use alloy_primitives::Bytes;
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use myotis_evm::cache::{BytecodeCache, NoopBytecodeCache, NoopStateProofCache, StateProofCache};
+use myotis_evm::cache::{BytecodeCache, StateProofCache};
 use myotis_evm::{
     BlockContext, EvmError, EvmExecutor, OracleAccount, OracleError, SnapStateOracle, U256,
 };
@@ -140,8 +143,8 @@ impl World {
     }
 
     /// Hands in proved state: an account (`None`: absent), a slot of an account, code.
-    /// Code is checked against its hash here; accounts and slots are taken as proved at
-    /// this world's root. A value handed in again replaces the earlier one only if it is
+    /// Code is taken only for a code hash an account handed in has, which ties it to that
+    /// hash; accounts and slots are taken as proved at this world's root. A value handed in again replaces the earlier one only if it is
     /// the same (the state of one block does not change): another is refused.
     pub fn put(&self, item: Item) -> Result<()> {
         let mut s = self.state();
@@ -168,7 +171,14 @@ impl World {
                 s.storage.insert((address, slot), value);
             }
             Item::Code(code) => {
+                // Only code an account holds: anything else is a reader's mistake, named
+                // here rather than left to run the call out of rounds.
                 let hash = myotis_core::keccak::keccak256(&code);
+                ensure!(
+                    s.accounts.values().flatten().any(|a| a.code_hash == hash),
+                    "code with hash 0x{} that no account handed in has",
+                    hex(&hash)
+                );
                 s.code.insert(hash, code);
             }
         }
@@ -192,6 +202,38 @@ impl World {
         out.sort();
         out
     }
+}
+
+/// The world is also the executor's caches: its discovery passes read only the caches, so
+/// they see every account, slot and code handed in, and the wave that follows names only
+/// what is still missing. What the executor would put there came from the world: nothing
+/// is kept twice.
+impl StateProofCache for World {
+    fn get_account(&self, root: &[u8; 32], address: &[u8; 20]) -> Option<Option<OracleAccount>> {
+        (*root == self.root)
+            .then(|| self.state().accounts.get(address).cloned())
+            .flatten()
+    }
+    fn put_account(&self, _: &[u8; 32], _: &[u8; 20], _: Option<OracleAccount>) {}
+    fn get_storage(&self, root: &[u8; 32], address: &[u8; 20], slot: &U256) -> Option<U256> {
+        (*root == self.root)
+            .then(|| self.state().slot(address, &slot.to_be_bytes::<32>()))
+            .flatten()
+    }
+    fn put_storage(&self, _: &[u8; 32], _: &[u8; 20], _: &U256, _: U256) {}
+}
+
+impl BytecodeCache for World {
+    fn get(&self, code_hash: &[u8; 32]) -> Option<Bytes> {
+        if *code_hash == EMPTY_CODE {
+            return Some(Bytes::new());
+        }
+        self.state()
+            .code
+            .get(code_hash)
+            .map(|c| Bytes::copy_from_slice(c))
+    }
+    fn put(&self, _: &[u8; 32], _: Bytes) {}
 }
 
 /// One piece of proved state handed to [`World::put`].
@@ -317,11 +359,8 @@ pub struct Session {
 impl Session {
     pub fn new(ctx: BlockContext) -> Self {
         let world = Arc::new(World::new(ctx.state_root));
-        let executor = EvmExecutor::new(
-            world.clone(),
-            Arc::new(NoopStateProofCache),
-            Arc::new(NoopBytecodeCache),
-        );
+        // The world is the oracle and both caches (see its cache impls).
+        let executor = EvmExecutor::new(world.clone(), world.clone(), world.clone());
         Self {
             world,
             executor,
@@ -454,18 +493,23 @@ pub fn context(v: &Value) -> Result<BlockContext> {
 
 /// State to hand in, from JSON: `{accounts: [{address, account}], slots: [{address, slot,
 /// value}], code: ["0x…"]}`, each list optional; `account` `{nonce, balance, storageRoot,
-/// codeHash}` or `null` (proved absent).
+/// codeHash}` or `null` (proved absent), never left out.
 pub fn items(v: &Value) -> Result<Vec<Item>> {
-    let list = |k: &str| {
-        v.get(k)
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
+    let list = |k: &str| -> Result<Vec<Value>> {
+        match v.get(k) {
+            None => Ok(Vec::new()),
+            Some(Value::Array(l)) => Ok(l.clone()),
+            Some(_) => bail!("{k}: not a list"),
+        }
     };
     let mut out = Vec::new();
-    for a in list("accounts") {
+    for a in list("accounts")? {
         let address = fixed(&a["address"], "address")?;
-        let account = match &a["account"] {
+        // `null` proves the account absent; a missing value proves nothing.
+        let account = match a
+            .get("account")
+            .context("an account entry without its account")?
+        {
             Value::Null => None,
             x => Some(OracleAccount {
                 nonce: u64_of(&x["nonce"], "nonce")?,
@@ -476,14 +520,14 @@ pub fn items(v: &Value) -> Result<Vec<Item>> {
         };
         out.push(Item::Account(address, account));
     }
-    for s in list("slots") {
+    for s in list("slots")? {
         out.push(Item::Slot(
             fixed(&s["address"], "address")?,
             fixed(&s["slot"], "slot")?,
             uint(&s["value"], "value")?,
         ));
     }
-    for c in list("code") {
+    for c in list("code")? {
         let s = c.as_str().context("code: not a string")?;
         out.push(Item::Code(unhex(s)?));
     }

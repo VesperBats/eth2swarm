@@ -33,15 +33,21 @@ export function context(header, chainId) {
   for (const k of ['stateRoot', 'parentHash', 'beneficiary', 'mixHash']) {
     if (typeof header?.[k] !== 'string') throw new TypeError(`a header without ${k}`);
   }
+  // Numbers as 0x hex: blocks1.mjs gives some as bigint, which JSON cannot carry.
+  const num = (v, k) => {
+    if (typeof v === 'string' && /^0x[0-9a-fA-F]*$/.test(v)) return v;
+    if (typeof v === 'bigint' || Number.isSafeInteger(v)) return '0x' + BigInt(v).toString(16);
+    throw new TypeError(`a header whose ${k} is not a number`);
+  };
   return {
     stateRoot: header.stateRoot,
-    number: header.number,
+    number: num(header.number, 'number'),
     parentHash: header.parentHash,
-    timestamp: header.timestamp,
-    baseFee: header.baseFeePerGas ?? '0x0',
+    timestamp: num(header.timestamp, 'timestamp'),
+    baseFee: num(header.baseFeePerGas ?? 0n, 'baseFeePerGas'),
     coinbase: header.beneficiary,
     prevRandao: header.mixHash,
-    gasLimit: header.gasLimit,
+    gasLimit: num(header.gasLimit, 'gasLimit'),
     chainId,
   };
 }
@@ -61,20 +67,26 @@ export class Evm {
    * it holds what calls in it were handed, until `close()`.
    */
   world(header, chainId) {
-    const ctx = new TextEncoder().encode(JSON.stringify(context(header, chainId)));
-    return new World(this, u32(this.e2s._call([ctx], (p, n) => this.#x().evm_new(p, n))));
+    const c = context(header, chainId);
+    const ctx = new TextEncoder().encode(JSON.stringify(c));
+    return new World(this, u32(this.e2s._call([ctx], (p, n) => this.#x().evm_new(p, n))), c.coinbase);
   }
 }
 
 /** Accounts, slots and code that `read` returns, as the module takes them. */
 function items(state) {
-  const account = (a) =>
-    a && {
+  const account = (a) => {
+    // `null` proves the account absent; anything else missing is a reader's mistake.
+    if (a === undefined) throw new TypeError('an account read gave no account: null for a proved absence');
+    return (
+      a && {
       nonce: '0x' + BigInt(a.nonce).toString(16),
       balance: '0x' + BigInt(a.balance).toString(16),
-      storageRoot: a.storageRoot,
-      codeHash: a.codeHash,
-    };
+        storageRoot: a.storageRoot,
+        codeHash: a.codeHash,
+      }
+    );
+  };
   return {
     accounts: (state.accounts ?? []).map(({ address, account: a }) => ({ address, account: account(a) })),
     slots: (state.slots ?? []).map(({ address, slot, value }) => ({ address, slot, value: '0x' + BigInt(value).toString(16) })),
@@ -83,9 +95,10 @@ function items(state) {
 }
 
 export class World {
-  constructor(evm, h) {
+  constructor(evm, h, coinbase) {
     this.evm = evm;
     this.h = h;
+    this.coinbase = coinbase.toLowerCase();
     this.known = new Set();
   }
 
@@ -109,7 +122,10 @@ export class World {
    * [{hash, from}]}` (read code `hash` through any account in `from`); `read` resolves to
    * `{accounts: [{address, account}], slots: [{address, slot, value}], code: [bytes or 0x
    * hex]}`, `account` `{nonce, balance, storageRoot, codeHash}` or `null` (proved absent),
-   * every value proved at the world's block: the module checks only code against its hash.
+   * every value proved at the world's block. The module takes code only for a code hash an
+   * account handed in has. `read` may hand in a contract's code with its account
+   * (`State1.code()` reads both): a call mostly runs the contracts it reaches, so that saves
+   * a round per contract.
    * Throws `EvmError` for a call the module cannot run, or that needs more rounds.
    */
   async call(to, data, read, { from = ZERO, rounds = 16 } = {}) {
@@ -118,7 +134,7 @@ export class World {
     input.set(bytes(to, 20), 20);
     input.set(bytes(data), 40);
     // The caller, the target and the coinbase are read by every call: ask for them at once.
-    const first = [from, to].map((a) => a.toLowerCase()).filter((a) => !this.known.has(a));
+    const first = [from, to, this.coinbase].map((a) => a.toLowerCase()).filter((a) => !this.known.has(a));
     if (first.length) this.put(await read({ accounts: [...new Set(first)], slots: [], code: [] }));
     for (let round = 0; round < rounds; round++) {
       let out;

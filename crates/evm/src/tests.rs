@@ -213,8 +213,17 @@ impl Chain {
     /// What the page would hand in for `needs`: each proved (here: looked up).
     fn answer(&self, world: &World, needs: &Needs) -> Vec<Item> {
         let mut out = Vec::new();
+        let mut code = BTreeSet::new();
         for a in &needs.accounts {
-            out.push(Item::Account(*a, self.accounts.get(a).cloned().flatten()));
+            let account = self.accounts.get(a).cloned().flatten();
+            // As the page does: an account's code comes with it (State1.code() reads both),
+            // since a contract a call reaches is mostly one it runs.
+            if let Some(acct) = &account
+                && acct.code_hash != EMPTY_CODE
+            {
+                code.insert(acct.code_hash);
+            }
+            out.push(Item::Account(*a, account));
         }
         for (a, s) in &needs.slots {
             out.push(Item::Slot(
@@ -228,7 +237,10 @@ impl Chain {
                 !world.with_code(h).is_empty(),
                 "code asked for through no account"
             );
-            out.push(Item::Code(self.code[h].clone()));
+            code.insert(*h);
+        }
+        for h in code {
+            out.push(Item::Code(self.code[&h].clone()));
         }
         out
     }
@@ -262,9 +274,9 @@ fn a_token_answers_after_the_state_it_names() {
     let s = Session::new(ctx());
     let (o, rounds) = run(&chain, &s, TOKEN, &balance_of(HOLDER));
     assert_eq!(o, Outcome::Done(word(42).to_vec()));
-    // The target's account, its code, its slot (the caller and the coinbase, which every
-    // call reads, come with one of them), and the answer.
-    assert!(rounds <= 5, "{rounds} rounds");
+    // The target's account with its code (and the caller and the coinbase, which every
+    // call reads), then its slot, then the answer.
+    assert_eq!(rounds, 3);
     // Asked again, it reads nothing new.
     assert_eq!(s.call([0; 20], TOKEN, &balance_of(HOLDER)).unwrap(), o);
     // An unknown holder holds zero; an unknown selector reverts.
@@ -280,8 +292,10 @@ fn a_proxy_finds_its_implementation_and_the_state_in_its_own_storage() {
     let s = Session::new(ctx());
     let (o, rounds) = run(&chain, &s, PROXY, &balance_of(HOLDER));
     assert_eq!(o, Outcome::Done(word(1_234_567).to_vec()));
-    // Two more hops: the implementation's address, then its account and code.
-    assert!(rounds <= 8, "{rounds} rounds");
+    // The proxy with its code, the implementation slot, the implementation with its code
+    // (one round: the executor's caches are the world, so its discovery runs the code it
+    // just got), the slots, the answer.
+    assert_eq!(rounds, 5);
     let (o, _) = run(&chain, &s, PROXY, &[0x31, 0x3c, 0xe5, 0x67]);
     assert_eq!(o, Outcome::Done(word(6).to_vec()));
 }
@@ -372,6 +386,18 @@ fn state_of_another_root_or_handed_in_twice_differently_is_refused() {
         w.put(Item::Account(TOKEN, Some(OracleAccount::empty())))
             .is_err()
     );
+}
+
+#[test]
+fn code_of_no_account_an_account_left_out_or_a_list_that_is_not_one_is_refused() {
+    let s = Session::new(ctx());
+    assert!(
+        s.world().put(Item::Code(token())).is_err(),
+        "no account has its hash"
+    );
+    assert!(items(&json!({ "accounts": [{ "address": hex0x(&TOKEN) }] })).is_err());
+    assert!(items(&json!({ "slots": { "address": hex0x(&TOKEN) } })).is_err());
+    assert!(items(&json!({})).unwrap().is_empty());
 }
 
 #[test]

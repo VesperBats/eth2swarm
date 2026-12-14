@@ -10,6 +10,8 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# Its Bytes, the type of myotis-evm's code cache (revm's own).
+alloy-primitives = { version = "1.7.3", default-features = false }
 anyhow = "1.0.104"
 # Myotis's EVM (revm behind a SnapStateOracle), pinned by commit like the light-client
 # verifier ethswarm-verify takes from the same repository.

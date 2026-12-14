@@ -14,7 +14,7 @@ state the page proved from state1, without any RPC.
   the module still imports nothing.
 - **A module of its own.** Rust has no dynamic linking in wasm, and revm about doubles a
   module. So the EVM is a second module, `ethswarm_evm.wasm`, which a page loads only
-  when it runs a call: 1.64 MB raw, 540 KB with `gzip -9` (2026-12-14), beside the
+  when it runs a call: 1.64 MB raw, 541 KB with `gzip -9` (2026-12-14), beside the
   verifier's 1.19 MB. Both have the same calling convention and the same allocation
   exports, so `e2s.mjs`'s wrapper drives both.
 - **A loop the page drives.** The browser cannot block on a fetch, and the oracle is
@@ -22,14 +22,18 @@ state the page proved from state1, without any RPC.
   it does not hold, the call ends with what is missing: accounts, storage slots, code.
   The page reads them, hands them in, and runs the call again. `myotis-evm`'s
   convergence loop finds a call's reads in passes that hand out placeholders, and calls
-  the oracle's prefetch wave with what each pass found; here the wave only notes it. So
-  one round of the page brings a whole hop of the call's data dependencies, not one read.
+  the oracle's prefetch wave with what each pass found; here the wave only notes it. The
+  world is the executor's caches too, so those passes run on all state handed in so far.
+  The page hands a contract's code in with its account (`State1.code()` reads both), and
+  the first round asks for the caller, the target and the coinbase. So one round of the
+  page brings a whole hop of the call's data dependencies: a token's `balanceOf` takes two
+  reads (the token with its code, then its slot), a call through an EIP-1967 proxy four.
 
 ## What the module trusts
 
 It verifies nothing on its own. Every account and slot handed in is taken as proved at the
-world's state root; code is checked against its own hash, so code handed in for another
-hash never runs as an account's. The page hands in only what the verifier module proved
+world's state root; code is taken only for a code hash an account handed in has, so code
+that is not what its account names is refused. The page hands in only what the verifier module proved
 (`State1.account()`, `.storage()`, `.code()`), from the verified header whose state root
 and fields make the call's context. The trust boundary is the page's JavaScript, which
 already decides what the page shows.
