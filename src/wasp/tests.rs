@@ -1,0 +1,618 @@
+//! Wasp against eth2swarm's own Bee client.
+
+use super::*;
+use crate::swarm::bee::{BEE_FACTORY_CHAIN, Bee};
+use crate::swarm::file::file_reference;
+use crate::swarm::soc;
+use alloy::signers::local::PrivateKeySigner;
+use store::tests::tempdir;
+
+fn options(data: PathBuf) -> Options {
+    Options {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        tailscale: false,
+        read_listen: None,
+        write_token: None,
+        min_free_percent: 0.0,
+        data,
+        chain_id: BEE_FACTORY_CHAIN,
+        sync: false,
+        delay_ms: (0, 0),
+        error_rate: 0.0,
+        seed: Some(1),
+        block_secs: 1,
+        price: 24_000,
+        minimum_validity_blocks: 17_280,
+        usable_after_secs: 0,
+        initial_batch_depth: 20,
+        initial_batch_days: 1,
+        no_initial_batch: false,
+        max_body_bytes: 64 << 20,
+    }
+}
+
+/// Wasp on a free port, as `run` builds it but without the signal handling.
+async fn start(opts: Options) -> (Bee, Shared) {
+    let store = Arc::new(Store::open(&opts.data, opts.sync).unwrap());
+    let chain = Chain {
+        block_secs: opts.block_secs,
+        price: opts.price,
+        minimum_validity_blocks: opts.minimum_validity_blocks,
+        usable_after_secs: opts.usable_after_secs,
+    };
+    let initial =
+        (!opts.no_initial_batch).then_some((opts.initial_batch_depth, opts.initial_batch_days));
+    let batches = Batches::open(&opts.data, chain, &store, initial).unwrap();
+    let app = Arc::new(App {
+        store,
+        batches,
+        chaos: Chaos {
+            state: AtomicU64::new(opts.seed.unwrap()),
+            delay_ms: opts.delay_ms,
+            error_rate: opts.error_rate,
+        },
+        chain_id: opts.chain_id,
+        max_body: opts.max_body_bytes,
+        writes: Arc::default(),
+        stopping: Default::default(),
+        write_token: opts.write_token.clone(),
+        disk: Disk::new(opts.data.clone(), opts.min_free_percent),
+    });
+    let bee = serve(&app, false).await;
+    (bee, app)
+}
+
+/// A client of `app` on a new listener, read-only or not.
+async fn serve(app: &Shared, read_only: bool) -> Bee {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = router(app.clone(), read_only);
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    Bee::new(format!("http://{addr}/").parse().unwrap())
+        .unwrap()
+        .with_retries(1)
+}
+
+#[tokio::test]
+async fn the_client_uploads_and_reads_back_through_wasp() {
+    let dir = tempdir();
+    let (bee, _app) = start(options(dir.to_path_buf())).await;
+    assert_eq!(bee.wallet_chain().await.unwrap(), BEE_FACTORY_CHAIN);
+    let batch = bee.default_batch("test").await.unwrap();
+    let info = bee.immutable_batch(&batch, "batch").await.unwrap();
+    assert_eq!((info.depth, info.bucket_depth, info.usable), (20, 16, true));
+    assert!(info.ttl > 80_000, "{}", info.ttl);
+
+    // A content-addressed chunk.
+    let wire = chunk_wire(5, b"hello");
+    let address = bee.upload_chunk(&batch, wire.clone()).await.unwrap();
+    assert_eq!(address, cac_address(5, b"hello"));
+    assert_eq!(bee.get_chunk(&address).await.unwrap(), wire);
+
+    // A SOC, read back in wire form and verified as the client does.
+    let signer = PrivateKeySigner::random();
+    let id = B256::repeat_byte(9);
+    let signed = soc::sign(&signer, id, b"soc payload".to_vec()).unwrap();
+    let soc_addr = bee
+        .upload_soc(&batch, &signer.address(), &signed)
+        .await
+        .unwrap();
+    assert_eq!(soc_addr, soc_address(&id, &signer.address()));
+    let raw = bee.get_chunk(&soc_addr).await.unwrap();
+    assert_eq!(raw, signed.wire());
+    assert_eq!(
+        soc::verify(&raw, &soc_addr, &signer.address()).unwrap(),
+        b"soc payload"
+    );
+
+    // Files: the reference is the one the client computes, of any size.
+    for len in [0, 1, 4096, 4097, 128 * 4096 + 1, 300_000] {
+        let data: Vec<u8> = (0..len).map(|i| (i * 7 + len) as u8).collect();
+        let r = bee.upload_file(&batch, data.clone()).await.unwrap();
+        assert_eq!(r, file_reference(&data), "len {len}");
+        assert_eq!(bee.get_bytes(&r, 1 << 20).await.unwrap(), data, "len {len}");
+        assert_eq!(bee.upload_bytes(&batch, data.clone()).await.unwrap(), r);
+    }
+
+    // Stamps are counted per bucket, once per chunk.
+    let buckets = bee.buckets(&batch).await.unwrap();
+    assert_eq!(buckets.upper_bound, 16);
+    assert_eq!(buckets.counts[bucket(&address)], 1);
+    bee.upload_chunk(&batch, wire).await.unwrap();
+    assert_eq!(
+        bee.buckets(&batch).await.unwrap().counts[bucket(&address)],
+        1
+    );
+    let state = bee.chain_state().await.unwrap();
+    assert_eq!(state.current_price, 24_000);
+    assert_eq!(state.minimum_validity_blocks, Some(17_280));
+}
+
+async fn raw(
+    app: &Bee,
+    method: reqwest::Method,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> (u16, Value) {
+    let mut req = reqwest::Client::new().request(method, app.base_url().join(path).unwrap());
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let resp = req.body(body).send().await.unwrap();
+    let code = resp.status().as_u16();
+    let text = resp.text().await.unwrap();
+    (
+        code,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    )
+}
+
+#[tokio::test]
+async fn errors_are_bees() {
+    let dir = tempdir();
+    let (bee, _app) = start(options(dir.to_path_buf())).await;
+    let batch = hex::encode(bee.default_batch("t").await.unwrap());
+    let unknown = hex::encode(B256::repeat_byte(1));
+    use reqwest::Method as M;
+    type Case<'a> = (M, String, Vec<(&'a str, &'a str)>, Vec<u8>, u16, &'a str);
+    let cases: Vec<Case> = vec![
+        (
+            M::GET,
+            format!("chunks/{unknown}"),
+            vec![],
+            vec![],
+            404,
+            "chunk not found",
+        ),
+        (
+            M::GET,
+            "chunks/xyz".into(),
+            vec![],
+            vec![],
+            400,
+            "invalid path params",
+        ),
+        (
+            M::GET,
+            format!("bytes/{unknown}"),
+            vec![],
+            vec![],
+            404,
+            "Not Found",
+        ),
+        (
+            M::GET,
+            format!("stamps/{unknown}"),
+            vec![],
+            vec![],
+            404,
+            "issuer does not exist",
+        ),
+        (
+            M::POST,
+            "chunks".into(),
+            vec![],
+            vec![0; 9],
+            400,
+            "Either 'Swarm-Postage-Stamp' or 'Swarm-Postage-Batch-Id' header must be set in the request",
+        ),
+        (
+            M::POST,
+            "chunks".into(),
+            vec![("swarm-postage-batch-id", unknown.as_str())],
+            vec![0; 9],
+            404,
+            "batch with id not found",
+        ),
+        (
+            M::POST,
+            "chunks".into(),
+            vec![("swarm-postage-batch-id", "zz")],
+            vec![0; 9],
+            400,
+            "invalid header params",
+        ),
+        (
+            M::POST,
+            "chunks".into(),
+            vec![("swarm-postage-batch-id", batch.as_str())],
+            vec![0; 3],
+            400,
+            "insufficient data length",
+        ),
+        (
+            M::POST,
+            format!(
+                "soc/{}/{unknown}?sig={}",
+                hex::encode([1u8; 20]),
+                hex::encode([1u8; 65])
+            ),
+            vec![("swarm-postage-batch-id", batch.as_str())],
+            vec![0; 9],
+            401,
+            "invalid chunk",
+        ),
+        (
+            M::POST,
+            "stamps/1000/17".into(),
+            vec![],
+            vec![],
+            400,
+            "insufficient amount for 24h minimum validity",
+        ),
+        (
+            M::GET,
+            "debugstore".into(),
+            vec![],
+            vec![],
+            404,
+            "Not Found",
+        ),
+    ];
+    for (method, path, headers, body, code, message) in cases {
+        let (got, v) = raw(&bee, method.clone(), &path, &headers, body).await;
+        assert_eq!(
+            (got, v["message"].as_str()),
+            (code, Some(message)),
+            "{method} {path}: {v}"
+        );
+        assert_eq!(v["code"], code, "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn bought_batches_fill_up_and_survive_a_restart() {
+    let dir = tempdir();
+    let (bee, app) = start(Options {
+        no_initial_batch: true,
+        ..options(dir.clone())
+    })
+    .await;
+    assert!(bee.stamps().await.unwrap().is_empty());
+    // As the e2e script buys one.
+    let (code, v) = raw(
+        &bee,
+        reqwest::Method::POST,
+        "stamps/420000000/17?label=e2e",
+        &[("immutable", "true")],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 201, "{v}");
+    let id: B256 = v["batchID"].as_str().unwrap().parse().unwrap();
+    let info = bee.batch(&id).await.unwrap().unwrap();
+    assert!(info.usable && info.immutable == Some(true) && info.label == "e2e");
+    assert!((9_984..19_968).contains(&info.ttl), "{}", info.ttl);
+    // Depth 17: two chunks per bucket. Fill this chunk's bucket with two other stamps (finding
+    // real chunks for one bucket takes some 65,536 hashes), then upload it.
+    let wire = chunk_wire(4, b"full");
+    let address = cac_address(4, b"full");
+    let slot = app.batches.for_upload(&id).unwrap();
+    app.batches.stamp(slot, bucket(&address)).unwrap();
+    app.batches.stamp(slot, bucket(&address)).unwrap();
+    let e = format!(
+        "{:#}",
+        bee.upload_chunk(&id, wire.clone()).await.unwrap_err()
+    );
+    assert!(
+        e.contains("402") && e.contains("batch is overissued"),
+        "{e}"
+    );
+    assert_eq!(bee.batch(&id).await.unwrap().unwrap().utilization, 2);
+    let other = chunk_wire(4, b"other");
+    bee.upload_chunk(&id, other.clone()).await.unwrap();
+    // Restart on the same directory after a clean save: everything is still there.
+    app.batches.save(true).unwrap();
+    drop(app);
+    let (bee, _app) = start(Options {
+        no_initial_batch: true,
+        ..options(dir.to_path_buf())
+    })
+    .await;
+    assert_eq!(bee.batch(&id).await.unwrap().unwrap().utilization, 2);
+    assert_eq!(
+        bee.get_chunk(&cac_address(4, b"other")).await.unwrap(),
+        other
+    );
+    assert!(bee.get_chunk(&address).await.is_err());
+}
+
+#[tokio::test]
+async fn injected_failures_and_delays() {
+    let (dir, dir2) = (tempdir(), tempdir());
+    let (bee, _app) = start(Options {
+        error_rate: 1.0,
+        ..options(dir.to_path_buf())
+    })
+    .await;
+    let e = format!("{:#}", bee.wallet_chain().await.unwrap_err());
+    assert!(
+        e.contains("500") && e.contains("wasp: injected failure"),
+        "{e}"
+    );
+
+    let (bee, _app) = start(Options {
+        delay_ms: (150, 150),
+        ..options(dir2.to_path_buf())
+    })
+    .await;
+    let t = std::time::Instant::now();
+    bee.wallet_chain().await.unwrap();
+    assert!(t.elapsed() >= Duration::from_millis(150));
+
+    let chaos = Chaos {
+        state: AtomicU64::new(7),
+        delay_ms: (10, 20),
+        error_rate: 0.5,
+    };
+    let draws: Vec<_> = (0..1000).map(|_| chaos.draw()).collect();
+    assert!(
+        draws
+            .iter()
+            .all(|(d, _)| (10..=20).contains(&(d.as_millis() as u64)))
+    );
+    let fails = draws.iter().filter(|(_, f)| *f).count();
+    assert!((400..600).contains(&fails), "{fails}");
+    assert_eq!(parse_delay("5..9"), Ok((5, 9)));
+    assert_eq!(parse_delay("5"), Ok((5, 5)));
+    assert!(parse_delay("9..5").is_err());
+    assert!(parse_delay("0..18446744073709551615").is_err());
+    assert_eq!(parse_price("24000"), Ok(24_000));
+    assert!(parse_price("0").is_err() && parse_price(&(1u128 << 81).to_string()).is_err());
+}
+
+#[tokio::test]
+async fn reads_writes_token_and_disk_floor() {
+    let dir = tempdir();
+    let (open, app) = start(Options {
+        write_token: Some("s3cret".into()),
+        ..options(dir.to_path_buf())
+    })
+    .await;
+    let batch = open.default_batch("t").await.unwrap();
+    let wire = chunk_wire(3, b"abc");
+    // No token, a wrong one: refused; the right one: stored.
+    let e = format!(
+        "{:#}",
+        open.upload_chunk(&batch, wire.clone()).await.unwrap_err()
+    );
+    assert!(e.contains("401"), "{e}");
+    let wrong = open.clone().with_token(Some("nope")).unwrap();
+    assert!(wrong.upload_chunk(&batch, wire.clone()).await.is_err());
+    let writer = open.clone().with_token(Some("s3cret")).unwrap();
+    let address = writer.upload_chunk(&batch, wire.clone()).await.unwrap();
+    // Reads need no token.
+    assert_eq!(open.get_chunk(&address).await.unwrap(), wire);
+    // The scheme is case-insensitive; a bare token or another scheme is refused.
+    let id = hex::encode(batch);
+    let stamp = [("swarm-postage-batch-id", id.as_str())];
+    for (auth, want) in [
+        ("bearer  s3cret", 201),
+        ("s3cret", 401),
+        ("Basic s3cret", 401),
+    ] {
+        let headers = [stamp[0], ("authorization", auth)];
+        let (code, _) = raw(
+            &open,
+            reqwest::Method::POST,
+            "chunks",
+            &headers,
+            wire.clone(),
+        )
+        .await;
+        assert_eq!(code, want, "{auth}");
+    }
+
+    // The read-only listener reads, and refuses writes even with the token.
+    let reader = serve(&app, true).await;
+    assert_eq!(reader.get_chunk(&address).await.unwrap(), wire);
+    assert_eq!(reader.batch(&batch).await.unwrap().unwrap().depth, 20);
+    let ro = reader.clone().with_token(Some("s3cret")).unwrap();
+    let e = format!(
+        "{:#}",
+        ro.upload_chunk(&batch, chunk_wire(1, b"x"))
+            .await
+            .unwrap_err()
+    );
+    assert!(e.contains("404"), "{e}");
+    let (code, _) = raw(
+        &reader,
+        reqwest::Method::POST,
+        &format!("chunks/{}", hex::encode(address)),
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 405);
+
+    // A floor above the free space refuses writes with 507, reads go on.
+    let dir2 = tempdir();
+    let (full, _app) = start(Options {
+        min_free_percent: 100.5,
+        ..options(dir2.to_path_buf())
+    })
+    .await;
+    let b = full.default_batch("t").await.unwrap();
+    let e = format!(
+        "{:#}",
+        full.upload_chunk(&b, wire.clone()).await.unwrap_err()
+    );
+    assert!(
+        e.contains("507") && e.contains("of the disk is free"),
+        "{e}"
+    );
+    assert!(full.get_chunk(&address).await.is_err());
+    assert!(free_percent(&dir2).unwrap() > 0.0);
+}
+
+#[tokio::test]
+async fn run_refuses_an_empty_token_and_colliding_listeners() {
+    let dir = tempdir();
+    let e = refused(Options {
+        write_token: Some("  ".into()),
+        ..options(dir.to_path_buf())
+    })
+    .await;
+    assert!(format!("{e:#}").contains("empty"), "{e:#}");
+    for read in [
+        "0.0.0.0:1833",
+        "127.0.0.1:1833",
+        "[::ffff:127.0.0.1]:1833",
+        "[::ffff:0.0.0.0]:1833",
+    ] {
+        let e = refused(Options {
+            read_listen: Some(read.parse().unwrap()),
+            listen: "127.0.0.1:1833".parse().unwrap(),
+            ..options(dir.to_path_buf())
+        })
+        .await;
+        assert!(format!("{e:#}").contains("port of its own"), "{e:#}");
+    }
+    let e = refused(Options {
+        tailscale: true,
+        listen: "0.0.0.0:1833".parse().unwrap(),
+        ..options(dir.to_path_buf())
+    })
+    .await;
+    assert!(format!("{e:#}").contains("--tailscale"), "{e:#}");
+}
+
+/// `run`'s error; a start that is not refused fails the test instead of serving on.
+async fn refused(opts: Options) -> anyhow::Error {
+    tokio::time::timeout(Duration::from_secs(30), run(opts))
+        .await
+        .expect("run was not refused")
+        .unwrap_err()
+}
+
+#[test]
+fn disk_space_unknown_when_unreadable() {
+    let dir = tempdir();
+    let disk = Disk::new(dir.join("missing"), 10.0);
+    assert_eq!(disk.space(), Space::Unknown);
+    assert_eq!(Disk::new(dir.to_path_buf(), 0.0).space(), Space::Enough);
+}
+
+/// A free port on 127.0.0.1.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+#[tokio::test]
+async fn stop_saves_counts_without_waiting_for_reads() {
+    let dir = tempdir();
+    let (write_port, read_port) = (free_port(), free_port());
+    let opts = Options {
+        listen: format!("127.0.0.1:{write_port}").parse().unwrap(),
+        read_listen: Some(format!("127.0.0.1:{read_port}").parse().unwrap()),
+        ..options(dir.to_path_buf())
+    };
+    let (tx, rx) = tokio::sync::watch::channel(0u32);
+    let signal = move || {
+        let mut rx = rx.clone();
+        let seen = *rx.borrow();
+        async move {
+            let _ = rx.wait_for(|n| *n > seen).await;
+        }
+    };
+    let server = tokio::spawn(run_until(opts.clone(), signal));
+    let bee = Bee::new(format!("http://127.0.0.1:{write_port}/").parse().unwrap())
+        .unwrap()
+        .with_retries(1);
+    let started = std::time::Instant::now();
+    let batch = loop {
+        match bee.default_batch("t").await {
+            Ok(b) => break b,
+            Err(e) => {
+                if server.is_finished() {
+                    panic!("wasp did not start: {:?}", server.await);
+                }
+                assert!(started.elapsed() < Duration::from_secs(30), "{e:#}");
+                tokio::time::sleep(Duration::from_millis(50)).await
+            }
+        }
+    };
+    bee.upload_chunk(&batch, chunk_wire(3, b"abc"))
+        .await
+        .unwrap();
+    // A reader that sends half a request and waits: it must not hold the stop.
+    use tokio::io::AsyncWriteExt;
+    let mut held = tokio::net::TcpStream::connect(("127.0.0.1", read_port))
+        .await
+        .unwrap();
+    held.write_all(b"GET /chunks/").await.unwrap();
+    tx.send(1).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .expect("the stop waited for a read")
+        .unwrap()
+        .unwrap();
+    drop(held);
+    // Saved clean: the next start takes the counts as they are.
+    let state: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+    assert_eq!(state["clean"], Value::Bool(true), "{state}");
+}
+
+#[tokio::test]
+async fn stopping_refuses_writes_and_readiness() {
+    let dir = tempdir();
+    let (bee, app) = start(options(dir.to_path_buf())).await;
+    let batch = bee.default_batch("t").await.unwrap();
+    let id = hex::encode(batch);
+    // A write that starts counting before the stop is waited for.
+    let early = Writing::start(&app).unwrap();
+    app.stopping.store(true, Ordering::SeqCst);
+    assert_eq!(app.writes.load(Ordering::SeqCst), 1);
+    // One that comes after it is refused, and leaves no count behind.
+    assert!(Writing::start(&app).is_err());
+    assert_eq!(app.writes.load(Ordering::SeqCst), 1);
+    drop(early);
+    assert_eq!(app.writes.load(Ordering::SeqCst), 0);
+    let stamp = [("swarm-postage-batch-id", id.as_str())];
+    let (code, _) = raw(
+        &bee,
+        reqwest::Method::POST,
+        "chunks",
+        &stamp,
+        chunk_wire(1, b"x"),
+    )
+    .await;
+    assert_eq!(code, 503);
+    let (code, _) = raw(&bee, reqwest::Method::GET, "readiness", &[], vec![]).await;
+    assert_eq!(code, 503);
+}
+
+#[test]
+fn content_chunks_replace_damaged_or_malformed_ones() {
+    let address_of =
+        |w: &[u8]| cac_address(u64::from_le_bytes(w[..8].try_into().unwrap()), &w[8..]);
+    let r = |stored: &[u8], new: &[u8]| replaces(&address_of(new))(stored, new);
+    let good = chunk_wire(4, b"leaf");
+    let padded = chunk_wire(4, b"leaf\0");
+    assert!(!r(&good, &padded));
+    assert!(r(&padded, &good));
+    assert!(!r(&padded, &chunk_wire(4, b"leaf\0\0")));
+    // An intermediate chunk of two leaves holds two references.
+    let (three, two) = (chunk_wire(5000, &[0; 96]), chunk_wire(5000, &[0; 64]));
+    assert!(r(&three, &two) && !r(&two, &three));
+    // A span with its top byte set: not by the length rule.
+    let (odd, odd_padded) = (chunk_wire(1 << 60, b"x"), chunk_wire(1 << 60, b"x\0"));
+    assert!(!r(&odd, &odd_padded));
+    // Stored bytes damaged on disk: any good copy replaces them.
+    let mut damaged = good.clone();
+    damaged[9] ^= 1;
+    assert!(r(&damaged, &good));
+    // Also by a padded copy, and when the damage made the record too long to hash.
+    let mut damaged_padded = padded.clone();
+    damaged_padded[9] ^= 1;
+    assert!(r(&damaged_padded, &good));
+    let mut oversized = good.clone();
+    oversized.resize(8 + 4096 + 50, 0);
+    assert!(r(&oversized, &good));
+}

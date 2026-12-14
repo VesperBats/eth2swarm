@@ -2049,6 +2049,7 @@ dependencies = [
  "clap",
  "ethswarm-verify",
  "futures",
+ "libc",
  "redb",
  "reqwest",
  "serde",
