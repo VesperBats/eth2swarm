@@ -328,6 +328,17 @@ export async function readFunding(funding, { fetchFn = globalThis.fetch.bind(glo
   throw new Error(`no Gnosis RPC answered (${errors.join('; ')})`);
 }
 
+/**
+ * The batches the funding table shows: the publisher's current list (`list`, the worker's
+ * `batches`, docs/lc1-postage.md, *Batch lists*) when it names any, else the release's
+ * `funding.batches`. Each `{dataset, id, rolling}`; `rolling` a batch the publisher replaces
+ * by itself (docs/rolling-batches.md), never to be topped up.
+ */
+export function currentBatches(funding, list) {
+  if (list?.batches?.length) return list.batches.map((b) => ({ dataset: b.label, id: b.id, rolling: !!b.rolling }));
+  return funding.batches.map((b) => ({ ...b, rolling: false }));
+}
+
 /** How long a read stays fresh while the settings are open. */
 export const FRESH_MS = 10 * 60 * 1000;
 
@@ -409,7 +420,8 @@ export function fundingRows(read, now = read.at) {
       worstUntil: at + (worst + since) * BLOCK_SECONDS * 1000,
       costPerDay: price * BigInt(DAY_BLOCKS) * chunks,
       topUp: blocks >= target ? 0n : (target - blocks) * price * chunks,
-      status: days < CRITICAL_DAYS ? 'critical' : days < LOW_DAYS ? 'low' : 'ok',
+      // A rolling batch is short by design and replaced before it runs out: never low.
+      status: b.rolling ? 'rolling' : days < CRITICAL_DAYS ? 'critical' : days < LOW_DAYS ? 'low' : 'ok',
     };
   });
   rows.sort((a, b) => a.days - b.days);

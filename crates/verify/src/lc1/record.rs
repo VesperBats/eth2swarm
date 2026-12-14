@@ -9,6 +9,7 @@
 //! | `keccak256("eth:<chain>:lc1:bootstrap:<p>")`  | 20 | `LightClientBootstrap`          |
 //! | `keccak256("eth:<chain>:lc1:postage:<h>")`    | 31 | [`StorageProof`](super::postage::StorageProof) |
 //! | `keccak256("eth:<chain>:lc1:fill:<h>")`       | 34 | [`Fill`](super::fill::Fill)     |
+//! | `keccak256("eth:<chain>:lc1:batches:<h>")`    | 46 | [`BatchList`](super::batches::BatchList) |
 //!
 //! Every payload is `"E2S" ‖ 0x01 ‖ kind ‖ key ‖ fork_version ‖ storage ‖ length ‖ object`,
 //! integers big-endian. The object is inline when it fits in the SOC, else the reference of
@@ -84,6 +85,10 @@ pub enum Kind {
     /// How full each postage batch is, as the publisher's Bee node reports it: its word,
     /// not a proof (docs/lc1-postage.md, *Fill records*).
     Fill = 34,
+    /// The batches a funding table shows, with their datasets: the publisher's word, beside
+    /// the postage record of the same key, which proves them (docs/lc1-postage.md, *Batch
+    /// lists*).
+    Batches = 46,
 }
 
 impl Kind {
@@ -96,6 +101,7 @@ impl Kind {
             20 => Kind::Bootstrap,
             31 => Kind::Postage,
             34 => Kind::Fill,
+            46 => Kind::Batches,
             _ => bail!("not an lc1 record kind: {b}"),
         })
     }
@@ -110,6 +116,7 @@ impl Kind {
             Kind::Bootstrap => "bootstrap",
             Kind::Postage => "postage",
             Kind::Fill => "fill",
+            Kind::Batches => "batches",
         }
     }
 }

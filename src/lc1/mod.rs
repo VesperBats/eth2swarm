@@ -3,6 +3,7 @@
 
 pub mod dataset;
 pub mod json_ssz;
+pub mod list;
 pub mod postage;
 pub mod publish;
 pub mod read;

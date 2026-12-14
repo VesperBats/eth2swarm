@@ -73,6 +73,13 @@ three days: about 0.26 xBZZ a day, about 8 a month. That is the `perDay` for the
 Depth 17 and 18 renew within minutes or hours at that load, which the 6-hour gap turns into
 dropped records: use 19 or 20.
 
+## In the funding table
+
+A rolling batch shows in the explorer's funding table through the Gnosis writer's batch list
+(docs/lc1-postage.md, *Batch lists*): a `ledger` entry in its `--lc1-postage-list` file stands
+for the ledger's current batch, marked rolling, so each new batch shows within the hour and
+the page offers no top-up for it.
+
 ## Funding the wallet
 
 The release's config names the wallet (`funding.wallet`: `address`, `label`, `perDay`).

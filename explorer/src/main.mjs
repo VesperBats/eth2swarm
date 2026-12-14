@@ -15,7 +15,7 @@ import { absent } from './release.mjs';
 import { h, clear, labelCells } from './dom.mjs';
 import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
-import { fillStatus, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
+import { fillStatus, currentBatches, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TRACE, TX_ROLES, verdict, MISMATCH, shownAsData } from './format.mjs';
 
@@ -322,6 +322,7 @@ function unverified() {
   const list = ['the upload progress marked as a guess'];
   if (f && (app.funding?.source ?? (f.proof ? 'swarm' : 'rpc')) === 'rpc') list.push('the batch funding in the settings, marked not verified');
   if (app.funding?.fill?.batches?.length) list.push("the batches' fill in the settings, marked reported, not proven");
+  if (app.funding?.list?.batches?.length) list.push('the list of batches in the settings, signed by the publisher, not proven');
   return list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : list[0];
 }
 
@@ -541,9 +542,23 @@ async function refreshFunding() {
     ).finally(() => { if (gen === f.gen && !f.reading) drawFunding(); });
   }
   try {
+    // Which batches: the publisher's current list from Swarm (no RPC), with every read, so
+    // a new or replaced batch shows without a release; the release's own list when there is
+    // none (docs/lc1-postage.md, *Batch lists*). A list that cannot be read is said, and the
+    // release's is shown.
+    if (app.config.funding.proof) {
+      try {
+        const list = await askx('batches', {});
+        if (gen === f.gen) { [f.list, f.listError] = [list, null]; renderFooter(); }
+      } catch (e) {
+        if (gen === f.gen) { [f.list, f.listError] = [null, shownAsData(e?.message ?? e, 200)]; renderFooter(); }
+      }
+    }
+    const listed = !!f.list?.batches?.length;
+    const funding = { ...app.config.funding, batches: currentBatches(app.config.funding, f.list) };
     const read = f.source === 'swarm'
-      ? provenFunding(await askx('postage', {}), app.config.funding)
-      : await readFunding({ ...app.config.funding, rpc: fundingRpcs(f) }, { origin: location.origin, latest: !!f.rpc, signal: stopper.signal });
+      ? provenFunding(await askx('postage', listed ? { ids: funding.batches.map((b) => b.id), listed } : {}), funding)
+      : await readFunding({ ...funding, rpc: fundingRpcs(f) }, { origin: location.origin, latest: !!f.rpc, signal: stopper.signal });
     if (gen === f.gen) {
       f.read = fresh = read;
       // The read has the transfer from this page once it shows the same balance, or was
@@ -632,12 +647,15 @@ function drawFunding() {
       f.source === 'swarm' ? 'Verifying the batches from Swarm (a light client of Gnosis Chain)…' : 'Reading the batches from Gnosis Chain…'));
   } else if (f.read) {
     const { rows, total } = fundingRows(f.read, Date.now());
+    // A rolling batch is replaced by the publisher before it runs out: never a top-up, and
+    // never low (status 'rolling'); one that expired was not renewed, and is said.
     const needy = rows.filter((r) => r.status === 'low' || r.status === 'critical');
     const gone = rows.filter((r) => r.status === 'expired');
+    const rolling = rows.some((r) => r.rolling);
     out.push(h('p', { class: needy.length || gone.length ? 'warn' : null },
       needy.length
-        ? `${needy.length} of ${rows.length} batches ${needy.length === 1 ? 'needs' : 'need'} a top-up: ${needy.map((r) => r.dataset).join(', ')}. `
-        : gone.length ? '' : `At today's price every batch is paid for at least ${LOW_DAYS} more days.`,
+        ? `${needy.length} of ${rows.filter((r) => !r.rolling).length} batches ${needy.length === 1 ? 'needs' : 'need'} a top-up: ${needy.map((r) => r.dataset).join(', ')}${rolling ? ' (rolling batches not counted: the publisher replaces them)' : ''}. `
+        : gone.length ? '' : `At today's price every batch${rolling ? ' but the rolling ones (short by design, replaced by the publisher)' : ''} is paid for at least ${LOW_DAYS} more days.`,
       gone.length ? `Expired (a top-up cannot bring a batch back; its data is going or gone): ${gone.map((r) => r.dataset).join(', ')}.` : null));
     out.push(h('div', { class: 'scroll' }, labelCells(h('table', { class: 'funding cards' },
       h('thead', {}, h('tr', {}, FUNDING_COLUMNS.map((t) => h('th', {}, t)))),
@@ -650,11 +668,12 @@ function drawFunding() {
         h('td', {}, r.until ? `about ${date(r.until)}` : '–'),
         h('td', {}, r.worstUntil ? date(r.worstUntil) : '–'),
         h('td', {}, r.costPerDay !== null ? bzz(r.costPerDay) : '–'),
-        h('td', {}, r.topUp === null ? '–' : r.topUp === 0n ? 'none needed' : bzz(r.topUp)),
-        // No wallet on a shared origin (walletLine), so no top-up there.
-        h('td', {}, r.status === 'expired' || sharedOrigin(location) ? null : h('button', { onclick: () => openTopUp(r), disabled: !!f.busy }, f.open === r.id ? 'Close' : 'Top up'))),
-        f.open === r.id && r.status !== 'expired' ? topUpRow(r) : null]))))));
+        h('td', {}, r.rolling ? h('span', { title: 'A rolling batch: the publisher buys the next one before this one runs out, and lets this one expire.' }, 'rolling, renewed by the publisher') : r.topUp === null ? '–' : r.topUp === 0n ? 'none needed' : bzz(r.topUp)),
+        // No wallet on a shared origin (walletLine), so no top-up there; none for a rolling batch.
+        h('td', {}, r.status === 'expired' || r.rolling || sharedOrigin(location) ? null : h('button', { onclick: () => openTopUp(r), disabled: !!f.busy }, f.open === r.id ? 'Close' : 'Top up'))),
+        f.open === r.id && r.status !== 'expired' && !r.rolling ? topUpRow(r) : null]))))));
     out.push(...fillLines(rows));
+    out.push(listLine());
     out.push(walletLine());
     if (app.config.funding.wallet) out.push(...nodeWallet());
     out.push(h('p', {}, `Keeping every batch costs ${bzz(total)} a day at today's price (${f.read.price.toLocaleString('en')} PLUR per chunk and block). `,
@@ -688,6 +707,26 @@ function drawFunding() {
   }
   clear(f.el);
   f.el.append(...out);
+}
+
+// Under the table: where the list of batches comes from. The publisher's batch-list record
+// (signed, not proven; the balances are) or this release's list.
+function listLine() {
+  const f = app.funding;
+  if (!app.config.funding.proof) return null;
+  if (f.list?.batches?.length) {
+    // The list picks the top-up targets: said when its key publishes none of this release's data.
+    const owner = String(app.config.funding.proof.owner).toLowerCase();
+    const ours = Object.values(app.config.owners ?? {}).some((o) => typeof o === 'string' && o.toLowerCase() === owner);
+    return h('p', { class: ours ? 'muted' : 'warn' }, h('strong', {}, 'Which batches: '),
+      'the publisher\'s current list, from a record on Swarm signed with its key and renewed every hour, so a new or replaced batch shows without a new release. ',
+      ours ? null : `That key (${owner}) publishes none of this release's data; this release trusts it for the list. `,
+      'Signed, not proven: the publisher could leave a batch out or name another. The balances above are proven for every batch it names.');
+  }
+  return h('p', { class: 'muted' }, h('strong', {}, 'Which batches: '),
+    f.listError
+      ? `this release's list. The publisher's current list could not be read (${f.listError}), so a batch replaced since this release is not shown.`
+      : 'this release\'s list: the publisher writes no current list of its own (or none in the last hours), so a batch replaced since this release is not shown.');
 }
 
 // ---- How full the batches are (docs/lc1-postage.md, *Fill records*) ----
