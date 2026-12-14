@@ -995,6 +995,10 @@ test('balance: a list of bases, the first the node has that holds the address', 
     assert.equal((await swapping.balance(addr(0xf))).account.balance, 2n, 'read again once');
     swaps = 5;
     assert.equal((await swapping.balance(addr(0xf)).catch((e) => e)).name, 'Swapped', 'no answer of an old source after three reads');
+    missingAccount = true;
+    swaps = 5;
+    assert.equal((await swapping.balance(addr(0xf)).catch((e) => e)).name, 'Swapped', 'no error of an old source either');
+    missingAccount = false;
   } finally {
     r.State1.prototype.account = account0;
   }

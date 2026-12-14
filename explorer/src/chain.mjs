@@ -820,18 +820,21 @@ export class Chain {
     // most three times.
     const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
     const swapped = () => retried < 3 && bases !== this.state1;
+    // Still another source after three reads: no answer of the old one is shown, an error
+    // of it neither.
+    const stale = () => Object.assign(new Error('the node changed during the read: try again'), { name: 'Swapped' });
     let r;
     try {
       r = await this.#readBases(bases, address);
     } catch (e) {
       if (this.disposed) throw replaced();
       if (swapped()) return this.balance(address, retried + 1);
+      if (bases !== this.state1) throw stale();
       throw e;
     }
     if (this.disposed) throw replaced();
     if (swapped()) return this.balance(address, retried + 1);
-    // Still another source after three reads: no answer of the old one is shown.
-    if (bases !== this.state1) throw Object.assign(new Error('the node changed during the read: try again'), { name: 'Swapped' });
+    if (bases !== this.state1) throw stale();
     return r;
   }
 
