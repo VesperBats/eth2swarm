@@ -5,7 +5,8 @@
 //! - **What a block changed**: Erigon's `debug_traceBlockByHash` with the prestate tracer
 //!   in diff mode (code left out; one block's answer is a few hundred KB): each
 //!   transaction's changed nonce, balance, code hash and slots, an account in `pre` and
-//!   not in `post` deleted. Outside its transactions a block pays its withdrawals (from its
+//!   not in `post` deleted, and so a contract the block created that is gone at its end
+//!   ([`mark_vanished`]). Outside its transactions a block pays its withdrawals (from its
 //!   body) and writes the system contracts' slots (read at its end,
 //!   [`super::storage_replay::block_changes`]).
 //! - **Storage roots**: the follower's own storage tries ([`super::storage`]): the
@@ -104,6 +105,23 @@ pub fn trace_fields(trace: &Value) -> Result<BTreeMap<B256, Fields>> {
         }
     }
     Ok(out)
+}
+
+/// Takes the contracts in `vanished` (created in the block and gone at its end,
+/// [`super::storage_replay::block_changes`]) as deleted, whatever the trace's `post` gave
+/// them: Erigon keeps a contract created and self-destructed in one transaction there. A
+/// balance one of them was paid later in the block would be lost, and the block's root
+/// check would refuse it.
+pub fn mark_vanished(fields: &mut BTreeMap<B256, Fields>, vanished: &[Address]) {
+    for a in vanished {
+        fields.insert(
+            keccak256(a),
+            Fields {
+                wipe: true,
+                ..Fields::default()
+            },
+        );
+    }
 }
 
 impl RpcSource {
@@ -236,7 +254,7 @@ impl Source for RpcSource {
 
     fn changes(&mut self, h: &Header) -> Result<Vec<(B256, Edit)>> {
         let (trace, headers, at, n) = (self.trace.clone(), self.headers.clone(), h.hash, h.number);
-        let (b, (t, storage)) = self.rt.block_on(async move {
+        let (b, (t, storage, vanished)) = self.rt.block_on(async move {
             let b = call(&headers, "eth_getBlockByHash", json!([at, false])).await?;
             ensure!(hash(&b, "hash")? == at, "geth has no block {at}");
             let ts = num(&b, "timestamp")?;
@@ -244,6 +262,7 @@ impl Source for RpcSource {
             Ok::<_, anyhow::Error>((b, block_changes(&trace, n, at, ts).await?))
         })?;
         let mut fields = trace_fields(&t)?;
+        mark_vanished(&mut fields, &vanished);
         for (k, root) in self.storage_roots(h, &storage)? {
             fields.entry(k).or_default().storage_root = Some(root);
         }
@@ -284,6 +303,25 @@ impl Source for RpcSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_contract_gone_by_the_blocks_end_is_deleted_whatever_post_says() {
+        let code = "0xe61c8bfa9fe203356df44cebf4bef5906f9131d54aaeaf64251a083a5fbc7af7";
+        let gone = "0x1047f735bd66a19689e78a710a2fa5de4cadf0ef";
+        let t = json!([{"txHash": "0x01", "result": {
+            "pre": {}, "post": {gone: {"codeHash": code, "nonce": 1}}}}]);
+        let mut f = trace_fields(&t).unwrap();
+        let k = keccak256(gone.parse::<Address>().unwrap());
+        assert_eq!(f[&k].nonce, Some(1));
+        mark_vanished(&mut f, &[gone.parse().unwrap()]);
+        assert_eq!(
+            f[&k],
+            Fields {
+                wipe: true,
+                ..Fields::default()
+            }
+        );
+    }
 
     #[test]
     fn a_trace_gives_each_accounts_last_fields_and_deletions() {

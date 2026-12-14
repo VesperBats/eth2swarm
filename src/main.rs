@@ -257,6 +257,11 @@ enum Command {
         /// The longest a run goes on before it stops at a checkpoint, at most 8.
         #[arg(long, default_value_t = 8.0)]
         hours: f64,
+        /// In the check, wipe the storage of accounts the dump does not have (at most 16,
+        /// and only when they are the only difference): the repair of contracts the replay
+        /// kept although they were gone at their block's end.
+        #[arg(long)]
+        wipe_absent: bool,
     },
     /// Measure the storage tries of a copy of the follower's storage database for
     /// docs/state1-storage.md (*Measurements*): slots per contract, which are small at each
@@ -1176,6 +1181,7 @@ async fn main() -> Result<()> {
             state_root,
             cache_mib,
             hours,
+            wipe_absent,
         } => {
             anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
             let state: state1::erigon::ErigonState = serde_json::from_slice(
@@ -1240,7 +1246,7 @@ async fn main() -> Result<()> {
                 println!("stopped before the root check; run again to go on");
                 return Ok(());
             }
-            let n = state1::storage_replay::check(&store, &check, state_root)?;
+            let n = state1::storage_replay::check(&store, &check, state_root, wipe_absent)?;
             store.commit(&Default::default(), &[("checked", to)])?;
             println!(
                 "the storage of block {to} is in {}: {n} contracts, every root checked",
