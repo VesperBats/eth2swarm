@@ -1324,10 +1324,13 @@ function tokenSection(address) {
       h('div', { class: 'scroll' }, labelCells(h('table', { class: 'tokens cards' },
         h('thead', {}, h('tr', {}, ['Token', 'Balance', 'Contract'].map((t) => h('th', {}, t)))),
         h('tbody', {}, r.tokens.map((t) => h('tr', {},
-          h('td', {}, t.symbol ?? '(no symbol)'),
+          // A listed token's symbol is the list's; another's is the contract's own word,
+          // shown as data and said to be its.
+          h('td', {}, t.listed ? t.symbol : t.symbol === null ? '(no symbol)' : [shownAsData(t.symbol, 32), h('span', { class: 'muted' }, ' (as the contract names itself)')]),
           h('td', {}, t.error
-            ? h('span', { class: t.missing ? 'muted' : 'warn' }, t.missing ? 'not readable from this node yet' : t.outside ? 'not in the state data this explorer reads' : t.error)
-            : t.decimals === null ? `${count(t.balance)} (raw: the token states no decimals)` : units(t.balance, t.decimals)),
+            ? h('span', { class: t.missing ? 'muted' : 'warn' }, t.missing ? 'not readable from this node yet' : t.outside ? 'not in the state data this explorer reads' : shownAsData(t.error, 200))
+            : [t.decimals === null ? `${count(t.balance)} (raw: no decimals read)` : units(t.balance, t.decimals),
+              t.notes?.length ? h('span', { class: 'muted' }, ` (${t.notes.join('; ')})`) : null]),
           h('td', {}, addrLink(t.address)))))))),
       missing ? h('p', { class: 'muted' }, `${missing} of ${r.tokens.length} could not be read: contract storage and code are not all on this node yet.`) : null);
   };

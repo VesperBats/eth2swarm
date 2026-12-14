@@ -52,12 +52,16 @@ test('ABI: uint, decimals, a string or bytes32 symbol, and what is refused', () 
   assert.equal(decodeUint('0x1234'), null);
   assert.equal(decodeDecimals(word(6)), 6);
   assert.equal(decodeDecimals(word(256)), null);
-  const str = (s) => '0x' + word(32).slice(2) + word(s.length).slice(2) + Buffer.from(s).toString('hex').padEnd(64, '0');
+  const str = (s) => {
+    const b = Buffer.from(s);
+    return '0x' + word(32).slice(2) + word(b.length).slice(2) + b.toString('hex').padEnd(Math.max(1, Math.ceil(b.length / 32)) * 64, '0');
+  };
   assert.equal(decodeSymbol(str('USDC')), 'USDC');
   assert.equal(decodeSymbol('0x' + Buffer.from('MKR').toString('hex').padEnd(64, '0')), 'MKR');
   assert.equal(decodeSymbol(str('A‮B')), null, 'a symbol that turns the text around it');
   assert.equal(decodeSymbol(str('X'.repeat(40))), null, 'longer than 32');
-  assert.equal(decodeSymbol('0x' + word(32).slice(2) + word(5000).slice(2)), null);
+  assert.equal(decodeSymbol('0x' + word(32).slice(2) + word(5000).slice(2) + word(0).slice(2)), null, 'a length past 64');
+  assert.equal(decodeSymbol(str('X'.repeat(32))), 'X'.repeat(32), 'exactly 32');
   assert.equal(decodeSymbol('0x'), null);
   assert.equal(calls.balanceOf('0x' + '77'.repeat(20)), '0x70a08231' + '0'.repeat(24) + '77'.repeat(20));
   assert.throws(() => tokenAddress('0x12'), TypeError);
@@ -87,7 +91,7 @@ test('balanceOf run in the EVM over state proved from state1', async () => {
     { address: long.address }, // code that is no token: its calls fail
     { address: '0x' + '42'.repeat(20) }, // no account at all
   ]);
-  assert.deepEqual(got[0], { address: token.address, symbol: null, decimals: 18, balance: 1234567n });
+  assert.deepEqual(got[0], { address: token.address, symbol: null, listed: false, decimals: 18, balance: 1234567n, notes: [] });
   assert.ok(got[1].error, 'not a token');
   assert.ok(got[2].error, 'no contract');
   // Another holder of the same token: nothing new to read but its slot.
@@ -104,6 +108,26 @@ test('balanceOf run in the EVM over state proved from state1', async () => {
   assert.equal(asked[0].slots.length, 1);
   world.close();
   state.close();
+});
+
+test('a field that fails keeps the balance; a failure that is not the token\'s ends the list', async () => {
+  const world = (fail) => ({
+    async call(to, data) {
+      if (data.startsWith('0x70a08231')) return { status: 'done', output: '0x' + '5'.padStart(64, '0') };
+      if (fail) throw fail;
+      return { status: 'reverted', output: '0x' };
+    },
+  });
+  const tok = { address: '0x' + '14'.repeat(20) };
+  const [r] = await balances(world(Object.assign(new Error('out of gas'), { name: 'EvmError' })), null, '0x' + '77'.repeat(20), [tok]);
+  assert.equal(r.balance, 5n);
+  assert.equal(r.decimals, null);
+  assert.deepEqual(r.notes, ['decimals not answered', 'symbol not answered']);
+  const [m] = await balances(world(Object.assign(new Error('a record is not there'), { name: 'Missing' })), null, '0x' + '77'.repeat(20), [{ ...tok, symbol: 'TOK' }]);
+  assert.deepEqual([m.balance, m.symbol, m.listed, m.notes], [5n, 'TOK', true, ['decimals not readable from this node yet']]);
+  await assert.rejects(balances(world(Object.assign(new Error('Freedom refuses'), { name: 'Unavailable' })), null, '0x' + '77'.repeat(20), [tok]), (e) => e.name === 'Unavailable');
+  let n = 0;
+  await assert.rejects(balances(world(null), null, '0x' + '77'.repeat(20), [tok, tok], () => n++ > 0), (e) => e.name === 'Stopped');
 });
 
 test('a token whose calls read more than the budget is refused before the reads', async () => {

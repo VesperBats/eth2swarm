@@ -60,6 +60,9 @@ cp "$wasm" "$stage/wasm/ethswarm_wasm.wasm"
 # no evm.mjs either, and its address pages read no token balances.
 if [ -f "$evm" ]; then
   cp "$evm" "$stage/wasm/ethswarm_evm.wasm"
+elif [ -n "${E2S_EVM_WASM:-}" ]; then
+  echo "E2S_EVM_WASM names no file: $evm" >&2
+  exit 1
 else
   echo "no EVM module at $evm: this build reads no token balances" >&2
   rm -f -- "$stage/wasm/evm.mjs"

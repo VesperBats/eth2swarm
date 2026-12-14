@@ -825,7 +825,7 @@ export class Chain {
   /**
    * ERC-20 balances of `holder` (tokens.mjs, `balances`) at state1's base block, from local
    * eth_calls in the browser's EVM over state proved against that block's verified header
-   * (Dirk's decision, 2026-12-14: the base block first). `{block, blockHash, tokens}`, or
+   * (the owner's decision, 2026-12-14: the base block first). `{block, blockHash, tokens}`, or
    * null when the release names no state1 or this build reads none; a build without the
    * EVM throws `NoEvm`. The EVM module loads on the first
    * call; one world per base, kept while the base is, so a second token reuses what the
@@ -854,34 +854,34 @@ export class Chain {
   async #tokenBalances(state, holder, tokens) {
     const base = await state.base();
     const header = await this.#header(base.block);
-    if (!this.evm) {
-      this.evm = this.readers.loadEvm();
-      // A module that did not load is tried again on the next call.
-      this.evm.catch(() => { this.evm = null; });
-    }
-    const evm = await this.evm;
+    // The worker keeps the module (one for every chain), and loads it again if it trapped.
+    const evm = await this.readers.loadEvm();
     if (this.disposed) throw new Error('the light client was replaced');
     let w = this.evmWorld;
     // A world keeps all it was handed: a new one after WORLD_READS reads, so a long visit
-    // does not grow the module's memory without end.
-    if (!w || w.state !== state || w.blockHash !== base.blockHash || w.reads >= WORLD_READS) {
+    // does not grow the module's memory without end; and one in a module loaded since.
+    if (!w || w.evm !== evm || w.state !== state || w.blockHash !== base.blockHash || w.reads >= WORLD_READS) {
       if (w) this.#retireWorld(w);
-      w = this.evmWorld = { state, blockHash: base.blockHash, world: evm.world(header, this.config.chain), uses: 0, reads: 0, retired: false };
+      this.evmWorld = null;
+      w = this.evmWorld = { evm, state, blockHash: base.blockHash, world: evm.world(header, this.config.chain), uses: 0, reads: 0, retired: false };
     }
     // A world is closed only once no read runs in it.
     w.uses++;
     w.reads++;
+    // A chain replaced or a reader swapped meanwhile stops the list at its next token or call.
+    const stop = () => this.disposed || state !== this.state1;
     try {
-      return { block: base.block, blockHash: base.blockHash, tokens: await balances(w.world, stateReader(state, header), holder, tokens) };
+      return { block: base.block, blockHash: base.blockHash, tokens: await balances(w.world, stateReader(state, header), holder, tokens, stop) };
     } finally {
       w.uses--;
-      if (w.retired && w.uses === 0) w.world.close();
+      if (w.retired && w.uses === 0 && !w.evm.e2s?.trapped) w.world.close();
     }
   }
 
   #retireWorld(w) {
     w.retired = true;
-    if (w.uses === 0) w.world.close();
+    // A world of a module that trapped is gone with it.
+    if (w.uses === 0 && !w.evm.e2s?.trapped) w.world.close();
   }
 
   async #balance(state, address) {

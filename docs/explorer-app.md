@@ -34,10 +34,10 @@ Five part PRs into `feature/explorer-week`:
    owner's request, 2026-12-07: a row never looked at reads no block). A claimed role the block does not show is
    shown as the index's wrong claim; `TRACE` stays the importer's claim.
 
-**Token balances** (2026-12-14, roadmap P6): the address page reads ERC-20 balances on
+**Token balances** (2026-12-14): the address page reads ERC-20 balances on
 request, with a button for the chain's fixed list (USDC, USDT, DAI, WETH, WBTC, stETH,
 wstETH, LINK, UNI, MKR, BZZ on mainnet, each address checked on chain) and a box for any
-token's address (Dirk's decisions, 2026-12-14). Each token's own `balanceOf`, `decimals`
+token's address (the owner's decisions, 2026-12-14). Each token's own `balanceOf`, `decimals`
 and `symbol` run in the browser's EVM ([wasm-evm.md](wasm-evm.md)) over state proved from
 state1 at the base's block, labelled "as of block N" (current balances wait for storage
 slices). No RPC, and no per-token code: a proxy runs its implementation. A release whose
@@ -234,7 +234,7 @@ cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile 
 cargo build --locked -p ethswarm-evm --target wasm32-unknown-unknown --profile wasm
 explorer/build.sh                       # into target/explorer
 python3 -m http.server -d target/explorer 8080
-node --test explorer/test/*.test.mjs    # trust and join.test.mjs need the module (E2S_WASM names another)
+node --test explorer/test/*.test.mjs    # trust, join and tokens.test.mjs need the modules (E2S_WASM, E2S_EVM_WASM name others)
 ```
 
 Open `http://localhost:8080/`. Until lc1 is published the config names no lc1 owner and

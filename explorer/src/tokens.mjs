@@ -4,7 +4,7 @@
 // proxies (USDC) and odd tokens run their own code.
 
 /**
- * The tokens every address page offers, per chain (Dirk's decision, 2026-12-14: a fixed
+ * The tokens every address page offers, per chain (the owner's decision, 2026-12-14: a fixed
  * list plus a box for any token's address). Each address and its symbol and decimals
  * checked against mainnet on 2026-12-14; the page shows what the token itself answers.
  */
@@ -165,37 +165,67 @@ function reader(state, header, budget) {
   };
 }
 
+/** Failures that are not a token's own: the list stops, and the read throws them. */
+const NOT_THE_TOKEN = new Set(['Unavailable', 'Replaced', 'Stopped', 'ReleaseGone']);
+
+function notTheToken(e) {
+  return NOT_THE_TOKEN.has(e?.name) || e instanceof WebAssembly.RuntimeError || /trapped earlier/.test(e?.message ?? '');
+}
+
 /**
  * The balances of `holder` in `tokens` (`[{address, symbol?}]`) in `world` (an EVM world at
- * the base's block): `[{address, symbol, decimals, balance}]`, the symbol and decimals as the
- * token answers them (null when it does not, or not in a form the page shows), `balance` a
- * bigint, or `{address, error}` for a token whose call failed: not a contract, a revert, or
- * state that could not be read (`missing` true when it is not on the node yet). One token
- * at a time: its reads are paced like the rest of the page's.
+ * the base's block): `[{address, symbol, listed, decimals, balance, notes}]`. `symbol` is the
+ * list's for a listed token (`listed` true), else what the contract answers (null when it
+ * does not, or not as text the page shows); `decimals` as the token answers, or null;
+ * `balance` a bigint; `notes` what of `decimals` and `symbol` could not be read (the balance
+ * stands). `{address, error}` for a token whose `balanceOf` failed: not a contract, a revert,
+ * or state that could not be read (`missing` true when it is not on the node yet). Failures
+ * that are not the token's (a node that refuses, a chain replaced, a module that trapped)
+ * end the list and are thrown; so does `stop()` turning true before a token or a call. One
+ * token at a time: its reads are paced like the rest of the page's.
  */
-export async function balances(world, read, holder, tokens) {
+export async function balances(world, read, holder, tokens, stop = () => false) {
   const out = [];
+  const halt = () => {
+    if (stop()) throw Object.assign(new Error('the read was stopped: its chain or reader changed'), { name: 'Stopped' });
+  };
   for (const t of tokens) {
+    halt();
     const address = tokenAddress(t.address);
     // A budget per token (`READ_BUDGET`): `read` may be a `stateReader` or any function.
     const budget = { left: READ_BUDGET };
     const readOne = typeof read === 'function' && read.withBudget ? read.withBudget(budget) : read;
+    const run = async (data) => {
+      halt();
+      const r = await world.call(address, data, readOne);
+      return r.status === 'done' ? r.output : null;
+    };
+    let balance;
     try {
-      const run = async (data) => {
-        const r = await world.call(address, data, readOne);
-        return r.status === 'done' ? r.output : null;
-      };
-      const balance = decodeUint((await run(calls.balanceOf(holder))) ?? '0x');
-      if (balance === null) {
-        out.push({ address, symbol: t.symbol ?? null, error: 'no balanceOf: not an ERC-20 token, or no contract at this address' });
-        continue;
-      }
-      const decimals = decodeDecimals((await run(calls.decimals)) ?? '0x');
-      const symbol = decodeSymbol((await run(calls.symbol)) ?? '0x');
-      out.push({ address, symbol, decimals, balance });
+      balance = decodeUint((await run(calls.balanceOf(holder))) ?? '0x');
     } catch (e) {
-      out.push({ address, symbol: t.symbol ?? null, error: e.message, missing: e.name === 'Missing', outside: e.name === 'Outside' });
+      if (notTheToken(e)) throw e;
+      out.push({ address, symbol: t.symbol ?? null, listed: !!t.symbol, error: e.message, missing: e.name === 'Missing', outside: e.name === 'Outside' });
+      continue;
     }
+    if (balance === null) {
+      out.push({ address, symbol: t.symbol ?? null, listed: !!t.symbol, error: 'no balanceOf: not an ERC-20 token, or no contract at this address' });
+      continue;
+    }
+    // The balance stands whatever these two do: a field that fails is null, with a note.
+    const notes = [];
+    const field = async (name, data, decode) => {
+      try {
+        return decode((await run(data)) ?? '0x');
+      } catch (e) {
+        if (notTheToken(e)) throw e;
+        notes.push(e.name === 'Missing' ? `${name} not readable from this node yet` : `${name} not answered`);
+        return null;
+      }
+    };
+    const decimals = await field('decimals', calls.decimals, decodeDecimals);
+    const answered = t.symbol ? null : await field('symbol', calls.symbol, decodeSymbol);
+    out.push({ address, symbol: t.symbol ?? answered, listed: !!t.symbol, decimals, balance, notes });
   }
   return out;
 }

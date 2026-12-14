@@ -112,14 +112,17 @@ const releaseGone = () => Object.assign(new Error('this release of the explorer 
 
 // The EVM (docs/wasm-evm.md): one module for the worker, whatever chain reads with it (it
 // holds no state between worlds), looked for and loaded on the first token balance only,
-// so no visit pays for it at start. A build without it (`NoEvm`) is remembered; another
-// failure is tried again on the next call.
+// so no visit pays for it at start. Only a site that says `evm.mjs` is not there, while this
+// release is (`absent`, release.mjs), makes `NoEvm`, which is remembered; a release gone
+// since is `ReleaseGone`; any other failure, and a module that trapped, is tried again.
 let evmModule = null;
 async function openEvm() {
-  const there = (url) => fetch(url, { method: 'HEAD' }).then((r) => r.ok, () => false);
-  const noEvm = (why) => Object.assign(new Error(`this build has no EVM: ${why}`), { name: 'NoEvm' });
+  const url = new URL('../wasm/evm.mjs', import.meta.url);
   try {
-    if (!(await there(new URL('../wasm/evm.mjs', import.meta.url)))) throw noEvm('no evm.mjs');
+    if ((await absent(url)) === true) {
+      if (await gone()) throw releaseGone();
+      throw Object.assign(new Error('this build has no EVM: no evm.mjs'), { name: 'NoEvm' });
+    }
     const { load: loadModule } = await import('../wasm/evm.mjs');
     const wasm = await fetch(new URL('../wasm/ethswarm_evm.wasm', import.meta.url));
     if (!wasm.ok) throw new Error(`the EVM module did not load: HTTP ${wasm.status}`);
@@ -128,6 +131,16 @@ async function openEvm() {
     if (e.name !== 'NoEvm') evmModule = null;
     throw e;
   }
+}
+
+async function loadEvm() {
+  const p = (evmModule ??= openEvm());
+  const evm = await p;
+  if (evm.e2s.trapped) {
+    if (evmModule === p) evmModule = null;
+    return loadEvm();
+  }
+  return evm;
 }
 
 // M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs, state1.mjs and
@@ -163,7 +176,6 @@ async function loadReaders() {
   // The EVM (docs/wasm-evm.md): a module of its own, looked for and loaded on the first
   // token balance only, so no visit pays for it at start. A build without it shows no token
   // balances (`NoEvm`).
-  const loadEvm = () => (evmModule ??= openEvm());
   // A reader missing while the site says this worker's own file is not there either: the
   // release is gone (a page kept from an earlier one), which says nothing about its readers.
   if ((!Tx1 || !Addr1 || !State1) && (await gone())) throw releaseGone();

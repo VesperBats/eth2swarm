@@ -832,7 +832,10 @@ test('token balances: one EVM world at the base\'s block, its module loaded once
   const worlds = [];
   let open;
   const gate = new Promise((resolve) => { open = resolve; });
-  r.loadEvm = async () => {
+  // As the worker's: one module, loaded once.
+  let module = null;
+  r.loadEvm = async () => (module ??= makeModule());
+  const makeModule = () => {
     loads++;
     return {
       world(header, chainId) {
@@ -856,7 +859,7 @@ test('token balances: one EVM world at the base\'s block, its module loaded once
   const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) } }, trust: trust(), readers: r });
   const token = addr(0x14);
   const got = await c.tokenBalances(addr(7), [{ address: token }]);
-  assert.deepEqual(got, { block: 90, blockHash: hash(90), tokens: [{ address: token, symbol: 'TOK', decimals: 6, balance: 7n }] });
+  assert.deepEqual(got, { block: 90, blockHash: hash(90), tokens: [{ address: token, symbol: 'TOK', listed: false, decimals: 6, balance: 7n, notes: [] }] });
   assert.equal(worlds[0].header.number, 90, 'the base\'s verified header');
   await c.tokenBalances(addr(8), [{ address: token }]);
   assert.equal(loads, 1);

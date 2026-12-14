@@ -126,6 +126,13 @@ Not covered yet: the explorer reads one sixteenth of the accounts at the base bl
 first nibble of the key); an address outside it is said to be outside, not absent. Storage
 slots and contract code are not published yet ([state-on-swarm.md](state-on-swarm.md)).
 
+Token balances, once a release reads a whole base with storage: every account, slot and
+code a token's call reads is proved against the base block's state root, and the balance
+is what the EVM shipped with the release computes from them ([wasm-evm.md](wasm-evm.md)).
+Not proved: that the token list is complete for an address (the release ships the list),
+and the symbol and decimals, which are what the contract says of itself. A pasted
+token's symbol is shown as the contract's word.
+
 ## Postage funding (settings)
 
 Verified: the batches' balances and the storage price, proven from Gnosis Chain by its
