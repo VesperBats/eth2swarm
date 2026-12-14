@@ -10,9 +10,16 @@
 //!   EIP-7251 at its end), read at the block's end with `eth_getStorageAt`; each block
 //!   committed with its number;
 //! - `check`: every account's storage root against a dump of the target block (geth's, of
-//!   its own state), so nothing the replay derived is trusted unchecked.
+//!   its own state), so nothing the replay derived is trusted unchecked; with
+//!   `--wipe-absent` it also wipes the storage of at most 16 accounts the dump does not have
+//!   (or has bare), when they are the only difference, and it refuses a dump of another
+//!   block than the database's.
 //!
-//! Every read of the node is bounded: one block's trace, single slots.
+//! A contract created and self-destructed in one transaction stays in Erigon's diff `post`;
+//! each account a block gives its first nonce is therefore asked for its nonce at the
+//! block's end, and one at 0 is gone ([`block_changes`]).
+//!
+//! Every read of the node is bounded: one block's trace, single slots, single nonces.
 
 use super::storage::{BlockCommit, Changes, Contract, Layer, Store, depth_for, sub_of};
 use alloy::primitives::{Address, B256, U256, address, keccak256};
@@ -266,10 +273,11 @@ pub fn trace_changes(trace: &Value) -> Result<Changes> {
                 continue;
             };
             if is_new(pre, a, after)? {
-                // Created by this transaction, so it held nothing before it: also not what
-                // an earlier transaction of the block left for a contract that Erigon kept
-                // in `post` although it self-destructed there (see [`block_changes`]).
-                c.wipe = true;
+                // Created by this transaction, so it held nothing before it: not what an
+                // earlier transaction of the block left for a contract that Erigon kept in
+                // `post` although it self-destructed there (see [`block_changes`]). Its
+                // slots are cleared, without a wipe: the database holds none for it, and an
+                // account's first transaction (about 25 a block) adds no change this way.
                 c.slots.clear();
             }
             let before = pre.get(a).and_then(|p| p["storage"].as_object());
@@ -466,8 +474,8 @@ pub async fn block_changes(
                 json!([a, {"blockHash": hash}]),
             )
             .await?;
-            let n = n.as_str().context("a nonce")?;
-            Ok::<_, anyhow::Error>(u64::from_str_radix(n.trim_start_matches("0x"), 16)?)
+            ensure!(n.is_string(), "a nonce: {n}");
+            nonce_of(&n)
         })
         .buffered(8)
         .try_collect()
@@ -644,14 +652,14 @@ pub const WIPE_ABSENT_MAX: usize = 16;
 /// [`block_changes`] dropped those gone by their block's end).
 pub fn check(store: &Store, dump: &Path, root: B256, wipe_absent: bool) -> Result<u64> {
     let (number, hash) = store.at()?.context("the storage has no block")?;
-    let (_, state) = super::dump::open_complete(dump, root)?;
+    let (file, state) = super::dump::open_complete(dump, root)?;
     ensure!(
         state.block == number,
         "the dump {} is of block {}, the storage of block {number}",
         dump.display(),
         state.block
     );
-    let mut d = super::dump::DumpReader::open(dump, root)?;
+    let mut d = super::dump::DumpReader::new(BufReader::with_capacity(1 << 20, file));
     let mut ours: Vec<(B256, B256)> = vec![];
     let mut contracts = 0u64;
     let mut bad: Vec<String> = vec![];
@@ -842,6 +850,8 @@ mod tests {
         // account's first transaction); not an existing contract, nor new accounts only paid.
         assert_eq!(created, vec![p(ctor), p(first), p(funded), gone, kept]);
         let mut c = trace_changes(&t).unwrap();
+        // An account's first transaction adds no storage change.
+        assert!(!c.contains_key(&keccak256(p(first))));
         assert!(c.contains_key(&keccak256(gone)));
         drop_vanished(&mut c, &[gone]);
         assert!(!c.contains_key(&keccak256(gone)));
@@ -873,7 +883,8 @@ mod tests {
         let s = |v: &str| keccak256(word(&json!(v)).unwrap());
         for t in [t, paid] {
             let c = &trace_changes(&t).unwrap()[&keccak256(x.parse::<Address>().unwrap())];
-            assert!(c.wipe);
+            // Cleared, not wiped: the database holds nothing for it.
+            assert!(!c.wipe);
             assert_eq!(c.slots.len(), 1);
             assert_eq!(c.slots[&s(one)], Some(vec![1]));
         }
@@ -1015,6 +1026,38 @@ mod tests {
             // Wiped and committed at the same block: a plain check passes now.
             assert_eq!(store.at().unwrap(), Some((7, hash)));
             assert_eq!(check(&store, &path, root, false).unwrap(), 1);
+        }
+        // Beside another difference nothing is wiped, and the account is named.
+        {
+            let store = Store::open(&dir.join("s3.redb"), 1 << 24).unwrap();
+            let (kept, gone) = (keccak256([1u8]), keccak256([2u8]));
+            let changes: Changes = [(kept, slot(5)), (gone, slot(6))].into_iter().collect();
+            store
+                .commit_block(&store.view(&[]).apply(&changes).unwrap(), 7, hash)
+                .unwrap();
+            let path = write_dump("d3.bin", 7, &[(kept, B256::repeat_byte(1), 1)]);
+            let e = check(&store, &path, root, true).unwrap_err().to_string();
+            assert!(
+                e.contains(&format!("{gone}: not in the dump, would be wiped")),
+                "{e}"
+            );
+            let e = check(&store, &path, root, false).unwrap_err().to_string();
+            assert!(e.contains(&format!("{gone}: not in the dump, ours")), "{e}");
+        }
+        // More than WIPE_ABSENT_MAX: refused, nothing wiped.
+        {
+            let store = Store::open(&dir.join("s4.redb"), 1 << 24).unwrap();
+            let changes: Changes = (0..=WIPE_ABSENT_MAX as u8)
+                .map(|i| (keccak256([100 + i]), slot(i + 1)))
+                .collect();
+            store
+                .commit_block(&store.view(&[]).apply(&changes).unwrap(), 7, hash)
+                .unwrap();
+            let path = write_dump("d4.bin", 7, &[]);
+            let e = check(&store, &path, root, true).unwrap_err().to_string();
+            assert!(e.contains("more than 16"), "{e}");
+            let e = check(&store, &path, root, false).unwrap_err().to_string();
+            assert!(e.contains("not in the dump, ours"), "{e}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

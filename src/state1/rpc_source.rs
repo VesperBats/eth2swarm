@@ -322,6 +322,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_blocks_changes_read_the_balance_left_to_a_vanished_contract() {
+        let dir = std::env::temp_dir().join(format!("e2s-rpcvanish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hash = B256::repeat_byte(7);
+        let storage = Store::open(&dir.join("s.redb"), 1 << 24).unwrap();
+        storage
+            .commit_block(&storage.view(&[]).apply(&Changes::new()).unwrap(), 7, hash)
+            .unwrap();
+        let zero = "0x0000000000000000000000000000000000000000000000000000000000000000";
+        let code = "0xe61c8bfa9fe203356df44cebf4bef5906f9131d54aaeaf64251a083a5fbc7af7";
+        let gone = "0x1047f735bd66a19689e78a710a2fa5de4cadf0ef";
+        let kept = "0x3d2d6a2fb6c186f2fc45e496606719c1e1b729eb";
+        let trace = json!([{"txHash": "0x01", "result": {"pre": {}, "post": {
+            gone: {"codeHash": code, "nonce": 1, "balance": "0x5", "storage": {zero: code}},
+            kept: {"codeHash": code, "nonce": 1}}}}]);
+        // Erigon: the trace, each new account's nonce at the end (address order), the
+        // system calls' eleven slots, then the vanished contract's balance there.
+        let mut answers = vec![trace, json!("0x0"), json!("0x1")];
+        answers.extend(std::iter::repeat_n(json!(zero), 11));
+        answers.push(json!("0x9"));
+        let erigon = crate::chain::mocked(&answers);
+        let geth = crate::chain::mocked(&[json!({
+            "hash": hash, "number": "0x7", "timestamp": "0x6553f100",
+            "withdrawals": [{"address": gone, "amount": "0x1"}]})]);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut source = RpcSource::new(rt.handle().clone(), erigon, geth, 1, storage).unwrap();
+        let h = Header {
+            number: 7,
+            hash,
+            parent: B256::ZERO,
+            state_root: B256::ZERO,
+            slot: 0,
+        };
+        let edits: BTreeMap<B256, Edit> = source.changes(&h).unwrap().into_iter().collect();
+        let k = |a: &str| keccak256(a.parse::<Address>().unwrap());
+        // Gone: what is left is the balance read at the end, withdrawal included once.
+        assert_eq!(
+            edits[&k(gone)],
+            Edit::Fields(Fields {
+                wipe: true,
+                balance: Some(U256::from(9)),
+                ..Fields::default()
+            })
+        );
+        let Edit::Fields(f) = &edits[&k(kept)] else {
+            panic!("fields")
+        };
+        assert_eq!(f.nonce, Some(1));
+        drop(source);
+        drop(rt);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_contract_gone_by_the_blocks_end_is_deleted_whatever_post_says() {
         let code = "0xe61c8bfa9fe203356df44cebf4bef5906f9131d54aaeaf64251a083a5fbc7af7";
         let gone = "0x1047f735bd66a19689e78a710a2fa5de4cadf0ef";
@@ -355,6 +410,18 @@ mod tests {
                 ..Fields::default()
             }
         );
+        // Paid by an earlier transaction, then given its nonce: in that one's pre, so not
+        // reset, and the balance `post` leaves out is kept (unlike the storage side's
+        // `is_new`, which also takes such an account as new).
+        let paid = json!([
+            {"txHash": "0x01", "result": {"pre": {}, "post": {gone: {"balance": "0x5"}}}},
+            {"txHash": "0x02", "result": {"pre": {gone: {"balance": "0x5"}},
+                "post": {gone: {"codeHash": code, "nonce": 1}}}}
+        ]);
+        let p = &trace_fields(&paid).unwrap()[&k];
+        assert!(!p.wipe);
+        assert_eq!(p.balance, Some(U256::from(5)));
+        assert_eq!(p.nonce, Some(1));
         // Paid later in the block: an account with that balance and nothing else.
         mark_vanished(&mut f, &[(gone.parse().unwrap(), U256::from(9))]);
         assert_eq!(f[&k].balance, Some(U256::from(9)));
