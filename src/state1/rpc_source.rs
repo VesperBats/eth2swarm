@@ -18,11 +18,11 @@
 
 use super::follow::{Header, Source};
 use super::storage::{Changes, Layer, Store};
-use super::storage_replay::{block_changes, call, word};
+use super::storage_replay::{block_changes, call, nonce_of, word};
 use super::work::{Edit, Fields};
 use alloy::primitives::{Address, B256, U256, keccak256};
 use alloy::providers::DynProvider;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use ethswarm_verify::chain::ChainSpec;
 use ethswarm_verify::state1::account::EMPTY_CODE;
 use futures::{StreamExt, TryStreamExt};
@@ -57,15 +57,6 @@ fn hash(v: &Value, field: &str) -> Result<B256> {
         .with_context(|| format!("{field} in {v}"))
 }
 
-/// A nonce as a trace gives it: a number, or a hex string.
-fn nonce(v: &Value) -> Result<u64> {
-    match v {
-        Value::Number(n) => n.as_u64().context("a nonce"),
-        Value::String(s) => Ok(u64::from_str_radix(s.trim_start_matches("0x"), 16)?),
-        _ => bail!("a nonce: {v}"),
-    }
-}
-
 /// The fields each account's transactions changed, from a block's prestate diff trace, in
 /// order. Storage roots are left to the storage tries.
 pub fn trace_fields(trace: &Value) -> Result<BTreeMap<B256, Fields>> {
@@ -91,8 +82,9 @@ pub fn trace_fields(trace: &Value) -> Result<BTreeMap<B256, Fields>> {
                 };
                 continue;
             };
-            if !pre.contains_key(a) && after.get("nonce").map(nonce).transpose()?.unwrap_or(0) >= 1
-            {
+            // Only an account not in `pre`: one there may keep a balance that `post` leaves
+            // out (an EIP-7702 delegation paid for by another account).
+            if !pre.contains_key(a) && nonce_of(&after["nonce"])? >= 1 {
                 // Created by this transaction, so nothing before it counts: also not what an
                 // earlier transaction left for a contract Erigon kept in `post` although it
                 // self-destructed there ([`mark_vanished`]).
@@ -102,7 +94,7 @@ pub fn trace_fields(trace: &Value) -> Result<BTreeMap<B256, Fields>> {
                 };
             }
             if let Some(n) = after.get("nonce") {
-                f.nonce = Some(nonce(n)?);
+                f.nonce = Some(nonce_of(n)?);
             }
             if let Some(b) = after.get("balance") {
                 let b: U256 = b.as_str().context("a balance")?.parse()?;

@@ -239,9 +239,8 @@ pub fn check_deleted(address: &str, pre: &Value) -> Result<()> {
 
 /// A block's storage changes from its transactions' `prestateTracer` diffs, in order: an
 /// account in a diff's `pre` and not in its `post` was deleted ([`check_deleted`]), one in
-/// `post` with a nonce and not in `pre` was created with nothing before; a slot in `pre` and
-/// not in `post` became zero. (A contract created again at an address paid before is not
-/// reset: the follower's root check refuses its block if that leaves something behind.)
+/// `post` with a nonce that had none before was created with nothing before ([`is_new`]); a
+/// slot in `pre` and not in `post` became zero.
 pub fn trace_changes(trace: &Value) -> Result<Changes> {
     let mut out = Changes::new();
     for tx in trace.as_array().context("a block trace is not a list")? {
@@ -266,7 +265,7 @@ pub fn trace_changes(trace: &Value) -> Result<Changes> {
                 c.slots.clear();
                 continue;
             };
-            if !pre.contains_key(a) && nonce_of(&after["nonce"])? >= 1 {
+            if is_new(pre, a, after)? {
                 // Created by this transaction, so it held nothing before it: also not what
                 // an earlier transaction of the block left for a contract that Erigon kept
                 // in `post` although it self-destructed there (see [`block_changes`]).
@@ -291,7 +290,7 @@ pub fn trace_changes(trace: &Value) -> Result<Changes> {
 }
 
 /// A nonce as a diff gives it: none (0), a number, or a hex string (`"0x"`: 0).
-fn nonce_of(v: &Value) -> Result<u64> {
+pub(super) fn nonce_of(v: &Value) -> Result<u64> {
     Ok(match v {
         Value::Null => 0,
         Value::Number(n) => n.as_u64().context("a nonce")?,
@@ -316,6 +315,20 @@ fn has_code(v: &Value) -> Result<bool> {
         .is_some_and(|c| !c.is_empty() && c != "0x"))
 }
 
+/// Whether a transaction's diff shows `a` created: given a nonce in `post` and none before
+/// (not in `pre`, or there with nonce 0 and no code: an address paid before). Such an
+/// account held no storage before the transaction: storage needs code or a nonce (a
+/// contract's own, or an EIP-7702 delegation's).
+fn is_new(pre: &serde_json::Map<String, Value>, a: &str, after: &Value) -> Result<bool> {
+    if nonce_of(&after["nonce"])? == 0 {
+        return Ok(false);
+    }
+    Ok(match pre.get(a) {
+        None => true,
+        Some(before) => nonce_of(&before["nonce"])? == 0 && !has_code(before)?,
+    })
+}
+
 /// The contracts a block's transactions created: an account that a diff's `post` gives a
 /// nonce of at least 1 and that had none before (not in its `pre`, or there with nonce 0 and
 /// no code: an address paid before its contract was deployed). Code is not required: a
@@ -331,14 +344,7 @@ pub fn created_contracts(trace: &Value) -> Result<Vec<Address>> {
             r["post"].as_object().context("a diff without post")?,
         );
         for (a, after) in post {
-            if nonce_of(&after["nonce"])? == 0 {
-                continue;
-            }
-            let new = match pre.get(a) {
-                None => true,
-                Some(before) => nonce_of(&before["nonce"])? == 0 && !has_code(before)?,
-            };
-            if new {
+            if is_new(pre, a, after)? {
                 out.push(
                     a.parse::<Address>()
                         .with_context(|| format!("address {a}"))?,
@@ -720,8 +726,12 @@ pub fn check(store: &Store, dump: &Path, root: B256, wipe_absent: bool) -> Resul
     }
     ensure!(
         bad.is_empty(),
-        "storage roots differ from the dump:\n{}",
-        bad.join("\n")
+        "storage roots differ from the dump:\n{}{}",
+        bad.join("\n"),
+        absent
+            .iter()
+            .map(|(k, what)| format!("\n{k}: {what}, would be wiped"))
+            .collect::<String>()
     );
     if !absent.is_empty() {
         let changes: Changes = absent
@@ -852,11 +862,21 @@ mod tests {
             {"txHash": "0x02", "result": {"pre": {},
                 "post": {x: {"codeHash": code, "nonce": 2, "storage": {one: one}}}}}
         ]);
-        let c = &trace_changes(&t).unwrap()[&keccak256(x.parse::<Address>().unwrap())];
+        // Paid in between: in the third transaction's pre, bare.
+        let paid = json!([
+            {"txHash": "0x01", "result": {"pre": {},
+                "post": {x: {"codeHash": code, "nonce": 1, "storage": {zero: one}}}}},
+            {"txHash": "0x02", "result": {"pre": {}, "post": {x: {"balance": "0x5"}}}},
+            {"txHash": "0x03", "result": {"pre": {x: {"balance": "0x5"}},
+                "post": {x: {"codeHash": code, "nonce": 1, "storage": {one: one}}}}}
+        ]);
         let s = |v: &str| keccak256(word(&json!(v)).unwrap());
-        assert!(c.wipe);
-        assert_eq!(c.slots.len(), 1);
-        assert_eq!(c.slots[&s(one)], Some(vec![1]));
+        for t in [t, paid] {
+            let c = &trace_changes(&t).unwrap()[&keccak256(x.parse::<Address>().unwrap())];
+            assert!(c.wipe);
+            assert_eq!(c.slots.len(), 1);
+            assert_eq!(c.slots[&s(one)], Some(vec![1]));
+        }
     }
 
     #[tokio::test]
