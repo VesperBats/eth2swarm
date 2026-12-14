@@ -1287,10 +1287,22 @@ function tokenSection(address) {
   const extra = [];
   const body = h('div', {});
   const input = h('input', { type: 'text', placeholder: '0x… token address', size: 44, spellcheck: 'false', autocomplete: 'off', 'aria-label': 'A token\'s address' });
-  let busy = false;
+  const submit = h('button', { type: 'submit' }, 'Read this token');
+  const all = fixed.length ? h('button', { onclick: () => read([...fixed, ...extra]) }) : null;
+  const allNote = h('span', {});
+  // The button names what it reads: the fixed list and the tokens added so far.
+  const label = () => {
+    if (!all) return;
+    all.textContent = `Read ${fixed.length + extra.length} token balances`;
+    allNote.textContent = ` (${fixed.map((t) => t.symbol).join(', ')}${extra.length ? `, and the ${extra.length === 1 ? 'one' : extra.length} you added` : ''})`;
+  };
+  label();
+  // One read at a time: the controls wait for it.
+  const busy = (on) => {
+    for (const el of [input, submit, all]) if (el) el.disabled = on;
+  };
   const read = async (tokens) => {
-    if (busy) return;
-    busy = true;
+    busy(true);
     clear(body);
     body.append(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), `Running balanceOf for ${tokens.length === 1 ? 'the token' : `${tokens.length} tokens`} in the browser, over state proved from state1…`));
     let r;
@@ -1298,13 +1310,13 @@ function tokenSection(address) {
       r = await askx('tokenBalances', { address, tokens });
     } catch (e) {
       clear(body);
-      busy = false;
       if (e.name === 'Missing') return void body.append(h('p', { class: 'muted' }, 'Token balances: the contract state is not readable from this node yet.'));
       return void body.append(h('p', { class: 'warn' }, `The token balances could not be read: ${e.message}`));
+    } finally {
+      busy(false);
     }
-    busy = false;
     clear(body);
-    if (!r) return void body.append(h('p', { class: 'muted' }, 'This release reads no contract state.'));
+    if (!r) return void body.append(h('p', { class: 'muted' }, 'This build of the explorer does not include the EVM that runs token contracts.'));
     const missing = r.tokens.filter((t) => t.missing).length;
     body.append(
       h('p', {}, 'As of block ', blockLink(r.block), ', the state1 base, verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root. Not the current balance.'),
@@ -1328,12 +1340,13 @@ function tokenSection(address) {
     }
     input.value = '';
     if (!fixed.some((t) => t.address === a) && !extra.some((t) => t.address === a)) extra.push({ address: a });
+    label();
     read([{ address: a }]);
   };
   return h('section', { class: 'tokens' },
     h('h2', {}, 'Token balances'),
-    fixed.length ? h('p', {}, h('button', { onclick: () => read([...fixed, ...extra]) }, `Read ${fixed.length + extra.length} token balances`), ` (${fixed.map((t) => t.symbol).join(', ')}${extra.length ? ', and the ones you added' : ''})`) : null,
-    h('form', { onsubmit: (e) => { e.preventDefault(); add(); } }, input, ' ', h('button', { type: 'submit' }, 'Read this token')),
+    all ? h('p', {}, all, allNote) : null,
+    h('form', { onsubmit: (e) => { e.preventDefault(); add(); } }, input, ' ', submit),
     body);
 }
 

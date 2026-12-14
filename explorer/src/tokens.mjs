@@ -112,8 +112,8 @@ export function stateReader(state, header) {
       if (!bySlots.has(address)) bySlots.set(address, []);
       bySlots.get(address).push(slot);
     }
-    const codeFrom = new Set(needs.code.map((c) => c.from[0]).filter(Boolean));
     if (needs.code.some((c) => !c.from?.length)) throw new Error('code asked for through no account');
+    const codeFrom = new Set(needs.code.map((c) => c.from[0]));
     const [accounts, slots, code] = await Promise.all([
       Promise.all(needs.accounts.map(async (address) => {
         const r = await state.code(address, header);
@@ -125,7 +125,11 @@ export function stateReader(state, header) {
         if (r.outside) throw outside(address);
         return list.map((slot) => ({ address, slot, value: r.slots?.get(slot) ?? 0n }));
       })),
-      Promise.all([...codeFrom].filter((a) => !needs.accounts.includes(a)).map((a) => state.code(a, header))),
+      Promise.all([...codeFrom].filter((a) => !needs.accounts.includes(a)).map(async (a) => {
+        const r = await state.code(a, header);
+        if (r.outside) throw outside(a);
+        return r;
+      })),
     ]);
     return {
       accounts: accounts.map((r, i) => ({ address: needs.accounts[i], account: r.account })),

@@ -140,17 +140,17 @@ async function loadReaders() {
       console.warn('state1.mjs did not load:', e);
     }
   }
-  // The EVM (docs/wasm-evm.md): a module of its own, loaded on the first token balance only.
-  // A build without it shows no token balances.
-  let loadEvm = null;
-  if (await there(new URL('../wasm/evm.mjs', import.meta.url))) {
-    loadEvm = async () => {
-      const { load: loadModule } = await import('../wasm/evm.mjs');
-      const wasm = await fetch(new URL('../wasm/ethswarm_evm.wasm', import.meta.url));
-      if (!wasm.ok) throw new Error(`the EVM module did not load: HTTP ${wasm.status}`);
-      return loadModule(new Uint8Array(await wasm.arrayBuffer()));
-    };
-  }
+  // The EVM (docs/wasm-evm.md): a module of its own, looked for and loaded on the first
+  // token balance only, so no visit pays for it at start. A build without it shows no token
+  // balances (`NoEvm`).
+  const loadEvm = async () => {
+    const noEvm = (why) => Object.assign(new Error(`this build has no EVM: ${why}`), { name: 'NoEvm' });
+    if (!(await there(new URL('../wasm/evm.mjs', import.meta.url)))) throw noEvm('no evm.mjs');
+    const { load: loadModule } = await import('../wasm/evm.mjs');
+    const wasm = await fetch(new URL('../wasm/ethswarm_evm.wasm', import.meta.url));
+    if (!wasm.ok) throw new Error(`the EVM module did not load: HTTP ${wasm.status}`);
+    return loadModule(new Uint8Array(await wasm.arrayBuffer()));
+  };
   // A reader missing while the site says this worker's own file is not there either: the
   // release is gone (a page kept from an earlier one), which says nothing about its readers.
   if ((!Tx1 || !Addr1 || !State1) && (await gone())) throw releaseGone();

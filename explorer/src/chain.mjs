@@ -91,7 +91,7 @@ export class Chain {
   /** Frees what this chain holds in the module (a new light client replaces it). */
   dispose() {
     this.disposed = true;
-    this.evmWorld?.world.close();
+    if (this.evmWorld) this.#retireWorld(this.evmWorld);
     this.evmWorld = null;
     this.state1?.close?.();
     this.state1 = null;
@@ -823,13 +823,32 @@ export class Chain {
    * ERC-20 balances of `holder` (tokens.mjs, `balances`) at state1's base block, from local
    * eth_calls in the browser's EVM over state proved against that block's verified header
    * (Dirk's decision, 2026-12-14: the base block first). `{block, blockHash, tokens}`, or
-   * null when the release names no state1 or ships no EVM. The EVM module loads on the first
+   * null when the release names no state1 or ships no EVM (`NoEvm` from `loadEvm`). The EVM module loads on the first
    * call; one world per base, kept while the base is, so a second token reuses what the
    * first read (a proxy's implementation, the caller, the coinbase).
    */
-  async tokenBalances(holder, tokens) {
+  async tokenBalances(holder, tokens, retried = false) {
     const state = this.state1;
     if (!state || !this.readers.loadEvm) return null;
+    // As `balance`: a replaced chain hands the read on, a reader swapped meanwhile (a new
+    // source) reads once more with the new one.
+    const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
+    const swapped = () => !retried && state !== this.state1;
+    let r;
+    try {
+      r = await this.#tokenBalances(state, holder, tokens);
+    } catch (e) {
+      if (this.disposed) throw replaced();
+      if (swapped()) return this.tokenBalances(holder, tokens, true);
+      if (e?.name === 'NoEvm') return null;
+      throw e;
+    }
+    if (this.disposed) throw replaced();
+    if (swapped()) return this.tokenBalances(holder, tokens, true);
+    return r;
+  }
+
+  async #tokenBalances(state, holder, tokens) {
     const base = await state.base();
     const header = await this.#header(base.block);
     if (!this.evm) {
@@ -838,14 +857,25 @@ export class Chain {
       this.evm.catch(() => { this.evm = null; });
     }
     const evm = await this.evm;
-    if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
+    if (this.disposed) throw new Error('the light client was replaced');
     let w = this.evmWorld;
     if (!w || w.state !== state || w.blockHash !== base.blockHash) {
-      w?.world.close();
-      w = this.evmWorld = { state, blockHash: base.blockHash, world: evm.world(header, this.config.chain) };
+      if (w) this.#retireWorld(w);
+      w = this.evmWorld = { state, blockHash: base.blockHash, world: evm.world(header, this.config.chain), uses: 0, retired: false };
     }
-    const read = stateReader(state, header);
-    return { block: base.block, blockHash: base.blockHash, tokens: await balances(w.world, read, holder, tokens) };
+    // A world is closed only once no read runs in it.
+    w.uses++;
+    try {
+      return { block: base.block, blockHash: base.blockHash, tokens: await balances(w.world, stateReader(state, header), holder, tokens) };
+    } finally {
+      w.uses--;
+      if (w.retired && w.uses === 0) w.world.close();
+    }
+  }
+
+  #retireWorld(w) {
+    w.retired = true;
+    if (w.uses === 0) w.world.close();
   }
 
   async #balance(state, address) {

@@ -830,6 +830,8 @@ test('token balances: one EVM world at the base\'s block, its module loaded once
   };
   let loads = 0;
   const worlds = [];
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
   r.loadEvm = async () => {
     loads++;
     return {
@@ -838,6 +840,7 @@ test('token balances: one EVM world at the base\'s block, its module loaded once
           header, chainId, closed: false, calls: [],
           async call(to, data) {
             w.calls.push([to, data]);
+            if (data.endsWith(addr(9).slice(2))) await gate;
             // balanceOf 7, decimals 6, a string symbol.
             if (data.startsWith('0x70a08231')) return { status: 'done', output: '0x' + '7'.padStart(64, '0') };
             if (data === '0x313ce567') return { status: 'done', output: '0x' + '6'.padStart(64, '0') };
@@ -858,8 +861,21 @@ test('token balances: one EVM world at the base\'s block, its module loaded once
   await c.tokenBalances(addr(8), [{ address: token }]);
   assert.equal(loads, 1);
   assert.equal(worlds.length, 1, 'the same world for the same base');
+  // A dispose during a read closes the world only once the read is over, and the read is
+  // handed on as Replaced.
+  const during = c.tokenBalances(addr(9), [{ address: token }]);
+  during.catch(() => {});
+  while (!worlds[0].calls.some(([, d]) => d.endsWith(addr(9).slice(2)))) await new Promise((r) => setTimeout(r, 1));
   c.dispose();
+  assert.equal(worlds[0].closed, false, 'not while a read runs in it');
+  open();
+  assert.equal((await during.catch((e) => e)).name, 'Replaced');
   assert.equal(worlds[0].closed, true);
+  // A build without the EVM: null, as for no state1.
+  const noEvm = readers({ log });
+  noEvm.State1 = r.State1;
+  noEvm.loadEvm = async () => { throw Object.assign(new Error('this build has no EVM: no evm.mjs'), { name: 'NoEvm' }); };
+  assert.equal(await new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) } }, trust: trust(), readers: noEvm }).tokenBalances(addr(7), [{ address: token }]), null);
   // No state1, or no EVM in the build: no token balances.
   assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).tokenBalances(addr(7), []), null);
   const bare = readers({ log });
