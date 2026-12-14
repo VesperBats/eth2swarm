@@ -210,7 +210,14 @@ fn fixture() -> Vec<u8> {
         (B256::from(U256::from(3u64)), U256::from(18u64)),
     ];
     let (token_slots, token_root) = testkit::small_storage(&positions);
-    let token_code: Vec<u8> = (0..200u32).map(|i| (i * 7 + 1) as u8).collect();
+    // A token the EVM runs (crates/evm's tests write it): `balanceOf` reads the mapping at
+    // slot 0, `decimals()` slot 3; anything else reverts. The explorer's Node test runs it
+    // over this base.
+    let token_code = alloy::hex::decode(concat!(
+        "5f3560e01c806370a0823114601b5763313ce567146030575f5ffd5b6004355f525f",
+        "60205260405f20545f5260205ff35b6003545f5260205ff3",
+    ))
+    .unwrap();
     let long_code: Vec<u8> = (0..9_000u32).map(|i| (i * 13 + 5) as u8).collect();
     let mut contracts = Vec::new();
     for (a, root, code, slots) in [

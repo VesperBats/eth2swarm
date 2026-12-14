@@ -7,6 +7,10 @@
 // what to read and shapes the answers for the page.
 
 import { eip55 } from './format.mjs';
+import { balances, stateReader } from './tokens.mjs';
+
+/** The token-balance reads one EVM world serves before a new one is made. */
+const WORLD_READS = 50;
 
 /** How many verified blocks (header, body, receipts) the worker keeps for the pages. */
 export const BLOCK_CACHE = 16;
@@ -105,6 +109,8 @@ export class Chain {
   /** Frees what this chain holds in the module (a new light client replaces it). */
   dispose() {
     this.disposed = true;
+    if (this.evmWorld) this.#retireWorld(this.evmWorld);
+    this.evmWorld = null;
     this.#closeState1();
     this.state1 = [];
     this.#retireSegments();
@@ -940,7 +946,75 @@ export class Chain {
     return asked;
   }
 
-  async #balance(b, address) {
+  /**
+   * ERC-20 balances of `holder` (tokens.mjs, `balances`) at state1's base block, from local
+   * eth_calls in the browser's EVM over state proved against that block's verified header
+   * (the owner's decision, 2026-12-14: the base block first), from the first whole base this
+   * node has (`wholeBase`: a part cannot run a call). `{block, blockHash, owner, tokens}`,
+   * `{noWholeBase: true}` when the node has none of the release's whole bases, or null when
+   * the release names no state1 or this build reads none; a build without the
+   * EVM throws `NoEvm`. The EVM module loads on the first
+   * call; one world per base, kept while the base is, so a second token reuses what the
+   * first read (a proxy's implementation, the caller, the coinbase).
+   */
+  async tokenBalances(holder, tokens, retried = 0) {
+    const bases = this.state1;
+    if (!bases.length || !this.readers.loadEvm) return null;
+    // As `balance`: a replaced chain hands the read on, a reader swapped meanwhile (a new
+    // source) reads once more with the new one.
+    const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
+    // A few times: a source changed again during the read is read once more.
+    const swapped = () => retried < 3 && bases !== this.state1;
+    let r;
+    try {
+      const whole = await this.wholeBase();
+      if (bases !== this.state1 && swapped()) return this.tokenBalances(holder, tokens, retried + 1);
+      if (!whole) return { noWholeBase: true };
+      r = { ...(await this.#tokenBalances(whole.reader, bases, holder, tokens)), owner: whole.owner };
+    } catch (e) {
+      if (this.disposed) throw replaced();
+      if (swapped()) return this.tokenBalances(holder, tokens, retried + 1);
+      throw e;
+    }
+    if (this.disposed) throw replaced();
+    if (swapped()) return this.tokenBalances(holder, tokens, retried + 1);
+    return r;
+  }
+
+  async #tokenBalances(state, bases, holder, tokens) {
+    const base = await state.base();
+    const header = await this.#header(base.block);
+    // The worker keeps the module (one for every chain), and loads it again if it trapped.
+    const evm = await this.readers.loadEvm();
+    if (this.disposed) throw new Error('the light client was replaced');
+    let w = this.evmWorld;
+    // A world keeps all it was handed: a new one after WORLD_READS reads, so a long visit
+    // does not grow the module's memory without end; and one in a module loaded since.
+    if (!w || w.evm !== evm || w.state !== state || w.blockHash !== base.blockHash || w.reads >= WORLD_READS) {
+      if (w) this.#retireWorld(w);
+      this.evmWorld = null;
+      w = this.evmWorld = { evm, state, blockHash: base.blockHash, world: evm.world(header, this.config.chain), uses: 0, reads: 0, retired: false };
+    }
+    // A world is closed only once no read runs in it.
+    w.uses++;
+    w.reads++;
+    // A chain replaced or a reader swapped meanwhile stops the list at its next token or call.
+    const stop = () => this.disposed || bases !== this.state1;
+    try {
+      return { block: base.block, blockHash: base.blockHash, tokens: await balances(w.world, stateReader(state, header), holder, tokens, stop) };
+    } finally {
+      w.uses--;
+      if (w.retired && w.uses === 0 && !w.evm.e2s?.trapped) w.world.close();
+    }
+  }
+
+  #retireWorld(w) {
+    w.retired = true;
+    // A world of a module that trapped is gone with it.
+    if (w.uses === 0 && !w.evm.e2s?.trapped) w.world.close();
+  }
+
+    async #balance(b, address) {
     // The base read starts beside the version read. A release whose state1 is a part, or
     // that had no ready record within the last minute, reads no version at all.
     const base = this.#baseBalance(b.reader, address);

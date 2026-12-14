@@ -112,6 +112,43 @@ function owners(config) {
 const gone = async () => (await absent(import.meta.url)) === true;
 const releaseGone = () => Object.assign(new Error('this release of the explorer is no longer on the site'), { name: 'ReleaseGone' });
 
+// The EVM (docs/wasm-evm.md): one module for the worker, whatever chain reads with it (it
+// holds no state between worlds), looked for and loaded on the first token balance only,
+// so no visit pays for it at start. Only a site that says `evm.mjs` is not there, while this
+// release is (`absent`, release.mjs), makes `NoEvm`, which is remembered; a release gone
+// since is `ReleaseGone`; any other failure, and a module that trapped, is tried again.
+let evmModule = null;
+async function openEvm() {
+  try {
+    try {
+      const { load: loadModule } = await import('../wasm/evm.mjs');
+      const wasm = await fetch(new URL('../wasm/ethswarm_evm.wasm', import.meta.url));
+      if (!wasm.ok) throw new Error(`the EVM module did not load: HTTP ${wasm.status}`);
+      return await loadModule(new Uint8Array(await wasm.arrayBuffer()));
+    } catch (e) {
+      // Only on failure: whether the site says it has no evm.mjs.
+      if ((await absent(new URL('../wasm/evm.mjs', import.meta.url))) === true) {
+        if (await gone()) throw releaseGone();
+        throw Object.assign(new Error('this build has no EVM: no evm.mjs'), { name: 'NoEvm' });
+      }
+      throw e;
+    }
+  } catch (e) {
+    if (e.name !== 'NoEvm') evmModule = null;
+    throw e;
+  }
+}
+
+async function loadEvm() {
+  const p = (evmModule ??= openEvm());
+  const evm = await p;
+  if (evm.e2s.trapped) {
+    if (evmModule === p) evmModule = null;
+    return loadEvm();
+  }
+  return evm;
+}
+
 // M7b's readers (docs/wasm-readers.md). blocks1.mjs is part of every build; tx1.mjs, state1.mjs and
 // addr1.mjs are optional until a build has them, and a load failure other than their
 // absence is reported.
@@ -142,10 +179,13 @@ async function loadReaders() {
       console.warn('state1.mjs did not load:', e);
     }
   }
+  // The EVM (docs/wasm-evm.md): a module of its own, looked for and loaded on the first
+  // token balance only, so no visit pays for it at start. A build without it shows no token
+  // balances (`NoEvm`).
   // A reader missing while the site says this worker's own file is not there either: the
   // release is gone (a page kept from an earlier one), which says nothing about its readers.
   if ((!Tx1 || !Addr1 || !State1) && (await gone())) throw releaseGone();
-  return { Blocks1, Tx1, Addr1, State1, checkSummaries, head };
+  return { Blocks1, Tx1, Addr1, State1, loadEvm, checkSummaries, head };
 }
 
 // A read whose chain was replaced meanwhile (a checkpoint accepted) runs on the new one.
@@ -281,6 +321,11 @@ const ops = {
   /** The address page's balance from state1 (`Chain.balance`). */
   balance({ address }) {
     return onChain((c) => c.balance(address));
+  },
+
+  /** The address page's ERC-20 balances at state1's base block (`Chain.tokenBalances`). */
+  tokenBalances({ address, tokens }) {
+    return onChain((c) => c.tokenBalances(address, tokens));
   },
 
   /** One claim of the address page checked against its block (`Chain.verifyEntry`). */
