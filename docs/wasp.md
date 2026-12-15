@@ -99,21 +99,23 @@ store (Wasp takes no `/bzz` uploads; `bzz-copy` below fills it):
 
 `ethswarm --bee <wasp> bzz-copy --from <bee> --batch <wasp batch> <reference>` copies a site
 chunk by chunk from a Bee node, so that Wasp serves it under the same reference: the manifest,
-its files (up to 256 MiB each; a larger one fails the copy) and their parities (those the
-source has). For a feed manifest it copies every update Wasp lacks: first the newest
-update's content (walked again on every run, so a run that stopped is completed by the next),
-then the older releases' content, best effort. A chunk the source answers with a `404` or Bee's
-`500 read chunk failed` (lost, or not retrieved this time), and content this tool cannot read,
-skip that release with a warning, and a later run does not try it again. Any other error from
-either node (one that does not answer, another status, a chunk that does not hash to its
-address, Wasp refusing or misstoring a chunk) stops the run before any update is stored, for
-the next run to try again. One that lasts keeps stopping it and shows in every run's log;
-`--newest-only` then copies the newest release's content only (and every update), which gets the
-feed past an older release whose content keeps failing (not past an older update the source
-cannot give); the releases it skips are not copied by a later run either. Then come the updates themselves, oldest first. Wasp thus resolves the feed
-to the new newest release only once that is complete; while the updates are stored (some
-uploads), its newest may for a moment be an older release whose content was skipped. `--batch` must be an immutable batch on
-Wasp.
+its files (up to 256 MiB each; a larger one fails the copy) and the parities of both (those the
+source has). For a feed manifest it copies every update Wasp lacks: first the newest update's
+content (walked again on every run, so a run that stopped is completed by the next), then the
+older releases' content, then the updates themselves, oldest first, after all content. Wasp
+thus resolves the feed to the new newest release only once that is complete.
+
+An older release whose root chunk is on neither node is gone (an expired batch takes all its
+chunks): it is skipped, listed at the end of the run, and its update stored. So is content this
+tool cannot read. Anything else stops the run before any update is stored, for the next run to
+try again: a chunk missing below a root that is there (Bee answers a chunk it failed to retrieve
+as missing), a node that does not answer, another status, a chunk that does not hash to its
+address, Wasp refusing or misstoring a chunk. An error that lasts keeps stopping it and shows in
+every run's log; `--newest-only` then copies the newest release's content only (and every
+update), which gets the feed past it (not past an older update the source cannot give); the
+releases it skips are not copied by a later run either. `--batch` must be an immutable batch on
+Wasp. A chunk Wasp holds but that no longer hashes to its address (damaged on its disk) is read
+from the source again and stored over it.
 
 Every chunk is read from Wasp when Wasp has it. Bee answers a chunk it lacks after some 2 s, with
 a `500` it also gives for one it failed to retrieve. A feed update or a parity is asked three

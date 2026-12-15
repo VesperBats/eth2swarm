@@ -1331,7 +1331,8 @@ async fn bzz(
     let mut resp = data.into_response();
     let h = resp.headers_mut();
     let value = |s: &str| HeaderValue::from_str(s).ok();
-    if let Some(v) = value(&content_type) {
+    // A manifest's Content-Type that is no valid header value: the name's type instead.
+    if let Some(v) = value(&content_type).or_else(|| value(guess_type(&filename))) {
         h.insert(header::CONTENT_TYPE, v);
     }
     if let Some(v) = value(&format!(
@@ -1352,10 +1353,6 @@ async fn bzz(
         h.insert(
             "swarm-feed-resolved-version",
             HeaderValue::from_static(version),
-        );
-        h.insert(
-            header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            HeaderValue::from_static("Swarm-Feed-Index, Swarm-Feed-Resolved-Version"),
         );
     }
     Ok(resp)
