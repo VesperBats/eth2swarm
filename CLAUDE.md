@@ -197,8 +197,8 @@ mechanics below.
   (one exception, on a feature branch: a bug in code `main` also carries is
   fixed by its own PR into `main`).
 - Drive CI to green, or state the blocker explicitly. The checks: `CI`
-  (rustfmt, clippy `-D warnings`, tests, all `--locked`; zero tests run fails
-  it), `integration` (the bee-factory end-to-end test, path-filtered on PRs:
+  (rustfmt, clippy `-D warnings`, tests, all `--locked --workspace`, and the
+  `Wasm module` job; zero tests run fails it; owner's decision, 2026-12-15), `integration` (the bee-factory end-to-end test, path-filtered on PRs:
   run the script by hand for a PR it skips that can still change that
   behaviour; the merge queue always runs it) and `claude-review`. Run the
   cargo checks locally before opening a PR too. Until the owner has added the `CLAUDE_CODE_OAUTH_TOKEN` secret, `claude-review`'s
