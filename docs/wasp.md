@@ -116,9 +116,10 @@ every run's log; `--newest-only` then copies the newest release's content only (
 update), which gets the feed past it (not past an older update the source cannot give); the
 releases it skips are not copied by a later run either. `--batch` must be an immutable batch on
 Wasp. A chunk Wasp holds but that no longer hashes to its address, or whose span and payload
-disagree (damaged on its disk), is read from the source again and stored over it when that
-copy is better (it hashes, or it also agrees with its span); when the source lacks it, Wasp's
-copy is kept.
+disagree (damaged on its disk), is read from the source again. Bytes that do not hash are
+replaced by the source's (which must hash), or count as a missing chunk when the source lacks
+it; bytes that hash but disagree with their span are replaced only by a copy that agrees, and
+kept otherwise.
 
 Every chunk is read from Wasp when Wasp has it. Bee answers a chunk it lacks after some 2 s, with
 a `500` it also gives for one it failed to retrieve. A feed update or a parity is asked three

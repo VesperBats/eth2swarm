@@ -99,41 +99,37 @@ impl ChunkSource for Copying {
             .await
             .context(Stop)?
         {
-            // Wasp does not check what it reads back: a chunk damaged on its disk (bytes that
-            // no longer hash to the address, or a span its payload disagrees with) is read
-            // from the source again, and stored over it when the source's copy is sound
-            // (Wasp replaces such bytes; see `replaces` in src/wasp/mod.rs).
+            // Wasp does not check what it reads back: a chunk damaged on its disk is read
+            // from the source again. Bytes that do not hash are replaced by the source's
+            // (checked to hash); bytes that hash but disagree with their span only by a copy
+            // that agrees (Wasp's `replaces` follows the same two rules).
             let hashes = check_cac(&w, address).is_ok();
             if hashes && crate::wasp::plain_well_formed(&w) != Some(false) {
                 return Ok(w);
             }
             let fresh = match self.fetch_source(address).await {
                 Ok(f) => f,
-                // The target's copy is the only one: kept, as it is.
-                Err(e) if bzz::is_missing(&e) => {
+                // The source lacks it: bytes that hash are kept as they are; bytes that do not
+                // are a missing chunk, reported as one.
+                Err(e) if bzz::is_missing(&e) && hashes => {
                     tracing::warn!(
-                        "chunk {address} is damaged on the target and not on the source: kept"
+                        "chunk {address} disagrees with its span on the target and is not on the source: kept"
                     );
                     return Ok(w);
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    return Err(e.context(format!("chunk {address} is damaged on the target")));
+                }
             };
-            // A copy that hashes replaces one that does not; one that also agrees with its
-            // span replaces one that does not.
-            if (!hashes && crate::wasp::plain_well_formed(&fresh) != Some(false))
-                || crate::wasp::plain_well_formed(&fresh) == Some(true)
-            {
+            if !hashes || crate::wasp::plain_well_formed(&fresh) == Some(true) {
                 tracing::warn!("chunk {address} is damaged on the target: copied again");
                 self.store(address, fresh.clone()).await?;
                 return Ok(fresh);
             }
             tracing::warn!(
-                "chunk {address} is damaged on the target, and the source's copy is no better"
+                "chunk {address} disagrees with its span on the target, and the source's copy too"
             );
-            if hashes {
-                return Ok(w);
-            }
-            return Ok(fresh);
+            return Ok(w);
         }
         let w = self.fetch_source(address).await?;
         self.store(address, w.clone()).await?;

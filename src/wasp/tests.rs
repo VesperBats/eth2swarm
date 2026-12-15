@@ -1221,10 +1221,20 @@ async fn bzz_copy_copies_a_chunk_damaged_on_the_target_again() {
     let (code, _, body) = bzz_get(&to, &format!("bzz/{}/", hex::encode(site))).await;
     assert_eq!((code, body.as_slice()), (200, &b"intact"[..]));
     // Nothing left to repair: a run copies nothing.
-    let r = crate::bzz_copy::run(from, to, batch, site, false)
+    let r = crate::bzz_copy::run(from, to.clone(), batch, site, false)
         .await
         .unwrap();
     assert_eq!(r.copied, 0);
+    // Damaged on the target and not on the source: a missing chunk, not a served one.
+    let d3 = tempdir();
+    let (empty, _) = start(options(d3.to_path_buf())).await;
+    app.store
+        .put::<std::io::Error>(&html, 0, &chunk_wire(6, b"broken"), || Ok(true), || {})
+        .unwrap();
+    let e = crate::bzz_copy::run(empty, to, batch, site, false)
+        .await
+        .unwrap_err();
+    assert!(crate::swarm::bzz::is_missing(&e), "{e:#}");
 }
 
 #[tokio::test]
