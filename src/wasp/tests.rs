@@ -1422,3 +1422,48 @@ async fn bzz_falls_back_to_the_name_for_a_content_type_that_is_no_header_value()
         )
     );
 }
+
+#[tokio::test]
+async fn bzz_copy_stores_a_newest_feed_update_damaged_on_the_target_again() {
+    use crate::swarm::bzz::{Feed, tests as t};
+    let (d1, d2) = (tempdir(), tempdir());
+    let (from, _) = start(options(d1.to_path_buf())).await;
+    let (to, app) = start(options(d2.to_path_buf())).await;
+    let batch = to.usable_batch().await.unwrap();
+    let signer = PrivateKeySigner::random();
+    let feed = Feed {
+        owner: signer.address(),
+        topic: alloy::primitives::keccak256("soc"),
+    };
+    let mem = t::Mem::default();
+    let manifest = t::feed_manifest(&mem, &feed);
+    let site = t::site(&mem, [0; 32], b"site");
+    let (a, w) = t::update(&signer, &feed, 0, site);
+    mem.soc(a, w.clone());
+    upload_all(&from, &mem, signer.address()).await;
+    crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest, false)
+        .await
+        .unwrap();
+    // Flip a byte of the update's payload on the target.
+    let mut bad = w.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    app.store
+        .put::<std::io::Error>(&a, 0, &bad, || Ok(true), || {})
+        .unwrap();
+    assert_eq!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(manifest)))
+            .await
+            .0,
+        404
+    );
+    let r = crate::bzz_copy::run(from, to.clone(), batch, manifest, false)
+        .await
+        .unwrap();
+    assert_eq!(r.copied, 1);
+    assert_eq!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(manifest)))
+            .await
+            .2,
+        b"site"
+    );
+}

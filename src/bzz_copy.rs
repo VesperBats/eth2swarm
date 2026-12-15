@@ -277,7 +277,8 @@ async fn copy_feed(
     skipped: &mut Vec<u64>,
     newest_only: bool,
 ) -> Result<(u64, B256)> {
-    let have = feed.latest(&c.to_probe, None).await?.map(|(i, _)| i);
+    let held = feed.latest(&c.to_probe, None).await?;
+    let have = held.as_ref().map(|(i, _)| *i);
     let (newest, wire) = feed
         .latest(&c.from_probe, have)
         .await?
@@ -294,6 +295,18 @@ async fn copy_feed(
     let extra = w.chunk.clone().map(|ch| (w.address, Arc::new(ch)));
     *missing += copy_site(c, w.address, extra).await?;
     if have == Some(newest) {
+        // The newest update as Wasp holds it is what every read of the feed manifest starts
+        // from: one damaged on its disk is stored again from the source (a SOC upload
+        // replaces the record).
+        if held.as_ref().is_some_and(|(_, held)| *held != wire) {
+            tracing::warn!("feed update {newest} is damaged on the target: stored again");
+            let got = c.to.upload_soc_wire(&c.batch, &feed.owner, &wire).await?;
+            anyhow::ensure!(
+                got == feed.address(newest),
+                "the target stored feed update {newest} as {got}"
+            );
+            c.copied.fetch_add(1, Ordering::Relaxed);
+        }
         tracing::info!("feed at update {newest} on both nodes, with its content");
         return Ok((newest, w.address));
     }
