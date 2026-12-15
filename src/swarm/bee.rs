@@ -536,7 +536,11 @@ impl Bee {
         owner: &Address,
         wire: &[u8],
     ) -> Result<B256> {
-        anyhow::ensure!(wire.len() >= 32 + 65 + 8, "SOC of {} bytes", wire.len());
+        anyhow::ensure!(
+            (32 + 65 + 8..=32 + 65 + 8 + super::bmt::CHUNK_SIZE).contains(&wire.len()),
+            "SOC of {} bytes",
+            wire.len()
+        );
         let path = format!(
             "soc/{}/{}?sig={}",
             hex::encode(owner),

@@ -495,6 +495,13 @@ impl FeedUpdate {
         let identifier = B256::from_slice(&wire[..soc::ID_LEN]);
         let signature: [u8; 65] = wire[soc::ID_LEN..HEAD].try_into().unwrap();
         let chunk = wire[HEAD..].to_vec();
+        // A wrapped leaf (span up to one chunk, no redundancy byte) holds what its span says.
+        let span = u64::from_le_bytes(chunk[..8].try_into().unwrap());
+        ensure!(
+            span > CHUNK_SIZE as u64 || span == (chunk.len() - 8) as u64,
+            "feed update {index} wraps a chunk of span {span} with {} bytes",
+            chunk.len() - 8
+        );
         let cac = cac_address(
             u64::from_le_bytes(chunk[..8].try_into().unwrap()),
             &chunk[8..],

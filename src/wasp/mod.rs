@@ -1152,14 +1152,29 @@ async fn bzz_index(
     State(app): State<Shared>,
     Path(address): Path<String>,
 ) -> Result<Response, ApiError> {
-    bzz(app, address, String::new()).await
+    bzz(app, address, String::new(), None).await
 }
 
 async fn bzz_path(
     State(app): State<Shared>,
     Path((address, path)): Path<(String, String)>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
 ) -> Result<Response, ApiError> {
-    bzz(app, address, path).await
+    bzz(app, address, path, query).await
+}
+
+/// A path segment for a relative `Location`: percent-encoded but for RFC 3986's unreserved
+/// characters and sub-delimiters, after `./` so that a `:` in it is never read as a scheme.
+fn relative_segment(segment: &str) -> String {
+    let mut out = String::from("./");
+    for b in segment.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=@".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Bee's answer for a path a manifest does not hold.
@@ -1173,7 +1188,12 @@ fn not_in_manifest() -> ApiError {
 /// `website-index-document`; a path that is not a file is tried as a directory holding it
 /// (`path/index.html`; asked for without its slash, a redirect to `path/`), then the
 /// `website-error-document` is served, with `200` as Bee does.
-async fn bzz(app: Shared, address: String, path: String) -> Result<Response, ApiError> {
+async fn bzz(
+    app: Shared,
+    address: String,
+    path: String,
+    query: Option<String>,
+) -> Result<Response, ApiError> {
     use crate::swarm::bzz::{self, Feed, WithChunk};
     let mut root = hex32(&address)?;
     let store = StoreSource(app.store.clone());
@@ -1181,7 +1201,9 @@ async fn bzz(app: Shared, address: String, path: String) -> Result<Response, Api
     // 404: logged as a warning for a chunk missing below a stored root (a copy that stopped
     // halfway), at debug for anything else (a reference that is no manifest: the client's).
     let fail = |e: anyhow::Error| {
-        if e.chain().any(|c| c.is::<std::io::Error>()) {
+        if e.chain()
+            .any(|c| c.is::<std::io::Error>() || c.is::<tokio::task::JoinError>())
+        {
             tracing::warn!("bzz {address}/{path}: {e:#}");
             return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "wasp: store error");
         }
@@ -1235,12 +1257,13 @@ async fn bzz(app: Shared, address: String, path: String) -> Result<Response, Api
             // `bzz_root`).
             if k == 1 && !path.ends_with('/') {
                 let last = path.rsplit('/').next().unwrap_or_default();
+                let query = query.as_deref().map_or(String::new(), |q| format!("?{q}"));
+                let location = format!("{}/{query}", relative_segment(last));
                 return Ok((
                     StatusCode::PERMANENT_REDIRECT,
                     [(
                         header::LOCATION,
-                        HeaderValue::from_str(&format!("{last}/"))
-                            .map_err(|_| not_in_manifest())?,
+                        HeaderValue::from_str(&location).map_err(|_| not_in_manifest())?,
                     )],
                 )
                     .into_response());

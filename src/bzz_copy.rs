@@ -173,16 +173,16 @@ async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, 
             None => "the feed has no update on the source".to_owned(),
         })?;
     let w = bzz::wrapped(feed, newest, &wire)?;
-    // The target's newest update has its content when a run stored it as the newest; one that
-    // stopped amid the updates (below) may have left an older one newest without it.
-    let content_there =
-        w.chunk.is_some() || c.to_probe.get_chunk_if_any(&w.address).await?.is_some();
-    if have == Some(newest) && content_there {
-        tracing::info!("feed at update {newest} on both nodes");
+    // The newest update's content, always: a walk of it reads only the target once it is
+    // complete there (on Wasp, some 450 local reads for the webapp), so a run never ends with
+    // the newest update on the target and its content partly missing.
+    let extra = w.chunk.clone().map(|ch| (w.address, Arc::new(ch)));
+    *missing += copy_site(c, w.address, extra).await?;
+    if have == Some(newest) {
+        tracing::info!("feed at update {newest} on both nodes, with its content");
         return Ok((newest, w.address));
     }
-    // Every update the target lacks is fetched and checked first, so that only a failing
-    // write on the target can stop the run amid the uploads below.
+    // Every update the target lacks is fetched and checked before any is stored.
     let mut updates = Vec::new();
     for i in have.map_or(0, |h| h + 1)..=newest {
         let wire = if i == newest {
@@ -196,12 +196,19 @@ async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, 
         bzz::FeedUpdate::checked(feed, i, &wire)?;
         updates.push((i, wire));
     }
-    let extra = w.chunk.clone().map(|ch| (w.address, Arc::new(ch)));
-    *missing += copy_site(c, w.address, extra).await?;
-    // Older updates first. Until the last is stored, the newest the target shows is one whose
-    // content it may lack (a 404 at the feed manifest); a run that stops there is completed
-    // by the next, which copies the content again when the target lacks it.
+    // Oldest first, each after its content, so that the target never resolves the feed to an
+    // update whose content it lacks. An older update's content the source no longer has (an
+    // expired release) is skipped with a warning: that update is the target's newest only
+    // until the next is stored, moments later.
     for (i, wire) in updates {
+        if i < newest {
+            let u = bzz::wrapped(feed, i, &wire)?;
+            let extra = u.chunk.clone().map(|ch| (u.address, Arc::new(ch)));
+            match copy_site(c, u.address, extra).await {
+                Ok(m) => *missing += m,
+                Err(e) => tracing::warn!("content of feed update {i}, not copied: {e:#}"),
+            }
+        }
         let got = c.to.upload_soc_wire(&c.batch, &feed.owner, &wire).await?;
         anyhow::ensure!(
             got == feed.address(i),

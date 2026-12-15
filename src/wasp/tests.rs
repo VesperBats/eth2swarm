@@ -781,7 +781,7 @@ async fn bzz_copy_copies_a_feed_site_and_then_only_what_is_new() {
         .unwrap();
     assert_eq!(again.copied, 0);
 
-    // Two releases later: both updates and the newest site arrive, the older site does not.
+    // Two releases later: both updates arrive, each with its site.
     let mem2 = t::Mem::default();
     let second = t::site(&mem2, [0; 32], b"second");
     let third = t::site(&mem2, [0; 32], b"third");
@@ -808,11 +808,13 @@ async fn bzz_copy_copies_a_feed_site_and_then_only_what_is_new() {
             .unwrap()
             .is_some()
     );
+    // The intermediate update's content came along: the target never showed an update
+    // whose content it lacked.
     assert_eq!(
         bzz_get(&to, &format!("bzz/{}/", hex::encode(second)))
             .await
-            .0,
-        404
+            .2,
+        b"second"
     );
 }
 
@@ -871,7 +873,13 @@ async fn bzz_redirects_directories_serves_the_error_document_and_reads_v2_update
     upload_all(&bee, &mem, Address::ZERO).await;
 
     let (code, h, _) = bzz_get(&bee, &format!("bzz/{site}/docs")).await;
-    assert_eq!((code, h["location"].to_str().unwrap()), (308, "docs/"));
+    assert_eq!((code, h["location"].to_str().unwrap()), (308, "./docs/"));
+    let (code, h, _) = bzz_get(&bee, &format!("bzz/{site}/docs?v=3")).await;
+    assert_eq!(
+        (code, h["location"].to_str().unwrap()),
+        (308, "./docs/?v=3")
+    );
+    assert_eq!(relative_segment("caf\u{e9}:x y"), "./caf%C3%A9%3Ax%20y");
     let (code, _, body) = bzz_get(&bee, &format!("bzz/{site}/docs/")).await;
     assert_eq!((code, body.as_slice()), (200, &b"docs index"[..]));
     // Bee 2.8.3 serves the error document with 200.
@@ -899,7 +907,7 @@ async fn bzz_redirects_directories_serves_the_error_document_and_reads_v2_update
     wire.extend_from_slice(&root_chunk);
     mem.soc(feed.address(0), wire);
     // The site's own root chunk is left out: only the update carries it.
-    let (d2, _d) = (tempdir(), ());
+    let d2 = tempdir();
     let (other, _) = start(options(d2.to_path_buf())).await;
     let copy = t::Mem::default();
     for (a, w) in mem.0.lock().unwrap().iter().filter(|(a, _)| **a != root) {
