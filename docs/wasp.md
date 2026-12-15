@@ -104,7 +104,11 @@ its files (up to 256 MiB each; a larger one fails the copy) and the parities of 
 source has). For a feed manifest it copies every update Wasp lacks: first the newest update's
 content (walked again on every run, so a run that stopped is completed by the next), then the
 older releases' content, then the updates themselves, oldest first, after all content. Wasp
-thus resolves the feed to the new newest release only once that is complete.
+thus resolves the feed to the new newest release only once that is complete. While the updates
+are stored (some uploads), its newest may for a moment be an older release whose content was
+skipped (below), or with `--newest-only` each older one in turn; a run that ends inside that
+loop (a failed upload, Wasp stopping, the process killed) leaves it so until the next run
+completes. The feed manifest's own nodes are copied with their parities too.
 
 An older release with a chunk on neither node (lost with an expired batch, or one Bee failed to
 retrieve this time: Bee answers both alike) is skipped, as is content this tool cannot read: a

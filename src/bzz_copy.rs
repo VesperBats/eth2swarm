@@ -207,7 +207,8 @@ pub async fn run(
             None
         }
         Some(feed) => {
-            bzz::manifest_refs(&c, reference).await?;
+            // The feed manifest itself, with its nodes' parities.
+            missing += copy_site(&c, reference, None).await?;
             Some(copy_feed(&c, &feed, &mut missing, &mut skipped, newest_only).await?)
         }
     };
@@ -219,17 +220,16 @@ pub async fn run(
     })
 }
 
-/// The manifest under `root` and every file it names; returns the parity chunks missing
-/// on both nodes.
+/// The manifest under `root` and every file it names, with the parities of both; returns
+/// the parity chunks missing on both nodes, or damaged on the target and not on the source.
 async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>) -> Result<u64> {
     let src = WithChunk {
         inner: c.clone(),
         extra,
     };
-    let (nodes, files) = bzz::manifest_refs(&src, root).await?;
-    let mut parities = Vec::new();
-    // The manifest nodes are files too, erasure-coded like the rest: their parities as well.
-    for f in nodes.into_iter().chain(files) {
+    let refs = bzz::manifest_refs(&src, root).await?;
+    let mut parities = refs.node_parities;
+    for f in refs.files {
         bzz::walk_file(&src, f, MAX_FILE, &mut |p| {
             if let Piece::Parity(a) = p {
                 parities.push(a);
@@ -345,6 +345,14 @@ async fn copy_feed(
                 skipped.push(*i);
             }
         }
+    }
+    // The point of no return for what was skipped: once an update is stored, no later run
+    // copies its content. Named here, before the first upload, so that a run that fails or
+    // is stopped amid the uploads below still said it.
+    if !skipped.is_empty() {
+        tracing::warn!(
+            "the content of feed updates {skipped:?} was not (fully) copied, and no later run copies it"
+        );
     }
     // Then the updates, oldest first: only SOC uploads, after every content copy above.
     for (i, wire) in updates {

@@ -2177,7 +2177,10 @@ async fn main() -> Result<()> {
                 );
             }
             if r.parities_missing > 0 {
-                println!("{} parity chunks were on neither node", r.parities_missing);
+                println!(
+                    "{} parity chunks were on neither node, or damaged on the target and not on the source",
+                    r.parities_missing
+                );
             }
         }
         Command::Serve {

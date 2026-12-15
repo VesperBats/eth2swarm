@@ -227,8 +227,8 @@ async fn looks_up_files_with_and_without_obfuscation() {
                 .unwrap()
                 .is_none()
         );
-        let (nodes, files) = manifest_refs(&mem, root).await.unwrap();
-        assert_eq!((nodes.len(), files.len()), (6, 3));
+        let m = manifest_refs(&mem, root).await.unwrap();
+        assert_eq!((m.files.len(), m.node_parities.len()), (3, 0));
     }
 }
 
