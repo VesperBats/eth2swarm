@@ -387,6 +387,8 @@ struct Inner {
     buying: Option<(u64, tokio::task::JoinHandle<Result<B256>>)>,
     /// A bought batch the node answered "not usable" for, and since when (this run).
     waiting: Option<(B256, Instant)>,
+    /// When it was last logged that the node could not list its batches.
+    list_warned: Option<Instant>,
 }
 
 fn now() -> u64 {
@@ -420,6 +422,7 @@ impl Rolling {
                 chain_checked: false,
                 buying: None,
                 waiting: None,
+                list_warned: None,
             }),
         })
     }
@@ -458,12 +461,9 @@ impl Rolling {
         {
             return Ok(b);
         }
-        // A node that cannot list its batches says nothing of the current one either: it is
-        // still asked about below, and a purchase left pending holds the next one back.
-        if inner.buying.is_none()
-            && let Err(e) = self.settle_pending(&mut inner.ledger).await
-        {
-            warn!("rolling batches: pending purchases not settled ({e:#}); asked again later");
+        if inner.buying.is_none() {
+            self.settle_pending(&mut inner.ledger, &mut inner.list_warned)
+                .await?;
         }
         // The current batch as the node sees it. A node that cannot be asked says nothing of
         // it: never a reason to buy.
@@ -590,12 +590,36 @@ impl Rolling {
     /// node's batches, or as the one batch the node holds that no purchase names, of their
     /// depth and no longer lived than they were bought for (a node that learns of its own
     /// purchase from the chain lists it under a label of its own).
-    async fn settle_pending(&self, ledger: &mut Ledger) -> Result<()> {
+    ///
+    /// A node that cannot list its batches says nothing of the current one: it is still asked
+    /// about, and a purchase left pending holds the next one back (and stays pending: whether
+    /// it was bought is not known), so that failure is logged, once per [`LOOK_EVERY`], and
+    /// is no error.
+    async fn settle_pending(
+        &self,
+        ledger: &mut Ledger,
+        warned: &mut Option<Instant>,
+    ) -> Result<()> {
         let open = |p: &Purchase| p.status == Status::Pending;
         if !ledger.purchases.iter().any(open) {
             return Ok(());
         }
-        let stamps = self.bee.stamps().await?;
+        let stamps = match self.bee.stamps().await {
+            Ok(s) => {
+                *warned = None;
+                s
+            }
+            Err(e) => {
+                if warned.is_none_or(|t| t.elapsed() >= LOOK_EVERY) {
+                    *warned = Some(Instant::now());
+                    warn!(
+                        "rolling batches: the node could not list its batches ({e:#}); \
+                         pending purchases are looked for again later"
+                    );
+                }
+                return Ok(());
+            }
+        };
         let bought_for = (self.settings.days * 86_400.0) as i64;
         for i in 0..ledger.purchases.len() {
             if !open(&ledger.purchases[i]) {
@@ -1306,6 +1330,19 @@ mod tests {
         node.lock().unwrap().list_down = true;
         r.forget_look().await;
         // The healthy current batch is still used, and nothing is bought.
+        assert_eq!(r.batch().await.unwrap(), b);
+        assert_eq!(node.lock().unwrap().posts, 1);
+        assert_eq!(r.ledger().await.purchases[1].status, Status::Pending);
+        // Running low past the gap: the pending purchase still holds the next one back, and
+        // the current batch goes on while it can.
+        {
+            let mut inner = r.inner.lock().await;
+            for p in &mut inner.ledger.purchases {
+                p.at -= 7 * 3600;
+            }
+        }
+        node.lock().unwrap().batches[0]["batchTTL"] = serde_json::json!(80_000);
+        r.forget_look().await;
         assert_eq!(r.batch().await.unwrap(), b);
         assert_eq!(node.lock().unwrap().posts, 1);
         assert_eq!(r.ledger().await.purchases[1].status, Status::Pending);
