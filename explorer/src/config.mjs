@@ -73,8 +73,15 @@ export function parseConfig(text, base = globalThis.location?.href) {
       // An owner, `{owner, nibble}` (a base that is a part, holding the keys whose first nibble
       // is `nibble`), or a list of those: several sets the release trusts, of which a node may
       // hold any (Chain reads the most complete one the node answers for).
-      for (const s of Array.isArray(v) ? v : [v]) state1Source(s);
-      if (Array.isArray(v) && !v.length) throw new Error('config: state1 names no source');
+      const named = (Array.isArray(v) ? v : [v]).map(state1Source);
+      if (!named.length) throw new Error('config: state1 names no source');
+      // A part's origin, head and crown are its whole base's (state1.md, *A part of the
+      // base*): two sources under one owner cannot be told apart on a node.
+      const seen = new Set();
+      for (const g of named) {
+        if (seen.has(g.owner)) throw new Error(`config: state1 names owner ${g.owner} twice`);
+        seen.add(g.owner);
+      }
     } else if (Array.isArray(v)) {
       if (!SEGMENTED.includes(k)) throw new Error(`config: ${k} takes one owner, not segments`);
       segments[k] = parseSegments(k, v);

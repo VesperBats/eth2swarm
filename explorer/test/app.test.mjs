@@ -106,6 +106,7 @@ test('config', () => {
   assert.deepEqual(c.state1Sources, []);
   assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { state1: [] } })), /no source/);
   assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { state1: [A, { owner: '0x1' }] } })), /owner/);
+  assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { state1: [A, { owner: A, nibble: 0 }] } })), /twice/);
   // Segments: an ended dataset, then the live one (docs/explorer-live.md).
   const B = '0x' + 'b'.repeat(40);
   const cfg = (blocks1) => JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { blocks1, tx1: A } });

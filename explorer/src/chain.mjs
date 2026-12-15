@@ -12,7 +12,7 @@ import { balances, stateReader } from './tokens.mjs';
 /** A read whose state1 reader changed under it too often (a new node, a recheck). */
 const changed = () => Object.assign(new Error('the node changed during the read'), { name: 'Changed' });
 
-/** Seconds between two asks of a more complete state1 source the node lacked (`#recheckState1`). */
+/** Seconds a state1 source that missed or did not verify is passed over (`#fromState1`). */
 export const STATE1_RECHECK = 600;
 
 /** The token-balance reads one EVM world serves before a new one is made. */
@@ -88,15 +88,11 @@ export class Chain {
     this.tx1 = this.segs.tx1.at(-1)?.reader ?? null;
     this.addr1 = this.segs.addr1.at(-1)?.reader ?? null;
     this.#closeState1();
-    // state1: one reader per source the release trusts (config.mjs, `state1Sources`). With
-    // one, it is the reader; with several, the most complete one this node answers for is
-    // found on the first read (`#state1Reader`).
+    // state1: one reader per source the release trusts (config.mjs, `state1Sources`), most
+    // complete first; each read takes the first that answers it (`#fromState1`).
     const sources = this.config.state1Sources ?? (owners.state1 ? [{ owner: owners.state1, nibble: this.config.state1Nibble ?? null }] : []);
-    const candidates = this.readers.State1 ? sources.map((g) => ({ ...g, nibble: g.nibble ?? null, reader: new this.readers.State1(this.e2s, src, { chainId: chain, owner: g.owner, nibble: g.nibble }) })) : [];
-    this.state1 = candidates.length === 1 ? candidates[0].reader : null;
-    this.state1Nib = candidates.length === 1 ? candidates[0].nibble : null;
-    this.state1Candidates = candidates.length > 1 ? candidates : null;
-    this.state1Choice = null;
+    this.state1Gen = (this.state1Gen ?? 0) + 1;
+    this.state1Cands = this.readers.State1 ? sources.map((g) => ({ owner: g.owner, nibble: g.nibble ?? null, skipUntil: 0, dead: false, reader: new this.readers.State1(this.e2s, src, { chainId: chain, owner: g.owner, nibble: g.nibble ?? null }) })) : [];
     this.headReader = owners.head && this.readers.head ? keepTips(new this.readers.Blocks1(this.e2s, src, { chainId: chain, owner: owners.head })) : null;
     this.#retire(this.head);
     this.head = null;
@@ -105,113 +101,54 @@ export class Chain {
     this.failed = null;
   }
 
-  // Closes the state1 readers: the chosen one, and those still candidates.
+  // Closes the state1 readers.
   #closeState1() {
-    this.state1?.close?.();
-    for (const c of [...(this.state1Candidates ?? []), ...(this.state1Better ?? [])]) if (c.reader !== this.state1) c.reader.close?.();
-    this.state1 = null;
-    this.state1Candidates = null;
-    this.state1Better = null;
-    this.state1Choice = null;
+    for (const c of this.state1Cands ?? []) c.reader.close?.();
+    this.state1Cands = [];
+    this.state1Gen = (this.state1Gen ?? 0) + 1;
   }
 
-  // The state1 reader of this source: the one source's, or, of several, the most complete
-  // one whose origin this node returns. All are asked at once and taken in order (a whole
-  // base before a part, which a node may also hold). One is passed over when its origin is
-  // `Missing` (the node does not hold it, or did not retrieve it this time) or refused for
-  // good (`NoParts`, `VerifyError`); any other error (the network) ends the choice, to be
-  // made again on the next read, so a passing failure never settles a node on a part. A
-  // more complete source passed over as `Missing` is asked again every STATE1_RECHECK
-  // seconds (`#recheckState1`), and taken once it answers. None held: the most complete
-  // one's error. Null when the release names no state1, or when a new source (or the
-  // chain's end) superseded the choice.
-  async #state1Reader() {
-    if (this.state1) {
-      this.#recheckState1();
-      return this.state1;
-    }
-    if (!this.state1Candidates) return null;
-    const candidates = this.state1Candidates;
-    this.state1Choice ??= (async () => {
-      // The base itself, opened (origin, head and crown): what a read needs, the same test
-      // as the recheck's.
-      const asks = candidates.map((c) => c.reader.base());
-      for (const a of asks) a.catch(() => {});
-      let pick = null;
-      let first = null;
-      const better = [];
-      for (const [i, a] of asks.entries()) {
-        try {
-          await a;
-          pick = candidates[i];
-          break;
-        } catch (e) {
-          // A source set meanwhile (or the chain disposed) has its own candidates.
-          if (this.state1Candidates !== candidates) return null;
-          if (!['Missing', 'NoParts', 'VerifyError'].includes(e?.name)) throw e;
-          first ??= e;
-          if (e.name === 'Missing') better.push(candidates[i]);
-        }
+  // Runs `read(candidate)` on the state1 sources, most complete first, and returns the first
+  // answer. A source the node does not hold, or that answers this read `Missing` (a record
+  // not there: on this node, or in a cache filled by another node) or with a record that
+  // does not verify, is passed over and not asked again for STATE1_RECHECK seconds; one
+  // refused for good (`NoParts`, a nibble on a flat-cut base) never again; one failing
+  // otherwise (the network) is passed over for a minute. So every read is answered by the
+  // most complete source this node serves, and a passing failure settles nothing. With
+  // `only` a test of the source (`whole` for token calls), others are left out. None
+  // answering: the error of the most complete source asked. A source set meanwhile (or the
+  // chain's end) reads again on the new one, a few times (`Changed` after that), or
+  // `Replaced`. Null when the release names no state1.
+  async #fromState1(read, only = () => true, retried = 0) {
+    const gen = this.state1Gen;
+    const cands = (this.state1Cands ?? []).filter((c) => only(c));
+    if (!cands.length) return null;
+    const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
+    const again = () => {
+      if (this.disposed) throw replaced();
+      if (retried < 3) return this.#fromState1(read, only, retried + 1);
+      throw changed();
+    };
+    const live = cands.filter((c) => !c.dead);
+    // Every one passed over lately: asked all the same, rather than answering nothing.
+    const now = this.now();
+    const ask = live.some((c) => now >= c.skipUntil) ? live.filter((c) => now >= c.skipUntil) : live;
+    let first = null;
+    for (const c of ask) {
+      try {
+        const r = await read(c);
+        if (gen !== this.state1Gen) return again();
+        return r;
+      } catch (e) {
+        if (gen !== this.state1Gen) return again();
+        first ??= e;
+        if (ask.length === 1) break;
+        if (e?.name === 'NoParts') c.dead = true;
+        else c.skipUntil = this.now() + (['Missing', 'VerifyError'].includes(e?.name) ? STATE1_RECHECK : 60);
       }
-      if (this.state1Candidates !== candidates) return null;
-      if (!pick) throw first;
-      for (const c of candidates) if (c !== pick && !better.includes(c)) c.reader.close?.();
-      this.state1Candidates = null;
-      this.state1Better = better.length ? better : null;
-      this.state1RecheckAt = this.now() + STATE1_RECHECK;
-      this.state1 = pick.reader;
-      this.state1Nib = pick.nibble;
-      return pick.reader;
-    })();
-    const choice = this.state1Choice;
-    try {
-      return await choice;
-    } catch (e) {
-      // Asked again on the next read: a node may answer later.
-      if (this.state1Choice === choice) this.state1Choice = null;
-      throw e;
     }
-  }
-
-  // Asks the more complete sources passed over as `Missing` again, at most every
-  // STATE1_RECHECK seconds, beside the reads, most complete first: the first whose base
-  // opens becomes the reader (reads in flight on the old one read again, as after a new
-  // source), and the less complete ones are closed; the more complete ones stay to be asked
-  // again. One refused for good (`NoParts`) is dropped. A new source, or the
-  // chain's end, stops a recheck (it holds its own `better`).
-  #recheckState1() {
-    const better = this.state1Better;
-    if (!better || this.now() < this.state1RecheckAt || better.rechecking) return;
-    this.state1RecheckAt = this.now() + STATE1_RECHECK;
-    better.rechecking = true;
-    (async () => {
-      for (const c of [...better]) {
-        if (this.state1Better !== better) return;
-        try {
-          await c.reader.base();
-        } catch (e) {
-          // A `VerifyError` forgets the open base and may open on the next ask: kept.
-          if (e?.name === 'NoParts') {
-            better.splice(better.indexOf(c), 1);
-            c.reader.close?.();
-          }
-          continue;
-        }
-        if (this.state1Better !== better) return;
-        const at = better.indexOf(c);
-        for (const o of better.slice(at + 1)) o.reader.close?.();
-        const old = this.state1;
-        better.length = at;
-        this.state1Better = better.length ? better : null;
-        this.state1 = c.reader;
-        this.state1Nib = c.nibble;
-        old?.close?.();
-        return;
-      }
-      if (this.state1Better === better && !better.length) this.state1Better = null;
-    })().finally(() => {
-      better.rechecking = false;
-    });
+    if (this.disposed) throw replaced();
+    throw first ?? Object.assign(new Error('no state1 source this node holds'), { name: 'Missing' });
   }
 
   /** Frees what this chain holds in the module (a new light client replaces it). */
@@ -924,33 +861,8 @@ export class Chain {
    * outside: true}` for an address the base does not hold (a part, at S), or null when the
    * release names no state1.
    */
-  async balance(address, retried = 0) {
-    const state = await this.#state1Reader();
-    if (!state) {
-      if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
-      // Superseded by a new source while choosing: read with that one (a few times).
-      if (this.state1 || this.state1Candidates) {
-        if (retried < 3) return this.balance(address, retried + 1);
-        throw changed();
-      }
-      return null;
-    }
-    // A replaced chain hands the read on (the worker reads again on the new one); a new
-    // source of this chain closed the reader meanwhile: read once more with its new one.
-    const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
-    const swapped = () => retried < 3 && state !== this.state1;
-    let r;
-    try {
-      r = await this.#balance(state, address);
-    } catch (e) {
-      if (this.disposed) throw replaced();
-      if (swapped()) return this.balance(address, retried + 1);
-      if (state !== this.state1) throw changed();
-      throw e;
-    }
-    if (this.disposed) throw replaced();
-    if (swapped()) return this.balance(address, retried + 1);
-    return r;
+  async balance(address) {
+    return this.#fromState1((c) => this.#balance(c, address));
   }
 
   /**
@@ -962,39 +874,23 @@ export class Chain {
    * call; one world per base, kept while the base is, so a second token reuses what the
    * first read (a proxy's implementation, the caller, the coinbase).
    */
-  async tokenBalances(holder, tokens, retried = 0) {
+  async tokenBalances(holder, tokens) {
     if (!this.readers.loadEvm) return null;
-    const state = await this.#state1Reader();
-    if (!state) {
-      if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
-      if (this.state1 || this.state1Candidates) {
-        if (retried < 3) return this.tokenBalances(holder, tokens, retried + 1);
-        throw changed();
-      }
-      return null;
-    }
-    // A part of a base holds no contract's storage beyond its keys: no call can run.
-    if (this.state1Nib !== null) throw Object.assign(new Error('this node holds a part of the state only'), { name: 'Part' });
-    // As `balance`: a replaced chain hands the read on, a reader swapped meanwhile (a new
-    // source) reads once more with the new one.
-    const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
-    // A few times: a source changed again during the read is read once more.
-    const swapped = () => retried < 3 && state !== this.state1;
-    let r;
+    // A part of a base holds no contract's storage beyond its keys: only a whole base runs
+    // a call. A release that names parts only, or a node that holds none of its whole bases,
+    // says so.
+    const whole = (c) => c.nibble === null;
+    if ((this.state1Cands ?? []).length && !this.state1Cands.some(whole)) throw Object.assign(new Error('this release reads a part of the state only'), { name: 'Part' });
+    const gen = this.state1Gen;
     try {
-      r = await this.#tokenBalances(state, holder, tokens);
+      return await this.#fromState1((c) => this.#tokenBalances(c.reader, holder, tokens, gen), whole);
     } catch (e) {
-      if (this.disposed) throw replaced();
-      if (swapped()) return this.tokenBalances(holder, tokens, retried + 1);
-      if (state !== this.state1) throw changed();
+      if (e?.name === 'Missing' && this.state1Cands.some((c) => !whole(c))) throw Object.assign(new Error('this node holds a part of the state only'), { name: 'Part' });
       throw e;
     }
-    if (this.disposed) throw replaced();
-    if (swapped()) return this.tokenBalances(holder, tokens, retried + 1);
-    return r;
   }
 
-  async #tokenBalances(state, holder, tokens) {
+  async #tokenBalances(state, holder, tokens, gen) {
     const base = await state.base();
     const header = await this.#header(base.block);
     // The worker keeps the module (one for every chain), and loads it again if it trapped.
@@ -1012,7 +908,7 @@ export class Chain {
     w.uses++;
     w.reads++;
     // A chain replaced or a reader swapped meanwhile stops the list at its next token or call.
-    const stop = () => this.disposed || state !== this.state1;
+    const stop = () => this.disposed || gen !== this.state1Gen;
     try {
       return { block: base.block, blockHash: base.blockHash, tokens: await balances(w.world, stateReader(state, header), holder, tokens, stop) };
     } finally {
@@ -1027,12 +923,12 @@ export class Chain {
     if (w.uses === 0 && !w.evm.e2s?.trapped) w.world.close();
   }
 
-  async #balance(state, address) {
-    // The base read starts beside the version read. A release whose state1 is a part, or
+  async #balance({ reader: state, nibble }, address) {
+    // The base read starts beside the version read. A source that is a part, or a release
     // that had no ready record within the last minute, reads no version at all.
     const base = this.#baseBalance(state, address);
     base.catch(() => {});
-    const v = await this.#versionBalance(state, address);
+    const v = await this.#versionBalance(state, address, nibble);
     return v ?? base;
   }
 
@@ -1051,11 +947,11 @@ export class Chain {
   // ready record within 8 slots of the head, a head, ready record or header that cannot be
   // read, or a version or record not there (the base is read then). A version's record
   // that does not verify is thrown, as for the base.
-  async #versionBalance(state, address) {
+  async #versionBalance(state, address, nibble) {
     // A part of a base never has versions (a follower starts from a whole base), and a
     // release that had no ready record a minute ago is not asked again yet: no misses on
     // every page.
-    if (!this.headReader || typeof state.ready !== 'function' || this.state1Nib != null) return null;
+    if (!this.headReader || typeof state.ready !== 'function' || nibble != null) return null;
     if (this.noVersionsUntil > this.now()) return null;
     let header, n, finalized;
     try {

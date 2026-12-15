@@ -821,121 +821,74 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   assert.equal((await late.catch((e) => e)).name, 'Replaced');
 });
 
-test('state1 from several sources: the most complete one the node answers for', async () => {
-  const run = async (held) => {
+test('state1 from several sources: each read from the most complete one that answers it', async () => {
+  // held: owners whose base opens; accounts: owners that hold the accounts (default: held).
+  const run = ({ held, accounts = held, fail = {} }) => {
+    let t = 1000;
     const log = [];
     const r = readers({ log });
     r.loadEvm = async () => { throw new Error('not loaded in this test'); };
     r.State1 = class {
       constructor(e2s, src, { owner, nibble }) { this.owner = owner; this.nibble = nibble; log.push(['state1', owner, nibble]); }
-      close() { this.closed = true; log.push(['close', this.owner]); }
-      async origin() {
-        if (!held.includes(this.owner)) throw Object.assign(new Error('not on this node'), { name: 'Missing' });
-        return { block: 90, blockHash: hash(90), firstBlock: 90 };
-      }
-      async base() { return this.origin(); }
-      covers() { return true; }
-      async account() { return { block: 90, blockHash: hash(90), account: { nonce: 1n, balance: this.nibble === null ? 2n : 1n, storageRoot: hash(0), codeHash: hash(7) } }; }
-    };
-    const sources = [{ owner: addr(0x52), nibble: null }, { owner: addr(0x51), nibble: 0 }];
-    const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x52) }, state1Sources: sources, state1Nibble: null }, trust: trust(), readers: r });
-    return { c, log };
-  };
-  // Both held: the whole base, and the part's reader closed.
-  let { c, log } = await run([addr(0x52), addr(0x51)]);
-  assert.equal((await c.balance(addr(7))).account.balance, 2n);
-  assert.ok(log.some((x) => x[0] === 'close' && x[1] === addr(0x51)));
-  // Only the part held (a node with the mainnet upload): the part, and no token reads.
-  ({ c, log } = await run([addr(0x51)]));
-  assert.equal((await c.balance(addr(7))).account.balance, 1n);
-  assert.equal((await c.tokenBalances(addr(7), []).catch((e) => e)).name, 'Part');
-  // Neither: the most complete one's error, asked again on the next read.
-  ({ c } = await run([]));
-  assert.equal((await c.balance(addr(7)).catch((e) => e)).name, 'Missing');
-  assert.equal((await c.balance(addr(7)).catch((e) => e)).name, 'Missing');
-  // The whole base failing otherwise than Missing (a passing network error) ends the choice
-  // and settles nothing: the next read asks again, and takes the whole base.
-  ({ c, log } = await run([addr(0x52), addr(0x51)]));
-  let flaky = true;
-  const origin = c.state1Candidates[0].reader.origin.bind(c.state1Candidates[0].reader);
-  c.state1Candidates[0].reader.origin = async () => {
-    if (flaky) throw new Error('timed out');
-    return origin();
-  };
-  assert.match((await c.balance(addr(7)).catch((e) => e)).message, /timed out/);
-  flaky = false;
-  assert.equal((await c.balance(addr(7))).account.balance, 2n);
-  // A new source while choosing: the old candidates closed, the read done on the new ones.
-  ({ c, log } = await run([addr(0x52), addr(0x51)]));
-  const read = c.balance(addr(7));
-  c.setSource({ n: 2 });
-  assert.equal((await read).account.balance, 2n);
-  assert.equal(log.filter((x) => x[0] === 'state1').length, 4, 'two readers per source set');
-  assert.equal(log.filter((x) => x[0] === 'close').length, 3, 'the first set and the second set\'s part');
-  // The whole base missed once (a retrieval the node failed): the part now, the whole base
-  // asked again after STATE1_RECHECK, and read from then on.
-  let t0 = 1000;
-  {
-    const held = [addr(0x51)];
-    const log2 = [];
-    const r2 = readers({ log: log2 });
-    r2.State1 = class {
-      constructor(e2s, src, { owner, nibble }) { this.owner = owner; this.nibble = nibble; }
-      close() { this.closed = true; }
-      async origin() {
-        if (!held.includes(this.owner)) throw Object.assign(new Error('not on this node'), { name: 'Missing' });
-        return { block: 90, blockHash: hash(90), firstBlock: 90 };
-      }
-      async base() { return this.origin(); }
-      covers() { return true; }
-      async account() { return { block: 90, blockHash: hash(90), account: { nonce: 1n, balance: this.nibble === null ? 2n : 1n, storageRoot: hash(0), codeHash: hash(7) } }; }
-    };
-    const sources = [{ owner: addr(0x52), nibble: null }, { owner: addr(0x51), nibble: 0 }];
-    const c2 = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x52) }, state1Sources: sources, state1Nibble: null }, trust: trust(), readers: r2, now: () => t0 });
-    assert.equal((await c2.balance(addr(7))).account.balance, 1n);
-    held.push(addr(0x52));
-    assert.equal((await c2.balance(addr(7))).account.balance, 1n, 'not asked again yet');
-    t0 += STATE1_RECHECK;
-    await c2.balance(addr(7));
-    await new Promise((res) => setTimeout(res, 0));
-    assert.equal((await c2.balance(addr(7))).account.balance, 2n, 'the whole base once it answers');
-  }
-  // Three sources, only the smallest part held: a middle one answering later is taken and
-  // the whole base kept to be asked; the whole base answering after that is taken too.
-  {
-    let t = 0;
-    const held = [addr(0x53)];
-    const closed = [];
-    const r3 = readers({});
-    r3.State1 = class {
-      constructor(e2s, src, { owner, nibble }) { this.owner = owner; this.nibble = nibble; }
-      close() { closed.push(this.owner); }
+      close() { log.push(['close', this.owner]); }
       async base() {
-        if (!held.includes(this.owner)) throw Object.assign(new Error('not on this node'), { name: 'Missing' });
+        log.push(['base', this.owner]);
+        const f = fail[this.owner]?.();
+        if (f) throw f;
+        if (!held().includes(this.owner)) throw Object.assign(new Error('not on this node'), { name: 'Missing' });
         return { block: 90, blockHash: hash(90), cut: 'mainnet' };
       }
       covers() { return true; }
-      async account() { return { block: 90, blockHash: hash(90), account: { nonce: 1n, balance: BigInt(this.owner === addr(0x52) ? 3 : this.owner === addr(0x51) ? 2 : 1), storageRoot: hash(0), codeHash: hash(7) } }; }
+      async account() {
+        if (!accounts().includes(this.owner)) throw Object.assign(new Error('a record not there'), { name: 'Missing' });
+        return { block: 90, blockHash: hash(90), account: { nonce: 1n, balance: this.nibble === null ? 2n : 1n, storageRoot: hash(0), codeHash: hash(7) } };
+      }
     };
-    const sources = [{ owner: addr(0x52), nibble: null }, { owner: addr(0x51), nibble: 0 }, { owner: addr(0x53), nibble: 1 }];
-    const c3 = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x52) }, state1Sources: sources, state1Nibble: null }, trust: trust(), readers: r3, now: () => t });
-    const bal = async () => (await c3.balance(addr(7))).account.balance;
-    const settle = () => new Promise((res) => setTimeout(res, 0));
-    assert.equal(await bal(), 1n);
-    held.push(addr(0x51));
-    t += STATE1_RECHECK;
-    await bal();
-    await settle();
-    assert.equal(await bal(), 2n, 'the middle one');
-    assert.deepEqual(closed, [addr(0x53)], 'the smallest part closed, the whole base kept');
-    held.push(addr(0x52));
-    t += STATE1_RECHECK;
-    await bal();
-    await settle();
-    assert.equal(await bal(), 3n, 'the whole base');
-  }
-  // The chain disposed while choosing: Replaced.
-  ({ c } = await run([addr(0x52)]));
+    const sources = [{ owner: addr(0x52), nibble: null }, { owner: addr(0x51), nibble: 0 }];
+    const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x52) }, state1Sources: sources, state1Nibble: null }, trust: trust(), readers: r, now: () => t });
+    return { c, log, tick: (s) => { t += s; } };
+  };
+  const bal = async (c) => (await c.balance(addr(7))).account.balance;
+  const W = addr(0x52);
+  const P = addr(0x51);
+  // Both held: the whole base.
+  let { c, log, tick } = run({ held: () => [W, P] });
+  assert.equal(await bal(c), 2n);
+  // Only the part held (mainnet Bee): the part, and no token reads.
+  ({ c } = run({ held: () => [P] }));
+  assert.equal(await bal(c), 1n);
+  assert.equal((await c.tokenBalances(addr(7), []).catch((e) => e)).name, 'Part');
+  // Neither: the most complete one's error, every read.
+  ({ c } = run({ held: () => [] }));
+  assert.equal((await c.balance(addr(7)).catch((e) => e)).name, 'Missing');
+  assert.equal((await c.balance(addr(7)).catch((e) => e)).name, 'Missing');
+  // The whole base's records in the browser's cache from another node, the accounts not on
+  // this one: the part answers, and the whole base is passed over for STATE1_RECHECK.
+  let accounts = [P];
+  ({ c, log, tick } = run({ held: () => [W, P], accounts: () => accounts }));
+  assert.equal(await bal(c), 1n);
+  const asked = log.filter((x) => x[0] === 'base' && x[1] === W).length;
+  assert.equal(await bal(c), 1n);
+  assert.equal(log.filter((x) => x[0] === 'base' && x[1] === W).length, asked, 'not asked again yet');
+  accounts = [W, P];
+  tick(STATE1_RECHECK);
+  assert.equal(await bal(c), 2n, 'asked again, and answering');
+  // A passing error on the whole base: the part answers this read, the whole base the next
+  // one a minute later. It settles nothing.
+  let flaky = true;
+  ({ c, tick } = run({ held: () => [W, P], fail: { [W]: () => (flaky ? new Error('timed out') : null) } }));
+  assert.equal(await bal(c), 1n);
+  flaky = false;
+  tick(60);
+  assert.equal(await bal(c), 2n);
+  // A new source while reading: read on the new one.
+  ({ c, log } = run({ held: () => [W, P] }));
+  const read = c.balance(addr(7));
+  c.setSource({ n: 2 });
+  assert.equal((await read).account.balance, 2n);
+  assert.equal(log.filter((x) => x[0] === 'close').length, 2, 'the first set closed');
+  // The chain disposed while reading: Replaced.
+  ({ c } = run({ held: () => [W] }));
   const late = c.balance(addr(7));
   c.dispose();
   assert.equal((await late.catch((e) => e)).name, 'Replaced');

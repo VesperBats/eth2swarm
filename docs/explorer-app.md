@@ -67,11 +67,15 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 - **Balance** from state1 (`owners.state1`, an address or `{owner, nibble}` for a part, or
   a list of those): the account at the base's block, proved against that block's verified
   header; an address outside the part, or a state not readable yet, is said so. With a
-  list, every set is trusted, and the page reads the most complete one the node returns
-  an origin for (whole bases before parts, then the list's order), asked of all at once on
-  the first balance (owner's decision, 2026-12-15: the webapp shows what the node holds, so
-  on Wasp the whole base, on mainnet Bee nibble 0). Token balances need a whole base: a
-  node with only a part says so.
+  list (one owner each), every set is trusted, and each read is answered by the most
+  complete one that answers it (whole bases before parts, then the list's order; owner's
+  decision, 2026-12-15: the webapp shows what the node holds, so on Wasp the whole base, on
+  mainnet Bee nibble 0). A set that misses a record, or serves one that does not verify, is
+  passed over for 10 minutes; one failing otherwise (the network) for one. So a record kept
+  in the browser's cache from another node never settles a node on a set it lacks. The
+  cost on a node without the whole base: the first read waits for its miss (on a Bee node
+  a retrieval timeout, seconds), then one more every 10 minutes. Token balances need a
+  whole base: a node with only a part says so.
 - **Batch funding in the settings** (2026-12-08, at the owner's request, the first step of
   [explorer-funding.md](explorer-funding.md); verified from Swarm's postage records when
   the release names them, 2026-12-09, [lc1-postage.md](lc1-postage.md)): for each postage
