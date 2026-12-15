@@ -1342,10 +1342,19 @@ mod tests {
             }
         }
         node.lock().unwrap().batches[0]["batchTTL"] = serde_json::json!(80_000);
+        let warned = r.inner.lock().await.list_warned;
+        assert!(warned.is_some());
         r.forget_look().await;
         assert_eq!(r.batch().await.unwrap(), b);
         assert_eq!(node.lock().unwrap().posts, 1);
         assert_eq!(r.ledger().await.purchases[1].status, Status::Pending);
+        // Logged once per LOOK_EVERY, not once per record.
+        assert_eq!(r.inner.lock().await.list_warned, warned);
+        // A list the node answers again resets it.
+        node.lock().unwrap().list_down = false;
+        r.forget_look().await;
+        r.batch().await.unwrap();
+        assert_eq!(r.inner.lock().await.list_warned, None);
     }
 
     #[tokio::test]
