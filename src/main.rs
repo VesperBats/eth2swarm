@@ -237,9 +237,10 @@ enum Command {
         /// The account dump file (`state1-dump`'s format); its state goes to <out>.state.json.
         #[arg(long)]
         out: std::path::PathBuf,
-        /// The longest a run lists before it stops at a checkpoint, at most 8. Once every
+        /// The longest a run lists before it stops at a checkpoint, at most 8 (7.5 by default: a
+        /// run stops between units, so the default leaves the unit in progress room). Once every
         /// account is listed, the next run sorts them.
-        #[arg(long, default_value_t = 8.0)]
+        #[arg(long, default_value_t = 7.5)]
         hours: f64,
     },
     /// Bring the follower's storage tries to block --to (docs/state1-versions.md, *The
@@ -267,10 +268,11 @@ enum Command {
         /// The database's cache, in MiB.
         #[arg(long, default_value_t = 4096)]
         cache_mib: usize,
-        /// The longest a run goes on before it stops at a checkpoint, at most 8. A run that
+        /// The longest a run goes on before it stops at a checkpoint, at most 8 (7.5 by default,
+        /// room for the unit in progress). A run that
         /// begins at the replay's end, without a database repair, runs the root check (about an
         /// hour) whatever this says.
-        #[arg(long, default_value_t = 8.0)]
+        #[arg(long, default_value_t = 7.5)]
         hours: f64,
         /// In the check, wipe the storage of accounts the dump does not have, or has bare
         /// (no nonce, no code, no storage): at most 16, and only when they are the only
@@ -317,8 +319,9 @@ enum Command {
         /// Chain ID used in the SOC identifiers.
         #[arg(long, default_value_t = 1)]
         chain: u64,
-        /// Hours a run works before it stops (at most 8).
-        #[arg(long, default_value_t = 8.0)]
+        /// Hours a run works before it stops (at most 8; 7.5 by default, room for the unit in
+        /// progress).
+        #[arg(long, default_value_t = 7.5)]
         hours: f64,
     },
     /// Stage the storage records of a state1 base (docs/state1-storage.md) from the storage
@@ -340,8 +343,9 @@ enum Command {
         /// The database's cache, in MiB.
         #[arg(long, default_value_t = 4096)]
         cache_mib: usize,
-        /// Hours a run works before it stops (at most 8).
-        #[arg(long, default_value_t = 8.0)]
+        /// Hours a run works before it stops (at most 8; 7.5 by default, room for the unit in
+        /// progress).
+        #[arg(long, default_value_t = 7.5)]
         hours: f64,
     },
     /// Dump the accounts of BLOCK of a dev chain (bee-factory's Anvil, chain 1337 or 31337)
