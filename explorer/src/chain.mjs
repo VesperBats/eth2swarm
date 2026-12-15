@@ -114,7 +114,7 @@ export class Chain {
   // retrieved this time) or does not verify, for good when refused (`NoParts`), for a minute
   // otherwise (the network). An error past the base (an account's record, a header) passes
   // the read on to the next source and settles nothing; a less complete source's `outside`
-  // does not answer such a read (the more complete source's error does). Sources passed over
+  // does not answer such a read (the more complete source's error does), its account does. Sources passed over
   // lately are asked last. So every read is answered by the most complete source this node
   // serves, and a record kept in the browser's cache from another node, or a passing
   // failure, never settles a node on a part. With `only`, a test of the source, others are
@@ -135,7 +135,7 @@ export class Chain {
     const ask = [...cands.filter((c) => now >= c.skipUntil), ...cands.filter((c) => now < c.skipUntil)];
     // The errors by source, to throw the most complete one's.
     const errors = new Map();
-    // A more complete source failed on this address past its base, otherwise than missing it.
+    // A more complete source opened its base and failed on this address past it.
     let unsure = false;
     for (const c of ask) {
       let r;
@@ -146,17 +146,19 @@ export class Chain {
         errors.set(c, e);
         if (e?.name === 'NoParts') c.dead = true;
         else if (e?.atBase) c.skipUntil = this.now() + (['Missing', 'VerifyError'].includes(e.name) ? STATE1_RECHECK : 60);
-        else if (e?.name !== 'Missing') unsure = true;
+        else unsure = true;
         continue;
       }
       if (gen !== this.state1Gen) return again();
-      // A part's `outside` says nothing of an address a more complete source failed on (a
-      // record that did not verify, the network); a record it lacks leaves it to the part.
+      // A part's `outside` says nothing of an address a more complete source, whose base this
+      // node serves, failed on: that source's error answers.
       if (unsure && r?.outside) break;
       return r;
     }
     if (this.disposed) throw replaced();
-    const most = (this.state1Cands ?? []).find((c) => errors.has(c));
+    // The most complete source's error, of those that got past their base first.
+    const order = this.state1Cands ?? [];
+    const most = order.find((c) => errors.has(c) && !errors.get(c)?.atBase) ?? order.find((c) => errors.has(c));
     throw (most && errors.get(most)) ?? Object.assign(new Error('no state1 source this node holds'), { name: 'Missing' });
   }
 
@@ -167,7 +169,9 @@ export class Chain {
       return await state.base();
     } catch (e) {
       // A new error, not a mark on the reader's: that one is shared by every read of the open.
-      throw Object.assign(new Error(e?.message ?? String(e), { cause: e }), { name: e?.name ?? 'Error', atBase: true, over: e?.over });
+      const copy = Object.assign(new Error(e?.message ?? String(e), { cause: e }), { name: e?.name ?? 'Error', atBase: true, over: e?.over });
+      if (e && typeof e === 'object') Object.setPrototypeOf(copy, Object.getPrototypeOf(e));
+      throw copy;
     }
   }
 

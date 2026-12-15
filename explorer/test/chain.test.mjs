@@ -880,6 +880,22 @@ test('state1 from several sources: each read from the most complete one that ans
   assert.equal(log.filter((x) => x[0] === 'base' && x[1] === W).length, asked, 'not asked again yet');
   tick(STATE1_RECHECK);
   assert.equal(await bal(c), 2n, 'asked again, and answering');
+  // The whole base serving its base but failing an account (a record not retrieved this
+  // time): an address outside the part reads that error, not the part's `outside`.
+  {
+    const log3 = [];
+    const r3 = readers({ log: log3 });
+    r3.State1 = class {
+      constructor(e2s, src, { owner, nibble }) { this.owner = owner; this.nibble = nibble; }
+      close() {}
+      async base() { return { block: 90, blockHash: hash(90), cut: 'mainnet' }; }
+      covers() { return this.nibble === null; }
+      async account() { throw Object.assign(new Error('a record not there'), { name: 'Missing' }); }
+    };
+    const sources = [{ owner: W, nibble: null }, { owner: P, nibble: 0 }];
+    const c3 = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: W }, state1Sources: sources, state1Nibble: null }, trust: trust(), readers: r3 });
+    assert.equal((await c3.balance(addr(7)).catch((e) => e)).name, 'Missing');
+  }
   // A passing error on the whole base: the part answers this read, the whole base the next
   // one a minute later. It settles nothing.
   let flaky = true;
