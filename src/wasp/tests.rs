@@ -1334,8 +1334,7 @@ async fn bzz_copy_copies_a_parity_damaged_on_the_target_again() {
 #[tokio::test]
 async fn bzz_copy_skips_an_older_release_damaged_on_the_target_and_gone_from_the_source() {
     use crate::swarm::bzz::{Feed, tests as t};
-    let (d1, d2, d3) = (tempdir(), tempdir(), tempdir());
-    let (from, _) = start(options(d1.to_path_buf())).await;
+    let (d2, d3) = (tempdir(), tempdir());
     let (to, app) = start(options(d2.to_path_buf())).await;
     let batch = to.usable_batch().await.unwrap();
     let signer = PrivateKeySigner::random();
@@ -1348,7 +1347,6 @@ async fn bzz_copy_skips_an_older_release_damaged_on_the_target_and_gone_from_the
     let old = t::site(&mem, [0; 32], b"old");
     let (a, w) = t::update(&signer, &feed, 0, old);
     mem.soc(a, w);
-    upload_all(&from, &mem, signer.address()).await;
     // The target holds release 0's content, its index file damaged, but not its update yet.
     for (addr, wire) in mem.0.lock().unwrap().iter() {
         if *addr != feed.address(0) {

@@ -375,7 +375,8 @@ pub async fn manifest_refs<S: ChunkSource>(src: &S, root: B256) -> Result<Manife
             }
             Ok(())
         })
-        .await?;
+        .await
+        .with_context(|| format!("manifest node {}", nodes[i]))?;
         let node = parse_node(&data).with_context(|| format!("manifest node {}", nodes[i]))?;
         if let Some(e) = node.entry
             && seen_files.insert(e)

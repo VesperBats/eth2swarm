@@ -351,7 +351,7 @@ async fn copy_feed(
     // is stopped amid the uploads below still said it.
     if !skipped.is_empty() {
         tracing::warn!(
-            "the content of feed updates {skipped:?} was not (fully) copied, and no later run copies it"
+            "the content of feed updates {skipped:?} was not (fully) copied; once their updates are stored (next), no later run copies it"
         );
     }
     // Then the updates, oldest first: only SOC uploads, after every content copy above.

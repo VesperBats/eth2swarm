@@ -383,3 +383,31 @@ fn the_erasure_coded_layout_is_bees() {
     assert_eq!((data, payload.len() / 32 - data), (37, 6));
     trailing_refs_are_no_data_refs(&payload, data);
 }
+
+#[tokio::test]
+async fn manifest_refs_hands_out_the_parities_of_an_erasure_coded_node() {
+    let mem = Mem::default();
+    let leaf = mem.file(&node_bytes([0; 32], Some(mem.file(b"x")), &[]));
+    // A root node of over one chunk (forks with metadata), stored erasure-coded.
+    let names: Vec<Vec<u8>> = (b'A'..=b'Z')
+        .chain(b'a'..=b'z')
+        .map(|c| vec![c, b'.', b't'])
+        .collect();
+    let forks: Vec<(u8, &[u8], B256, &str)> = names
+        .iter()
+        .map(|n| {
+            (
+                VALUE,
+                n.as_slice(),
+                leaf,
+                r#"{"Content-Type":"text/plain; charset=utf-8"}"#,
+            )
+        })
+        .collect();
+    let node = node_bytes([0; 32], None, &forks);
+    assert!(node.len() > CHUNK_SIZE);
+    let (root, parities) = coded_file(&mem, &node);
+    let m = manifest_refs(&mem, root).await.unwrap();
+    assert_eq!(m.files.len(), 1);
+    assert_eq!(m.node_parities, parities);
+}
