@@ -863,6 +863,9 @@ export class Chain {
       // A new source or light client meanwhile: `balance` reads again with its bases.
       if (gone()) throw Object.assign(new Error('the source was replaced'), { name: 'Swapped' });
       try {
+        // A probe still under way (the one asked at the start) is not waited for when a later
+        // base holds the address: that base answers now, and the next read knows.
+        if (b.pending && bases.slice(bases.indexOf(b) + 1).some((n) => n.reader.covers(address))) continue;
         if (!(await this.#hasBase(b))) {
           // Not known, rather than not there: an answer of `outside` is no answer for it.
           if (b.unsure) failed ??= Object.assign(new Error(`the node did not answer whether it has state1 base ${b.owner}: try again shortly`), { name: 'NodeError' });
@@ -943,6 +946,10 @@ export class Chain {
       return there;
     })();
     if (!background) b.there = asked;
+    b.pending = true;
+    asked.finally(() => {
+      b.pending = false;
+    });
     return asked;
   }
 
@@ -968,8 +975,17 @@ export class Chain {
     let r;
     try {
       const whole = await this.wholeBase();
-      if (bases !== this.state1 && swapped()) return this.tokenBalances(holder, tokens, retried + 1);
-      if (!whole) return { noWholeBase: true };
+      if (this.disposed) throw replaced();
+      if (bases !== this.state1) {
+        if (swapped()) return this.tokenBalances(holder, tokens, retried + 1);
+        throw Object.assign(new Error('the node changed during the read: try again'), { name: 'Swapped' });
+      }
+      if (!whole) {
+        // Not known, rather than not held: an error to retry (`#readBases`, `unsure`).
+        const unsure = bases.find((b) => b.nibble === null && b.unsure);
+        if (unsure) throw Object.assign(new Error(`the node did not answer whether it has state1 base ${unsure.owner}: try again shortly`), { name: 'NodeError' });
+        return { noWholeBase: true };
+      }
       r = { ...(await this.#tokenBalances(whole.reader, bases, holder, tokens)), owner: whole.owner };
     } catch (e) {
       if (this.disposed) throw replaced();
@@ -1014,7 +1030,7 @@ export class Chain {
     if (w.uses === 0 && !w.evm.e2s?.trapped) w.world.close();
   }
 
-    async #balance(b, address) {
+  async #balance(b, address) {
     // The base read starts beside the version read. A release whose state1 is a part, or
     // that had no ready record within the last minute, reads no version at all.
     const base = this.#baseBalance(b.reader, address);

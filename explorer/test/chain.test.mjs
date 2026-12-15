@@ -1008,6 +1008,10 @@ test('balance: a list of bases, the first the node has that holds the address', 
   // The node has the whole base: every address is read from it.
   let c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => clock });
   assert.equal(origins(), 1, 'asked at once');
+  // While that probe is under way, an address a later base holds is read from that base,
+  // not held up; one only the whole base holds waits for it.
+  assert.equal((await c.balance(addr(7))).owner, addr(0x51), 'not held up by the probe');
+  await new Promise((r) => setTimeout(r, 0));
   assert.equal((await c.balance(addr(7))).owner, addr(0x52));
   assert.equal((await c.balance(addr(0xf))).owner, addr(0x52));
   // A node without it (mainnet Swarm): the part, for an address it holds; outside for the
