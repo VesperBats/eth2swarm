@@ -89,7 +89,7 @@ below, this section holds:
   fits a record, searched from `lo = ⌈(bytes of all groups) / 4,091⌉` in steps of
   `max(1, ⌊m / 64⌋)` up to `4·lo` (a step that would pass it lands on it). There it stops if every chunk fits in at most 1,023 parts
   (a chunk that does not fit a record continues in parts, below); past it, `m` is the first
-  count at which every chunk does. Never past `2^bits`, which always fits. The search is part of the format, since `m` places every group and names every
+  count in this search (stepping on by `max(1, ⌊m / 64⌋)`) at which every chunk does. Never past `2^bits`, which always fits. The search is part of the format, since `m` places every group and names every
   record below the cut; it can pass over the smallest fitting `m` (`slice::choose_m`,
   pinned by a test). The bound is there for a dense spot of the key space: two adjacent
   groups that do not fit one record together need a chunk boundary exactly between them,
@@ -110,10 +110,11 @@ below, this section holds:
     (`versions::chunk_split`), and only it is canonical; the reader does not check that a
     split is the writer's, and another one reads the same groups.
   - **What a dense spot costs.** Up to 1,023 parts a chunk (part 0 then all index), a dense
-    spot costs its own bytes and at most one more record to a reader. Past that, `m` grows:
-    1,024 groups in one chunk's range that cannot share a part (about 2 KB each, some
-    512 records' worth) drive it to about `2^bits / 1,023`, about 8,200 chunks in section
-    0, however much more there is. That is the bound: an attacker paying for some 45,000
+    spot costs its own bytes and at most one more record to a reader. A chunk so holds at
+    most 1,022 groups that cannot share a part (at 1,023 parts, part 0 is all index). Past
+    that, `m` grows: 1,023 such groups in one chunk's range (about 2 KB each, some 512
+    records' worth) drive it to about `2^bits / 1,022`, about 8,200 chunks in section 0,
+    however much more there is. That is the bound: an attacker paying for some 45,000
     account changes in adjacent buckets costs a slice some 8,200 records, where before two
     changed buckets cost it 2^23.
   - **Older work.** A reader built before kind 47 refuses a chunk in parts, so readers

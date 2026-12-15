@@ -586,9 +586,10 @@ mod tests {
         landing.extend((1..=300u32).map(|i| (i * 20_000, 1000)));
         let lo = (4200 + 300_000usize).div_ceil(4091) as u32;
         assert_eq!(choose_m(&landing, 23), 4 * lo);
-        // 1,100 groups in one spot that cannot share a part, more than a chunk's 1,023 parts:
-        // past 4·lo the search goes on until every chunk fits its parts, about
-        // 2^23 / 1,023 chunks. These numbers pin the steps past 4·lo.
+        // 1,100 groups in one spot that cannot share a part, more than the 1,022 a chunk's
+        // parts hold (part 0 is all index at 1,023 parts): past 4·lo the search goes on until
+        // every chunk fits its parts, at the first step at or past 2^23 / 1,022 ≈ 8,208.
+        // These numbers pin the steps past 4·lo.
         let heavy: Vec<(u32, usize)> = (0..1100u32).map(|g| (g, 4000)).collect();
         let m = choose_m(&heavy, 23);
         assert!(fits_in_parts(&heavy, m, 23));
