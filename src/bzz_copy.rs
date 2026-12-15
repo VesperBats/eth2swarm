@@ -1,12 +1,14 @@
-//! `bzz-copy`: copies a website (a Mantaray manifest, or a feed manifest and its newest
-//! update's content) chunk by chunk from one node to another, so that the other serves it
-//! under the same references: what `/bzz/<reference>/` reads, the parity chunks of
-//! erasure-coded files (best effort) and, for a feed, every update up to the newest.
+//! `bzz-copy`: copies a website (a Mantaray manifest, or a feed manifest and its releases)
+//! chunk by chunk from one node to another, so that the other serves it under the same
+//! references: what `/bzz/<reference>/` reads, the parity chunks of erasure-coded files (best
+//! effort) and, for a feed, every update up to the newest.
 //!
 //! Chunks the target holds are read from it, so a run after a complete one reads the source
-//! only for what is new: with a feed, the update after the newest the target has. The feed's
-//! updates are copied last, so a target that has the source's newest update has its content.
-//! Every run is a resume.
+//! only for what is new: with a feed, the update after the newest the target has. For a feed,
+//! the newest release's content is copied first (and walked again on every run), then the
+//! older releases the target lacks (best effort), then their updates, oldest first: the target
+//! resolves the feed to its new newest release only once that is complete. Every run is a
+//! resume.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -197,30 +199,28 @@ async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, 
         bzz::FeedUpdate::checked(feed, i, &wire)?;
         updates.push((i, wire));
     }
-    // Oldest first, each after its content, so that the target never resolves the feed to an
-    // update whose content it lacks. An older update's content the source no longer has (an
-    // expired release), or cannot be read, is skipped with a warning: that update is the
-    // target's newest only until the next is stored, moments later.
-    for (i, wire) in updates {
-        if i < newest {
-            match bzz::wrapped(feed, i, &wire) {
-                Ok(u) => {
-                    let extra = u.chunk.clone().map(|ch| (u.address, Arc::new(ch)));
-                    match copy_site(c, u.address, extra).await {
-                        Ok(m) => *missing += m,
-                        // Content the source no longer has: skipped. Anything else (the
-                        // target refusing, the network) stops the run; the next resumes.
-                        Err(e) if bzz::is_missing(&e) => {
-                            tracing::warn!("content of feed update {i}, not copied: {e:#}")
-                        }
-                        Err(e) => return Err(e.context(format!("copying feed update {i}"))),
-                    }
-                }
-                // Content this tool cannot read (an encrypted reference): only the newest
-                // update's content is needed.
-                Err(e) => tracing::warn!("content of feed update {i}, not copied: {e:#}"),
-            }
+    // The older releases, best effort: their content first, all of it, so that a failure
+    // there (content the source has lost, a chunk it could not retrieve this time, content
+    // this tool cannot read, the target refusing) stops nothing. Only the newest release
+    // must be complete, and it is. A release skipped here is not tried again by a later run.
+    for (i, wire) in &updates {
+        if *i == newest {
+            continue;
         }
+        let copied = match bzz::wrapped(feed, *i, wire) {
+            Ok(u) => {
+                let extra = u.chunk.clone().map(|ch| (u.address, Arc::new(ch)));
+                copy_site(c, u.address, extra).await
+            }
+            Err(e) => Err(e),
+        };
+        match copied {
+            Ok(m) => *missing += m,
+            Err(e) => tracing::warn!("content of feed update {i}, not (fully) copied: {e:#}"),
+        }
+    }
+    // Then the updates, oldest first: only SOC uploads, after every content copy above.
+    for (i, wire) in updates {
         let got = c.to.upload_soc_wire(&c.batch, &feed.owner, &wire).await?;
         anyhow::ensure!(
             got == feed.address(i),

@@ -100,13 +100,13 @@ store (Wasp takes no `/bzz` uploads; `bzz-copy` below fills it):
 `ethswarm --bee <wasp> bzz-copy --from <bee> --batch <wasp batch> <reference>` copies a site
 chunk by chunk from a Bee node, so that Wasp serves it under the same reference: the manifest,
 its files (up to 256 MiB each; a larger one fails the copy) and their parities (those the
-source has). For a feed manifest it copies every update Wasp lacks, each after its own content,
-oldest first, so that Wasp never resolves the feed to content it lacks, and every older
-release stays readable under its own reference. The content of an older update the source no
-longer has (an expired release), or that cannot be read (an encrypted reference), is skipped
-with a warning; anything else (Wasp refusing, the network) stops the run. The updates are
-fetched and checked before any is stored, and the newest update's content is walked on every
-run, so a run that stopped is completed by the next. `--batch` must be an immutable batch on
+source has). For a feed manifest it copies every update Wasp lacks: first the newest
+update's content (walked again on every run, so a run that stopped is completed by the next),
+then the older releases' content, best effort (a release the source has lost, a chunk it could
+not retrieve, content this tool cannot read: a warning, and that release is not tried again by
+a later run), and only then the updates themselves, oldest first. Wasp thus resolves the feed
+to the new newest release only once that is complete; while the updates are stored (some
+uploads), its newest may for a moment be an older release whose content was skipped. `--batch` must be an immutable batch on
 Wasp.
 
 Every chunk is read from Wasp when Wasp has it. Bee answers a chunk it lacks after some 2 s, with
