@@ -461,10 +461,11 @@ impl Rolling {
         {
             return Ok(b);
         }
-        if inner.buying.is_none() {
-            self.settle_pending(&mut inner.ledger, &mut inner.list_warned)
+        // False: a purchase is pending and the node could not list its batches.
+        let listed = inner.buying.is_some()
+            || self
+                .settle_pending(&mut inner.ledger, &mut inner.list_warned)
                 .await?;
-        }
         // The current batch as the node sees it. A node that cannot be asked says nothing of
         // it: never a reason to buy.
         let current = match inner.ledger.current {
@@ -513,8 +514,14 @@ impl Rolling {
             .iter()
             .any(|p| p.status == Status::Pending)
         {
-            let why = "a purchase is pending; its batch is looked for on the node";
-            (None, why.to_string(), true)
+            if listed {
+                let why = "a purchase is pending; its batch is looked for on the node";
+                (None, why.to_string(), true)
+            } else {
+                let why = "a purchase is pending and the node cannot list its batches: no \
+                           purchase starts until it can";
+                (None, why.to_string(), false)
+            }
         } else if let Some(why) = too_soon(&self.settings, &inner.ledger, now()) {
             (None, why, false)
         } else {
@@ -594,15 +601,15 @@ impl Rolling {
     /// A node that cannot list its batches says nothing of the current one: it is still asked
     /// about, and a purchase left pending holds the next one back (and stays pending: whether
     /// it was bought is not known), so that failure is logged, once per [`LOOK_EVERY`], and
-    /// is no error.
+    /// is no error: false is returned.
     async fn settle_pending(
         &self,
         ledger: &mut Ledger,
         warned: &mut Option<Instant>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let open = |p: &Purchase| p.status == Status::Pending;
         if !ledger.purchases.iter().any(open) {
-            return Ok(());
+            return Ok(true);
         }
         let stamps = match self.bee.stamps().await {
             Ok(s) => {
@@ -614,10 +621,11 @@ impl Rolling {
                     *warned = Some(Instant::now());
                     warn!(
                         "rolling batches: the node could not list its batches ({e:#}); \
-                         pending purchases are looked for again later"
+                         pending purchases are looked for again later, and no purchase \
+                         starts until they are settled"
                     );
                 }
-                return Ok(());
+                return Ok(false);
             }
         };
         let bought_for = (self.settings.days * 86_400.0) as i64;
@@ -681,7 +689,8 @@ impl Rolling {
                 }
             }
         }
-        self.save(ledger)
+        self.save(ledger)?;
+        Ok(true)
     }
 
     /// The lifetime is right only with the chain's own block time: checked at the first
@@ -1328,6 +1337,7 @@ mod tests {
             inner.ledger.purchases.push(p);
         }
         node.lock().unwrap().list_down = true;
+        let ttl = node.lock().unwrap().batches[0]["batchTTL"].clone();
         r.forget_look().await;
         // The healthy current batch is still used, and nothing is bought.
         assert_eq!(r.batch().await.unwrap(), b);
@@ -1350,6 +1360,22 @@ mod tests {
         assert_eq!(r.ledger().await.purchases[1].status, Status::Pending);
         // Logged once per LOOK_EVERY, not once per record.
         assert_eq!(r.inner.lock().await.list_warned, warned);
+        // The node cannot be asked at all: found healthy just now, the batch is still used.
+        node.lock().unwrap().batches[0]["batchTTL"] = ttl.clone();
+        r.forget_look().await;
+        assert_eq!(r.batch().await.unwrap(), b);
+        node.lock().unwrap().down = true;
+        r.forget_look().await;
+        assert_eq!(r.batch().await.unwrap(), b);
+        assert_eq!(node.lock().unwrap().posts, 1);
+        node.lock().unwrap().down = false;
+        // Run out: the record is dropped, and the error names the failing list.
+        node.lock().unwrap().batches[0]["batchTTL"] = serde_json::json!(600);
+        r.forget_look().await;
+        let e = format!("{:#}", r.batch().await.unwrap_err());
+        assert!(e.contains("cannot list its batches"), "{e}");
+        assert_eq!(node.lock().unwrap().posts, 1);
+        node.lock().unwrap().batches[0]["batchTTL"] = serde_json::json!(80_000);
         // A list the node answers again resets it.
         node.lock().unwrap().list_down = false;
         r.forget_look().await;
