@@ -387,6 +387,8 @@ struct Inner {
     buying: Option<(u64, tokio::task::JoinHandle<Result<B256>>)>,
     /// A bought batch the node answered "not usable" for, and since when (this run).
     waiting: Option<(B256, Instant)>,
+    /// When it was last logged that the node could not list its batches.
+    list_warned: Option<Instant>,
 }
 
 fn now() -> u64 {
@@ -420,6 +422,7 @@ impl Rolling {
                 chain_checked: false,
                 buying: None,
                 waiting: None,
+                list_warned: None,
             }),
         })
     }
@@ -458,9 +461,12 @@ impl Rolling {
         {
             return Ok(b);
         }
-        if inner.buying.is_none() {
-            self.settle_pending(&mut inner.ledger).await?;
-        }
+        // False: a purchase is pending and the node could not list its batches. Not asked while
+        // a purchase is under way (true then): that branch below comes before the pending one.
+        let listed = inner.buying.is_some()
+            || self
+                .settle_pending(&mut inner.ledger, &mut inner.list_warned)
+                .await?;
         // The current batch as the node sees it. A node that cannot be asked says nothing of
         // it: never a reason to buy.
         let current = match inner.ledger.current {
@@ -509,8 +515,15 @@ impl Rolling {
             .iter()
             .any(|p| p.status == Status::Pending)
         {
-            let why = "a purchase is pending; its batch is looked for on the node";
-            (None, why.to_string(), true)
+            if listed {
+                let why = "a purchase is pending; its batch is looked for on the node";
+                (None, why.to_string(), true)
+            } else {
+                // Expected for this log: settle_pending warns of the failing list.
+                let why = "a purchase is pending and the node cannot list its batches: no \
+                           purchase starts until it lists them and the pending one is settled";
+                (None, why.to_string(), true)
+            }
         } else if let Some(why) = too_soon(&self.settings, &inner.ledger, now()) {
             (None, why, false)
         } else {
@@ -586,12 +599,37 @@ impl Rolling {
     /// node's batches, or as the one batch the node holds that no purchase names, of their
     /// depth and no longer lived than they were bought for (a node that learns of its own
     /// purchase from the chain lists it under a label of its own).
-    async fn settle_pending(&self, ledger: &mut Ledger) -> Result<()> {
+    ///
+    /// A node that cannot list its batches says nothing of the current one: it is still asked
+    /// about, and a purchase left pending holds the next one back (and stays pending: whether
+    /// it was bought is not known), so that failure is logged, once per [`LOOK_EVERY`], and
+    /// is no error: false is returned.
+    async fn settle_pending(
+        &self,
+        ledger: &mut Ledger,
+        warned: &mut Option<Instant>,
+    ) -> Result<bool> {
         let open = |p: &Purchase| p.status == Status::Pending;
         if !ledger.purchases.iter().any(open) {
-            return Ok(());
+            return Ok(true);
         }
-        let stamps = self.bee.stamps().await?;
+        let stamps = match self.bee.stamps().await {
+            Ok(s) => {
+                *warned = None;
+                s
+            }
+            Err(e) => {
+                if warned.is_none_or(|t| t.elapsed() >= LOOK_EVERY) {
+                    *warned = Some(Instant::now());
+                    warn!(
+                        "rolling batches: the node could not list its batches ({e:#}); \
+                         no purchase starts until it lists them and the pending one is \
+                         settled"
+                    );
+                }
+                return Ok(false);
+            }
+        };
         let bought_for = (self.settings.days * 86_400.0) as i64;
         for i in 0..ledger.purchases.len() {
             if !open(&ledger.purchases[i]) {
@@ -653,7 +691,8 @@ impl Rolling {
                 }
             }
         }
-        self.save(ledger)
+        self.save(ledger)?;
+        Ok(true)
     }
 
     /// The lifetime is right only with the chain's own block time: checked at the first
@@ -1099,6 +1138,8 @@ mod tests {
             pub posts: u32,
             /// `GET /stamps/{id}` answers 500.
             pub down: bool,
+            /// `GET /stamps` answers 500.
+            pub list_down: bool,
             /// `GET /wallet`'s chain.
             pub chain: u64,
         }
@@ -1122,10 +1163,15 @@ mod tests {
                 batches,
                 posts: 0,
                 down: false,
+                list_down: false,
                 chain: 1337,
             }));
             async fn stamps(State(n): State<Shared>) -> Response {
-                let list = n.lock().unwrap().batches.clone();
+                let n = n.lock().unwrap();
+                if n.list_down {
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+                let list = n.batches.clone();
                 axum::Json(serde_json::json!({ "stamps": list })).into_response()
             }
             async fn one(State(n): State<Shared>, Path(id): Path<String>) -> Response {
@@ -1274,6 +1320,69 @@ mod tests {
         assert!(format!("{e:#}").contains("could not be asked"), "{e:#}");
         assert_eq!(node.lock().unwrap().posts, 1);
         assert_eq!(r.ledger().await.current, Some(b));
+    }
+
+    #[tokio::test]
+    async fn a_pending_purchase_the_node_cannot_list_keeps_the_current_batch() {
+        let dir = TempDir::new("pending-list-down");
+        let (bee, node) = node::start(node::Sale::Sell, vec![]).await;
+        let r = Rolling::open(bee, dir.path(), "t", wallet_only()).unwrap();
+        let b = until_a_batch(&r).await;
+        // A purchase a crash left pending, and a node whose batch list fails.
+        {
+            let mut inner = r.inner.lock().await;
+            let mut p = inner.ledger.purchases[0].clone();
+            p.n += 1;
+            p.label = "t #2".into();
+            p.batch = None;
+            p.status = Status::Pending;
+            inner.ledger.purchases.push(p);
+        }
+        node.lock().unwrap().list_down = true;
+        let ttl = node.lock().unwrap().batches[0]["batchTTL"].clone();
+        r.forget_look().await;
+        // The healthy current batch is still used, and nothing is bought.
+        assert_eq!(r.batch().await.unwrap(), b);
+        assert_eq!(node.lock().unwrap().posts, 1);
+        assert_eq!(r.ledger().await.purchases[1].status, Status::Pending);
+        // Running low past the gap: the pending purchase still holds the next one back, and
+        // the current batch goes on while it can.
+        {
+            let mut inner = r.inner.lock().await;
+            for p in &mut inner.ledger.purchases {
+                p.at -= 7 * 3600;
+            }
+        }
+        node.lock().unwrap().batches[0]["batchTTL"] = serde_json::json!(80_000);
+        let warned = r.inner.lock().await.list_warned;
+        assert!(warned.is_some());
+        r.forget_look().await;
+        assert_eq!(r.batch().await.unwrap(), b);
+        assert_eq!(node.lock().unwrap().posts, 1);
+        assert_eq!(r.ledger().await.purchases[1].status, Status::Pending);
+        // Logged once per LOOK_EVERY, not once per record.
+        assert_eq!(r.inner.lock().await.list_warned, warned);
+        // The node cannot be asked at all: found healthy just now, the batch is still used.
+        node.lock().unwrap().batches[0]["batchTTL"] = ttl.clone();
+        r.forget_look().await;
+        assert_eq!(r.batch().await.unwrap(), b);
+        node.lock().unwrap().down = true;
+        r.forget_look().await;
+        assert_eq!(r.batch().await.unwrap(), b);
+        assert_eq!(node.lock().unwrap().posts, 1);
+        node.lock().unwrap().down = false;
+        // Run out: the record is dropped, and the error names the failing list.
+        node.lock().unwrap().batches[0]["batchTTL"] = serde_json::json!(600);
+        r.forget_look().await;
+        let e = format!("{:#}", r.batch().await.unwrap_err());
+        assert!(e.contains("cannot list its batches"), "{e}");
+        assert_eq!(node.lock().unwrap().posts, 1);
+        node.lock().unwrap().batches[0]["batchTTL"] = serde_json::json!(80_000);
+        // A list the node answers again resets it.
+        node.lock().unwrap().list_down = false;
+        r.forget_look().await;
+        r.batch().await.unwrap();
+        assert_eq!(r.inner.lock().await.list_warned, None);
     }
 
     #[tokio::test]
