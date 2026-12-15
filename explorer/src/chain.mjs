@@ -886,19 +886,35 @@ export class Chain {
       }
     }
     const last = bases.at(-1);
-    if (failed && !last.reader.covers(address)) {
-      // A base passed over while its probe ran answers before an error is shown.
+    // A base passed over while its probe ran answers before an error or "outside".
+    const passedOver = async () => {
       for (const b of skipped) {
-        if (gone()) break;
         try {
-          if (await this.#hasBase(b)) return await this.#balance(b, address);
+          if (!(await this.#hasBase(b))) continue;
+          if (gone()) throw Object.assign(new Error('the source was replaced'), { name: 'Swapped' });
+          return await this.#balance(b, address);
         } catch (e) {
-          if (e?.name === 'Replaced' || this.disposed) throw e;
+          if (e?.name === 'Replaced' || e?.name === 'Swapped' || this.disposed) throw e;
+          console.warn(`state1 base ${b.owner}${b.nibble === null ? '' : ` nibble ${b.nibble}`}: ${e?.message ?? e}`);
+          failed ??= e;
         }
       }
-      throw failed;
+      return null;
+    };
+    if (!last.reader.covers(address)) {
+      const r = await passedOver();
+      if (r) return r;
+      if (failed) throw failed;
+      return this.#balance(last, address);
     }
-    return this.#balance(last, address);
+    try {
+      return await this.#balance(last, address);
+    } catch (e) {
+      if (!skipped.length || e?.name === 'Replaced' || e?.name === 'Swapped' || this.disposed) throw e;
+      const r = await passedOver();
+      if (r) return r;
+      throw e;
+    }
   }
 
   /**
@@ -963,6 +979,7 @@ export class Chain {
       return there;
     })();
     if (!background) b.there = asked;
+    if (background) return asked;
     b.pending = asked;
     asked.finally(() => {
       if (b.pending === asked) b.pending = null;

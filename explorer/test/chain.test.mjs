@@ -1013,6 +1013,18 @@ test('balance: a list of bases, the first the node has that holds the address', 
   const early = [c.balance(addr(7)), c.balance(addr(0xf))];
   assert.equal((await early[0]).owner, addr(0x51), 'not held up by the probe');
   assert.equal((await early[1]).owner, addr(0x52), 'waits for it');
+  // Passed over, and the later base fails: the passed-over base answers.
+  const failing = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => clock });
+  const partAccount = r.State1.prototype.account;
+  r.State1.prototype.account = async function (a) {
+    if (this.owner === addr(0x51)) throw Object.assign(new Error('a node error'), { name: 'NodeError' });
+    return partAccount.call(this, a);
+  };
+  try {
+    assert.equal((await failing.balance(addr(7))).owner, addr(0x52));
+  } finally {
+    r.State1.prototype.account = partAccount;
+  }
   await new Promise((r) => setTimeout(r, 0));
   assert.equal((await c.balance(addr(7))).owner, addr(0x52));
   assert.equal((await c.balance(addr(0xf))).owner, addr(0x52));
