@@ -56,16 +56,6 @@ fn is_stop(e: &anyhow::Error) -> bool {
 }
 
 impl Copying {
-    /// An error the source gave for one chunk (beyond a 404 or Bee's `read chunk failed`,
-    /// which are a missing chunk): the node's fault, a [`Stop`], when it no longer answers
-    /// `/health`; else the chunk's (an oversized answer, a lasting error for that chunk).
-    async fn source_error(&self, e: anyhow::Error) -> anyhow::Error {
-        match self.from_probe.get_value("health").await {
-            Ok(_) => e,
-            Err(_) => e.context(Stop),
-        }
-    }
-
     /// Stores a checked chunk on the target.
     async fn store(&self, address: B256, wire: Vec<u8>) -> Result<()> {
         let got = self
@@ -95,7 +85,7 @@ impl ChunkSource for Copying {
         }
         let w = match self.from.get_chunk_if_any(&address).await {
             Ok(w) => w,
-            Err(e) => return Err(self.source_error(e).await),
+            Err(e) => return Err(e.context(Stop)),
         }
         .ok_or(bzz::Missing(address))
         .context("on neither node")?;
@@ -201,7 +191,7 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
         }
         let got = match c.from_probe.get_chunk_if_any(&p).await {
             Ok(w) => w,
-            Err(e) => return Err(c.source_error(e).await),
+            Err(e) => return Err(e.context(Stop)),
         };
         match got {
             Some(w) => {
@@ -246,7 +236,7 @@ async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, 
         let wire = if i == newest {
             wire.clone()
         } else {
-            match c.from.chunk_if_any(feed.address(i)).await? {
+            match c.from_probe.chunk_if_any(feed.address(i)).await? {
                 Some(w) => w,
                 None => anyhow::bail!("feed update {i} is missing on the source, below {newest}"),
             }
@@ -304,26 +294,39 @@ mod tests {
         }
     }
 
-    /// A node that cannot be reached is a reason to stop; a chunk that two reachable nodes
-    /// lack is content to skip.
+    /// A source that cannot be reached, or that answers a chunk with bytes that do not hash
+    /// to its address, is a reason to stop; a chunk that two reachable nodes lack is content
+    /// to skip.
     #[tokio::test]
     async fn tells_a_failing_node_from_a_missing_chunk() {
+        // A node that answers 404 for every chunk but one, which it answers wrongly.
+        let bad = B256::repeat_byte(2);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let app = axum::Router::new()
+            .route(
+                &format!("/chunks/{}", alloy::hex::encode(bad)),
+                axum::routing::get(|| async { vec![1u8; 20] }),
+            )
+            .fallback(|| async { (axum::http::StatusCode::NOT_FOUND, "{}") });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // A target that holds nothing.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let empty = format!("http://{}/", listener.local_addr().unwrap());
+        let app =
+            axum::Router::new().fallback(|| async { (axum::http::StatusCode::NOT_FOUND, "{}") });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
         // Port 1: nothing listens there, so the connection is refused.
         let dead = "http://127.0.0.1:1/";
-        let e = copying(dead, dead)
+        let e = copying(dead, &empty)
             .chunk(B256::repeat_byte(1))
             .await
             .unwrap_err();
         assert!(is_stop(&e) && !bzz::is_missing(&e), "{e:#}");
-
-        // A node that answers 404 for every chunk.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
-        let app = axum::Router::new()
-            .route("/health", axum::routing::get(|| async { "{}" }))
-            .fallback(|| async { (axum::http::StatusCode::NOT_FOUND, "{}") });
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let e = copying(&url, &url)
+        let e = copying(&url, &empty).chunk(bad).await.unwrap_err();
+        assert!(is_stop(&e) && !bzz::is_missing(&e), "{e:#}");
+        let e = copying(&url, &empty)
             .chunk(B256::repeat_byte(1))
             .await
             .unwrap_err();
