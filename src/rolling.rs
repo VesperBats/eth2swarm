@@ -458,8 +458,12 @@ impl Rolling {
         {
             return Ok(b);
         }
-        if inner.buying.is_none() {
-            self.settle_pending(&mut inner.ledger).await?;
+        // A node that cannot list its batches says nothing of the current one either: it is
+        // still asked about below, and a purchase left pending holds the next one back.
+        if inner.buying.is_none()
+            && let Err(e) = self.settle_pending(&mut inner.ledger).await
+        {
+            warn!("rolling batches: pending purchases not settled ({e:#}); asked again later");
         }
         // The current batch as the node sees it. A node that cannot be asked says nothing of
         // it: never a reason to buy.
@@ -1099,6 +1103,8 @@ mod tests {
             pub posts: u32,
             /// `GET /stamps/{id}` answers 500.
             pub down: bool,
+            /// `GET /stamps` answers 500.
+            pub list_down: bool,
             /// `GET /wallet`'s chain.
             pub chain: u64,
         }
@@ -1122,10 +1128,15 @@ mod tests {
                 batches,
                 posts: 0,
                 down: false,
+                list_down: false,
                 chain: 1337,
             }));
             async fn stamps(State(n): State<Shared>) -> Response {
-                let list = n.lock().unwrap().batches.clone();
+                let n = n.lock().unwrap();
+                if n.list_down {
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+                let list = n.batches.clone();
                 axum::Json(serde_json::json!({ "stamps": list })).into_response()
             }
             async fn one(State(n): State<Shared>, Path(id): Path<String>) -> Response {
@@ -1274,6 +1285,30 @@ mod tests {
         assert!(format!("{e:#}").contains("could not be asked"), "{e:#}");
         assert_eq!(node.lock().unwrap().posts, 1);
         assert_eq!(r.ledger().await.current, Some(b));
+    }
+
+    #[tokio::test]
+    async fn a_pending_purchase_the_node_cannot_list_keeps_the_current_batch() {
+        let dir = TempDir::new("pending-list-down");
+        let (bee, node) = node::start(node::Sale::Sell, vec![]).await;
+        let r = Rolling::open(bee, dir.path(), "t", wallet_only()).unwrap();
+        let b = until_a_batch(&r).await;
+        // A purchase a crash left pending, and a node whose batch list fails.
+        {
+            let mut inner = r.inner.lock().await;
+            let mut p = inner.ledger.purchases[0].clone();
+            p.n += 1;
+            p.label = "t #2".into();
+            p.batch = None;
+            p.status = Status::Pending;
+            inner.ledger.purchases.push(p);
+        }
+        node.lock().unwrap().list_down = true;
+        r.forget_look().await;
+        // The healthy current batch is still used, and nothing is bought.
+        assert_eq!(r.batch().await.unwrap(), b);
+        assert_eq!(node.lock().unwrap().posts, 1);
+        assert_eq!(r.ledger().await.purchases[1].status, Status::Pending);
     }
 
     #[tokio::test]
