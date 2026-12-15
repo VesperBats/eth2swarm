@@ -128,10 +128,11 @@ table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
 th, td { text-align: left; padding: 0.45rem 0.8rem 0.45rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 /* Labels: the website's mono label style, uppercase, in green (green names things). */
 th { color: var(--name); font: 500 0.75rem/1rem var(--font-mono); letter-spacing: 0.03rem; text-transform: uppercase; border-bottom-color: var(--line-strong); }
-/* Row hover on wide screens only: every table but the skeleton has class `cards`, which is
-   a table there and cards on a phone (below), where a hover would stick after a tap. */
-@media (min-width: 40.0625rem) {
-  table:not(.skeleton) tbody tr:not(.topup):hover td { background: var(--surface); }
+/* Row hover where a pointer hovers and the tables are tables: every table but the skeleton
+   has class `cards`, cards on a phone (below); on a touch screen a hover sticks after a tap.
+   Not --surface, an open top-up row's own fill, so its batch row stays apart from it. */
+@media (hover: hover) and (not (max-width: 40rem)) {
+  table:not(.skeleton) tbody tr:not(.topup):hover td { background: var(--surface-hover); }
 }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.45rem 1.5rem; }
 dt { color: var(--muted); font: 500 0.75rem/1.6rem var(--font-mono); letter-spacing: 0.03rem; text-transform: uppercase; }
