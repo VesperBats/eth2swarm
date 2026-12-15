@@ -252,13 +252,8 @@ impl OpenVersion {
         let cut = self.version.cut;
         let bits = group_bits(cut, 0).expect("section 0");
         let i = chunk_of(b, e.m[0], bits);
-        let Chunk::Buckets(groups) = Chunk::decode(
-            &fetch(versions::id::slice(self.chain, e.level, &e.hash, 0, i))?,
-            cut,
-            0,
-            i,
-            e.m[0],
-        )?
+        let Chunk::Buckets(groups) =
+            versions::read_chunk(fetch, self.chain, e.level, &e.hash, cut, 0, i, e.m[0])?
         else {
             bail!("state1: section 0 without buckets")
         };
@@ -316,13 +311,8 @@ impl OpenVersion {
                 .iter()
                 .fold(0u32, |acc, n| (acc << 4) | *n as u32);
             let i = chunk_of(parent, e.m[si], bits);
-            let Chunk::Hashes(gs) = Chunk::decode(
-                &fetch(versions::id::slice(self.chain, e.level, &e.hash, *t, i))?,
-                cut,
-                *t,
-                i,
-                e.m[si],
-            )?
+            let Chunk::Hashes(gs) =
+                versions::read_chunk(fetch, self.chain, e.level, &e.hash, cut, *t, i, e.m[si])?
             else {
                 bail!("state1: section {t} without hashes")
             };

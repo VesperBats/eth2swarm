@@ -84,11 +84,24 @@ below, this section holds:
   it. Group keys are those of the design: the 23-bit bucket prefix in section 0 (0 in the
   flat cut), the parent's `4(t − 1)`-bit position in section `t`. Every chunk of `m` is
   written, empty ones too. `m` is the first count, in this search, at which every chunk
-  fits a record: from `⌈(bytes of all groups) / 4,091⌉`, in steps of `max(1, ⌊m / 64⌋)`, up
-  to the section's number of groups (which always fits, each group fitting alone). The
-  search is part of the format, since `m` places every group and names every record below
-  the cut; it can pass over the smallest fitting `m` (`slice::choose_m`, pinned by a
-  test).
+  fits a record: from `lo = ⌈(bytes of all groups) / 4,091⌉`, in steps of
+  `max(1, ⌊m / 64⌋)`, up to `min(2^bits, 4·lo)`, where it stops whether every chunk fits or
+  not. The search is part of the format, since `m` places every group and names every
+  record below the cut; it can pass over the smallest fitting `m` (`slice::choose_m`,
+  pinned by a test). The bound is there for a dense spot of the key space: two adjacent
+  groups that do not fit one record together need a chunk boundary exactly between them,
+  which an unbounded search finds only near `2^bits` (2^23 chunks in section 0), and
+  anyone can make such a spot with a few transfers to ground addresses (claude-review of
+  PR 174; the owner's decision to fix it before the merge, 2026-12-15).
+  - **Chunk parts.** A chunk whose groups do not fit one record is written in parts, each
+    holding as many whole groups as fit, in order: every part but the last is a
+    `SliceMoreRecord` (kind 47, the same layout as kind 36), the last a `SliceRecord`. Part
+    0 is at the chunk's identifier, part `p ≥ 1` at
+    `keccak256("eth:<chain>:state1:slice:<k>:<h>:<t>:<i>:part:<p>")`. A reader follows the
+    parts, checks group order across them and refuses a kind-47 part without a group. A
+    chunk that fits one record is that record, as before. Storage slices
+    (docs/state1-storage.md) chunk the same way and take the same rule when their writer
+    lands.
   - A **hash group**: `parent` (u32), a u16 mask of the changed children, and their
     references in nibble order (zero for a child now empty).
   - A **bucket group**: `prefix` (u32) and a form:

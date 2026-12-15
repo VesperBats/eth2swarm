@@ -643,3 +643,51 @@ fn a_kind_43_version_reads_accounts_as_kind_35_does() {
         assert_eq!(h.read(root, k).unwrap().as_ref(), s1.get(k));
     }
 }
+
+/// Two adjacent buckets whose groups do not fit one record together (claude-review of PR
+/// 174): section 0's chunk count stays near its lower bound, the chunk holding both
+/// continues in parts, and every account reads through them.
+#[test]
+fn a_dense_spot_reads_through_chunk_parts() {
+    let a = keccak256(b"dense");
+    let pa = prefix_of(&a);
+    let mut b = a;
+    b.0[..4].copy_from_slice(&((pa + 1) << 9).to_be_bytes());
+    assert_eq!(prefix_of(&b), pa + 1);
+    // As many accounts as still fit one bucket record, in each of the two buckets.
+    let n = (1..400u64)
+        .take_while(|n| {
+            let ks = keys_under(&a, 23, *n, 1);
+            let mut e: Vec<Entry> = ks.iter().map(|k| (*k, account(0))).collect();
+            e.sort_by_key(|(k, _)| *k);
+            slice::bucket_fits(&e)
+        })
+        .last()
+        .unwrap();
+    let ka = keys_under(&a, 23, n, 1);
+    let kb = keys_under(&b, 23, n, 2);
+    let s0: State = ka
+        .iter()
+        .chain(&kb)
+        .enumerate()
+        .map(|(i, k)| (*k, account(i as u64)))
+        .collect();
+    // Every account of both changes: two big groups side by side.
+    let s1 = with(
+        &s0,
+        &ka.iter()
+            .chain(&kb)
+            .enumerate()
+            .map(|(i, k)| (*k, Some(account(5000 + i as u64))))
+            .collect::<Vec<_>>(),
+    );
+    let h = run(Cut::Mainnet, vec![s0, s1]);
+    // Parts were written, and no section of 2^23 chunks.
+    assert!(
+        h.records
+            .values()
+            .any(|r| r[4] == versions::KIND_SLICE_MORE),
+        "no chunk in parts"
+    );
+    assert!(h.records.len() < 10_000, "{} records", h.records.len());
+}
