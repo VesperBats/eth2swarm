@@ -237,9 +237,10 @@ enum Command {
         /// The account dump file (`state1-dump`'s format); its state goes to <out>.state.json.
         #[arg(long)]
         out: std::path::PathBuf,
-        /// The longest a run lists before it stops at a checkpoint, at most 8. Once every
+        /// The longest a run lists before it stops at a checkpoint, at most 8 (7.5 by default: a
+        /// run stops between units, so the default leaves the unit in progress room). Once every
         /// account is listed, the next run sorts them.
-        #[arg(long, default_value_t = 8.0)]
+        #[arg(long, default_value_t = 7.5)]
         hours: f64,
     },
     /// Bring the follower's storage tries to block --to (docs/state1-versions.md, *The
@@ -267,8 +268,11 @@ enum Command {
         /// The database's cache, in MiB.
         #[arg(long, default_value_t = 4096)]
         cache_mib: usize,
-        /// The longest a run goes on before it stops at a checkpoint, at most 8.
-        #[arg(long, default_value_t = 8.0)]
+        /// The longest a run goes on before it stops at a checkpoint, at most 8 (7.5 by default,
+        /// room for the unit in progress). A run that
+        /// begins at the replay's end, without a database repair, runs the root check (about an
+        /// hour) whatever this says.
+        #[arg(long, default_value_t = 7.5)]
         hours: f64,
         /// In the check, wipe the storage of accounts the dump does not have, or has bare
         /// (no nonce, no code, no storage): at most 16, and only when they are the only
@@ -315,8 +319,9 @@ enum Command {
         /// Chain ID used in the SOC identifiers.
         #[arg(long, default_value_t = 1)]
         chain: u64,
-        /// Hours a run works before it stops (at most 8).
-        #[arg(long, default_value_t = 8.0)]
+        /// Hours a run works before it stops (at most 8; 7.5 by default, room for the unit in
+        /// progress).
+        #[arg(long, default_value_t = 7.5)]
         hours: f64,
     },
     /// Stage the storage records of a state1 base (docs/state1-storage.md) from the storage
@@ -338,8 +343,9 @@ enum Command {
         /// The database's cache, in MiB.
         #[arg(long, default_value_t = 4096)]
         cache_mib: usize,
-        /// Hours a run works before it stops (at most 8).
-        #[arg(long, default_value_t = 8.0)]
+        /// Hours a run works before it stops (at most 8; 7.5 by default, room for the unit in
+        /// progress).
+        #[arg(long, default_value_t = 7.5)]
         hours: f64,
     },
     /// Dump the accounts of BLOCK of a dev chain (bee-factory's Anvil, chain 1337 or 31337)
@@ -1137,7 +1143,7 @@ async fn main() -> Result<()> {
             records,
         } => {
             anyhow::ensure!(db.exists(), "no storage database at {}", db.display());
-            let store = state1::storage::Store::open(&db, cache_mib << 20)?;
+            let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
             let started = std::time::Instant::now();
             if records {
                 let mut c = state1::storage_base::Counts::default();
@@ -1229,7 +1235,14 @@ async fn main() -> Result<()> {
         } => {
             anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
             anyhow::ensure!(db.exists(), "no storage database at {}", db.display());
-            let store = state1::storage::Store::open(&db, cache_mib << 20)?;
+            // Quick repair: a stop that is not this command's own (a kill, a reboot) costs a
+            // quick repair at the next open, not a full one. A full repair (a database last
+            // written without it) is a step of its own, so no step is a repair and 8 hours.
+            let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
+            if store.repaired() {
+                println!("stopped after the database repair; run again to go on");
+                return Ok(());
+            }
             anyhow::ensure!(
                 store.meta("checked")? == Some(block),
                 "the storage in {} has not passed state1-storage's root check at block {block}",
@@ -1281,6 +1294,8 @@ async fn main() -> Result<()> {
             };
             let before = "this run ends before the check";
             let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
+            // At the replay's end already, without a repair first: this run is the check's.
+            let check_run = store.block()? == Some(to) && !store.repaired();
             // Only after a repair: it saves the allocator state, so the next open is quick
             // and the next step makes progress.
             if store.repaired() && left(start) <= 0.0 {
@@ -1328,8 +1343,10 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             // The check is one pass over every root and the dump: about an hour; it is
-            // left to the next run when less is left of this one.
-            if left(start) < 1.5f64.min(hours) {
+            // left to the next run when this one loaded, replayed or repaired and has less
+            // left. A run that began at the replay's end runs it, whatever --hours says (a
+            // step that deferred it would defer it on every run): such a step is the check's.
+            if !check_run && left(start) < 1.5f64.min(hours) {
                 not_applied(before);
                 println!("stopped before the root check; run again to go on");
                 return Ok(());

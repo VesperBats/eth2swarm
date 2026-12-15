@@ -2,7 +2,8 @@
 # The Gnosis lc1 writer with hourly postage proofs (docs/lc1-postage.md, *Running it*), on
 # the nuc's mainnet Bee and the batch the owner bought on 2026-12-09 (docs/mainnet-run.md).
 # Installed as ~/eth2swarm-gnosis/run.sh, run by e2s-gnosis-lc1.service (beside it here).
-# Resumes from ./state; --from and --lc1-anchor are given only while ./state is empty.
+# Resumes from ./state; --from and --lc1-anchor are given only until ./state/follow.json exists
+# (`follow` creates ./state and its lock before anything can fail).
 # The binary is a copy of its own (./ethswarm, its commit in ./ethswarm.commit), so that a
 # build in a release checkout never changes what runs here.
 set -e
@@ -10,7 +11,7 @@ cd ~/eth2swarm-gnosis
 batch=$(tr -d '\n' < batch-lc1)
 ~/eth2swarm/scripts/mainnet/check-batch.sh http://127.0.0.1:1633 "$batch"
 first=""
-[ -n "$(ls -A state 2>/dev/null)" ] || first="--from 49697832 --lc1-anchor 0x2dcda999567892ae76ca735c0529f8cce8a68430e72b3ef349e6677975bebaeb"
+[ -e state/follow.json ] || first="--from 49697832 --lc1-anchor 0x2dcda999567892ae76ca735c0529f8cce8a68430e72b3ef349e6677975bebaeb"
 # The batches the explorer shows: list.json, installed beside this script, which the writer
 # reads again every minute and publishes with each postage record (docs/lc1-postage.md,
 # *Batch lists*). Its entries name the run's batch-<index> files, so a batch switch there

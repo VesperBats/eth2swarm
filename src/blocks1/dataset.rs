@@ -650,8 +650,16 @@ fn check_eras(eras: &BeaconEras, spec: &ChainSpec, chain_id: u64) -> Result<Opti
 /// are write-once, and a second index would write others under the same identifiers.
 async fn refuse_published_origin(bee: &Bee, chain_id: u64, owner: Address) -> Result<()> {
     let address = soc::soc_address(&origin_id(chain_id), &owner);
-    match bee.clone().with_retries(2).get_chunk(&address).await {
-        Ok(raw) => {
+    let found = bee
+        .clone()
+        .with_retries(2)
+        .get_chunk_if_any(&address)
+        .await
+        .with_context(|| {
+            format!("looking for a blocks1 origin of owner {owner} before a new index")
+        })?;
+    match found {
+        Some(raw) => {
             let what =
                 match soc::verify(&raw, &address, &owner).and_then(|p| OriginRecord::decode(&p)) {
                     Ok(o) => format!("from block {}", o.first_block),
@@ -662,8 +670,11 @@ async fn refuse_published_origin(bee: &Bee, chain_id: u64, owner: Address) -> Re
                  its state directory instead of starting over, or use another key"
             )
         }
-        Err(e) => {
-            warn!("no blocks1 origin for owner {owner} on chain {chain_id}, a new index ({e:#})");
+        None => {
+            warn!(
+                "no blocks1 origin for owner {owner} on chain {chain_id} (a 404, or Bee's 500 \
+                 \"read chunk failed\"), a new index"
+            );
             Ok(())
         }
     }

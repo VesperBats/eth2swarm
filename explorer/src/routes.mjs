@@ -2,6 +2,8 @@
 // so the same build works under eth.limo, under `/bzz/<ref>/` on a Bee node, and on a dev
 // server. Pure functions: nothing here reads the DOM or the network.
 
+import { shownAsData } from './format.mjs';
+
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
 const HASH = /^0x[0-9a-fA-F]{64}$/;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -52,23 +54,23 @@ export function parseRoute(hash) {
   const anchor = params.get('anchor');
   if (anchor !== null) {
     route.anchor = parseAnchor(anchor);
-    if (!route.anchor) route.anchorError = `not an anchor (<period>:<root>): ${anchor}`;
+    if (!route.anchor) route.anchorError = `not an anchor (<period>:<root>): ${shownAsData(anchor, 80)}`;
   }
 
   const [page, arg, ...extra] = parts;
-  if (extra.length) return { ...route, error: `unknown route: #${path}` };
+  if (extra.length) return { ...route, error: `unknown route: #${shownAsData(path, 80)}` };
   if (page === undefined) return { ...route, page: 'home' };
   if (page === 'settings' && arg === undefined) return { ...route, page: 'settings' };
   if (page === 'verification' && arg === undefined) return { ...route, page: 'verification' };
   if (page === 'block' && arg !== undefined) {
     const number = decimal(arg);
     return number === null
-      ? { ...route, page: 'block', error: `not a block number: ${arg}` }
+      ? { ...route, page: 'block', error: `not a block number: ${shownAsData(arg, 80)}` }
       : { ...route, page: 'block', number };
   }
   if (page === 'tx' && arg !== undefined) {
     const h = hash32(arg);
-    if (!h) return { ...route, page: 'tx', error: `not a transaction hash: ${arg}` };
+    if (!h) return { ...route, page: 'tx', error: `not a transaction hash: ${shownAsData(arg, 80)}` };
     const b = params.get('b');
     const i = params.get('i');
     // The hint is both numbers or neither; a half or malformed hint is dropped, and the
@@ -80,7 +82,7 @@ export function parseRoute(hash) {
   }
   if (page === 'address' && arg !== undefined) {
     const a = address20(arg);
-    if (!a) return { ...route, page: 'address', error: `not an address: ${arg}` };
+    if (!a) return { ...route, page: 'address', error: `not an address: ${shownAsData(arg, 80)}` };
     const roles = params.get('roles') === 'all' ? 'all' : 'tx';
     let before = null;
     const bp = params.get('before');
@@ -92,7 +94,7 @@ export function parseRoute(hash) {
     }
     return { ...route, page: 'address', address: a, roles, before };
   }
-  return { ...route, error: `unknown route: #${path}` };
+  return { ...route, error: `unknown route: #${shownAsData(path, 80)}` };
 }
 
 /** The hash of a route (`{page, …}` as `parseRoute` returns it), for a link. Global parameters are never carried. */

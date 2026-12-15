@@ -19,6 +19,6 @@ mkdir -p "$DIR"
 cd "$DIR" || exit 1
 while true; do
   out=$("$ETHSWARM" --rpc "$RPC" state1-dump-erigon --block "$BLOCK" --work work \
-    --out dump.bin --hours 8 2>&1 | tee -a dump.log | tail -1) || exit 1
+    --out dump.bin --hours 7.5 2>--out dump.bin --hours 8 2>&11 | tee -a dump.log | tail -1) || exit 1
   echo "$out" | grep -q "^finished" && exit 0
 done

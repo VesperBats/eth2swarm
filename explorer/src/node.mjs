@@ -2,6 +2,8 @@
 // reads from*, *Shared origins*, *Local nodes*). Pure functions over the page's location;
 // the main thread does the probing.
 
+import { shownAsData } from './format.mjs';
+
 /** bee-js's `SWARM_GATEWAY_URL`: the default data node. */
 export const GATEWAY = 'https://api.gateway.ethswarm.org';
 
@@ -57,9 +59,9 @@ export function parseNodeUrl(text) {
   try {
     u = new URL(String(text ?? '').trim());
   } catch {
-    return { error: `not a URL: ${text}` };
+    return { error: `not a URL: ${shownAsData(text, 80)}` };
   }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return { error: `not an http(s) URL: ${text}` };
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return { error: `not an http(s) URL: ${shownAsData(text, 80)}` };
   if (u.username || u.password) return { error: 'a node URL must not carry credentials' };
   if (u.search || u.hash) return { error: 'a node URL has no query or fragment' };
   return { url: `${u.origin}${u.pathname.replace(/\/+$/, '')}` };

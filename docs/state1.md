@@ -395,8 +395,8 @@ ethswarm --rpc <rpc> --bee <bee> state-get account <address> --owner <owner> --c
   reads only the tops and takes minutes, and is redone whole.
 - **The upload** saves `upload.json` after every 4,096 records stored, then after the head,
   after every 4,096 records fetched back, and after the origin; a stop loses one group.
-  `--batch` is required on every node but bee-factory, also to resume, and a resume in a
-  later conversation asks the owner for it again (`.claude/agent/postage.md`). A record
+  `--batch` is required on every node but bee-factory, also to resume; a resume goes on,
+  without asking, on the batch recorded for it (`.claude/agent/postage.md`, rule 4). A record
   that cannot be fetched back is sent again and fetched once more. The end-to-end test
   stops it once in each phase, on a flat cut whose bucket splits into several groups of
   records, and resumes it; it makes one record act as missing at its fetch-back, which

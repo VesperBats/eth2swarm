@@ -292,6 +292,13 @@ fn the_follower_publishes_every_block_through_reorgs_finality_and_a_stop() {
     let before = f.tip();
     run(&mut f, &mut chain, &mut out);
     assert_eq!(f.tip(), before);
+    // Also one whose head steps back to the copy's block, or below it.
+    let copy_n = f.copy.block().0;
+    for behind in [before.0 - copy_n, before.0 - copy_n + 10] {
+        chain.behind = behind;
+        run(&mut f, &mut chain, &mut out);
+        assert_eq!(f.tip(), before, "head {behind} blocks behind");
+    }
     chain.behind = 0;
 
     // A head slice on the grid of the head's highest level (S + 320 = 384, a multiple of

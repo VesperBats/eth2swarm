@@ -405,7 +405,14 @@ curl -s localhost:1735/wallet | python3 -c 'import json,sys; print(json.load(sys
 What runs, the key, the feed and the batches: [mainnet-run.md](mainnet-run.md). Against
 `.claude/agent/long-jobs.md`, none of its jobs is checked yet. Their user units restart them
 by themselves (`Restart=always` or `on-failure`), so whether that is acceptable for each is
-put to the owner in the PR that adds this step (PR 112); the answer and its date go here:
+put to the owner in the PR that adds this step (PR 112); the answer and its date go here.
+Signed off by the owner on 2026-12-15 in the project thread ("3 a-e -> yes", asked after
+claude-review of PR 174): the follower's catch-up and the upload rounds as below; the state1
+upload with a saved group of 4,096 records as its step (no `--hours`); the stepped jobs
+(`state1-dump-erigon`, `state1-storage`, `state1-code-stage`, `state1-storage-stage`) stopping
+only between units, with `--hours` 7.5 by default (and in `state1-dump-erigon.sh`) so that a
+step and the unit in progress stay inside 8 hours; and `bee-factory-week.sh` with `NOSYNC=1`
+starting over after a machine crash (bee-factory loses its chain at a reboot anyway).
 
 - **The follower's catch-up** (`scripts/mainnet-week.sh export`): resumes from its state
   directory; on this window a catch-up was minutes (3,096 blocks in about 22 minutes on the
