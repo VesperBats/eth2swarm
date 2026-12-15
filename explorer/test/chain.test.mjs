@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 const EMPTY_CODE_HASH = '0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470';
-import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips, needsReceipts } from '../src/chain.mjs';
+import { STATE1_RECHECK, Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips, needsReceipts } from '../src/chain.mjs';
 import { eip55, units, eth, gwei, short, count, age, size, progressText, duration, roleNames, verdict, anchorBroken, anchorRefused } from '../src/format.mjs';
 
 // keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
@@ -872,6 +872,34 @@ test('state1 from several sources: the most complete one the node answers for', 
   assert.equal((await read).account.balance, 2n);
   assert.equal(log.filter((x) => x[0] === 'state1').length, 4, 'two readers per source set');
   assert.equal(log.filter((x) => x[0] === 'close').length, 3, 'the first set and the second set\'s part');
+  // The whole base missed once (a retrieval the node failed): the part now, the whole base
+  // asked again after STATE1_RECHECK, and read from then on.
+  let t0 = 1000;
+  {
+    const held = [addr(0x51)];
+    const log2 = [];
+    const r2 = readers({ log: log2 });
+    r2.State1 = class {
+      constructor(e2s, src, { owner, nibble }) { this.owner = owner; this.nibble = nibble; }
+      close() { this.closed = true; }
+      async origin() {
+        if (!held.includes(this.owner)) throw Object.assign(new Error('not on this node'), { name: 'Missing' });
+        return { block: 90, blockHash: hash(90), firstBlock: 90 };
+      }
+      async base() { return this.origin(); }
+      covers() { return true; }
+      async account() { return { block: 90, blockHash: hash(90), account: { nonce: 1n, balance: this.nibble === null ? 2n : 1n, storageRoot: hash(0), codeHash: hash(7) } }; }
+    };
+    const sources = [{ owner: addr(0x52), nibble: null }, { owner: addr(0x51), nibble: 0 }];
+    const c2 = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x52) }, state1Sources: sources, state1Nibble: null }, trust: trust(), readers: r2, now: () => t0 });
+    assert.equal((await c2.balance(addr(7))).account.balance, 1n);
+    held.push(addr(0x52));
+    assert.equal((await c2.balance(addr(7))).account.balance, 1n, 'not asked again yet');
+    t0 += STATE1_RECHECK;
+    await c2.balance(addr(7));
+    await new Promise((res) => setTimeout(res, 0));
+    assert.equal((await c2.balance(addr(7))).account.balance, 2n, 'the whole base once it answers');
+  }
   // The chain disposed while choosing: Replaced.
   ({ c } = await run([addr(0x52)]));
   const late = c.balance(addr(7));

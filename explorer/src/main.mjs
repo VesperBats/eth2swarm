@@ -1280,8 +1280,8 @@ function balanceLine(address) {
 function tokenSection(address) {
   // A call reads more than the token (its caller, the block's coinbase, a proxy's
   // implementation): a part of the base cannot run one.
-  // Every source a part (state1Sources puts whole bases first, so the first one's nibble says).
-  if (app.config.state1Nibble != null) {
+  // Every source a part: no whole base to run a call over.
+  if (!(app.config.state1Sources ?? []).some((g) => g.nibble === null) && app.config.state1Nibble != null) {
     return h('section', { class: 'tokens' }, h('h2', {}, 'Token balances'),
       h('p', { class: 'muted' }, 'Token balances need the whole state with contract storage and code, which this release does not publish yet.'));
   }
