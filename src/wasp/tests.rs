@@ -1225,7 +1225,8 @@ async fn bzz_copy_copies_a_chunk_damaged_on_the_target_again() {
         .await
         .unwrap();
     assert_eq!(r.copied, 0);
-    // Damaged on the target and not on the source: a missing chunk, not a served one.
+    // Damaged on the target and not on the source: a missing chunk (here, in the only release,
+    // the run fails; an older release would be skipped and listed).
     let d3 = tempdir();
     let (empty, _) = start(options(d3.to_path_buf())).await;
     app.store
@@ -1234,6 +1235,7 @@ async fn bzz_copy_copies_a_chunk_damaged_on_the_target_again() {
     let e = crate::bzz_copy::run(empty.clone(), to.clone(), batch, site, false)
         .await
         .unwrap_err();
+    assert!(crate::swarm::bzz::is_missing(&e), "{e:#}");
     assert!(
         format!("{e:#}").contains("damaged on the target and not on the source"),
         "{e:#}"
@@ -1292,4 +1294,39 @@ async fn bzz_copy_skips_and_lists_older_releases_with_a_chunk_on_neither_node() 
             .2,
         b"good"
     );
+}
+
+#[tokio::test]
+async fn bzz_copy_copies_a_parity_damaged_on_the_target_again() {
+    use crate::swarm::bzz::tests as t;
+    let (d1, d2) = (tempdir(), tempdir());
+    let (from, _) = start(options(d1.to_path_buf())).await;
+    let (to, app) = start(options(d2.to_path_buf())).await;
+    let batch = to.usable_batch().await.unwrap();
+    let mem = t::Mem::default();
+    let data: Vec<u8> = (0..(119 * 4096 + 5000)).map(|i| (i % 251) as u8).collect();
+    let (file, parities) = t::coded_file(&mem, &data);
+    let slash = mem.file(&t::node_bytes([0; 32], None, &[]));
+    let leaf = mem.file(&t::node_bytes([0; 32], Some(file), &[]));
+    let site = mem.file(&t::node_bytes(
+        [0; 32],
+        None,
+        &[
+            (0x02, b"/", slash, r#"{"website-index-document":"f"}"#),
+            (0x02, b"f", leaf, ""),
+        ],
+    ));
+    upload_all(&from, &mem, Address::ZERO).await;
+    crate::bzz_copy::run(from.clone(), to.clone(), batch, site, false)
+        .await
+        .unwrap();
+    app.store
+        .put::<std::io::Error>(&parities[0], 0, &chunk_wire(4, b"junk"), || Ok(true), || {})
+        .unwrap();
+    let r = crate::bzz_copy::run(from, to.clone(), batch, site, false)
+        .await
+        .unwrap();
+    assert_eq!((r.copied, r.parities_missing), (1, 0));
+    let w = to.get_chunk_if_any(&parities[0]).await.unwrap().unwrap();
+    assert_eq!(w, mem.0.lock().unwrap()[&parities[0]]);
 }
