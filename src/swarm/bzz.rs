@@ -454,31 +454,64 @@ pub struct Wrapped {
 /// is v1: read as v2 it would wrap a chunk of 40 bytes, which can be neither a manifest node
 /// (64 bytes at least) nor an intermediate chunk (a multiple of 32), so no `/bzz` content.
 pub fn wrapped(feed: &Feed, index: u64, wire: &[u8]) -> Result<Wrapped> {
-    let s = soc::parse(wire)?;
-    ensure!(
-        s.signer == Some(feed.owner) && s.identifier == feed.identifier(index),
-        "feed update {index} is not signed by the feed's owner {}",
-        feed.owner
-    );
+    let u = FeedUpdate::checked(feed, index, wire)?;
+    let payload = &u.chunk[8..];
+    let span = u64::from_le_bytes(u.chunk[..8].try_into().unwrap());
     // A v1 update with an encrypted reference (8 + 64 bytes).
     ensure!(
-        s.payload.len() != 72,
+        !(span == 72 && payload.len() == 72),
         "feed update {index} names an encrypted reference, which is not supported"
     );
-    if s.payload.len() == 40 {
+    if span == 40 && payload.len() == 40 {
         return Ok(Wrapped {
-            address: B256::from_slice(&s.payload[8..]),
+            address: B256::from_slice(&payload[8..]),
             chunk: None,
             version: "v1",
         });
     }
-    let mut chunk = (s.span).to_le_bytes().to_vec();
-    chunk.extend_from_slice(&s.payload);
     Ok(Wrapped {
-        address: s.cac_address,
-        chunk: Some(chunk),
+        address: cac_address(span, payload),
+        chunk: Some(u.chunk),
         version: "v2",
     })
+}
+
+/// A feed update (a SOC) split and checked: the owner signed it as update `index`. Unlike
+/// `soc::parse`, the wrapped chunk may be an intermediate one (a v2 update of content whose
+/// root spans more than a chunk, with a redundancy level in its span's top byte, too).
+pub struct FeedUpdate {
+    /// The wrapped chunk, `span ‖ payload`, its span as stored.
+    pub chunk: Vec<u8>,
+}
+
+impl FeedUpdate {
+    pub fn checked(feed: &Feed, index: u64, wire: &[u8]) -> Result<Self> {
+        const HEAD: usize = soc::ID_LEN + soc::SIG_LEN;
+        ensure!(
+            (HEAD + 8..=HEAD + 8 + CHUNK_SIZE).contains(&wire.len()),
+            "feed update {index} of {} bytes",
+            wire.len()
+        );
+        let identifier = B256::from_slice(&wire[..soc::ID_LEN]);
+        let signature: [u8; 65] = wire[soc::ID_LEN..HEAD].try_into().unwrap();
+        let chunk = wire[HEAD..].to_vec();
+        let cac = cac_address(
+            u64::from_le_bytes(chunk[..8].try_into().unwrap()),
+            &chunk[8..],
+        );
+        let signer = alloy::primitives::Signature::from_raw(&signature)
+            .ok()
+            .and_then(|s| {
+                s.recover_address_from_msg(soc::signing_digest(&identifier, &cac).as_slice())
+                    .ok()
+            });
+        ensure!(
+            signer == Some(feed.owner) && identifier == feed.identifier(index),
+            "feed update {index} is not signed by the feed's owner {}",
+            feed.owner
+        );
+        Ok(Self { chunk })
+    }
 }
 
 /// A source with one extra chunk in front of it (a v2 feed update's wrapped root chunk).

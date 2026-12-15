@@ -674,14 +674,8 @@ async fn upload_all(bee: &Bee, mem: &crate::swarm::bzz::tests::Mem, owner: Addre
                 &wire[8..],
             ) != address
         {
-            let s = soc::parse(&wire).unwrap();
-            let signed = soc::SignedSoc {
-                identifier: s.identifier,
-                signature: s.signature,
-                payload: s.payload,
-            };
             assert_eq!(
-                bee.upload_soc(&batch, &owner, &signed).await.unwrap(),
+                bee.upload_soc_wire(&batch, &owner, &wire).await.unwrap(),
                 address
             );
         } else {
@@ -820,4 +814,134 @@ async fn bzz_copy_copies_a_feed_site_and_then_only_what_is_new() {
             .0,
         404
     );
+}
+
+#[tokio::test]
+async fn bzz_redirects_directories_serves_the_error_document_and_reads_v2_updates() {
+    use crate::swarm::bzz::{Feed, tests as t};
+    let dir = tempdir();
+    let (bee, _app) = start(options(dir.to_path_buf())).await;
+    let mem = t::Mem::default();
+    let leaf = |data: &[u8]| {
+        let f = mem.file(data);
+        mem.file(&t::node_bytes([0; 32], Some(f), &[]))
+    };
+    let slash = mem.file(&t::node_bytes([0; 32], None, &[]));
+    let docs = mem.file(&t::node_bytes(
+        [0; 32],
+        None,
+        &[(0x02, b"index.html", leaf(b"docs index"), "")],
+    ));
+    // 70 more files, so that the root node spans two chunks and its root chunk is an
+    // intermediate one (what a v2 update must then wrap).
+    let extra: Vec<(Vec<u8>, B256)> = (0..70u8)
+        .map(|i| {
+            (
+                vec![
+                    b'A' + i % 26 + if i >= 26 { 0x20 } else { 0 },
+                    b'0' + i / 52,
+                    b'.',
+                    b't',
+                ],
+                leaf(&[i]),
+            )
+        })
+        .filter(|(n, _)| n[0].is_ascii_alphabetic())
+        .collect();
+    let mut forks: Vec<(u8, &[u8], B256, &str)> = vec![
+        (
+            0x02,
+            b"/",
+            slash,
+            r#"{"website-index-document":"index.html","website-error-document":"404.html"}"#,
+        ),
+        (0x02, b"404.html", leaf(b"not here"), ""),
+        (0x04, b"docs/", docs, ""),
+    ];
+    let mut seen = std::collections::HashSet::from(*b"/4d");
+    for (n, r) in &extra {
+        if seen.insert(n[0]) {
+            forks.push((0x02, n.as_slice(), *r, r#"{"Content-Type":"text/plain"}"#));
+        }
+    }
+    let node = t::node_bytes([0; 32], None, &forks);
+    assert!(node.len() > CHUNK_SIZE, "root node of {} bytes", node.len());
+    let root = mem.file(&node);
+    let site = hex::encode(root);
+    upload_all(&bee, &mem, Address::ZERO).await;
+
+    let (code, h, _) = bzz_get(&bee, &format!("bzz/{site}/docs")).await;
+    assert_eq!((code, h["location"].to_str().unwrap()), (308, "docs/"));
+    let (code, _, body) = bzz_get(&bee, &format!("bzz/{site}/docs/")).await;
+    assert_eq!((code, body.as_slice()), (200, &b"docs index"[..]));
+    // Bee 2.8.3 serves the error document with 200.
+    let (code, h, body) = bzz_get(&bee, &format!("bzz/{site}/nothere")).await;
+    assert_eq!((code, body.as_slice()), (200, &b"not here"[..]));
+    assert_eq!(h["content-type"], "text/html; charset=utf-8");
+
+    // A v2 update wraps the site's root chunk, an intermediate one here.
+    let signer = PrivateKeySigner::random();
+    let feed = Feed {
+        owner: signer.address(),
+        topic: alloy::primitives::keccak256("v2"),
+    };
+    let manifest = t::feed_manifest(&mem, &feed);
+    let root_chunk = mem.0.lock().unwrap()[&root].clone();
+    assert!(u64::from_le_bytes(root_chunk[..8].try_into().unwrap()) > CHUNK_SIZE as u64);
+    let id = feed.identifier(0);
+    let sig = alloy::signers::SignerSync::sign_message_sync(
+        &signer,
+        soc::signing_digest(&id, &root).as_slice(),
+    )
+    .unwrap();
+    let mut wire = id.to_vec();
+    wire.extend_from_slice(&sig.as_bytes());
+    wire.extend_from_slice(&root_chunk);
+    mem.soc(feed.address(0), wire);
+    // The site's own root chunk is left out: only the update carries it.
+    let (d2, _d) = (tempdir(), ());
+    let (other, _) = start(options(d2.to_path_buf())).await;
+    let copy = t::Mem::default();
+    for (a, w) in mem.0.lock().unwrap().iter().filter(|(a, _)| **a != root) {
+        copy.0.lock().unwrap().insert(*a, w.clone());
+    }
+    upload_all(&other, &copy, signer.address()).await;
+    let (code, h, body) = bzz_get(&other, &format!("bzz/{}/docs/", hex::encode(manifest))).await;
+    assert_eq!((code, body.as_slice()), (200, &b"docs index"[..]));
+    assert_eq!(h["swarm-feed-resolved-version"], "v2");
+
+    // bzz-copy takes it over too, from Wasp to Wasp.
+    let d3 = tempdir();
+    let (third, _) = start(options(d3.to_path_buf())).await;
+    let batch = third.usable_batch().await.unwrap();
+    let r = crate::bzz_copy::run(other.clone(), third.clone(), batch, manifest)
+        .await
+        .unwrap();
+    assert_eq!(r.feed, Some((0, root)));
+    let (code, _, body) = bzz_get(&third, &format!("bzz/{}/404.html", hex::encode(manifest))).await;
+    assert_eq!((code, body.as_slice()), (200, &b"not here"[..]));
+}
+
+#[tokio::test]
+async fn bzz_copy_refuses_a_mutable_batch() {
+    let (d1, d2) = (tempdir(), tempdir());
+    let (from, _) = start(options(d1.to_path_buf())).await;
+    let (to, _) = start(options(d2.to_path_buf())).await;
+    let (code, v) = raw(
+        &to,
+        reqwest::Method::POST,
+        "stamps/100000000000/20",
+        &[("immutable", "false")],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 201);
+    let mutable: B256 = v["batchID"].as_str().unwrap().parse().unwrap();
+    let mem = crate::swarm::bzz::tests::Mem::default();
+    let site = crate::swarm::bzz::tests::site(&mem, [0; 32], b"x");
+    upload_all(&from, &mem, Address::ZERO).await;
+    let e = crate::bzz_copy::run(from, to, mutable, site)
+        .await
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("mutable"), "{e:#}");
 }

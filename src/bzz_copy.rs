@@ -17,7 +17,6 @@ use anyhow::{Context, Result};
 use crate::swarm::bee::Bee;
 use crate::swarm::bzz::{self, ChunkProbe, Feed, Piece, WithChunk};
 use crate::swarm::file::ChunkSource;
-use crate::swarm::soc::{self, SignedSoc};
 
 /// Files copied at most this large (the webapp's largest, its wasm, is a few MB).
 const MAX_FILE: u64 = 256 << 20;
@@ -62,7 +61,7 @@ impl ChunkSource for Copying {
 /// A content-addressed chunk from the source, checked against its address before it is stored.
 fn check_cac(wire: &[u8], address: B256) -> Result<()> {
     anyhow::ensure!(
-        wire.len() >= 8
+        (8..=8 + crate::swarm::bmt::CHUNK_SIZE).contains(&wire.len())
             && crate::swarm::bmt::cac_address(
                 u64::from_le_bytes(wire[..8].try_into().unwrap()),
                 &wire[8..]
@@ -72,6 +71,7 @@ fn check_cac(wire: &[u8], address: B256) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug)]
 pub struct Report {
     pub copied: u64,
     pub parities_missing: u64,
@@ -89,6 +89,8 @@ pub async fn run(from: Bee, to: Bee, batch: B256, reference: B256) -> Result<Rep
         "{} reports version {version:?}, not Wasp's: bzz-copy copies to Wasp only",
         to.base_url()
     );
+    // Immutable batches only (.claude/agent/postage.md), checked before the first chunk.
+    to.immutable_batch(&batch, "the batch (--batch)").await?;
     let c = Copying {
         from_probe: from.clone().with_retries(SOURCE_PROBES),
         from,
@@ -171,14 +173,17 @@ async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, 
             None => "the feed has no update on the source".to_owned(),
         })?;
     let w = bzz::wrapped(feed, newest, &wire)?;
-    if have == Some(newest) {
+    // The target's newest update has its content when a run stored it as the newest; one that
+    // stopped amid the updates (below) may have left an older one newest without it.
+    let content_there =
+        w.chunk.is_some() || c.to_probe.get_chunk_if_any(&w.address).await?.is_some();
+    if have == Some(newest) && content_there {
         tracing::info!("feed at update {newest} on both nodes");
         return Ok((newest, w.address));
     }
-    let extra = w.chunk.clone().map(|ch| (w.address, Arc::new(ch)));
-    *missing += copy_site(c, w.address, extra).await?;
-    // Older updates first, so that the target never shows a newest update whose content or
-    // predecessors it lacks.
+    // Every update the target lacks is fetched and checked first, so that only a failing
+    // write on the target can stop the run amid the uploads below.
+    let mut updates = Vec::new();
     for i in have.map_or(0, |h| h + 1)..=newest {
         let wire = if i == newest {
             wire.clone()
@@ -188,17 +193,16 @@ async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, 
                 None => anyhow::bail!("feed update {i} is missing on the source, below {newest}"),
             }
         };
-        let s = soc::parse(&wire)?;
-        anyhow::ensure!(
-            s.signer == Some(feed.owner) && s.identifier == feed.identifier(i),
-            "feed update {i} on the source is not the owner's"
-        );
-        let signed = SignedSoc {
-            identifier: s.identifier,
-            signature: s.signature,
-            payload: s.payload,
-        };
-        let got = c.to.upload_soc(&c.batch, &feed.owner, &signed).await?;
+        bzz::FeedUpdate::checked(feed, i, &wire)?;
+        updates.push((i, wire));
+    }
+    let extra = w.chunk.clone().map(|ch| (w.address, Arc::new(ch)));
+    *missing += copy_site(c, w.address, extra).await?;
+    // Older updates first. Until the last is stored, the newest the target shows is one whose
+    // content it may lack (a 404 at the feed manifest); a run that stops there is completed
+    // by the next, which copies the content again when the target lacks it.
+    for (i, wire) in updates {
+        let got = c.to.upload_soc_wire(&c.batch, &feed.owner, &wire).await?;
         anyhow::ensure!(
             got == feed.address(i),
             "the target stored feed update {i} as {got}"

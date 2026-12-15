@@ -528,6 +528,25 @@ impl Bee {
             .await
     }
 
+    /// Upload a SOC as `GET /chunks` returns it (`identifier ‖ signature ‖ span ‖ payload`),
+    /// keeping its span as it is (that of an intermediate chunk, say); returns its address.
+    pub async fn upload_soc_wire(
+        &self,
+        batch: &B256,
+        owner: &Address,
+        wire: &[u8],
+    ) -> Result<B256> {
+        anyhow::ensure!(wire.len() >= 32 + 65 + 8, "SOC of {} bytes", wire.len());
+        let path = format!(
+            "soc/{}/{}?sig={}",
+            hex::encode(owner),
+            hex::encode(&wire[..32]),
+            hex::encode(&wire[32..97])
+        );
+        self.post_with_retry(self.url(&path)?, batch, wire[97..].to_vec(), &[])
+            .await
+    }
+
     async fn post_with_retry(
         &self,
         url: Url,

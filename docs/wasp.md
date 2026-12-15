@@ -79,29 +79,35 @@ store (Wasp takes no `/bzz` uploads; `bzz-copy` below fills it):
   references are refused. A file is read from its data chunks, also when it is erasure-coded
   (a top byte `0x80 | level` in its intermediate chunks' spans, which Bee 2.8.3 writes for
   `/bzz` uploads by default): parities are never read or decoded, so a file with a missing data
-  chunk is a `404`, where Bee would recover it.
+  chunk is a `404`, where Bee would recover it. A store error is a `500`.
 - An empty path serves the root's `website-index-document`. A path that is no file is tried as
-  a directory holding it (`path/index.html`), then the `website-error-document` is served with
-  `404`; otherwise `404 address not found or incorrect`. `Content-Type` and the file name come
+  a directory holding it (`path/index.html`; asked for without its slash, a `308` to `path/`),
+  then the `website-error-document` is served, with `200` as Bee 2.8.3 does (both checked on
+  bee-factory, 2026-12-15); otherwise `404 address not found or incorrect`. `Content-Type` and the file name come
   from the manifest, the type from the name's extension when the manifest names none.
-  `/bzz/{reference}` redirects (`308`) to `{reference}/`, a relative location that still
-  works behind a proxy serving Wasp below a path prefix.
+  `/bzz/{reference}` redirects (`308`) to `{reference}/`. Both redirects give a relative
+  location (Bee's is absolute), which still works behind a proxy serving Wasp below a path
+  prefix.
 - A feed manifest (`swarm-feed-owner`, `swarm-feed-topic`, type `Sequence`) serves the content
   of its newest update, with `Swarm-Feed-Index` and `Swarm-Feed-Resolved-Version`. The newest is
   the last before the first missing index, found by doubling and halving (some 2·log₂ n
   lookups): updates are taken to have no gaps. A v1 update (`timestamp ‖ reference`, what
-  bee-js's `uploadReference` writes) and a v2 one (the content's root chunk itself) are both
-  read (a 40-byte payload is v1: a 40-byte chunk can be no manifest); the owner's signature is
+  bee-js's `uploadReference` writes) and a v2 one (the content's root chunk itself, an
+  intermediate chunk too) are both read (a 40-byte payload is v1: a 40-byte chunk can be no manifest); the owner's signature is
   checked.
 
 `ethswarm --bee <wasp> bzz-copy --from <bee> --batch <wasp batch> <reference>` copies a site
 chunk by chunk from a Bee node, so that Wasp serves it under the same reference: the manifest,
 its files and their parities (those the source has), and for a feed manifest every update up
 to the newest and the newest update's content (an older update's content is not copied). It
-reads from Wasp whatever Wasp has, and copies a feed's updates after their content, so that a
-feed whose newest update Wasp has costs the source one lookup (the next index). Bee answers a
+reads from Wasp whatever Wasp has. A feed whose newest update and its content Wasp has costs
+the source two lookups: the update Wasp has and the next one, which misses. Bee answers a
 missing chunk after some 2 s, with a `500` it also gives for a chunk it failed to retrieve, so a
-miss is asked three times: some 8 s a run. Every run resumes the last. The explorer's webapp feed
+miss is asked three times: some 8 s a run. The updates Wasp lacks are fetched and checked
+before anything is stored, and stored after the newest one's content, oldest first: while they
+are stored, Wasp's newest may be an update whose content it lacks (a `404` at the feed
+manifest), and a run that stops there is completed by the next, which copies the content when
+Wasp lacks it. Every run resumes the last. `--batch` must be an immutable batch on Wasp. The explorer's webapp feed
 (`docs/mainnet-run.md`) took 12 s and 454 chunks from the nuc's Bee on 2026-12-14, and its
 32 files were then byte for byte those Bee serves.
 

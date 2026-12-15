@@ -53,7 +53,7 @@ pub struct Options {
     /// reads only.
     #[arg(long)]
     pub tailscale: bool,
-    /// A second, read-only listener (chunks, SOCs, bytes, stamps and status by GET or HEAD):
+    /// A second, read-only listener (chunks, SOCs, bytes, /bzz, stamps and status by GET or HEAD):
     /// `0.0.0.0:1834` serves reads on every address. It needs a port of its own when it
     /// covers --listen's address. Writes stay on --listen.
     #[arg(long)]
@@ -112,7 +112,8 @@ pub struct Options {
     /// Start a new store without a batch.
     #[arg(long)]
     pub no_initial_batch: bool,
-    /// The largest request body (`POST /bytes`), and the largest file `GET /bytes` returns.
+    /// The largest request body (`POST /bytes`), and the largest file `GET /bytes` and
+    /// `GET /bzz` return.
     #[arg(long, default_value_t = 256 << 20)]
     pub max_body_bytes: usize,
 }
@@ -1170,18 +1171,21 @@ fn not_in_manifest() -> ApiError {
 /// serves it. A feed manifest is first resolved to its newest update's content
 /// (`Swarm-Feed-Index`, `Swarm-Feed-Resolved-Version`). An empty path is the manifest's
 /// `website-index-document`; a path that is not a file is tried as a directory holding it
-/// (`path/index.html`), then the `website-error-document` is served, with `404`.
+/// (`path/index.html`; asked for without its slash, a redirect to `path/`), then the
+/// `website-error-document` is served, with `200` as Bee does.
 async fn bzz(app: Shared, address: String, path: String) -> Result<Response, ApiError> {
     use crate::swarm::bzz::{self, Feed, WithChunk};
     let mut root = hex32(&address)?;
     let store = StoreSource(app.store.clone());
-    // A manifest that cannot be read is Bee's 404. A store error or a chunk missing below a
-    // stored root (a copy that stopped halfway) is logged as a warning; anything else (a
-    // reference that is no manifest) is the client's, at debug.
+    // A store error is a 500, as on `GET /bytes`. A manifest that cannot be read is Bee's
+    // 404: logged as a warning for a chunk missing below a stored root (a copy that stopped
+    // halfway), at debug for anything else (a reference that is no manifest: the client's).
     let fail = |e: anyhow::Error| {
-        if e.chain()
-            .any(|c| c.is::<std::io::Error>() || c.to_string().contains(" not found"))
-        {
+        if e.chain().any(|c| c.is::<std::io::Error>()) {
+            tracing::warn!("bzz {address}/{path}: {e:#}");
+            return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "wasp: store error");
+        }
+        if e.chain().any(|c| c.to_string().contains(" not found")) {
             tracing::warn!("bzz {address}/{path}: {e:#}");
         } else {
             tracing::debug!("bzz {address}/{path}: {e:#}");
@@ -1221,11 +1225,26 @@ async fn bzz(app: Shared, address: String, path: String) -> Result<Response, Api
         }
     }
     let mut found = None;
-    for c in &candidates {
+    for (k, c) in candidates.iter().enumerate() {
         if let Some(f) = bzz::lookup_file(&src, root, c.as_bytes())
             .await
             .map_err(fail)?
         {
+            // A directory asked for without its slash: like Bee, a redirect to it with the
+            // slash, so that the page's relative links resolve inside it (relative, as in
+            // `bzz_root`).
+            if k == 1 && !path.ends_with('/') {
+                let last = path.rsplit('/').next().unwrap_or_default();
+                return Ok((
+                    StatusCode::PERMANENT_REDIRECT,
+                    [(
+                        header::LOCATION,
+                        HeaderValue::from_str(&format!("{last}/"))
+                            .map_err(|_| not_in_manifest())?,
+                    )],
+                )
+                    .into_response());
+            }
             found = Some((f, c.clone(), StatusCode::OK));
             break;
         }
@@ -1236,7 +1255,8 @@ async fn bzz(app: Shared, address: String, path: String) -> Result<Response, Api
             .await
             .map_err(fail)?
     {
-        found = Some((f, doc.clone(), StatusCode::NOT_FOUND));
+        // Bee 2.8.3 serves the error document with 200 (checked on bee-factory, 2026-12-15).
+        found = Some((f, doc.clone(), StatusCode::OK));
     }
     let Some(((file, file_meta), served, code)) = found else {
         return Err(not_in_manifest());
@@ -1245,7 +1265,11 @@ async fn bzz(app: Shared, address: String, path: String) -> Result<Response, Api
         .await
         .map_err(|e| {
             tracing::warn!("bzz {address}/{path}: file {file}: {e:#}");
-            ApiError::new(StatusCode::NOT_FOUND, "wasp: file unreadable")
+            if e.chain().any(|c| c.is::<std::io::Error>()) {
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "wasp: store error")
+            } else {
+                ApiError::new(StatusCode::NOT_FOUND, "wasp: file unreadable")
+            }
         })?;
     let filename = file_meta
         .get("Filename")

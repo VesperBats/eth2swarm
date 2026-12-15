@@ -1019,7 +1019,7 @@ enum Command {
     /// (with their erasure-coding parities, where the source has them), or a feed manifest,
     /// every update of its feed and the newest update's content. Chunks --bee has are not
     /// read from the source again: run it again to resume, or to pick up a new feed update.
-    /// Meant for Wasp (docs/wasp.md, "Websites").
+    /// --bee must be Wasp (docs/wasp.md, "Websites"), and --batch an immutable batch there.
     BzzCopy {
         /// The node to copy from.
         #[arg(long)]
