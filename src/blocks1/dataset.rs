@@ -668,7 +668,10 @@ async fn refuse_published_origin(bee: &Bee, chain_id: u64, owner: Address) -> Re
             )
         }
         None => {
-            warn!("no blocks1 origin for owner {owner} on chain {chain_id}, a new index");
+            warn!(
+                "no blocks1 origin for owner {owner} on chain {chain_id} (a 404, or Bee's 500 \
+                 \"read chunk failed\"), a new index"
+            );
             Ok(())
         }
     }

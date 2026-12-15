@@ -1443,7 +1443,7 @@ pub(crate) async fn refuse_published(
         None => {
             tracing::warn!(
                 "no origin of {index} found for owner {owner} on chain {chain_id}, starting a \
-                 new index"
+                 new index (a 404, or Bee's 500 \"read chunk failed\")"
             );
             Ok(())
         }

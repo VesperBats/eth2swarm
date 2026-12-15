@@ -13,9 +13,11 @@ B=$(tr -d '\n' < "$DIR/batch-webapp")
 node -e "require(require.resolve(process.env.BEE_JS || '@ethersphere/bee-js', {paths: ['$HERE/scripts/mainnet']}))" 2>/dev/null ||
   { echo "bee-js not found: set BEE_JS to its package directory" >&2; exit 1; }
 cd "$HERE"
-# A release is traceable to its commit: no uncommitted change and no untracked file (build.sh
-# copies every module it finds).
-[ -z "$(git status --porcelain)" ] || { echo "uncommitted or untracked files in $HERE: commit or remove them first" >&2; exit 1; }
+# A release is traceable to its commit: no uncommitted change to tracked files, and no
+# untracked file where build.sh copies every module it finds.
+git diff --quiet HEAD || { echo "uncommitted changes in $HERE: commit first" >&2; exit 1; }
+[ -z "$(git status --porcelain -- explorer crates/wasm/js)" ] ||
+  { echo "untracked files under explorer/ or crates/wasm/js/ in $HERE: commit or remove them first" >&2; exit 1; }
 commit=$(git rev-parse HEAD)
 nice -n 19 cargo build --locked -j 3 -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
 # The EVM (docs/wasm-evm.md), a build of its own: build.sh ships whatever module target/

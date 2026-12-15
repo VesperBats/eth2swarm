@@ -1290,6 +1290,8 @@ async fn main() -> Result<()> {
             let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
             // Only after a repair: it saves the allocator state, so the next open is quick
             // and the next step makes progress.
+            // At the replay's end already when the run began: this run is the check's.
+            let replayed = store.block()? == Some(to);
             if store.repaired() && left(start) <= 0.0 {
                 not_applied(before);
                 println!("stopped after the database repair; run again to go on");
@@ -1335,10 +1337,10 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             // The check is one pass over every root and the dump: about an hour; it is
-            // left to the next run when less is left of this one.
-            // A step of 1.5 hours or less runs it whatever is left: deferring would defer it
-            // on every run.
-            if hours > 1.5 && left(start) < 1.5 {
+            // left to the next run when this one loaded or replayed and has less left. A run
+            // that began at the replay's end runs it, whatever --hours says (a step that
+            // deferred it would defer it on every run): such a step is the check's hour.
+            if !replayed && left(start) < 1.5f64.min(hours) {
                 not_applied(before);
                 println!("stopped before the root check; run again to go on");
                 return Ok(());
