@@ -461,7 +461,8 @@ impl Rolling {
         {
             return Ok(b);
         }
-        // False: a purchase is pending and the node could not list its batches.
+        // False: a purchase is pending and the node could not list its batches. Not asked while
+        // a purchase is under way (true then): that branch below comes before the pending one.
         let listed = inner.buying.is_some()
             || self
                 .settle_pending(&mut inner.ledger, &mut inner.list_warned)
@@ -518,9 +519,10 @@ impl Rolling {
                 let why = "a purchase is pending; its batch is looked for on the node";
                 (None, why.to_string(), true)
             } else {
+                // Expected for this log: settle_pending warns of the failing list.
                 let why = "a purchase is pending and the node cannot list its batches: no \
-                           purchase starts until it can";
-                (None, why.to_string(), false)
+                           purchase starts until it lists them and the pending one is settled";
+                (None, why.to_string(), true)
             }
         } else if let Some(why) = too_soon(&self.settings, &inner.ledger, now()) {
             (None, why, false)
@@ -621,8 +623,8 @@ impl Rolling {
                     *warned = Some(Instant::now());
                     warn!(
                         "rolling batches: the node could not list its batches ({e:#}); \
-                         pending purchases are looked for again later, and no purchase \
-                         starts until they are settled"
+                         no purchase starts until it lists them and the pending one is \
+                         settled"
                     );
                 }
                 return Ok(false);
