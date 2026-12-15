@@ -113,8 +113,8 @@ completes. The feed manifest's own nodes are copied with their parities too.
 An older release with a chunk on neither node (lost with an expired batch, or one Bee failed to
 retrieve this time: Bee answers both alike) is skipped, as is content this tool cannot read: a
 warning, the release listed at the end of the run, its update stored, and no later run tries it
-again (issue 173). Anything else stops the run before any update is stored, for the next run to
-try again: a node that does not answer, another status, a chunk that does not hash to its
+again (issue 173). Anything else stops the run before any new update is stored, for the next run
+to try again: a node that does not answer, another status, a chunk that does not hash to its
 address, Wasp refusing or misstoring a chunk. An error that lasts keeps stopping it and shows in
 every run's log; `--newest-only` then copies the newest release's content only (and every
 update), which gets the feed past it (not past an older update the source cannot give); the
@@ -122,9 +122,13 @@ releases it skips are not copied by a later run either. `--batch` must be an imm
 Wasp. A chunk Wasp holds but that no longer hashes to its address, or whose span and payload
 disagree (damaged on its disk), is read from the source again. Bytes that do not hash are
 replaced by the source's (which must hash), and count as a missing chunk when the source lacks
-it (in an older release, which is then skipped, they stay on Wasp as they are); bytes that hash but disagree with their span are replaced only by a copy that agrees, and
-kept otherwise, read from the source again on every run. A parity is checked by its hash alone
-and, damaged, copied again like a missing one.
+it (in an older release, which is then skipped, they stay on Wasp as they are); bytes that hash
+but disagree with their span are replaced only by a copy that agrees, and kept otherwise, read
+from the source again on every run. A repair is read back: a Wasp of another build that keeps
+its damaged copy stops the run. The newest feed update Wasp holds is checked too: one that no
+longer passes the owner's signature check is stored again from the source (before the newest
+content is copied); a validly signed one that differs from the source's is kept. A parity is
+checked by its hash alone and, damaged, copied again like a missing one.
 
 Every chunk is read from Wasp when Wasp has it. Bee answers a chunk it lacks after some 2 s, with
 a `500` it also gives for one it failed to retrieve. A feed update or a parity is asked three

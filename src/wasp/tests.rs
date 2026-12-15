@@ -1481,3 +1481,48 @@ async fn bzz_copy_stores_a_newest_feed_update_damaged_on_the_target_again() {
     assert_eq!(r.copied, 0);
     assert_eq!(to.get_chunk_if_any(&a).await.unwrap().unwrap(), other);
 }
+
+#[tokio::test]
+async fn bzz_copy_repairs_a_held_feed_update_also_when_the_source_is_ahead() {
+    use crate::swarm::bzz::{Feed, tests as t};
+    let (d1, d2) = (tempdir(), tempdir());
+    let (from, _) = start(options(d1.to_path_buf())).await;
+    let (to, app) = start(options(d2.to_path_buf())).await;
+    let batch = to.usable_batch().await.unwrap();
+    let signer = PrivateKeySigner::random();
+    let feed = Feed {
+        owner: signer.address(),
+        topic: alloy::primitives::keccak256("ahead"),
+    };
+    let mem = t::Mem::default();
+    let manifest = t::feed_manifest(&mem, &feed);
+    let old = t::site(&mem, [0; 32], b"old");
+    let (a0, w0) = t::update(&signer, &feed, 0, old);
+    mem.soc(a0, w0.clone());
+    upload_all(&from, &mem, signer.address()).await;
+    crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest, false)
+        .await
+        .unwrap();
+    let mut bad = w0.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    app.store
+        .put::<std::io::Error>(&a0, 0, &bad, || Ok(true), || {})
+        .unwrap();
+    // The source moves on to release 1.
+    let mem2 = t::Mem::default();
+    let new = t::site(&mem2, [0; 32], b"new");
+    let (a1, w1) = t::update(&signer, &feed, 1, new);
+    mem2.soc(a1, w1);
+    upload_all(&from, &mem2, signer.address()).await;
+    let r = crate::bzz_copy::run(from, to.clone(), batch, manifest, false)
+        .await
+        .unwrap();
+    assert_eq!(r.feed, Some((1, new)));
+    assert_eq!(to.get_chunk_if_any(&a0).await.unwrap().unwrap(), w0);
+    assert_eq!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(manifest)))
+            .await
+            .2,
+        b"new"
+    );
+}

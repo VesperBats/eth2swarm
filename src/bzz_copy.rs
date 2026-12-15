@@ -5,11 +5,12 @@
 //!
 //! Chunks the target holds are read from it, so a run after a complete one reads the source
 //! only for what is new: with a feed, the update after the newest the target has. For a feed,
-//! the newest release's content is copied first (and walked again on every run), then the
-//! older releases the target lacks (one with a chunk on neither node skipped; not with `--newest-only`), then their
-//! updates, oldest first: the target
-//! resolves the feed to its new newest release only once that is complete. Every run is a
-//! resume.
+//! the newest update the target holds is checked first, and stored again from the source when
+//! it no longer passes the owner's signature check. Then the newest release's content is
+//! copied (and walked again on every run), then the older releases the target lacks (one with
+//! a chunk on neither node skipped; not with `--newest-only`), then their updates, oldest
+//! first: the target resolves the feed to its new newest release only once that is
+//! complete. A repair of a damaged chunk is read back. Every run is a resume.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -95,6 +96,7 @@ impl Copying {
             Some(f) if !hashes || crate::wasp::plain_well_formed(&f) == Some(true) => {
                 tracing::warn!("chunk {address} is damaged on the target: copied again");
                 self.store(address, f.clone()).await?;
+                repaired(self, address, &f).await?;
                 Ok(f)
             }
             None if !hashes => Err(anyhow::Error::new(bzz::Missing(address))
@@ -242,9 +244,8 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
     let mut missing = 0;
     for p in parities {
         // A parity's span need not describe its payload: the hash alone tells a sound one.
-        if let Some(w) = c.to_probe.get_chunk_if_any(&p).await.context(Stop)?
-            && check_cac(&w, p).is_ok()
-        {
+        let held = c.to_probe.get_chunk_if_any(&p).await.context(Stop)?;
+        if held.as_ref().is_some_and(|w| check_cac(w, p).is_ok()) {
             continue;
         }
         let got = match c.from_probe.get_chunk_if_any(&p).await {
@@ -254,7 +255,11 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
         match got {
             Some(w) => {
                 check_cac(&w, p).context(Stop)?;
-                c.store(p, w).await?;
+                c.store(p, w.clone()).await?;
+                // Over a damaged copy: read back, as for content chunks.
+                if held.is_some() {
+                    repaired(c, p, &w).await?;
+                }
             }
             None => missing += 1,
         }
@@ -265,6 +270,16 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
         );
     }
     Ok(missing)
+}
+
+/// Reads a repaired chunk back from the target: the repair took when the target now answers
+/// the bytes stored. A Wasp of another build may keep its damaged copy; that is a [`Stop`].
+async fn repaired(c: &Copying, address: B256, wire: &[u8]) -> Result<()> {
+    let back = c.to_probe.get_chunk_if_any(&address).await.context(Stop)?;
+    if back.as_deref() != Some(wire) {
+        return Err(anyhow::anyhow!("the target kept its damaged copy of {address}").context(Stop));
+    }
+    Ok(())
 }
 
 /// Stores feed update `i` on the target (counted in `copied`); a refusal is a [`Stop`].
@@ -306,11 +321,11 @@ async fn copy_feed(
     // The newest update's content, always: a walk of it reads only the target once it is
     // complete there (on Wasp, some 450 local reads for the webapp), so a run never ends with
     // the newest update on the target and its content partly missing.
-    let extra = w.chunk.clone().map(|ch| (w.address, Arc::new(ch)));
-    *missing += copy_site(c, w.address, extra).await?;
     // The newest update the target holds, as it holds it: one damaged on its disk (no longer
     // the owner's) is stored again from the source; a SOC upload replaces the record. One the
-    // owner signed differently from the source's is valid, and kept.
+    // owner signed differently from the source's is valid, and kept. Before the newest
+    // content is copied, which needs none of it: a failure there leaves the target's newest
+    // release served.
     if let Some((h, held)) = &held
         && bzz::FeedUpdate::checked(feed, *h, held).is_err()
     {
@@ -328,7 +343,10 @@ async fn copy_feed(
         bzz::FeedUpdate::checked(feed, *h, &good).context(Stop)?;
         tracing::warn!("feed update {h} is damaged on the target: stored again");
         store_update(c, feed, *h, &good).await?;
+        repaired(c, feed.address(*h), &good).await?;
     }
+    let extra = w.chunk.clone().map(|ch| (w.address, Arc::new(ch)));
+    *missing += copy_site(c, w.address, extra).await?;
     if have == Some(newest) {
         tracing::info!("feed at update {newest} on both nodes, with its content");
         return Ok((newest, w.address));
