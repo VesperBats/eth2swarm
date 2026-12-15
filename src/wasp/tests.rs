@@ -1045,3 +1045,46 @@ async fn bzz_serves_no_error_document_for_an_empty_path() {
         (308, format!("{site}/?v=2").as_str())
     );
 }
+
+#[tokio::test]
+async fn bzz_copy_newest_only_stores_every_update_and_the_newest_content() {
+    use crate::swarm::bzz::{Feed, tests as t};
+    let (d1, d2) = (tempdir(), tempdir());
+    let (from, _) = start(options(d1.to_path_buf())).await;
+    let (to, _) = start(options(d2.to_path_buf())).await;
+    let batch = to.usable_batch().await.unwrap();
+    let signer = PrivateKeySigner::random();
+    let feed = Feed {
+        owner: signer.address(),
+        topic: alloy::primitives::keccak256("newest"),
+    };
+    let mem = t::Mem::default();
+    let manifest = t::feed_manifest(&mem, &feed);
+    let old = t::site(&mem, [0; 32], b"old");
+    let new = t::site(&mem, [0; 32], b"new");
+    for (i, s) in [(0, old), (1, new)] {
+        let (a, w) = t::update(&signer, &feed, i, s);
+        mem.soc(a, w);
+    }
+    upload_all(&from, &mem, signer.address()).await;
+    let r = crate::bzz_copy::run(from, to.clone(), batch, manifest, true)
+        .await
+        .unwrap();
+    assert_eq!(r.feed, Some((1, new)));
+    assert!(
+        to.get_chunk_if_any(&feed.address(0))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(manifest)))
+            .await
+            .2,
+        b"new"
+    );
+    assert_eq!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(old))).await.0,
+        404
+    );
+}

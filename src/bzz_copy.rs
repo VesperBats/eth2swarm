@@ -6,7 +6,8 @@
 //! Chunks the target holds are read from it, so a run after a complete one reads the source
 //! only for what is new: with a feed, the update after the newest the target has. For a feed,
 //! the newest release's content is copied first (and walked again on every run), then the
-//! older releases the target lacks (best effort), then their updates, oldest first: the target
+//! older releases the target lacks (best effort; not with `--newest-only`), then their
+//! updates, oldest first: the target
 //! resolves the feed to its new newest release only once that is complete. Every run is a
 //! resume.
 
@@ -43,7 +44,8 @@ struct Copying {
 /// Marks any error from either node but a missing chunk (a 404, Bee's `read chunk failed`):
 /// one that does not answer, another status, an oversized answer, a chunk that does not hash
 /// to its address, the target refusing or misstoring a chunk. A run stops on it, so that the
-/// next tries again; `--newest-only` gets a feed past an older release that keeps failing.
+/// next tries again; `--newest-only` gets a feed past an older release whose content keeps
+/// failing (not past an older update that cannot be read).
 #[derive(Debug)]
 struct Stop;
 
@@ -154,6 +156,9 @@ pub async fn run(
         .with_context(|| format!("reading manifest {reference}"))?;
     let feed = match Feed::from_metadata(&meta)? {
         None => {
+            if newest_only {
+                tracing::warn!("--newest-only has no effect on a manifest that names no feed");
+            }
             missing += copy_site(&c, reference, None).await?;
             None
         }
@@ -217,7 +222,8 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
 }
 
 /// For a feed: the newest update's content (always), the older releases' content the target
-/// lacks (best effort), then the updates the target lacks, oldest first.
+/// lacks (best effort; not with `newest_only`), then the updates the target lacks, oldest
+/// first.
 async fn copy_feed(
     c: &Copying,
     feed: &Feed,
@@ -262,6 +268,12 @@ async fn copy_feed(
     // `read chunk failed`) or content this tool cannot read skips the release with a warning,
     // and a later run does not try it again. Any other error ([`Stop`]) stops the run before
     // any update is stored, so that the next run tries again.
+    if newest_only && updates.len() > 1 {
+        tracing::warn!(
+            "--newest-only: the content of feed updates {}..{newest} is not copied, and a later run does not copy it",
+            updates[0].0
+        );
+    }
     for (i, wire) in &updates {
         if *i == newest || newest_only {
             continue;

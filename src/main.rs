@@ -1018,7 +1018,7 @@ enum Command {
     /// under the same reference (`/bzz/<reference>/`): a Mantaray manifest and its files
     /// (with their erasure-coding parities, where the source has them), or a feed manifest
     /// and every update of its feed, each after its content (an older release the source has
-    /// lost is skipped with a warning). Chunks --bee has are not read from the source again:
+    /// lost is skipped with a warning; with --newest-only, every older release). Chunks --bee has are not read from the source again:
     /// run it again to resume, or to pick up a new feed update.
     /// --bee must be Wasp (docs/wasp.md, "Websites"), and --batch an immutable batch there.
     BzzCopy {
@@ -1031,7 +1031,8 @@ enum Command {
         /// The manifest (or feed manifest) reference.
         reference: B256,
         /// For a feed, copy the newest release's content only (the updates all the same): for
-        /// a feed whose older releases are not wanted, or one of which keeps failing.
+        /// a feed whose older releases are not wanted, or one of whose content keeps failing.
+        /// A release skipped so is not copied by a later run either.
         #[arg(long)]
         newest_only: bool,
     },
