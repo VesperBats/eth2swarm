@@ -101,7 +101,13 @@ pub fn choose_m(groups: &[(u32, usize)], bits: u32) -> u32 {
         if fit || m == max {
             return m as u32;
         }
-        m = (m + (m / 64).max(1)).min(max);
+        // The step lands on 4·lo before it goes past it.
+        let cap = if m < one_record_up_to {
+            one_record_up_to
+        } else {
+            max
+        };
+        m = (m + (m / 64).max(1)).min(cap);
     }
 }
 
@@ -542,7 +548,8 @@ mod tests {
 
     /// The search is part of the format (it decides `m`, so the chunk of every group and the
     /// identifier of every record below the cut): from `lo = ⌈total / 4,091⌉`, steps of
-    /// `max(1, ⌊m / 64⌋)`, up to `min(2^bits, 4·lo)`. These numbers pin it.
+    /// `max(1, ⌊m / 64⌋)` landing on `4·lo`, every chunk in one record below it, in at most
+    /// `MAX_PARTS` parts from there on, never past `2^bits`. These numbers pin it.
     #[test]
     fn the_chunk_count_search_is_pinned() {
         // 20,000 groups of 300 bytes, packed four times as densely in the lower half of the

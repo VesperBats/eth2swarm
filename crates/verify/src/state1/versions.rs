@@ -410,7 +410,8 @@ pub const MAX_PARTS: usize = 256;
 /// How a chunk whose groups have these sizes (in order) is split into parts: the number of
 /// groups in each. One part when they fit one record; else as many whole groups in each part
 /// as fit, in order, part 0's room less its index (which may leave part 0 without a group),
-/// every later part holding at least one. `None`: more than [`MAX_PARTS`] parts.
+/// every later part holding at least one. `None`: more than [`MAX_PARTS`] parts, or a group
+/// larger than a record's room (which no writer makes: `chunk_records` refuses it first).
 pub fn chunk_split(sizes: &[usize]) -> Option<Vec<usize>> {
     let room = MAX_RECORD - crate::format::HEADER_LEN;
     if sizes.iter().sum::<usize>() <= room {
@@ -517,13 +518,19 @@ pub fn read_chunk(
         index.windows(2).all(|w| w[0] < w[1]),
         "state1: a slice chunk's parts out of order"
     );
+    let bits =
+        group_bits(cut, t).ok_or_else(|| anyhow::anyhow!("state1: section {t} in this cut"))?;
     ensure!(
-        !r.0.is_empty(),
-        "state1: a slice chunk's part 0 without groups"
+        m >= 1
+            && index
+                .iter()
+                .all(|g| (*g as u64) < 1u64 << bits && chunk_of(*g, m, bits) == i),
+        "state1: a slice chunk's index names a group outside chunk {i} of {m}"
     );
+    // Part 0 may hold no group: when the first does not fit beside the index.
     let head = Chunk::decode_body(r, cut, t, i, m)?;
     ensure!(
-        head.keys().last().is_some_and(|l| *l < index[0]),
+        head.keys().last().is_none_or(|l| *l < index[0]),
         "state1: part 0 of a slice chunk reaches past part 1"
     );
     let j = index.partition_point(|f| *f <= want);
@@ -959,6 +966,69 @@ mod tests {
             Some(MAX_PARTS)
         );
         assert_eq!(chunk_split(&[4000; MAX_PARTS + 1]), None);
+        // Index keys outside the chunk: refused.
+        let mut outside = parts.clone();
+        outside[0][5 + 2..5 + 6].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(read(&outside, 0).is_err());
+        // Part 0 without a group (its first does not fit beside the index) reads too: a
+        // bucket group of nearly a record, then a small one, in section 0's chunk 0 of 1.
+        let in_bucket = |p: u32, n: u64| -> Vec<(B256, Account)> {
+            let mut v: Vec<(B256, Account)> = accounts(n)
+                .into_iter()
+                .map(|(mut k, a)| {
+                    let w = (u32::from_be_bytes(k[..4].try_into().unwrap()) & 0x1ff) | (p << 9);
+                    k.0[..4].copy_from_slice(&w.to_be_bytes());
+                    (k, a)
+                })
+                .collect();
+            v.sort_by_key(|(k, _)| *k);
+            v
+        };
+        let n = (1..200u64)
+            .take_while(|n| {
+                let g = BucketGroup {
+                    prefix: 5,
+                    entry: BucketEntry::Complete(in_bucket(5, *n)),
+                };
+                chunk_size([bucket_group_bytes(&g).unwrap().len()]) <= MAX_RECORD
+            })
+            .last()
+            .unwrap();
+        let groups = [
+            BucketGroup {
+                prefix: 5,
+                entry: BucketEntry::Complete(in_bucket(5, n)),
+            },
+            BucketGroup {
+                prefix: 6,
+                entry: BucketEntry::Complete(in_bucket(6, 3)),
+            },
+        ];
+        let gb: Vec<Vec<u8>> = groups
+            .iter()
+            .map(|g| bucket_group_bytes(g).unwrap())
+            .collect();
+        let sizes: Vec<usize> = gb.iter().map(Vec::len).collect();
+        assert_eq!(chunk_split(&sizes).unwrap()[0], 0, "{sizes:?}");
+        let held: std::collections::HashMap<B256, Vec<u8>> = chunk_records(&gb)
+            .unwrap()
+            .into_iter()
+            .enumerate()
+            .map(|(p, r)| (id::slice_part(1, 3, &h, 0, 0, p as u32), r))
+            .collect();
+        let mut fetch = |id: B256| {
+            held.get(&id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("missing {id}"))
+        };
+        for (g, want) in groups.iter().zip([5u32, 6]) {
+            let Chunk::Buckets(found) =
+                read_chunk(&mut fetch, 1, 3, &h, Cut::Mainnet, 0, 0, 1, want).unwrap()
+            else {
+                panic!()
+            };
+            assert!(found.contains(g));
+        }
         // Part 0 alone is no chunk.
         assert!(Chunk::decode(&parts[0], Cut::Mainnet, 6, 0, 1).is_err());
     }
