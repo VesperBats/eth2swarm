@@ -853,7 +853,8 @@ export class Chain {
   // never "not in the state data" for an address a base this node has holds, and a wrong
   // record of a base is shown only for the addresses it alone holds. A base whose probe is
   // still under way (`pending`, the one asked at the start) is passed over when a later base
-  // holds the address, and asked before a failure is thrown. A base whose probe
+  // holds the address; it is asked after all before the read ends in "outside" or in an
+  // error (the last base not holding the address, or the last base's read failing). A base whose probe
   // failed once (`unsure`) counts as such a failure; one whose probe failed twice in a row
   // counts as not there (`#askBase`), so a node that never answers for it does not turn
   // every address outside the last base into an error.
@@ -890,7 +891,10 @@ export class Chain {
     const passedOver = async () => {
       for (const b of skipped) {
         try {
-          if (!(await this.#hasBase(b))) continue;
+          if (!(await this.#hasBase(b))) {
+            if (b.unsure) failed ??= Object.assign(new Error(`the node did not answer whether it has state1 base ${b.owner}: try again shortly`), { name: 'NodeError' });
+            continue;
+          }
           if (gone()) throw Object.assign(new Error('the source was replaced'), { name: 'Swapped' });
           return await this.#balance(b, address);
         } catch (e) {
@@ -951,17 +955,18 @@ export class Chain {
     const background = b.there === false;
     const probes = this.probeSource;
     const asked = (async () => {
-      const probe = new this.readers.State1(this.e2s, probes, { chainId: this.config.chain, owner: b.owner, nibble: b.nibble });
+      let probe = null;
       let there;
       let wait = 0;
       try {
+        probe = new this.readers.State1(this.e2s, probes, { chainId: this.config.chain, owner: b.owner, nibble: b.nibble });
         await (probe.origin ? probe.origin() : probe.base());
         there = true;
       } catch (e) {
         there = false;
         wait = e?.name === 'Missing' ? 600 : 60;
       } finally {
-        probe.close?.();
+        probe?.close?.();
       }
       // An answer for a source no longer in use, or overtaken by a newer ask, is dropped.
       if (probes === this.probeSource && (b.there === asked || (background && b.there === false))) {
