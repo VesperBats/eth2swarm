@@ -900,6 +900,40 @@ test('state1 from several sources: the most complete one the node answers for', 
     await new Promise((res) => setTimeout(res, 0));
     assert.equal((await c2.balance(addr(7))).account.balance, 2n, 'the whole base once it answers');
   }
+  // Three sources, only the smallest part held: a middle one answering later is taken and
+  // the whole base kept to be asked; the whole base answering after that is taken too.
+  {
+    let t = 0;
+    const held = [addr(0x53)];
+    const closed = [];
+    const r3 = readers({});
+    r3.State1 = class {
+      constructor(e2s, src, { owner, nibble }) { this.owner = owner; this.nibble = nibble; }
+      close() { closed.push(this.owner); }
+      async base() {
+        if (!held.includes(this.owner)) throw Object.assign(new Error('not on this node'), { name: 'Missing' });
+        return { block: 90, blockHash: hash(90), cut: 'mainnet' };
+      }
+      covers() { return true; }
+      async account() { return { block: 90, blockHash: hash(90), account: { nonce: 1n, balance: BigInt(this.owner === addr(0x52) ? 3 : this.owner === addr(0x51) ? 2 : 1), storageRoot: hash(0), codeHash: hash(7) } }; }
+    };
+    const sources = [{ owner: addr(0x52), nibble: null }, { owner: addr(0x51), nibble: 0 }, { owner: addr(0x53), nibble: 1 }];
+    const c3 = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x52) }, state1Sources: sources, state1Nibble: null }, trust: trust(), readers: r3, now: () => t });
+    const bal = async () => (await c3.balance(addr(7))).account.balance;
+    const settle = () => new Promise((res) => setTimeout(res, 0));
+    assert.equal(await bal(), 1n);
+    held.push(addr(0x51));
+    t += STATE1_RECHECK;
+    await bal();
+    await settle();
+    assert.equal(await bal(), 2n, 'the middle one');
+    assert.deepEqual(closed, [addr(0x53)], 'the smallest part closed, the whole base kept');
+    held.push(addr(0x52));
+    t += STATE1_RECHECK;
+    await bal();
+    await settle();
+    assert.equal(await bal(), 3n, 'the whole base');
+  }
   // The chain disposed while choosing: Replaced.
   ({ c } = await run([addr(0x52)]));
   const late = c.balance(addr(7));

@@ -1258,7 +1258,7 @@ function balanceLine(address) {
     } catch (e) {
       // Not uploaded yet, or a record this node did not return: said quietly, the rest of the page stands.
       if (e.name === 'Missing') return void (el.textContent = 'Balance: the state is not readable from this node yet.');
-      if (e.name === 'Changed') return void (el.textContent = 'Balance: the node changed during the read; open the page again to read it.');
+      if (e.name === 'Changed') return void (el.textContent = 'Balance: the node changed during the read; read it again by opening the page again.');
       el.textContent = `The balance could not be read: ${e.message}`;
       el.className = 'warn';
       return;
@@ -1315,7 +1315,7 @@ function tokenSection(address) {
       clear(body);
       if (e.name === 'Missing') return void body.append(h('p', { class: 'muted' }, 'Token balances: the contract state is not readable from this node yet.'));
       if (e.name === 'NoEvm') return void body.append(h('p', { class: 'muted' }, 'This build of the explorer does not include the EVM that runs token contracts.'));
-      if (e.name === 'Changed') return void body.append(h('p', { class: 'muted' }, 'The node changed during the read: read again.'));
+      if (e.name === 'Changed') return void body.append(h('p', { class: 'muted' }, 'Token balances: the node changed during the read; read them again.'));
       if (e.name === 'Part') return void body.append(h('p', { class: 'muted' }, 'Token balances need the whole state with contract storage and code; this node holds a part of it only.'));
       return void body.append(h('p', { class: 'warn' }, `The token balances could not be read: ${e.message}`));
     } finally {

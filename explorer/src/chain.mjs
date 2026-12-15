@@ -9,6 +9,9 @@
 import { eip55 } from './format.mjs';
 import { balances, stateReader } from './tokens.mjs';
 
+/** A read whose state1 reader changed under it too often (a new node, a recheck). */
+const changed = () => Object.assign(new Error('the node changed during the read'), { name: 'Changed' });
+
 /** Seconds between two asks of a more complete state1 source the node lacked (`#recheckState1`). */
 export const STATE1_RECHECK = 600;
 
@@ -130,7 +133,9 @@ export class Chain {
     if (!this.state1Candidates) return null;
     const candidates = this.state1Candidates;
     this.state1Choice ??= (async () => {
-      const asks = candidates.map((c) => (c.reader.origin ? c.reader.origin() : c.reader.base()));
+      // The base itself, opened (origin, head and crown): what a read needs, the same test
+      // as the recheck's.
+      const asks = candidates.map((c) => c.reader.base());
       for (const a of asks) a.catch(() => {});
       let pick = null;
       let first = null;
@@ -172,7 +177,7 @@ export class Chain {
   // STATE1_RECHECK seconds, beside the reads, most complete first: the first whose base
   // opens becomes the reader (reads in flight on the old one read again, as after a new
   // source), and the less complete ones are closed; the more complete ones stay to be asked
-  // again. One refused for good (`NoParts`, `VerifyError`) is dropped. A new source, or the
+  // again. One refused for good (`NoParts`) is dropped. A new source, or the
   // chain's end, stops a recheck (it holds its own `better`).
   #recheckState1() {
     const better = this.state1Better;
@@ -185,7 +190,8 @@ export class Chain {
         try {
           await c.reader.base();
         } catch (e) {
-          if (['NoParts', 'VerifyError'].includes(e?.name)) {
+          // A `VerifyError` forgets the open base and may open on the next ask: kept.
+          if (e?.name === 'NoParts') {
             better.splice(better.indexOf(c), 1);
             c.reader.close?.();
           }
@@ -925,7 +931,7 @@ export class Chain {
       // Superseded by a new source while choosing: read with that one (a few times).
       if (this.state1 || this.state1Candidates) {
         if (retried < 3) return this.balance(address, retried + 1);
-        throw Object.assign(new Error('the node changed during the read'), { name: 'Changed' });
+        throw changed();
       }
       return null;
     }
@@ -939,6 +945,7 @@ export class Chain {
     } catch (e) {
       if (this.disposed) throw replaced();
       if (swapped()) return this.balance(address, retried + 1);
+      if (state !== this.state1) throw changed();
       throw e;
     }
     if (this.disposed) throw replaced();
@@ -962,7 +969,7 @@ export class Chain {
       if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
       if (this.state1 || this.state1Candidates) {
         if (retried < 3) return this.tokenBalances(holder, tokens, retried + 1);
-        throw Object.assign(new Error('the node changed during the read'), { name: 'Changed' });
+        throw changed();
       }
       return null;
     }
@@ -979,6 +986,7 @@ export class Chain {
     } catch (e) {
       if (this.disposed) throw replaced();
       if (swapped()) return this.tokenBalances(holder, tokens, retried + 1);
+      if (state !== this.state1) throw changed();
       throw e;
     }
     if (this.disposed) throw replaced();
