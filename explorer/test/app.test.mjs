@@ -732,10 +732,15 @@ test('the bee-factory test config parses, and a build embeds it', async () => {
     // old unversioned paths, and the version follows the contents.
     const [, version] = page.match(/src="\.\/v\/([0-9a-f]{16})\/src\/main\.mjs"/);
     assert.ok(page.includes(`href="./v/${version}/style.css"`));
-    for (const f of ['src/main.mjs', 'src/worker.mjs', 'wasm/lc1.mjs', 'wasm/ethswarm_wasm.wasm', 'style.css', 'fonts/geist.woff2', 'fonts/geist-OFL.txt']) {
+    for (const f of ['src/main.mjs', 'src/worker.mjs', 'wasm/lc1.mjs', 'wasm/ethswarm_wasm.wasm', 'style.css']) {
       assert.ok(existsSync(`${out}/site/v/${version}/${f}`), f);
     }
     assert.ok(!existsSync(`${out}/site/style.css`));
+    // Every font style.css loads, and its license (site.test.mjs: they are all its url()s).
+    for (const [, f] of readFileSync(`${repo}explorer/style.css`, 'utf8').matchAll(/url\("\.\/([^"]+)"\)/g)) {
+      assert.ok(existsSync(`${out}/site/v/${version}/${f}`), f);
+      assert.ok(existsSync(`${out}/site/v/${version}/${f.replace(/\.woff2$/, '-OFL.txt')}`), f);
+    }
     // At the old entry only the shim for a page from before versioned URLs: it reloads.
     const shim = readFileSync(`${out}/site/src/main.mjs`, 'utf8');
     const { runInNewContext } = await import('node:vm');

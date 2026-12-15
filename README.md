@@ -85,6 +85,8 @@ updates to them as PRs (7-day cooldown).
 
 ## License
 
-eth2swarm is licensed under the [Apache License, Version 2.0](LICENSE).
+eth2swarm is licensed under the [Apache License, Version 2.0](LICENSE), except the fonts in
+`explorer/fonts/` (Vend Sans, Geist, JetBrains Mono), which are under the SIL Open Font
+License 1.1, each with its `*-OFL.txt` beside it (sources in `explorer/fonts/SOURCES.md`).
 
 Copyright 2026 Dirk Jäckel.

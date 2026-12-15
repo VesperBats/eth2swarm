@@ -97,6 +97,8 @@ input:not([type="checkbox"]):not([type="radio"]) {
 }
 input:not([type="checkbox"]):not([type="radio"]):hover { border-color: var(--line-strong); }
 input:not([type="checkbox"]):not([type="radio"]):focus { border-color: var(--accent); }
+/* A field fixed while a read or a transaction runs (main.mjs) looks it: after :hover, so it wins. */
+input:not([type="checkbox"]):not([type="radio"]):disabled { color: var(--muted); background: transparent; border-color: var(--line); cursor: default; }
 input::placeholder { color: var(--muted); }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 /* A button is an action: orange, square, its label in the dark on-accent colour. */
@@ -107,9 +109,10 @@ button {
 button:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 button:disabled { cursor: default; color: var(--muted); background: var(--surface); border-color: var(--line); }
 /* A button in a table row is one of many alike (a top-up for each batch): outlined, so the
-   orange stays on the one action of a form or a line of text. */
-td > button:not(.copy):not(:disabled) { color: var(--fg); background: transparent; border-color: var(--line-strong); }
-td > button:not(.copy):not(:disabled):hover { background: var(--surface-hover); border-color: var(--accent); }
+   orange stays on the one action of a form or a line of text: the open top-up form's own
+   button (tr.topup) stays orange. */
+tr:not(.topup) > td > button:not(.copy):not(:disabled) { color: var(--fg); background: transparent; border-color: var(--line-strong); }
+tr:not(.topup) > td > button:not(.copy):not(:disabled):hover { background: var(--surface-hover); border-color: var(--accent); }
 main { padding: 1rem 0 2.5rem; min-height: 50vh; }
 footer { border-top: 1px solid var(--line); padding: 1rem 0 0.5rem; color: var(--muted); font-size: 0.875rem; }
 footer strong { color: var(--fg-2); }
@@ -125,7 +128,11 @@ table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
 th, td { text-align: left; padding: 0.45rem 0.8rem 0.45rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 /* Labels: the website's mono label style, uppercase, in green (green names things). */
 th { color: var(--name); font: 500 0.75rem/1rem var(--font-mono); letter-spacing: 0.03rem; text-transform: uppercase; border-bottom-color: var(--line-strong); }
-table:not(.skeleton):not(.cards) tbody tr:not(.topup):hover td { background: var(--surface); }
+/* Row hover on wide screens only: every table but the skeleton has class `cards`, which is
+   a table there and cards on a phone (below), where a hover would stick after a tap. */
+@media (min-width: 40.0625rem) {
+  table:not(.skeleton) tbody tr:not(.topup):hover td { background: var(--surface); }
+}
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.45rem 1.5rem; }
 dt { color: var(--muted); font: 500 0.75rem/1.6rem var(--font-mono); letter-spacing: 0.03rem; text-transform: uppercase; }
 dd { margin: 0; min-width: 0; }
@@ -222,6 +229,8 @@ tr.fund-low td { color: var(--warn); }
 tr.fund-critical td, tr.fund-expired td { color: var(--crit); font-weight: 600; }
 tr.topup td { white-space: normal; background: var(--surface); padding: 0.5rem 0.6rem; }
 tr.topup input { width: 5em; }
+/* The row has the field's own fill: the page's colour sets the field off from it. */
+tr.topup input:not(:disabled) { background: var(--bg); }
 
 /* Phones (up to 40rem): the search box on a line of its own under the brand and the
    settings link; forms as wide as the page; and each row of a table with class `cards`
