@@ -426,9 +426,10 @@ put to the owner in the PR that adds this step (PR 112); the answer and its date
   to the end. A stop loses one group; the batch's capacity is checked before the first group
   only (a resume could not fail it), so a restart reads nothing again. It has no `--hours`: whether a saved group counts as a step of
   `.claude/agent/long-jobs.md` was the owner's to sign off, as for `state1-upload`
-  (docs/state1.md, *Running it*): signed off on 2026-12-15 in the project thread ("The
-  resume granularity is fine", on the saved group as the unit; a restart also read every
-  staged file then, which claude-review's second round showed unneeded). Not checked yet: an interrupt on a real base, and its
+  (docs/state1.md, *Running it*): signed off on 2026-12-15 in the project thread, at 00:39
+  ("That's fine", on this unit and a restart that read every staged file again) and at 00:41
+  ("The resume granularity is fine"). Since 4e29db1 (the same day) a restart reads nothing
+  again: the cost of a stop went down, the unit stayed the same. Not checked yet: an interrupt on a real base, and its
   rate (to be measured on the full base's run on Wasp).
 
 ## Open, as of 2026-11-22

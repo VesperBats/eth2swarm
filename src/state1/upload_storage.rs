@@ -84,9 +84,13 @@ fn len(dir: &Path, name: &str) -> Result<u64> {
     Ok(std::fs::metadata(dir.join(name))
         .with_context(|| {
             format!(
-                "the staged file {} cannot be read: its staging (state1-storage-stage or \
-                 state1-code-stage) has not written it",
-                dir.join(name).display()
+                "the staged file {} is missing or unreadable (written by {})",
+                dir.join(name).display(),
+                if name == "storage.bin" {
+                    "state1-storage-stage"
+                } else {
+                    "state1-code-stage"
+                }
             )
         })?
         .len())
@@ -255,7 +259,8 @@ pub async fn upload_storage(
     if let Ok(b) = std::fs::read(dir.join("upload-storage.json"))
         && let Ok(s) = serde_json::from_slice::<StorageUploadState>(&b)
         && s.done
-        && now.as_ref() == Some(&s.lens)
+        // Its files, or files removed since (a finished upload needs them no more).
+        && now.as_ref().is_none_or(|n| n == &s.lens)
         && s.owner == signer.address()
         && s.batch == batch
     {
@@ -348,7 +353,8 @@ async fn send(
     }
     let stamps = Stamps::open(bee.clone(), batch, Vec::new(), GRACE_DAYS, SLOT_SECS).await?;
     // Only before the first group: a resumed upload passed this check on the same files,
-    // owner and batch (pinned by `lens` and the locks), and on a resume the check could not
+    // owner and batch (pinned by `lens`: a staging is deterministic, so files of the same
+    // lengths under the same recorded staging states are taken as the same files), and on a resume the check could not
     // refuse anyway (an immutable bucket never holds more than its bound), so it would only
     // read every staged file again.
     if !resumed {
@@ -881,13 +887,21 @@ mod tests {
         )
         .unwrap();
         write(&dir.join("code-records.bin"), &records(3, 0x10));
-        let e = upload_storage(&bee, &dir, signer, batch, 1, true)
+        let e = upload_storage(&bee, &dir, signer.clone(), batch, 1, true)
             .await
             .unwrap_err()
             .to_string();
         assert!(
             e.contains("not the lengths") || e.contains("staged again"),
             "{e}"
+        );
+        // Its files removed after it: still reported as uploaded.
+        std::fs::remove_file(dir.join("storage.bin")).unwrap();
+        assert!(
+            upload_storage(&bee, &dir, signer, batch, 1, true)
+                .await
+                .unwrap()
+                .done
         );
         assert_eq!((s.stored, s.checked), (5, 5));
         let (id, payload) = &records(3, 0x20)[2];
