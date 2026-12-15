@@ -5,7 +5,7 @@ use crate::swarm::bee::{BEE_FACTORY_CHAIN, Bee};
 use crate::swarm::file::file_reference;
 use crate::swarm::soc;
 use alloy::signers::local::PrivateKeySigner;
-use store::tests::tempdir;
+pub(crate) use store::tests::tempdir;
 
 fn options(data: PathBuf) -> Options {
     Options {
@@ -29,6 +29,13 @@ fn options(data: PathBuf) -> Options {
         no_initial_batch: false,
         max_body_bytes: 64 << 20,
     }
+}
+
+/// Wasp on a free port with the tests' options (an initial batch of depth 20), its data in
+/// `data`: for other modules' tests.
+pub(crate) async fn start_default(data: PathBuf) -> Bee {
+    // The server's router holds the app.
+    start(options(data)).await.0
 }
 
 /// Wasp on a free port, as `run` builds it but without the signal handling.

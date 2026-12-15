@@ -1122,4 +1122,4 @@ async fn get_bytes(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

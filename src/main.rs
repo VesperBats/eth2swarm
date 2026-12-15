@@ -417,6 +417,29 @@ enum Command {
         #[arg(long, default_value_t = 16)]
         concurrency: usize,
     },
+    /// Upload the staged storage and code records of a state1 base (`state1-storage-stage`,
+    /// `state1-code-stage`) to --bee, beside the account base `state1-upload` published from
+    /// the same staging directory, with its owner and batch (docs/state1-storage.md): the
+    /// code's chunks, the code records, the storage records, then a check that every one can
+    /// be fetched back. Checks first that the batch takes them all. Resumes an upload that
+    /// stopped.
+    State1UploadStorage {
+        /// The staging directory, where the account base's upload is done.
+        dir: std::path::PathBuf,
+        /// Private key of the SOC owner: the account base's.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
+        key: PrivateKeySigner,
+        /// Postage batch ID: the account base's (its upload.json), named here as approved.
+        #[arg(long)]
+        batch: B256,
+        /// Objects uploaded, and fetched back, in parallel.
+        #[arg(long, default_value_t = 16)]
+        concurrency: usize,
+        /// Upload although the code staging left out code longer than EIP-170 allows
+        /// (`too_long` in code-build.json): readers of those accounts get no code.
+        #[arg(long)]
+        allow_too_long: bool,
+    },
     /// Follow the chain with state1 versions (docs/state1-versions.md, *As built*): keeps a
     /// working copy of the account trie at the finalized block in --work, and for every
     /// block publishes its slices, crown and version, keyed by its state root, with merges
@@ -1348,6 +1371,28 @@ async fn main() -> Result<()> {
                 "state1 base of block {} uploaded under owner {} with batch {}: {} records, {} \
                  fetched back",
                 s.spec.block, s.owner, s.batch, s.stored, s.checked
+            );
+        }
+        Command::State1UploadStorage {
+            dir,
+            key,
+            batch,
+            concurrency,
+            allow_too_long,
+        } => {
+            let s = state1::upload_storage::upload_storage(
+                &bee,
+                &dir,
+                key,
+                batch,
+                concurrency,
+                allow_too_long,
+            )
+            .await?;
+            println!(
+                "state1 storage and code uploaded under owner {} with batch {}: {} objects, {} \
+                 fetched back",
+                s.owner, s.batch, s.stored, s.checked
             );
         }
         Command::StateGet {

@@ -25,6 +25,7 @@ pub mod storage_replay;
 pub mod storage_stage;
 pub mod storage_stats;
 pub mod upload;
+pub mod upload_storage;
 #[cfg(test)]
 mod vectors;
 pub mod work;

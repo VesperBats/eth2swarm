@@ -80,7 +80,7 @@ pub fn select(from: &Path, out: &Path, nibble: u8) -> Result<(BuildState, Select
     let _out = lock(
         out,
         "build.lock",
-        "another state1-select or a state1-upload",
+        "a state1-build, another state1-select, a state1-upload or a state1-upload-storage",
     )?;
     if out.join("build.json").exists() {
         let sj = out.join("select.json");
@@ -218,7 +218,8 @@ pub fn select(from: &Path, out: &Path, nibble: u8) -> Result<(BuildState, Select
 }
 
 /// A shared lock on the base's `build.lock`: selects read it side by side, and a build or
-/// an upload of it (which lock it exclusively) is refused while one reads, and refuses one.
+/// an upload of it (`state1-upload`, `state1-upload-storage`: they lock it exclusively) is
+/// refused while one reads, and refuses one.
 fn lock_shared(dir: &Path) -> Result<File> {
     let path = dir.join("build.lock");
     let f = std::fs::OpenOptions::new()
@@ -230,7 +231,10 @@ fn lock_shared(dir: &Path) -> Result<File> {
     match f.try_lock_shared() {
         Ok(()) => Ok(f),
         Err(std::fs::TryLockError::WouldBlock) => {
-            bail!("a state1-build or a state1-upload holds {}", path.display())
+            bail!(
+                "a state1-build, a state1-upload or a state1-upload-storage holds {}",
+                path.display()
+            )
         }
         Err(std::fs::TryLockError::Error(e)) => {
             Err(e).with_context(|| format!("locking {}", path.display()))

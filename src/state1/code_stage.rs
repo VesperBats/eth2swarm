@@ -257,7 +257,11 @@ pub async fn stage(
         "Erigon's dump is after the base"
     );
     std::fs::create_dir_all(out)?;
-    let _lock = super::upload::lock(out, "code.lock", "another state1-code-stage")?;
+    let _lock = super::upload::lock(
+        out,
+        "code.lock",
+        "another state1-code-stage or a state1-upload-storage",
+    )?;
     super::storage_stage::check_base_dir(out, spec.chain, spec.block, false)?;
     let path = out.join("code-build.json");
     let mut s: CodeState = if path.exists() {

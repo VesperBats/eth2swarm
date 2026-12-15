@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 pub const GROUP: usize = 4096;
 
 /// [`GROUP`], or for a test `ETH2SWARM_STATE1_GROUP` (a small base still in several groups).
-fn group() -> usize {
+pub(super) fn group() -> usize {
     match std::env::var("ETH2SWARM_STATE1_GROUP")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -144,8 +144,16 @@ pub async fn upload(
         "{} is not a staging directory of state1-build (no build.json)",
         dir.display()
     );
-    let _upload = lock(dir, "upload.lock", "another state1-upload")?;
-    let _build = lock(dir, "build.lock", "a state1-build or a state1-select")?;
+    let _upload = lock(
+        dir,
+        "upload.lock",
+        "another state1-upload or a state1-upload-storage",
+    )?;
+    let _build = lock(
+        dir,
+        "build.lock",
+        "a state1-build, state1-select, state1-upload or state1-upload-storage",
+    )?;
     let build = load_done(dir)?;
     let spec = build.spec.clone();
     let owner = signer.address();
@@ -350,7 +358,7 @@ pub async fn upload(
 /// record Bee does not have is sent again (the same bytes into the same slot) and fetched
 /// once more, so a resume can finish without the stored phase; a record that comes back
 /// different stays fatal.
-async fn fetch_back(bee: &Bee, sink: &Sink, id: B256, payload: Vec<u8>) -> Result<()> {
+pub(super) async fn fetch_back(bee: &Bee, sink: &Sink, id: B256, payload: Vec<u8>) -> Result<()> {
     let owner = sink.owner();
     let address = soc::soc_address(&id, &owner);
     // The test's miss (`ETH2SWARM_STATE1_MISS=1`): the first record a run checks acts as if
