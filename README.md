@@ -41,7 +41,8 @@ Importer of Ethereum blocks into Ethereum Swarm.
   see [docs/inspector.md](docs/inspector.md).
 - `ethswarm wasp` — a fake Bee node for tests at a scale bee-factory cannot hold (hundreds of
   millions of chunks): Bee's upload and download API over a plain on-disk store, free
-  simulated postage batches, optional random delays and failures; see
+  simulated postage batches, optional random delays and failures, and websites under `/bzz`
+  (feeds included) that `ethswarm bzz-copy` copies from a Bee node; see
   [docs/wasp.md](docs/wasp.md).
 
 ## Ethereum mainnet nodes

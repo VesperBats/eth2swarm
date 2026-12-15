@@ -1,6 +1,7 @@
 mod accumulator;
 mod addr;
 mod blocks1;
+mod bzz_copy;
 mod chain;
 mod checkpoints;
 mod client;
@@ -1036,6 +1037,28 @@ enum Command {
     /// chunks in plain files that hold hundreds of millions of them, and simulates the batches
     /// for free. Responses can be delayed or failed at random. See docs/wasp.md.
     Wasp(wasp::Options),
+    /// Copy a website from another node to --bee, chunk by chunk, so that --bee serves it
+    /// under the same reference (`/bzz/<reference>/`): a Mantaray manifest and its files
+    /// (with their erasure-coding parities, where the source has them), or a feed manifest
+    /// and every update of its feed, each after its content (an older release the source has
+    /// lost is skipped with a warning; with --newest-only, every older release). Chunks --bee has are not read from the source again:
+    /// run it again to resume, or to pick up a new feed update.
+    /// --bee must be Wasp (docs/wasp.md, "Websites"), and --batch an immutable batch there.
+    BzzCopy {
+        /// The node to copy from.
+        #[arg(long)]
+        from: Url,
+        /// The postage batch on --bee to stamp the copies with.
+        #[arg(long)]
+        batch: B256,
+        /// The manifest (or feed manifest) reference.
+        reference: B256,
+        /// For a feed, copy the newest release's content only (the updates all the same): for
+        /// a feed whose older releases are not wanted, or one of whose content keeps failing.
+        /// A release skipped so is not copied by a later run either.
+        #[arg(long)]
+        newest_only: bool,
+    },
     /// Local web UI to inspect SOCs, blocks, epochs, raw references and the address index on
     /// Swarm nodes, and a node's wallet, chequebook and postage batches (read only).
     Serve {
@@ -2132,6 +2155,25 @@ async fn main() -> Result<()> {
             );
         }
         Command::Wasp(opts) => wasp::run(opts).await?,
+        Command::BzzCopy {
+            from,
+            batch,
+            reference,
+            newest_only,
+        } => {
+            let from = Bee::new(from)?;
+            let r = bzz_copy::run(from, bee.clone(), batch, reference, newest_only).await?;
+            match r.feed {
+                Some((index, content)) => println!(
+                    "copied {} chunks; feed at update {index}, content {content}",
+                    r.copied
+                ),
+                None => println!("copied {} chunks", r.copied),
+            }
+            if r.parities_missing > 0 {
+                println!("{} parity chunks were on neither node", r.parities_missing);
+            }
+        }
         Command::Serve {
             listen,
             tailscale,

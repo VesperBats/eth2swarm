@@ -1,0 +1,376 @@
+//! `bzz-copy`: copies a website (a Mantaray manifest, or a feed manifest and its releases)
+//! chunk by chunk from one node to another, so that the other serves it under the same
+//! references: what `/bzz/<reference>/` reads, the parity chunks of erasure-coded files (best
+//! effort) and, for a feed, every update up to the newest.
+//!
+//! Chunks the target holds are read from it, so a run after a complete one reads the source
+//! only for what is new: with a feed, the update after the newest the target has. For a feed,
+//! the newest release's content is copied first (and walked again on every run), then the
+//! older releases the target lacks (best effort; not with `--newest-only`), then their
+//! updates, oldest first: the target
+//! resolves the feed to its new newest release only once that is complete. Every run is a
+//! resume.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use alloy::primitives::B256;
+use anyhow::{Context, Result};
+
+use crate::swarm::bee::Bee;
+use crate::swarm::bzz::{self, ChunkProbe, Feed, Piece, WithChunk};
+use crate::swarm::file::ChunkSource;
+
+/// Files copied at most this large (the webapp's largest, its wasm, is a few MB).
+const MAX_FILE: u64 = 256 << 20;
+/// Attempts at a chunk the source may not have (a feed update, a parity): Bee answers
+/// `500 read chunk failed` both for a chunk that does not exist and for one it could not
+/// retrieve this time, so one answer is not enough to call it missing.
+const SOURCE_PROBES: u32 = 3;
+
+/// Reads a chunk from the target, else from the source, and then stores it on the target.
+#[derive(Clone)]
+struct Copying {
+    from: Bee,
+    /// The source, asked SOURCE_PROBES times: for feed updates and parities.
+    from_probe: Bee,
+    to: Bee,
+    /// The target, asked once: a chunk it lacks is the common case, not worth retrying.
+    to_probe: Bee,
+    batch: B256,
+    copied: Arc<AtomicU64>,
+}
+
+/// Marks any error from either node but a missing chunk (a 404, Bee's `read chunk failed`):
+/// one that does not answer, another status, an oversized answer, a chunk that does not hash
+/// to its address, the target refusing or misstoring a chunk. A run stops on it, so that the
+/// next tries again; `--newest-only` gets a feed past an older release whose content keeps
+/// failing (not past an older update that cannot be read).
+#[derive(Debug)]
+struct Stop;
+
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a node's answer stops the run")
+    }
+}
+
+fn is_stop(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Stop>().is_some()
+}
+
+impl Copying {
+    /// Stores a checked chunk on the target.
+    async fn store(&self, address: B256, wire: Vec<u8>) -> Result<()> {
+        let got = self
+            .to
+            .upload_chunk(&self.batch, wire)
+            .await
+            .context(Stop)?;
+        if got != address {
+            return Err(
+                anyhow::anyhow!("the target stored chunk {address} as {got}").context(Stop),
+            );
+        }
+        self.copied.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+impl ChunkSource for Copying {
+    async fn chunk(&self, address: B256) -> Result<Vec<u8>> {
+        if let Some(w) = self
+            .to_probe
+            .get_chunk_if_any(&address)
+            .await
+            .context(Stop)?
+        {
+            return Ok(w);
+        }
+        let w = match self.from.get_chunk_if_any(&address).await {
+            Ok(w) => w,
+            Err(e) => return Err(e.context(Stop)),
+        }
+        .ok_or(bzz::Missing(address))
+        .context("on neither node")?;
+        // The walks check every chunk against its address before using it; checked here
+        // too, since a chunk is stored before its walk sees it. A wrong answer is the
+        // source's or the line's fault, not the content's: the next run asks again.
+        check_cac(&w, address).context(Stop)?;
+        self.store(address, w.clone()).await?;
+        Ok(w)
+    }
+}
+
+/// A content-addressed chunk from the source, checked against its address before it is stored.
+fn check_cac(wire: &[u8], address: B256) -> Result<()> {
+    anyhow::ensure!(
+        (8..=8 + crate::swarm::bmt::CHUNK_SIZE).contains(&wire.len())
+            && crate::swarm::bmt::cac_address(
+                u64::from_le_bytes(wire[..8].try_into().unwrap()),
+                &wire[8..]
+            ) == address,
+        "chunk {address} from the source does not hash to its address"
+    );
+    Ok(())
+}
+
+#[derive(Debug)]
+pub struct Report {
+    pub copied: u64,
+    pub parities_missing: u64,
+    pub feed: Option<(u64, B256)>,
+}
+
+/// Copies the site at `reference` from `from` to `to`, stamping with `batch` on `to`.
+/// `to` must be Wasp: a Bee node answers `GET /chunks` for chunks it does not hold by
+/// fetching them from the network, so the copy would take them as present.
+/// With `newest_only`, a feed's older releases are not copied (their updates are).
+pub async fn run(
+    from: Bee,
+    to: Bee,
+    batch: B256,
+    reference: B256,
+    newest_only: bool,
+) -> Result<Report> {
+    let health = to.get_value("health").await?;
+    let version = health["version"].as_str().unwrap_or_default();
+    anyhow::ensure!(
+        version.ends_with("-wasp"),
+        "{} reports version {version:?}, not Wasp's: bzz-copy copies to Wasp only",
+        to.base_url()
+    );
+    // Immutable batches only (.claude/agent/postage.md), checked before the first chunk.
+    to.immutable_batch(&batch, "the batch (--batch)").await?;
+    let c = Copying {
+        from_probe: from.clone().with_retries(SOURCE_PROBES),
+        from,
+        to_probe: to.clone().with_retries(1),
+        to,
+        batch,
+        copied: Default::default(),
+    };
+    let mut missing = 0;
+    let meta = bzz::root_metadata(&c, reference)
+        .await
+        .with_context(|| format!("reading manifest {reference}"))?;
+    let feed = match Feed::from_metadata(&meta)? {
+        None => {
+            if newest_only {
+                tracing::warn!("--newest-only has no effect on a manifest that names no feed");
+            }
+            missing += copy_site(&c, reference, None).await?;
+            None
+        }
+        Some(feed) => {
+            bzz::manifest_refs(&c, reference).await?;
+            Some(copy_feed(&c, &feed, &mut missing, newest_only).await?)
+        }
+    };
+    Ok(Report {
+        copied: c.copied.load(Ordering::Relaxed),
+        parities_missing: missing,
+        feed,
+    })
+}
+
+/// The manifest under `root` and every file it names; returns the parity chunks missing
+/// on both nodes.
+async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>) -> Result<u64> {
+    let src = WithChunk {
+        inner: c.clone(),
+        extra,
+    };
+    let (_nodes, files) = bzz::manifest_refs(&src, root).await?;
+    let mut parities = Vec::new();
+    for f in files {
+        bzz::walk_file(&src, f, MAX_FILE, &mut |p| {
+            if let Piece::Parity(a) = p {
+                parities.push(a);
+            }
+            Ok(())
+        })
+        .await
+        .with_context(|| format!("copying file {f}"))?;
+    }
+    let mut missing = 0;
+    for p in parities {
+        if c.to_probe
+            .get_chunk_if_any(&p)
+            .await
+            .context(Stop)?
+            .is_some()
+        {
+            continue;
+        }
+        let got = match c.from_probe.get_chunk_if_any(&p).await {
+            Ok(w) => w,
+            Err(e) => return Err(e.context(Stop)),
+        };
+        match got {
+            Some(w) => {
+                check_cac(&w, p).context(Stop)?;
+                c.store(p, w).await?;
+            }
+            None => missing += 1,
+        }
+    }
+    if missing > 0 {
+        tracing::warn!("{missing} parity chunks of {root} are on neither node");
+    }
+    Ok(missing)
+}
+
+/// For a feed: the newest update's content (always), the older releases' content the target
+/// lacks (best effort; not with `newest_only`), then the updates the target lacks, oldest
+/// first.
+async fn copy_feed(
+    c: &Copying,
+    feed: &Feed,
+    missing: &mut u64,
+    newest_only: bool,
+) -> Result<(u64, B256)> {
+    let have = feed.latest(&c.to_probe, None).await?.map(|(i, _)| i);
+    let (newest, wire) = feed
+        .latest(&c.from_probe, have)
+        .await?
+        .with_context(|| match have {
+            Some(i) => {
+                format!("update {i} of the feed, which the target has, is not on the source")
+            }
+            None => "the feed has no update on the source".to_owned(),
+        })?;
+    let w = bzz::wrapped(feed, newest, &wire)?;
+    // The newest update's content, always: a walk of it reads only the target once it is
+    // complete there (on Wasp, some 450 local reads for the webapp), so a run never ends with
+    // the newest update on the target and its content partly missing.
+    let extra = w.chunk.clone().map(|ch| (w.address, Arc::new(ch)));
+    *missing += copy_site(c, w.address, extra).await?;
+    if have == Some(newest) {
+        tracing::info!("feed at update {newest} on both nodes, with its content");
+        return Ok((newest, w.address));
+    }
+    // Every update the target lacks is fetched and checked before any is stored.
+    let mut updates = Vec::new();
+    for i in have.map_or(0, |h| h + 1)..=newest {
+        let wire = if i == newest {
+            wire.clone()
+        } else {
+            match c.from_probe.chunk_if_any(feed.address(i)).await? {
+                Some(w) => w,
+                None => anyhow::bail!("feed update {i} is missing on the source, below {newest}"),
+            }
+        };
+        bzz::FeedUpdate::checked(feed, i, &wire)?;
+        updates.push((i, wire));
+    }
+    // The older releases, all before any update is stored. A chunk the source lacks (a 404,
+    // `read chunk failed`) or content this tool cannot read skips the release with a warning,
+    // and a later run does not try it again. Any other error ([`Stop`]) stops the run before
+    // any update is stored, so that the next run tries again.
+    if newest_only && updates.len() > 1 {
+        tracing::warn!(
+            "--newest-only: the content of feed updates {} to {}, older than the newest, is not copied; once they are stored, a later run does not copy it either",
+            updates[0].0,
+            newest - 1
+        );
+    }
+    for (i, wire) in &updates {
+        if *i == newest || newest_only {
+            continue;
+        }
+        let copied = match bzz::wrapped(feed, *i, wire) {
+            Ok(u) => {
+                let extra = u.chunk.clone().map(|ch| (u.address, Arc::new(ch)));
+                copy_site(c, u.address, extra).await
+            }
+            Err(e) => Err(e),
+        };
+        match copied {
+            Ok(m) => *missing += m,
+            Err(e) if is_stop(&e) => return Err(e.context(format!("copying feed update {i}"))),
+            Err(e) => tracing::warn!("content of feed update {i}, not (fully) copied: {e:#}"),
+        }
+    }
+    // Then the updates, oldest first: only SOC uploads, after every content copy above.
+    for (i, wire) in updates {
+        let got = c.to.upload_soc_wire(&c.batch, &feed.owner, &wire).await?;
+        anyhow::ensure!(
+            got == feed.address(i),
+            "the target stored feed update {i} as {got}"
+        );
+        c.copied.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok((newest, w.address))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn copying(from: &str, to: &str) -> Copying {
+        let bee = |u: &str| Bee::new(u.parse().unwrap()).unwrap().with_retries(1);
+        Copying {
+            from: bee(from),
+            from_probe: bee(from),
+            to: bee(to),
+            to_probe: bee(to),
+            batch: B256::ZERO,
+            copied: Default::default(),
+        }
+    }
+
+    /// A source that cannot be reached, or that answers a chunk with bytes that do not hash
+    /// to its address, is a reason to stop; a chunk that two reachable nodes lack is content
+    /// to skip.
+    #[tokio::test]
+    async fn tells_a_failing_node_from_a_missing_chunk() {
+        // A node that answers 404 for every chunk but one, which it answers wrongly.
+        let bad = B256::repeat_byte(2);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let app = axum::Router::new()
+            .route(
+                &format!("/chunks/{}", alloy::hex::encode(bad)),
+                axum::routing::get(|| async { vec![1u8; 20] }),
+            )
+            .route(
+                &format!("/chunks/{}", alloy::hex::encode(B256::repeat_byte(3))),
+                axum::routing::get(|| async {
+                    (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        r#"{"code":500,"message":"internal error"}"#,
+                    )
+                }),
+            )
+            .fallback(|| async { (axum::http::StatusCode::NOT_FOUND, "{}") });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // A target that holds nothing.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let empty = format!("http://{}/", listener.local_addr().unwrap());
+        let app =
+            axum::Router::new().fallback(|| async { (axum::http::StatusCode::NOT_FOUND, "{}") });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        // Port 1: nothing listens there, so the connection is refused.
+        let dead = "http://127.0.0.1:1/";
+        let e = copying(dead, &empty)
+            .chunk(B256::repeat_byte(1))
+            .await
+            .unwrap_err();
+        assert!(is_stop(&e) && !bzz::is_missing(&e), "{e:#}");
+        let e = copying(&url, &empty).chunk(bad).await.unwrap_err();
+        assert!(is_stop(&e) && !bzz::is_missing(&e), "{e:#}");
+        // A status other than a miss, from a node that answers.
+        let e = copying(&url, &empty)
+            .chunk(B256::repeat_byte(3))
+            .await
+            .unwrap_err();
+        assert!(is_stop(&e) && !bzz::is_missing(&e), "{e:#}");
+        let e = copying(&url, &empty)
+            .chunk(B256::repeat_byte(1))
+            .await
+            .unwrap_err();
+        assert!(bzz::is_missing(&e) && !is_stop(&e), "{e:#}");
+    }
+}
