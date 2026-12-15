@@ -274,7 +274,8 @@ as the companion is, with the kind-44 records of parts 2 and 3.
 
 **The flat cut** (`bucket_bits` 0, bee-factory's chain): one companion for the whole state,
 split, when full, along the account key from its first nibble; section 7 in one chunk, as
-section 0. The end-to-end test covers storage there.
+section 0. No test covers storage there yet: the end-to-end test reads accounts only, and
+`state1-storage-stage` stages the mainnet cut only.
 
 Merges follow the account rules: the latest value wins per slot and per child reference,
 a complete form replaces what came before, and a large contract's sections merge as account
