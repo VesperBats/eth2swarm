@@ -53,6 +53,14 @@ test('routes', () => {
   // And every other piece of link text: a long block argument is cut too.
   const arg = parseRoute(`#/block/${'9x'.repeat(500)}`).error;
   assert.equal([...arg].length, 'not a block number: '.length + 80, arg);
+  for (const [route, prefix] of [
+    ['#/tx/', 'not a transaction hash: '],
+    ['#/address/', 'not an address: '],
+    ['#/a/b/c/', 'unknown route: #'],
+  ]) {
+    const e = parseRoute(`${route}${'\u202e'}${'z'.repeat(500)}`).error;
+    assert.ok(!e.includes('\u202e') && [...e].length <= prefix.length + 80, e);
+  }
   assert.equal(parseAnchor(`5:${H}:x`), null);
 });
 

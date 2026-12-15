@@ -1430,7 +1430,7 @@ pub(crate) async fn refuse_published(
 ) -> Result<()> {
     let address = soc::soc_address(&origin, &owner);
     let found = bee.get_chunk_if_any(&address).await.with_context(|| {
-        format!("looking for an origin of {index} of owner {owner} before a new index")
+        format!("looking for a published origin of owner {owner} before starting {index}")
     })?;
     match found {
         Some(raw) => {

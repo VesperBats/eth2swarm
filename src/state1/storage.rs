@@ -989,8 +989,8 @@ mod tests {
         std::process::abort();
     }
 
-    /// What the crash child prints once its commits are all made.
-    const CRASH_MARK: &str = "e2s storage crash child: committed block 11";
+    /// What the crash child prints right before its kill (after its commits, or its open).
+    const CRASH_MARK: &str = "e2s storage crash child: about to be killed";
 
     /// Runs `crash_child` and reopens its database.
     fn crash(name: &str, quick: bool) -> (Tmp, Store) {
@@ -1001,8 +1001,9 @@ mod tests {
         (t, store)
     }
 
-    /// Runs `crash_child` on `path`: its commits, or (`open_only`) its open alone.
-    fn crash_at(path: &Path, quick: bool, open_only: bool) {
+    /// Runs `crash_child` on `path`: its commits, or (`open_only`) its open alone. Returns
+    /// the child's stderr.
+    fn crash_at(path: &Path, quick: bool, open_only: bool) -> String {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child
             .args([
@@ -1025,6 +1026,7 @@ mod tests {
             "the child did not reach its crash: {}\n{err}",
             String::from_utf8_lossy(&out.stdout)
         );
+        err.into_owned()
     }
 
     #[test]
@@ -1036,13 +1038,19 @@ mod tests {
     }
 
     /// What state1-storage-stage's quick-repair open rests on: a full repair at an open with
-    /// quick repair, then a kill with no commit of its own, leaves the next open quick.
+    /// quick repair, then a kill with no block committed, leaves the next open quick. The
+    /// open's own commit (its tables, with quick repair set) is what saves the allocator
+    /// state.
     #[test]
     fn an_open_with_quick_repair_alone_saves_the_allocator_state() {
         let t = tmp("crash-open-only");
         let path = t.0.join("s.redb");
         crash_at(&path, false, false);
-        crash_at(&path, true, true);
+        let err = crash_at(&path, true, true);
+        assert!(
+            err.contains("storage database: a full repair"),
+            "the open-only child ran no full repair: {err}"
+        );
         let store = Store::open_with(&path, 1 << 24, true).unwrap();
         assert!(!store.repaired(), "a full repair ran again");
         assert_eq!(store.block().unwrap(), Some(10));

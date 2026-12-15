@@ -15,7 +15,8 @@ node -e "require(require.resolve(process.env.BEE_JS || '@ethersphere/bee-js', {p
 cd "$HERE"
 # A release is traceable to its commit: no uncommitted change to tracked files, and no
 # untracked file where the build reads (build.sh copies every module it finds; cargo
-# compiles what a module names).
+# compiles what a module names). Not covered: ignored files, a .cargo/config.toml above this
+# checkout or in ~/.cargo, and RUSTFLAGS or the like in the environment.
 git diff --quiet HEAD || { echo "uncommitted changes in $HERE: commit first" >&2; exit 1; }
 untracked=$(git status --porcelain --untracked-files=normal -- explorer crates Cargo.toml Cargo.lock .cargo 'rust-toolchain*')
 [ -z "$untracked" ] ||
