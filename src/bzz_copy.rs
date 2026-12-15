@@ -267,7 +267,21 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
     Ok(missing)
 }
 
-/// For a feed: the newest update's content (always), the older releases' content the target
+/// Stores feed update `i` on the target (counted in `copied`); a refusal is a [`Stop`].
+async fn store_update(c: &Copying, feed: &Feed, i: u64, wire: &[u8]) -> Result<()> {
+    let got =
+        c.to.upload_soc_wire(&c.batch, &feed.owner, wire)
+            .await
+            .context(Stop)?;
+    if got != feed.address(i) {
+        return Err(anyhow::anyhow!("the target stored feed update {i} as {got}").context(Stop));
+    }
+    c.copied.fetch_add(1, Ordering::Relaxed);
+    Ok(())
+}
+
+/// For a feed: the newest update the target holds, stored again when damaged there (counted in
+/// `copied`); the newest update's content (always), the older releases' content the target
 /// lacks (one with a chunk on neither node skipped; not with `newest_only`), then the updates the target lacks, oldest
 /// first.
 async fn copy_feed(
@@ -294,19 +308,28 @@ async fn copy_feed(
     // the newest update on the target and its content partly missing.
     let extra = w.chunk.clone().map(|ch| (w.address, Arc::new(ch)));
     *missing += copy_site(c, w.address, extra).await?;
+    // The newest update the target holds, as it holds it: one damaged on its disk (no longer
+    // the owner's) is stored again from the source; a SOC upload replaces the record. One the
+    // owner signed differently from the source's is valid, and kept.
+    if let Some((h, held)) = &held
+        && bzz::FeedUpdate::checked(feed, *h, held).is_err()
+    {
+        let good = if *h == newest {
+            wire.clone()
+        } else {
+            c.from_probe
+                .chunk_if_any(feed.address(*h))
+                .await
+                .context(Stop)?
+                .with_context(|| {
+                    format!("feed update {h} is damaged on the target and not on the source")
+                })?
+        };
+        bzz::FeedUpdate::checked(feed, *h, &good).context(Stop)?;
+        tracing::warn!("feed update {h} is damaged on the target: stored again");
+        store_update(c, feed, *h, &good).await?;
+    }
     if have == Some(newest) {
-        // The newest update as Wasp holds it is what every read of the feed manifest starts
-        // from: one damaged on its disk is stored again from the source (a SOC upload
-        // replaces the record).
-        if held.as_ref().is_some_and(|(_, held)| *held != wire) {
-            tracing::warn!("feed update {newest} is damaged on the target: stored again");
-            let got = c.to.upload_soc_wire(&c.batch, &feed.owner, &wire).await?;
-            anyhow::ensure!(
-                got == feed.address(newest),
-                "the target stored feed update {newest} as {got}"
-            );
-            c.copied.fetch_add(1, Ordering::Relaxed);
-        }
         tracing::info!("feed at update {newest} on both nodes, with its content");
         return Ok((newest, w.address));
     }
@@ -369,12 +392,7 @@ async fn copy_feed(
     }
     // Then the updates, oldest first: only SOC uploads, after every content copy above.
     for (i, wire) in updates {
-        let got = c.to.upload_soc_wire(&c.batch, &feed.owner, &wire).await?;
-        anyhow::ensure!(
-            got == feed.address(i),
-            "the target stored feed update {i} as {got}"
-        );
-        c.copied.fetch_add(1, Ordering::Relaxed);
+        store_update(c, feed, i, &wire).await?;
     }
     Ok((newest, w.address))
 }

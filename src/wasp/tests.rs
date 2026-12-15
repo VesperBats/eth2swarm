@@ -1456,7 +1456,7 @@ async fn bzz_copy_stores_a_newest_feed_update_damaged_on_the_target_again() {
             .0,
         404
     );
-    let r = crate::bzz_copy::run(from, to.clone(), batch, manifest, false)
+    let r = crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest, false)
         .await
         .unwrap();
     assert_eq!(r.copied, 1);
@@ -1466,4 +1466,18 @@ async fn bzz_copy_stores_a_newest_feed_update_damaged_on_the_target_again() {
             .2,
         b"site"
     );
+    // An update the owner signed differently (another timestamp) is valid: kept.
+    let mut payload = 1_800_000_000u64.to_be_bytes().to_vec();
+    payload.extend_from_slice(site.as_slice());
+    let other = soc::sign(&signer, feed.identifier(0), payload)
+        .unwrap()
+        .wire();
+    app.store
+        .put::<std::io::Error>(&a, 0, &other, || Ok(true), || {})
+        .unwrap();
+    let r = crate::bzz_copy::run(from, to.clone(), batch, manifest, false)
+        .await
+        .unwrap();
+    assert_eq!(r.copied, 0);
+    assert_eq!(to.get_chunk_if_any(&a).await.unwrap().unwrap(), other);
 }
