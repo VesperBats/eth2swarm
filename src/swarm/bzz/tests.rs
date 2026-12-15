@@ -240,9 +240,10 @@ fn refuses_what_is_not_a_mantaray_02_node() {
     assert!(parse_node(&n).is_err());
 }
 
-/// An erasure-coded file as Bee 2.8.3 builds one at redundancy level 1: 119 data children
-/// per intermediate chunk, parity references after them, `0x80 | level` in the top byte of
-/// every intermediate chunk's span.
+/// An erasure-coded file laid out as Bee 2.8.3 lays one out at redundancy level 1: 119 data
+/// children per intermediate chunk, parity references after them, `0x80 | level` in the top
+/// byte of every intermediate chunk's span. The parity count is simplified to 3 (Bee's table
+/// gives 2 to 9 by the number of data children); the reader never relies on it.
 fn coded_file(mem: &Mem, data: &[u8]) -> (B256, Vec<B256>) {
     const LEVEL: u64 = 0x81 << 56;
     let mut parities = Vec::new();
@@ -360,6 +361,9 @@ fn the_erasure_coded_layout_is_bees() {
     assert_eq!(cap, 119 * 4096);
     let data = span.div_ceil(cap) as usize;
     assert_eq!((data, payload.len() / 32 - data), (3, 3));
+    // The parities follow the data references, and none of them is one.
+    let refs: Vec<&[u8]> = payload.chunks(32).collect();
+    assert!(refs[data..].iter().all(|p| !refs[..data].contains(p)));
     let last = B256::from_slice(&payload[32 * (data - 1)..32 * data]);
     assert_eq!(
         last,
@@ -371,4 +375,7 @@ fn the_erasure_coded_layout_is_bees() {
     assert_eq!((level, span), (1, 1_124_955 - 2 * cap));
     let data = span.div_ceil(child_cap(span, branches)) as usize;
     assert_eq!((data, payload.len() / 32 - data), (37, 6));
+    // The parities follow the data references, and none of them is one.
+    let refs: Vec<&[u8]> = payload.chunks(32).collect();
+    assert!(refs[data..].iter().all(|p| !refs[..data].contains(p)));
 }
