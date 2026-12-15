@@ -133,38 +133,41 @@ export class Chain {
     };
     const now = this.now();
     const ask = [...cands.filter((c) => now >= c.skipUntil), ...cands.filter((c) => now < c.skipUntil)];
-    let first = null;
-    let pastBase = false;
+    // The errors by source, to throw the most complete one's.
+    const errors = new Map();
+    // A more complete source failed on this address past its base, otherwise than missing it.
+    let unsure = false;
     for (const c of ask) {
       let r;
       try {
         r = await read(c);
       } catch (e) {
         if (gen !== this.state1Gen) return again();
-        first ??= e;
-        if (e?.atBase) {
-          if (e.name === 'NoParts') c.dead = true;
-          else c.skipUntil = this.now() + (['Missing', 'VerifyError'].includes(e.name) ? STATE1_RECHECK : 60);
-        } else pastBase = true;
+        errors.set(c, e);
+        if (e?.name === 'NoParts') c.dead = true;
+        else if (e?.atBase) c.skipUntil = this.now() + (['Missing', 'VerifyError'].includes(e.name) ? STATE1_RECHECK : 60);
+        else if (e?.name !== 'Missing') unsure = true;
         continue;
       }
       if (gen !== this.state1Gen) return again();
-      // A part's `outside` says nothing of an address a more complete source failed on.
-      if (pastBase && r?.outside) break;
+      // A part's `outside` says nothing of an address a more complete source failed on (a
+      // record that did not verify, the network); a record it lacks leaves it to the part.
+      if (unsure && r?.outside) break;
       return r;
     }
     if (this.disposed) throw replaced();
-    throw first ?? Object.assign(new Error('no state1 source this node holds'), { name: 'Missing' });
+    const most = (this.state1Cands ?? []).find((c) => errors.has(c));
+    throw (most && errors.get(most)) ?? Object.assign(new Error('no state1 source this node holds'), { name: 'Missing' });
   }
 
-  // Opens a state1 reader's base, or its origin when that is all the read needs: an error is
-  // the source's, marked `atBase` (`#fromState1`).
-  async #openBase(state, origin = false) {
+  // Opens a state1 reader's base (origin, head and crown): an error is the source's, marked
+  // `atBase` (`#fromState1`).
+  async #openBase(state) {
     try {
-      return origin && state.origin ? await state.origin() : await state.base();
+      return await state.base();
     } catch (e) {
-      if (e && typeof e === 'object') e.atBase = true;
-      throw e;
+      // A new error, not a mark on the reader's: that one is shared by every read of the open.
+      throw Object.assign(new Error(e?.message ?? String(e), { cause: e }), { name: e?.name ?? 'Error', atBase: true, over: e?.over });
     }
   }
 
@@ -950,9 +953,9 @@ export class Chain {
   }
 
   async #baseBalance(state, address) {
-    // The origin record names the block at once (state1.mjs, `origin()`): its header is read
-    // while the rest of the base opens. The header goes in as the reader returned it.
-    const base = await this.#openBase(state, true);
+    // The whole base, opened before the account: a base this node lacks is the source's
+    // failure (`atBase`), whatever part of it is missing.
+    const base = await this.#openBase(state);
     if (!state.covers(address)) return { block: base.block, blockHash: base.blockHash, outside: true };
     const header = await this.#header(base.block);
     const r = await state.account(address, header);

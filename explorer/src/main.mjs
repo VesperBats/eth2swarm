@@ -1267,7 +1267,7 @@ function balanceLine(address) {
     el.className = '';
     if (!b) return el.remove();
     const at = ['as of block ', blockLink(b.block)];
-    if (b.outside) el.append('Balance: not in the state data this node serves, which holds one sixteenth of the accounts (', ...at, ').');
+    if (b.outside) el.append('Balance: not in the state data read for this address, a part that holds one sixteenth of the accounts (', ...at, ').');
     else if (!b.account) el.append('No account: the state proves this address empty ', ...at, b.head ? ' (not final yet)' : '', ', verified.');
     else el.append('Balance: ', h('strong', {}, eth(b.account.balance)), `, nonce ${count(b.account.nonce)}`, b.account.contract ? ', a contract' : '', ', ', ...at, b.head ? ' (not final yet)' : '', ', verified.');
   })();
