@@ -732,7 +732,7 @@ test('the bee-factory test config parses, and a build embeds it', async () => {
     // old unversioned paths, and the version follows the contents.
     const [, version] = page.match(/src="\.\/v\/([0-9a-f]{16})\/src\/main\.mjs"/);
     assert.ok(page.includes(`href="./v/${version}/style.css"`));
-    for (const f of ['src/main.mjs', 'src/worker.mjs', 'wasm/lc1.mjs', 'wasm/ethswarm_wasm.wasm', 'style.css']) {
+    for (const f of ['src/main.mjs', 'src/worker.mjs', 'wasm/lc1.mjs', 'wasm/ethswarm_wasm.wasm', 'style.css', 'fonts/geist.woff2', 'fonts/geist-OFL.txt']) {
       assert.ok(existsSync(`${out}/site/v/${version}/${f}`), f);
     }
     assert.ok(!existsSync(`${out}/site/style.css`));
