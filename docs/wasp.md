@@ -103,8 +103,9 @@ its files (up to 256 MiB each; a larger one fails the copy) and their parities (
 source has). For a feed manifest it copies every update Wasp lacks: first the newest
 update's content (walked again on every run, so a run that stopped is completed by the next),
 then the older releases' content, best effort (a release the source has lost, a chunk it could
-not retrieve, content this tool cannot read: a warning, and that release is not tried again by
-a later run), and only then the updates themselves, oldest first. Wasp thus resolves the feed
+not retrieve this time, content this tool cannot read: a warning, and that release is not tried
+again by a later run; a node failing, or Wasp refusing a chunk, stops the run before any update
+is stored, for the next run to try again), and only then the updates themselves, oldest first. Wasp thus resolves the feed
 to the new newest release only once that is complete; while the updates are stored (some
 uploads), its newest may for a moment be an older release whose content was skipped. `--batch` must be an immutable batch on
 Wasp.

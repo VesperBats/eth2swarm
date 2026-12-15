@@ -40,23 +40,56 @@ struct Copying {
     copied: Arc<AtomicU64>,
 }
 
+/// Marks an error that is no fault of the content: a node that could not be reached, or the
+/// target refusing a chunk. A run stops on it, so that the next tries again.
+#[derive(Debug)]
+struct Stop;
+
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a node failed")
+    }
+}
+
+fn is_stop(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Stop>().is_some()
+}
+
+impl Copying {
+    /// Stores a checked chunk on the target.
+    async fn store(&self, address: B256, wire: Vec<u8>) -> Result<()> {
+        let got = self
+            .to
+            .upload_chunk(&self.batch, wire)
+            .await
+            .context(Stop)?;
+        anyhow::ensure!(got == address, "the target stored chunk {address} as {got}");
+        self.copied.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
 impl ChunkSource for Copying {
     async fn chunk(&self, address: B256) -> Result<Vec<u8>> {
-        if let Some(w) = self.to_probe.get_chunk_if_any(&address).await? {
+        if let Some(w) = self
+            .to_probe
+            .get_chunk_if_any(&address)
+            .await
+            .context(Stop)?
+        {
             return Ok(w);
         }
         let w = self
             .from
             .get_chunk_if_any(&address)
-            .await?
+            .await
+            .context(Stop)?
             .ok_or(bzz::Missing(address))
             .context("on neither node")?;
         // The walks check every chunk against its address before using it; checked here
         // too, since a chunk is stored before its walk sees it.
         check_cac(&w, address)?;
-        let got = self.to.upload_chunk(&self.batch, w.clone()).await?;
-        anyhow::ensure!(got == address, "the target stored chunk {address} as {got}");
-        self.copied.fetch_add(1, Ordering::Relaxed);
+        self.store(address, w.clone()).await?;
         Ok(w)
     }
 }
@@ -144,15 +177,18 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
     }
     let mut missing = 0;
     for p in parities {
-        if c.to_probe.get_chunk_if_any(&p).await?.is_some() {
+        if c.to_probe
+            .get_chunk_if_any(&p)
+            .await
+            .context(Stop)?
+            .is_some()
+        {
             continue;
         }
-        match c.from_probe.get_chunk_if_any(&p).await? {
+        match c.from_probe.get_chunk_if_any(&p).await.context(Stop)? {
             Some(w) => {
                 check_cac(&w, p)?;
-                let got = c.to.upload_chunk(&c.batch, w).await?;
-                anyhow::ensure!(got == p, "the target stored parity chunk {p} as {got}");
-                c.copied.fetch_add(1, Ordering::Relaxed);
+                c.store(p, w).await?;
             }
             None => missing += 1,
         }
@@ -163,7 +199,8 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
     Ok(missing)
 }
 
-/// The feed's newest update's content, then every update up to it the target lacks.
+/// For a feed: the newest update's content (always), the older releases' content the target
+/// lacks (best effort), then the updates the target lacks, oldest first.
 async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, B256)> {
     let have = feed.latest(&c.to_probe, None).await?.map(|(i, _)| i);
     let (newest, wire) = feed
@@ -199,10 +236,11 @@ async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, 
         bzz::FeedUpdate::checked(feed, i, &wire)?;
         updates.push((i, wire));
     }
-    // The older releases, best effort: their content first, all of it, so that a failure
-    // there (content the source has lost, a chunk it could not retrieve this time, content
-    // this tool cannot read, the target refusing) stops nothing. Only the newest release
-    // must be complete, and it is. A release skipped here is not tried again by a later run.
+    // The older releases, best effort, all before any update is stored. A fault of the
+    // content (a chunk the source has lost, or could not retrieve this time; content this
+    // tool cannot read) skips the release with a warning, and a later run does not try it
+    // again. A node failing (unreachable, the target refusing a chunk) stops the run before
+    // any update is stored, so that the next run tries again.
     for (i, wire) in &updates {
         if *i == newest {
             continue;
@@ -216,6 +254,7 @@ async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, 
         };
         match copied {
             Ok(m) => *missing += m,
+            Err(e) if is_stop(&e) => return Err(e.context(format!("copying feed update {i}"))),
             Err(e) => tracing::warn!("content of feed update {i}, not (fully) copied: {e:#}"),
         }
     }
@@ -229,4 +268,31 @@ async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, 
         c.copied.fetch_add(1, Ordering::Relaxed);
     }
     Ok((newest, w.address))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A node that cannot be reached is a reason to stop, not content to skip; a chunk on
+    /// neither node is content to skip.
+    #[tokio::test]
+    async fn tells_a_failing_node_from_a_missing_chunk() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead: reqwest::Url = format!("http://{}/", closed.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        drop(closed);
+        let dead = Bee::new(dead).unwrap().with_retries(1);
+        let c = Copying {
+            from: dead.clone(),
+            from_probe: dead.clone(),
+            to: dead.clone(),
+            to_probe: dead,
+            batch: B256::ZERO,
+            copied: Default::default(),
+        };
+        let e = c.chunk(B256::repeat_byte(1)).await.unwrap_err();
+        assert!(is_stop(&e) && !bzz::is_missing(&e), "{e:#}");
+    }
 }
