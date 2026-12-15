@@ -105,17 +105,17 @@ content (walked again on every run, so a run that stopped is completed by the ne
 older releases' content, then the updates themselves, oldest first, after all content. Wasp
 thus resolves the feed to the new newest release only once that is complete.
 
-An older release whose root chunk is on neither node is gone (an expired batch takes all its
-chunks): it is skipped, listed at the end of the run, and its update stored. So is content this
-tool cannot read. Anything else stops the run before any update is stored, for the next run to
-try again: a chunk missing below a root that is there (Bee answers a chunk it failed to retrieve
-as missing), a node that does not answer, another status, a chunk that does not hash to its
+An older release with a chunk on neither node (lost with an expired batch, or one Bee failed to
+retrieve this time: Bee answers both alike) is skipped, as is content this tool cannot read: a
+warning, the release listed at the end of the run, its update stored, and no later run tries it
+again (issue 173). Anything else stops the run before any update is stored, for the next run to
+try again: a node that does not answer, another status, a chunk that does not hash to its
 address, Wasp refusing or misstoring a chunk. An error that lasts keeps stopping it and shows in
 every run's log; `--newest-only` then copies the newest release's content only (and every
 update), which gets the feed past it (not past an older update the source cannot give); the
 releases it skips are not copied by a later run either. `--batch` must be an immutable batch on
-Wasp. A chunk Wasp holds but that no longer hashes to its address (damaged on its disk) is read
-from the source again and stored over it.
+Wasp. A chunk Wasp holds but that no longer hashes to its address, or whose span and payload
+disagree (damaged on its disk), is read from the source again and stored over it.
 
 Every chunk is read from Wasp when Wasp has it. Bee answers a chunk it lacks after some 2 s, with
 a `500` it also gives for one it failed to retrieve. A feed update or a parity is asked three

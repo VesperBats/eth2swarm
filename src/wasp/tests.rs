@@ -1202,7 +1202,7 @@ async fn bzz_copy_copies_a_chunk_damaged_on_the_target_again() {
 }
 
 #[tokio::test]
-async fn bzz_copy_stops_on_a_chunk_missing_below_an_older_release_and_skips_one_gone() {
+async fn bzz_copy_skips_and_lists_older_releases_with_a_chunk_on_neither_node() {
     use crate::swarm::bzz::{Feed, tests as t};
     let (d1, d2) = (tempdir(), tempdir());
     let (from, _) = start(options(d1.to_path_buf())).await;
@@ -1215,8 +1215,8 @@ async fn bzz_copy_stops_on_a_chunk_missing_below_an_older_release_and_skips_one_
     };
     let mem = t::Mem::default();
     let manifest = t::feed_manifest(&mem, &feed);
-    // Release 0 is there but lacks its index file (as when Bee fails to retrieve a chunk);
-    // release 1 is gone entirely; release 2 is whole.
+    // Release 0 lacks its index file on the source; release 1 is gone entirely; release 2 is
+    // whole.
     let partial = t::site(&mem, [0; 32], b"partial");
     let html = mem.file(b"partial");
     let good = t::site(&mem, [0; 32], b"good");
@@ -1226,32 +1226,22 @@ async fn bzz_copy_stops_on_a_chunk_missing_below_an_older_release_and_skips_one_
     }
     mem.0.lock().unwrap().remove(&html);
     upload_all(&from, &mem, signer.address()).await;
-    let e = crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest, false)
-        .await
-        .unwrap_err();
-    assert!(format!("{e:#}").contains("copying feed update 0"), "{e:#}");
-    assert!(
-        to.get_chunk_if_any(&feed.address(0))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    // Once the source has it again, the next run completes, skipping the release that is gone.
-    let leaf = chunk_wire(7, b"partial");
-    assert_eq!(
-        from.upload_chunk(&from.usable_batch().await.unwrap(), leaf)
-            .await
-            .unwrap(),
-        html
-    );
     let r = crate::bzz_copy::run(from, to.clone(), batch, manifest, false)
         .await
         .unwrap();
-    assert_eq!((r.feed, r.releases_gone), (Some((2, good)), vec![1]));
+    assert_eq!((r.feed, r.releases_skipped), (Some((2, good)), vec![0, 1]));
+    for i in 0..3 {
+        assert!(
+            to.get_chunk_if_any(&feed.address(i))
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
     assert_eq!(
-        bzz_get(&to, &format!("bzz/{}/", hex::encode(partial)))
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(manifest)))
             .await
             .2,
-        b"partial"
+        b"good"
     );
 }

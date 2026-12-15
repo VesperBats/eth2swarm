@@ -6,7 +6,7 @@
 //! Chunks the target holds are read from it, so a run after a complete one reads the source
 //! only for what is new: with a feed, the update after the newest the target has. For a feed,
 //! the newest release's content is copied first (and walked again on every run), then the
-//! older releases the target lacks (one gone from both nodes skipped; not with `--newest-only`), then their
+//! older releases the target lacks (one with a chunk on neither node skipped; not with `--newest-only`), then their
 //! updates, oldest first: the target
 //! resolves the feed to its new newest release only once that is complete. Every run is a
 //! resume.
@@ -87,7 +87,7 @@ impl ChunkSource for Copying {
         {
             // Wasp does not check what it reads back: a chunk damaged on its disk is copied
             // again (Wasp replaces stored bytes that no longer hash to their address).
-            if check_cac(&w, address).is_ok() {
+            if check_cac(&w, address).is_ok() && crate::wasp::plain_well_formed(&w) != Some(false) {
                 return Ok(w);
             }
             tracing::warn!("chunk {address} is damaged on the target: copying it again");
@@ -124,9 +124,9 @@ fn check_cac(wire: &[u8], address: B256) -> Result<()> {
 pub struct Report {
     pub copied: u64,
     pub parities_missing: u64,
-    /// Older feed updates whose content is gone from both nodes (their root chunk): stored
-    /// without it.
-    pub releases_gone: Vec<u64>,
+    /// Older feed updates whose content was not (fully) copied: a chunk on neither node, or
+    /// content this tool cannot read. Their updates are stored; a later run does not retry.
+    pub releases_skipped: Vec<u64>,
     pub feed: Option<(u64, B256)>,
 }
 
@@ -159,7 +159,7 @@ pub async fn run(
         copied: Default::default(),
     };
     let mut missing = 0;
-    let mut gone = Vec::new();
+    let mut skipped = Vec::new();
     let meta = bzz::root_metadata(&c, reference)
         .await
         .with_context(|| format!("reading manifest {reference}"))?;
@@ -173,13 +173,13 @@ pub async fn run(
         }
         Some(feed) => {
             bzz::manifest_refs(&c, reference).await?;
-            Some(copy_feed(&c, &feed, &mut missing, &mut gone, newest_only).await?)
+            Some(copy_feed(&c, &feed, &mut missing, &mut skipped, newest_only).await?)
         }
     };
     Ok(Report {
         copied: c.copied.load(Ordering::Relaxed),
         parities_missing: missing,
-        releases_gone: gone,
+        releases_skipped: skipped,
         feed,
     })
 }
@@ -230,13 +230,13 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
 }
 
 /// For a feed: the newest update's content (always), the older releases' content the target
-/// lacks (one gone from both nodes skipped; not with `newest_only`), then the updates the target lacks, oldest
+/// lacks (one with a chunk on neither node skipped; not with `newest_only`), then the updates the target lacks, oldest
 /// first.
 async fn copy_feed(
     c: &Copying,
     feed: &Feed,
     missing: &mut u64,
-    gone: &mut Vec<u64>,
+    skipped: &mut Vec<u64>,
     newest_only: bool,
 ) -> Result<(u64, B256)> {
     let have = feed.latest(&c.to_probe, None).await?.map(|(i, _)| i);
@@ -273,12 +273,12 @@ async fn copy_feed(
         bzz::FeedUpdate::checked(feed, i, &wire)?;
         updates.push((i, wire));
     }
-    // The older releases, all before any update is stored. A release whose root chunk is on
-    // neither node is gone (an expired batch takes every chunk with it): skipped, reported,
-    // and its update stored. Content this tool cannot read is skipped too. Anything else, a
-    // chunk below a root that is there missing included (Bee answers a chunk it failed to
-    // retrieve as missing), stops the run before any update is stored, so that the next run
-    // tries again.
+    // The older releases, all before any update is stored. A release with a chunk on neither
+    // node (lost with an expired batch, or one Bee failed to retrieve this time: the two look
+    // alike) or content this tool cannot read is skipped, warned about and listed in the
+    // report; its update is stored, and a later run does not try it again. Anything else (a
+    // node not answering, another status, a bad hash, Wasp refusing a chunk) stops the run
+    // before any update is stored, so that the next run tries again.
     if newest_only && updates.len() > 1 {
         tracing::warn!(
             "--newest-only: the content of feed updates {} to {}, older than the newest, is not copied; once they are stored, a later run does not copy it either",
@@ -294,35 +294,18 @@ async fn copy_feed(
             Ok(u) => u,
             Err(e) => {
                 tracing::warn!("content of feed update {i}, not copied: {e:#}");
+                skipped.push(*i);
                 continue;
             }
         };
-        if u.chunk.is_none()
-            && c.to_probe
-                .get_chunk_if_any(&u.address)
-                .await
-                .context(Stop)?
-                .is_none()
-            && c.from_probe
-                .get_chunk_if_any(&u.address)
-                .await
-                .context(Stop)?
-                .is_none()
-        {
-            tracing::warn!(
-                "content of feed update {i} ({}) is gone: not copied",
-                u.address
-            );
-            gone.push(*i);
-            continue;
-        }
         let extra = u.chunk.clone().map(|ch| (u.address, Arc::new(ch)));
         match copy_site(c, u.address, extra).await {
             Ok(m) => *missing += m,
-            Err(e) if is_stop(&e) || bzz::is_missing(&e) => {
-                return Err(e.context(format!("copying feed update {i}")));
+            Err(e) if is_stop(&e) => return Err(e.context(format!("copying feed update {i}"))),
+            Err(e) => {
+                tracing::warn!("content of feed update {i}, not (fully) copied: {e:#}");
+                skipped.push(*i);
             }
-            Err(e) => tracing::warn!("content of feed update {i}, not (fully) copied: {e:#}"),
         }
     }
     // Then the updates, oldest first: only SOC uploads, after every content copy above.

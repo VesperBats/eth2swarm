@@ -1040,8 +1040,8 @@ enum Command {
     /// Copy a website from another node to --bee, chunk by chunk, so that --bee serves it
     /// under the same reference (`/bzz/<reference>/`): a Mantaray manifest and its files
     /// (with their erasure-coding parities, where the source has them), or a feed manifest
-    /// and every update of its feed, after their content (an older release gone from both
-    /// nodes is skipped and listed; with --newest-only, every older release). Chunks --bee has are not read from the source again:
+    /// and every update of its feed, after their content (an older release with a chunk on
+    /// neither node is skipped and listed; with --newest-only, every older release). Chunks --bee has are not read from the source again:
     /// run it again to resume, or to pick up a new feed update.
     /// --bee must be Wasp (docs/wasp.md, "Websites"), and --batch an immutable batch there.
     BzzCopy {
@@ -2170,10 +2170,10 @@ async fn main() -> Result<()> {
                 ),
                 None => println!("copied {} chunks", r.copied),
             }
-            if !r.releases_gone.is_empty() {
+            if !r.releases_skipped.is_empty() {
                 println!(
-                    "the content of feed updates {:?} is gone from both nodes: not copied",
-                    r.releases_gone
+                    "the content of feed updates {:?} was not (fully) copied (see the warnings); a later run does not retry it",
+                    r.releases_skipped
                 );
             }
             if r.parities_missing > 0 {
