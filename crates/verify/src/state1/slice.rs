@@ -576,20 +576,22 @@ mod tests {
     /// the chunk that does not fit continues in parts.
     #[test]
     fn a_dense_spot_costs_parts_not_chunks() {
+        const HEAVY_M: u32 = 8224;
         let groups = [(0u32, 2100usize), (1, 2100)];
         let m = choose_m(&groups, 23);
         assert_eq!(m, 8);
         assert!(!fits(&groups, m, 23));
-        // More than a chunk's parts can hold in one spot: past 4·lo the search goes on until
-        // every chunk fits its parts, far short of 2^23.
         // The step lands on 4·lo: here 300, where the pair's chunk fits two parts.
         let mut landing = vec![(0u32, 2100usize), (1, 2100)];
         landing.extend((1..=300u32).map(|i| (i * 20_000, 1000)));
         let lo = (4200 + 300_000usize).div_ceil(4091) as u32;
         assert_eq!(choose_m(&landing, 23), 4 * lo);
-        let heavy: Vec<(u32, usize)> = (0..300u32).map(|g| (g, 4000)).collect();
+        // 1,100 groups in one spot that cannot share a part, more than a chunk's 1,023 parts:
+        // past 4·lo the search goes on until every chunk fits its parts, about
+        // 2^23 / 1,023 chunks. These numbers pin the steps past 4·lo.
+        let heavy: Vec<(u32, usize)> = (0..1100u32).map(|g| (g, 4000)).collect();
         let m = choose_m(&heavy, 23);
         assert!(fits_in_parts(&heavy, m, 23));
-        assert!(m > 4 * 294 && m < 1 << 16, "{m}");
+        assert_eq!(m, HEAVY_M);
     }
 }

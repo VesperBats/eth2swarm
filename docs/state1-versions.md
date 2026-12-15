@@ -66,7 +66,9 @@ below, this section holds:
   design named were blocks1's already (`HeaderRecord` and `TipRecord` with codecs), 31 is
   lc1's postage record, 32 and 33 are logs1's, and 34 is reserved by lc1's fill record
   (PR 139, not merged yet: whichever of the two merges second checks the numbering again). The record
-  below the cut of a slice is a kind of its own, 37. `ReadyRecord` keeps 30.
+  below the cut of a slice is a kind of its own, 37. `ReadyRecord` keeps 30. Part 0 of a
+  chunk in parts is `SliceMoreRecord`, kind 47 (*Chunk parts*; 38 to 45 are storage's, 46
+  lc1's batch list).
 - **Slices are aligned to absolute block numbers** (as state-on-swarm.md has it), not to
   `S`: a level-`k` slice holds the `2^k` blocks that end at a multiple of `2^k`. The cover
   of `(S, N]` is any tiling of it by such slices, newest first, the oldest starting at
@@ -85,7 +87,7 @@ below, this section holds:
   flat cut), the parent's `4(t − 1)`-bit position in section `t`. Every chunk of `m` is
   written, empty ones too. `m` is the first count, in this search, at which every chunk
   fits a record, searched from `lo = ⌈(bytes of all groups) / 4,091⌉` in steps of
-  `max(1, ⌊m / 64⌋)` up to `4·lo` (a step that would pass it lands on it). There it stops if every chunk fits in at most 256 parts
+  `max(1, ⌊m / 64⌋)` up to `4·lo` (a step that would pass it lands on it). There it stops if every chunk fits in at most 1,023 parts
   (a chunk that does not fit a record continues in parts, below); past it, `m` is the first
   count at which every chunk does. Never past `2^bits`, which always fits. The search is part of the format, since `m` places every group and names every
   record below the cut; it can pass over the smallest fitting `m` (`slice::choose_m`,
@@ -96,21 +98,31 @@ below, this section holds:
   PR 174; the owner's decision to fix it before the merge, 2026-12-15).
   - **Chunk parts.** A chunk whose groups do not fit one record is written in parts, each
     holding as many whole groups as fit, in order. Part 0, at the chunk's identifier, is a
-    `SliceMoreRecord` (kind 47): the part count `P` (u16, 2 to 256), the first group key of
+    `SliceMoreRecord` (kind 47): the part count `P` (u16, 2 to 1,023), the first group key of
     each of parts 1 to `P − 1` (u32 each, ascending), then its own groups, none when the
     first does not fit beside the index. Every later part holds at least one group. Parts `p ≥ 1` are `SliceRecord`s at
     `keccak256("eth:<chain>:state1:slice:<k>:<h>:<t>:<i>:part:<p>")`. A reader of a key
     fetches part 0 and, when the key is at or past part 1's first key, the one part the
     index names; it checks that the index keys ascend and lie in the chunk's range, that
     part 0's groups end before part 1's first key, and that the part it reads starts at its
-    index key and ends before the next one. It does not check that the split is the
-    writer's: only the writer's split is canonical, and another one reads the same groups. A chunk that fits
-    one record is that record, as before. Every split is the writer's: greedy, part 0's
-    room less its index (`versions::chunk_split`). So a dense spot costs its own bytes and at
-    most one more record to a reader; only more than 256 records' worth of groups in one
-    chunk's range makes `m` grow, and then in proportion to them. Storage slices
-    (docs/state1-storage.md) chunk the same way and take the same rule when their writer
-    lands.
+    index key and ends before the next one. A chunk that fits one record is that record, as
+    before. The writer's split is greedy, part 0's room less its index
+    (`versions::chunk_split`), and only it is canonical; the reader does not check that a
+    split is the writer's, and another one reads the same groups.
+  - **What a dense spot costs.** Up to 1,023 parts a chunk (part 0 then all index), a dense
+    spot costs its own bytes and at most one more record to a reader. Past that, `m` grows:
+    1,024 groups in one chunk's range that cannot share a part (about 2 KB each, some
+    512 records' worth) drive it to about `2^bits / 1,023`, about 8,200 chunks in section
+    0, however much more there is. That is the bound: an attacker paying for some 45,000
+    account changes in adjacent buckets costs a slice some 8,200 records, where before two
+    changed buckets cost it 2^23.
+  - **Older work.** A reader built before kind 47 refuses a chunk in parts, so readers
+    update before a writer that writes them; and a follower's work directory from before
+    this rule can rebuild a slice with another `m`, so a dataset written before it starts
+    anew (no head slice was published on mainnet before it). Storage slices
+    (docs/state1-storage.md, section 7 and the contract sections) use section 0's
+    placement rule and `m` search; they take this rule, kind 47 included, when their
+    writer lands, and that document is changed with it.
   - A **hash group**: `parent` (u32), a u16 mask of the changed children, and their
     references in nibble order (zero for a child now empty).
   - A **bucket group**: `prefix` (u32) and a form:
@@ -281,7 +293,7 @@ in decimal):
   state1.md requires, and writes no kind-22 record. It writes an `OriginRecord` (kind 21)
   once, naming its first base, last of its start (*Reading, and never probing*).
 - The `slice:` prefix state1.md reserves is used here. The kinds in this section are the
-  design's; *As built* gives the ones written (30 and 35 to 37).
+  design's; *As built* gives the ones written (30, 35 to 37 and 47).
 
 **Keyed by state root.** The version record is found by `R` itself, so a reader asks for
 exactly the root it is about to verify against, and two forks at one height never collide.

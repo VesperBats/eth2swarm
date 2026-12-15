@@ -17,10 +17,11 @@ pub const KIND_READY: u8 = 30;
 /// `VersionRecord`, found by the state root. (state1-versions.md named it 28, which blocks1
 /// had already taken; 34 is reserved by lc1's fill record, PR 139.)
 pub const KIND_VERSION: u8 = 35;
-/// A chunk of one section of a slice, or its last part.
+/// A chunk of one section of a slice in one record, or a part after the first of a chunk in
+/// parts.
 pub const KIND_SLICE: u8 = 36;
-/// A part of a chunk that continues in the next part (`SliceMoreRecord`): a chunk whose groups
-/// do not fit one record. 46 is lc1's batch list.
+/// Part 0 of a chunk whose groups do not fit one record (`SliceMoreRecord`): the part count,
+/// the first group key of every later part, then its own groups. 46 is lc1's batch list.
 pub const KIND_SLICE_MORE: u8 = 47;
 /// A record below the cut of a slice (kind 37): a node, or the accounts below a path.
 pub const KIND_SLICE_NODE: u8 = 37;
@@ -404,8 +405,8 @@ pub fn chunk_record(groups: &[Vec<u8>]) -> Result<Vec<u8>> {
     finish(buf)
 }
 
-/// The most parts a chunk has: part 0's index of the others then takes 1,022 bytes.
-pub const MAX_PARTS: usize = 256;
+/// The most parts a chunk has: part 0 then holds its index alone (2 + 4 · 1,022 bytes).
+pub const MAX_PARTS: usize = 1023;
 
 /// How a chunk whose groups have these sizes (in order) is split into parts: the number of
 /// groups in each. One part when they fit one record; else as many whole groups in each part
@@ -972,6 +973,52 @@ mod tests {
         outside[0][at..at + 4].copy_from_slice(&(1u32 << 20).to_be_bytes());
         let e = format!("{:#}", read(&outside, 0).unwrap_err());
         assert!(e.contains("index names a group outside"), "{e}");
+        // The other refusals of part 0's index and of a part's bounds.
+        let refused = |edit: &dyn Fn(&mut Vec<Vec<u8>>), want: u32, what: &str| {
+            let mut p = parts.clone();
+            edit(&mut p);
+            let e = format!("{:#}", read(&p, want).unwrap_err());
+            assert!(e.contains(what), "{what}: {e}");
+        };
+        // A count outside 2 to MAX_PARTS.
+        refused(
+            &|p| p[0][5..7].copy_from_slice(&1u16.to_be_bytes()),
+            0,
+            "parts",
+        );
+        refused(
+            &|p| p[0][5..7].copy_from_slice(&(MAX_PARTS as u16 + 1).to_be_bytes()),
+            0,
+            "parts",
+        );
+        // An index that does not ascend: its first two keys swapped.
+        refused(
+            &|p| {
+                let (a, b) = (p[0][7..11].to_vec(), p[0][11..15].to_vec());
+                p[0][7..11].copy_from_slice(&b);
+                p[0][11..15].copy_from_slice(&a);
+            },
+            0,
+            "out of order",
+        );
+        // Part 0 reaching past part 1: part 1's first key lowered to part 0's first group's.
+        let first = gs[0].parent;
+        refused(
+            &|p| p[0][7..11].copy_from_slice(&first.to_be_bytes()),
+            0,
+            "reaches past part 1",
+        );
+        // A part reaching past the next: part 2's first key lowered into part 1's groups,
+        // and the read of a key in part 1.
+        let Chunk::Hashes(p1) = Chunk::decode(&parts[1], Cut::Mainnet, 6, 0, 1).unwrap() else {
+            panic!()
+        };
+        let (start1, inside) = (p1[0].parent, p1[1].parent);
+        refused(
+            &|p| p[0][11..15].copy_from_slice(&inside.to_be_bytes()),
+            start1,
+            "reaches past part 2",
+        );
         // Part 0 without a group (its first does not fit beside the index) reads too: a
         // bucket group of nearly a record, then a small one, in section 0's chunk 0 of 1.
         let in_bucket = |p: u32, n: u64| -> Vec<(B256, Account)> {
@@ -1105,6 +1152,14 @@ mod tests {
         assert_eq!(
             id::slice(1, 3, &h, 6, 12),
             keccak256(format!("eth:1:state1:slice:3:{hx}:6:12"))
+        );
+        assert_eq!(
+            id::slice_part(1, 3, &h, 6, 12, 2),
+            keccak256(format!("eth:1:state1:slice:3:{hx}:6:12:part:2"))
+        );
+        assert_eq!(
+            id::slice_part(1, 3, &h, 6, 12, 0),
+            id::slice(1, 3, &h, 6, 12)
         );
         assert_eq!(
             id::slice_node(1, 3, &h, 12, &[0, 10, 15]).unwrap(),
