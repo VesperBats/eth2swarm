@@ -267,7 +267,8 @@ enum Command {
         /// The database's cache, in MiB.
         #[arg(long, default_value_t = 4096)]
         cache_mib: usize,
-        /// The longest a run goes on before it stops at a checkpoint, at most 8.
+        /// The longest a run goes on before it stops at a checkpoint, at most 8. A run that
+        /// begins at the replay's end runs the root check (about an hour) whatever this says.
         #[arg(long, default_value_t = 8.0)]
         hours: f64,
         /// In the check, wipe the storage of accounts the dump does not have, or has bare
@@ -1288,10 +1289,10 @@ async fn main() -> Result<()> {
             };
             let before = "this run ends before the check";
             let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
+            // At the replay's end already, without a repair first: this run is the check's.
+            let check_run = store.block()? == Some(to) && !store.repaired();
             // Only after a repair: it saves the allocator state, so the next open is quick
             // and the next step makes progress.
-            // At the replay's end already when the run began: this run is the check's.
-            let replayed = store.block()? == Some(to);
             if store.repaired() && left(start) <= 0.0 {
                 not_applied(before);
                 println!("stopped after the database repair; run again to go on");
@@ -1337,10 +1338,10 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             // The check is one pass over every root and the dump: about an hour; it is
-            // left to the next run when this one loaded or replayed and has less left. A run
-            // that began at the replay's end runs it, whatever --hours says (a step that
-            // deferred it would defer it on every run): such a step is the check's hour.
-            if !replayed && left(start) < 1.5f64.min(hours) {
+            // left to the next run when this one loaded, replayed or repaired and has less
+            // left. A run that began at the replay's end runs it, whatever --hours says (a
+            // step that deferred it would defer it on every run): such a step is the check's.
+            if !check_run && left(start) < 1.5f64.min(hours) {
                 not_applied(before);
                 println!("stopped before the root check; run again to go on");
                 return Ok(());

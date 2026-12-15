@@ -48,7 +48,8 @@ test('routes', () => {
   assert.ok(parseRoute('#/?anchor=5:0x12').anchorError);
   // Text from a link is shown as data, cut: no bidi override, at most 80 code points and the ellipsis.
   const long = parseRoute(`#/?anchor=${encodeURIComponent('\u202e' + 'x'.repeat(5000))}`).anchorError;
-  assert.ok(!long.includes('\u202e') && [...long].length < 140, long);
+  assert.ok(!long.includes('\u202e') && long.endsWith('…'), long);
+  assert.equal([...long].length, 'not an anchor (<period>:<root>): '.length + 80, long);
   assert.equal(parseAnchor(`5:${H}:x`), null);
 });
 
@@ -143,7 +144,8 @@ test('which node the app reads from', () => {
   assert.ok(parseNodeUrl('https://x/?a=1').error);
   assert.ok(parseNodeUrl('nope').error);
   const bad = parseNodeUrl('\u202e' + 'y'.repeat(5000)).error;
-  assert.ok(!bad.includes('\u202e') && [...bad].length < 120, bad);
+  assert.ok(!bad.includes('\u202e') && bad.endsWith('…'), bad);
+  assert.equal([...bad].length, 'not a URL: '.length + 80, bad);
 
   assert.equal(mixedContent('https:', 'http://localhost:1633'), null);
   assert.equal(mixedContent('https:', 'http://127.0.0.2:1633'), null);
