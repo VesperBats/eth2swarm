@@ -118,7 +118,7 @@ releases it skips are not copied by a later run either. `--batch` must be an imm
 Wasp. A chunk Wasp holds but that no longer hashes to its address, or whose span and payload
 disagree (damaged on its disk), is read from the source again. Bytes that do not hash are
 replaced by the source's (which must hash), and count as a missing chunk when the source lacks
-it; bytes that hash but disagree with their span are replaced only by a copy that agrees, and
+it (in an older release, which is then skipped, they stay on Wasp as they are); bytes that hash but disagree with their span are replaced only by a copy that agrees, and
 kept otherwise, read from the source again on every run. A parity is checked by its hash alone
 and, damaged, copied again like a missing one.
 

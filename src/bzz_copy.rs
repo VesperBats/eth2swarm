@@ -42,8 +42,8 @@ struct Copying {
 }
 
 /// Marks any error from either node but a missing chunk (a 404, Bee's `read chunk failed`):
-/// one that does not answer, another status, an oversized answer, a chunk that does not hash
-/// to its address, the target refusing or misstoring a chunk. A run stops on it, so that the
+/// one that does not answer, another status, an oversized answer, a chunk from the source that
+/// does not hash to its address, the target refusing or misstoring a chunk. A run stops on it, so that the
 /// next tries again; `--newest-only` gets a feed past an older release whose content keeps
 /// failing (not past an older update that cannot be read).
 #[derive(Debug)]
@@ -158,8 +158,9 @@ fn check_cac(wire: &[u8], address: B256) -> Result<()> {
 pub struct Report {
     pub copied: u64,
     pub parities_missing: u64,
-    /// Older feed updates whose content was not (fully) copied: a chunk on neither node, or
-    /// content this tool cannot read. Their updates are stored; a later run does not retry.
+    /// Older feed updates whose content was not (fully) copied: a chunk on neither node (or
+    /// damaged on the target and not on the source, which then stays as it is), or content
+    /// this tool cannot read. Their updates are stored; a later run does not retry.
     pub releases_skipped: Vec<u64>,
     pub feed: Option<(u64, B256)>,
 }
@@ -259,7 +260,9 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
         }
     }
     if missing > 0 {
-        tracing::warn!("{missing} parity chunks of {root} are on neither node");
+        tracing::warn!(
+            "{missing} parity chunks of {root} are on neither node, or damaged on the target and not on the source"
+        );
     }
     Ok(missing)
 }
@@ -309,8 +312,8 @@ async fn copy_feed(
         updates.push((i, wire));
     }
     // The older releases, all before any update is stored. A release with a chunk on neither
-    // node (lost with an expired batch, or one Bee failed to retrieve this time: the two look
-    // alike) or content this tool cannot read is skipped, warned about and listed in the
+    // node, or damaged on the target and not on the source (lost with an expired batch, or
+    // one Bee failed to retrieve this time: the two look alike) or content this tool cannot read is skipped, warned about and listed in the
     // report; its update is stored, and a later run does not try it again. Anything else (a
     // node not answering, another status, a bad hash, Wasp refusing a chunk) stops the run
     // before any update is stored, so that the next run tries again.
