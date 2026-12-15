@@ -718,7 +718,8 @@ function listLine() {
   if (f.list?.batches?.length) {
     // The list picks the top-up targets: said when its key publishes none of this release's data.
     const owner = String(app.config.funding.proof.owner).toLowerCase();
-    const ours = Object.values(app.config.owners ?? {}).some((o) => typeof o === 'string' && o.toLowerCase() === owner);
+    const ours = [...Object.values(app.config.owners ?? {}), ...(app.config.state1Sources ?? []).map((g) => g.owner)]
+      .some((o) => typeof o === 'string' && o.toLowerCase() === owner);
     return h('p', { class: ours ? 'muted' : 'warn' }, h('strong', {}, 'Which batches: '),
       'the publisher\'s current list, from a record on Swarm signed with its key and renewed every hour, so a new or replaced batch shows without a new release. ',
       ours ? null : `That key (${owner}) publishes none of this release's data; this release trusts it for the list. `,
@@ -1279,7 +1280,8 @@ function balanceLine(address) {
 function tokenSection(address) {
   // A call reads more than the token (its caller, the block's coinbase, a proxy's
   // implementation): a part of the base cannot run one.
-  if (!(app.config.state1Sources ?? []).some((g) => g.nibble === null) && app.config.state1Nibble != null) {
+  // Every source a part (state1Sources puts whole bases first, so the first one's nibble says).
+  if (app.config.state1Nibble != null) {
     return h('section', { class: 'tokens' }, h('h2', {}, 'Token balances'),
       h('p', { class: 'muted' }, 'Token balances need the whole state with contract storage and code, which this release does not publish yet.'));
   }

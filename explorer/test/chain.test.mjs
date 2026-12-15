@@ -853,6 +853,30 @@ test('state1 from several sources: the most complete one the node answers for', 
   ({ c } = await run([]));
   assert.equal((await c.balance(addr(7)).catch((e) => e)).name, 'Missing');
   assert.equal((await c.balance(addr(7)).catch((e) => e)).name, 'Missing');
+  // The whole base failing otherwise than Missing (a passing network error) ends the choice
+  // and settles nothing: the next read asks again, and takes the whole base.
+  ({ c, log } = await run([addr(0x52), addr(0x51)]));
+  let flaky = true;
+  const origin = c.state1Candidates[0].reader.origin.bind(c.state1Candidates[0].reader);
+  c.state1Candidates[0].reader.origin = async () => {
+    if (flaky) throw new Error('timed out');
+    return origin();
+  };
+  assert.match((await c.balance(addr(7)).catch((e) => e)).message, /timed out/);
+  flaky = false;
+  assert.equal((await c.balance(addr(7))).account.balance, 2n);
+  // A new source while choosing: the old candidates closed, the read done on the new ones.
+  ({ c, log } = await run([addr(0x52), addr(0x51)]));
+  const read = c.balance(addr(7));
+  c.setSource({ n: 2 });
+  assert.equal((await read).account.balance, 2n);
+  assert.equal(log.filter((x) => x[0] === 'state1').length, 4, 'two readers per source set');
+  assert.equal(log.filter((x) => x[0] === 'close').length, 3, 'the first set and the second set\'s part');
+  // The chain disposed while choosing: Replaced.
+  ({ c } = await run([addr(0x52)]));
+  const late = c.balance(addr(7));
+  c.dispose();
+  assert.equal((await late.catch((e) => e)).name, 'Replaced');
 });
 
 test('token balances: one EVM world at the base\'s block, its module loaded once', async () => {

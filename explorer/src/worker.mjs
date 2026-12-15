@@ -100,6 +100,8 @@ const state = { e2s: null, spec: null, config: null, source: null, store: null, 
 function owners(config) {
   const out = Object.values(config.owners);
   for (const list of Object.values(config.segments ?? {})) out.push(...list.map((g) => g.owner));
+  // Every state1 source the release trusts, not only the first.
+  out.push(...(config.state1Sources ?? []).map((g) => g.owner));
   // The Gnosis light client's and postage records' publisher (docs/lc1-postage.md).
   if (config.funding?.proof) out.push(config.funding.proof.owner);
   return out.filter(Boolean);

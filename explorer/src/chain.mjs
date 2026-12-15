@@ -86,7 +86,7 @@ export class Chain {
     // one, it is the reader; with several, the most complete one this node answers for is
     // found on the first read (`#state1Reader`).
     const sources = this.config.state1Sources ?? (owners.state1 ? [{ owner: owners.state1, nibble: this.config.state1Nibble ?? null }] : []);
-    const candidates = this.readers.State1 ? sources.map((g) => ({ ...g, reader: new this.readers.State1(this.e2s, src, { chainId: chain, owner: g.owner, nibble: g.nibble }) })) : [];
+    const candidates = this.readers.State1 ? sources.map((g) => ({ ...g, nibble: g.nibble ?? null, reader: new this.readers.State1(this.e2s, src, { chainId: chain, owner: g.owner, nibble: g.nibble }) })) : [];
     this.state1 = candidates.length === 1 ? candidates[0].reader : null;
     this.state1Nib = candidates.length === 1 ? candidates[0].nibble : null;
     this.state1Candidates = candidates.length > 1 ? candidates : null;
@@ -109,20 +109,33 @@ export class Chain {
   }
 
   // The state1 reader of this source: the one source's, or, of several, the most complete
-  // one whose origin this node returns, asked of all at once and chosen once they have
-  // answered (a whole base is preferred over a part, which a node may also hold). The others
-  // are closed. None returning one: the most complete one's error. Null when the release
+  // one whose origin this node returns. All are asked at once; they are taken in order (a
+  // whole base before a part, which a node may also hold), and one is passed over only when
+  // its origin is `Missing` (the node does not hold it): any other error ends the choice,
+  // to be made again on the next read, so a passing failure never settles a node on a part.
+  // The others are closed. None held: the most complete one's error. Null when the release
   // names no state1.
   async #state1Reader() {
     if (this.state1 || !this.state1Candidates) return this.state1;
     const candidates = this.state1Candidates;
     this.state1Choice ??= (async () => {
-      const got = await Promise.allSettled(candidates.map((c) => (c.reader.origin ? c.reader.origin() : c.reader.base())));
+      const asks = candidates.map((c) => (c.reader.origin ? c.reader.origin() : c.reader.base()));
+      for (const a of asks) a.catch(() => {});
+      let pick = null;
+      let first = null;
+      for (const [i, a] of asks.entries()) {
+        try {
+          await a;
+          pick = candidates[i];
+          break;
+        } catch (e) {
+          if (e?.name !== 'Missing') throw e;
+          first ??= e;
+        }
+      }
       // A source set meanwhile (or the chain disposed) has its own candidates.
       if (this.state1Candidates !== candidates) return null;
-      const i = got.findIndex((g) => g.status === 'fulfilled');
-      if (i < 0) throw got[0].reason;
-      const pick = candidates[i];
+      if (!pick) throw first;
       for (const c of candidates) if (c !== pick) c.reader.close?.();
       this.state1Candidates = null;
       this.state1 = pick.reader;
@@ -849,28 +862,28 @@ export class Chain {
    * outside: true}` for an address the base does not hold (a part, at S), or null when the
    * release names no state1.
    */
-  async balance(address, retried = false) {
+  async balance(address, retried = 0) {
     const state = await this.#state1Reader();
     if (!state) {
       if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
-      // Superseded by a new source while choosing: read with that one.
-      if (!retried && (this.state1 || this.state1Candidates)) return this.balance(address, true);
+      // Superseded by a new source while choosing: read with that one (a few times).
+      if (retried < 3 && (this.state1 || this.state1Candidates)) return this.balance(address, retried + 1);
       return null;
     }
     // A replaced chain hands the read on (the worker reads again on the new one); a new
     // source of this chain closed the reader meanwhile: read once more with its new one.
     const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
-    const swapped = () => !retried && state !== this.state1;
+    const swapped = () => retried < 3 && state !== this.state1;
     let r;
     try {
       r = await this.#balance(state, address);
     } catch (e) {
       if (this.disposed) throw replaced();
-      if (swapped()) return this.balance(address, true);
+      if (swapped()) return this.balance(address, retried + 1);
       throw e;
     }
     if (this.disposed) throw replaced();
-    if (swapped()) return this.balance(address, true);
+    if (swapped()) return this.balance(address, retried + 1);
     return r;
   }
 
