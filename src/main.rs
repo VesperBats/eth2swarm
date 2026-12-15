@@ -268,7 +268,8 @@ enum Command {
         #[arg(long, default_value_t = 4096)]
         cache_mib: usize,
         /// The longest a run goes on before it stops at a checkpoint, at most 8. A run that
-        /// begins at the replay's end runs the root check (about an hour) whatever this says.
+        /// begins at the replay's end, without a database repair, runs the root check (about an
+        /// hour) whatever this says.
         #[arg(long, default_value_t = 8.0)]
         hours: f64,
         /// In the check, wipe the storage of accounts the dump does not have, or has bare
