@@ -56,6 +56,16 @@ fn is_stop(e: &anyhow::Error) -> bool {
 }
 
 impl Copying {
+    /// An error the source gave for one chunk (beyond a 404 or Bee's `read chunk failed`,
+    /// which are a missing chunk): the node's fault, a [`Stop`], when it no longer answers
+    /// `/health`; else the chunk's (an oversized answer, a lasting error for that chunk).
+    async fn source_error(&self, e: anyhow::Error) -> anyhow::Error {
+        match self.from_probe.get_value("health").await {
+            Ok(_) => e,
+            Err(_) => e.context(Stop),
+        }
+    }
+
     /// Stores a checked chunk on the target.
     async fn store(&self, address: B256, wire: Vec<u8>) -> Result<()> {
         let got = self
@@ -63,7 +73,11 @@ impl Copying {
             .upload_chunk(&self.batch, wire)
             .await
             .context(Stop)?;
-        anyhow::ensure!(got == address, "the target stored chunk {address} as {got}");
+        if got != address {
+            return Err(
+                anyhow::anyhow!("the target stored chunk {address} as {got}").context(Stop),
+            );
+        }
         self.copied.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -79,16 +93,16 @@ impl ChunkSource for Copying {
         {
             return Ok(w);
         }
-        let w = self
-            .from
-            .get_chunk_if_any(&address)
-            .await
-            .context(Stop)?
-            .ok_or(bzz::Missing(address))
-            .context("on neither node")?;
+        let w = match self.from.get_chunk_if_any(&address).await {
+            Ok(w) => w,
+            Err(e) => return Err(self.source_error(e).await),
+        }
+        .ok_or(bzz::Missing(address))
+        .context("on neither node")?;
         // The walks check every chunk against its address before using it; checked here
-        // too, since a chunk is stored before its walk sees it.
-        check_cac(&w, address)?;
+        // too, since a chunk is stored before its walk sees it. A wrong answer is the
+        // source's or the line's fault, not the content's: the next run asks again.
+        check_cac(&w, address).context(Stop)?;
         self.store(address, w.clone()).await?;
         Ok(w)
     }
@@ -185,9 +199,13 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
         {
             continue;
         }
-        match c.from_probe.get_chunk_if_any(&p).await.context(Stop)? {
+        let got = match c.from_probe.get_chunk_if_any(&p).await {
+            Ok(w) => w,
+            Err(e) => return Err(c.source_error(e).await),
+        };
+        match got {
             Some(w) => {
-                check_cac(&w, p)?;
+                check_cac(&w, p).context(Stop)?;
                 c.store(p, w).await?;
             }
             None => missing += 1,
@@ -274,25 +292,41 @@ async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, 
 mod tests {
     use super::*;
 
-    /// A node that cannot be reached is a reason to stop, not content to skip; a chunk on
-    /// neither node is content to skip.
-    #[tokio::test]
-    async fn tells_a_failing_node_from_a_missing_chunk() {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead: reqwest::Url = format!("http://{}/", closed.local_addr().unwrap())
-            .parse()
-            .unwrap();
-        drop(closed);
-        let dead = Bee::new(dead).unwrap().with_retries(1);
-        let c = Copying {
-            from: dead.clone(),
-            from_probe: dead.clone(),
-            to: dead.clone(),
-            to_probe: dead,
+    fn copying(from: &str, to: &str) -> Copying {
+        let bee = |u: &str| Bee::new(u.parse().unwrap()).unwrap().with_retries(1);
+        Copying {
+            from: bee(from),
+            from_probe: bee(from),
+            to: bee(to),
+            to_probe: bee(to),
             batch: B256::ZERO,
             copied: Default::default(),
-        };
-        let e = c.chunk(B256::repeat_byte(1)).await.unwrap_err();
+        }
+    }
+
+    /// A node that cannot be reached is a reason to stop; a chunk that two reachable nodes
+    /// lack is content to skip.
+    #[tokio::test]
+    async fn tells_a_failing_node_from_a_missing_chunk() {
+        // Port 1: nothing listens there, so the connection is refused.
+        let dead = "http://127.0.0.1:1/";
+        let e = copying(dead, dead)
+            .chunk(B256::repeat_byte(1))
+            .await
+            .unwrap_err();
         assert!(is_stop(&e) && !bzz::is_missing(&e), "{e:#}");
+
+        // A node that answers 404 for every chunk.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let app = axum::Router::new()
+            .route("/health", axum::routing::get(|| async { "{}" }))
+            .fallback(|| async { (axum::http::StatusCode::NOT_FOUND, "{}") });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let e = copying(&url, &url)
+            .chunk(B256::repeat_byte(1))
+            .await
+            .unwrap_err();
+        assert!(bzz::is_missing(&e) && !is_stop(&e), "{e:#}");
     }
 }
