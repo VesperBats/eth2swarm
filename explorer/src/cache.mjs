@@ -434,6 +434,9 @@ export function cachedSource(src, { e2s, cache, owners }) {
     kind: src.kind,
     name: src.name,
     stats,
+    // The node itself, for a read that asks what the node has (chain.mjs, `#hasBase`): the
+    // cache answers for any node it was filled from.
+    uncached: src,
     chunk(address, kind) {
       const a = hex32(address);
       const cac = kind === 'cac';

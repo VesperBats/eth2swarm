@@ -41,8 +41,9 @@ token's address (the owner's decisions, 2026-12-14). Each token's own `balanceOf
 `decimals` (and a pasted token's `symbol`; a listed one's is the list's) run in the browser's EVM ([wasm-evm.md](wasm-evm.md)) over state proved from
 state1 at the base's block, labelled "as of block N" (current balances wait for storage
 slices). No RPC, and no per-token code: a proxy runs its implementation. A release whose
-state1 is a part of the base says it cannot run them: a call reads more accounts than the
-token's. The balance is proved; the token list is not a claim of what the address holds.
+state1 names no whole base says it cannot run them (a call reads more accounts than the
+token's); one that lists a whole base reads them from it where the node has it
+(`Chain.wholeBase()`), and says so on a node that has only a part. The balance is proved; the token list is not a claim of what the address holds.
 
 Uploading the site and the ENS contenthash (M8c) came with M9 on 2026-12-06: ENS names a
 feed manifest, and each release updates the feed ([mainnet-run.md](mainnet-run.md)).
@@ -64,9 +65,20 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   `<period>:<root>` for the session or kept in this browser (not under `/bzz/`), a way
   back to the shipped one; the periods whose bootstrap lc1 holds are listed, and another
   period is refused with the reason before the light client tries.
-- **Balance** from state1 (`owners.state1`, an address or `{owner, nibble}` for a part):
-  the account at the base's block, proved against that block's verified header; an
-  address outside the part, or a state not readable yet, is said so.
+- **Balance** from state1 (`owners.state1`, an address or `{owner, nibble}` for a part,
+  or a list of those): the account at the base's block, proved against that block's
+  verified header; an address outside the part, or a state not readable yet, is said so.
+  A list names bases tried in order for each address: the first that holds the address's
+  key and whose origin record the node has (2026-12-14, the owner's request: mainnet's
+  release reads the whole base on Wasp, which holds it, and the nibble-0 part elsewhere).
+  Whether the node has a base that is not the last is asked of the node itself, past the
+  cache (which keeps what any node served), as the app starts and off the page's path. A
+  base not there is left out for 10 minutes, one whose probe failed otherwise for a minute,
+  then the node is asked again in the background; the last base is read without asking. A
+  base before the last whose read fails hands it on to the next; the failure is shown only
+  for an address the next bases do not hold. With more than one base, the balance names
+  the key whose base proved it. `Chain.wholeBase()` gives the first whole base the node has,
+  for reads that need every account.
 - **Batch funding in the settings** (2026-12-08, at the owner's request, the first step of
   [explorer-funding.md](explorer-funding.md); verified from Swarm's postage records when
   the release names them, 2026-12-09, [lc1-postage.md](lc1-postage.md)): for each postage

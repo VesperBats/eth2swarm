@@ -81,8 +81,19 @@ export class Chain {
     this.blocks1 = this.segs.blocks1.at(-1)?.reader ?? null;
     this.tx1 = this.segs.tx1.at(-1)?.reader ?? null;
     this.addr1 = this.segs.addr1.at(-1)?.reader ?? null;
-    this.state1?.close?.();
-    this.state1 = owners.state1 && this.readers.State1 ? new this.readers.State1(this.e2s, src, { chainId: chain, owner: owners.state1, nibble: this.config.state1Nibble ?? null }) : null;
+    this.#closeState1();
+    // state1's bases in the config's order (config.mjs, `state1Sources`).
+    const bases = this.config.state1Sources ?? [];
+    this.state1 = this.readers.State1
+      ? bases.map(({ owner, nibble }) => ({ owner, nibble, reader: new this.readers.State1(this.e2s, src, { chainId: chain, owner, nibble }), there: null, notUntil: 0, noVersionsUntil: 0 }))
+      : [];
+    // Whether the node has a base is asked of the node itself, past the cache, which keeps
+    // what any node served (worker.mjs, cache.mjs `uncached`).
+    this.probeSource = src?.uncached ?? src;
+    // Whether this node has a base that is not the last is asked at once, off the page's
+    // path: a node that has none (mainnet Swarm, for a base only one node holds) then costs
+    // the address page no wait. The last base is read without asking.
+    for (const b of this.state1.slice(0, -1)) this.#hasBase(b).catch(() => {});
     this.headReader = owners.head && this.readers.head ? keepTips(new this.readers.Blocks1(this.e2s, src, { chainId: chain, owner: owners.head })) : null;
     this.#retire(this.head);
     this.head = null;
@@ -91,13 +102,17 @@ export class Chain {
     this.failed = null;
   }
 
+  #closeState1() {
+    for (const b of this.state1 ?? []) b.reader.close?.();
+  }
+
   /** Frees what this chain holds in the module (a new light client replaces it). */
   dispose() {
     this.disposed = true;
     if (this.evmWorld) this.#retireWorld(this.evmWorld);
     this.evmWorld = null;
-    this.state1?.close?.();
-    this.state1 = null;
+    this.#closeState1();
+    this.state1 = [];
     this.#retireSegments();
     this.#retire(this.head);
     this.head = null;
@@ -800,48 +815,217 @@ export class Chain {
    * `{block, blockHash, account, head}` (`account` `{nonce, balance}` as bigints, or null:
    * proved absent; `head` true for a block above the newest finalized one), `{block,
    * outside: true}` for an address the base does not hold (a part, at S), or null when the
-   * release names no state1.
+   * release names no state1. Each answer names the `owner` of the base it was read from
+   * (`#readBases`).
    */
-  async balance(address, retried = false) {
-    const state = this.state1;
-    if (!state) return null;
+  async balance(address, retried = 0) {
+    const bases = this.state1;
+    if (!bases.length) return null;
     // A replaced chain hands the read on (the worker reads again on the new one); a new
-    // source of this chain closed the reader meanwhile: read once more with its new one.
+    // source of this chain meanwhile (its readers closed): read again with its bases, at
+    // most three times.
     const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
-    const swapped = () => !retried && state !== this.state1;
+    const swapped = () => retried < 3 && bases !== this.state1;
+    // Still another source after three reads: no answer of the old one is shown, an error
+    // of it neither.
+    const stale = () => Object.assign(new Error('the node changed during the read: try again'), { name: 'Swapped' });
     let r;
     try {
-      r = await this.#balance(state, address);
+      r = await this.#readBases(bases, address);
     } catch (e) {
       if (this.disposed) throw replaced();
-      if (swapped()) return this.balance(address, true);
+      if (swapped()) return this.balance(address, retried + 1);
+      if (bases !== this.state1) throw stale();
       throw e;
     }
     if (this.disposed) throw replaced();
-    if (swapped()) return this.balance(address, true);
+    if (swapped()) return this.balance(address, retried + 1);
+    if (bases !== this.state1) throw stale();
     return r;
+  }
+
+  // Reads the address from the first base, in the config's order, that holds its key and
+  // that this node has (`#hasBase`); else from the last, which answers (`outside` for a key
+  // it does not hold, `Missing` for a base not there). A base before the last whose read
+  // fails, a record that does not verify or a wrong config (`NoParts`) included, hands the
+  // read on to the next (and says so in the console). When the
+  // last base does not hold the address, that first failure is thrown: an error to retry,
+  // never "not in the state data" for an address a base this node has holds, and a wrong
+  // record of a base is shown only for the addresses it alone holds. A base whose probe is
+  // still under way (`pending`, the one asked at the start) is passed over when a later base
+  // holds the address; it is asked after all before the read ends in "outside" or in an
+  // error (the last base not holding the address, or the last base's read failing). A base whose probe
+  // failed once (`unsure`) counts as such a failure; one whose probe failed twice in a row
+  // counts as not there (`#askBase`), so a node that never answers for it does not turn
+  // every address outside the last base into an error.
+  async #readBases(bases, address) {
+    const gone = () => bases !== this.state1 || this.disposed;
+    let failed = null;
+    const skipped = [];
+    for (const b of bases.slice(0, -1)) {
+      if (!b.reader.covers(address)) continue;
+      // A new source or light client meanwhile: `balance` reads again with its bases.
+      if (gone()) throw Object.assign(new Error('the source was replaced'), { name: 'Swapped' });
+      try {
+        // A probe still under way (the one asked at the start) is not waited for when a later
+        // base holds the address: that base answers now, and the next read knows.
+        if (b.pending && !b.unsure && bases.slice(bases.indexOf(b) + 1).some((n) => n.reader.covers(address))) {
+          skipped.push(b);
+          continue;
+        }
+        if (!(await this.#hasBase(b))) {
+          // Not known, rather than not there: an answer of `outside` is no answer for it.
+          if (b.unsure) failed ??= Object.assign(new Error(`the node did not answer whether it has state1 base ${b.owner}: try again shortly`), { name: 'NodeError' });
+          continue;
+        }
+        if (gone()) throw Object.assign(new Error('the source was replaced'), { name: 'Swapped' });
+        return await this.#balance(b, address);
+      } catch (e) {
+        if (e?.name === 'Replaced' || e?.name === 'Swapped' || this.disposed) throw e;
+        console.warn(`state1 base ${b.owner}${b.nibble === null ? '' : ` nibble ${b.nibble}`}: ${e?.message ?? e}; the next base answers`);
+        failed ??= e;
+      }
+    }
+    const last = bases.at(-1);
+    // A base passed over while its probe ran answers before an error or "outside".
+    const passedOver = async () => {
+      for (const b of skipped) {
+        try {
+          if (!(await this.#hasBase(b))) {
+            if (b.unsure) failed ??= Object.assign(new Error(`the node did not answer whether it has state1 base ${b.owner}: try again shortly`), { name: 'NodeError' });
+            continue;
+          }
+          if (gone()) throw Object.assign(new Error('the source was replaced'), { name: 'Swapped' });
+          return await this.#balance(b, address);
+        } catch (e) {
+          if (e?.name === 'Replaced' || e?.name === 'Swapped' || this.disposed) throw e;
+          console.warn(`state1 base ${b.owner}${b.nibble === null ? '' : ` nibble ${b.nibble}`}: ${e?.message ?? e}`);
+          failed ??= e;
+        }
+      }
+      return null;
+    };
+    if (!last.reader.covers(address)) {
+      const r = await passedOver();
+      if (r) return r;
+      if (failed) throw failed;
+      return this.#balance(last, address);
+    }
+    try {
+      return await this.#balance(last, address);
+    } catch (e) {
+      if (!skipped.length || e?.name === 'Replaced' || e?.name === 'Swapped' || this.disposed) throw e;
+      const r = await passedOver();
+      if (r) return r;
+      throw e;
+    }
+  }
+
+  /**
+   * The first whole base (no nibble), in the config's order, that this node has: its reader
+   * and owner, `{reader, owner}`, or null. For reads that need every account of a base.
+   */
+  async wholeBase() {
+    const bases = this.state1;
+    for (const b of bases) {
+      if (b.nibble !== null) continue;
+      if (b === bases.at(-1) || (await this.#hasBase(b))) return bases === this.state1 && !this.disposed ? { reader: b.reader, owner: b.owner } : null;
+    }
+    return null;
+  }
+
+  // Whether this node has base `b`, as a promise that never rejects: its origin record read
+  // from the node, past the cache (`probeSource`), once. Not there (`Missing`) is remembered
+  // for 10 minutes; a probe that failed otherwise (a timeout, a gateway's 502) for a minute,
+  // the base left out meanwhile (unsure after the first such failure, not there after the
+  // second in a row). Once that time is up the node is asked again in the background, and
+  // the page goes on without the base.
+  #hasBase(b) {
+    if (b.there === false) {
+      if (b.notUntil <= this.now()) {
+        b.notUntil = this.now() + 60;
+        this.#askBase(b);
+      }
+      return Promise.resolve(false);
+    }
+    return b.there ?? this.#askBase(b);
+  }
+
+  #askBase(b) {
+    const background = b.there === false;
+    const probes = this.probeSource;
+    const asked = (async () => {
+      let probe = null;
+      let there;
+      let wait = 0;
+      try {
+        probe = new this.readers.State1(this.e2s, probes, { chainId: this.config.chain, owner: b.owner, nibble: b.nibble });
+        await (probe.origin ? probe.origin() : probe.base());
+        there = true;
+      } catch (e) {
+        there = false;
+        wait = e?.name === 'Missing' ? 600 : 60;
+      } finally {
+        probe?.close?.();
+      }
+      // An answer for a source no longer in use, or overtaken by a newer ask, is dropped.
+      if (probes === this.probeSource && (b.there === asked || (background && b.there === false))) {
+        // Unsure (not known whether the node has it) only after a first failed probe: a
+        // node that keeps failing so (a retrieval that times out for a chunk it does not
+        // have) counts as not having the base, and its addresses as outside.
+        b.fails = there || wait === 600 ? 0 : (b.fails ?? 0) + 1;
+        b.unsure = b.fails === 1;
+        if (there) b.there = Promise.resolve(true);
+        else {
+          b.there = false;
+          b.notUntil = this.now() + wait;
+        }
+      }
+      return there;
+    })();
+    if (!background) b.there = asked;
+    if (background) return asked;
+    b.pending = asked;
+    asked.finally(() => {
+      if (b.pending === asked) b.pending = null;
+    });
+    return asked;
   }
 
   /**
    * ERC-20 balances of `holder` (tokens.mjs, `balances`) at state1's base block, from local
    * eth_calls in the browser's EVM over state proved against that block's verified header
-   * (the owner's decision, 2026-12-14: the base block first). `{block, blockHash, tokens}`, or
-   * null when the release names no state1 or this build reads none; a build without the
+   * (the owner's decision, 2026-12-14: the base block first), from the first whole base this
+   * node has (`wholeBase`: a part cannot run a call). `{block, blockHash, owner, tokens}`,
+   * `{noWholeBase: true}` when the node has none of the release's whole bases, or null when
+   * the release names no state1 or this build reads none; a build without the
    * EVM throws `NoEvm`. The EVM module loads on the first
    * call; one world per base, kept while the base is, so a second token reuses what the
    * first read (a proxy's implementation, the caller, the coinbase).
    */
   async tokenBalances(holder, tokens, retried = 0) {
-    const state = this.state1;
-    if (!state || !this.readers.loadEvm) return null;
+    const bases = this.state1;
+    if (!bases.length || !this.readers.loadEvm) return null;
     // As `balance`: a replaced chain hands the read on, a reader swapped meanwhile (a new
     // source) reads once more with the new one.
     const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
     // A few times: a source changed again during the read is read once more.
-    const swapped = () => retried < 3 && state !== this.state1;
+    const swapped = () => retried < 3 && bases !== this.state1;
     let r;
     try {
-      r = await this.#tokenBalances(state, holder, tokens);
+      const whole = await this.wholeBase();
+      if (this.disposed) throw replaced();
+      if (bases !== this.state1) {
+        if (swapped()) return this.tokenBalances(holder, tokens, retried + 1);
+        throw Object.assign(new Error('the node changed during the read: try again'), { name: 'Swapped' });
+      }
+      if (!whole) {
+        // Not known, rather than not held: an error to retry (`#readBases`, `unsure`).
+        const unsure = bases.find((b) => b.nibble === null && b.unsure);
+        if (unsure) throw Object.assign(new Error(`the node did not answer whether it has state1 base ${unsure.owner}: try again shortly`), { name: 'NodeError' });
+        return { noWholeBase: true };
+      }
+      r = { ...(await this.#tokenBalances(whole.reader, bases, holder, tokens)), owner: whole.owner };
     } catch (e) {
       if (this.disposed) throw replaced();
       if (swapped()) return this.tokenBalances(holder, tokens, retried + 1);
@@ -852,7 +1036,7 @@ export class Chain {
     return r;
   }
 
-  async #tokenBalances(state, holder, tokens) {
+  async #tokenBalances(state, bases, holder, tokens) {
     const base = await state.base();
     const header = await this.#header(base.block);
     // The worker keeps the module (one for every chain), and loads it again if it trapped.
@@ -870,7 +1054,7 @@ export class Chain {
     w.uses++;
     w.reads++;
     // A chain replaced or a reader swapped meanwhile stops the list at its next token or call.
-    const stop = () => this.disposed || state !== this.state1;
+    const stop = () => this.disposed || bases !== this.state1;
     try {
       return { block: base.block, blockHash: base.blockHash, tokens: await balances(w.world, stateReader(state, header), holder, tokens, stop) };
     } finally {
@@ -885,13 +1069,13 @@ export class Chain {
     if (w.uses === 0 && !w.evm.e2s?.trapped) w.world.close();
   }
 
-  async #balance(state, address) {
+  async #balance(b, address) {
     // The base read starts beside the version read. A release whose state1 is a part, or
     // that had no ready record within the last minute, reads no version at all.
-    const base = this.#baseBalance(state, address);
+    const base = this.#baseBalance(b.reader, address);
     base.catch(() => {});
-    const v = await this.#versionBalance(state, address);
-    return v ?? base;
+    const v = await this.#versionBalance(b, address);
+    return { ...(v ?? (await base)), owner: b.owner };
   }
 
   async #baseBalance(state, address) {
@@ -909,12 +1093,13 @@ export class Chain {
   // ready record within 8 slots of the head, a head, ready record or header that cannot be
   // read, or a version or record not there (the base is read then). A version's record
   // that does not verify is thrown, as for the base.
-  async #versionBalance(state, address) {
+  async #versionBalance(b, address) {
+    const state = b.reader;
     // A part of a base never has versions (a follower starts from a whole base), and a
     // release that had no ready record a minute ago is not asked again yet: no misses on
     // every page.
-    if (!this.headReader || typeof state.ready !== 'function' || this.config.state1Nibble != null) return null;
-    if (this.noVersionsUntil > this.now()) return null;
+    if (!this.headReader || typeof state.ready !== 'function' || b.nibble !== null) return null;
+    if (b.noVersionsUntil > this.now()) return null;
     let header, n, finalized;
     try {
       // The light client synced first (`#use`): the head is read only from a synced one.
@@ -923,7 +1108,7 @@ export class Chain {
       if (!top || top.blockNumber === null) return null;
       const ready = await state.ready(top.signatureSlot);
       if (!ready) {
-        this.noVersionsUntil = this.now() + 60;
+        b.noVersionsUntil = this.now() + 60;
         return null;
       }
       n = Math.min(ready.block, top.blockNumber);

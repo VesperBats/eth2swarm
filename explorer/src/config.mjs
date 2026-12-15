@@ -67,12 +67,11 @@ export function parseConfig(text, base = globalThis.location?.href) {
   }
   const owners = {};
   const segments = {};
+  let state1Sources = [];
   for (const [k, v] of Object.entries(c.owners ?? {})) {
     if (!DATASETS.includes(k)) throw new Error(`config: unknown dataset ${k}`);
-    if (k === 'state1' && v && typeof v === 'object' && !Array.isArray(v)) {
-      // `{owner, nibble}`: a base that is a part, holding the keys whose first nibble is `nibble`.
-      if (!OWNER.test(v.owner ?? '')) throw new Error(`config: the state1 owner is not an address: ${v.owner}`);
-      if (v.nibble !== undefined && v.nibble !== null && !(Number.isInteger(v.nibble) && v.nibble >= 0 && v.nibble < 16)) throw new Error(`config: state1 nibble ${v.nibble}: 0 to 15`);
+    if (k === 'state1' && v !== null && v !== undefined) {
+      state1Sources = parseState1(v);
     } else if (Array.isArray(v)) {
       if (!SEGMENTED.includes(k)) throw new Error(`config: ${k} takes one owner, not segments`);
       segments[k] = parseSegments(k, v);
@@ -84,7 +83,7 @@ export function parseConfig(text, base = globalThis.location?.href) {
   // `owners`: the newest segment's owner, the one the head is read from.
   for (const d of DATASETS) {
     const v = c.owners?.[d];
-    owners[d] = Array.isArray(v) ? (segments[d].at(-1)?.owner ?? null) : v && typeof v === 'object' ? v.owner.toLowerCase() : v ? v.toLowerCase() : null;
+    owners[d] = d === 'state1' ? (state1Sources[0]?.owner ?? null) : Array.isArray(v) ? (segments[d].at(-1)?.owner ?? null) : v ? v.toLowerCase() : null;
     if (SEGMENTED.includes(d) && !segments[d]) segments[d] = [];
   }
   if (c.release !== undefined && typeof c.release !== 'string') throw new Error('config: release is not a string');
@@ -101,12 +100,36 @@ export function parseConfig(text, base = globalThis.location?.href) {
     anchor: { period: a.period, root: a.root.toLowerCase() },
     owners,
     segments,
-    // state1's part (0 to 15), or null for a whole base.
-    state1Nibble: c.owners?.state1 && typeof c.owners.state1 === 'object' ? (c.owners.state1.nibble ?? null) : null,
+    // state1's bases in the order they are tried: `[{owner, nibble}]`, `nibble` 0 to 15 for a
+    // part, null for a whole base (`parseState1`). `owners.state1` is the first one's owner.
+    state1Sources,
     release: c.release ?? null,
     node,
     ...funding(c.funding),
   };
+}
+
+// `owners.state1`: an owner (a whole base), `{owner, nibble}` (a part, holding the keys whose
+// first nibble is `nibble`), or a list of those, tried in order for each address: the first
+// that holds the address's key and whose base the node has (chain.mjs, `balance`). A list
+// lets one release read a whole base where a node has it and a part elsewhere.
+function parseState1(v) {
+  const one = (x) => {
+    const o = typeof x === 'string' ? { owner: x } : x && typeof x === 'object' && !Array.isArray(x) ? x : null;
+    if (!o || !OWNER.test(o.owner ?? '')) throw new Error(`config: the state1 owner is not an address: ${o ? o.owner : JSON.stringify(x)}`);
+    const n = o.nibble ?? null;
+    if (n !== null && !(Number.isInteger(n) && n >= 0 && n < 16)) throw new Error(`config: state1 nibble ${n}: 0 to 15`);
+    return { owner: o.owner.toLowerCase(), nibble: n };
+  };
+  const list = (Array.isArray(v) ? v : [v]).map(one);
+  if (!list.length) throw new Error('config: state1 names no base');
+  const seen = new Set();
+  for (const s of list) {
+    const k = `${s.owner}:${s.nibble}`;
+    if (seen.has(k)) throw new Error(`config: state1 names ${s.owner}${s.nibble === null ? '' : ` nibble ${s.nibble}`} twice`);
+    seen.add(k);
+  }
+  return list;
 }
 
 // The optional, unverified batch funding (funding.mjs): `{funding, fundingError}`. A list

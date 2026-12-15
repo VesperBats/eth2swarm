@@ -13,6 +13,7 @@ publishes and which batches it stamps with (`.claude/agent/postage.md`, rule 3).
 | Head | `ethswarm head`, optimistic and tip records under the same key |
 | lc1 of Gnosis Chain | chain 100's lc1 records with hourly postage proofs of the eight batches of *Batches* (and the three they replaced), under the same key, from block 49,697,832; the release's `funding.proof.anchor` is period 3852, root `0x1271b27e…1461` (*What runs*, `e2s-gnosis-lc1`) |
 | state1 | the base at block 26,573,507 (state root `0xe88861ad…6cfd`), nibble 0 only (`state1-select --nibble 0`), 593,463 records; see *Departures from the plan* |
+| state1, whole base (Wasp only) | the same base, all 16 nibbles, 9,494,445 records, under a second key, `0x4d04fa246cee51055cd9bde8cf3def2c144b1ced` (`~/wasp-full/key` on the nuc and zbox, mode 600), on Wasp (zbox, `https://zbox.tail2ab6c8.ts.net:1833`) only, with the state1 follower's versions under the same key. The release lists it before the nibble (`owners.state1` as a list, PR 169): read where the node has it, the nibble elsewhere |
 | App | ENS `ethOnSwarm.eth` → the feed manifest `8a7201176f051d2cbb84ab7eccf4d940c9d4b13949fe7fba9f14dd0360e0b251` (topic `eth2swarm-webapp`, the owner key); each release updates the feed |
 
 Contenthash: `0xe40101fa011b20` followed by the feed manifest (EIP-1577: Swarm, manifest, keccak-256).
@@ -29,7 +30,14 @@ Both from the owner's instructions in the project thread on 2026-12-06:
   when the dump ran (26,573,507), inside the window, and balances are as of that block.
 - **One nibble, not the whole base.** The owner asked to "upload the state1 nibble last":
   a sixteenth of the base (state1.md, *A part of the base*), about 0.6 M chunks at depth 22
-  instead of 9.4 M at depth 25. The app shows a balance for addresses in nibble 0 only.
+  instead of 9.4 M at depth 25. On mainnet Swarm the app shows a balance for addresses in
+  nibble 0 only; on Wasp, which holds the whole base under the second key, for every
+  address (2026-12-14, PR 169). What that key can do: it cannot make the page show a
+  wrong balance (every record is proved against the state root of a verified header), but
+  on a node that has an origin record signed by it, its base is read first, and its records
+  are what an address outside nibble 0 is read from. A record of it that does not verify
+  hands the read on to the nibble where the nibble holds the address, and is shown as an
+  error only for the addresses the whole base alone holds.
 
 ## Batches (all immutable, bought by the owner)
 
