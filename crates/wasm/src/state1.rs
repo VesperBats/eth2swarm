@@ -338,7 +338,8 @@ pub unsafe extern "C" fn s1v_read(
 
 /// The records version read `h` asks for whatever they hold, as a JSON list of `0x` hex
 /// identifiers: the version record until it is fed, then the wave (the base's path record
-/// and bucket, the version's crown, a chunk of each section of each slice of its cover).
+/// and bucket, the version's crown, a chunk of each section of each slice of its cover, part
+/// 0 of a chunk in parts; its one further part follows as `s1_next` asks for it).
 /// The caller may fetch them at once; it still feeds each when [`s1_next`] asks for it.
 #[unsafe(no_mangle)]
 pub extern "C" fn s1v_wave(h: u32) -> i32 {

@@ -84,9 +84,10 @@ below, this section holds:
   it. Group keys are those of the design: the 23-bit bucket prefix in section 0 (0 in the
   flat cut), the parent's `4(t − 1)`-bit position in section `t`. Every chunk of `m` is
   written, empty ones too. `m` is the first count, in this search, at which every chunk
-  fits a record: from `lo = ⌈(bytes of all groups) / 4,091⌉`, in steps of
-  `max(1, ⌊m / 64⌋)`, up to `min(2^bits, 4·lo)`, where it stops whether every chunk fits or
-  not. The search is part of the format, since `m` places every group and names every
+  fits a record, searched from `lo = ⌈(bytes of all groups) / 4,091⌉` in steps of
+  `max(1, ⌊m / 64⌋)` up to `4·lo`. There it stops if every chunk fits in at most 256 parts
+  (a chunk that does not fit a record continues in parts, below); past it, `m` is the first
+  count at which every chunk does. Never past `2^bits`, which always fits. The search is part of the format, since `m` places every group and names every
   record below the cut; it can pass over the smallest fitting `m` (`slice::choose_m`,
   pinned by a test). The bound is there for a dense spot of the key space: two adjacent
   groups that do not fit one record together need a chunk boundary exactly between them,
@@ -94,12 +95,18 @@ below, this section holds:
   anyone can make such a spot with a few transfers to ground addresses (claude-review of
   PR 174; the owner's decision to fix it before the merge, 2026-12-15).
   - **Chunk parts.** A chunk whose groups do not fit one record is written in parts, each
-    holding as many whole groups as fit, in order: every part but the last is a
-    `SliceMoreRecord` (kind 47, the same layout as kind 36), the last a `SliceRecord`. Part
-    0 is at the chunk's identifier, part `p ≥ 1` at
-    `keccak256("eth:<chain>:state1:slice:<k>:<h>:<t>:<i>:part:<p>")`. A reader follows the
-    parts, checks group order across them and refuses a kind-47 part without a group. A
-    chunk that fits one record is that record, as before. Storage slices
+    holding as many whole groups as fit, in order. Part 0, at the chunk's identifier, is a
+    `SliceMoreRecord` (kind 47): the part count `P` (u16, 2 to 256), the first group key of
+    each of parts 1 to `P − 1` (u32 each, ascending), then its own groups, none when the
+    first does not fit beside the index. Every later part holds at least one group. Parts `p ≥ 1` are `SliceRecord`s at
+    `keccak256("eth:<chain>:state1:slice:<k>:<h>:<t>:<i>:part:<p>")`. A reader of a key
+    fetches part 0 and, when the key is at or past part 1's first key, the one part the
+    index names; it checks that part 0's groups end before part 1's first key, and that the
+    part it reads starts at its index key and ends before the next one. A chunk that fits
+    one record is that record, as before. Every split is the writer's: greedy, part 0's
+    room less its index (`versions::chunk_split`). So a dense spot costs its own bytes and at
+    most one more record to a reader; only more than 256 records' worth of groups in one
+    chunk's range makes `m` grow, and then in proportion to them. Storage slices
     (docs/state1-storage.md) chunk the same way and take the same rule when their writer
     lands.
   - A **hash group**: `parent` (u32), a u16 mask of the changed children, and their
@@ -259,7 +266,8 @@ in decimal):
 |---|---|---|
 | Version of state root `R` | `keccak256("eth:<chain>:state1:version:<R>")` | `VersionRecord` (kind 28) |
 | Crown part `j` of version `R` | `keccak256("eth:<chain>:state1:crown:<R>:<j>")` | `CrownRecord` (kind 23, unchanged) |
-| Slice section chunk | `keccak256("eth:<chain>:state1:slice:<k>:<h>:<t>:<i>")` | `SliceRecord` (kind 29) |
+| Slice section chunk | `keccak256("eth:<chain>:state1:slice:<k>:<h>:<t>:<i>")` | `SliceRecord` (kind 29; as built 36, or 47 for part 0 of a chunk in parts) |
+| Part `p ≥ 1` of a chunk in parts (as built) | `keccak256("eth:<chain>:state1:slice:<k>:<h>:<t>:<i>:part:<p>")` | `SliceRecord` (kind 36) |
 | Below-the-cut record of a slice | `keccak256("eth:<chain>:state1:slice:<k>:<h>:0:<i>:<P>")`, `<P>` a nibble path of 7 to 64 lower-case hex digits | `SliceRecord` (kind 29) |
 | Ready, slot `s` | `keccak256("eth:<chain>:state1:ready:<s>")` | `ReadyRecord` (kind 30) |
 
@@ -384,8 +392,10 @@ The reader gets every state root from what the app already verifies:
 
 Then two round trips: the version record, then one wave with the base's path record and
 bucket, the version's three crown records, and one chunk of each section of each cover
-slice. Base records and slices never change, so a reader caches them; the next block's
-read fetches the version record, its crown and the newest slice's sections.
+slice. A chunk in parts (*As built*, *Chunk parts*) adds one more record and round trip for
+a key past its part 0, never more. Base records and slices never change, so a reader caches
+them; the next block's read fetches the version record, its crown and the newest slice's
+sections.
 
 **Cold read:** about 6 + 5 × (cover length) chunks, so about 55 for an average cover of 10
 and up to about 105 (or 210 with pending merges), at most 4 KB each: 220 to 430 KB, 860 KB

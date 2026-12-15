@@ -92,9 +92,10 @@ impl OpenVersion {
     /// The records a read of `key` asks for whatever they hold (docs/state1-versions.md,
     /// *Reading, and never probing*: the wave): the base's path record and bucket, the
     /// version's crown, and of every slice of the cover the chunk of each section that holds
-    /// the key's bucket or a group on its path. Every one exists; a caller may fetch them at
-    /// once, ahead of [`Self::account`] asking for them one by one. What follows them, the
-    /// records below a split bucket, depends on what they hold.
+    /// the key's bucket or a group on its path (part 0 of a chunk in parts). Every one
+    /// exists; a caller may fetch them at once, ahead of [`Self::account`] asking for them
+    /// one by one. What follows them, the records below a split bucket and the one further
+    /// part of a chunk in parts, depends on what they hold.
     pub fn wave(&self, key: &B256) -> Vec<B256> {
         let (chain, s, cut) = (self.chain, self.version.generation_start, self.version.cut);
         let k = nibbles(key);
@@ -253,7 +254,7 @@ impl OpenVersion {
         let bits = group_bits(cut, 0).expect("section 0");
         let i = chunk_of(b, e.m[0], bits);
         let Chunk::Buckets(groups) =
-            versions::read_chunk(fetch, self.chain, e.level, &e.hash, cut, 0, i, e.m[0])?
+            versions::read_chunk(fetch, self.chain, e.level, &e.hash, cut, 0, i, e.m[0], b)?
         else {
             bail!("state1: section 0 without buckets")
         };
@@ -311,8 +312,9 @@ impl OpenVersion {
                 .iter()
                 .fold(0u32, |acc, n| (acc << 4) | *n as u32);
             let i = chunk_of(parent, e.m[si], bits);
-            let Chunk::Hashes(gs) =
-                versions::read_chunk(fetch, self.chain, e.level, &e.hash, cut, *t, i, e.m[si])?
+            let Chunk::Hashes(gs) = versions::read_chunk(
+                fetch, self.chain, e.level, &e.hash, cut, *t, i, e.m[si], parent,
+            )?
             else {
                 bail!("state1: section {t} without hashes")
             };
