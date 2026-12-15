@@ -169,31 +169,42 @@ export class Chain {
   }
 
   // Asks the more complete sources passed over as `Missing` again, at most every
-  // STATE1_RECHECK seconds, beside the reads: the first that answers becomes the reader
-  // (reads in flight on the old one read again, as after a new source).
+  // STATE1_RECHECK seconds, beside the reads, most complete first: the first whose base
+  // opens becomes the reader (reads in flight on the old one read again, as after a new
+  // source), and the less complete ones are closed; the more complete ones stay to be asked
+  // again. One refused for good (`NoParts`, `VerifyError`) is dropped. A new source, or the
+  // chain's end, stops a recheck (it holds its own `better`).
   #recheckState1() {
     const better = this.state1Better;
-    if (!better || this.now() < this.state1RecheckAt || this.state1Rechecking) return;
+    if (!better || this.now() < this.state1RecheckAt || better.rechecking) return;
     this.state1RecheckAt = this.now() + STATE1_RECHECK;
-    this.state1Rechecking = true;
+    better.rechecking = true;
     (async () => {
-      for (const c of better) {
+      for (const c of [...better]) {
+        if (this.state1Better !== better) return;
         try {
-          await (c.reader.origin ? c.reader.origin() : c.reader.base());
-        } catch {
+          await c.reader.base();
+        } catch (e) {
+          if (['NoParts', 'VerifyError'].includes(e?.name)) {
+            better.splice(better.indexOf(c), 1);
+            c.reader.close?.();
+          }
           continue;
         }
         if (this.state1Better !== better) return;
+        const at = better.indexOf(c);
+        for (const o of better.slice(at + 1)) o.reader.close?.();
         const old = this.state1;
-        for (const o of better) if (o !== c) o.reader.close?.();
-        this.state1Better = null;
+        better.length = at;
+        this.state1Better = better.length ? better : null;
         this.state1 = c.reader;
         this.state1Nib = c.nibble;
         old?.close?.();
         return;
       }
+      if (this.state1Better === better && !better.length) this.state1Better = null;
     })().finally(() => {
-      this.state1Rechecking = false;
+      better.rechecking = false;
     });
   }
 
@@ -914,7 +925,7 @@ export class Chain {
       // Superseded by a new source while choosing: read with that one (a few times).
       if (this.state1 || this.state1Candidates) {
         if (retried < 3) return this.balance(address, retried + 1);
-        throw Object.assign(new Error('the node changed during the read'), { name: 'Replaced' });
+        throw Object.assign(new Error('the node changed during the read'), { name: 'Changed' });
       }
       return null;
     }
@@ -951,7 +962,7 @@ export class Chain {
       if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
       if (this.state1 || this.state1Candidates) {
         if (retried < 3) return this.tokenBalances(holder, tokens, retried + 1);
-        throw Object.assign(new Error('the node changed during the read'), { name: 'Replaced' });
+        throw Object.assign(new Error('the node changed during the read'), { name: 'Changed' });
       }
       return null;
     }
