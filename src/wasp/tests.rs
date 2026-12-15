@@ -1087,6 +1087,23 @@ async fn bzz_copy_newest_only_stores_every_update_and_the_newest_content() {
         bzz_get(&to, &format!("bzz/{}/", hex::encode(old))).await.0,
         404
     );
+    // On a manifest that names no feed, the flag changes nothing.
+    let mem2 = t::Mem::default();
+    let plain = t::site(&mem2, [0; 32], b"plain");
+    let (d3, d4) = (tempdir(), tempdir());
+    let (from2, _) = start(options(d3.to_path_buf())).await;
+    let (to2, _) = start(options(d4.to_path_buf())).await;
+    upload_all(&from2, &mem2, Address::ZERO).await;
+    let b2 = to2.usable_batch().await.unwrap();
+    crate::bzz_copy::run(from2, to2.clone(), b2, plain, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        bzz_get(&to2, &format!("bzz/{}/", hex::encode(plain)))
+            .await
+            .2,
+        b"plain"
+    );
 }
 
 #[tokio::test]
@@ -1125,7 +1142,7 @@ async fn bzz_copy_stops_on_a_node_error_in_an_older_release_and_stores_no_update
     let e = crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest, false)
         .await
         .unwrap_err();
-    assert!(format!("{e:#}").contains("feed update 0"), "{e:#}");
+    assert!(format!("{e:#}").contains("copying feed update 0"), "{e:#}");
     for i in 0..2 {
         assert!(
             to.get_chunk_if_any(&feed.address(i))

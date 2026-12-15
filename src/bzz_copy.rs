@@ -270,8 +270,9 @@ async fn copy_feed(
     // any update is stored, so that the next run tries again.
     if newest_only && updates.len() > 1 {
         tracing::warn!(
-            "--newest-only: the content of feed updates {}..{newest} is not copied, and a later run does not copy it",
-            updates[0].0
+            "--newest-only: the content of feed updates {} to {}, older than the newest, is not copied; once they are stored, a later run does not copy it either",
+            updates[0].0,
+            newest - 1
         );
     }
     for (i, wire) in &updates {
