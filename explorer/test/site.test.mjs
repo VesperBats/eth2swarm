@@ -51,3 +51,15 @@ test('index.html loads what the build copies', () => {
     assert.ok(existsSync(origin(ref.slice(2))), `index.html names ${ref}`);
   }
 });
+
+test('style.css loads what the build copies', () => {
+  const css = readFileSync(`${repo}explorer/style.css`, 'utf8');
+  let seen = 0;
+  for (const [, ref] of css.matchAll(/url\("(\.\/[^"]+)"\)/g)) {
+    assert.ok(existsSync(origin(ref.slice(2))), `style.css names ${ref}`);
+    // A font ships with its license (build.sh, SIL OFL 1.1).
+    if (ref.endsWith('.woff2')) assert.ok(existsSync(origin(ref.slice(2).replace(/\.woff2$/, '-OFL.txt'))), `${ref} has no license beside it`);
+    seen++;
+  }
+  assert.equal(seen, 3);
+});

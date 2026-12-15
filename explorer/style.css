@@ -1,53 +1,154 @@
+/*
+ * The look of ethswarm.org: its design tokens (ethersphere/ethswarm-website,
+ * styles/tokens.css, "The Swarm Dark UI System" in Swarm's Figma), read 2026-12-15.
+ * Values and role names are the website's; a change there is a change of one value here.
+ * Dark is the website's own palette, light its "paper" palette (the blog's reading surface).
+ * Orange marks an action and nothing else; green names things (labels, what is verified).
+ * Square corners, hairline borders, no shadows. No Swarm logo: this is an independent
+ * project (index.html, .colophon).
+ *
+ * Fonts: the website's three, self-hosted so that the site loads nothing from elsewhere
+ * (fonts/: fontsource's variable latin subsets, SIL Open Font License 1.1, license texts
+ * beside them). Characters outside the subset fall back to the system font.
+ */
+@font-face {
+  font-family: "Vend Sans"; font-style: normal; font-weight: 300 700; font-display: swap;
+  src: url("./fonts/vend-sans.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Geist"; font-style: normal; font-weight: 100 900; font-display: swap;
+  src: url("./fonts/geist.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 800; font-display: swap;
+  src: url("./fonts/jetbrains-mono.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 :root {
   color-scheme: light dark;
-  --fg: #1d1f23;
-  --muted: #5f6570;
-  --bg: #fbfbfa;
-  --line: #d9dbdf;
-  --accent: #2b5fd9;
-  --warn: #a8461b;
-  --crit: #c0182b;
-  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Vend Sans", "Geist", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* paper (light) */
+  --bg: #f2f2f2;             /* paper/bg */
+  --surface: #e6e9e5;        /* paper/surface */
+  --surface-hover: #e1e5e0;  /* paper/surface-hover */
+  --fg: #121613;             /* paper/text-primary */
+  --fg-2: #454c47;           /* paper/text-secondary */
+  --muted: #636b65;          /* paper/text-muted */
+  --line: #d9ddd8;           /* paper/line-default */
+  --line-strong: #c2c7c1;    /* paper/line-strong */
+  --name: #4e6b23;           /* paper/green-name */
+  --accent: #e85d04;         /* paper/accent */
+  --accent-hover: #f47a20;
+  --on-accent: #171c19;      /* text/on-accent */
+  --logo: #121613;
+  --logo-hover: #000000;
+  /* Warnings: not in the design system (as in the Bee docs, bee-docs PR 849). */
+  --warn: #7f5d00;
+  --crit: #b3141f;
+  font: 15px/1.6 var(--font-sans);
 }
 @media (prefers-color-scheme: dark) {
-  :root { --fg: #e6e7ea; --muted: #9aa0aa; --bg: #15171a; --line: #2f333a; --accent: #7fa4ff; --warn: #f0a070; --crit: #ff6b7a; }
+  :root {
+    --bg: #000000;             /* bg/page */
+    --surface: #101411;        /* bg/surface */
+    --surface-hover: #1e2621;  /* bg/surface-hover */
+    --fg: #f2f2f2;             /* text/primary */
+    --fg-2: #b5b5b5;           /* text/secondary */
+    --muted: #818c85;          /* text/muted */
+    --line: #313a34;           /* line/default */
+    --line-strong: #6f7872;    /* line/strong */
+    --name: #a5d367;           /* green/name */
+    --accent: #f47a20;         /* accent/default */
+    --accent-hover: #f78b3d;   /* accent/hover */
+    --logo: #d6d6d6;           /* logo/rest */
+    --logo-hover: #ffffff;     /* logo/hover */
+    --warn: #e6c34a;
+    --crit: #ff6b6b;
+  }
 }
-body { margin: 0 auto; max-width: 72rem; padding: 0 1rem; color: var(--fg); background: var(--bg); }
-a { color: var(--accent); }
-code { font: 0.92em ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
-header { display: flex; gap: 1rem; align-items: center; padding: 0.75rem 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-.brand { font-weight: 600; text-decoration: none; color: var(--fg); }
-#search { display: flex; gap: 0.4rem; flex: 1; min-width: 16rem; }
-#search input { flex: 1; font: inherit; padding: 0.35rem 0.5rem; }
-button { font: inherit; padding: 0.3rem 0.7rem; cursor: pointer; }
-main { padding: 1rem 0 2rem; min-height: 50vh; }
-footer { border-top: 1px solid var(--line); padding: 0.75rem 0 1.5rem; color: var(--muted); font-size: 0.9em; }
+body { margin: 0 auto; max-width: 72.5rem; padding: 0 1.5rem; color: var(--fg); background: var(--bg); }
+h1, h2, h3 { font-family: var(--font-display); font-weight: 500; line-height: 1.2; }
+h1 { font-size: 2rem; letter-spacing: -0.03rem; margin: 1.5rem 0 0.75rem; }
+h2 { font-size: 1.4rem; letter-spacing: -0.015rem; margin: 1.75rem 0 0.6rem; }
+h3 { font-size: 1.1rem; }
+strong { font-weight: 600; }
+/* Links: the text in the reading colour, the orange on the underline (the website's
+   standalone links; orange text on paper would be too faint to read). */
+a { color: var(--fg); text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 0.2em; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+code { font: 0.88em var(--font-mono); overflow-wrap: anywhere; }
+header { display: flex; gap: 1.25rem; align-items: center; padding: 1rem 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+header > a:not(.brand) { font-size: 0.875rem; color: var(--fg-2); text-decoration: none; }
+header > a:not(.brand):hover { color: var(--fg); }
+.brand { font: 500 1.15rem/1 var(--font-display); letter-spacing: -0.01rem; text-decoration: none; color: var(--logo); }
+.brand:hover { color: var(--logo-hover); }
+#search { display: flex; gap: 0; flex: 1; min-width: 16rem; }
+#search input { flex: 1; }
+#search button { border-left: 0; }
+input:not([type="checkbox"]):not([type="radio"]) {
+  font: 0.875rem var(--font-mono); padding: 0.45rem 0.65rem; color: var(--fg); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 0;
+}
+input:not([type="checkbox"]):not([type="radio"]):hover { border-color: var(--line-strong); }
+input:not([type="checkbox"]):not([type="radio"]):focus { border-color: var(--accent); outline: none; }
+input::placeholder { color: var(--muted); }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+/* A button is an action: orange, square, its label in the dark on-accent colour. */
+button {
+  font: 500 0.875rem/1.25rem var(--font-sans); padding: 0.45rem 0.9rem; cursor: pointer;
+  color: var(--on-accent); background: var(--accent); border: 1px solid var(--accent); border-radius: 0;
+}
+button:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+button:disabled { cursor: default; color: var(--muted); background: var(--surface); border-color: var(--line); }
+/* A button in a table row is one of many alike (a top-up for each batch): outlined, so the
+   orange stays on the one action of a form or a line of text. */
+td > button:not(.copy) { color: var(--fg); background: transparent; border-color: var(--line-strong); }
+td > button:not(.copy):hover { background: var(--surface-hover); border-color: var(--accent); }
+main { padding: 1rem 0 2.5rem; min-height: 50vh; }
+footer { border-top: 1px solid var(--line); padding: 1rem 0 0.5rem; color: var(--muted); font-size: 0.875rem; }
+footer strong { color: var(--fg-2); }
+/* The line under the footer that says whose site this is (index.html). */
+.colophon { margin: 0 0 1.5rem; color: var(--muted); font: 0.75rem/1.4 var(--font-mono); }
 .warn { color: var(--warn); }
 .warn:empty { display: none; }
 .muted { color: var(--muted); }
 .todo { color: var(--muted); font-style: italic; }
 .guess { color: var(--muted); font-style: italic; }
-.prompt { border: 1px solid var(--warn); border-radius: 6px; padding: 0.5rem 0.9rem; margin: 0.75rem 0; }
-table { border-collapse: collapse; width: 100%; font-size: 0.93em; }
-th, td { text-align: left; padding: 0.3rem 0.6rem 0.3rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { color: var(--muted); font-weight: 500; }
-dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1.2rem; }
-dt { color: var(--muted); }
+.prompt { border: 1px solid var(--line); border-left: 2px solid var(--warn); background: var(--surface); padding: 0.6rem 1rem; margin: 0.75rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; padding: 0.45rem 0.8rem 0.45rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+/* Labels: the website's mono label style, uppercase, in green (green names things). */
+th { color: var(--name); font: 500 0.75rem/1rem var(--font-mono); letter-spacing: 0.03rem; text-transform: uppercase; border-bottom-color: var(--line-strong); }
+tbody tr:hover td { background: var(--surface); }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.45rem 1.5rem; }
+dt { color: var(--muted); font: 500 0.75rem/1.6rem var(--font-mono); letter-spacing: 0.03rem; text-transform: uppercase; }
 dd { margin: 0; min-width: 0; }
-code.data { display: block; max-height: 10rem; overflow: auto; white-space: pre-wrap; word-break: break-all; }
-.log { border-left: 3px solid var(--line); padding-left: 0.8rem; margin: 0.6rem 0; }
+code.data { display: block; max-height: 10rem; overflow: auto; white-space: pre-wrap; word-break: break-all; background: var(--surface); border: 1px solid var(--line); padding: 0.5rem 0.65rem; }
+.log { border-left: 2px solid var(--line-strong); padding-left: 0.9rem; margin: 0.75rem 0; }
 .log ol { margin: 0.2rem 0; padding-left: 1.6rem; }
 td code { white-space: nowrap; }
 tr.unfinal td { color: var(--muted); }
 /* No input wider than the page: a narrow screen shrinks a `size` attribute's width. */
 input { max-width: 100%; box-sizing: border-box; }
-/* A whole hash or address and its copy button (main.mjs, copyable). */
+/* A whole hash or address and its copy button (main.mjs, copyable): a quiet button, not an
+   orange one, since every hash has one. */
 .copyable { display: inline; }
-button.copy { font-size: 0.75em; padding: 0.05rem 0.45rem; margin-left: 0.4rem; vertical-align: 0.1em; }
+button.copy {
+  font: 500 0.6875rem/1 var(--font-mono); letter-spacing: 0.03rem; text-transform: uppercase;
+  padding: 0.2rem 0.4rem; margin-left: 0.4rem; vertical-align: 0.1em;
+  color: var(--fg-2); background: transparent; border: 1px solid var(--line);
+}
+button.copy:hover { color: var(--fg); border-color: var(--accent); background: transparent; }
 
 /* Loading steps (src/loading.mjs): what is being read and checked, one step after the other. */
 .loading { margin: 1.5rem 0; max-width: 44rem; }
-.steps-head { margin: 0 0 0.9rem; color: var(--muted); font-size: 0.8em; letter-spacing: 0.08em; text-transform: uppercase; }
+.steps-head { margin: 0 0 0.9rem; color: var(--name); font: 500 0.75rem/1rem var(--font-mono); letter-spacing: 0.03rem; text-transform: uppercase; }
 .steps { list-style: none; margin: 0; padding: 0; }
 .step { position: relative; display: grid; grid-template-columns: 1.4rem 1fr; column-gap: 0.8rem; padding-bottom: 1.1rem; }
 .step:last-child { padding-bottom: 0; }
@@ -56,10 +157,10 @@ button.copy { font-size: 0.75em; padding: 0.05rem 0.45rem; margin-left: 0.4rem; 
   content: ""; position: absolute; left: calc(0.7rem - 1px); top: 1.35rem; bottom: 0.1rem; width: 2px;
   background: var(--line); border-radius: 1px;
 }
-.step.done:not(:last-child)::before { background: var(--accent); }
+.step.done:not(:last-child)::before { background: var(--name); }
 /* While a step reads, chunks run down its line. */
 .step.active:not(:last-child)::before {
-  background: repeating-linear-gradient(to bottom, var(--accent) 0 6px, transparent 6px 12px);
+  background: repeating-linear-gradient(to bottom, var(--name) 0 6px, transparent 6px 12px);
   background-size: 2px 12px; animation: e2s-flow 0.6s linear infinite; opacity: 0.7;
 }
 .dot {
@@ -67,22 +168,22 @@ button.copy { font-size: 0.75em; padding: 0.05rem 0.45rem; margin-left: 0.4rem; 
   border: 2px solid var(--line); background: var(--bg); position: relative; z-index: 1;
   display: grid; place-items: center; font-size: 0.75rem; font-weight: 700; line-height: 1;
 }
-.step.active .dot { border-color: var(--accent); animation: e2s-pulse 1.6s ease-out infinite; }
-.step.active .dot::after { content: ""; width: 0.45rem; height: 0.45rem; border-radius: 50%; background: var(--accent); }
-.step.done .dot { border-color: var(--accent); background: var(--accent); color: var(--bg); }
+.step.active .dot { border-color: var(--name); animation: e2s-pulse 1.6s ease-out infinite; }
+.step.active .dot::after { content: ""; width: 0.45rem; height: 0.45rem; border-radius: 50%; background: var(--name); }
+.step.done .dot { border-color: var(--name); background: var(--name); color: var(--bg); }
 .step.done .dot::after { content: "✓"; }
 .step.failed .dot { border-color: var(--warn); color: var(--warn); }
 .step.failed .dot::after { content: "✕"; }
 .step .body { display: flex; flex-direction: column; min-width: 0; }
-.step .title { font-weight: 600; }
+.step .title { font-weight: 500; }
 .step.pending .title, .step.pending .detail { color: var(--muted); }
 .step.pending { opacity: 0.6; }
 .step .detail { color: var(--muted); font-size: 0.9em; }
-.step .live { display: flex; gap: 0.8rem; align-items: baseline; flex-wrap: wrap; font: 0.82em ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); font-variant-numeric: tabular-nums; }
+.step .live { display: flex; gap: 0.8rem; align-items: baseline; flex-wrap: wrap; font: 0.8rem var(--font-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 .step .live:empty, .step .meter:empty { display: none; }
-.step.done .meter { color: var(--accent); }
+.step.done .meter { color: var(--name); }
 .step.failed .meter { color: var(--warn); }
-.chunk { color: var(--accent); }
+.chunk { color: var(--name); }
 .chunk.flash { animation: e2s-flash 0.6s ease-out; }
 .loading.stopped .steps-head { color: var(--warn); }
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -90,12 +191,12 @@ button.copy { font-size: 0.75em; padding: 0.05rem 0.45rem; margin-left: 0.4rem; 
 /* A small ring that turns, before a line that waits. */
 .spin {
   display: inline-block; box-sizing: border-box; width: 0.9em; height: 0.9em; margin-right: 0.45em; vertical-align: -0.1em;
-  border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: e2s-turn 0.8s linear infinite;
+  border: 2px solid var(--line); border-top-color: var(--name); border-radius: 50%; animation: e2s-turn 0.8s linear infinite;
 }
 /* Grey bars where a table's rows will be. */
 table.skeleton td { border-bottom-color: transparent; }
 table.skeleton .bar {
-  display: block; height: 0.8em; border-radius: 3px; width: 70%;
+  display: block; height: 0.8em; width: 70%;
   background: linear-gradient(90deg, var(--line) 0%, color-mix(in srgb, var(--line) 40%, var(--bg)) 50%, var(--line) 100%);
   background-size: 200% 100%; animation: e2s-shimmer 1.4s ease-in-out infinite;
 }
@@ -104,10 +205,10 @@ table.skeleton tr:nth-child(2n) .bar { width: 55%; }
 @keyframes e2s-turn { to { transform: rotate(360deg); } }
 @keyframes e2s-flow { to { background-position: 0 12px; } }
 @keyframes e2s-pulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--name) 45%, transparent); }
   100% { box-shadow: 0 0 0 0.55rem transparent; }
 }
-@keyframes e2s-flash { from { color: var(--fg); background: color-mix(in srgb, var(--accent) 25%, transparent); } }
+@keyframes e2s-flash { from { color: var(--fg); background: color-mix(in srgb, var(--name) 25%, transparent); } }
 @keyframes e2s-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @media (prefers-reduced-motion: reduce) {
   .step.active .dot, .step.active:not(:last-child)::before, .chunk.flash, table.skeleton .bar { animation: none; }
@@ -119,28 +220,28 @@ table.skeleton tr:nth-child(2n) .bar { width: 55%; }
 table.funding td { white-space: nowrap; }
 tr.fund-low td { color: var(--warn); }
 tr.fund-critical td, tr.fund-expired td { color: var(--crit); font-weight: 600; }
-tr.topup td { white-space: normal; background: color-mix(in srgb, var(--accent) 6%, var(--bg)); padding: 0.5rem 0.6rem; }
-tr.topup input { width: 5em; font: inherit; }
+tr.topup td { white-space: normal; background: var(--surface); padding: 0.5rem 0.6rem; }
+tr.topup input { width: 5em; }
 
 /* Phones (up to 40rem): the search box on a line of its own under the brand and the
    settings link; forms as wide as the page; and each row of a table with class `cards`
    (main.mjs, table) as a card of labelled values, two to a line, the labels from its
    header (dom.mjs, labelCells), so no table is wider than the screen. */
 @media (max-width: 40rem) {
-  body { padding: 0 0.75rem; }
+  body { padding: 0 1rem; }
   header { gap: 0.5rem 1rem; }
   .brand { flex: 1; }
   #search { order: 1; flex: 1 1 100%; min-width: 0; }
   #search input { min-width: 0; }
-  h1 { font-size: 1.6em; margin: 0.8rem 0 0.6rem; }
+  h1 { font-size: 1.6rem; margin: 0.8rem 0 0.6rem; }
   h1 + p code { font-size: 0.85em; }
   /* 16px at least: iOS zooms the page into a focused field whose text is smaller. */
-  input:not([type="checkbox"]):not([type="radio"]), #search input, tr.topup input { font: inherit; font-size: max(16px, 1em); padding: 0.35rem 0.5rem; }
+  input:not([type="checkbox"]):not([type="radio"]), #search input, tr.topup input { font-size: max(16px, 1em); }
   form input[type="url"], form input[type="text"] { width: 100%; margin-bottom: 0.3rem; }
   button { min-height: 2.25rem; }
   button.copy { min-height: 1.9rem; }
   dl { grid-template-columns: 1fr; gap: 0; }
-  dt { margin-top: 0.5rem; font-size: 0.88em; }
+  dt { margin-top: 0.5rem; }
   dd { overflow-wrap: anywhere; }
 
   .scroll { overflow-x: visible; }
@@ -152,16 +253,16 @@ tr.topup input { width: 5em; font: inherit; }
   }
   table.cards td { display: block; padding: 0; border: 0; min-width: 0; overflow-wrap: anywhere; }
   table.cards td::before {
-    content: attr(data-label); display: block; color: var(--muted); font-size: 0.78em; line-height: 1.3;
+    content: attr(data-label); display: block; color: var(--name); font: 500 0.6875rem/1.3 var(--font-mono); letter-spacing: 0.03rem; text-transform: uppercase;
   }
   table.cards td[data-label=""]::before, table.cards td:not([data-label])::before { content: none; }
   table.cards td:empty { display: none; }
   table.funding td { white-space: normal; }
   /* A top-up form spans the card under its batch's, and its button the whole width. */
-  table.cards tr.topup { display: block; padding: 0.6rem; border: 0; border-radius: 6px; margin: 0 0 0.4rem; background: color-mix(in srgb, var(--accent) 6%, var(--bg)); }
+  table.cards tr.topup { display: block; padding: 0.6rem; border: 0; margin: 0 0 0.4rem; background: var(--surface); }
   table.cards tr.topup td { padding: 0; background: none; }
   tr.topup button { width: 100%; margin-top: 0.4rem; }
-  table.cards tr.fund-low, table.cards tr.fund-critical, table.cards tr.fund-expired { border-left: 3px solid currentColor; padding-left: 0.6rem; }
+  table.cards tr.fund-low, table.cards tr.fund-critical, table.cards tr.fund-expired { border-left: 2px solid currentColor; padding-left: 0.6rem; }
   tr.fund-low { color: var(--warn); }
   tr.fund-critical, tr.fund-expired { color: var(--crit); }
   table.cards td:has(> button:only-child) { grid-column: 1 / -1; }
