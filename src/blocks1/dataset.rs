@@ -650,12 +650,15 @@ fn check_eras(eras: &BeaconEras, spec: &ChainSpec, chain_id: u64) -> Result<Opti
 /// are write-once, and a second index would write others under the same identifiers.
 async fn refuse_published_origin(bee: &Bee, chain_id: u64, owner: Address) -> Result<()> {
     let address = soc::soc_address(&origin_id(chain_id), &owner);
-    match bee
+    let found = bee
         .clone()
         .with_retries(2)
         .get_chunk_if_any(&address)
-        .await?
-    {
+        .await
+        .with_context(|| {
+            format!("looking for a blocks1 origin of owner {owner} before a new index")
+        })?;
+    match found {
         Some(raw) => {
             let what =
                 match soc::verify(&raw, &address, &owner).and_then(|p| OriginRecord::decode(&p)) {

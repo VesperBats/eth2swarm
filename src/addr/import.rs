@@ -1406,9 +1406,10 @@ where
 
 /// Refuses a new index for `owner` on `chain_id` if Bee holds an origin under that key: a
 /// second backfill would write another origin and other heads under the same write-once
-/// identifiers. The read is best effort: Bee 2.8.3 answers a missing chunk and a failed
-/// retrieval alike (500), so only finding the origin is conclusive; --init is the guard. Any
-/// SOC of this owner there counts, also one that no longer decodes (an earlier format).
+/// identifiers. A miss (a 404, or Bee 2.8.3's 500 "read chunk failed", which a failed
+/// retrieval also answers) lets the index start, so only finding the origin is conclusive;
+/// any other error (the node down, a refusal) fails the start. Any SOC of this owner there
+/// counts, also one that no longer decodes (an earlier format).
 pub(crate) async fn refuse_published_origin(
     bee: &Bee,
     chain_id: u64,
@@ -1428,7 +1429,10 @@ pub(crate) async fn refuse_published(
     owner: Address,
 ) -> Result<()> {
     let address = soc::soc_address(&origin, &owner);
-    match bee.get_chunk_if_any(&address).await? {
+    let found = bee.get_chunk_if_any(&address).await.with_context(|| {
+        format!("looking for an origin of {index} of owner {owner} before a new index")
+    })?;
+    match found {
         Some(raw) => {
             let what =
                 match soc::verify(&raw, &address, &owner).and_then(|p| HeadRecord::decode(&p)) {

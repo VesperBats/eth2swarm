@@ -50,6 +50,9 @@ test('routes', () => {
   const long = parseRoute(`#/?anchor=${encodeURIComponent('\u202e' + 'x'.repeat(5000))}`).anchorError;
   assert.ok(!long.includes('\u202e') && long.endsWith('…'), long);
   assert.equal([...long].length, 'not an anchor (<period>:<root>): '.length + 80, long);
+  // And every other piece of link text: a long block argument is cut too.
+  const arg = parseRoute(`#/block/${'9x'.repeat(500)}`).error;
+  assert.equal([...arg].length, 'not a block number: '.length + 80, arg);
   assert.equal(parseAnchor(`5:${H}:x`), null);
 });
 

@@ -17,8 +17,9 @@ cd "$HERE"
 # untracked file where the build reads (build.sh copies every module it finds; cargo
 # compiles what a module names).
 git diff --quiet HEAD || { echo "uncommitted changes in $HERE: commit first" >&2; exit 1; }
-[ -z "$(git status --porcelain -- explorer crates Cargo.toml Cargo.lock .cargo 'rust-toolchain*')" ] ||
-  { echo "untracked files under explorer/ or crates/ in $HERE: commit or remove them first" >&2; exit 1; }
+untracked=$(git status --porcelain --untracked-files=normal -- explorer crates Cargo.toml Cargo.lock .cargo 'rust-toolchain*')
+[ -z "$untracked" ] ||
+  { printf 'untracked files where the build reads, in %s: commit or remove them first\n%s\n' "$HERE" "$untracked" >&2; exit 1; }
 commit=$(git rev-parse HEAD)
 nice -n 19 cargo build --locked -j 3 -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
 # The EVM (docs/wasm-evm.md), a build of its own: build.sh ships whatever module target/

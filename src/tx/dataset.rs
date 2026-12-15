@@ -69,7 +69,7 @@ impl<P: Provider + Clone + 'static> Tx1<P> {
                 o.from / UNIT_BLOCKS
             ),
             // A new index must not reuse a key that published one already: its origin is
-            // write-once. Best effort, as addr-import's (see there).
+            // write-once. A miss lets it start, as addr-import's (see there).
             None => {
                 if let Some(bee) = o.bee {
                     refuse_published(bee, "a tx1 index", origin_id(o.chain_id), o.chain_id, owner)
