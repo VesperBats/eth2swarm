@@ -1030,6 +1030,10 @@ enum Command {
         batch: B256,
         /// The manifest (or feed manifest) reference.
         reference: B256,
+        /// For a feed, copy the newest release's content only (the updates all the same): for
+        /// a feed whose older releases are not wanted, or one of which keeps failing.
+        #[arg(long)]
+        newest_only: bool,
     },
     /// Local web UI to inspect SOCs, blocks, epochs, raw references and the address index on
     /// Swarm nodes, and a node's wallet, chequebook and postage batches (read only).
@@ -2109,9 +2113,10 @@ async fn main() -> Result<()> {
             from,
             batch,
             reference,
+            newest_only,
         } => {
             let from = Bee::new(from)?;
-            let r = bzz_copy::run(from, bee.clone(), batch, reference).await?;
+            let r = bzz_copy::run(from, bee.clone(), batch, reference, newest_only).await?;
             match r.feed {
                 Some((index, content)) => println!(
                     "copied {} chunks; feed at update {index}, content {content}",

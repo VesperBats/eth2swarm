@@ -40,14 +40,16 @@ struct Copying {
     copied: Arc<AtomicU64>,
 }
 
-/// Marks an error that is no fault of the content: a node that could not be reached, or the
-/// target refusing a chunk. A run stops on it, so that the next tries again.
+/// Marks any error from either node but a missing chunk (a 404, Bee's `read chunk failed`):
+/// one that does not answer, another status, an oversized answer, a chunk that does not hash
+/// to its address, the target refusing or misstoring a chunk. A run stops on it, so that the
+/// next tries again; `--newest-only` gets a feed past an older release that keeps failing.
 #[derive(Debug)]
 struct Stop;
 
 impl std::fmt::Display for Stop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a node failed")
+        f.write_str("a node's answer stops the run")
     }
 }
 
@@ -121,7 +123,14 @@ pub struct Report {
 /// Copies the site at `reference` from `from` to `to`, stamping with `batch` on `to`.
 /// `to` must be Wasp: a Bee node answers `GET /chunks` for chunks it does not hold by
 /// fetching them from the network, so the copy would take them as present.
-pub async fn run(from: Bee, to: Bee, batch: B256, reference: B256) -> Result<Report> {
+/// With `newest_only`, a feed's older releases are not copied (their updates are).
+pub async fn run(
+    from: Bee,
+    to: Bee,
+    batch: B256,
+    reference: B256,
+    newest_only: bool,
+) -> Result<Report> {
     let health = to.get_value("health").await?;
     let version = health["version"].as_str().unwrap_or_default();
     anyhow::ensure!(
@@ -150,7 +159,7 @@ pub async fn run(from: Bee, to: Bee, batch: B256, reference: B256) -> Result<Rep
         }
         Some(feed) => {
             bzz::manifest_refs(&c, reference).await?;
-            Some(copy_feed(&c, &feed, &mut missing).await?)
+            Some(copy_feed(&c, &feed, &mut missing, newest_only).await?)
         }
     };
     Ok(Report {
@@ -209,7 +218,12 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
 
 /// For a feed: the newest update's content (always), the older releases' content the target
 /// lacks (best effort), then the updates the target lacks, oldest first.
-async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, B256)> {
+async fn copy_feed(
+    c: &Copying,
+    feed: &Feed,
+    missing: &mut u64,
+    newest_only: bool,
+) -> Result<(u64, B256)> {
     let have = feed.latest(&c.to_probe, None).await?.map(|(i, _)| i);
     let (newest, wire) = feed
         .latest(&c.from_probe, have)
@@ -244,13 +258,12 @@ async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, 
         bzz::FeedUpdate::checked(feed, i, &wire)?;
         updates.push((i, wire));
     }
-    // The older releases, best effort, all before any update is stored. A fault of the
-    // content (a chunk the source has lost, or could not retrieve this time; content this
-    // tool cannot read) skips the release with a warning, and a later run does not try it
-    // again. A node failing (unreachable, the target refusing a chunk) stops the run before
+    // The older releases, all before any update is stored. A chunk the source lacks (a 404,
+    // `read chunk failed`) or content this tool cannot read skips the release with a warning,
+    // and a later run does not try it again. Any other error ([`Stop`]) stops the run before
     // any update is stored, so that the next run tries again.
     for (i, wire) in &updates {
-        if *i == newest {
+        if *i == newest || newest_only {
             continue;
         }
         let copied = match bzz::wrapped(feed, *i, wire) {
@@ -308,6 +321,15 @@ mod tests {
                 &format!("/chunks/{}", alloy::hex::encode(bad)),
                 axum::routing::get(|| async { vec![1u8; 20] }),
             )
+            .route(
+                &format!("/chunks/{}", alloy::hex::encode(B256::repeat_byte(3))),
+                axum::routing::get(|| async {
+                    (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        r#"{"code":500,"message":"internal error"}"#,
+                    )
+                }),
+            )
             .fallback(|| async { (axum::http::StatusCode::NOT_FOUND, "{}") });
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         // A target that holds nothing.
@@ -325,6 +347,12 @@ mod tests {
             .unwrap_err();
         assert!(is_stop(&e) && !bzz::is_missing(&e), "{e:#}");
         let e = copying(&url, &empty).chunk(bad).await.unwrap_err();
+        assert!(is_stop(&e) && !bzz::is_missing(&e), "{e:#}");
+        // A status other than a miss, from a node that answers.
+        let e = copying(&url, &empty)
+            .chunk(B256::repeat_byte(3))
+            .await
+            .unwrap_err();
         assert!(is_stop(&e) && !bzz::is_missing(&e), "{e:#}");
         let e = copying(&url, &empty)
             .chunk(B256::repeat_byte(1))

@@ -107,7 +107,9 @@ then the older releases' content, best effort. A chunk the source answers with a
 skip that release with a warning, and a later run does not try it again. Any other error from
 either node (one that does not answer, another status, a chunk that does not hash to its
 address, Wasp refusing or misstoring a chunk) stops the run before any update is stored, for
-the next run to try again; one that lasts keeps stopping it, and shows in every run's log. Then come the updates themselves, oldest first. Wasp thus resolves the feed
+the next run to try again. One that lasts keeps stopping it and shows in every run's log;
+`--newest-only` then copies the newest release's content only (and every update), which gets the
+feed past it. Then come the updates themselves, oldest first. Wasp thus resolves the feed
 to the new newest release only once that is complete; while the updates are stored (some
 uploads), its newest may for a moment be an older release whose content was skipped. `--batch` must be an immutable batch on
 Wasp.

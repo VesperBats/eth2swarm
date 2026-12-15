@@ -769,14 +769,14 @@ async fn bzz_copy_copies_a_feed_site_and_then_only_what_is_new() {
     mem.soc(a, w);
     upload_all(&from, &mem, signer.address()).await;
 
-    let r = crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest)
+    let r = crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest, false)
         .await
         .unwrap();
     assert_eq!(r.feed, Some((0, first)));
     assert!(r.copied > 5);
     let path = format!("bzz/{}/", hex::encode(manifest));
     assert_eq!(bzz_get(&to, &path).await.2, b"first");
-    let again = crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest)
+    let again = crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest, false)
         .await
         .unwrap();
     assert_eq!(again.copied, 0);
@@ -790,7 +790,7 @@ async fn bzz_copy_copies_a_feed_site_and_then_only_what_is_new() {
         mem2.soc(a, w);
     }
     upload_all(&from, &mem2, signer.address()).await;
-    let r = crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest)
+    let r = crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest, false)
         .await
         .unwrap();
     assert_eq!(r.feed, Some((2, third)));
@@ -922,7 +922,7 @@ async fn bzz_redirects_directories_serves_the_error_document_and_reads_v2_update
     let d3 = tempdir();
     let (third, _) = start(options(d3.to_path_buf())).await;
     let batch = third.usable_batch().await.unwrap();
-    let r = crate::bzz_copy::run(other.clone(), third.clone(), batch, manifest)
+    let r = crate::bzz_copy::run(other.clone(), third.clone(), batch, manifest, false)
         .await
         .unwrap();
     assert_eq!(r.feed, Some((0, root)));
@@ -948,7 +948,7 @@ async fn bzz_copy_refuses_a_mutable_batch() {
     let mem = crate::swarm::bzz::tests::Mem::default();
     let site = crate::swarm::bzz::tests::site(&mem, [0; 32], b"x");
     upload_all(&from, &mem, Address::ZERO).await;
-    let e = crate::bzz_copy::run(from, to, mutable, site)
+    let e = crate::bzz_copy::run(from, to, mutable, site, false)
         .await
         .unwrap_err();
     assert!(format!("{e:#}").contains("mutable"), "{e:#}");
@@ -989,7 +989,7 @@ async fn bzz_copy_takes_parities_and_skips_older_content_the_source_lost() {
     }
     upload_all(&from, &mem, signer.address()).await;
 
-    let r = crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest)
+    let r = crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest, false)
         .await
         .unwrap();
     assert_eq!(r.feed, Some((1, site)));
