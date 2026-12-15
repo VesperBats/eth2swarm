@@ -47,7 +47,8 @@ impl ChunkSource for Copying {
             .from
             .get_chunk_if_any(&address)
             .await?
-            .with_context(|| format!("chunk {address} is on neither node"))?;
+            .ok_or(bzz::Missing(address))
+            .context("on neither node")?;
         // The walks check every chunk against its address before using it; checked here
         // too, since a chunk is stored before its walk sees it.
         check_cac(&w, address)?;
@@ -198,14 +199,25 @@ async fn copy_feed(c: &Copying, feed: &Feed, missing: &mut u64) -> Result<(u64, 
     }
     // Oldest first, each after its content, so that the target never resolves the feed to an
     // update whose content it lacks. An older update's content the source no longer has (an
-    // expired release) is skipped with a warning: that update is the target's newest only
-    // until the next is stored, moments later.
+    // expired release), or cannot be read, is skipped with a warning: that update is the
+    // target's newest only until the next is stored, moments later.
     for (i, wire) in updates {
         if i < newest {
-            let u = bzz::wrapped(feed, i, &wire)?;
-            let extra = u.chunk.clone().map(|ch| (u.address, Arc::new(ch)));
-            match copy_site(c, u.address, extra).await {
-                Ok(m) => *missing += m,
+            match bzz::wrapped(feed, i, &wire) {
+                Ok(u) => {
+                    let extra = u.chunk.clone().map(|ch| (u.address, Arc::new(ch)));
+                    match copy_site(c, u.address, extra).await {
+                        Ok(m) => *missing += m,
+                        // Content the source no longer has: skipped. Anything else (the
+                        // target refusing, the network) stops the run; the next resumes.
+                        Err(e) if bzz::is_missing(&e) => {
+                            tracing::warn!("content of feed update {i}, not copied: {e:#}")
+                        }
+                        Err(e) => return Err(e.context(format!("copying feed update {i}"))),
+                    }
+                }
+                // Content this tool cannot read (an encrypted reference): only the newest
+                // update's content is needed.
                 Err(e) => tracing::warn!("content of feed update {i}, not copied: {e:#}"),
             }
         }

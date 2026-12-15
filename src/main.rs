@@ -1016,9 +1016,10 @@ enum Command {
     Wasp(wasp::Options),
     /// Copy a website from another node to --bee, chunk by chunk, so that --bee serves it
     /// under the same reference (`/bzz/<reference>/`): a Mantaray manifest and its files
-    /// (with their erasure-coding parities, where the source has them), or a feed manifest,
-    /// every update of its feed and the newest update's content. Chunks --bee has are not
-    /// read from the source again: run it again to resume, or to pick up a new feed update.
+    /// (with their erasure-coding parities, where the source has them), or a feed manifest
+    /// and every update of its feed, each after its content (an older release the source has
+    /// lost is skipped with a warning). Chunks --bee has are not read from the source again:
+    /// run it again to resume, or to pick up a new feed update.
     /// --bee must be Wasp (docs/wasp.md, "Websites"), and --batch an immutable batch there.
     BzzCopy {
         /// The node to copy from.

@@ -953,3 +953,95 @@ async fn bzz_copy_refuses_a_mutable_batch() {
         .unwrap_err();
     assert!(format!("{e:#}").contains("mutable"), "{e:#}");
 }
+
+#[tokio::test]
+async fn bzz_copy_takes_parities_and_skips_older_content_the_source_lost() {
+    use crate::swarm::bzz::{Feed, tests as t};
+    let (d1, d2) = (tempdir(), tempdir());
+    let (from, _) = start(options(d1.to_path_buf())).await;
+    let (to, _) = start(options(d2.to_path_buf())).await;
+    let batch = to.usable_batch().await.unwrap();
+    let mem = t::Mem::default();
+    // An erasure-coded file in a site, one of its parities lost on the source.
+    let data: Vec<u8> = (0..(119 * 4096 + 9000)).map(|i| (i % 251) as u8).collect();
+    let (file, parities) = t::coded_file(&mem, &data);
+    mem.0.lock().unwrap().remove(&parities[0]);
+    let slash = mem.file(&t::node_bytes([0; 32], None, &[]));
+    let leaf = mem.file(&t::node_bytes([0; 32], Some(file), &[]));
+    let site = mem.file(&t::node_bytes(
+        [0; 32],
+        None,
+        &[
+            (0x02, b"/", slash, r#"{"website-index-document":"big.bin"}"#),
+            (0x02, b"big.bin", leaf, ""),
+        ],
+    ));
+    let signer = PrivateKeySigner::random();
+    let feed = Feed {
+        owner: signer.address(),
+        topic: alloy::primitives::keccak256("lost"),
+    };
+    let manifest = t::feed_manifest(&mem, &feed);
+    // Update 0 names a release the source no longer has; update 1 the site.
+    for (i, s) in [(0, B256::repeat_byte(0xee)), (1, site)] {
+        let (a, w) = t::update(&signer, &feed, i, s);
+        mem.soc(a, w);
+    }
+    upload_all(&from, &mem, signer.address()).await;
+
+    let r = crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest)
+        .await
+        .unwrap();
+    assert_eq!(r.feed, Some((1, site)));
+    assert_eq!(r.parities_missing, 1);
+    for p in &parities[1..] {
+        assert!(to.get_chunk_if_any(p).await.unwrap().is_some());
+    }
+    let (code, _, body) = bzz_get(&to, &format!("bzz/{}/", hex::encode(manifest))).await;
+    assert_eq!((code, body.len()), (200, data.len()));
+    assert_eq!(body, data);
+    // /bytes reads an erasure-coded file too.
+    let (code, _, body) = bzz_get(&to, &format!("bytes/{}", hex::encode(file))).await;
+    assert_eq!((code, body == data), (200, true));
+    assert!(
+        to.get_chunk_if_any(&feed.address(0))
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn bzz_serves_no_error_document_for_an_empty_path() {
+    use crate::swarm::bzz::tests as t;
+    let dir = tempdir();
+    let (bee, _app) = start(options(dir.to_path_buf())).await;
+    let mem = t::Mem::default();
+    let slash = mem.file(&t::node_bytes([0; 32], None, &[]));
+    let err = mem.file(b"err page");
+    let err = mem.file(&t::node_bytes([0; 32], Some(err), &[]));
+    let site = mem.file(&t::node_bytes(
+        [0; 32],
+        None,
+        &[
+            (
+                0x02,
+                b"/",
+                slash,
+                r#"{"website-error-document":"404.html"}"#,
+            ),
+            (0x02, b"404.html", err, ""),
+        ],
+    ));
+    upload_all(&bee, &mem, Address::ZERO).await;
+    let site = hex::encode(site);
+    // As Bee 2.8.3 answers (bee-factory, 2026-12-15).
+    assert_eq!(bzz_get(&bee, &format!("bzz/{site}/")).await.0, 404);
+    let (code, _, body) = bzz_get(&bee, &format!("bzz/{site}/x")).await;
+    assert_eq!((code, body.as_slice()), (200, &b"err page"[..]));
+    let (code, h, _) = bzz_get(&bee, &format!("bzz/{site}?v=2")).await;
+    assert_eq!(
+        (code, h["location"].to_str().unwrap()),
+        (308, format!("{site}/?v=2").as_str())
+    );
+}

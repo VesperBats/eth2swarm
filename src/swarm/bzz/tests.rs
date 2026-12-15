@@ -244,7 +244,7 @@ fn refuses_what_is_not_a_mantaray_02_node() {
 /// children per intermediate chunk, parity references after them, `0x80 | level` in the top
 /// byte of every intermediate chunk's span. The parity count is simplified to 3 (Bee's table
 /// gives 2 to 9 by the number of data children); the reader never relies on it.
-fn coded_file(mem: &Mem, data: &[u8]) -> (B256, Vec<B256>) {
+pub(crate) fn coded_file(mem: &Mem, data: &[u8]) -> (B256, Vec<B256>) {
     const LEVEL: u64 = 0x81 << 56;
     let mut parities = Vec::new();
     let mut level: Vec<(B256, u64)> = data

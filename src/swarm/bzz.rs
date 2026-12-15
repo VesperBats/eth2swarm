@@ -15,6 +15,24 @@ use super::bmt::{CHUNK_SIZE, cac_address};
 use super::file::ChunkSource;
 use super::soc;
 
+/// A chunk that no node at hand holds: the error a [`ChunkSource`] returns for it, so that a
+/// caller can tell a missing chunk from a failure to read one.
+#[derive(Debug)]
+pub struct Missing(pub B256);
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "chunk {} not found", self.0)
+    }
+}
+
+impl std::error::Error for Missing {}
+
+/// Whether `e` is, or was caused by, a [`Missing`] chunk.
+pub fn is_missing(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<Missing>())
+}
+
 /// A chunk by address, or `None` when the node does not have it.
 pub trait ChunkProbe: Clone + Send + Sync + 'static {
     fn chunk_if_any(&self, address: B256) -> impl Future<Output = Result<Option<Vec<u8>>>> + Send;
@@ -96,6 +114,12 @@ pub enum Piece {
     Parity(B256),
 }
 
+/// Whether the file under `root` is erasure-coded: its root chunk's span carries a redundancy
+/// level (a top byte `0x80 | level`).
+pub fn is_coded(root_chunk: &[u8]) -> bool {
+    root_chunk.len() >= 8 && root_chunk[7] & 0x80 != 0
+}
+
 /// Walks the file under `root` in order, handing out its leaves and its parity references;
 /// every chunk read is checked against its address and its span against its parent's. A file
 /// above `max_span` bytes is refused before anything below the root is read. Returns the size.
@@ -134,10 +158,15 @@ fn walk<'a, S: ChunkSource>(
         }
         let cap = child_cap(span, branches);
         let n = span.div_ceil(cap) as usize;
+        // Without erasure coding, exactly the references the span needs (as `checked_chunk`
+        // wants them); with it, parities after them.
+        let fits = if branches == 128 {
+            payload.len() == 32 * n
+        } else {
+            payload.len() >= 32 * n && payload.len() <= 32 * 128
+        };
         ensure!(
-            payload.len().is_multiple_of(32)
-                && payload.len() >= 32 * n
-                && payload.len() <= 32 * 128,
+            payload.len().is_multiple_of(32) && fits,
             "intermediate chunk {address} of span {span} has {} bytes of references, for {n} children",
             payload.len()
         );
@@ -326,11 +355,12 @@ pub async fn root_metadata<S: ChunkSource>(
 pub async fn manifest_refs<S: ChunkSource>(src: &S, root: B256) -> Result<(Vec<B256>, Vec<B256>)> {
     let (mut nodes, mut files) = (vec![root], Vec::new());
     let mut seen = std::collections::HashSet::from([root]);
+    let mut seen_files = std::collections::HashSet::new();
     let mut i = 0;
     while i < nodes.len() {
         let node = load_node(src, nodes[i]).await?;
         if let Some(e) = node.entry
-            && !files.contains(&e)
+            && seen_files.insert(e)
         {
             files.push(e);
         }

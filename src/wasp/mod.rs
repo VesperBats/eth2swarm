@@ -1092,8 +1092,14 @@ impl ChunkSource for StoreSource {
         let store = self.0.clone();
         tokio::task::spawn_blocking(move || store.get(&address))
             .await??
-            .with_context(|| format!("chunk {address} not found"))
+            .ok_or_else(|| crate::swarm::bzz::Missing(address).into())
     }
+}
+
+/// Whether an error is the store's own (an I/O error, or a read that panicked): a `500`.
+fn store_fault(e: &anyhow::Error) -> bool {
+    e.chain()
+        .any(|c| c.is::<std::io::Error>() || c.is::<tokio::task::JoinError>())
 }
 
 impl crate::swarm::bzz::ChunkProbe for StoreSource {
@@ -1108,8 +1114,22 @@ async fn get_bytes(
     Path(address): Path<String>,
 ) -> Result<Response, ApiError> {
     let root = hex32(&address)?;
-    if read(&app, root).await?.is_none() {
+    let Some(root_chunk) = read(&app, root).await? else {
         return Err(status(StatusCode::NOT_FOUND));
+    };
+    // An erasure-coded file (one bzz-copy brought from Bee's `/bzz`) is read from its data
+    // chunks, as `/bzz` reads it; a plain one through `read_leaves`, several leaves at a time.
+    if crate::swarm::bzz::is_coded(&root_chunk) {
+        let src = StoreSource(app.store.clone());
+        let data = crate::swarm::bzz::read_file(&src, root, app.max_body as u64)
+            .await
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+        let mut resp = octets(data);
+        resp.headers_mut().insert(
+            header::ETAG,
+            HeaderValue::from_str(&format!("\"{}\"", hex::encode(root))).unwrap(),
+        );
+        return Ok(resp);
     }
     let mut data = Vec::new();
     read_leaves(
@@ -1135,13 +1155,17 @@ async fn get_bytes(
 /// `GET /bzz/{address}`: like Bee, a redirect to `/bzz/{address}/`, so that the page's
 /// relative links resolve below its reference. The location is relative (`{address}/`): it
 /// stays right behind a proxy that serves Wasp below a path prefix.
-async fn bzz_root(Path(address): Path<String>) -> Result<Response, ApiError> {
+async fn bzz_root(
+    Path(address): Path<String>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Result<Response, ApiError> {
     hex32(&address)?;
+    let query = query.as_deref().map_or(String::new(), |q| format!("?{q}"));
     Ok((
         StatusCode::PERMANENT_REDIRECT,
         [(
             header::LOCATION,
-            HeaderValue::from_str(&format!("{address}/"))
+            HeaderValue::from_str(&format!("{address}/{query}"))
                 .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid path params"))?,
         )],
     )
@@ -1200,17 +1224,16 @@ async fn bzz(
     // A store error is a 500, as on `GET /bytes`. A manifest that cannot be read is Bee's
     // 404: logged as a warning for a chunk missing below a stored root (a copy that stopped
     // halfway), at debug for anything else (a reference that is no manifest: the client's).
+    // The path is the client's, decoded: logged escaped (`{:?}`), on one line.
     let fail = |e: anyhow::Error| {
-        if e.chain()
-            .any(|c| c.is::<std::io::Error>() || c.is::<tokio::task::JoinError>())
-        {
-            tracing::warn!("bzz {address}/{path}: {e:#}");
+        if store_fault(&e) {
+            tracing::warn!("bzz {address}/{path:?}: {e:#}");
             return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "wasp: store error");
         }
-        if e.chain().any(|c| c.to_string().contains(" not found")) {
-            tracing::warn!("bzz {address}/{path}: {e:#}");
+        if bzz::is_missing(&e) {
+            tracing::warn!("bzz {address}/{path:?}: {e:#}");
         } else {
-            tracing::debug!("bzz {address}/{path}: {e:#}");
+            tracing::debug!("bzz {address}/{path:?}: {e:#}");
         }
         not_in_manifest()
     };
@@ -1268,27 +1291,30 @@ async fn bzz(
                 )
                     .into_response());
             }
-            found = Some((f, c.clone(), StatusCode::OK));
+            found = Some((f, c.clone()));
             break;
         }
     }
+    // The error document stands in for a path that is not there; an empty path is the index
+    // document or a 404 (both as Bee 2.8.3 does, checked on bee-factory, 2026-12-15).
     if found.is_none()
+        && !path.is_empty()
         && let Some(doc) = &error_doc
         && let Some(f) = bzz::lookup_file(&src, root, doc.as_bytes())
             .await
             .map_err(fail)?
     {
-        // Bee 2.8.3 serves the error document with 200 (checked on bee-factory, 2026-12-15).
-        found = Some((f, doc.clone(), StatusCode::OK));
+        // Served with 200, as Bee does.
+        found = Some((f, doc.clone()));
     }
-    let Some(((file, file_meta), served, code)) = found else {
+    let Some(((file, file_meta), served)) = found else {
         return Err(not_in_manifest());
     };
     let data = bzz::read_file(&src, file, app.max_body as u64)
         .await
         .map_err(|e| {
-            tracing::warn!("bzz {address}/{path}: file {file}: {e:#}");
-            if e.chain().any(|c| c.is::<std::io::Error>()) {
+            tracing::warn!("bzz {address}/{path:?}: file {file}: {e:#}");
+            if store_fault(&e) {
                 ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "wasp: store error")
             } else {
                 ApiError::new(StatusCode::NOT_FOUND, "wasp: file unreadable")
@@ -1302,7 +1328,7 @@ async fn bzz(
         .get("Content-Type")
         .cloned()
         .unwrap_or_else(|| guess_type(&filename).to_owned());
-    let mut resp = (code, data).into_response();
+    let mut resp = data.into_response();
     let h = resp.headers_mut();
     let value = |s: &str| HeaderValue::from_str(s).ok();
     if let Some(v) = value(&content_type) {

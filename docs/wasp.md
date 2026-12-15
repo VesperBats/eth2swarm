@@ -59,7 +59,7 @@ chunks and files they point to are unsigned.
 | `POST /soc/{owner}/{id}?sig=` | yes | the signature must recover to the owner (`401 invalid chunk`) |
 | `GET /soc/{owner}/{id}` | yes | the payload, with `Swarm-Soc-Signature` |
 | `POST /bytes` | partly | always the plain chunk tree: `Swarm-Redundancy-Level` is ignored (Bee erasure-codes unless it is 0), encryption is refused |
-| `GET`, `HEAD /bytes/{reference}` | partly | the whole file, no `Range` |
+| `GET`, `HEAD /bytes/{reference}` | partly | the whole file, no `Range`; an erasure-coded one (as `bzz-copy` brings from Bee's `/bzz`) from its data chunks |
 | `GET`, `HEAD /bzz/{reference}/{path}` | partly | Mantaray 0.2 manifests and sequence feeds (below); the whole file, no `Range`; no ENS names |
 | `GET /stamps`, `/stamps/{id}`, `/stamps/{id}/buckets` | yes | |
 | `POST /stamps/{amount}/{depth}?label=` | yes | free; `immutable` header (default true) |
@@ -82,7 +82,8 @@ store (Wasp takes no `/bzz` uploads; `bzz-copy` below fills it):
   chunk is a `404`, where Bee would recover it. A store error is a `500`.
 - An empty path serves the root's `website-index-document`. A path that is no file is tried as
   a directory holding it (`path/index.html`; asked for without its slash, a `308` to `path/`),
-  then the `website-error-document` is served, with `200` as Bee 2.8.3 does (both checked on
+  then the `website-error-document` is served, with `200`; an empty path without an index
+  document is a `404`, never the error document (all as Bee 2.8.3 does, checked on
   bee-factory, 2026-12-15); otherwise `404 address not found or incorrect`. `Content-Type` and the file name come
   from the manifest, the type from the name's extension when the manifest names none.
   `/bzz/{reference}` redirects (`308`) to `{reference}/`. Both redirects give a relative
@@ -98,18 +99,25 @@ store (Wasp takes no `/bzz` uploads; `bzz-copy` below fills it):
 
 `ethswarm --bee <wasp> bzz-copy --from <bee> --batch <wasp batch> <reference>` copies a site
 chunk by chunk from a Bee node, so that Wasp serves it under the same reference: the manifest,
-its files and their parities (those the source has), and for a feed manifest every update up
-to the newest and the newest update's content (an older update's content is not copied). It
-reads from Wasp whatever Wasp has. A feed whose newest update and its content Wasp has costs
-the source two lookups: the update Wasp has and the next one, which misses. Bee answers a
-missing chunk after some 2 s, with a `500` it also gives for a chunk it failed to retrieve, so a
-miss is asked three times: some 8 s a run. The updates Wasp lacks are fetched and checked
-before anything is stored, and stored after the newest one's content, oldest first: while they
-are stored, Wasp's newest may be an update whose content it lacks (a `404` at the feed
-manifest), and a run that stops there is completed by the next, which copies the content when
-Wasp lacks it. Every run resumes the last. `--batch` must be an immutable batch on Wasp. The explorer's webapp feed
-(`docs/mainnet-run.md`) took 12 s and 454 chunks from the nuc's Bee on 2026-12-14, and its
-32 files were then byte for byte those Bee serves.
+its files (up to 256 MiB each; a larger one fails the copy) and their parities (those the
+source has). For a feed manifest it copies every update Wasp lacks, each after its own content,
+oldest first, so that Wasp never resolves the feed to content it lacks, and every older
+release stays readable under its own reference. The content of an older update the source no
+longer has (an expired release), or that cannot be read (an encrypted reference), is skipped
+with a warning; anything else (Wasp refusing, the network) stops the run. The updates are
+fetched and checked before any is stored, and the newest update's content is walked on every
+run, so a run that stopped is completed by the next. `--batch` must be an immutable batch on
+Wasp.
+
+Every chunk is read from Wasp when Wasp has it. Bee answers a chunk it lacks after some 2 s, with
+a `500` it also gives for one it failed to retrieve. A feed update or a parity is asked three
+times before it counts as missing, a content chunk five (with their back-offs: some 8 s and 15 s).
+A run on a feed whose newest update Wasp has costs the source two lookups (that update, and the
+next, which misses), and Wasp a walk of the newest content. A first copy of a feed at index n
+costs some 2·log₂ n misses on the source, and a walk of every release. The explorer's webapp
+feed (`docs/mainnet-run.md`, at index 8) took 28 s and 599 chunks from the nuc's Bee into
+Wasp on zbox on 2026-12-15 (newest release only, before older releases were copied too), and
+its 32 files were then byte for byte those Bee serves.
 
 ## Postage batches
 
