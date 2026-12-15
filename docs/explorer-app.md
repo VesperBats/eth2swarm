@@ -140,7 +140,8 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 
 | File | What |
 |---|---|
-| `explorer/index.html`, `style.css` | The page and the trust config (`<script id="e2s-config">`). |
+| `explorer/index.html`, `style.css` | The page and the trust config (`<script id="e2s-config">`). The style follows ethswarm.org's design tokens (ethersphere/ethswarm-website, `styles/tokens.css`), with no Swarm logo; the page's colophon says it is an independent project, not made or endorsed by the Swarm Foundation. |
+| `explorer/fonts/` | The three fonts `style.css` loads (Vend Sans, Geist, JetBrains Mono: fontsource's variable latin subsets), each with its SIL Open Font License text, which must ship with it. `build.sh` copies both to `v/<version>/fonts/`. `SOURCES.md` names each file's package, version and SHA-256. |
 | `explorer/src/main.mjs` | Main thread: routing, rendering, settings, the data-node choice, Freedom's `window.swarm` bridge. |
 | `explorer/src/worker.mjs` | The worker: the wasm module, the read queue, every read. The page gets verified values only, but for the upload progress of a page that waits, which it marks as a guess. It also sends the page `activity` events (counts of the chunks read, from the node or this browser, for the loading steps) and `sync` events (where a light client sync starts, and that it ended). |
 | `explorer/src/loading.mjs` | The loading steps a reading page shows in place of a bare line: the data node and the verifier on the first load, then the light client and the page's own reads, each with its time, its reads and the newest chunk address. A page that fails keeps the steps it showed, ending at the one that stopped. |

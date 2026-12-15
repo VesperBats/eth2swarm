@@ -736,6 +736,11 @@ test('the bee-factory test config parses, and a build embeds it', async () => {
       assert.ok(existsSync(`${out}/site/v/${version}/${f}`), f);
     }
     assert.ok(!existsSync(`${out}/site/style.css`));
+    // Every font style.css loads, and its license (site.test.mjs: they are all its url()s).
+    for (const [, f] of readFileSync(`${repo}explorer/style.css`, 'utf8').matchAll(/url\("\.\/([^"]+)"\)/g)) {
+      assert.ok(existsSync(`${out}/site/v/${version}/${f}`), f);
+      assert.ok(existsSync(`${out}/site/v/${version}/${f.replace(/\.woff2$/, '-OFL.txt')}`), f);
+    }
     // At the old entry only the shim for a page from before versioned URLs: it reloads.
     const shim = readFileSync(`${out}/site/src/main.mjs`, 'utf8');
     const { runInNewContext } = await import('node:vm');

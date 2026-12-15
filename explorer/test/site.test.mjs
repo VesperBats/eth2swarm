@@ -51,3 +51,19 @@ test('index.html loads what the build copies', () => {
     assert.ok(existsSync(origin(ref.slice(2))), `index.html names ${ref}`);
   }
 });
+
+// What the build ships of explorer/ beside the modules is style.css and fonts/*.woff2 with
+// their *-OFL.txt (build.sh): every url() in style.css is one of those fonts, written
+// url("./fonts/<name>.woff2"), and has its license beside it. app.test.mjs checks a
+// build holds every one.
+test('style.css loads only fonts, each with its license', () => {
+  // Without comments, which may name a url() of their own.
+  const css = readFileSync(`${repo}explorer/style.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const refs = [...css.matchAll(/url\("\.\/(fonts\/[A-Za-z0-9_-]+\.woff2)"\)/g)].map((m) => m[1]);
+  assert.equal(refs.length, (css.match(/url\(/g) || []).length, 'a url() in another form or to another file');
+  assert.ok(refs.length > 0);
+  for (const ref of refs) {
+    assert.ok(existsSync(origin(ref)), `style.css names ${ref}`);
+    assert.ok(existsSync(origin(ref.replace(/\.woff2$/, '-OFL.txt'))), `${ref} has no license beside it`);
+  }
+});

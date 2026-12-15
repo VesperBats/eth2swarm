@@ -4,7 +4,7 @@
 # server:
 #
 #   index.html
-#   v/<version>/style.css  v/<version>/src/*.mjs
+#   v/<version>/style.css  v/<version>/fonts/*  v/<version>/src/*.mjs
 #   v/<version>/wasm/*.mjs (crates/wasm/js)  v/<version>/wasm/ethswarm_wasm.wasm
 #   v/<version>/wasm/ethswarm_evm.wasm (the EVM, when built)
 #   src/main.mjs: a shim for an index.html from before versioned URLs (below)
@@ -42,6 +42,10 @@ mkdir -p -- "$stage/src" "$stage/wasm"
 touch -- "$out/$marker"
 cp "$repo/explorer/index.html" "$out/"
 cp "$repo/explorer/style.css" "$stage/"
+# The fonts style.css loads (./fonts/), with their licenses (SIL OFL 1.1, which asks
+# that the license go with the fonts).
+mkdir -p -- "$stage/fonts"
+cp "$repo"/explorer/fonts/*.woff2 "$repo"/explorer/fonts/*-OFL.txt "$stage/fonts/"
 if [ -n "${E2S_CONFIG:-}" ]; then
   python3 - "$E2S_CONFIG" "$out/index.html" <<'PY'
 import json, re, sys
