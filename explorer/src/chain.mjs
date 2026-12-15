@@ -109,46 +109,63 @@ export class Chain {
   }
 
   // Runs `read(candidate)` on the state1 sources, most complete first, and returns the first
-  // answer. A source the node does not hold, or that answers this read `Missing` (a record
-  // not there: on this node, or in a cache filled by another node) or with a record that
-  // does not verify, is passed over and not asked again for STATE1_RECHECK seconds; one
-  // refused for good (`NoParts`, a nibble on a flat-cut base) never again; one failing
-  // otherwise (the network) is passed over for a minute. So every read is answered by the
-  // most complete source this node serves, and a passing failure settles nothing. With
-  // `only` a test of the source (`whole` for token calls), others are left out. None
-  // answering: the error of the most complete source asked. A source set meanwhile (or the
-  // chain's end) reads again on the new one, a few times (`Changed` after that), or
-  // `Replaced`. Null when the release names no state1.
+  // answer. A source whose base does not open on this node (`atBase` errors, `#openBase`) is
+  // passed over: for STATE1_RECHECK seconds when it is `Missing` (not on this node, or not
+  // retrieved this time) or does not verify, for good when refused (`NoParts`), for a minute
+  // otherwise (the network). An error past the base (an account's record, a header) passes
+  // the read on to the next source and settles nothing; a less complete source's `outside`
+  // does not answer such a read (the more complete source's error does). Sources passed over
+  // lately are asked last. So every read is answered by the most complete source this node
+  // serves, and a record kept in the browser's cache from another node, or a passing
+  // failure, never settles a node on a part. With `only`, a test of the source, others are
+  // left out. None answering: the error of the most complete source asked. A source set
+  // meanwhile (or the chain's end) reads again on the new one, a few times (`Changed` after
+  // that), or `Replaced`. Null when the release names no state1.
   async #fromState1(read, only = () => true, retried = 0) {
     const gen = this.state1Gen;
-    const cands = (this.state1Cands ?? []).filter((c) => only(c));
-    if (!cands.length) return null;
+    const cands = (this.state1Cands ?? []).filter((c) => only(c) && !c.dead);
+    if (!(this.state1Cands ?? []).some((c) => only(c))) return null;
     const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
     const again = () => {
       if (this.disposed) throw replaced();
       if (retried < 3) return this.#fromState1(read, only, retried + 1);
       throw changed();
     };
-    const live = cands.filter((c) => !c.dead);
-    // Every one passed over lately: asked all the same, rather than answering nothing.
     const now = this.now();
-    const ask = live.some((c) => now >= c.skipUntil) ? live.filter((c) => now >= c.skipUntil) : live;
+    const ask = [...cands.filter((c) => now >= c.skipUntil), ...cands.filter((c) => now < c.skipUntil)];
     let first = null;
+    let pastBase = false;
     for (const c of ask) {
+      let r;
       try {
-        const r = await read(c);
-        if (gen !== this.state1Gen) return again();
-        return r;
+        r = await read(c);
       } catch (e) {
         if (gen !== this.state1Gen) return again();
         first ??= e;
-        if (ask.length === 1) break;
-        if (e?.name === 'NoParts') c.dead = true;
-        else c.skipUntil = this.now() + (['Missing', 'VerifyError'].includes(e?.name) ? STATE1_RECHECK : 60);
+        if (e?.atBase) {
+          if (e.name === 'NoParts') c.dead = true;
+          else c.skipUntil = this.now() + (['Missing', 'VerifyError'].includes(e.name) ? STATE1_RECHECK : 60);
+        } else pastBase = true;
+        continue;
       }
+      if (gen !== this.state1Gen) return again();
+      // A part's `outside` says nothing of an address a more complete source failed on.
+      if (pastBase && r?.outside) break;
+      return r;
     }
     if (this.disposed) throw replaced();
     throw first ?? Object.assign(new Error('no state1 source this node holds'), { name: 'Missing' });
+  }
+
+  // Opens a state1 reader's base, or its origin when that is all the read needs: an error is
+  // the source's, marked `atBase` (`#fromState1`).
+  async #openBase(state, origin = false) {
+    try {
+      return origin && state.origin ? await state.origin() : await state.base();
+    } catch (e) {
+      if (e && typeof e === 'object') e.atBase = true;
+      throw e;
+    }
   }
 
   /** Frees what this chain holds in the module (a new light client replaces it). */
@@ -881,17 +898,17 @@ export class Chain {
     // says so.
     const whole = (c) => c.nibble === null;
     if ((this.state1Cands ?? []).length && !this.state1Cands.some(whole)) throw Object.assign(new Error('this release reads a part of the state only'), { name: 'Part' });
-    const gen = this.state1Gen;
     try {
-      return await this.#fromState1((c) => this.#tokenBalances(c.reader, holder, tokens, gen), whole);
+      return await this.#fromState1((c) => this.#tokenBalances(c.reader, holder, tokens, this.state1Gen), whole);
     } catch (e) {
-      if (e?.name === 'Missing' && this.state1Cands.some((c) => !whole(c))) throw Object.assign(new Error('this node holds a part of the state only'), { name: 'Part' });
+      // No whole base opens on this node, and the release names a part: said as that.
+      if (e?.atBase && e.name === 'Missing' && this.state1Cands.some((c) => !whole(c))) throw Object.assign(new Error('this node holds a part of the state only'), { name: 'Part' });
       throw e;
     }
   }
 
   async #tokenBalances(state, holder, tokens, gen) {
-    const base = await state.base();
+    const base = await this.#openBase(state);
     const header = await this.#header(base.block);
     // The worker keeps the module (one for every chain), and loads it again if it trapped.
     const evm = await this.readers.loadEvm();
@@ -935,7 +952,7 @@ export class Chain {
   async #baseBalance(state, address) {
     // The origin record names the block at once (state1.mjs, `origin()`): its header is read
     // while the rest of the base opens. The header goes in as the reader returned it.
-    const base = state.origin ? await state.origin() : await state.base();
+    const base = await this.#openBase(state, true);
     if (!state.covers(address)) return { block: base.block, blockHash: base.blockHash, outside: true };
     const header = await this.#header(base.block);
     const r = await state.account(address, header);

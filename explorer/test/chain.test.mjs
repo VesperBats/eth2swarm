@@ -862,15 +862,22 @@ test('state1 from several sources: each read from the most complete one that ans
   ({ c } = run({ held: () => [] }));
   assert.equal((await c.balance(addr(7)).catch((e) => e)).name, 'Missing');
   assert.equal((await c.balance(addr(7)).catch((e) => e)).name, 'Missing');
-  // The whole base's records in the browser's cache from another node, the accounts not on
-  // this one: the part answers, and the whole base is passed over for STATE1_RECHECK.
+  // The whole base's records in the browser's cache from another node, an account not on
+  // this one: the part answers that read; the whole base stays first, and answers once the
+  // account is there.
   let accounts = [P];
   ({ c, log, tick } = run({ held: () => [W, P], accounts: () => accounts }));
   assert.equal(await bal(c), 1n);
+  accounts = [W, P];
+  assert.equal(await bal(c), 2n, 'not passed over for a record past its base');
+  // A base that does not open is passed over for STATE1_RECHECK, then asked again.
+  let held = [P];
+  ({ c, log, tick } = run({ held: () => held }));
+  assert.equal(await bal(c), 1n);
+  held = [W, P];
   const asked = log.filter((x) => x[0] === 'base' && x[1] === W).length;
   assert.equal(await bal(c), 1n);
   assert.equal(log.filter((x) => x[0] === 'base' && x[1] === W).length, asked, 'not asked again yet');
-  accounts = [W, P];
   tick(STATE1_RECHECK);
   assert.equal(await bal(c), 2n, 'asked again, and answering');
   // A passing error on the whole base: the part answers this read, the whole base the next
