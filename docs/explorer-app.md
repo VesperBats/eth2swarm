@@ -64,9 +64,14 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
   `<period>:<root>` for the session or kept in this browser (not under `/bzz/`), a way
   back to the shipped one; the periods whose bootstrap lc1 holds are listed, and another
   period is refused with the reason before the light client tries.
-- **Balance** from state1 (`owners.state1`, an address or `{owner, nibble}` for a part):
-  the account at the base's block, proved against that block's verified header; an
-  address outside the part, or a state not readable yet, is said so.
+- **Balance** from state1 (`owners.state1`, an address or `{owner, nibble}` for a part, or
+  a list of those): the account at the base's block, proved against that block's verified
+  header; an address outside the part, or a state not readable yet, is said so. With a
+  list, every set is trusted, and the page reads the most complete one the node returns
+  an origin for (whole bases before parts, then the list's order), asked of all at once on
+  the first balance (owner's decision, 2026-12-15: the webapp shows what the node holds, so
+  on Wasp the whole base, on mainnet Bee nibble 0). Token balances need a whole base: a
+  node with only a part says so.
 - **Batch funding in the settings** (2026-12-08, at the owner's request, the first step of
   [explorer-funding.md](explorer-funding.md); verified from Swarm's postage records when
   the release names them, 2026-12-09, [lc1-postage.md](lc1-postage.md)): for each postage

@@ -81,8 +81,16 @@ export class Chain {
     this.blocks1 = this.segs.blocks1.at(-1)?.reader ?? null;
     this.tx1 = this.segs.tx1.at(-1)?.reader ?? null;
     this.addr1 = this.segs.addr1.at(-1)?.reader ?? null;
-    this.state1?.close?.();
-    this.state1 = owners.state1 && this.readers.State1 ? new this.readers.State1(this.e2s, src, { chainId: chain, owner: owners.state1, nibble: this.config.state1Nibble ?? null }) : null;
+    this.#closeState1();
+    // state1: one reader per source the release trusts (config.mjs, `state1Sources`). With
+    // one, it is the reader; with several, the most complete one this node answers for is
+    // found on the first read (`#state1Reader`).
+    const sources = this.config.state1Sources ?? (owners.state1 ? [{ owner: owners.state1, nibble: this.config.state1Nibble ?? null }] : []);
+    const candidates = this.readers.State1 ? sources.map((g) => ({ ...g, reader: new this.readers.State1(this.e2s, src, { chainId: chain, owner: g.owner, nibble: g.nibble }) })) : [];
+    this.state1 = candidates.length === 1 ? candidates[0].reader : null;
+    this.state1Nib = candidates.length === 1 ? candidates[0].nibble : null;
+    this.state1Candidates = candidates.length > 1 ? candidates : null;
+    this.state1Choice = null;
     this.headReader = owners.head && this.readers.head ? keepTips(new this.readers.Blocks1(this.e2s, src, { chainId: chain, owner: owners.head })) : null;
     this.#retire(this.head);
     this.head = null;
@@ -91,13 +99,52 @@ export class Chain {
     this.failed = null;
   }
 
+  // Closes the state1 readers: the chosen one, and those still candidates.
+  #closeState1() {
+    this.state1?.close?.();
+    for (const c of this.state1Candidates ?? []) if (c.reader !== this.state1) c.reader.close?.();
+    this.state1 = null;
+    this.state1Candidates = null;
+    this.state1Choice = null;
+  }
+
+  // The state1 reader of this source: the one source's, or, of several, the most complete
+  // one whose origin this node returns, asked of all at once and chosen once they have
+  // answered (a whole base is preferred over a part, which a node may also hold). The others
+  // are closed. None returning one: the most complete one's error. Null when the release
+  // names no state1.
+  async #state1Reader() {
+    if (this.state1 || !this.state1Candidates) return this.state1;
+    const candidates = this.state1Candidates;
+    this.state1Choice ??= (async () => {
+      const got = await Promise.allSettled(candidates.map((c) => (c.reader.origin ? c.reader.origin() : c.reader.base())));
+      // A source set meanwhile (or the chain disposed) has its own candidates.
+      if (this.state1Candidates !== candidates) return null;
+      const i = got.findIndex((g) => g.status === 'fulfilled');
+      if (i < 0) throw got[0].reason;
+      const pick = candidates[i];
+      for (const c of candidates) if (c !== pick) c.reader.close?.();
+      this.state1Candidates = null;
+      this.state1 = pick.reader;
+      this.state1Nib = pick.nibble;
+      return pick.reader;
+    })();
+    const choice = this.state1Choice;
+    try {
+      return await choice;
+    } catch (e) {
+      // Asked again on the next read: a node may answer later.
+      if (this.state1Choice === choice) this.state1Choice = null;
+      throw e;
+    }
+  }
+
   /** Frees what this chain holds in the module (a new light client replaces it). */
   dispose() {
     this.disposed = true;
     if (this.evmWorld) this.#retireWorld(this.evmWorld);
     this.evmWorld = null;
-    this.state1?.close?.();
-    this.state1 = null;
+    this.#closeState1();
     this.#retireSegments();
     this.#retire(this.head);
     this.head = null;
@@ -803,8 +850,13 @@ export class Chain {
    * release names no state1.
    */
   async balance(address, retried = false) {
-    const state = this.state1;
-    if (!state) return null;
+    const state = await this.#state1Reader();
+    if (!state) {
+      if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
+      // Superseded by a new source while choosing: read with that one.
+      if (!retried && (this.state1 || this.state1Candidates)) return this.balance(address, true);
+      return null;
+    }
     // A replaced chain hands the read on (the worker reads again on the new one); a new
     // source of this chain closed the reader meanwhile: read once more with its new one.
     const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
@@ -832,8 +884,15 @@ export class Chain {
    * first read (a proxy's implementation, the caller, the coinbase).
    */
   async tokenBalances(holder, tokens, retried = 0) {
-    const state = this.state1;
-    if (!state || !this.readers.loadEvm) return null;
+    if (!this.readers.loadEvm) return null;
+    const state = await this.#state1Reader();
+    if (!state) {
+      if (this.disposed) throw Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
+      if (retried < 3 && (this.state1 || this.state1Candidates)) return this.tokenBalances(holder, tokens, retried + 1);
+      return null;
+    }
+    // A part of a base holds no contract's storage beyond its keys: no call can run.
+    if (this.state1Nib !== null) throw Object.assign(new Error('this node holds a part of the state only'), { name: 'Part' });
     // As `balance`: a replaced chain hands the read on, a reader swapped meanwhile (a new
     // source) reads once more with the new one.
     const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
@@ -913,7 +972,7 @@ export class Chain {
     // A part of a base never has versions (a follower starts from a whole base), and a
     // release that had no ready record a minute ago is not asked again yet: no misses on
     // every page.
-    if (!this.headReader || typeof state.ready !== 'function' || this.config.state1Nibble != null) return null;
+    if (!this.headReader || typeof state.ready !== 'function' || this.state1Nib != null) return null;
     if (this.noVersionsUntil > this.now()) return null;
     let header, n, finalized;
     try {

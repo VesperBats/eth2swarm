@@ -69,10 +69,12 @@ export function parseConfig(text, base = globalThis.location?.href) {
   const segments = {};
   for (const [k, v] of Object.entries(c.owners ?? {})) {
     if (!DATASETS.includes(k)) throw new Error(`config: unknown dataset ${k}`);
-    if (k === 'state1' && v && typeof v === 'object' && !Array.isArray(v)) {
-      // `{owner, nibble}`: a base that is a part, holding the keys whose first nibble is `nibble`.
-      if (!OWNER.test(v.owner ?? '')) throw new Error(`config: the state1 owner is not an address: ${v.owner}`);
-      if (v.nibble !== undefined && v.nibble !== null && !(Number.isInteger(v.nibble) && v.nibble >= 0 && v.nibble < 16)) throw new Error(`config: state1 nibble ${v.nibble}: 0 to 15`);
+    if (k === 'state1' && v !== null && v !== undefined) {
+      // An owner, `{owner, nibble}` (a base that is a part, holding the keys whose first nibble
+      // is `nibble`), or a list of those: several sets the release trusts, of which a node may
+      // hold any (Chain reads the most complete one the node answers for).
+      for (const s of Array.isArray(v) ? v : [v]) state1Source(s);
+      if (Array.isArray(v) && !v.length) throw new Error('config: state1 names no source');
     } else if (Array.isArray(v)) {
       if (!SEGMENTED.includes(k)) throw new Error(`config: ${k} takes one owner, not segments`);
       segments[k] = parseSegments(k, v);
@@ -84,7 +86,8 @@ export function parseConfig(text, base = globalThis.location?.href) {
   // `owners`: the newest segment's owner, the one the head is read from.
   for (const d of DATASETS) {
     const v = c.owners?.[d];
-    owners[d] = Array.isArray(v) ? (segments[d].at(-1)?.owner ?? null) : v && typeof v === 'object' ? v.owner.toLowerCase() : v ? v.toLowerCase() : null;
+    owners[d] = d === 'state1' ? (v ? state1Sources(v)[0].owner : null)
+      : Array.isArray(v) ? (segments[d].at(-1)?.owner ?? null) : v ? v.toLowerCase() : null;
     if (SEGMENTED.includes(d) && !segments[d]) segments[d] = [];
   }
   if (c.release !== undefined && typeof c.release !== 'string') throw new Error('config: release is not a string');
@@ -101,12 +104,30 @@ export function parseConfig(text, base = globalThis.location?.href) {
     anchor: { period: a.period, root: a.root.toLowerCase() },
     owners,
     segments,
-    // state1's part (0 to 15), or null for a whole base.
-    state1Nibble: c.owners?.state1 && typeof c.owners.state1 === 'object' ? (c.owners.state1.nibble ?? null) : null,
+    // state1's sources, whole bases first (`[{owner, nibble}]`, nibble null for a whole base),
+    // and the first one's part (0 to 15) or null, as before there were several.
+    state1Sources: c.owners?.state1 ? state1Sources(c.owners.state1) : [],
+    state1Nibble: c.owners?.state1 ? state1Sources(c.owners.state1)[0].nibble : null,
     release: c.release ?? null,
     node,
     ...funding(c.funding),
   };
+}
+
+// One state1 source of the config, checked: `{owner, nibble}` (nibble null for a whole base).
+function state1Source(s) {
+  const o = typeof s === 'string' ? { owner: s } : s;
+  if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('config: a state1 source is an owner or {owner, nibble}');
+  if (!OWNER.test(o.owner ?? '')) throw new Error(`config: the state1 owner is not an address: ${o.owner}`);
+  if (o.nibble !== undefined && o.nibble !== null && !(Number.isInteger(o.nibble) && o.nibble >= 0 && o.nibble < 16)) throw new Error(`config: state1 nibble ${o.nibble}: 0 to 15`);
+  return { owner: o.owner.toLowerCase(), nibble: o.nibble ?? null };
+}
+
+// The config's state1 sources, most complete first: whole bases, then parts, each in the
+// config's order.
+function state1Sources(v) {
+  const all = (Array.isArray(v) ? v : [v]).map(state1Source);
+  return [...all.filter((s) => s.nibble === null), ...all.filter((s) => s.nibble !== null)];
 }
 
 // The optional, unverified batch funding (funding.mjs): `{funding, fundingError}`. A list

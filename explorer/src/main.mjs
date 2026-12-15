@@ -1279,7 +1279,7 @@ function balanceLine(address) {
 function tokenSection(address) {
   // A call reads more than the token (its caller, the block's coinbase, a proxy's
   // implementation): a part of the base cannot run one.
-  if (app.config.state1Nibble != null) {
+  if (!(app.config.state1Sources ?? []).some((g) => g.nibble === null) && app.config.state1Nibble != null) {
     return h('section', { class: 'tokens' }, h('h2', {}, 'Token balances'),
       h('p', { class: 'muted' }, 'Token balances need the whole state with contract storage and code, which this release does not publish yet.'));
   }
@@ -1312,6 +1312,7 @@ function tokenSection(address) {
       clear(body);
       if (e.name === 'Missing') return void body.append(h('p', { class: 'muted' }, 'Token balances: the contract state is not readable from this node yet.'));
       if (e.name === 'NoEvm') return void body.append(h('p', { class: 'muted' }, 'This build of the explorer does not include the EVM that runs token contracts.'));
+      if (e.name === 'Part') return void body.append(h('p', { class: 'muted' }, 'Token balances need the whole state with contract storage and code; this node holds a part of it only.'));
       return void body.append(h('p', { class: 'warn' }, `The token balances could not be read: ${e.message}`));
     } finally {
       busy(false);

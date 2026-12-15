@@ -821,6 +821,40 @@ test('balance: the account at state1\'s block, against that block\'s verified he
   assert.equal((await late.catch((e) => e)).name, 'Replaced');
 });
 
+test('state1 from several sources: the most complete one the node answers for', async () => {
+  const run = async (held) => {
+    const log = [];
+    const r = readers({ log });
+    r.loadEvm = async () => { throw new Error('not loaded in this test'); };
+    r.State1 = class {
+      constructor(e2s, src, { owner, nibble }) { this.owner = owner; this.nibble = nibble; log.push(['state1', owner, nibble]); }
+      close() { this.closed = true; log.push(['close', this.owner]); }
+      async origin() {
+        if (!held.includes(this.owner)) throw Object.assign(new Error('not on this node'), { name: 'Missing' });
+        return { block: 90, blockHash: hash(90), firstBlock: 90 };
+      }
+      async base() { return this.origin(); }
+      covers() { return true; }
+      async account() { return { block: 90, blockHash: hash(90), account: { nonce: 1n, balance: this.nibble === null ? 2n : 1n, storageRoot: hash(0), codeHash: hash(7) } }; }
+    };
+    const sources = [{ owner: addr(0x52), nibble: null }, { owner: addr(0x51), nibble: 0 }];
+    const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x52) }, state1Sources: sources, state1Nibble: null }, trust: trust(), readers: r });
+    return { c, log };
+  };
+  // Both held: the whole base, and the part's reader closed.
+  let { c, log } = await run([addr(0x52), addr(0x51)]);
+  assert.equal((await c.balance(addr(7))).account.balance, 2n);
+  assert.ok(log.some((x) => x[0] === 'close' && x[1] === addr(0x51)));
+  // Only the part held (a node with the mainnet upload): the part, and no token reads.
+  ({ c, log } = await run([addr(0x51)]));
+  assert.equal((await c.balance(addr(7))).account.balance, 1n);
+  assert.equal((await c.tokenBalances(addr(7), []).catch((e) => e)).name, 'Part');
+  // Neither: the most complete one's error, asked again on the next read.
+  ({ c } = await run([]));
+  assert.equal((await c.balance(addr(7)).catch((e) => e)).name, 'Missing');
+  assert.equal((await c.balance(addr(7)).catch((e) => e)).name, 'Missing');
+});
+
 test('token balances: one EVM world at the base\'s block, its module loaded once', async () => {
   const log = [];
   const r = readers({ log });

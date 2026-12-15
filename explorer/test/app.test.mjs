@@ -97,6 +97,15 @@ test('config', () => {
   assert.deepEqual([st.owners.state1, st.state1Nibble], [A.toLowerCase(), 3]);
   assert.equal(c.state1Nibble, null);
   assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { state1: { owner: A, nibble: 16 } } })), /nibble/);
+  // Several state1 sources: whole bases first, then parts, each in the config's order.
+  const W = '0x' + 'b'.repeat(40);
+  const many = parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { state1: [{ owner: A, nibble: 0 }, W] } }));
+  assert.deepEqual(many.state1Sources, [{ owner: W, nibble: null }, { owner: A.toLowerCase(), nibble: 0 }]);
+  assert.deepEqual([many.owners.state1, many.state1Nibble], [W, null]);
+  assert.deepEqual(st.state1Sources, [{ owner: A.toLowerCase(), nibble: 3 }]);
+  assert.deepEqual(c.state1Sources, []);
+  assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { state1: [] } })), /no source/);
+  assert.throws(() => parseConfig(JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { state1: [A, { owner: '0x1' }] } })), /owner/);
   // Segments: an ended dataset, then the live one (docs/explorer-live.md).
   const B = '0x' + 'b'.repeat(40);
   const cfg = (blocks1) => JSON.stringify({ chain: 1, anchor: { period: 1, root: H }, owners: { blocks1, tx1: A } });
