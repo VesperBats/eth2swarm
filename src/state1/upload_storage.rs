@@ -82,7 +82,13 @@ fn read_state<T: serde::de::DeserializeOwned>(dir: &Path, json: &str, command: &
 /// The length of `name` in `dir`.
 fn len(dir: &Path, name: &str) -> Result<u64> {
     Ok(std::fs::metadata(dir.join(name))
-        .with_context(|| format!("{}", dir.join(name).display()))?
+        .with_context(|| {
+            format!(
+                "the staged file {} cannot be read: its staging (state1-storage-stage or \
+                 state1-code-stage) has not written it",
+                dir.join(name).display()
+            )
+        })?
         .len())
 }
 
@@ -218,6 +224,12 @@ pub async fn upload_storage(
         dir.display()
     );
     ensure!(
+        base.spec == spec,
+        "{} holds the upload of another base than its build.json: the storage and code are \
+         checked against the build, so they go only under that base's own upload",
+        dir.display()
+    );
+    ensure!(
         batch == base.batch,
         "the account base in {} is stamped with batch {}; --batch {batch} would stamp its \
          storage and code elsewhere",
@@ -234,14 +246,16 @@ pub async fn upload_storage(
     // A finished upload is reported as such, whatever binary reads it now.
     // (Of these same files, owner and batch: a restaging after it goes on to the checks,
     // which refuse it.)
+    // A missing file goes on to the checks, which name the staging to run.
     let now = FILES
         .iter()
         .map(|(f, _)| len(dir, f))
-        .collect::<Result<Vec<u64>>>()?;
+        .collect::<Result<Vec<u64>>>()
+        .ok();
     if let Ok(b) = std::fs::read(dir.join("upload-storage.json"))
         && let Ok(s) = serde_json::from_slice::<StorageUploadState>(&b)
         && s.done
-        && s.lens == now
+        && now.as_ref() == Some(&s.lens)
         && s.owner == signer.address()
         && s.batch == batch
     {
@@ -266,27 +280,7 @@ pub async fn upload_storage(
             too_long.len()
         );
     }
-    let base_files: Vec<std::path::PathBuf> = [
-        "buckets.bin",
-        "paths.bin",
-        "crown.bin",
-        "head.bin",
-        "origin.bin",
-    ]
-    .iter()
-    .map(|f| dir.join(f))
-    .filter(|p| p.exists())
-    .collect();
-    send(
-        bee,
-        dir,
-        signer,
-        base.batch,
-        concurrency,
-        &base_files,
-        &Stop::default(),
-    )
-    .await
+    send(bee, dir, signer, base.batch, concurrency, &Stop::default()).await
 }
 
 /// Where a test stops the upload: after this many saved groups of each phase.
@@ -307,7 +301,6 @@ async fn send(
     signer: PrivateKeySigner,
     batch: B256,
     concurrency: usize,
-    base_files: &[std::path::PathBuf],
     stop: &Stop,
 ) -> Result<StorageUploadState> {
     let owner = signer.address();
@@ -354,7 +347,13 @@ async fn send(
         return Ok(state);
     }
     let stamps = Stamps::open(bee.clone(), batch, Vec::new(), GRACE_DAYS, SLOT_SECS).await?;
-    check_capacity(bee, dir, owner, batch, resumed, base_files).await?;
+    // Only before the first group: a resumed upload passed this check on the same files,
+    // owner and batch (pinned by `lens` and the locks), and on a resume the check could not
+    // refuse anyway (an immutable bucket never holds more than its bound), so it would only
+    // read every staged file again.
+    if !resumed {
+        check_capacity(bee, dir, owner, batch).await?;
+    }
     state.save(dir)?;
     let sink = Sink::bee(bee.clone(), Arc::new(stamps), signer, concurrency);
     let group = stop.group.unwrap_or_else(super::upload::group);
@@ -487,27 +486,9 @@ async fn chunk_back(
 
 /// Refuses an upload the batch cannot take (`.claude/agent/postage.md`): every object of the
 /// three files, counted per bucket, on top of what the batch holds (the base's records
-/// among them). A resumed upload has stored some of them already, so it counts the larger
-/// of what the batch holds and the base's records together with these: exact on a batch
-/// that serves this base only, as `postage.md` asks (on bee-factory's shared default batch,
-/// or a batch holding anything else, a resume may pass and the batch refuse a chunk later).
-async fn check_capacity(
-    bee: &Bee,
-    dir: &Path,
-    owner: Address,
-    batch: B256,
-    resumed: bool,
-    base_files: &[std::path::PathBuf],
-) -> Result<()> {
+/// among them). Run before the first group only.
+async fn check_capacity(bee: &Bee, dir: &Path, owner: Address, batch: B256) -> Result<()> {
     let mut load = BucketLoad::default();
-    if resumed {
-        for f in base_files {
-            for r in staged_at(f, 0)? {
-                let (id, _, _) = r?;
-                load.add(&soc::soc_address(&id, &owner));
-            }
-        }
-    }
     for (name, chunk) in FILES {
         for r in staged_at(&dir.join(name), 0)? {
             let (id, _, _) = r?;
@@ -518,7 +499,7 @@ async fn check_capacity(
         .buckets(&batch)
         .await
         .with_context(|| format!("reading the fill of batch {batch}"))?;
-    if let Some(o) = crate::addr::export::overflow(load.counts(), &have, resumed) {
+    if let Some(o) = crate::addr::export::overflow(load.counts(), &have, false) {
         bail!(
             "batch {batch} cannot take the storage and code in {}: its bucket {:#06x} would \
              hold {} chunks, and holds at most {} ({} there now, {} of these). Nothing more is \
@@ -578,9 +559,6 @@ mod tests {
         write(&dir.join("code-chunks.bin"), &chunks);
         write(&dir.join("code-records.bin"), &records(2, 0x10));
         write(&dir.join("storage.bin"), &records(3, 0x20));
-        // The base's records, which a resumed upload counts in the batch's capacity.
-        write(&dir.join("buckets.bin"), &records(2, 0x40));
-        let base = [dir.join("buckets.bin")];
         let signer = PrivateKeySigner::random();
         let owner = signer.address();
         // Groups of one object: stopped after the third stored, then after the first
@@ -591,7 +569,7 @@ mod tests {
             group: Some(1),
             miss: false,
         };
-        let run = |stop| send(&bee, &dir, signer.clone(), batch, 2, &base, stop);
+        let run = |stop| send(&bee, &dir, signer.clone(), batch, 2, stop);
         let (first, second, last, none) = (
             at(Some(3), None),
             at(None, Some(1)),
@@ -844,6 +822,34 @@ mod tests {
             "--allow-too-long",
         )
         .await;
+        // The upload of another base than the build: refused.
+        {
+            let dir = crate::wasp::tests::tempdir();
+            staging_dir(&dir, owner, batch, true, vec![]);
+            let mut base: UploadState =
+                serde_json::from_slice(&std::fs::read(dir.join("upload.json")).unwrap()).unwrap();
+            base.spec.block = 8;
+            std::fs::write(dir.join("upload.json"), serde_json::to_vec(&base).unwrap()).unwrap();
+            let e = upload_storage(&bee, &dir, signer.clone(), batch, 1, false)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("another base"), "{e}");
+        }
+        // A staged file missing: the staging to run is named, not a bare path.
+        {
+            let dir = crate::wasp::tests::tempdir();
+            staging_dir(&dir, owner, batch, true, vec![]);
+            std::fs::remove_file(dir.join("code-chunks.bin")).unwrap();
+            let e = upload_storage(&bee, &dir, signer.clone(), batch, 1, false)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("state1-code-stage") && e.contains("code-chunks.bin"),
+                "{e}"
+            );
+        }
         // Allowed: the run goes to the end through the command.
         let dir = crate::wasp::tests::tempdir();
         staging_dir(&dir, owner, batch, true, vec![B256::repeat_byte(1)]);

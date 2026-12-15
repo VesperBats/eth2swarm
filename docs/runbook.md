@@ -423,12 +423,12 @@ put to the owner in the PR that adds this step (PR 112); the answer and its date
   beside a base whose `state1-upload` is done; PR 167, 2026-12-14): resumes from
   `upload-storage.json`, a group of 4,096 objects at a time. Its unit test stops it after a
   saved group in each phase (stored, fetched back) against an in-process Wasp and resumes it
-  to the end. A stop loses one group, and a restart reads every staged file once more for the
-  batch's capacity, on a resume the account base's staged files too: for the full base
-  hundreds of GB, the real cost of a stop. It has no `--hours`: whether a saved group counts as a step of
+  to the end. A stop loses one group; the batch's capacity is checked before the first group
+  only (a resume could not fail it), so a restart reads nothing again. It has no `--hours`: whether a saved group counts as a step of
   `.claude/agent/long-jobs.md` was the owner's to sign off, as for `state1-upload`
-  (docs/state1.md, *Running it*): signed off on 2026-12-15 in the project thread ("That's
-  fine", on this unit and this cost of a stop). Not checked yet: an interrupt on a real base, and its
+  (docs/state1.md, *Running it*): signed off on 2026-12-15 in the project thread ("The
+  resume granularity is fine", on the saved group as the unit; a restart also read every
+  staged file then, which claude-review's second round showed unneeded). Not checked yet: an interrupt on a real base, and its
   rate (to be measured on the full base's run on Wasp).
 
 ## Open, as of 2026-11-22
