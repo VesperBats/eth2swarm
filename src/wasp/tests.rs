@@ -1231,10 +1231,22 @@ async fn bzz_copy_copies_a_chunk_damaged_on_the_target_again() {
     app.store
         .put::<std::io::Error>(&html, 0, &chunk_wire(6, b"broken"), || Ok(true), || {})
         .unwrap();
+    let e = crate::bzz_copy::run(empty.clone(), to.clone(), batch, site, false)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{e:#}").contains("damaged on the target and not on the source"),
+        "{e:#}"
+    );
+    // Padded (it hashes) and not on the source: kept as it is, which the walk then refuses
+    // as content (no stop: there is nothing to retry).
+    app.store
+        .put::<std::io::Error>(&html, 0, &chunk_wire(6, &padded), || Ok(true), || {})
+        .unwrap();
     let e = crate::bzz_copy::run(empty, to, batch, site, false)
         .await
         .unwrap_err();
-    assert!(crate::swarm::bzz::is_missing(&e), "{e:#}");
+    assert!(format!("{e:#}").contains("states span 6"), "{e:#}");
 }
 
 #[tokio::test]

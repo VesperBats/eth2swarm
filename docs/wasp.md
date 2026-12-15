@@ -117,9 +117,10 @@ update), which gets the feed past it (not past an older update the source cannot
 releases it skips are not copied by a later run either. `--batch` must be an immutable batch on
 Wasp. A chunk Wasp holds but that no longer hashes to its address, or whose span and payload
 disagree (damaged on its disk), is read from the source again. Bytes that do not hash are
-replaced by the source's (which must hash), or count as a missing chunk when the source lacks
-it; bytes that hash but disagree with their span are replaced only by a copy that agrees, and
-kept otherwise.
+replaced by the source's (which must hash), and stop the run when the source lacks it (the
+next run asks again); bytes that hash but disagree with their span are replaced only by a copy
+that agrees, and kept otherwise, read from the source again on every run. Parities follow the
+same rules.
 
 Every chunk is read from Wasp when Wasp has it. Bee answers a chunk it lacks after some 2 s, with
 a `500` it also gives for one it failed to retrieve. A feed update or a parity is asked three

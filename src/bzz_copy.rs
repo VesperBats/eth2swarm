@@ -74,6 +74,42 @@ impl Copying {
         Ok(w)
     }
 
+    /// A chunk as the target holds it, repaired when damaged on its disk (Wasp does not check
+    /// what it reads back). Bytes that do not hash are replaced by the source's (checked to
+    /// hash); bytes that hash but disagree with their span only by a copy that agrees (Wasp's
+    /// `replaces` follows the same two rules), and are kept otherwise. Damaged bytes the
+    /// source cannot replace are a [`Stop`] when they do not hash (the next run asks the
+    /// source again; `--newest-only` gets past it in an older release), kept when they do.
+    /// A chunk kept so is read from the source again on every run.
+    async fn checked_target(&self, address: B256, w: Vec<u8>) -> Result<Vec<u8>> {
+        let hashes = check_cac(&w, address).is_ok();
+        if hashes && crate::wasp::plain_well_formed(&w) != Some(false) {
+            return Ok(w);
+        }
+        let fresh = match self.fetch_source(address).await {
+            Ok(f) => Some(f),
+            Err(e) if bzz::is_missing(&e) => None,
+            Err(e) => return Err(e.context(format!("chunk {address} is damaged on the target"))),
+        };
+        match fresh {
+            Some(f) if !hashes || crate::wasp::plain_well_formed(&f) == Some(true) => {
+                tracing::warn!("chunk {address} is damaged on the target: copied again");
+                self.store(address, f.clone()).await?;
+                Ok(f)
+            }
+            None if !hashes => Err(anyhow::anyhow!(
+                "chunk {address} is damaged on the target and not on the source"
+            )
+            .context(Stop)),
+            _ => {
+                tracing::warn!(
+                    "chunk {address} disagrees with its span on the target, and the source has no better copy: kept"
+                );
+                Ok(w)
+            }
+        }
+    }
+
     /// Stores a checked chunk on the target.
     async fn store(&self, address: B256, wire: Vec<u8>) -> Result<()> {
         let got = self
@@ -99,37 +135,7 @@ impl ChunkSource for Copying {
             .await
             .context(Stop)?
         {
-            // Wasp does not check what it reads back: a chunk damaged on its disk is read
-            // from the source again. Bytes that do not hash are replaced by the source's
-            // (checked to hash); bytes that hash but disagree with their span only by a copy
-            // that agrees (Wasp's `replaces` follows the same two rules).
-            let hashes = check_cac(&w, address).is_ok();
-            if hashes && crate::wasp::plain_well_formed(&w) != Some(false) {
-                return Ok(w);
-            }
-            let fresh = match self.fetch_source(address).await {
-                Ok(f) => f,
-                // The source lacks it: bytes that hash are kept as they are; bytes that do not
-                // are a missing chunk, reported as one.
-                Err(e) if bzz::is_missing(&e) && hashes => {
-                    tracing::warn!(
-                        "chunk {address} disagrees with its span on the target and is not on the source: kept"
-                    );
-                    return Ok(w);
-                }
-                Err(e) => {
-                    return Err(e.context(format!("chunk {address} is damaged on the target")));
-                }
-            };
-            if !hashes || crate::wasp::plain_well_formed(&fresh) == Some(true) {
-                tracing::warn!("chunk {address} is damaged on the target: copied again");
-                self.store(address, fresh.clone()).await?;
-                return Ok(fresh);
-            }
-            tracing::warn!(
-                "chunk {address} disagrees with its span on the target, and the source's copy too"
-            );
-            return Ok(w);
+            return self.checked_target(address, w).await;
         }
         let w = self.fetch_source(address).await?;
         self.store(address, w.clone()).await?;
@@ -236,9 +242,8 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
     }
     let mut missing = 0;
     for p in parities {
-        if let Some(w) = c.to_probe.get_chunk_if_any(&p).await.context(Stop)?
-            && check_cac(&w, p).is_ok()
-        {
+        if let Some(w) = c.to_probe.get_chunk_if_any(&p).await.context(Stop)? {
+            c.checked_target(p, w).await?;
             continue;
         }
         let got = match c.from_probe.get_chunk_if_any(&p).await {
