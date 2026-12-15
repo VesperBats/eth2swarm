@@ -966,10 +966,12 @@ mod tests {
             Some(MAX_PARTS)
         );
         assert_eq!(chunk_split(&[4000; MAX_PARTS + 1]), None);
-        // Index keys outside the chunk: refused.
+        // An index key outside the chunk (the last, so the index stays ascending): refused.
         let mut outside = parts.clone();
-        outside[0][5 + 2..5 + 6].copy_from_slice(&u32::MAX.to_be_bytes());
-        assert!(read(&outside, 0).is_err());
+        let at = 5 + 2 + 4 * (parts.len() - 2);
+        outside[0][at..at + 4].copy_from_slice(&(1u32 << 20).to_be_bytes());
+        let e = format!("{:#}", read(&outside, 0).unwrap_err());
+        assert!(e.contains("index names a group outside"), "{e}");
         // Part 0 without a group (its first does not fit beside the index) reads too: a
         // bucket group of nearly a record, then a small one, in section 0's chunk 0 of 1.
         let in_bucket = |p: u32, n: u64| -> Vec<(B256, Account)> {

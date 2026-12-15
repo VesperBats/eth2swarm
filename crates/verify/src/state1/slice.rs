@@ -582,6 +582,11 @@ mod tests {
         assert!(!fits(&groups, m, 23));
         // More than a chunk's parts can hold in one spot: past 4·lo the search goes on until
         // every chunk fits its parts, far short of 2^23.
+        // The step lands on 4·lo: here 300, where the pair's chunk fits two parts.
+        let mut landing = vec![(0u32, 2100usize), (1, 2100)];
+        landing.extend((1..=300u32).map(|i| (i * 20_000, 1000)));
+        let lo = (4200 + 300_000usize).div_ceil(4091) as u32;
+        assert_eq!(choose_m(&landing, 23), 4 * lo);
         let heavy: Vec<(u32, usize)> = (0..300u32).map(|g| (g, 4000)).collect();
         let m = choose_m(&heavy, 23);
         assert!(fits_in_parts(&heavy, m, 23));

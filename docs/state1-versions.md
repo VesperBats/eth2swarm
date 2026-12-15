@@ -85,7 +85,7 @@ below, this section holds:
   flat cut), the parent's `4(t − 1)`-bit position in section `t`. Every chunk of `m` is
   written, empty ones too. `m` is the first count, in this search, at which every chunk
   fits a record, searched from `lo = ⌈(bytes of all groups) / 4,091⌉` in steps of
-  `max(1, ⌊m / 64⌋)` up to `4·lo`. There it stops if every chunk fits in at most 256 parts
+  `max(1, ⌊m / 64⌋)` up to `4·lo` (a step that would pass it lands on it). There it stops if every chunk fits in at most 256 parts
   (a chunk that does not fit a record continues in parts, below); past it, `m` is the first
   count at which every chunk does. Never past `2^bits`, which always fits. The search is part of the format, since `m` places every group and names every
   record below the cut; it can pass over the smallest fitting `m` (`slice::choose_m`,
@@ -101,8 +101,10 @@ below, this section holds:
     first does not fit beside the index. Every later part holds at least one group. Parts `p ≥ 1` are `SliceRecord`s at
     `keccak256("eth:<chain>:state1:slice:<k>:<h>:<t>:<i>:part:<p>")`. A reader of a key
     fetches part 0 and, when the key is at or past part 1's first key, the one part the
-    index names; it checks that part 0's groups end before part 1's first key, and that the
-    part it reads starts at its index key and ends before the next one. A chunk that fits
+    index names; it checks that the index keys ascend and lie in the chunk's range, that
+    part 0's groups end before part 1's first key, and that the part it reads starts at its
+    index key and ends before the next one. It does not check that the split is the
+    writer's: only the writer's split is canonical, and another one reads the same groups. A chunk that fits
     one record is that record, as before. Every split is the writer's: greedy, part 0's
     room less its index (`versions::chunk_split`). So a dense spot costs its own bytes and at
     most one more record to a reader; only more than 256 records' worth of groups in one
