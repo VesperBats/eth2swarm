@@ -272,7 +272,8 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
     Ok(missing)
 }
 
-/// Reads a repaired chunk back from the target: the repair took when the target now answers
+/// Reads a repaired chunk back from the target (after `store` counted the upload in
+/// `copied`): the repair took when the target now answers
 /// the bytes stored. A Wasp of another build may keep its damaged copy; that is a [`Stop`].
 async fn repaired(c: &Copying, address: B256, wire: &[u8]) -> Result<()> {
     let back = c.to_probe.get_chunk_if_any(&address).await.context(Stop)?;
@@ -318,9 +319,6 @@ async fn copy_feed(
             None => "the feed has no update on the source".to_owned(),
         })?;
     let w = bzz::wrapped(feed, newest, &wire)?;
-    // The newest update's content, always: a walk of it reads only the target once it is
-    // complete there (on Wasp, some 450 local reads for the webapp), so a run never ends with
-    // the newest update on the target and its content partly missing.
     // The newest update the target holds, as it holds it: one damaged on its disk (no longer
     // the owner's) is stored again from the source; a SOC upload replaces the record. One the
     // owner signed differently from the source's is valid, and kept. Before the newest
@@ -329,22 +327,36 @@ async fn copy_feed(
     if let Some((h, held)) = &held
         && bzz::FeedUpdate::checked(feed, *h, held).is_err()
     {
-        let good = if *h == newest {
-            wire.clone()
-        } else {
-            c.from_probe
-                .chunk_if_any(feed.address(*h))
-                .await
-                .context(Stop)?
-                .with_context(|| {
-                    format!("feed update {h} is damaged on the target and not on the source")
-                })?
+        let fix = async {
+            let good = if *h == newest {
+                wire.clone()
+            } else {
+                c.from_probe
+                    .chunk_if_any(feed.address(*h))
+                    .await
+                    .context(Stop)?
+                    .with_context(|| {
+                        format!("feed update {h} is damaged on the target and not on the source")
+                    })?
+            };
+            bzz::FeedUpdate::checked(feed, *h, &good).context(Stop)?;
+            tracing::warn!("feed update {h} is damaged on the target: stored again");
+            store_update(c, feed, *h, &good).await?;
+            repaired(c, feed.address(*h), &good).await
         };
-        bzz::FeedUpdate::checked(feed, *h, &good).context(Stop)?;
-        tracing::warn!("feed update {h} is damaged on the target: stored again");
-        store_update(c, feed, *h, &good).await?;
-        repaired(c, feed.address(*h), &good).await?;
+        match fix.await {
+            Ok(()) => {}
+            // An older update the newer ones about to be stored supersede: a warning, never a
+            // reason to hold the feed back.
+            Err(e) if *h < newest => {
+                tracing::warn!("feed update {h}, damaged on the target, not repaired: {e:#}")
+            }
+            Err(e) => return Err(e),
+        }
     }
+    // The newest update's content, always: a walk of it reads only the target once it is
+    // complete there (on Wasp, some 450 local reads for the webapp), so a run never ends with
+    // the newest update on the target and its content partly missing.
     let extra = w.chunk.clone().map(|ch| (w.address, Arc::new(ch)));
     *missing += copy_site(c, w.address, extra).await?;
     if have == Some(newest) {
