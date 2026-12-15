@@ -57,6 +57,8 @@ const MAX_FEED_INDEX: u64 = 1 << 62;
 /// Parity references an intermediate chunk of a full set of children holds at each
 /// redundancy level, unencrypted (Bee's `redundancy.Level.GetParities(128)`): the data
 /// children per intermediate chunk are 128 less these.
+/// Level 1 is pinned to a file Bee 2.8.3 wrote (`the_erasure_coded_layout_is_bees`); levels
+/// 2 to 4 rest on Bee's source alone.
 fn max_parities(level: u8) -> Result<u64> {
     Ok(match level {
         0 => 0,

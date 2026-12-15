@@ -1088,3 +1088,61 @@ async fn bzz_copy_newest_only_stores_every_update_and_the_newest_content() {
         404
     );
 }
+
+#[tokio::test]
+async fn bzz_copy_stops_on_a_node_error_in_an_older_release_and_stores_no_update() {
+    use crate::swarm::bzz::{Feed, tests as t};
+    let (d1, d2) = (tempdir(), tempdir());
+    let (from, _) = start(options(d1.to_path_buf())).await;
+    let (to, _) = start(options(d2.to_path_buf())).await;
+    let batch = to.usable_batch().await.unwrap();
+    let signer = PrivateKeySigner::random();
+    let feed = Feed {
+        owner: signer.address(),
+        topic: alloy::primitives::keccak256("stop"),
+    };
+    let mem = t::Mem::default();
+    let manifest = t::feed_manifest(&mem, &feed);
+    // Release 0 names a file at the address of a SOC the source holds: the source answers
+    // bytes that do not hash to it, a node error (Stop), not a missing chunk.
+    let slash = mem.file(&t::node_bytes([0; 32], None, &[]));
+    let leaf = mem.file(&t::node_bytes([0; 32], Some(feed.address(1)), &[]));
+    let broken = mem.file(&t::node_bytes(
+        [0; 32],
+        None,
+        &[
+            (0x02, b"/", slash, r#"{"website-index-document":"f"}"#),
+            (0x02, b"f", leaf, ""),
+        ],
+    ));
+    let good = t::site(&mem, [0; 32], b"good");
+    for (i, s) in [(0, broken), (1, good)] {
+        let (a, w) = t::update(&signer, &feed, i, s);
+        mem.soc(a, w);
+    }
+    upload_all(&from, &mem, signer.address()).await;
+
+    let e = crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest, false)
+        .await
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("feed update 0"), "{e:#}");
+    for i in 0..2 {
+        assert!(
+            to.get_chunk_if_any(&feed.address(i))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    // --newest-only gets past it.
+    let r = crate::bzz_copy::run(from, to.clone(), batch, manifest, true)
+        .await
+        .unwrap();
+    assert_eq!(r.feed, Some((1, good)));
+    assert_eq!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(manifest)))
+            .await
+            .2,
+        b"good"
+    );
+}
