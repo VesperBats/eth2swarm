@@ -107,14 +107,33 @@ impl ChunkSource for Copying {
             if hashes && crate::wasp::plain_well_formed(&w) != Some(false) {
                 return Ok(w);
             }
-            let fresh = self.fetch_source(address).await?;
-            if !hashes || crate::wasp::plain_well_formed(&fresh) == Some(true) {
+            let fresh = match self.fetch_source(address).await {
+                Ok(f) => f,
+                // The target's copy is the only one: kept, as it is.
+                Err(e) if bzz::is_missing(&e) => {
+                    tracing::warn!(
+                        "chunk {address} is damaged on the target and not on the source: kept"
+                    );
+                    return Ok(w);
+                }
+                Err(e) => return Err(e),
+            };
+            // A copy that hashes replaces one that does not; one that also agrees with its
+            // span replaces one that does not.
+            if (!hashes && crate::wasp::plain_well_formed(&fresh) != Some(false))
+                || crate::wasp::plain_well_formed(&fresh) == Some(true)
+            {
                 tracing::warn!("chunk {address} is damaged on the target: copied again");
                 self.store(address, fresh.clone()).await?;
                 return Ok(fresh);
             }
-            // The source's copy is no better: nothing to repair.
-            return Ok(w);
+            tracing::warn!(
+                "chunk {address} is damaged on the target, and the source's copy is no better"
+            );
+            if hashes {
+                return Ok(w);
+            }
+            return Ok(fresh);
         }
         let w = self.fetch_source(address).await?;
         self.store(address, w.clone()).await?;

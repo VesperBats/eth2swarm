@@ -1218,10 +1218,8 @@ async fn bzz_copy_copies_a_chunk_damaged_on_the_target_again() {
         .await
         .unwrap();
     assert_eq!(r.copied, 1);
-    assert_eq!(
-        bzz_get(&to, &format!("bzz/{}/", hex::encode(site))).await.2,
-        b"intact"
-    );
+    let (code, _, body) = bzz_get(&to, &format!("bzz/{}/", hex::encode(site))).await;
+    assert_eq!((code, body.as_slice()), (200, &b"intact"[..]));
     // Nothing left to repair: a run copies nothing.
     let r = crate::bzz_copy::run(from, to, batch, site, false)
         .await

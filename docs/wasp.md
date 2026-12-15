@@ -90,8 +90,9 @@ store (Wasp takes no `/bzz` uploads; `bzz-copy` below fills it):
   location (Bee's is absolute), which still works behind a proxy serving Wasp below a path
   prefix.
 - A feed manifest (`swarm-feed-owner`, `swarm-feed-topic`, type `Sequence`) serves the content
-  of its newest update, with `Swarm-Feed-Index` and `Swarm-Feed-Resolved-Version`, and, as Bee, `Access-Control-Expose-Headers` naming them (the CORS front in front of Wasp adds the `Allow-Origin`). The newest is
-  the last before the first missing index, found by doubling and halving (some 2·log₂ n
+  of its newest update, with `Swarm-Feed-Index` and `Swarm-Feed-Resolved-Version`,
+  and, as Bee, `Access-Control-Expose-Headers` naming them (the CORS proxy before Wasp adds
+  `Access-Control-Allow-Origin`). The newest is the last before the first missing index, found by doubling and halving (some 2·log₂ n
   lookups): updates are taken to have no gaps. A v1 update (`timestamp ‖ reference`, what
   bee-js's `uploadReference` writes) and a v2 one (the content's root chunk itself, an
   intermediate chunk too) are both read (a 40-byte payload is v1: a 40-byte chunk can be no manifest); the owner's signature is
@@ -115,8 +116,9 @@ every run's log; `--newest-only` then copies the newest release's content only (
 update), which gets the feed past it (not past an older update the source cannot give); the
 releases it skips are not copied by a later run either. `--batch` must be an immutable batch on
 Wasp. A chunk Wasp holds but that no longer hashes to its address, or whose span and payload
-disagree (damaged on its disk), is read from the source again and stored over it when the
-source's copy is sound.
+disagree (damaged on its disk), is read from the source again and stored over it when that
+copy is better (it hashes, or it also agrees with its span); when the source lacks it, Wasp's
+copy is kept.
 
 Every chunk is read from Wasp when Wasp has it. Bee answers a chunk it lacks after some 2 s, with
 a `500` it also gives for one it failed to retrieve. A feed update or a parity is asked three
