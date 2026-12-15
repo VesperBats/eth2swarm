@@ -851,13 +851,16 @@ export class Chain {
   // read on to the next (and says so in the console). When the
   // last base does not hold the address, that first failure is thrown: an error to retry,
   // never "not in the state data" for an address a base this node has holds, and a wrong
-  // record of a base is shown only for the addresses it alone holds. A base whose probe
+  // record of a base is shown only for the addresses it alone holds. A base whose probe is
+  // still under way (`pending`, the one asked at the start) is passed over when a later base
+  // holds the address, and asked before a failure is thrown. A base whose probe
   // failed once (`unsure`) counts as such a failure; one whose probe failed twice in a row
   // counts as not there (`#askBase`), so a node that never answers for it does not turn
   // every address outside the last base into an error.
   async #readBases(bases, address) {
     const gone = () => bases !== this.state1 || this.disposed;
     let failed = null;
+    const skipped = [];
     for (const b of bases.slice(0, -1)) {
       if (!b.reader.covers(address)) continue;
       // A new source or light client meanwhile: `balance` reads again with its bases.
@@ -865,7 +868,10 @@ export class Chain {
       try {
         // A probe still under way (the one asked at the start) is not waited for when a later
         // base holds the address: that base answers now, and the next read knows.
-        if (b.pending && bases.slice(bases.indexOf(b) + 1).some((n) => n.reader.covers(address))) continue;
+        if (b.pending && !b.unsure && bases.slice(bases.indexOf(b) + 1).some((n) => n.reader.covers(address))) {
+          skipped.push(b);
+          continue;
+        }
         if (!(await this.#hasBase(b))) {
           // Not known, rather than not there: an answer of `outside` is no answer for it.
           if (b.unsure) failed ??= Object.assign(new Error(`the node did not answer whether it has state1 base ${b.owner}: try again shortly`), { name: 'NodeError' });
@@ -880,7 +886,18 @@ export class Chain {
       }
     }
     const last = bases.at(-1);
-    if (failed && !last.reader.covers(address)) throw failed;
+    if (failed && !last.reader.covers(address)) {
+      // A base passed over while its probe ran answers before an error is shown.
+      for (const b of skipped) {
+        if (gone()) break;
+        try {
+          if (await this.#hasBase(b)) return await this.#balance(b, address);
+        } catch (e) {
+          if (e?.name === 'Replaced' || this.disposed) throw e;
+        }
+      }
+      throw failed;
+    }
     return this.#balance(last, address);
   }
 
@@ -946,9 +963,9 @@ export class Chain {
       return there;
     })();
     if (!background) b.there = asked;
-    b.pending = true;
+    b.pending = asked;
     asked.finally(() => {
-      b.pending = false;
+      if (b.pending === asked) b.pending = null;
     });
     return asked;
   }
