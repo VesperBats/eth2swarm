@@ -2,6 +2,8 @@
 // so the same build works under eth.limo, under `/bzz/<ref>/` on a Bee node, and on a dev
 // server. Pure functions: nothing here reads the DOM or the network.
 
+import { shownAsData } from './format.mjs';
+
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
 const HASH = /^0x[0-9a-fA-F]{64}$/;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -52,7 +54,7 @@ export function parseRoute(hash) {
   const anchor = params.get('anchor');
   if (anchor !== null) {
     route.anchor = parseAnchor(anchor);
-    if (!route.anchor) route.anchorError = `not an anchor (<period>:<root>): ${anchor}`;
+    if (!route.anchor) route.anchorError = `not an anchor (<period>:<root>): ${shownAsData(anchor, 80)}`;
   }
 
   const [page, arg, ...extra] = parts;

@@ -291,12 +291,17 @@ impl<C: WorkCopy> Follower<C> {
             // A reorganization shows in the hashes: at the tip, or, when the source's head
             // is below the tip, at its head. A node that is only behind is waited for.
             let probe = head.min(tip);
-            let ours = if probe == tip {
-                tip_hash
+            // At or below the copy's block nothing held is compared: waited for.
+            let ours = if probe <= copy_n {
+                None
+            } else if probe == tip {
+                Some(tip_hash)
             } else {
-                self.head[(probe - copy_n - 1) as usize].hash
+                Some(self.head[(probe - copy_n - 1) as usize].hash)
             };
-            if probe > copy_n && src.header(probe)?.hash != ours {
+            if let Some(ours) = ours
+                && src.header(probe)?.hash != ours
+            {
                 self.drop_tip()?;
                 return Ok(true);
             }

@@ -13,14 +13,21 @@ B=$(tr -d '\n' < "$DIR/batch-webapp")
 node -e "require(require.resolve(process.env.BEE_JS || '@ethersphere/bee-js', {paths: ['$HERE/scripts/mainnet']}))" 2>/dev/null ||
   { echo "bee-js not found: set BEE_JS to its package directory" >&2; exit 1; }
 cd "$HERE"
-# A release is traceable to its commit: no uncommitted change to tracked files.
-git diff --quiet HEAD || { echo "uncommitted changes in $HERE: commit first" >&2; exit 1; }
+# A release is traceable to its commit: no uncommitted change and no untracked file (build.sh
+# copies every module it finds).
+[ -z "$(git status --porcelain)" ] || { echo "uncommitted or untracked files in $HERE: commit or remove them first" >&2; exit 1; }
 commit=$(git rev-parse HEAD)
 nice -n 19 cargo build --locked -j 3 -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
 # The EVM (docs/wasm-evm.md), a build of its own: build.sh ships whatever module target/
 # holds, so it is built from this commit too.
 nice -n 19 cargo build --locked -j 3 -p ethswarm-evm --target wasm32-unknown-unknown --profile wasm
-E2S_CONFIG=explorer/configs/mainnet.json explorer/build.sh "$DIR/site"
+# The two modules just built, named: nothing inherited (E2S_WASM, E2S_EVM_WASM,
+# CARGO_TARGET_DIR) decides what ships.
+target=$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')
+E2S_CONFIG=explorer/configs/mainnet.json \
+  E2S_WASM="$target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm" \
+  E2S_EVM_WASM="$target/wasm32-unknown-unknown/wasm/ethswarm_evm.wasm" \
+  explorer/build.sh "$DIR/site"
 cd "$DIR/site"
 # The members are named: a top-level entry build.sh adds later fails here, never left out.
 [ "$(ls -A | grep -vx .e2s-explorer-build | sort | tr '\n' ' ')" = "index.html src v " ] ||

@@ -169,9 +169,10 @@ and receipts once more, about 0.53 M chunks a day.
 The units start at boot without a login (`loginctl enable-linger` is on for biafra). Those
 of `scripts/mainnet/systemd/` run the scripts and `target/release/ethswarm` of the checkout
 `/home/biafra/eth2swarm`, so a
-build or branch switch there goes live at their next restart. Restarting a stamping unit or
-running `publish-webapp.sh` in a later conversation first asks the owner for the batches
-again (`postage.md`, rule 4).
+build or branch switch there goes live at their next restart. Restarting a stamping unit is
+a resume and goes on, without asking, on the batches recorded for it; running
+`publish-webapp.sh` is a new upload and in a later conversation first asks the owner for the
+batches again (`postage.md`, rule 4).
 
 Bee (`bee-mainnet`) read Gnosis from the nuc's Gnosis Erigon from 2026-12-07, when zbox
 was offline, until that node was shut down on 2026-12-12; since then from zbox's Gnosis

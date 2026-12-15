@@ -1428,8 +1428,8 @@ pub(crate) async fn refuse_published(
     owner: Address,
 ) -> Result<()> {
     let address = soc::soc_address(&origin, &owner);
-    match bee.get_chunk(&address).await {
-        Ok(raw) => {
+    match bee.get_chunk_if_any(&address).await? {
+        Some(raw) => {
             let what =
                 match soc::verify(&raw, &address, &owner).and_then(|p| HeadRecord::decode(&p)) {
                     Ok(origin) => format!("origin at {} units", origin.units),
@@ -1440,10 +1440,10 @@ pub(crate) async fn refuse_published(
                  its state directory instead of starting over, or use another key"
             )
         }
-        Err(e) => {
+        None => {
             tracing::warn!(
                 "no origin of {index} found for owner {owner} on chain {chain_id}, starting a \
-                 new index ({e:#})"
+                 new index"
             );
             Ok(())
         }

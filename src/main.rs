@@ -1137,7 +1137,7 @@ async fn main() -> Result<()> {
             records,
         } => {
             anyhow::ensure!(db.exists(), "no storage database at {}", db.display());
-            let store = state1::storage::Store::open(&db, cache_mib << 20)?;
+            let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
             let started = std::time::Instant::now();
             if records {
                 let mut c = state1::storage_base::Counts::default();
@@ -1229,7 +1229,14 @@ async fn main() -> Result<()> {
         } => {
             anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
             anyhow::ensure!(db.exists(), "no storage database at {}", db.display());
-            let store = state1::storage::Store::open(&db, cache_mib << 20)?;
+            // Quick repair: a stop that is not this command's own (a kill, a reboot) costs a
+            // quick repair at the next open, not a full one. A full repair (a database last
+            // written without it) is a step of its own, so no step is a repair and 8 hours.
+            let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
+            if store.repaired() {
+                println!("stopped after the database repair; run again to go on");
+                return Ok(());
+            }
             anyhow::ensure!(
                 store.meta("checked")? == Some(block),
                 "the storage in {} has not passed state1-storage's root check at block {block}",
@@ -1329,7 +1336,9 @@ async fn main() -> Result<()> {
             }
             // The check is one pass over every root and the dump: about an hour; it is
             // left to the next run when less is left of this one.
-            if left(start) < 1.5f64.min(hours) {
+            // A step of 1.5 hours or less runs it whatever is left: deferring would defer it
+            // on every run.
+            if hours > 1.5 && left(start) < 1.5 {
                 not_applied(before);
                 println!("stopped before the root check; run again to go on");
                 return Ok(());
