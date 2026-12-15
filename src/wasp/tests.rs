@@ -751,6 +751,10 @@ async fn bzz_serves_a_site_and_its_feed_as_bee_does() {
         assert_eq!((code, body.as_slice()), (200, &b"new"[..]));
         assert_eq!(h["swarm-feed-index"], "0000000000000001");
         assert_eq!(h["swarm-feed-resolved-version"], "v1");
+        assert_eq!(
+            h["access-control-expose-headers"],
+            "Swarm-Feed-Index, Swarm-Feed-Resolved-Version"
+        );
         let (code, _, body) =
             bzz_get(node, &format!("bzz/{}/a/b.css", hex::encode(manifest))).await;
         assert_eq!((code, body.as_slice()), (200, &b"body{}"[..]));
@@ -1193,12 +1197,36 @@ async fn bzz_copy_copies_a_chunk_damaged_on_the_target_again() {
         bzz_get(&to, &format!("bzz/{}/", hex::encode(site))).await.0,
         404
     );
-    let r = crate::bzz_copy::run(from, to.clone(), batch, site, false)
+    let r = crate::bzz_copy::run(from.clone(), to.clone(), batch, site, false)
         .await
         .unwrap();
     assert_eq!(r.copied, 1);
     let (code, _, body) = bzz_get(&to, &format!("bzz/{}/", hex::encode(site))).await;
     assert_eq!((code, body.as_slice()), (200, &b"intact"[..]));
+    // The same leaf padded with zeros: it hashes to the address (the BMT pads), but its span
+    // and payload disagree, which readers refuse.
+    let mut padded = b"intact".to_vec();
+    padded.resize(64, 0);
+    app.store
+        .put::<std::io::Error>(&html, 0, &chunk_wire(6, &padded), || Ok(true), || {})
+        .unwrap();
+    assert_ne!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(site))).await.0,
+        200
+    );
+    let r = crate::bzz_copy::run(from.clone(), to.clone(), batch, site, false)
+        .await
+        .unwrap();
+    assert_eq!(r.copied, 1);
+    assert_eq!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(site))).await.2,
+        b"intact"
+    );
+    // Nothing left to repair: a run copies nothing.
+    let r = crate::bzz_copy::run(from, to, batch, site, false)
+        .await
+        .unwrap();
+    assert_eq!(r.copied, 0);
 }
 
 #[tokio::test]

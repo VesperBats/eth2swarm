@@ -60,6 +60,20 @@ fn is_stop(e: &anyhow::Error) -> bool {
 }
 
 impl Copying {
+    /// A chunk from the source, checked against its address: a chunk on neither node is a
+    /// [`bzz::Missing`]; a wrong answer is the source's or the line's fault, not the
+    /// content's (a [`Stop`]: the next run asks again).
+    async fn fetch_source(&self, address: B256) -> Result<Vec<u8>> {
+        let w = match self.from.get_chunk_if_any(&address).await {
+            Ok(w) => w,
+            Err(e) => return Err(e.context(Stop)),
+        }
+        .ok_or(bzz::Missing(address))
+        .context("on neither node")?;
+        check_cac(&w, address).context(Stop)?;
+        Ok(w)
+    }
+
     /// Stores a checked chunk on the target.
     async fn store(&self, address: B256, wire: Vec<u8>) -> Result<()> {
         let got = self
@@ -85,23 +99,24 @@ impl ChunkSource for Copying {
             .await
             .context(Stop)?
         {
-            // Wasp does not check what it reads back: a chunk damaged on its disk is copied
-            // again (Wasp replaces stored bytes that no longer hash to their address).
-            if check_cac(&w, address).is_ok() && crate::wasp::plain_well_formed(&w) != Some(false) {
+            // Wasp does not check what it reads back: a chunk damaged on its disk (bytes that
+            // no longer hash to the address, or a span its payload disagrees with) is read
+            // from the source again, and stored over it when the source's copy is sound
+            // (Wasp replaces such bytes; see `replaces` in src/wasp/mod.rs).
+            let hashes = check_cac(&w, address).is_ok();
+            if hashes && crate::wasp::plain_well_formed(&w) != Some(false) {
                 return Ok(w);
             }
-            tracing::warn!("chunk {address} is damaged on the target: copying it again");
+            let fresh = self.fetch_source(address).await?;
+            if !hashes || crate::wasp::plain_well_formed(&fresh) == Some(true) {
+                tracing::warn!("chunk {address} is damaged on the target: copied again");
+                self.store(address, fresh.clone()).await?;
+                return Ok(fresh);
+            }
+            // The source's copy is no better: nothing to repair.
+            return Ok(w);
         }
-        let w = match self.from.get_chunk_if_any(&address).await {
-            Ok(w) => w,
-            Err(e) => return Err(e.context(Stop)),
-        }
-        .ok_or(bzz::Missing(address))
-        .context("on neither node")?;
-        // The walks check every chunk against its address before using it; checked here
-        // too, since a chunk is stored before its walk sees it. A wrong answer is the
-        // source's or the line's fault, not the content's: the next run asks again.
-        check_cac(&w, address).context(Stop)?;
+        let w = self.fetch_source(address).await?;
         self.store(address, w.clone()).await?;
         Ok(w)
     }
