@@ -1267,7 +1267,7 @@ function balanceLine(address) {
     el.className = '';
     if (!b) return el.remove();
     const at = ['as of block ', blockLink(b.block)];
-    if (b.outside) el.append('Balance: not in the state data this explorer reads, which holds one sixteenth of the accounts (', ...at, ').');
+    if (b.outside) el.append('Balance: not in the state data this node serves, which holds one sixteenth of the accounts (', ...at, ').');
     else if (!b.account) el.append('No account: the state proves this address empty ', ...at, b.head ? ' (not final yet)' : '', ', verified.');
     else el.append('Balance: ', h('strong', {}, eth(b.account.balance)), `, nonce ${count(b.account.nonce)}`, b.account.contract ? ', a contract' : '', ', ', ...at, b.head ? ' (not final yet)' : '', ', verified.');
   })();
@@ -1864,7 +1864,7 @@ const pages = {
       ], 'a Merkle path per bucket plus a daily on-chain commitment (one view for everyone), fraud proofs, zero-knowledge validity proofs (complete for every role but traces), or a second importer.'),
       ...part('State (state1)', 'an account, and an account\'s absence, against the block\'s state root.', [
         'Not current: the balance is as of one fixed block, named on the page, which does not follow the chain.',
-        'Coverage: one sixteenth of the accounts at the base block; an address outside it is said to be outside, not absent. Storage and contract code are not published yet.',
+        'Coverage: what the node serves. A node with the whole base (accounts, storage and code, at the base block) answers every address; one with a part, one sixteenth of the accounts, says an address outside it is outside, not absent.',
       ]),
       ...part('Postage funding (settings)', 'the batches\' balances and the storage price, proven from Gnosis Chain (its light client and storage proofs, hourly).', [
         'Fill (how full a batch is): the publisher\'s Bee node\'s report, signed but not provable, since it is not on chain. Marked "reported, not proven".',

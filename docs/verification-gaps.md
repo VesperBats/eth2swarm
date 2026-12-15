@@ -122,9 +122,12 @@ block. When newer versions are read ([state1-versions.md](state1-versions.md)), 
 one was withheld will not be provable: an older one would be shown, labelled with its
 block.
 
-Not covered yet: the explorer reads one sixteenth of the accounts at the base block (one
-first nibble of the key); an address outside it is said to be outside, not absent. Storage
-slots and contract code are not published yet ([state-on-swarm.md](state-on-swarm.md)).
+Coverage is what the node serves (owner's decision, 2026-12-15): a release may trust a
+whole base (accounts, storage slots and code) and a part, one sixteenth of the accounts (one
+first nibble of the key), and each read takes the most complete one the node answers it
+from ([explorer-app.md](explorer-app.md), *Balance*). On mainnet Swarm only the part is
+published; an address outside it is said to be outside, not absent
+([state-on-swarm.md](state-on-swarm.md)).
 
 Token balances, once a release reads a whole base with storage: every account, slot and
 code a token's call reads is proved against the base block's state root, and the balance
