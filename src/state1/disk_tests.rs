@@ -181,6 +181,15 @@ fn a_working_copy_has_one_follower() {
     assert!(e.contains("another follower holds"), "{e}");
     drop(held);
     assert!(Disk::open_locked(dir.0.as_path(), None, None).is_ok());
+    // A run still building its copy (no work.json yet) holds the lock: a second is told so.
+    let building = dir.0.join("building");
+    let held = crate::follow::StateLock::acquire(&building).unwrap();
+    let e = format!(
+        "{:#}",
+        Disk::open_locked(&building, None, None).err().unwrap()
+    );
+    assert!(e.contains("another follower holds"), "{e}");
+    drop(held);
     // A --work that holds no copy is refused without being created.
     let none = dir.0.join("typo");
     assert!(Disk::open_locked(&none, None, None).is_err());

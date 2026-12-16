@@ -18,7 +18,9 @@ RPC=${RPC:-http://127.0.0.1:8645}
 mkdir -p "$DIR"
 cd "$DIR" || exit 1
 while true; do
+  # The log's length before this step: a failure shows this step's lines only.
+  from=$(($(cat dump.log 2>/dev/null | wc -c) + 1))
   out=$("$ETHSWARM" --rpc "$RPC" state1-dump-erigon --block "$BLOCK" --work work \
-    --out dump.bin --hours 7.5 2>&1 | tee -a dump.log | tail -1) || { rc=$?; tail -n 20 dump.log >&2; exit $rc; }
+    --out dump.bin --hours 7.5 2>&1 | tee -a dump.log | tail -1) || { rc=$?; tail -c +"$from" dump.log | tail -n 20 >&2; exit $rc; }
   echo "$out" | grep -q "^finished" && exit 0
 done

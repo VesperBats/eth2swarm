@@ -1099,17 +1099,6 @@ pub async fn cli<P: Provider + Clone + 'static>(
 mod tests {
     use super::*;
 
-    /// One holder per directory (follow, and state1-follow's working copy).
-    #[test]
-    fn a_second_follower_is_refused_its_directory() {
-        let d = std::env::temp_dir().join(format!("follow-lock-{}", std::process::id()));
-        let held = StateLock::acquire(&d).unwrap();
-        assert!(StateLock::acquire(&d).is_err());
-        drop(held);
-        assert!(StateLock::acquire(&d).is_ok());
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
     /// A dataset whose idle tick returns the records queued in it.
     struct Stub(Vec<Prepared>);
 
