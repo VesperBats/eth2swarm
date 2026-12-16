@@ -1494,6 +1494,8 @@ async fn main() -> Result<()> {
             out,
             concurrency,
         } => {
+            // One follower per working copy: two would write its files from diverging states.
+            let _lock = follow::StateLock::acquire(&work)?;
             let copy = match (&base, &dump) {
                 (Some(base), Some(dump)) if !work.join("work.json").exists() => {
                     state1::disk::Disk::init(dump, base, &work)?

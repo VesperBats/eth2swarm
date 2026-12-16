@@ -2,8 +2,8 @@
 # The full state of mainnet block BLOCK (default 26,476,544, the start of the 2^18
 # generation, owner's choice of 2026-12-09) from the nuc's Erigon archive over paged RPC,
 # with no node stopped (docs/state1.md, *Publishing*). Run by the user unit
-# e2s-mainnet-state1-dump (systemd/). Each run of the binary is one step of at most 8
-# hours, resumed from <dir>/work/state.json; this loop starts the next step until the
+# e2s-mainnet-state1-dump (systemd/). Each run of the binary is one step of 7.5 hours plus
+# the unit in progress, resumed from <dir>/work/state.json; this loop starts the next step until the
 # output starts with "finished", and stops with the binary's error on a failure, which
 # the unit restarts a few times (StartLimitBurst) before it gives up. Nothing is uploaded.
 # The unit runs this script from that same checkout.
@@ -19,6 +19,6 @@ mkdir -p "$DIR"
 cd "$DIR" || exit 1
 while true; do
   out=$("$ETHSWARM" --rpc "$RPC" state1-dump-erigon --block "$BLOCK" --work work \
-    --out dump.bin --hours 7.5 2>--out dump.bin --hours 8 2>&11 | tee -a dump.log | tail -1) || exit 1
+    --out dump.bin --hours 7.5 2>&1 | tee -a dump.log | tail -1) || exit 1
   echo "$out" | grep -q "^finished" && exit 0
 done
