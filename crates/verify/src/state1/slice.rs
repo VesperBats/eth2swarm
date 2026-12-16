@@ -22,7 +22,7 @@ use super::records::{Cut, MAX_RECORD, leaves_size};
 use super::trie::{Node, NodeRef, nibbles, subtree_rlp};
 use super::versions::{
     self, BucketEntry, BucketGroup, HashGroup, SECTIONS, SliceNode, SliceNodeBody,
-    bucket_group_bytes, chunk_of, chunk_record, chunk_size, group_bits, hash_group_bytes,
+    bucket_group_bytes, chunk_of, chunk_records, chunk_size, group_bits, hash_group_bytes,
 };
 use alloy_primitives::B256;
 use anyhow::{Result, bail, ensure};
@@ -74,24 +74,44 @@ fn under<'a>(accounts: &'a [Entry], path: &[u8]) -> &'a [Entry] {
     &accounts[a..b]
 }
 
-/// The number of chunks for groups `(key, size)` (sorted): the first, in the search below,
-/// in which every chunk fits a record. The search is part of the format (it decides each
-/// group's chunk and so every identifier of the slice): from `⌈total / 4,091⌉`, in steps of
-/// `max(1, ⌊m / 64⌋)`, up to `2^bits`, which always fits as each group fits alone. Not
-/// always the smallest `m` that fits: a step can pass over it (fitting is not monotone in
-/// `m`, as the chunk boundaries move).
+/// The number of chunks for groups `(key, size)` (sorted). The search is part of the format
+/// (it decides each group's chunk and so every identifier of the slice), from
+/// `lo = ⌈total / 4,091⌉` in steps of `max(1, ⌊m / 64⌋)`, never past `2^bits`:
+/// - up to `4·lo`, the first `m` at which every chunk fits a record;
+/// - at `4·lo` the search stops if every chunk fits in at most [`versions::MAX_PARTS`]
+///   parts, a chunk that does not fit a record then continuing in parts
+///   (`versions::chunk_records`); so a dense spot of the key space (adjacent groups that do
+///   not fit one record together) costs its own bytes, not `2^bits` chunks;
+/// - past it, the first `m` at which every chunk fits in at most that many parts.
+///
+/// Not always the smallest such `m`: a step can pass over it (fitting is not monotone in
+/// `m`, as the chunk boundaries move). `2^bits` always fits, each group fitting alone.
 pub fn choose_m(groups: &[(u32, usize)], bits: u32) -> u32 {
-    let max = 1u64 << bits;
     let total: usize = groups.iter().map(|(_, s)| s).sum();
-    let mut m = (total.div_ceil(MAX_RECORD - crate::format::HEADER_LEN) as u64).clamp(1, max);
+    let max = 1u64 << bits;
+    let lo = (total.div_ceil(MAX_RECORD - crate::format::HEADER_LEN) as u64).clamp(1, max);
+    let one_record_up_to = (lo * MAX_FACTOR).min(max);
+    let mut m = lo;
     loop {
-        if fits(groups, m as u32, bits) || m == max {
+        let fit = if m < one_record_up_to {
+            fits(groups, m as u32, bits)
+        } else {
+            fits_in_parts(groups, m as u32, bits)
+        };
+        if fit || m == max {
             return m as u32;
         }
-        m = (m + (m / 64).max(1)).min(max);
+        // The step lands on 4·lo before it goes past it.
+        let cap = if m < one_record_up_to {
+            one_record_up_to
+        } else {
+            max
+        };
+        m = (m + (m / 64).max(1)).min(cap);
     }
 }
 
+/// Whether every chunk's groups fit one record.
 fn fits(groups: &[(u32, usize)], m: u32, bits: u32) -> bool {
     let mut chunk = None;
     let mut size = 0;
@@ -108,6 +128,24 @@ fn fits(groups: &[(u32, usize)], m: u32, bits: u32) -> bool {
     }
     true
 }
+
+/// Whether every chunk's groups split into at most `MAX_PARTS` parts.
+fn fits_in_parts(groups: &[(u32, usize)], m: u32, bits: u32) -> bool {
+    let mut at = 0;
+    while at < groups.len() {
+        let i = chunk_of(groups[at].0, m, bits);
+        let end = at + groups[at..].partition_point(|(g, _)| chunk_of(*g, m, bits) == i);
+        let sizes: Vec<usize> = groups[at..end].iter().map(|(_, s)| *s).collect();
+        if versions::chunk_split(&sizes).is_none() {
+            return false;
+        }
+        at = end;
+    }
+    true
+}
+
+/// How far above its lower bound the chunk-count search goes (`choose_m`).
+const MAX_FACTOR: u64 = 4;
 
 /// Which slice a record belongs to: its chain, level and last block's hash.
 #[derive(Clone, Copy)]
@@ -139,11 +177,15 @@ impl<'a> Packer<'a> {
 
     fn flush(&mut self, sink: &mut dyn FnMut(B256, Vec<u8>) -> Result<()>) -> Result<()> {
         let Of(chain, level, hash) = self.of;
-        let rec = chunk_record(&std::mem::take(&mut self.groups))?;
-        sink(
-            versions::id::slice(chain, level, hash, self.t, self.at),
-            rec,
-        )?;
+        for (p, rec) in chunk_records(&std::mem::take(&mut self.groups))?
+            .into_iter()
+            .enumerate()
+        {
+            sink(
+                versions::id::slice_part(chain, level, hash, self.t, self.at, p as u32),
+                rec,
+            )?;
+        }
         self.at += 1;
         Ok(())
     }
@@ -505,8 +547,9 @@ mod tests {
     use super::*;
 
     /// The search is part of the format (it decides `m`, so the chunk of every group and the
-    /// identifier of every record below the cut): from `⌈total / 4,091⌉`, steps of
-    /// `max(1, ⌊m / 64⌋)`, up to `2^bits`. These numbers pin it.
+    /// identifier of every record below the cut): from `lo = ⌈total / 4,091⌉`, steps of
+    /// `max(1, ⌊m / 64⌋)` landing on `4·lo`, every chunk in one record below it, in at most
+    /// `MAX_PARTS` parts from there on, never past `2^bits`. These numbers pin it.
     #[test]
     fn the_chunk_count_search_is_pinned() {
         // 20,000 groups of 300 bytes, packed four times as densely in the lower half of the
@@ -523,8 +566,33 @@ mod tests {
         let m = choose_m(&groups, 23);
         assert_eq!(m, 2464);
         assert!(fits(&groups, m, 23));
-        // Each group alone fits: the count never passes 2^bits.
+        // Each group alone fits; the count never passes 2^bits.
         assert_eq!(choose_m(&[(0, 4000), (1, 4000)], 1), 2);
         assert_eq!(choose_m(&[], 23), 1);
+    }
+
+    /// A dense spot (two adjacent buckets whose groups do not fit one record together) no
+    /// longer drives the count to 2^23: the search stops at four times its lower bound, and
+    /// the chunk that does not fit continues in parts.
+    #[test]
+    fn a_dense_spot_costs_parts_not_chunks() {
+        const HEAVY_M: u32 = 8224;
+        let groups = [(0u32, 2100usize), (1, 2100)];
+        let m = choose_m(&groups, 23);
+        assert_eq!(m, 8);
+        assert!(!fits(&groups, m, 23));
+        // The step lands on 4·lo: here 300, where the pair's chunk fits two parts.
+        let mut landing = vec![(0u32, 2100usize), (1, 2100)];
+        landing.extend((1..=300u32).map(|i| (i * 20_000, 1000)));
+        let lo = (4200 + 300_000usize).div_ceil(4091) as u32;
+        assert_eq!(choose_m(&landing, 23), 4 * lo);
+        // 1,100 groups in one spot that cannot share a part, more than the 1,022 a chunk's
+        // parts hold (part 0 is all index at 1,023 parts): past 4·lo the search goes on until
+        // every chunk fits its parts, at the first step at or past 2^23 / 1,022 ≈ 8,208.
+        // These numbers pin the steps past 4·lo.
+        let heavy: Vec<(u32, usize)> = (0..1100u32).map(|g| (g, 4000)).collect();
+        let m = choose_m(&heavy, 23);
+        assert!(fits_in_parts(&heavy, m, 23));
+        assert_eq!(m, HEAVY_M);
     }
 }

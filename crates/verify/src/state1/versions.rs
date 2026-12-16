@@ -5,7 +5,9 @@
 //! at a version and [`super::slice`] builds slices.
 
 use super::account::Account;
-use super::records::{Cut, end, finish, leaves, put_accounts, put_bytes, reader, top_nodes};
+use super::records::{
+    Cut, MAX_RECORD, end, finish, leaves, put_accounts, put_bytes, reader, top_nodes,
+};
 use crate::format::{Reader, header};
 use alloy_primitives::{B256, keccak256};
 use anyhow::{Result, bail, ensure};
@@ -15,8 +17,12 @@ pub const KIND_READY: u8 = 30;
 /// `VersionRecord`, found by the state root. (state1-versions.md named it 28, which blocks1
 /// had already taken; 34 is reserved by lc1's fill record, PR 139.)
 pub const KIND_VERSION: u8 = 35;
-/// A chunk of one section of a slice.
+/// A chunk of one section of a slice in one record, or a part after the first of a chunk in
+/// parts.
 pub const KIND_SLICE: u8 = 36;
+/// Part 0 of a chunk whose groups do not fit one record (`SliceMoreRecord`): the part count,
+/// the first group key of every later part, then its own groups. 46 is lc1's batch list.
+pub const KIND_SLICE_MORE: u8 = 47;
 /// A record below the cut of a slice (kind 37): a node, or the accounts below a path.
 pub const KIND_SLICE_NODE: u8 = 37;
 
@@ -69,6 +75,16 @@ pub mod id {
     /// Chunk `i` of section `t` of the level-`k` slice whose last block has hash `h`.
     pub fn slice(chain: u64, k: u8, h: &B256, t: u8, i: u32) -> B256 {
         named(format!("eth:{chain}:state1:slice:{k}:{h:#x}:{t}:{i}"))
+    }
+
+    /// Part `p` of chunk `i`: part 0 is the chunk's own identifier.
+    pub fn slice_part(chain: u64, k: u8, h: &B256, t: u8, i: u32, p: u32) -> B256 {
+        match p {
+            0 => slice(chain, k, h, t, i),
+            _ => named(format!(
+                "eth:{chain}:state1:slice:{k}:{h:#x}:{t}:{i}:part:{p}"
+            )),
+        }
     }
 
     /// The record below the cut at nibble path `p`, of a bucket in section 0's chunk `i`.
@@ -380,13 +396,168 @@ pub fn hash_group_bytes(g: &HashGroup) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// A chunk's record from its groups' bytes, in group order.
+/// A chunk's record from its groups' bytes, in group order: one that fits a record.
 pub fn chunk_record(groups: &[Vec<u8>]) -> Result<Vec<u8>> {
     let mut buf = header(KIND_SLICE);
     for g in groups {
         buf.extend(g);
     }
     finish(buf)
+}
+
+/// The most parts a chunk has: part 0 then holds its index alone (2 + 4 · 1,022 bytes).
+pub const MAX_PARTS: usize = 1023;
+
+/// How a chunk whose groups have these sizes (in order) is split into parts: the number of
+/// groups in each. One part when they fit one record; else as many whole groups in each part
+/// as fit, in order, part 0's room less its index (which may leave part 0 without a group),
+/// every later part holding at least one. `None`: more than [`MAX_PARTS`] parts, or a group
+/// larger than a record's room (which no writer makes: `chunk_records` refuses it first).
+pub fn chunk_split(sizes: &[usize]) -> Option<Vec<usize>> {
+    let room = MAX_RECORD - crate::format::HEADER_LEN;
+    if sizes.iter().sum::<usize>() <= room {
+        return Some(vec![sizes.len()]);
+    }
+    // Part 0's room depends on the part count, its index's length: packed again until the
+    // count it was packed for is the count it makes (the count only grows from 2).
+    let mut parts_for = 2usize;
+    loop {
+        if parts_for > MAX_PARTS {
+            return None;
+        }
+        let mut parts = vec![0usize];
+        let mut left = room - (2 + 4 * (parts_for - 1));
+        for s in sizes {
+            if *s > left && (parts.len() == 1 || *parts.last().expect("a part") > 0) {
+                parts.push(0);
+                left = room;
+            }
+            left = left.checked_sub(*s)?;
+            *parts.last_mut().expect("a part") += 1;
+        }
+        if parts.len() == parts_for {
+            return Some(parts);
+        }
+        parts_for = parts.len().max(parts_for + 1);
+    }
+}
+
+/// A chunk's records from its groups' bytes, in group order, split as [`chunk_split`] says:
+/// a chunk that fits one record is that record alone, as [`chunk_record`] writes it. Else
+/// part 0 is a `SliceMoreRecord`: the part count `P` (u16, at least 2), the first group key
+/// of each part after it (u32 each), then its own groups; parts 1 to `P − 1` are
+/// `SliceRecord`s. A reader so fetches part 0 and at most one more.
+pub fn chunk_records(groups: &[Vec<u8>]) -> Result<Vec<Vec<u8>>> {
+    for g in groups {
+        ensure!(
+            chunk_size([g.len()]) <= MAX_RECORD,
+            "state1: a slice group of {} bytes",
+            g.len()
+        );
+    }
+    let sizes: Vec<usize> = groups.iter().map(Vec::len).collect();
+    let split = chunk_split(&sizes)
+        .ok_or_else(|| anyhow::anyhow!("state1: a slice chunk of more than {MAX_PARTS} parts"))?;
+    if split.len() == 1 {
+        return Ok(vec![chunk_record(groups)?]);
+    }
+    let mut parts = Vec::with_capacity(split.len());
+    let mut at = 0;
+    for n in &split {
+        parts.push(&groups[at..at + n]);
+        at += n;
+    }
+    let mut first = header(KIND_SLICE_MORE);
+    first.extend(u16::try_from(parts.len())?.to_be_bytes());
+    for p in &parts[1..] {
+        first.extend(&p[0][..4]);
+    }
+    for g in parts[0] {
+        first.extend(g);
+    }
+    let mut out = vec![finish(first)?];
+    for p in &parts[1..] {
+        out.push(chunk_record(p)?);
+    }
+    Ok(out)
+}
+
+/// Reads, of chunk `i` of section `t` of slice `(k, h)` (a section of `m` chunks), the part
+/// that holds group key `want` if the chunk has it: the whole chunk when it is one record,
+/// else part 0 and the one part its index names (docs/state1-versions.md, *Chunk parts*).
+/// Each part's groups are checked against the index: a part's first group is the index's
+/// key, and its groups end before the next part's.
+#[allow(clippy::too_many_arguments)]
+pub fn read_chunk(
+    fetch: &mut dyn FnMut(B256) -> Result<Vec<u8>>,
+    chain: u64,
+    k: u8,
+    h: &B256,
+    cut: Cut,
+    t: u8,
+    i: u32,
+    m: u32,
+    want: u32,
+) -> Result<Chunk> {
+    let buf = fetch(id::slice_part(chain, k, h, t, i, 0))?;
+    if buf.len() < crate::format::HEADER_LEN
+        || buf[crate::format::HEADER_LEN - 1] != KIND_SLICE_MORE
+    {
+        return Chunk::decode(&buf, cut, t, i, m);
+    }
+    let mut r = reader(&buf, KIND_SLICE_MORE)?;
+    let count = u16::from_be_bytes(r.take(2)?.try_into()?) as usize;
+    ensure!(
+        (2..=MAX_PARTS).contains(&count),
+        "state1: a slice chunk of {count} parts"
+    );
+    let mut index = Vec::with_capacity(count - 1);
+    for _ in 1..count {
+        index.push(u32::from_be_bytes(r.take(4)?.try_into()?));
+    }
+    ensure!(
+        index.windows(2).all(|w| w[0] < w[1]),
+        "state1: a slice chunk's parts out of order"
+    );
+    let bits =
+        group_bits(cut, t).ok_or_else(|| anyhow::anyhow!("state1: section {t} in this cut"))?;
+    ensure!(
+        m >= 1
+            && index
+                .iter()
+                .all(|g| (*g as u64) < 1u64 << bits && chunk_of(*g, m, bits) == i),
+        "state1: a slice chunk's index names a group outside chunk {i} of {m}"
+    );
+    // Part 0 may hold no group: when the first does not fit beside the index.
+    let head = Chunk::decode_body(r, cut, t, i, m)?;
+    ensure!(
+        head.keys().last().is_none_or(|l| *l < index[0]),
+        "state1: part 0 of a slice chunk reaches past part 1"
+    );
+    let j = index.partition_point(|f| *f <= want);
+    if j == 0 {
+        return Ok(head);
+    }
+    let part = Chunk::decode(
+        &fetch(id::slice_part(chain, k, h, t, i, j as u32))?,
+        cut,
+        t,
+        i,
+        m,
+    )?;
+    let keys = part.keys();
+    ensure!(
+        keys.first() == Some(&index[j - 1]),
+        "state1: part {j} of a slice chunk does not start where its index says"
+    );
+    ensure!(
+        index
+            .get(j)
+            .is_none_or(|next| keys.last().is_some_and(|l| l < next)),
+        "state1: part {j} of a slice chunk reaches past part {}",
+        j + 1
+    );
+    Ok(part)
 }
 
 /// The size of a chunk's record holding groups of these sizes.
@@ -400,12 +571,26 @@ fn in_bucket(cut: Cut, key: &B256, prefix: u32) -> bool {
 }
 
 impl Chunk {
-    /// Decodes chunk `i` of section `t` of a slice whose section has `m` chunks, refusing a
-    /// group outside the chunk's range or out of order, and every form error.
+    /// Decodes chunk `i` of section `t` of a slice whose section has `m` chunks, held in one
+    /// record (or one part of a chunk after its first), refusing a group outside the chunk's
+    /// range or out of order, and every form error. A chunk in parts is read with
+    /// [`read_chunk`].
     pub fn decode(buf: &[u8], cut: Cut, t: u8, i: u32, m: u32) -> Result<Self> {
+        Self::decode_body(reader(buf, KIND_SLICE)?, cut, t, i, m)
+    }
+
+    /// The group keys, in order.
+    fn keys(&self) -> Vec<u32> {
+        match self {
+            Self::Buckets(g) => g.iter().map(|g| g.prefix).collect(),
+            Self::Hashes(g) => g.iter().map(|g| g.parent).collect(),
+        }
+    }
+
+    /// The groups of a record's body.
+    fn decode_body(mut r: Reader, cut: Cut, t: u8, i: u32, m: u32) -> Result<Self> {
         let bits =
             group_bits(cut, t).ok_or_else(|| anyhow::anyhow!("state1: section {t} in this cut"))?;
-        let mut r = reader(buf, KIND_SLICE)?;
         let mut last: Option<u32> = None;
         let mut key = |r: &mut Reader| -> Result<u32> {
             let g = r.u32()?;
@@ -710,6 +895,193 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_chunk_too_full_for_a_record_is_read_in_parts() {
+        // Section 6, 20 bits, in one chunk: 300 groups of 34 + 32 · 16 bytes do not fit one
+        // record.
+        let gs: Vec<HashGroup> = (0..300u32)
+            .map(|parent| HashGroup {
+                parent: parent * 7,
+                children: (0..16u8).map(|n| (n, B256::repeat_byte(n + 1))).collect(),
+            })
+            .collect();
+        let bytes: Vec<Vec<u8>> = gs.iter().map(|g| hash_group_bytes(g).unwrap()).collect();
+        let parts = chunk_records(&bytes).unwrap();
+        assert!(parts.len() > 2);
+        assert!(parts.iter().all(|p| p.len() <= MAX_RECORD));
+        assert_eq!(parts[0][4], KIND_SLICE_MORE);
+        assert!(parts[1..].iter().all(|p| p[4] == KIND_SLICE));
+        let h = B256::repeat_byte(9);
+        // Reads `want` from these parts, and counts the records fetched.
+        let read = |parts: &[Vec<u8>], want: u32| {
+            let held: std::collections::HashMap<B256, Vec<u8>> = parts
+                .iter()
+                .enumerate()
+                .map(|(p, r)| (id::slice_part(1, 3, &h, 6, 0, p as u32), r.clone()))
+                .collect();
+            let mut n = 0;
+            let mut fetch = |id: B256| {
+                n += 1;
+                held.get(&id)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("missing {id}"))
+            };
+            let c = read_chunk(&mut fetch, 1, 3, &h, Cut::Mainnet, 6, 0, 1, want);
+            c.map(|c| (c, n))
+        };
+        // Every group is found, in two records at most; and only once.
+        let mut seen = Vec::new();
+        for g in &gs {
+            let (c, n) = read(&parts, g.parent).unwrap();
+            assert!(n <= 2);
+            let Chunk::Hashes(found) = c else { panic!() };
+            assert!(found.contains(g));
+            seen.extend(found);
+        }
+        seen.sort_by_key(|g| g.parent);
+        seen.dedup();
+        assert_eq!(seen, gs);
+        // A chunk that fits is the one record it always was.
+        assert_eq!(
+            chunk_records(&bytes[..2]).unwrap(),
+            vec![chunk_record(&bytes[..2]).unwrap()]
+        );
+        // A part missing: the read asks for it. Parts swapped: not where the index says.
+        let last = gs.last().unwrap().parent;
+        assert!(read(&parts[..1], last).is_err());
+        let mut swapped = parts.clone();
+        swapped.swap(1, 2);
+        let mid = {
+            let Chunk::Hashes(p1) = Chunk::decode(&parts[1], Cut::Mainnet, 6, 0, 1).unwrap() else {
+                panic!()
+            };
+            p1[0].parent
+        };
+        assert!(read(&swapped, mid).is_err());
+        // The split: one part when it fits; part 0 left without a group when its index
+        // leaves no room for the first; no more than MAX_PARTS parts.
+        assert_eq!(chunk_split(&[100, 200]), Some(vec![2]));
+        assert_eq!(chunk_split(&[4091, 10]), Some(vec![0, 1, 1]));
+        assert_eq!(
+            chunk_split(&[4000; MAX_PARTS - 1]).map(|s| s.len()),
+            Some(MAX_PARTS)
+        );
+        assert_eq!(chunk_split(&[4000; MAX_PARTS + 1]), None);
+        // An index key outside the chunk (the last, so the index stays ascending): refused.
+        let mut outside = parts.clone();
+        let at = 5 + 2 + 4 * (parts.len() - 2);
+        outside[0][at..at + 4].copy_from_slice(&(1u32 << 20).to_be_bytes());
+        let e = format!("{:#}", read(&outside, 0).unwrap_err());
+        assert!(e.contains("index names a group outside"), "{e}");
+        // The other refusals of part 0's index and of a part's bounds.
+        let refused = |edit: &dyn Fn(&mut Vec<Vec<u8>>), want: u32, what: &str| {
+            let mut p = parts.clone();
+            edit(&mut p);
+            let e = format!("{:#}", read(&p, want).unwrap_err());
+            assert!(e.contains(what), "{what}: {e}");
+        };
+        // A count outside 2 to MAX_PARTS.
+        refused(
+            &|p| p[0][5..7].copy_from_slice(&1u16.to_be_bytes()),
+            0,
+            "parts",
+        );
+        refused(
+            &|p| p[0][5..7].copy_from_slice(&(MAX_PARTS as u16 + 1).to_be_bytes()),
+            0,
+            "parts",
+        );
+        // An index that does not ascend: its first two keys swapped.
+        refused(
+            &|p| {
+                let (a, b) = (p[0][7..11].to_vec(), p[0][11..15].to_vec());
+                p[0][7..11].copy_from_slice(&b);
+                p[0][11..15].copy_from_slice(&a);
+            },
+            0,
+            "out of order",
+        );
+        // Part 0 reaching past part 1: part 1's first key lowered to part 0's first group's.
+        let first = gs[0].parent;
+        refused(
+            &|p| p[0][7..11].copy_from_slice(&first.to_be_bytes()),
+            0,
+            "reaches past part 1",
+        );
+        // A part reaching past the next: part 2's first key lowered into part 1's groups,
+        // and the read of a key in part 1.
+        let Chunk::Hashes(p1) = Chunk::decode(&parts[1], Cut::Mainnet, 6, 0, 1).unwrap() else {
+            panic!()
+        };
+        let (start1, inside) = (p1[0].parent, p1[1].parent);
+        refused(
+            &|p| p[0][11..15].copy_from_slice(&inside.to_be_bytes()),
+            start1,
+            "reaches past part 2",
+        );
+        // Part 0 without a group (its first does not fit beside the index) reads too: a
+        // bucket group of nearly a record, then a small one, in section 0's chunk 0 of 1.
+        let in_bucket = |p: u32, n: u64| -> Vec<(B256, Account)> {
+            let mut v: Vec<(B256, Account)> = accounts(n)
+                .into_iter()
+                .map(|(mut k, a)| {
+                    let w = (u32::from_be_bytes(k[..4].try_into().unwrap()) & 0x1ff) | (p << 9);
+                    k.0[..4].copy_from_slice(&w.to_be_bytes());
+                    (k, a)
+                })
+                .collect();
+            v.sort_by_key(|(k, _)| *k);
+            v
+        };
+        let n = (1..200u64)
+            .take_while(|n| {
+                let g = BucketGroup {
+                    prefix: 5,
+                    entry: BucketEntry::Complete(in_bucket(5, *n)),
+                };
+                chunk_size([bucket_group_bytes(&g).unwrap().len()]) <= MAX_RECORD
+            })
+            .last()
+            .unwrap();
+        let groups = [
+            BucketGroup {
+                prefix: 5,
+                entry: BucketEntry::Complete(in_bucket(5, n)),
+            },
+            BucketGroup {
+                prefix: 6,
+                entry: BucketEntry::Complete(in_bucket(6, 3)),
+            },
+        ];
+        let gb: Vec<Vec<u8>> = groups
+            .iter()
+            .map(|g| bucket_group_bytes(g).unwrap())
+            .collect();
+        let sizes: Vec<usize> = gb.iter().map(Vec::len).collect();
+        assert_eq!(chunk_split(&sizes).unwrap()[0], 0, "{sizes:?}");
+        let held: std::collections::HashMap<B256, Vec<u8>> = chunk_records(&gb)
+            .unwrap()
+            .into_iter()
+            .enumerate()
+            .map(|(p, r)| (id::slice_part(1, 3, &h, 0, 0, p as u32), r))
+            .collect();
+        let mut fetch = |id: B256| {
+            held.get(&id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("missing {id}"))
+        };
+        for (g, want) in groups.iter().zip([5u32, 6]) {
+            let Chunk::Buckets(found) =
+                read_chunk(&mut fetch, 1, 3, &h, Cut::Mainnet, 0, 0, 1, want).unwrap()
+            else {
+                panic!()
+            };
+            assert!(found.contains(g));
+        }
+        // Part 0 alone is no chunk.
+        assert!(Chunk::decode(&parts[0], Cut::Mainnet, 6, 0, 1).is_err());
+    }
+
     fn accounts(n: u64) -> Vec<(B256, Account)> {
         let mut v: Vec<(B256, Account)> = (0..n)
             .map(|i| {
@@ -780,6 +1152,14 @@ mod tests {
         assert_eq!(
             id::slice(1, 3, &h, 6, 12),
             keccak256(format!("eth:1:state1:slice:3:{hx}:6:12"))
+        );
+        assert_eq!(
+            id::slice_part(1, 3, &h, 6, 12, 2),
+            keccak256(format!("eth:1:state1:slice:3:{hx}:6:12:part:2"))
+        );
+        assert_eq!(
+            id::slice_part(1, 3, &h, 6, 12, 0),
+            id::slice(1, 3, &h, 6, 12)
         );
         assert_eq!(
             id::slice_node(1, 3, &h, 12, &[0, 10, 15]).unwrap(),
