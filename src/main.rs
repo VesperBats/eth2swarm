@@ -1495,6 +1495,12 @@ async fn main() -> Result<()> {
             concurrency,
         } => {
             // One follower per working copy: two would write its files from diverging states.
+            // The lock creates the directory, so a --work that holds no copy is refused first.
+            anyhow::ensure!(
+                (base.is_some() && dump.is_some()) || work.join("work.json").exists(),
+                "{} holds no working copy (pass --base and --dump to make one)",
+                work.display()
+            );
             let _lock = follow::StateLock::acquire(&work)?;
             let copy = match (&base, &dump) {
                 (Some(base), Some(dump)) if !work.join("work.json").exists() => {
