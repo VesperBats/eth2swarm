@@ -165,6 +165,29 @@ fn the_mainnet_copy_keeps_buckets_refs_and_blocks() {
 }
 
 #[test]
+fn a_working_copy_has_one_follower() {
+    let dir = Tmp::new();
+    {
+        let mut d = Disk::create(dir.0.as_path(), state(false)).unwrap();
+        d.seal().unwrap();
+    }
+    let (held, _d) = Disk::open_locked(dir.0.as_path(), None, None).unwrap();
+    let e = format!(
+        "{:#}",
+        Disk::open_locked(dir.0.as_path(), None, None)
+            .err()
+            .unwrap()
+    );
+    assert!(e.contains("another follower holds"), "{e}");
+    drop(held);
+    assert!(Disk::open_locked(dir.0.as_path(), None, None).is_ok());
+    // A --work that holds no copy is refused without being created.
+    let none = dir.0.join("typo");
+    assert!(Disk::open_locked(&none, None, None).is_err());
+    assert!(!none.exists());
+}
+
+#[test]
 fn the_flat_copy_and_a_damaged_journal() {
     let dir = Tmp::new();
     let a = entries("a", 4);

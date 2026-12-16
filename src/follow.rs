@@ -219,13 +219,17 @@ impl StateLock {
         let path = dir.join("follow.lock");
         let f =
             std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-        f.try_lock().map_err(|_| {
-            anyhow::anyhow!(
+        match f.try_lock() {
+            Ok(()) => Ok(Self(f)),
+            Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!(
                 "another follower holds {} (one follower per state directory)",
                 path.display()
-            )
-        })?;
-        Ok(Self(f))
+            ),
+            // Not another follower: a file system that cannot lock, say.
+            Err(std::fs::TryLockError::Error(e)) => {
+                Err(e).with_context(|| format!("locking {}", path.display()))
+            }
+        }
     }
 }
 

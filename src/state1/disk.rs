@@ -114,6 +114,32 @@ pub struct Disk {
 impl Disk {
     /// Creates an empty copy (every bucket empty, every reference zero) for `state`, which
     /// [`Disk::fill`] then fills from a base.
+    /// The working copy in `dir` for one `state1-follow` run, made from `dump` and `base`
+    /// when given and `dir` holds none yet, held by `follow.lock` for as long as the lock
+    /// lives: taken before the copy is opened, whose open replays a journal another run may
+    /// still be writing. A `dir` that holds no copy, without `dump` and `base`, is refused
+    /// before anything is created.
+    pub fn open_locked(
+        dir: &Path,
+        base: Option<&Path>,
+        dump: Option<&Path>,
+    ) -> Result<(crate::follow::StateLock, Self)> {
+        let have = dir.join("work.json").exists();
+        ensure!(
+            have || (base.is_some() && dump.is_some()),
+            "{} holds no working copy (pass --base and --dump to make one)",
+            dir.display()
+        );
+        let lock = crate::follow::StateLock::acquire(dir)?;
+        let disk = match (base, dump) {
+            (Some(base), Some(dump)) if !dir.join("work.json").exists() => {
+                Self::init(dump, base, dir)?
+            }
+            _ => Self::open(dir)?,
+        };
+        Ok((lock, disk))
+    }
+
     pub fn create(dir: &Path, state: WorkState) -> Result<Self> {
         std::fs::create_dir_all(dir.join("big"))?;
         ensure!(
