@@ -44,8 +44,11 @@ syncs; budget ≥1 TB NVMe to be safe, ~16 GB RAM), or a paid RPC provider.
 
 ## DAppNode Swarm package (if we go this route on the nuc)
 
+Not taken: there is no DAppNode on any host (owner, 2026-12-04). The nuc runs a standalone
+Bee (`bee-mainnet`, 2.8.3 by its `/health` on 2026-12-04).
+
 Package is now maintained by w3rkspacelabs (`w3rkspacelabs/DAppNodePackage-Swarm`); current
-release ships **Bee 2.8.2** (installed here is 2.6.0 — outdated). There is no `BEE_NETWORK`
+release ships **Bee 2.8.2** (a DAppNode install seen on the nuc earlier was 2.6.0). There is no `BEE_NETWORK`
 env var. To run the Sepolia network: set `BEE_MAINNET="false"` (network-id and bootnode then
 default correctly) and replace `BEE_BLOCKCHAIN_RPC_ENDPOINT` (default is the Gnosis
 `nethermind-xdai.dappnode:8545`) with a Sepolia endpoint — via the package env/`EXTRA_OPTS`

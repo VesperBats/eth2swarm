@@ -1,15 +1,26 @@
 mod accumulator;
 mod addr;
+mod blocks1;
+mod bzz_copy;
 mod chain;
 mod checkpoints;
 mod client;
 mod devnet;
+mod explorer_check;
+mod follow;
+mod head;
 mod import;
 mod inspect;
 mod layout;
+mod lc1;
 mod node_view;
+mod rolling;
+mod sink;
+mod sort;
 mod stamps;
+mod state1;
 mod swarm;
+mod tx;
 mod wasp;
 
 use alloy::primitives::{Address, B256};
@@ -109,6 +120,60 @@ struct Source {
     anchor: Option<B256>,
 }
 
+/// `follow`'s rolling batches (docs/rolling-batches.md).
+#[derive(clap::Args, Debug)]
+struct RollingArgs {
+    /// Rolling batches: their depth (17 to 20). Bought by the follower through --bee,
+    /// paid from the node's wallet, immutable, within the owner's approval
+    /// (.claude/agent/postage.md, rule 3). Their ledger: rolling-lc1.json in --state.
+    #[arg(long, requires_all = ["lc1_postage_every_epoch", "rolling_label", "rolling_days"])]
+    rolling_depth: Option<u8>,
+    /// Rolling batches: lifetime at purchase, in days (at most 14); named, like the depth
+    /// and the label, as the owner approved it.
+    #[arg(long, requires = "rolling_depth")]
+    rolling_days: Option<f64>,
+    /// Rolling batches: the label naming the job; each purchase adds ` #<n>`.
+    #[arg(long, requires = "rolling_depth")]
+    rolling_label: Option<String>,
+    /// Rolling batches: a new one is bought when the current one lives fewer days.
+    #[arg(long, default_value_t = 1.0, requires = "rolling_depth")]
+    rolling_renew_days: f64,
+    /// Rolling batches: … or when its fullest bucket is this full.
+    #[arg(long, default_value_t = 0.75, requires = "rolling_depth")]
+    rolling_renew_fill: f64,
+    /// Rolling batches: optional cap in xBZZ for 24 hours (none: the wallet is the budget).
+    #[arg(long, requires = "rolling_depth")]
+    rolling_max_day: Option<String>,
+    /// Rolling batches: optional cap in xBZZ for the calendar month (UTC).
+    #[arg(long, requires = "rolling_depth")]
+    rolling_max_month: Option<String>,
+    /// Rolling batches: never two purchases closer than this, in hours (at least 6, the rule).
+    #[arg(long, default_value_t = 6.0, requires = "rolling_depth")]
+    rolling_min_gap_hours: f64,
+    /// Rolling batches: seconds per block of the chain --bee buys on (5: Gnosis Chain; 1 on
+    /// bee-factory). Not the followed chain's --slot-secs.
+    #[arg(long, default_value_t = swarm::postage::GNOSIS_BLOCK_SECS, requires = "rolling_depth")]
+    rolling_block_secs: u64,
+    /// Rolling batches: xBZZ the node wallet keeps after a purchase.
+    #[arg(long, default_value = "0", requires = "rolling_depth")]
+    rolling_floor: String,
+}
+
+#[derive(Subcommand)]
+enum StateGetCommand {
+    /// An account's nonce, balance, storage root and code hash, or its absence.
+    Account {
+        /// The account's address.
+        address: Address,
+        /// Address of the SOC owner (the publisher's key).
+        #[arg(long, env = "ETH2SWARM_OWNER")]
+        owner: Address,
+        /// Chain ID used in the SOC identifiers.
+        #[arg(long, env = "ETH2SWARM_CHAIN_ID", default_value_t = 1)]
+        chain_id: u64,
+    },
+}
+
 #[derive(Subcommand)]
 enum StampsCommand {
     /// The postage batch an export needs: every chunk its upload stamps, counted per bucket
@@ -138,6 +203,298 @@ enum StampsCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Dump the accounts of BLOCK from a stopped geth (`geth snapshot dump`) into a compact
+    /// file in key order, for state1's base (docs/state1.md, *Publishing*). Resumes a dump
+    /// of the same block that stopped. geth must not be running on DATADIR.
+    State1Dump {
+        /// The geth binary that runs on DATADIR.
+        #[arg(long, default_value = "geth")]
+        geth: std::path::PathBuf,
+        /// geth's data directory.
+        #[arg(long)]
+        datadir: std::path::PathBuf,
+        /// The block to dump: the base block, within the 128 blocks geth keeps state for.
+        #[arg(long)]
+        block: u64,
+        /// The dump file; its progress goes to <out>.state.json.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// The block's state root, from a verified header: checked against geth's.
+        #[arg(long)]
+        state_root: Option<B256>,
+    },
+    /// Dump the full state of BLOCK (accounts, storage, code) from an Erigon archive node at
+    /// --rpc, with no node stopped, in paged requests only (docs/state1.md, *Publishing*):
+    /// the account dump file for state1-build, and storage and code beside it in WORK.
+    /// Resumes a dump of the same block; a step ends after --hours, and the next run goes on.
+    State1DumpErigon {
+        /// The block to dump: any block the archive node holds, with block + 1 after it.
+        #[arg(long)]
+        block: u64,
+        /// The work directory: storage.bin, code.bin and the dump's progress.
+        #[arg(long)]
+        work: std::path::PathBuf,
+        /// The account dump file (`state1-dump`'s format); its state goes to <out>.state.json.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// The longest a run lists before it stops at a checkpoint, at most 8 (7.5 by default: a
+        /// run stops between units, so the default leaves the unit in progress room). Once every
+        /// account is listed, the next run sorts them.
+        #[arg(long, default_value_t = 7.5)]
+        hours: f64,
+    },
+    /// Bring the follower's storage tries to block --to (docs/state1-versions.md, *The
+    /// follower, as built*): load Erigon's storage dump in --erigon-work into the database --db,
+    /// replay every block after it to --to from the Erigon node at --rpc (one trace and the
+    /// system contracts' slots per block, nothing unbounded), then check every storage root
+    /// against the account dump --check of block --to. Each step resumes from what the
+    /// database records; a run stops after --hours, and the next run goes on.
+    State1Storage {
+        /// The storage database (redb).
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// `state1-dump-erigon`'s work directory: its storage.bin and state.json.
+        #[arg(long)]
+        erigon_work: std::path::PathBuf,
+        /// The block to bring the storage to.
+        #[arg(long)]
+        to: u64,
+        /// An account dump of block --to, to check every storage root against.
+        #[arg(long)]
+        check: std::path::PathBuf,
+        /// The state root of block --to (the dump's).
+        #[arg(long)]
+        state_root: B256,
+        /// The database's cache, in MiB.
+        #[arg(long, default_value_t = 4096)]
+        cache_mib: usize,
+        /// The longest a run goes on before it stops at a checkpoint, at most 8 (7.5 by default,
+        /// room for the unit in progress). A run that
+        /// begins at the replay's end, without a database repair, runs the root check (about an
+        /// hour) whatever this says.
+        #[arg(long, default_value_t = 7.5)]
+        hours: f64,
+        /// In the check, wipe the storage of accounts the dump does not have, or has bare
+        /// (no nonce, no code, no storage): at most 16, and only when they are the only
+        /// difference. The repair of contracts the replay kept although they were gone at
+        /// their block's end.
+        #[arg(long)]
+        wipe_absent: bool,
+    },
+    /// Measure the storage tries of a copy of the follower's storage database for
+    /// docs/state1-storage.md (*Measurements*): slots per contract, which are small at each
+    /// threshold, companion fill, large contracts' cuts and record counts. Changes no data
+    /// (opening the database writes only its table definitions); writes JSON to stdout.
+    State1StorageStats {
+        /// The storage database (a copy: the follower holds the live one).
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// The largest contracts listed.
+        #[arg(long, default_value_t = 1000)]
+        top: usize,
+        /// The database's cache, in MiB.
+        #[arg(long, default_value_t = 4096)]
+        cache_mib: usize,
+        /// Count the storage base's records instead (docs/state1-storage.md, as written:
+        /// companions, paths, buckets, splits), from the base builder's own traversal.
+        /// A measurement in one run (no checkpoints, a few hours on mainnet), not a job:
+        /// `state1-storage-stage` is the resumable one.
+        #[arg(long)]
+        records: bool,
+    },
+    /// Stage the code records of a state1 base (docs/state1-storage.md, *Code*) into the
+    /// base's staging directory: from Erigon's dump's code.bin, and the code deployed after
+    /// it up to the base block from --rpc (our Erigon). Resumable: a run stops after --hours,
+    /// and the next run goes on.
+    State1CodeStage {
+        /// Erigon's dump's work directory (`state1-dump-erigon`: state.json, code.bin).
+        #[arg(long)]
+        erigon_work: std::path::PathBuf,
+        /// The base's account dump.
+        #[arg(long)]
+        dump: std::path::PathBuf,
+        /// The base's staging directory.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Chain ID used in the SOC identifiers.
+        #[arg(long, default_value_t = 1)]
+        chain: u64,
+        /// Hours a run works before it stops (at most 8; 7.5 by default, room for the unit in
+        /// progress).
+        #[arg(long, default_value_t = 7.5)]
+        hours: f64,
+    },
+    /// Stage the storage records of a state1 base (docs/state1-storage.md) from the storage
+    /// database at the base block into the base's staging directory (`storage.bin`).
+    /// Resumable: a run stops after --hours, and the next run goes on.
+    State1StorageStage {
+        /// The storage database (a copy at the base block: the follower holds the live one).
+        #[arg(long)]
+        db: std::path::PathBuf,
+        /// The base's staging directory.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Chain ID used in the SOC identifiers.
+        #[arg(long, default_value_t = 1)]
+        chain: u64,
+        /// The base block.
+        #[arg(long)]
+        block: u64,
+        /// The database's cache, in MiB.
+        #[arg(long, default_value_t = 4096)]
+        cache_mib: usize,
+        /// Hours a run works before it stops (at most 8; 7.5 by default, room for the unit in
+        /// progress).
+        #[arg(long, default_value_t = 7.5)]
+        hours: f64,
+    },
+    /// Dump the accounts of BLOCK of a dev chain (bee-factory's Anvil, chain 1337 or 31337)
+    /// from --rpc, for a test base: eth_getProof of every address in --addresses, the dump
+    /// rooted in the block's verified header. The build checks that they were all of the
+    /// trie. Mainnet takes `state1-dump-erigon`.
+    State1DumpDev {
+        /// A file of addresses, one per line (`anvil_dumpState`'s accounts).
+        #[arg(long)]
+        addresses: std::path::PathBuf,
+        /// The block to dump.
+        #[arg(long)]
+        block: u64,
+        /// The dump file (new); its state goes to <out>.state.json.
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Build state1's base from a complete dump into a staging directory, and check that its
+    /// records rebuild the state root before staging the path records, crown, head and
+    /// origin. Resumes a build that stopped. Nothing is uploaded.
+    State1Build {
+        /// The dump file (`state1-dump`).
+        #[arg(long)]
+        dump: std::path::PathBuf,
+        /// The staging directory.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Chain ID used in the SOC identifiers.
+        #[arg(long, env = "ETH2SWARM_CHAIN_ID", default_value_t = 1)]
+        chain_id: u64,
+        /// The base block: the block the dump is of.
+        #[arg(long)]
+        block: u64,
+        /// The base block's hash, from a verified header: the head record's identifier.
+        #[arg(long)]
+        block_hash: B256,
+        /// The base block's state root, from a verified header: the dump must be of it, and
+        /// the records must rebuild it.
+        #[arg(long)]
+        state_root: B256,
+        /// The flat cut (one bucket for the whole trie), for small chains such as
+        /// bee-factory's Anvil; the default is the mainnet cut.
+        #[arg(long)]
+        flat: bool,
+    },
+    /// Copy a part of a staged mainnet-cut state1 base into a new staging directory: the
+    /// records of the keys whose first nibble is --nibble (one sixteenth), with the crown,
+    /// head and origin, for a node that cannot hold the whole base (docs/state1.md, *A part
+    /// of the base*). `state1-upload` takes the part like a whole base.
+    State1Select {
+        /// The staging directory of the done build.
+        from: std::path::PathBuf,
+        /// The new staging directory.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// The keys' first nibble, 0 to f.
+        #[arg(long, value_parser = parse_nibble)]
+        nibble: u8,
+    },
+    /// Upload a staged state1 base (`state1-build`) to --bee, the origin last
+    /// (docs/state1.md, *Publishing*). Checks first that the base block's header from --rpc has the
+    /// base's hash and state root, and that the batch takes the whole base; before the
+    /// origin, that every record can be fetched back. Resumes an upload that stopped.
+    State1Upload {
+        /// The staging directory.
+        dir: std::path::PathBuf,
+        /// Private key of the SOC owner.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
+        key: PrivateKeySigner,
+        /// Postage batch ID (immutable): one batch for the whole base. Required unless the
+        /// Bee node is bee-factory (its GET /wallet reports chain 1337), where it defaults to
+        /// the batch of the earlier run, else the node's first usable immutable batch.
+        #[arg(long)]
+        batch: Option<B256>,
+        /// Records uploaded, and fetched back, in parallel.
+        #[arg(long, default_value_t = 16)]
+        concurrency: usize,
+    },
+    /// Upload the staged storage and code records of a state1 base (`state1-storage-stage`,
+    /// `state1-code-stage`) to --bee, beside the account base `state1-upload` published from
+    /// the same staging directory, with its owner and batch (docs/state1-storage.md): the
+    /// code's chunks, the code records, the storage records, then a check that every one can
+    /// be fetched back. Checks first that the batch takes them all. Resumes an upload that
+    /// stopped.
+    State1UploadStorage {
+        /// The staging directory, where the account base's upload is done.
+        dir: std::path::PathBuf,
+        /// Private key of the SOC owner: the account base's.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
+        key: PrivateKeySigner,
+        /// Postage batch ID: the account base's (its upload.json), named here as approved.
+        #[arg(long)]
+        batch: B256,
+        /// Objects uploaded, and fetched back, in parallel.
+        #[arg(long, default_value_t = 16)]
+        concurrency: usize,
+        /// Upload although the code staging left out code longer than EIP-170 allows
+        /// (`too_long` in code-build.json): readers of those accounts get no code.
+        #[arg(long)]
+        allow_too_long: bool,
+    },
+    /// Follow the chain with state1 versions (docs/state1-versions.md, *As built*): keeps a
+    /// working copy of the account trie at the finalized block in --work, and for every
+    /// block publishes its slices, crown and version, keyed by its state root, with merges
+    /// at finality. Runs until stopped (Ctrl-C), and resumes from --work. A new --work is
+    /// filled from a done base build (--base) and the dump it was built from (--dump).
+    State1Follow {
+        /// The working directory.
+        #[arg(long)]
+        work: std::path::PathBuf,
+        /// A done `state1-build` directory, to start a new working copy from.
+        #[arg(long, requires = "dump")]
+        base: Option<std::path::PathBuf>,
+        /// The dump the base was built from.
+        #[arg(long, requires = "base")]
+        dump: Option<std::path::PathBuf>,
+        /// Erigon's RPC, for the block traces (our own node).
+        #[arg(long)]
+        erigon: Url,
+        /// Geth's RPC, for headers and finality (our own node).
+        #[arg(long)]
+        geth: Url,
+        /// The storage tries (`state1-storage`'s database), at the working copy's block.
+        #[arg(long)]
+        storage: std::path::PathBuf,
+        /// The storage database's cache, in MiB.
+        #[arg(long, default_value_t = 4096)]
+        cache_mib: usize,
+        /// Private key of the SOC owner.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
+        key: PrivateKeySigner,
+        /// Postage batch (immutable) for every record, on --bee. Never defaulted. The
+        /// follower stamps nothing on a lower batch: all its records are permanent, and a
+        /// full batch stops it.
+        #[arg(long, required_unless_present = "out")]
+        batch: Option<B256>,
+        /// Export the records to this directory instead of a Bee node.
+        #[arg(long, conflicts_with = "batch")]
+        out: Option<std::path::PathBuf>,
+        /// Records uploaded in parallel.
+        #[arg(long, default_value_t = 16)]
+        concurrency: usize,
+    },
+    /// Read an account from a published state1 base, proved against the state root of the
+    /// base block's header (from --rpc, verified against the hash the origin names).
+    StateGet {
+        #[command(subcommand)]
+        what: StateGetCommand,
+    },
     /// The hash of every 1024th block from genesis up to a finalized block (Myotis's
     /// checkpoint table, its docs/ideas/deep-block-verification.md): every header is hashed
     /// here and linked by parentHash down to the genesis hash; the node's hashes are never
@@ -180,6 +537,147 @@ enum Command {
     Block {
         /// Block number.
         number: u64,
+    },
+    /// Publish the newest blocks before they are final (docs/explorer-live.md, *Head
+    /// blocks*): each optimistic update the beacon node serves as `lc1:optimistic:<slot>`,
+    /// after a `blocks1:tip:<hash>` record for every block from it down to the finalized
+    /// one. Streams to Bee until Ctrl-C; resumes from --state.
+    Head {
+        /// Private key of the SOC owner.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
+        key: PrivateKeySigner,
+        /// Directory for the state file (head.json).
+        #[arg(long)]
+        state: std::path::PathBuf,
+        /// A beacon node's REST API with the light-client routes.
+        #[arg(long, env = "ETH2SWARM_BEACON")]
+        beacon: Url,
+        /// The batch to stamp with. Required unless the node is bee-factory.
+        #[arg(long)]
+        batch: Option<B256>,
+        /// Milliseconds between two asks for the newest optimistic update.
+        #[arg(long, default_value_t = 2000)]
+        poll_ms: u64,
+        /// Chunks uploaded in parallel.
+        #[arg(long, default_value_t = 16)]
+        concurrency: usize,
+        /// Stop putting once the batch's fullest bucket is this full (a share, 0 to 1), as
+        /// `follow --max-fill`.
+        #[arg(long, default_value_t = 0.9, value_parser = share)]
+        max_fill: f64,
+        /// How tip records' body and receipts files are stored (docs/blocks1.md,
+        /// "Compression"), from this run on; kept in --state. Without it, the state's (none
+        /// for a new one, readable by every reader; zstd needs readers that know records of
+        /// kind 29).
+        #[arg(long, value_enum)]
+        blocks1_codec: Option<blocks1::pack::Compression>,
+    },
+    /// Publish the explorer's datasets block by block (docs/explorer-follower-plan.md):
+    /// every finalized block from --from on, streamed to Bee, or with --out written to one
+    /// export per dataset for a later upload. Resumes from --state.
+    Follow {
+        /// Private key of the SOC owner.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
+        key: PrivateKeySigner,
+        /// Directory for the follower's state file and each dataset's work directory.
+        #[arg(long)]
+        state: std::path::PathBuf,
+        /// Datasets to publish, comma-separated (blocks1, tx1, addr1, state1, lc1). Fixed for
+        /// the window: a later run names the same ones, except that lc1 may go on alone when
+        /// the others have no saved record left to publish (it then reads no execution
+        /// blocks; that the others reached the window's end is not checked).
+        #[arg(long, value_delimiter = ',', required = true)]
+        datasets: Vec<String>,
+        /// Start a new window at this block (first run only).
+        #[arg(long)]
+        from: Option<u64>,
+        /// Stop after this block. Without it, follow the finalized chain until Ctrl-C.
+        #[arg(long)]
+        to: Option<u64>,
+        /// End the window for good after --to: blocks1 publishes its last period's record and
+        /// its end record, and takes no block after that under this key. If --to is not the
+        /// last block of a beacon period, or blocks1 has published past it already, nothing
+        /// ends and the run fails once the other datasets have finished.
+        #[arg(long, requires = "to")]
+        end: bool,
+        /// Write each dataset to <OUT>/<dataset> instead of uploading (no Bee node needed);
+        /// `addr-upload` sends each directory later.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// A dataset's permanent batch, as <dataset>=<batch id> (repeatable, one per
+        /// dataset). Required for every dataset unless the node is bee-factory.
+        #[arg(long = "batch")]
+        batches: Vec<follow::DatasetBatch>,
+        /// A dataset's batch for records that die, as <dataset>=<batch id> (repeatable).
+        #[arg(long = "lower-batch")]
+        lower_batches: Vec<follow::DatasetBatch>,
+        /// Days a lower batch must outlive the records it stamps.
+        #[arg(long, default_value_t = addr::stamps::GRACE_DAYS)]
+        grace_days: u64,
+        /// Seconds per block of the chain, for lifetimes.
+        #[arg(long, default_value_t = addr::stamps::SLOT_SECS)]
+        slot_secs: u64,
+        /// Blocks fetched ahead, and chunks uploaded, in parallel.
+        #[arg(long, default_value_t = 16)]
+        concurrency: usize,
+        /// addr1: also read `trace_block` for its TRACE role (fixed for the window).
+        #[arg(long)]
+        traces: bool,
+        /// Stop cleanly once a batch's fullest bucket is this full (a share, 0 to 1): an
+        /// immutable batch refuses the chunk that overflows a bucket, mid-block. A bucket
+        /// also keeps at least 16 chunks free (at most half of it, for a small batch).
+        #[arg(long, default_value_t = 0.9)]
+        max_fill: f64,
+        /// A beacon node's REST API (e.g. http://localhost:5052), for the datasets that read
+        /// the consensus layer: blocks1's period proofs and lc1.
+        #[arg(long, env = "ETH2SWARM_BEACON")]
+        beacon: Option<Url>,
+        /// lc1, first run: the root of a finalized epoch-boundary block the light-client
+        /// store starts from; updates are published from its period on (docs/lc1.md).
+        #[arg(long)]
+        lc1_anchor: Option<B256>,
+        /// lc1: publish no summaries records, for a beacon node without Lodestar's
+        /// historical_summaries endpoint (Erigon's Caplin on Gnosis Chain); bootstrap records
+        /// still go out. Fixed for the window (docs/lc1-postage.md).
+        #[arg(long)]
+        lc1_no_summaries: bool,
+        /// lc1 on Gnosis Chain: a postage batch whose PostageStamp balance an hourly postage
+        /// record proves (repeatable). --rpc must answer eth_getProof at its head and
+        /// debug_getRawHeader (docs/lc1-postage.md).
+        #[arg(long = "lc1-postage")]
+        lc1_postage: Vec<B256>,
+        /// lc1 on Gnosis Chain: a JSON file naming the batches the postage records prove,
+        /// each with its dataset, read again every minute, so a new or replaced batch needs
+        /// no restart (docs/lc1-postage.md, *Batch lists*). With each interval's postage
+        /// record a batch-list record says which batches it proves; the explorer shows that
+        /// list. --lc1-postage batches the file does not name are proven besides, unlisted.
+        #[arg(long)]
+        lc1_postage_list: Option<std::path::PathBuf>,
+        /// lc1: epochs between postage records (default: an hour, 45 on Gnosis Chain). May
+        /// change between runs: a record is named by the first epoch of its interval, and the
+        /// app's release names the interval it expects.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        lc1_postage_interval: Option<u64>,
+        /// lc1: also a short-lived postage record every epoch, keyed by that epoch, on
+        /// rolling batches the follower buys itself (--rolling-depth; docs/lc1-postage.md,
+        /// *Every epoch*, and docs/rolling-batches.md). A top-up then shows once Gnosis
+        /// Chain finalizes it.
+        #[arg(long, requires = "rolling_depth")]
+        lc1_postage_every_epoch: bool,
+        /// lc1: with each interval's postage record, a fill record: how full each
+        /// --lc1-postage batch is, as --bee reports it (its fullest bucket;
+        /// docs/lc1-postage.md, *Fill records*). The publisher's word, not a proof.
+        #[arg(long)]
+        lc1_postage_fill: bool,
+        /// Rolling batches (docs/rolling-batches.md).
+        #[command(flatten)]
+        rolling: Box<RollingArgs>,
+        /// blocks1: how body and receipts files are stored (docs/blocks1.md, "Compression"),
+        /// from the next block on; kept in --state. Without it, the state's (none for a new
+        /// dataset, readable by every reader; zstd needs readers that know records of kind
+        /// 28).
+        #[arg(long, value_enum)]
+        blocks1_codec: Option<blocks1::pack::Compression>,
     },
     /// Publish the address index to Swarm (docs/address-index.md): a backfill on the first
     /// run, then one slice and one head update per finalized unit, resuming from --state.
@@ -350,6 +848,65 @@ enum Command {
         #[arg(long, default_value_t = 16, requires = "against_chain")]
         concurrency: usize,
     },
+    /// Walk a publisher's light-client records (lc1, docs/lc1.md) the way the explorer app
+    /// will: from a trusted anchor through the period updates to the newest finality record,
+    /// then the newest historical summaries and their bootstrap, verifying every signature
+    /// and branch.
+    Lc1Check {
+        /// Address of the SOC owner (the publisher's key).
+        #[arg(long, env = "ETH2SWARM_OWNER")]
+        owner: Address,
+        /// The trusted anchor, `<period>:<block root>`: the block of a `summaries:<period>`
+        /// record, as an app release ships it.
+        #[arg(long, value_parser = parse_lc1_anchor)]
+        anchor: (u64, B256),
+        /// A beacon node, read for the chain's parameters only (forks, genesis, slot times).
+        /// Its records it cannot forge, but it is trusted for the clock: a wrong genesis
+        /// time or slot length moves which finality records count as current.
+        #[arg(long, env = "ETH2SWARM_BEACON")]
+        beacon: Url,
+        /// The publisher writes no summaries records (`follow --lc1-no-summaries`): check
+        /// the bootstrap record of the finalized header's period instead.
+        #[arg(long)]
+        no_summaries: bool,
+        /// Also read the newest postage record (docs/lc1-postage.md) and check that it proves
+        /// this batch (repeatable).
+        #[arg(long)]
+        postage: Vec<B256>,
+        /// Also read the newest batch-list record (`follow --lc1-postage-list`,
+        /// docs/lc1-postage.md, *Batch lists*), print it, and check that the postage record
+        /// of its interval proves every batch it lists.
+        #[arg(long)]
+        postage_list: bool,
+        /// Epochs between postage records, as the publisher's --lc1-postage-interval
+        /// (default: an hour).
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        postage_interval: Option<u64>,
+    },
+    /// Read a published explorer window back the way a client does and verify it: lc1 from
+    /// the anchor, blocks1's end and every --every-th block (header, body, receipts), and
+    /// transactions of those blocks looked up in tx1 by hash (addr1: `addr-verify`).
+    ExplorerCheck {
+        /// Address of the SOC owner (the follower's key).
+        #[arg(long, env = "ETH2SWARM_OWNER")]
+        owner: Address,
+        /// lc1's trusted anchor, `<period>:<block root>`.
+        #[arg(long, value_parser = parse_lc1_anchor)]
+        anchor: (u64, B256),
+        /// A beacon node, for the chain's parameters (as `lc1-check`).
+        #[arg(long, env = "ETH2SWARM_BEACON")]
+        beacon: Url,
+        /// Read lc1 as of this Unix time instead of now: a window whose publisher has
+        /// stopped has no finality record near the clock.
+        #[arg(long)]
+        at: Option<u64>,
+        /// Check every this many blocks of the window (and its first and last).
+        #[arg(long, default_value_t = 64)]
+        every: u64,
+        /// Transactions of each checked block looked up in tx1.
+        #[arg(long, default_value_t = 4)]
+        txs_per_block: usize,
+    },
     /// Read the published address index back and check what one head makes a client read:
     /// every slice's buckets against its descriptor, every file against its reference, and
     /// every slice's last block against the chain (--rpc).
@@ -390,6 +947,31 @@ enum Command {
         /// Also read `trace_block` (see `appearances`).
         #[arg(long)]
         traces: bool,
+    },
+    /// Build one slice of the transaction-hash index (docs/tx-index.md) from the node's
+    /// blocks, read every transaction back from it, and report its sizes. Nothing is uploaded.
+    /// For samples: the read-back holds every transaction and the built slice in memory,
+    /// about 60 bytes per transaction (a level-9 slice at the tip, about 9 M transactions,
+    /// takes about 540 MB), whatever --sort-memory-mb says.
+    TxSlice {
+        /// Slice level (0 = one unit of 64 blocks).
+        level: u8,
+        /// Slice index at that level.
+        index: u32,
+        /// First unit of the index the slice belongs to (0: from genesis); a slice the start
+        /// falls into holds its blocks from there on.
+        #[arg(long, default_value_t = 0)]
+        first_unit: u64,
+        /// Blocks fetched at once.
+        #[arg(long, default_value_t = 8)]
+        concurrency: usize,
+        /// The builder's sort buffer; a slice with more transactions sorts through runs on
+        /// disk (the read-back check is held in memory regardless).
+        #[arg(long, default_value_t = 128, value_parser = clap::value_parser!(u64).range(1..=1 << 20))]
+        sort_memory_mb: u64,
+        /// Where sort runs go.
+        #[arg(long, default_value_os_t = std::env::temp_dir())]
+        sort_dir: std::path::PathBuf,
     },
     /// Compare an archive node's frame index (A1TR files from tools/erigon-trace-export) with
     /// `trace_block` over a block range, one block at a time: the TRACE appearances each gives.
@@ -461,6 +1043,28 @@ enum Command {
     /// chunks in plain files that hold hundreds of millions of them, and simulates the batches
     /// for free. Responses can be delayed or failed at random. See docs/wasp.md.
     Wasp(wasp::Options),
+    /// Copy a website from another node to --bee, chunk by chunk, so that --bee serves it
+    /// under the same reference (`/bzz/<reference>/`): a Mantaray manifest and its files
+    /// (with their erasure-coding parities, where the source has them), or a feed manifest
+    /// and every update of its feed, after their content (an older release with a chunk on
+    /// neither node is skipped and listed; with --newest-only, every older release). Chunks --bee has are not read from the source again:
+    /// run it again to resume, or to pick up a new feed update.
+    /// --bee must be Wasp (docs/wasp.md, "Websites"), and --batch an immutable batch there.
+    BzzCopy {
+        /// The node to copy from.
+        #[arg(long)]
+        from: Url,
+        /// The postage batch on --bee to stamp the copies with.
+        #[arg(long)]
+        batch: B256,
+        /// The manifest (or feed manifest) reference.
+        reference: B256,
+        /// For a feed, copy the newest release's content only (the updates all the same): for
+        /// a feed whose older releases are not wanted, or one of whose content keeps failing.
+        /// A release skipped so is not copied by a later run either.
+        #[arg(long)]
+        newest_only: bool,
+    },
     /// Local web UI to inspect SOCs, blocks, epochs, raw references and the address index on
     /// Swarm nodes, and a node's wallet, chequebook and postage batches (read only).
     Serve {
@@ -518,6 +1122,469 @@ async fn main() -> Result<()> {
     let bee = Bee::new(cli.bee.clone())?.with_token(cli.bee_token.as_deref())?;
 
     match cli.command {
+        Command::State1Dump {
+            geth,
+            datadir,
+            block,
+            out,
+            state_root,
+        } => {
+            let s = state1::dump::run(&geth, &datadir, block, &out, state_root)?;
+            println!(
+                "dumped {} accounts of block {block} (state root {})",
+                s.accounts,
+                s.root.map_or("unknown".to_string(), |r| r.to_string())
+            );
+        }
+        Command::State1StorageStats {
+            db,
+            top,
+            cache_mib,
+            records,
+        } => {
+            anyhow::ensure!(db.exists(), "no storage database at {}", db.display());
+            let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
+            let started = std::time::Instant::now();
+            if records {
+                let mut c = state1::storage_base::Counts::default();
+                let mut seen = 0u32;
+                c.next_bucket = state1::storage_base::base_objects(
+                    &store,
+                    0,
+                    state1::storage_base::ACCOUNT_BUCKETS,
+                    || {
+                        seen += 1;
+                        if seen.is_multiple_of(1 << 18) {
+                            eprintln!("{seen} buckets, {:.0} s", started.elapsed().as_secs_f64());
+                        }
+                        true
+                    },
+                    &mut |o| {
+                        c.add(&o);
+                        Ok(())
+                    },
+                )?;
+                println!("{}", serde_json::to_string_pretty(&c)?);
+                return Ok(());
+            }
+            let stats = state1::storage_stats::measure(&store, top, |n| {
+                eprintln!("{n} contracts, {:.0} s", started.elapsed().as_secs_f64())
+            })?;
+            println!("{}", serde_json::to_string_pretty(&stats)?);
+        }
+        Command::State1CodeStage {
+            erigon_work,
+            dump,
+            out,
+            chain,
+            hours,
+        } => {
+            anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
+            let e: state1::erigon::ErigonState = serde_json::from_slice(
+                &std::fs::read(erigon_work.join("state.json"))
+                    .context("the Erigon dump's state")?,
+            )?;
+            anyhow::ensure!(
+                e.done,
+                "the Erigon dump in {} is not done",
+                erigon_work.display()
+            );
+            let d = state1::dump::DumpState::load(&dump)?
+                .with_context(|| format!("{} has no state file", dump.display()))?;
+            let spec = state1::code_stage::CodeSpec {
+                chain,
+                block: d.block,
+                state_root: d.root.context("the dump has no state root")?,
+                erigon_block: e.block,
+                erigon_code_len: e.code_len,
+            };
+            let s = state1::code_stage::stage(
+                &provider.clone().erased(),
+                &erigon_work.join("code.bin"),
+                &dump,
+                &out,
+                spec,
+                hours,
+            )
+            .await?;
+            if s.done {
+                println!(
+                    "code of block {} staged in {}: {} records, {} chunks, {} too long{}",
+                    d.block,
+                    out.display(),
+                    s.records,
+                    s.chunks,
+                    s.too_long.len(),
+                    if s.too_long.is_empty() {
+                        ""
+                    } else {
+                        " (see code-build.json)"
+                    }
+                );
+            } else {
+                println!("stopped staging the code; run again to go on");
+            }
+        }
+        Command::State1StorageStage {
+            db,
+            out,
+            chain,
+            block,
+            cache_mib,
+            hours,
+        } => {
+            anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
+            anyhow::ensure!(db.exists(), "no storage database at {}", db.display());
+            // Quick repair: a stop that is not this command's own (a kill, a reboot) costs a
+            // quick repair at the next open, not a full one. A full repair (a database last
+            // written without it) is a step of its own, so no step is a repair and 8 hours.
+            let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
+            if store.repaired() {
+                println!("stopped after the database repair; run again to go on");
+                return Ok(());
+            }
+            anyhow::ensure!(
+                store.meta("checked")? == Some(block),
+                "the storage in {} has not passed state1-storage's root check at block {block}",
+                db.display()
+            );
+            let s = state1::storage_stage::stage(&store, &out, chain, block, hours)?;
+            if s.done {
+                println!(
+                    "storage of block {block} staged in {}: {}",
+                    out.display(),
+                    serde_json::to_string(&s.counts)?
+                );
+            } else {
+                println!(
+                    "stopped staging the storage at account bucket {}; run again to go on",
+                    s.counts.next_bucket
+                );
+            }
+        }
+        Command::State1Storage {
+            db,
+            erigon_work,
+            to,
+            check,
+            state_root,
+            cache_mib,
+            hours,
+            wipe_absent,
+        } => {
+            anyhow::ensure!(hours > 0.0 && hours <= 8.0, "--hours is at most 8");
+            let state: state1::erigon::ErigonState = serde_json::from_slice(
+                &std::fs::read(erigon_work.join("state.json"))
+                    .context("the Erigon dump's state")?,
+            )?;
+            anyhow::ensure!(
+                state.done,
+                "the Erigon dump in {} is not done",
+                erigon_work.display()
+            );
+            // The step's clock starts before the open: a full repair (hours on a large
+            // database) is part of the step's 8 hours.
+            let start = std::time::Instant::now();
+            let left = |start: std::time::Instant| hours - start.elapsed().as_secs_f64() / 3600.0;
+            // --wipe-absent acts in the check only: a run that does not reach it says so.
+            let not_applied = |why: &str| {
+                if wipe_absent {
+                    println!("--wipe-absent: not applied, {why}");
+                }
+            };
+            let before = "this run ends before the check";
+            let store = state1::storage::Store::open_quick_repair(&db, cache_mib << 20)?;
+            // At the replay's end already, without a repair first: this run is the check's.
+            let check_run = store.block()? == Some(to) && !store.repaired();
+            // Only after a repair: it saves the allocator state, so the next open is quick
+            // and the next step makes progress.
+            if store.repaired() && left(start) <= 0.0 {
+                not_applied(before);
+                println!("stopped after the database repair; run again to go on");
+                return Ok(());
+            }
+            if !state1::storage_replay::load(
+                &store,
+                &erigon_work.join("storage.bin"),
+                state.storage_len,
+                (state.block, state.block_hash),
+                left(start),
+            )? {
+                not_applied(before);
+                println!("stopped loading the storage dump; run again to go on");
+                return Ok(());
+            }
+            let (contracts, slots, subs) = store.counts()?;
+            eprintln!(
+                "storage of block {} loaded: {contracts} contracts, {slots} slots, {subs} cached subtrees",
+                state.block
+            );
+            let erigon = provider.clone().erased();
+            if !state1::storage_replay::replay(&store, erigon, to, left(start)).await? {
+                not_applied(before);
+                println!(
+                    "stopped the replay at block {}; run again to go on",
+                    store.block()?.unwrap_or(0)
+                );
+                return Ok(());
+            }
+            anyhow::ensure!(
+                store.block()? == Some(to),
+                "the storage in {} is at block {:?}, not {to}",
+                db.display(),
+                store.block()?
+            );
+            if store.meta("checked")? == Some(to) {
+                not_applied("the storage is checked already");
+                println!(
+                    "the storage of block {to} in {} is checked already",
+                    db.display()
+                );
+                return Ok(());
+            }
+            // The check is one pass over every root and the dump: about an hour; it is
+            // left to the next run when this one loaded, replayed or repaired and has less
+            // left. A run that began at the replay's end runs it, whatever --hours says (a
+            // step that deferred it would defer it on every run): such a step is the check's.
+            if !check_run && left(start) < 1.5f64.min(hours) {
+                not_applied(before);
+                println!("stopped before the root check; run again to go on");
+                return Ok(());
+            }
+            let n = state1::storage_replay::check(&store, &check, state_root, wipe_absent)?;
+            store.commit(&Default::default(), &[("checked", to)])?;
+            println!(
+                "the storage of block {to} is in {}: {n} contracts, every root checked",
+                db.display()
+            );
+        }
+        Command::State1DumpErigon {
+            block,
+            work,
+            out,
+            hours,
+        } => {
+            let s = state1::erigon::run(&provider, block, &work, &out, hours).await?;
+            println!(
+                "{} the dump of block {block}: {} accounts, {} with storage ({} of them without code) with {} slots, {} codes{}",
+                if s.done { "finished" } else { "stopped" },
+                s.accounts,
+                s.contracts,
+                s.codeless_with_storage,
+                s.slots,
+                s.codes,
+                match (s.done, s.next) {
+                    (true, _) => String::new(),
+                    (false, Some(a)) => format!("; run again to go on from {a}"),
+                    (false, None) => "; run again to sort them".to_string(),
+                }
+            );
+        }
+        Command::State1DumpDev {
+            addresses,
+            block,
+            out,
+        } => {
+            let text = std::fs::read_to_string(&addresses)
+                .with_context(|| format!("reading {}", addresses.display()))?;
+            let list = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(|l| l.parse().with_context(|| format!("address {l}")))
+                .collect::<Result<Vec<Address>>>()?;
+            let s = state1::dump::from_rpc(&provider, &list, block, &out).await?;
+            println!(
+                "dumped {} accounts of block {block} (state root {})",
+                s.accounts,
+                s.root.map_or("unknown".to_string(), |r| r.to_string())
+            );
+        }
+        Command::State1Upload {
+            dir,
+            key,
+            batch,
+            concurrency,
+        } => {
+            let s = state1::upload::upload(&provider, &bee, &dir, key, batch, concurrency).await?;
+            println!(
+                "state1 base of block {} uploaded under owner {} with batch {}: {} records, {} \
+                 fetched back",
+                s.spec.block, s.owner, s.batch, s.stored, s.checked
+            );
+        }
+        Command::State1UploadStorage {
+            dir,
+            key,
+            batch,
+            concurrency,
+            allow_too_long,
+        } => {
+            let s = state1::upload_storage::upload_storage(
+                &bee,
+                &dir,
+                key,
+                batch,
+                concurrency,
+                allow_too_long,
+            )
+            .await?;
+            println!(
+                "state1 storage and code uploaded under owner {} with batch {}: {} objects, {} \
+                 fetched back",
+                s.owner, s.batch, s.stored, s.checked
+            );
+        }
+        Command::StateGet {
+            what:
+                StateGetCommand::Account {
+                    address,
+                    owner,
+                    chain_id,
+                },
+        } => {
+            let r = state1::get::account(&provider, &bee, owner, chain_id, address).await?;
+            println!(
+                "state1 base of block {} ({}), state root {}",
+                r.origin.block, r.origin.block_hash, r.state_root
+            );
+            match r.account {
+                Some(a) => println!(
+                    "account {address}: nonce {}, balance {} wei, storage root {}, code hash {}",
+                    a.nonce, a.balance, a.storage_root, a.code_hash
+                ),
+                None => println!("account {address}: absent (proved)"),
+            }
+        }
+        Command::State1Build {
+            dump,
+            out,
+            chain_id,
+            block,
+            block_hash,
+            state_root,
+            flat,
+        } => {
+            let spec = state1::base::BaseSpec {
+                chain: chain_id,
+                block,
+                block_hash,
+                state_root,
+                mainnet_cut: !flat,
+            };
+            let s = state1::base::build(&dump, &out, &spec)?;
+            println!(
+                "state1 base of block {block} staged in {}: {} accounts, {} bucket and node records, {} split buckets; root {state_root} checked",
+                out.display(),
+                s.accounts,
+                s.records,
+                s.splits
+            );
+        }
+        Command::State1Follow {
+            work,
+            base,
+            dump,
+            erigon,
+            geth,
+            storage,
+            cache_mib,
+            key,
+            batch,
+            out,
+            concurrency,
+        } => {
+            // One follower per working copy: two would write its files from diverging states.
+            // The lock lives to the end of this arm, the whole run.
+            let (_lock, copy) =
+                state1::disk::Disk::open_locked(&work, base.as_deref(), dump.as_deref())?;
+            let chain = copy.state.chain;
+            let sink = match (&out, batch) {
+                (Some(dir), _) => {
+                    let meta =
+                        addr::export::ExportMeta::for_dataset("state1", chain, key.address());
+                    let resume = std::fs::read_to_string(work.join("export.len"))
+                        .ok()
+                        .and_then(|s| s.trim().parse().ok());
+                    let log = addr::export::ExportLog::open(&dir.join("state1"), &meta, resume)?;
+                    sink::Sink::dir(log, key.clone())
+                }
+                (None, Some(batch)) => {
+                    let stamps = addr::stamps::Stamps::open(
+                        bee.clone(),
+                        batch,
+                        vec![],
+                        addr::stamps::GRACE_DAYS,
+                        addr::stamps::SLOT_SECS,
+                    )
+                    .await?;
+                    sink::Sink::bee(
+                        bee.clone(),
+                        std::sync::Arc::new(stamps),
+                        key.clone(),
+                        concurrency,
+                    )
+                }
+                (None, None) => anyhow::bail!("--batch or --out"),
+            };
+            let trace = alloy::providers::ProviderBuilder::new()
+                .connect_http(erigon)
+                .erased();
+            let proof = alloy::providers::ProviderBuilder::new()
+                .connect_http(geth)
+                .erased();
+            let rt = tokio::runtime::Handle::current();
+            // Without quick repair (`Store::open_quick_repair`): with a durable commit per
+            // block it would write the allocator state of the whole file each block. A crash
+            // then costs a full repair on the next start (hours at 180 GB); which of the two
+            // the follower takes is the owner's decision (PR 155).
+            let store = state1::storage::Store::open(&storage, cache_mib << 20)?;
+            // Checked at the copy's base: the follower moves the storage on from there
+            // itself, and a check at another block says nothing of this one.
+            let base = state1::follow::WorkCopy::base(&copy);
+            anyhow::ensure!(
+                store.meta("checked")? == Some(base),
+                "the storage in {} has not passed state1-storage's root check at block {base}",
+                storage.display()
+            );
+            let (copy_n, copy_hash) = state1::follow::WorkCopy::block(&copy);
+            match store.at()? {
+                Some((n, h)) if n == copy_n && h == copy_hash => {}
+                // Finalized in the storage, not yet in the copy: the follower finalizes it again.
+                Some((n, _)) if n == copy_n + 1 => {}
+                other => anyhow::bail!(
+                    "the storage in {} is at {other:?}, the working copy at block {copy_n} ({copy_hash})",
+                    storage.display()
+                ),
+            }
+            let src = state1::rpc_source::RpcSource::new(rt.clone(), trace, proof, chain, store)?;
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            {
+                let stop = stop.clone();
+                tokio::spawn(async move {
+                    let _ = tokio::signal::ctrl_c().await;
+                    eprintln!("state1 follow: stopping after the current step");
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                });
+            }
+            tokio::task::spawn_blocking(move || {
+                let mut o = state1::follow_run::SinkOut::new(rt, sink, &work);
+                state1::follow_run::run(&work, copy, src, &mut o, stop)
+            })
+            .await??;
+        }
+        Command::State1Select { from, out, nibble } => {
+            let (s, sel) = state1::select::select(&from, &out, nibble)?;
+            println!(
+                "state1 part of nibble {nibble:x} of the base of block {} staged in {}: {} \
+                 buckets, {} node records, {} path records",
+                s.spec.block,
+                out.display(),
+                sel.buckets,
+                sel.nodes,
+                sel.paths
+            );
+        }
         Command::CheckpointTable {
             out,
             extend: Some(from),
@@ -586,6 +1653,157 @@ async fn main() -> Result<()> {
             println!("Timestamp:  {}", block.header.timestamp);
             println!("Txs:        {}", block.transactions.len());
             println!("Gas used:   {}", block.header.gas_used);
+        }
+        Command::Head {
+            key,
+            state,
+            beacon,
+            batch,
+            poll_ms,
+            concurrency,
+            max_fill,
+            blocks1_codec,
+        } => {
+            let args = head::HeadArgs {
+                state,
+                beacon: beacon.to_string(),
+                batch,
+                poll: std::time::Duration::from_millis(poll_ms.max(200)),
+                concurrency,
+                max_fill,
+                grace_days: addr::stamps::GRACE_DAYS,
+                slot_secs: addr::stamps::SLOT_SECS,
+                codec: blocks1_codec,
+            };
+            head::cli(&provider, &bee, &key, args).await?;
+        }
+        Command::Follow {
+            key,
+            state,
+            datasets,
+            from,
+            to,
+            out,
+            batches,
+            lower_batches,
+            grace_days,
+            slot_secs,
+            concurrency,
+            traces,
+            max_fill,
+            beacon,
+            end,
+            lc1_anchor,
+            lc1_no_summaries,
+            lc1_postage,
+            lc1_postage_list,
+            lc1_postage_interval,
+            lc1_postage_every_epoch,
+            lc1_postage_fill,
+            rolling,
+            blocks1_codec,
+        } => {
+            let RollingArgs {
+                rolling_depth,
+                rolling_days,
+                rolling_label,
+                rolling_renew_days,
+                rolling_renew_fill,
+                rolling_max_day,
+                rolling_max_month,
+                rolling_floor,
+                rolling_min_gap_hours,
+                rolling_block_secs,
+            } = *rolling;
+            let rolling = match rolling_depth {
+                None => None,
+                Some(depth) => {
+                    let settings = rolling::Settings {
+                        depth,
+                        days: rolling_days.context("--rolling-days")?,
+                        label: rolling_label.unwrap_or_default(),
+                        per_day: rolling_max_day
+                            .as_deref()
+                            .map(rolling::parse_bzz)
+                            .transpose()?,
+                        per_month: rolling_max_month
+                            .as_deref()
+                            .map(rolling::parse_bzz)
+                            .transpose()?,
+                        floor: rolling::parse_bzz(&rolling_floor)?,
+                        renew_days: rolling_renew_days,
+                        renew_fill: rolling_renew_fill,
+                        block_secs: rolling_block_secs,
+                        min_gap_hours: rolling_min_gap_hours,
+                    };
+                    settings.check()?;
+                    Some(settings)
+                }
+            };
+            ensure!(
+                datasets.iter().any(|d| d == "lc1")
+                    || (lc1_anchor.is_none()
+                        && !lc1_no_summaries
+                        && lc1_postage.is_empty()
+                        && lc1_postage_list.is_none()),
+                "--lc1-anchor, --lc1-no-summaries, --lc1-postage and --lc1-postage-list are for \
+                 the lc1 dataset, which --datasets does not name"
+            );
+            // What `requires = "lc1_postage"` said before --lc1-postage-list: these need
+            // postage records, from either.
+            ensure!(
+                !lc1_postage.is_empty()
+                    || lc1_postage_list.is_some()
+                    || (lc1_postage_interval.is_none()
+                        && !lc1_postage_every_epoch
+                        && !lc1_postage_fill),
+                "--lc1-postage-interval, --lc1-postage-every-epoch and --lc1-postage-fill need \
+                 --lc1-postage or --lc1-postage-list"
+            );
+            ensure!(
+                datasets.iter().any(|d| d == "blocks1") || blocks1_codec.is_none(),
+                "--blocks1-codec is for the blocks1 dataset, which --datasets does not name"
+            );
+            let args = follow::FollowArgs {
+                datasets,
+                state_dir: state,
+                init_from: from,
+                to,
+                end,
+                out,
+                batches,
+                lower_batches,
+                grace_days,
+                slot_secs,
+                concurrency,
+                traces,
+                max_fill,
+                beacon,
+                lc1_anchor,
+                lc1_options: lc1::dataset::Options {
+                    no_summaries: lc1_no_summaries,
+                    postage: lc1_postage,
+                    postage_list: lc1_postage_list,
+                    postage_interval: lc1_postage_interval,
+                    postage_every_epoch: lc1_postage_every_epoch,
+                    postage_fill: lc1_postage_fill,
+                },
+                rolling,
+                blocks1_codec,
+            };
+            let s = follow::cli(&provider, &bee, &key, args).await?;
+            println!(
+                "Follower of owner {} on chain {}: blocks {}..={}",
+                s.owner,
+                s.chain_id,
+                s.from,
+                s.last.map_or("(none yet)".into(), |(n, _)| n.to_string())
+            );
+            for (name, d) in &s.datasets {
+                if !d.batches.is_empty() {
+                    println!("  {name} batches: {:?}", d.batches);
+                }
+            }
         }
         Command::AddrImport {
             key,
@@ -738,6 +1956,87 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
+        Command::Lc1Check {
+            owner,
+            anchor,
+            beacon,
+            no_summaries,
+            postage,
+            postage_list,
+            postage_interval,
+        } => {
+            ensure!(
+                !postage.is_empty() || postage_list || postage_interval.is_none(),
+                "--postage-interval needs --postage or --postage-list"
+            );
+            let spec = lc1::source::BeaconApi::new(beacon.as_str())?
+                .chain_spec()
+                .await?;
+            let reader = lc1::read::Reader {
+                bee: bee.clone(),
+                owner,
+                chain_id: spec.chain_id,
+            };
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs();
+            let now_slot = spec.slot_at(now).context("the chain has not started")?;
+            let options = lc1::read::CheckOptions {
+                summaries: !no_summaries,
+                postage,
+                postage_list,
+                postage_interval,
+            };
+            let walk =
+                lc1::read::check_with(&reader, &spec, anchor, now_slot, &options, &mut |line| {
+                    println!("{line}")
+                })
+                .await?;
+            // Without summaries no closed period is checked: said so, not "0".
+            let closed = if no_summaries {
+                "no summaries checked".to_string()
+            } else {
+                format!("{} closed periods", walk.closed_periods)
+            };
+            println!(
+                "lc1 of {owner} on chain {} verified: {} period updates, finalized slot {} \
+                 (block {}), {closed}",
+                spec.chain_id, walk.updates, walk.finalized_slot, walk.finalized_root,
+            );
+        }
+        Command::ExplorerCheck {
+            owner,
+            anchor,
+            beacon,
+            at,
+            every,
+            txs_per_block,
+        } => {
+            let args = explorer_check::Args {
+                owner,
+                anchor,
+                beacon,
+                at,
+                every,
+                txs_per_block,
+            };
+            let s = explorer_check::run(&bee, args, &mut |line| println!("{line}")).await?;
+            println!(
+                "Explorer window of {owner} verified: blocks1 {}..={} ({} blocks checked, {} by \
+                 period record, {} by walk; {} transactions, {} receipts), tx1 {} lookups over \
+                 {} slices ({} checked blocks outside its units)",
+                s.first_block,
+                s.last_block,
+                s.blocks,
+                s.by_period,
+                s.by_walk,
+                s.transactions,
+                s.receipts,
+                s.tx_lookups,
+                s.tx_slices,
+                s.tx_uncovered
+            );
+        }
         Command::AddrVerify {
             owner,
             chain_id,
@@ -780,6 +2079,24 @@ async fn main() -> Result<()> {
             traces,
         } => {
             addr_slice(&provider, level, index, traces).await?;
+        }
+        Command::TxSlice {
+            level,
+            index,
+            first_unit,
+            concurrency,
+            sort_memory_mb,
+            sort_dir,
+        } => {
+            tx_slice(
+                &provider,
+                (level, index),
+                first_unit,
+                concurrency,
+                usize::try_from(sort_memory_mb << 20)?,
+                &sort_dir,
+            )
+            .await?;
         }
         Command::TraceCompare {
             trace_index,
@@ -853,6 +2170,34 @@ async fn main() -> Result<()> {
             );
         }
         Command::Wasp(opts) => wasp::run(opts).await?,
+        Command::BzzCopy {
+            from,
+            batch,
+            reference,
+            newest_only,
+        } => {
+            let from = Bee::new(from)?;
+            let r = bzz_copy::run(from, bee.clone(), batch, reference, newest_only).await?;
+            match r.feed {
+                Some((index, content)) => println!(
+                    "copied {} chunks; feed at update {index}, content {content}",
+                    r.copied
+                ),
+                None => println!("copied {} chunks", r.copied),
+            }
+            if !r.releases_skipped.is_empty() {
+                println!(
+                    "the content of feed updates {:?} was not (fully) copied (see the warnings); a later run does not retry it",
+                    r.releases_skipped
+                );
+            }
+            if r.parities_missing > 0 {
+                println!(
+                    "{} parity chunks were on neither node, or damaged on the target and not on the source",
+                    r.parities_missing
+                );
+            }
+        }
         Command::Serve {
             listen,
             tailscale,
@@ -995,6 +2340,91 @@ where
     println!(
         "  bytes per appearance: {:.2}",
         (bucket_bytes + file_bytes) as f64 / r.appearances.max(1) as f64
+    );
+    println!("  buckets root: {}", r.buckets_root);
+    Ok(())
+}
+
+/// `tx-slice`: build one tx1 slice from the node's blocks, check that every transaction is
+/// found in it, report its sizes.
+async fn tx_slice<P>(
+    provider: &P,
+    slice: addr::slice::SliceId,
+    first_unit: u64,
+    concurrency: usize,
+    buffer_bytes: usize,
+    sort_dir: &std::path::Path,
+) -> Result<()>
+where
+    P: Provider + Clone + 'static,
+{
+    use addr::layout::{held_first_block, last_block};
+    use swarm::file::file_chunks;
+    use tx::build::{Output, TxSliceBuilder};
+
+    let (level, index) = slice;
+    let mut b = TxSliceBuilder::new(slice, first_unit, sort_dir, buffer_bytes)?;
+    let (first, last) = (
+        held_first_block(level, index, first_unit),
+        last_block(level, index),
+    );
+    let (mut txs, mut last_hash) = (Vec::new(), B256::ZERO);
+    tx::fetch::fetch_block_txs(provider, first..=last, concurrency, |blk| {
+        for (position, t) in blk.txs.iter().enumerate() {
+            b.push(t, blk.number, u32::try_from(position)?)?;
+            txs.push((*t, blk.number, position as u32));
+        }
+        last_hash = blk.hash;
+        Ok(())
+    })
+    .await?;
+    let (mut buckets, mut files) = (Vec::new(), Vec::new());
+    let built = b.finish(last_hash, None, &mut |out| {
+        match out {
+            Output::File(r, f) => files.push((r, f)),
+            Output::Bucket(k, p) => {
+                ensure!(k as usize == buckets.len(), "bucket {k} out of order");
+                buckets.push(p)
+            }
+        }
+        Ok(())
+    })?;
+    let r = &built.record;
+    ensure!(
+        tx::layout::TxSliceRecord::decode(&r.encode())? == *r,
+        "the slice descriptor does not decode to itself"
+    );
+    for (t, block, position) in &txs {
+        let hits = tx::lookup::find(r, &buckets, &files, t)?;
+        ensure!(
+            hits.contains(&(*block, *position)),
+            "transaction {t} (block {block}, position {position}) not found in the slice"
+        );
+    }
+    let bucket_bytes: usize = buckets.iter().map(Vec::len).sum();
+    let file_bytes: usize = files.iter().map(|(_, f)| f.len()).sum();
+    let chunks = 1
+        + buckets.len()
+        + files
+            .iter()
+            .map(|(_, f)| file_chunks(f.len()))
+            .sum::<usize>();
+    println!(
+        "tx1 slice ({level}, {index}): blocks {first}..={last}, all {} transactions found",
+        r.transactions
+    );
+    println!(
+        "  buckets:     {} ({} paged), {} bytes, largest {} bytes",
+        r.bucket_count,
+        built.paged,
+        bucket_bytes,
+        buckets.iter().map(Vec::len).max().unwrap_or(0)
+    );
+    println!("  pages files: {}, {} bytes", files.len(), file_bytes);
+    println!(
+        "  chunks:      {chunks} ({:.2} per block, {:.2} bytes per transaction)",
+        chunks as f64 / (last + 1 - first) as f64,
+        (bucket_bytes + file_bytes) as f64 / r.transactions.max(1) as f64
     );
     println!("  buckets root: {}", r.buckets_root);
     Ok(())
@@ -1263,4 +2693,30 @@ async fn trace_compare<P: Provider>(
         missing.join("; ")
     );
     Ok(s)
+}
+
+/// `<period>:<block root>`, the anchor of `lc1-check`.
+fn parse_lc1_anchor(s: &str) -> Result<(u64, B256)> {
+    let (period, root) = s
+        .split_once(':')
+        .context("expected <period>:<block root>")?;
+    Ok((period.parse()?, root.parse()?))
+}
+
+/// A share, 0 to 1 (`--max-fill`).
+fn share(s: &str) -> Result<f64, String> {
+    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
+    if (0.0..=1.0).contains(&v) {
+        Ok(v)
+    } else {
+        Err(format!("{v} is not a share from 0 to 1"))
+    }
+}
+
+/// A nibble, 0 to 15, as a hex digit.
+fn parse_nibble(s: &str) -> Result<u8, String> {
+    match s.strip_prefix("0x").unwrap_or(s).as_bytes() {
+        [c] if c.is_ascii_hexdigit() => Ok((*c as char).to_digit(16).unwrap() as u8),
+        _ => Err(format!("{s} is not a nibble (one hex digit, 0 to f)")),
+    }
 }

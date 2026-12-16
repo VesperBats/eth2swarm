@@ -1,0 +1,87 @@
+//! A block body checked against its header: the transactions, ommers and withdrawals roots.
+
+use alloy_consensus::{BlockBody, Header, TxEnvelope};
+use alloy_rlp::Decodable;
+use anyhow::{Context, Result, ensure};
+
+pub type Body = BlockBody<TxEnvelope>;
+
+/// The body in a blocks1 body file (its RLP, nothing after it). Whether it is the block's is
+/// [`check_body`]'s.
+pub fn decode_body(file: &[u8]) -> Result<Body> {
+    let mut buf = file;
+    let body = Body::decode(&mut buf).context("decoding the body")?;
+    ensure!(buf.is_empty(), "{} bytes after the body", buf.len());
+    Ok(body)
+}
+
+/// Checks that `body` is the body of `header`: its transactions, ommers and withdrawals hash
+/// to the header's roots.
+pub fn check_body(header: &Header, body: &Body) -> Result<()> {
+    let tx_root = alloy_consensus::proofs::calculate_transaction_root(&body.transactions);
+    ensure!(
+        tx_root == header.transactions_root,
+        "transactions root {tx_root} != header {}",
+        header.transactions_root
+    );
+    let ommers_root = body.calculate_ommers_root();
+    ensure!(
+        ommers_root == header.ommers_hash,
+        "ommers hash {ommers_root} != header {}",
+        header.ommers_hash
+    );
+    let withdrawals_root = body.calculate_withdrawals_root();
+    ensure!(
+        withdrawals_root == header.withdrawals_root,
+        "withdrawals root {withdrawals_root:?} != header {:?}",
+        header.withdrawals_root
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloy_consensus::Transaction;
+    use alloy_consensus::transaction::SignerRecoverable;
+
+    /// Mainnet block 26,547,105 (types 0, 2, 3 and 4, 16 withdrawals): its header as zbox's
+    /// geth served it on 2026-12-03 and its body, RLP of `eth_getBlockByNumber` with full
+    /// transactions from the same node on 2026-12-05.
+    pub(crate) fn mainnet() -> (Header, Vec<u8>) {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/blocks1");
+        let block: alloy::rpc::types::Block = serde_json::from_str(
+            &std::fs::read_to_string(format!("{dir}/block-26547105.json")).unwrap(),
+        )
+        .unwrap();
+        let body = std::fs::read(format!("{dir}/body-26547105.rlp")).unwrap();
+        (block.header.inner, body)
+    }
+
+    #[test]
+    fn a_mainnet_body_checks() {
+        let (header, file) = mainnet();
+        let body = decode_body(&file).unwrap();
+        check_body(&header, &body).unwrap();
+        assert_eq!(body.transactions.len(), 139);
+        assert_eq!(body.withdrawals.as_ref().unwrap().len(), 16);
+        assert!(body.transactions.iter().all(|t| t.recover_signer().is_ok()));
+        assert!(
+            body.transactions
+                .iter()
+                .any(|t| t.authorization_list().is_some())
+        );
+
+        // Another block's body, or one transaction dropped, is refused.
+        let mut short = body.clone();
+        short.transactions.pop();
+        assert!(check_body(&header, &short).is_err());
+        let mut no_w = body.clone();
+        no_w.withdrawals.as_mut().unwrap().pop();
+        assert!(check_body(&header, &no_w).is_err());
+        // Bytes after the body.
+        let mut long = file.clone();
+        long.push(0);
+        assert!(decode_body(&long).is_err());
+    }
+}

@@ -855,8 +855,9 @@ Oldest first is the same in the opposite order.
 - **Completeness cannot be proved to the client.** A bucket is signed by the importer but
   says nothing verifiable about what it leaves out. Proving absence needs a commitment to
   "all addresses in this block" from a source the client already trusts, and block headers
-  have none (`logsBloom` is lossy, nearly saturated on current blocks, and over the whole
-  history about as large as TrueBlocks' blooms). What the design offers instead:
+  have none (`logsBloom` covers only log emitters and topics, not senders or recipients;
+  it is lossy, and in recent blocks lets a missing key through in 12–40 % of blocks,
+  measured in [log-index.md](log-index.md), *Completeness and absence*). What the design offers instead:
   - *Reproducibility.* Slices are deterministic: anyone with a node can rebuild one and
     compare `buckets_root`. TrueBlocks offers the same.
   - *Attribution.* A signed bucket that lacks an appearance the chain shows is permanent

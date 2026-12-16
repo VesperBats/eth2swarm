@@ -1,0 +1,1239 @@
+// The block and transaction pages' reads (explorer/src/chain.mjs) over fake readers with
+// M7b's API (docs/wasm-readers.md), and the page formats. No wasm needed.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+const EMPTY_CODE_HASH = '0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470';
+import { Chain, NoDataset, BLOCK_CACHE, detectRoles, keepTips, needsReceipts } from '../src/chain.mjs';
+import { eip55, units, eth, gwei, short, count, age, size, progressText, duration, roleNames, verdict, anchorBroken, anchorRefused } from '../src/format.mjs';
+
+// keccak256 is not in node:crypto everywhere; EIP-55's own vectors need it, so a
+// minimal keccak-f[1600] for the test.
+function keccak256(data) {
+  const RC = [1n, 0x8082n, 0x800000000000808an, 0x8000000080008000n, 0x808bn, 0x80000001n, 0x8000000080008081n, 0x8000000000008009n, 0x8an, 0x88n, 0x80008009n, 0x8000000an, 0x8000808bn, 0x800000000000008bn, 0x8000000000008089n, 0x8000000000008003n, 0x8000000000008002n, 0x8000000000000080n, 0x800an, 0x800000008000000an, 0x8000000080008081n, 0x8000000000008080n, 0x80000001n, 0x8000000080008008n];
+  const R = [0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14];
+  const M = (1n << 64n) - 1n;
+  const rot = (x, n) => (n === 0 ? x : ((x << BigInt(n)) | (x >> BigInt(64 - n))) & M);
+  const s = new Array(25).fill(0n);
+  const rate = 136;
+  const p = new Uint8Array(Math.ceil((data.length + 1) / rate) * rate);
+  p.set(data);
+  p[data.length] ^= 1;
+  p[p.length - 1] ^= 0x80;
+  for (let o = 0; o < p.length; o += rate) {
+    for (let i = 0; i < rate / 8; i++) {
+      let w = 0n;
+      for (let b = 7; b >= 0; b--) w = (w << 8n) | BigInt(p[o + i * 8 + b]);
+      s[i] ^= w;
+    }
+    for (let r = 0; r < 24; r++) {
+      const C = [0, 1, 2, 3, 4].map((x) => s[x] ^ s[x + 5] ^ s[x + 10] ^ s[x + 15] ^ s[x + 20]);
+      for (let x = 0; x < 5; x++) { const d = C[(x + 4) % 5] ^ rot(C[(x + 1) % 5], 1); for (let y = 0; y < 25; y += 5) s[x + y] ^= d; }
+      const B = new Array(25);
+      for (let x = 0; x < 5; x++) for (let y = 0; y < 5; y++) B[y + 5 * ((2 * x + 3 * y) % 5)] = rot(s[x + 5 * y], R[x + 5 * y]);
+      for (let x = 0; x < 5; x++) for (let y = 0; y < 5; y++) s[x + 5 * y] = B[x + 5 * y] ^ (~B[(x + 1) % 5 + 5 * y] & B[(x + 2) % 5 + 5 * y] & M);
+      s[0] ^= RC[r];
+    }
+  }
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 4; i++) for (let b = 0; b < 8; b++) out[i * 8 + b] = Number((s[i] >> BigInt(8 * b)) & 0xffn);
+  return out;
+}
+
+test('formats', () => {
+  assert.equal(Buffer.from(keccak256(new Uint8Array())).toString('hex'), 'c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470');
+  // EIP-55's own examples.
+  for (const a of ['0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed', '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359', '0xdbF03B407c01E7cD3CBea99509d93f8DDDC8C6FB']) {
+    assert.equal(eip55(keccak256, a.toLowerCase()), a);
+  }
+  assert.throws(() => eip55(keccak256, '0x12'), TypeError);
+  assert.equal(units(1500000000000000000n, 18), '1.5');
+  assert.equal(units(1234567n * 10n ** 18n, 18), '1,234,567');
+  assert.equal(units(0n, 18), '0');
+  assert.equal(eth(1n), '0.000000000000000001 ETH');
+  assert.equal(gwei(30_100_000_000n), '30.1 gwei');
+  assert.equal(count(24_123_456), '24,123,456');
+  assert.equal(short('0x' + 'ab'.repeat(32)), '0xababab…ababab');
+  assert.equal(age(100, 160), '60 s ago');
+  assert.equal(age(0, 7200), '2 h ago');
+  assert.deepEqual([300, 512 * 1024, 1023.6 * 1024, 5 << 20, 1.25 * (1 << 20)].map(size), ['300 B', '512 KiB', '1 MiB', '5 MiB', '1.3 MiB']);
+});
+
+const hash = (n) => '0x' + n.toString(16).padStart(64, '0');
+const addr = (n) => '0x' + n.toString(16).padStart(40, '0');
+const named = (name, message) => Object.assign(new Error(message), { name });
+
+function header(n) {
+  return { number: n, hash: hash(n), parentHash: hash(n - 1), timestamp: 1000 + n, beneficiary: addr(0xfee), gasUsed: 1, gasLimit: 2, baseFeePerGas: 7n, blobGasUsed: null, stateRoot: hash(0), transactionsRoot: hash(0), receiptsRoot: hash(0), withdrawalsRoot: null, extraData: '0x', by: 'walk', rlp: new Uint8Array(500) };
+}
+const txHash = (n, i) => hash(0x100000 + n * 100 + i);
+function body(n) {
+  return {
+    transactions: [0, 1].map((i) => ({ hash: txHash(n, i), index: i, type: 2, from: addr(1), to: i ? null : addr(2), nonce: 5n, value: 10n ** 18n, gasLimit: 21000, gasPrice: null, maxFeePerGas: 9n, maxPriorityFeePerGas: 1n, input: '0x', authorizations: null, raw: new Uint8Array(100) })),
+    withdrawals: [{ index: 1, validatorIndex: 2, address: addr(3), amount: 5n }],
+    ommers: 0,
+  };
+}
+const receipts = (n) => [0, 1].map((i) => ({ index: i, status: i === 0, gasUsed: 21000, effectiveGasPrice: 8n, contractAddress: i ? addr(9) : null, logs: [] }));
+
+function readers({ stale = 0, log = [], gate = null, ended = false, missing = null, published = null, end = null, plain = 0, pubGate = null } = {}) {
+  let staleLeft = stale;
+  let plainLeft = plain;
+  let made = 0;
+  class Blocks1 {
+    constructor(e2s, src, opts) { this.opts = opts; this.src = src; }
+    async trust(synced, { summaries }) {
+      log.push(['trust', summaries]);
+      if (end) throw Object.assign(named('Missing', 'blocks1 ended in period 3'), { end });
+      if (plainLeft > 0) { plainLeft--; throw named('Missing', 'the node did not return period:3'); }
+      if (published && this.src.n !== 2) throw Object.assign(named('Missing', 'blocks1 end is not there'), { noEnd: true });
+      if (gate && this.src.n === 1) await gate.wait;
+      const id = ++made;
+      const trusted = { id, reader: this, number: 100, hash: hash(100), summaries: (r) => log.push(['handed', r]), drop: () => log.push(['drop', id]) };
+      return { trusted, behind: false, ended };
+    }
+    async origin() { return { firstBlock: 50, firstBlockHash: hash(50) }; }
+    async published(to, from) { log.push(['published', to, from]); if (pubGate?.on) await pubGate.wait; const n = published(); return n === null ? null : { number: Math.min(n, to), timestamp: 1000 + n }; }
+    async recent(count, trusted) {
+      return Array.from({ length: count }, (_, i) => header(trusted.number - i));
+    }
+    async header(n, trusted) {
+      if (trusted.reader !== this) throw new TypeError('a Trusted made by another Blocks1');
+      log.push(['header', n]);
+      if (n > trusted.number || n < 50) throw named('OutOfWindow', `block ${n}`);
+      if (staleLeft > 0) { staleLeft--; throw named('StaleSummaries', 'stale'); }
+      if (n === missing) throw named('Missing', `the node did not return block ${n}'s record`);
+      return header(n);
+    }
+    async body(h) { return body(h.number); }
+    async receipts(h) { return { receipts: receipts(h.number), file: new Uint8Array(1) }; }
+  }
+  class Tx1 {
+    async head(F) { log.push(['tx1 head', F]); return { firstBlock: 50, lastBlock: 90 }; }
+    async find(hsh, head, blocks1, trusted) {
+      for (let n = 50; n <= 90; n++) for (let i = 0; i < 2; i++) if (txHash(n, i) === hsh) return { header: header(n), body: body(n), tx: body(n).transactions[i], position: i };
+      if (hsh === hash(0xdead)) return { unverified: [{ block: 101, position: 0 }], outside: [] };
+      if (hsh === hash(0xfa11)) return { unverified: [], outside: [{ block: 40, position: 1 }] };
+      return null;
+    }
+  }
+  class Addr1 {
+    async head(n) { log.push(['addr1 head', n]); return { firstBlock: 40, lastBlock: 127 }; }
+    async entries(address, head, { before, limit }) {
+      log.push(['entries', address, before, limit]);
+      return { entries: [{ block: 120, slot: 1, roles: 1 }, { block: 95, slot: 2, roles: 0x21 }, { block: 80, slot: 0, roles: 0x40 }, { block: 45, slot: 1, roles: 2 }], firstBlock: 40, roles: 0xff, more: true };
+    }
+    verify(address, entry, { header, body, receipts }) {
+      log.push(['verify', entry.block, header.number, body.transactions.length, Array.isArray(receipts?.receipts)]);
+      // As the module: `EMITTER`, `TOPIC` and `WORD` stay undecided without the receipts.
+      return { roles: entry.roles, verifiedRoles: receipts ? entry.roles & ~0x20 : entry.roles & ~0x20 & ~0x1c, undecided: receipts ? 0 : entry.roles & 0x1c, txHash: entry.slot ? txHash(entry.block, entry.slot - 1) : undefined, trace: Boolean(entry.roles & 0x20) };
+    }
+  }
+  return {
+    Blocks1,
+    Tx1,
+    Addr1,
+    checkSummaries: async () => ({ blockSummaryRoots: ['roots'] }),
+  };
+}
+
+const e2s = { keccak256: keccak256, chain: () => ({ genesisTime: 0, secondsPerSlot: 12, slotsPerEpoch: 32, slotsPerPeriod: 8192 }) };
+const config = { chain: 1, owners: { blocks1: addr(0xb1), tx1: addr(0x71), addr1: addr(0xad), lc1: addr(0x1c) } };
+function trust(F = 100) {
+  let epoch = 7;
+  return {
+    synced: { state: { blockNumber: F } },
+    async refresh() { return { epoch, state: { blockNumber: F }, behind: false }; },
+    next() { epoch++; },
+  };
+}
+
+test('home, block and cache', async () => {
+  const log = [];
+  const t = trust();
+  const c = new Chain({ e2s, src: {}, config, trust: t, readers: readers({ log }) });
+  const r = await c.recent(3);
+  assert.deepEqual(r.headers.map((x) => x.number), [100, 99, 98]);
+  assert.equal(r.headers[0].beneficiary, eip55(keccak256, addr(0xfee)));
+  assert.equal(r.headers[0].rlp, undefined, 'raw bytes stay in the worker');
+
+  const b = await c.block(80);
+  assert.equal(b.transactions.length, 2);
+  assert.equal(b.transactions[1].to, null);
+  assert.equal(b.transactions[1].contractAddress, eip55(keccak256, addr(9)));
+  assert.equal(b.transactions[0].status, true);
+  await c.block(80);
+  assert.equal(log.filter((x) => x[0] === 'header' && x[1] === 80).length, 1, 'cached');
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 1, 'trusted once per epoch');
+  t.next();
+  await c.recent(1);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 2, 'again in a new epoch');
+
+  for (let n = 51; n < 51 + BLOCK_CACHE + 1; n++) await c.block(n);
+  assert.ok(c.blocks.size <= BLOCK_CACHE);
+  await assert.rejects(c.block(101), (e) => e.name === 'OutOfWindow');
+});
+
+test('stale summaries are checked again and handed over once', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ stale: 1, log }) });
+  const b = await c.block(60);
+  assert.equal(b.header.number, 60);
+  assert.deepEqual(log.find((x) => x[0] === 'handed'), ['handed', ['roots']]);
+});
+
+test('transactions: hint, wrong hint, tx1, unverified, missing', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log }) });
+  const a = await c.tx(txHash(70, 1), { block: 70, index: 1 });
+  assert.equal(a.hintWrong, false);
+  assert.equal(a.tx.index, 1);
+  assert.equal(a.tx.contractAddress, eip55(keccak256, addr(9)));
+  assert.equal(log.some((x) => x[0] === 'tx1 head'), false, 'no tx1 read with a right hint');
+
+  const b = await c.tx(txHash(70, 1), { block: 71, index: 1 });
+  assert.equal(b.hintWrong, true);
+  assert.equal(b.header.number, 70);
+
+  const d = await c.tx(txHash(70, 0), { block: 20, index: 0 });
+  assert.equal(d.hintWrong, true, 'a hint below the window is a wrong hint');
+  assert.equal(d.tx.hash, txHash(70, 0));
+  const d2 = await c.tx(txHash(70, 0), { block: 200, index: 0 });
+  assert.equal(d2.tx.hash, txHash(70, 0));
+  assert.equal(d2.hintWrong, true, 'found in another block than the hint named');
+  await assert.rejects(c.tx(hash(0xbeef), { block: 200, index: 0 }), (e) => e.name === 'NotYet', 'above the trusted block and not in tx1: retry');
+  const e = await c.tx(hash(0xbeef), { block: 20, index: 0 });
+  assert.deepEqual([e.missing, e.hintWrong], [true, true]);
+  assert.equal(d.tx.hash, txHash(70, 0));
+
+  const u = await c.tx(hash(0xdead), null);
+  assert.deepEqual([u.unverified, u.outside], [[{ block: 101, position: 0 }], []]);
+  const o = await c.tx(hash(0xfa11), null);
+  assert.deepEqual([o.unverified, o.outside], [[], [{ block: 40, position: 1 }]], 'a candidate below the window is passed on');
+  const m = await c.tx(hash(0xbeef), null);
+  assert.equal(m.missing, true);
+  assert.deepEqual(m.window, { firstBlock: 50, lastBlock: 90 });
+  assert.equal(log.filter((x) => x[0] === 'tx1 head').length, 1, 'one tx1 head per epoch');
+});
+
+test('a dataset without an owner', async () => {
+  const c = new Chain({ e2s, src: {}, config: { chain: 1, owners: { blocks1: null, tx1: null, lc1: addr(1) } }, trust: trust(), readers: readers() });
+  await assert.rejects(c.recent(), NoDataset);
+  const c2 = new Chain({ e2s, src: {}, config: { chain: 1, owners: { ...config.owners, tx1: null } }, trust: trust(), readers: readers() });
+  await assert.rejects(c2.tx(hash(1), null), NoDataset);
+});
+
+test('a replaced head is dropped once no read uses it; a node change or a new light client drops it', async () => {
+  const log = [];
+  const t = trust();
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: t, readers: readers({ log }) });
+  await c.block(60);
+  t.next();
+  await c.block(61); // a new epoch: a new head, the first one dropped (no read holds it)
+  assert.deepEqual(log.filter((x) => x[0] === 'drop'), [['drop', 1]]);
+  c.setSource({ n: 2 });
+  assert.deepEqual(log.filter((x) => x[0] === 'drop').at(-1), ['drop', 2]);
+  await c.block(62);
+  c.dispose();
+  assert.deepEqual(log.filter((x) => x[0] === 'drop').at(-1), ['drop', 3]);
+});
+
+test('a head found by the reader of a node since left is not used', async () => {
+  const log = [];
+  let open;
+  const gate = { wait: new Promise((r) => (open = r)) };
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: trust(), readers: readers({ log, gate }) });
+  const p = c.block(70);
+  await new Promise((r) => setTimeout(r, 5));
+  c.setSource({ n: 2 }); // the first trust() is still waiting
+  open();
+  const b = await p;
+  assert.equal(b.header.number, 70, 'read through the new node, not refused as another reader\'s');
+  assert.deepEqual(log.filter((x) => x[0] === 'drop'), [['drop', 1]], 'the old reader\'s head dropped');
+  assert.equal(b.newest, 100);
+});
+
+test('a node since left failing its head search is not the read\'s failure', async () => {
+  let fail;
+  const gate = { wait: new Promise((_, r) => (fail = r)) };
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: trust(), readers: readers({ gate }) });
+  const p = c.block(70);
+  await new Promise((r) => setTimeout(r, 5));
+  c.setSource({ n: 2 });
+  fail(new Error('node 1 is down'));
+  assert.equal((await p).header.number, 70);
+});
+
+test('a hinted block the node did not return is a failure to retry, not a wrong hint', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log, missing: 70 }) });
+  await assert.rejects(c.tx(txHash(70, 1), { block: 70, index: 1 }), (e) => e.name === 'Missing');
+  assert.equal(log.some((x) => x[0] === 'tx1 head'), false, 'not looked up by hash');
+  const noTx1 = { chain: 1, owners: { ...config.owners, tx1: null } };
+  const c2 = new Chain({ e2s, src: {}, config: noTx1, trust: trust(), readers: readers({ missing: 70 }) });
+  await assert.rejects(c2.tx(txHash(70, 1), { block: 70, index: 1 }), (e) => e.name === 'Missing');
+});
+
+test('without tx1 a wrong hint says why', async () => {
+  const noTx1 = { chain: 1, owners: { ...config.owners, tx1: null } };
+  const c = new Chain({ e2s, src: {}, config: noTx1, trust: trust(), readers: readers() });
+  await assert.rejects(c.tx(txHash(70, 1), { block: 200, index: 1 }), (e) => e.name === 'NotYet', 'above the trusted block: not verified yet');
+  await assert.rejects(c.tx(txHash(70, 1), { block: 20, index: 1 }), (e) => e instanceof NoDataset && /do not hold/.test(e.message), 'below the window');
+  await assert.rejects(c.tx(txHash(70, 1), { block: 71, index: 1 }), (e) => e instanceof NoDataset && /do not hold this transaction/.test(e.message));
+  await assert.rejects(c.tx(txHash(70, 1), { block: 70, index: 5 }), (e) => e instanceof NoDataset && /do not hold/.test(e.message), 'no such position');
+});
+
+test('an ended window: tx1 is aimed at its last block, and its head is kept across epochs', async () => {
+  const log = [];
+  const t = trust(120); // the light client is past the window's last block, 100
+  const c = new Chain({ e2s, src: {}, config, trust: t, readers: readers({ log, ended: true }) });
+  await c.tx(hash(0xbeef), null);
+  const noTx1 = { chain: 1, owners: { ...config.owners, tx1: null } };
+  const c2 = new Chain({ e2s, src: {}, config: noTx1, trust: trust(120), readers: readers({ ended: true }) });
+  await c2.recent(1);
+  await assert.rejects(c2.tx(txHash(70, 1), { block: 150, index: 0 }), (e) => e instanceof NoDataset && /do not hold/.test(e.message), 'past an ended window: a wrong hint, not NotYet');
+  assert.deepEqual(log.find((x) => x[0] === 'tx1 head'), ['tx1 head', 100]);
+  t.next();
+  await c.recent(1);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 1, 'not searched again');
+});
+
+test('a block page bounds its links by the window', async () => {
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: trust(), readers: readers() });
+  const b = await c.block(50);
+  assert.deepEqual([b.firstBlock, b.newest], [50, 100]);
+  c.setSource({ n: 2 });
+  assert.equal((await c.block(50)).newest, null, 'a cached block after a node change does not call itself the newest');
+});
+
+test('while blocks1 does not reach the light client: how far it has got, and when it gets there', async () => {
+  const log = [];
+  let n = 60;
+  let now = 10_000;
+  const t = trust();
+  const c = new Chain({ e2s, src: {}, config, trust: t, readers: readers({ log, published: () => n }), now: () => now });
+  const first = await c.recent(3).catch((e) => e);
+  assert.equal(first.name, 'Missing');
+  assert.deepEqual({ ...first.progress }, { published: 60, timestamp: 1060, target: 100, firstBlock: 50, perMinute: null, etaSeconds: null, stalledSince: null });
+  assert.match(first.message, /holds no block the light client can verify yet/, 'a lag, not "end is not there"');
+  now += 60;
+  n = 70;
+  const second = await c.recent(3).catch((e) => e);
+  assert.equal(second.progress.perMinute, 10);
+  assert.equal(second.progress.etaSeconds, 180);
+  assert.deepEqual(log.filter((x) => x[0] === 'published').at(-1), ['published', 100, 60], 'searched from the last answer');
+  now += 120;
+  const third = await c.recent(3).catch((e) => e);
+  assert.equal(third.progress.stalledSince, 10_060, 'no new block since the last check');
+  assert.equal(third.progress.etaSeconds, null, 'no estimate while it stands still');
+  now += 60;
+  n = 90;
+  const fourth = await c.recent(3).catch((e) => e);
+  assert.equal(fourth.progress.stalledSince, null);
+  assert.equal(fourth.progress.perMinute, 7.5, 'the rate over the whole watch: 30 blocks in 4 min');
+  const reads = log.filter((x) => x[0] === 'trust').length;
+  assert.equal(reads, 1, 'the head is searched once per epoch; later reads only check the progress');
+  t.next();
+  await c.recent(3).catch((e) => e);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 2, 'and again in the next epoch');
+});
+
+test('a watch that starts before anything is published still gets a rate', async () => {
+  let n = null;
+  let now = 10_000;
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ published: () => n }), now: () => now });
+  assert.equal((await c.recent(3).catch((e) => e)).progress.published, null);
+  now += 60; n = 60;
+  await c.recent(3).catch((e) => e);
+  now += 60; n = 72;
+  assert.equal((await c.recent(3).catch((e) => e)).progress.perMinute, 12);
+});
+
+test('the progress text', () => {
+  const now = 100_000;
+  const base = { published: 26_547_135, timestamp: now - 3600, target: 26_562_237, firstBlock: 26_526_205, perMinute: null, etaSeconds: null, stalledSince: null };
+  const a = progressText(base, now);
+  assert.match(a[0], /^blocks1 has published up to block 26,547,135, a block from 60 min ago; the light client is at 26,562,237, 15,102 blocks further \(58 % of the way/);
+  assert.match(a[1], /next check/);
+  assert.match(a.at(-1), /not yet verified/);
+  assert.match(progressText({ ...base, perMinute: 252, etaSeconds: 3600 }, now)[1], /^At the 252 blocks a minute .* in about 60 min\.$/);
+  assert.match(progressText({ ...base, stalledSince: now - 600 }, now)[1], /^No new block since 10 min ago/);
+  assert.match(progressText({ ...base, published: null, firstBlock: null }, now)[0], /upload has not started/);
+  assert.deepEqual(progressText(null), []);
+  assert.equal(duration(30), 'about a minute');
+  assert.equal(duration(7200), 'about 2 h');
+  assert.match(progressText({ ...base, perMinute: 0.3, etaSeconds: 86400 * 5 }, now)[1], /less than one block a minute .* about 5 days/);
+  const end = progressText({ end: { lastBlock: 26_562_204, lastPeriod: 1928 }, readyAt: now + 1800 }, now);
+  assert.match(end[0], /^blocks1's window ended at block 26,562,204, in period 1,928\. .* in about 30 min\.$/);
+  assert.match(progressText({ end: { lastBlock: 1, lastPeriod: 1 }, readyAt: now - 60 }, now)[0], /now due, as soon as lc1/);
+  assert.match(progressText({ ...base, perMinute: 1.2, etaSeconds: 600 }, now)[1], /^At the one block a minute/);
+  assert.match(progressText({ ...base, published: base.target }, now)[0], /has reached the light client's block/);
+});
+
+test('an ended window whose end record is there: when the light client can verify it', async () => {
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ end: { lastBlock: 90, lastPeriod: 3 } }), now: () => 0 });
+  const e = await c.recent(3).catch((x) => x);
+  assert.deepEqual(e.progress, { end: { lastBlock: 90, lastPeriod: 3 }, readyAt: 4 * 8192 * 12 + 2 * 32 * 12 });
+});
+
+test('progress: close checks share one; a miss at the light client\'s block is searched again', async () => {
+  const log = [];
+  let n = 60;
+  let now = 10_000;
+  const t = trust();
+  const c = new Chain({ e2s, src: {}, config, trust: t, readers: readers({ log, published: () => n }), now: () => now });
+  await c.recent(3).catch((e) => e);
+  now += 5;
+  n = 61;
+  const near = await c.recent(3).catch((e) => e);
+  assert.equal(near.progress.published, 60, 'a check 5 s later shares the first');
+  assert.equal(log.filter((x) => x[0] === 'published').length, 1);
+  now += 60;
+  n = 100; // caught up with the light client's block
+  await c.recent(3).catch((e) => e);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 2, 'searched again once the check shows it there');
+  // Still a miss with blocks1 at the target: searched again on every read.
+  now += 30;
+  const at = await c.recent(3).catch((e) => e);
+  assert.equal(at.progress.published, 100);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 3);
+  now += 31;
+  await c.recent(3).catch((e) => e);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 4);
+});
+
+test('a miss of a dataset that is there is kept a minute, not the epoch', async () => {
+  const log = [];
+  let now = 10_000;
+  // blocks1 below the light client's block, but the miss is a record's (no `noEnd`).
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log, plain: 1, published: () => 60 }), now: () => now });
+  const e = await c.recent(3).catch((x) => x);
+  assert.equal(e.name, 'Missing');
+  assert.equal(e.progress, undefined, 'a failed read, not shown as an upload that lags');
+  now += 30;
+  assert.ok(!(await c.recent(3).catch((x) => x)).progress);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 1, 'within the minute: the progress only');
+  now += 31;
+  const again = await c.recent(3).catch((x) => x);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 2, 'searched again after the minute');
+  assert.ok(again.progress && again.progress.published === 60, 'this time the end record is missing: a lag, with its progress');
+});
+
+test('a lag whose progress check fails is held, and searched again once a check shows it there', async () => {
+  const log = [];
+  let now = 10_000;
+  let n = null;
+  const published = () => { if (n === null) throw named('Missing', 'the origin did not come back'); return n; };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log, published }), now: () => now });
+  assert.equal((await c.recent(3).catch((x) => x)).progress, null);
+  now += 61;
+  assert.equal((await c.recent(3).catch((x) => x)).progress, null, 'a failed check: no progress for another target');
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 1, 'held past the minute');
+  n = 100;
+  now += 61;
+  await c.recent(3).catch((x) => x);
+  assert.equal(log.filter((x) => x[0] === 'trust').length, 2);
+});
+
+test('a failed progress check falls back to the last good one for the same target', async () => {
+  let now = 10_000;
+  let n = 60;
+  const published = () => { if (n === null) throw named('Missing', 'gone'); return n; };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ published }), now: () => now });
+  await c.recent(3).catch((x) => x);
+  now += 30;
+  n = 70;
+  assert.equal((await c.recent(3).catch((x) => x)).progress.published, 70);
+  now += 30;
+  n = null;
+  assert.equal((await c.recent(3).catch((x) => x)).progress.published, 70, 'the last good check, not the first');
+});
+
+test('a node change during a held failure\'s progress check reads the new node', async () => {
+  const log = [];
+  let now = 10_000;
+  let open;
+  const pubGate = { on: false, wait: new Promise((r) => (open = r)) };
+  const c = new Chain({ e2s, src: { n: 1 }, config, trust: trust(), readers: readers({ log, published: () => 60, pubGate }), now: () => now });
+  await c.recent(3).catch((x) => x);
+  now += 30;
+  pubGate.on = true;
+  const p = c.recent(3);
+  await new Promise((r) => setTimeout(r, 5));
+  c.setSource({ n: 2 });
+  open();
+  const r = await p;
+  assert.equal(r.headers[0].number, 100, 'read through the new node, which holds the block');
+});
+
+test('reads during a progress check share it', async () => {
+  const log = [];
+  let now = 10_000;
+  let open;
+  const pubGate = { on: false, wait: new Promise((r) => (open = r)) };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log, published: () => 60, pubGate }), now: () => now });
+  await c.recent(3).catch((x) => x);
+  now += 30;
+  pubGate.on = true;
+  const a = c.recent(3).catch((x) => x);
+  const b = c.recent(3).catch((x) => x);
+  await new Promise((r) => setTimeout(r, 5));
+  open();
+  await Promise.all([a, b]);
+  assert.equal(log.filter((x) => x[0] === 'published').length, 2, 'the first check and one shared');
+});
+
+test('the address page: claims at once, each checked against its verified block', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log }) });
+  const a = await c.addressEntries(addr(7), { before: { block: 130, slot: 0 }, limit: 4 });
+  assert.deepEqual(a.entries.map((e) => [e.block, e.state]), [[120, 'above'], [95, 'claim'], [80, 'claim'], [45, 'outside']]);
+  assert.deepEqual([a.more, a.indexFirst, a.blocksFirst, a.trustedNumber], [true, 40, 50, 100]);
+  assert.deepEqual(log.find((x) => x[0] === 'addr1 head'), ['addr1 head', 100]);
+  assert.deepEqual(log.find((x) => x[0] === 'entries'), ['entries', addr(7), { block: 130, slot: 0 }, 4]);
+  const v = await c.verifyEntry(addr(7), a.entries[1]);
+  assert.deepEqual(v, { block: 95, slot: 2, roles: 0x21, verifiedRoles: 1, undecided: 0, txHash: txHash(95, 1), trace: true, noTx: false });
+  assert.deepEqual(log.find((x) => x[0] === 'verify'), ['verify', 95, 95, 2, false], 'a sender\'s row: the verified block, no receipts');
+  assert.equal((await c.verifyEntry(addr(7), a.entries[2])).txHash, null);
+  await c.addressEntries(addr(8));
+  assert.equal(log.filter((x) => x[0] === 'addr1 head').length, 1, 'one addr1 head per epoch');
+  const none = new Chain({ e2s, src: {}, config: { chain: 1, owners: { ...config.owners, addr1: null } }, trust: trust(), readers: readers() });
+  await assert.rejects(none.addressEntries(addr(7)), NoDataset);
+});
+
+test('role names and verdicts', () => {
+  assert.equal(roleNames(0x83), 'from, to, authorization');
+  assert.deepEqual(verdict({ roles: 0x01, verifiedRoles: 0x01, undecided: 0 }), { ok: true, text: 'verified' });
+  assert.deepEqual(verdict({ roles: 0x21, verifiedRoles: 0x01, undecided: 0 }), { ok: true, text: "verified; trace: the importer's claim" });
+  assert.equal(verdict({ roles: 0x03, verifiedRoles: 0x01, undecided: 0 }).ok, false);
+  assert.match(verdict({ roles: 0x03, verifiedRoles: 0x01, undecided: 0 }).text, /does not show it as to/);
+  assert.deepEqual(verdict({ roles: 0x05, verifiedRoles: 0x01, undecided: 0x04 }), { ok: true, text: 'verified as from; log emitter not checked' });
+  // Nothing the block showed: not called verified.
+  assert.deepEqual(verdict({ roles: 0x20, verifiedRoles: 0, undecided: 0 }), { ok: true, text: "trace: the importer's claim" });
+  assert.deepEqual(verdict({ roles: 0x08, verifiedRoles: 0, undecided: 0x08 }), { ok: true, text: 'log topic not checked' });
+  assert.equal(verdict({ roles: 0x08, verifiedRoles: 0, undecided: 0, noTx: true }).ok, false);
+});
+
+test('roles shown by a verified block, until addr1 verifies them itself', () => {
+  const b = { header: header(80), body: body(80), receipts: receipts(80) };
+  b.receipts[0].logs = [{ address: addr(4), topics: [], data: '0x' }];
+  const d = (a, slot, roles) => detectRoles(a, { block: 80, slot, roles }, b);
+  assert.deepEqual(d(addr(1), 1, 0x01), { roles: 1, verifiedRoles: 1, undecided: 0, txHash: txHash(80, 0), trace: false });
+  assert.equal(d(addr(2), 1, 0x02).verifiedRoles, 2);
+  assert.equal(d(addr(9), 2, 0x22).verifiedRoles, 2, 'a creation: the created contract is its to');
+  assert.equal(d(addr(4), 1, 0x04).verifiedRoles, 4, 'a log emitter');
+  assert.deepEqual([d(addr(4), 1, 0x0c).verifiedRoles, d(addr(4), 1, 0x0c).undecided], [4, 8], 'a topic is left undecided');
+  assert.equal(d(addr(0xfee), 0, 0x40).verifiedRoles, 0x40, 'the fee recipient');
+  assert.equal(d(addr(3), 0, 0x40).verifiedRoles, 0x40, 'a withdrawal');
+  assert.equal(d(addr(5), 1, 0x01).verifiedRoles, 0, 'a wrong claim');
+  assert.equal(d(addr(5), 3, 0x01).txHash, null, 'no such transaction');
+  assert.equal(d(addr(5), 3, 0x08).noTx, true, 'a slot past the block\'s transactions is a wrong claim, whatever the roles');
+});
+
+// An ended dataset (blocks 50 to 90) and the live one that continues it (91 on), under
+// two owners (docs/explorer-live.md, *Datasets as segments*).
+function segmentReaders(log) {
+  const OLD = addr(0xb0);
+  const ranges = { [OLD]: [50, 90], [addr(0xb1)]: [91, 100] };
+  class Blocks1 {
+    constructor(e2s, src, { owner }) { this.owner = owner; this.range = ranges[owner]; }
+    async trust() {
+      log.push(['trust', this.owner]);
+      if (this.owner === OLD) throw new Error('the ended segment is not searched for a head');
+      return { trusted: { reader: this, number: 100, hash: hash(100), summaries() {}, drop: () => log.push(['drop', this.owner]) }, behind: false, ended: false };
+    }
+    async _ended(summaries) {
+      log.push(['ended', this.owner, summaries]);
+      return { reader: this, number: 90, hash: hash(90), summaries() {}, drop: () => log.push(['drop', this.owner]) };
+    }
+    async origin() { return { firstBlock: this.range[0] }; }
+    async header(n, trusted) {
+      if (trusted.reader !== this) throw new TypeError('a Trusted made by another Blocks1');
+      if (n < this.range[0] || n > trusted.number) throw named('OutOfWindow', `block ${n}`);
+      log.push(['header', this.owner, n]);
+      return header(n);
+    }
+    async body(h) { return body(h.number); }
+    async receipts(h) { return { receipts: receipts(h.number), file: new Uint8Array(1) }; }
+    async recent(count, trusted) { return Array.from({ length: count }, (_, i) => header(trusted.number - i)); }
+  }
+  class Tx1 {
+    constructor(e2s, src, { owner }) { this.owner = owner; }
+    async head(n) { log.push(['tx1 head', this.owner, n]); return this.owner === addr(0x70) ? { firstBlock: 40, lastBlock: 89 } : { firstBlock: 89, lastBlock: 100 }; }
+    async find(hsh, head, blocks1) {
+      // Every candidate below the live blocks1's first block is `outside` for it.
+      const first = (await blocks1.origin()).firstBlock;
+      for (let n = head.firstBlock; n <= head.lastBlock; n++) {
+        for (let i = 0; i < 2; i++) {
+          if (txHash(n, i) !== hsh) continue;
+          if (n < first) return { unverified: [], outside: [{ block: n, position: i }] };
+          return { header: header(n), body: body(n), tx: body(n).transactions[i], position: i };
+        }
+      }
+      return null;
+    }
+  }
+  class Addr1 {
+    constructor(e2s, src, { owner }) { this.owner = owner; }
+    async head(n) { log.push(['addr1 head', this.owner, n]); return { owner: this.owner }; }
+    async entries(address, head, { before, limit }) {
+      log.push(['entries', this.owner, before?.block ?? null, limit]);
+      const all = this.owner === addr(0xa0) ? [{ block: 80, slot: 1, roles: 1 }, { block: 60, slot: 0, roles: 0x40 }, { block: 45, slot: 1, roles: 1 }] : [{ block: 99, slot: 1, roles: 1 }, { block: 95, slot: 2, roles: 2 }];
+      const left = all.filter((e) => !before || e.block < before.block);
+      return { entries: left.slice(0, limit), more: left.length > limit, firstBlock: this.owner === addr(0xa0) ? 40 : 89 };
+    }
+  }
+  return { Blocks1, Tx1, Addr1, checkSummaries: async () => ({ blockSummaryRoots: ['roots'] }) };
+}
+
+const segConfig = {
+  chain: 1,
+  owners: { blocks1: addr(0xb1), tx1: addr(0x71), addr1: addr(0xa1), lc1: addr(0x1c) },
+  segments: {
+    blocks1: [{ owner: addr(0xb0), first: 50, last: 90 }, { owner: addr(0xb1), first: 91, last: null }],
+    tx1: [{ owner: addr(0x70), first: 40, last: 88 }, { owner: addr(0x71), first: 89, last: null }],
+    addr1: [{ owner: addr(0xa0), first: 40, last: 88 }, { owner: addr(0xa1), first: 89, last: null }],
+  },
+};
+
+test('segments: the newest blocks from the live dataset, an older block from the ended one', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: segmentReaders(log) });
+  const home = await c.recent(3);
+  assert.equal(home.headers[0].number, 100);
+  assert.equal(home.ended, false);
+  const old = await c.block(60);
+  assert.equal(old.header.number, 60);
+  assert.equal(old.firstBlock, 50, 'the explorer starts at the oldest segment');
+  assert.equal(old.newest, 100);
+  assert.deepEqual(log.filter((x) => x[0] === 'header').map((x) => x.slice(1)), [[addr(0xb0), 60]]);
+  await c.block(70);
+  assert.equal(log.filter((x) => x[0] === 'ended').length, 1, 'the ended head is found once');
+  assert.equal((await c.block(95)).header.number, 95);
+  assert.deepEqual(log.filter((x) => x[0] === 'header').at(-1), ['header', addr(0xb1), 95]);
+  assert.equal((await c.block(40).catch((e) => e)).name, 'OutOfWindow', 'below the oldest segment');
+  c.setSource({});
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(log.some((x) => x[0] === 'drop' && x[1] === addr(0xb0)), 'the ended head dropped with its reader');
+});
+
+test('segments: a transaction in the live tx1, then one only the old tx1 and blocks1 hold', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: segmentReaders(log) });
+  const live = await c.tx(txHash(95, 1));
+  assert.equal(live.header.number, 95);
+  assert.equal(log.filter((x) => x[0] === 'tx1 head').length, 1, 'the old tx1 not read for a hash the live one has');
+  // In the live tx1 (from 89) but in the old blocks1 (to 90): verified through the old one.
+  assert.equal((await c.tx(txHash(89, 0))).header.number, 89);
+  const old = await c.tx(txHash(60, 1));
+  assert.equal(old.tx.hash, txHash(60, 1));
+  assert.equal(old.header.number, 60);
+  assert.deepEqual(log.find((x) => x[0] === 'tx1 head' && x[1] === addr(0x70)), ['tx1 head', addr(0x70), 88], 'the old index read at its last block');
+  const none = await c.tx(hash(0x5eed));
+  assert.equal(none.missing, true);
+  assert.deepEqual(none.window, { firstBlock: 40, lastBlock: 100 });
+  assert.deepEqual((await c.tx(txHash(45, 0))).outside, [{ block: 45, position: 0 }], 'below blocks1\'s first block');
+});
+
+test('segments: an address\'s history runs from the live index into the old one', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config: segConfig, trust: trust(), readers: segmentReaders(log) });
+  const a = await c.addressEntries(addr(7), { limit: 3 });
+  assert.deepEqual(a.entries.map((e) => [e.block, e.state]), [[99, 'claim'], [95, 'claim'], [80, 'claim']]);
+  assert.equal(a.more, true);
+  assert.equal(a.indexFirst, 40);
+  assert.equal(a.blocksFirst, 50);
+  const b = await c.addressEntries(addr(7), { before: { block: 80, slot: 1 }, limit: 3 });
+  assert.deepEqual(b.entries.map((e) => [e.block, e.state]), [[60, 'claim'], [45, 'outside']]);
+  assert.equal(b.more, false);
+  assert.ok(!log.some((x) => x[0] === 'entries' && x[1] === addr(0xa1) && x[2] === 80), 'the live index not read for a page below it');
+  const v = await c.verifyEntry(addr(7), { block: 60, slot: 0, roles: 0x40 });
+  assert.equal(v.block, 60);
+});
+
+test('head blocks: the optimistic head, walked down to the newest finalized block', async () => {
+  const log = [];
+  const r = readers({ log });
+  r.Blocks1.prototype.tips = async function (top, count, stopAt) {
+    log.push(['tips', this.opts.owner, top.blockNumber, count, stopAt.number, stopAt.hash]);
+    return { headers: [header(103), header(102), header(101)], reaches: true };
+  };
+  let client = null;
+  r.head = async (e2s, src, c, { owner }) => {
+    client = c;
+    log.push(['head', owner]);
+    return { signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 };
+  };
+  const t = trust();
+  t.synced.client = { name: 'synced client' };
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r });
+  const out = await c.headBlocks(5);
+  assert.deepEqual(out.top, { slot: 900, attestedSlot: 899, blockNumber: 103, participants: 470 });
+  assert.deepEqual(out.headers.map((x) => x.number), [103, 102, 101]);
+  assert.equal(out.reaches, true);
+  assert.equal(out.finalized, 100);
+  assert.equal(client, t.synced.client, 'checked by the synced light client');
+  assert.deepEqual(log.find((x) => x[0] === 'tips'), ['tips', addr(0xee), 103, 5, 100, hash(100)], 'down to the finalized block shown');
+  r.head = async () => null;
+  assert.deepEqual(await c.headBlocks(5), { top: null, headers: [], reaches: false, finalized: 100 });
+  assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).headBlocks(), null, 'no head publisher named');
+});
+
+test('head blocks: shown while blocks1 lags the light client, with no finalized block to stop at', async () => {
+  const log = [];
+  const r = readers({ log, published: () => 60 });
+  r.Blocks1.prototype.tips = async function (top, count, stopAt) {
+    log.push(['tips', top.blockNumber, count, stopAt]);
+    return { headers: [header(103), header(102)], reaches: false };
+  };
+  r.head = async () => ({ signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 });
+  const t = trust();
+  t.synced.client = { name: 'synced client' };
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r, now: () => 10_000 });
+  const out = await c.headBlocks(5);
+  assert.deepEqual(out.headers.map((x) => x.number), [103, 102]);
+  assert.equal(out.finalized, null, 'no finalized blocks1 block');
+  assert.equal(out.reaches, false);
+  assert.deepEqual(log.find((x) => x[0] === 'tips'), ['tips', 103, 5, null], 'walked without a block to stop at');
+  // Refreshed while the lag is held: no upload check of its own.
+  const checks = log.filter((x) => x[0] === 'published').length;
+  await c.headBlocks(5);
+  assert.equal(log.filter((x) => x[0] === 'published').length, checks, 'the head refresh makes no upload check');
+  // Its rows have pages: from the head, marked not final.
+  const b = await c.block(102);
+  assert.equal(b.header.number, 102);
+  assert.equal(b.unfinal.blockNumber, 103);
+  // A block blocks1 has published: the lag is the reason, not the head.
+  await assert.rejects(c.block(55), /holds no block the light client can verify yet/);
+  // A transaction of a head row, from its link (block and position).
+  const tx = await c.tx(txHash(102, 1), { block: 102, index: 1 });
+  assert.equal(tx.tx.hash, txHash(102, 1));
+  assert.equal(tx.unfinal.blockNumber, 103);
+  // A failure that is not blocks1's lag is still one.
+  const r2 = readers({ plain: 1, published: () => 60 });
+  r2.head = r.head;
+  r2.Blocks1.prototype.tips = r.Blocks1.prototype.tips;
+  const c2 = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r2, now: () => 10_000 });
+  await assert.rejects(c2.headBlocks(5), /did not return period:3/);
+});
+
+test('blocks1 lag: an upload check that failed is no lag, and keeps the end record\'s message', async () => {
+  const r = readers({ published: () => { throw new Error('the node did not answer'); } });
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: r, now: () => 10_000 });
+  const e = await c.recent(3).catch((x) => x);
+  assert.equal(e.name, 'Missing');
+  assert.equal(e.lags, false);
+  assert.match(e.message, /end is not there/);
+});
+
+test('blocks1 lag: a later upload check that fails in the same epoch keeps the lag, and the head shown', async () => {
+  let now = 10_000;
+  let n = 60;
+  const published = () => { if (n === null) throw named('Missing', 'gone'); return n; };
+  const r = readers({ published });
+  r.Blocks1.prototype.tips = async () => ({ headers: [header(103)], reaches: false });
+  r.head = async () => ({ signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 });
+  const t = trust();
+  t.synced.client = { name: 'synced client' };
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r, now: () => now });
+  assert.equal((await c.recent(3).catch((x) => x)).lags, true);
+  now += 61;
+  n = null;
+  const e = await c.recent(3).catch((x) => x);
+  assert.equal(e.lags, true, 'the earlier verdict, not "no lag"');
+  assert.match(e.message, /holds no block the light client can verify yet/);
+  assert.equal((await c.headBlocks(5)).finalized, null, 'the head still shown');
+});
+
+test('head blocks: a block above the finalized one has a page from the head, marked not final', async () => {
+  const log = [];
+  const r = readers({ log });
+  let top = { signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 };
+  r.Blocks1.prototype.tips = async function (t, count) {
+    log.push(['tips', t.blockNumber, count]);
+    return { headers: [103, 102, 101].slice(0, count).map((n) => ({ ...header(n), by: 'tip' })), reaches: true };
+  };
+  r.head = async () => top;
+  const t = trust();
+  t.synced.client = {};
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r });
+  const fin = await c.block(99);
+  assert.equal(fin.unfinal, null);
+  const b = await c.block(102);
+  assert.equal(b.header.number, 102);
+  assert.equal(b.unfinal.participants, 470);
+  assert.equal(b.newest, 103);
+  assert.deepEqual(log.filter((x) => x[0] === 'tips').at(-1), ['tips', 103, 2], 'walked from the head down to it');
+  await c.block(101);
+  assert.equal(log.filter((x) => x[0] === 'tips').length, 2, 'a walk that does not hold it is read again');
+  await c.block(102);
+  assert.equal(log.filter((x) => x[0] === 'tips').length, 2, 'the last walk holds it');
+  // A finalized block page names the head as its newest while the walk is recent.
+  assert.equal((await c.block(99)).newest, 103);
+  // Far below the head: blocks1 shows it once it is there, the walk is not made.
+  top = { ...top, blockNumber: 100 + 300 };
+  c.tipWalk = null;
+  const far = await c.block(102).catch((e) => e);
+  assert.equal(far.name, 'BelowHead');
+  assert.match(far.message, /more than 256 blocks below the head/);
+  // No head within reach (the publisher stalled): the finalized pages only.
+  top = null;
+  c.tipWalk = null;
+  assert.equal((await c.block(102).catch((e) => e)).name, 'OutOfWindow');
+  assert.equal((await c.block(99)).header.number, 99);
+});
+
+test('balance: the account at state1\'s block, against that block\'s verified header', async () => {
+  const log = [];
+  const r = readers({ log });
+  r.State1 = class {
+    constructor(e2s, src, { owner, nibble }) { log.push(['state1', owner, nibble]); }
+    close() { this.closed = true; }
+    async base() { return { block: 90, blockHash: hash(90), cut: 'test' }; }
+    covers(a) { return a !== addr(0xf); }
+    async account(a, header) {
+      log.push(['account', a, header.number, header.stateRoot]);
+      await null;
+      if (this.closed) throw new Error('reader closed');
+      if (a === addr(0xe)) return { block: 90, blockHash: hash(90), account: null };
+      return { block: 90, blockHash: hash(90), account: { nonce: 3n, balance: 10n ** 18n, storageRoot: hash(0), codeHash: hash(7) } };
+    }
+  };
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: 4 }] }, trust: trust(), readers: r });
+  const b = await c.balance(addr(7));
+  assert.deepEqual(b, { block: 90, blockHash: hash(90), head: false, account: { nonce: 3n, balance: 10n ** 18n, contract: true }, owner: addr(0x51) });
+  assert.deepEqual(log.find((x) => x[0] === 'state1'), ['state1', addr(0x51), 4]);
+  assert.deepEqual(log.find((x) => x[0] === 'header'), ['header', 90], 'S\'s header, read through blocks1');
+  assert.equal((await c.balance(addr(0xe))).account, null, 'proved absent');
+  assert.deepEqual(await c.balance(addr(0xf)), { block: 90, blockHash: hash(90), outside: true, owner: addr(0x51) });
+  assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).balance(addr(7)), null, 'no state1 named');
+  // A new source during the read: read again once, with the new reader.
+  const before = log.filter((x) => x[0] === 'state1').length;
+  const swap = c.balance(addr(7));
+  c.setSource({ n: 2 });
+  assert.equal(log.filter((x) => x[0] === 'state1').length, before + 1, 'a new reader');
+  assert.equal((await swap).account.nonce, 3n);
+  assert.equal(log.filter((x) => x[0] === 'account').length, 2 + 2, 'the old read and one more');
+  // A light client replaced during the read: handed on, never answered null.
+  const late = c.balance(addr(7));
+  c.dispose();
+  assert.equal((await late.catch((e) => e)).name, 'Replaced');
+});
+
+test('token balances: one EVM world at the base\'s block, its module loaded once', async () => {
+  const log = [];
+  const r = readers({ log });
+  r.State1 = class {
+    close() {}
+    async base() { return { block: 90, blockHash: hash(90), cut: 'flat' }; }
+  };
+  let loads = 0;
+  const worlds = [];
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  // As the worker's: one module, loaded once.
+  let module = null;
+  r.loadEvm = async () => {
+    if (module?.e2s?.trapped) module = null;
+    return (module ??= makeModule());
+  };
+  const makeModule = () => {
+    loads++;
+    return {
+      world(header, chainId) {
+        const w = {
+          header, chainId, closed: false, calls: [],
+          async call(to, data) {
+            w.calls.push([to, data]);
+            if (data.endsWith(addr(9).slice(2))) await gate;
+            // balanceOf 7, decimals 6, a string symbol.
+            if (data.startsWith('0x70a08231')) return { status: 'done', output: '0x' + '7'.padStart(64, '0') };
+            if (data === '0x313ce567') return { status: 'done', output: '0x' + '6'.padStart(64, '0') };
+            return { status: 'done', output: '0x' + '20'.padStart(64, '0') + '3'.padStart(64, '0') + Buffer.from('TOK').toString('hex').padEnd(64, '0') };
+          },
+          close() { w.closed = true; },
+        };
+        worlds.push(w);
+        return w;
+      },
+    };
+  };
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: trust(), readers: r });
+  const token = addr(0x14);
+  const got = await c.tokenBalances(addr(7), [{ address: token }]);
+  assert.deepEqual(got, { block: 90, blockHash: hash(90), owner: addr(0x51), tokens: [{ address: token, symbol: 'TOK', listed: false, decimals: 6, balance: 7n, notes: [] }] });
+  // Only a part of the base in the release: no call can run.
+  assert.deepEqual(await new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: 0 }] }, trust: trust(), readers: r }).tokenBalances(addr(7), [{ address: token }]), { noWholeBase: true });
+  assert.equal(worlds[0].header.number, 90, 'the base\'s verified header');
+  await c.tokenBalances(addr(8), [{ address: token }]);
+  assert.equal(loads, 1);
+  assert.equal(worlds.length, 1, 'the same world for the same base');
+  // A module that trapped: the next read gets a new module (the worker's loadEvm loads it
+  // again) and a new world; the trapped world is not closed (the module refuses all calls).
+  const first = worlds[0];
+  first.closed = false;
+  module.e2s = { trapped: 'unreachable' };
+  await c.tokenBalances(addr(8), [{ address: token }]);
+  assert.equal(loads, 2);
+  assert.equal(worlds.length, 2);
+  assert.equal(first.closed, false, 'a world of a trapped module is not closed');
+  worlds.shift();
+  // A dispose during a read closes the world only once the read is over, and the read is
+  // handed on as Replaced.
+  const during = c.tokenBalances(addr(9), [{ address: token }]);
+  during.catch(() => {});
+  for (let i = 0; !worlds[0].calls.some(([, d]) => d.endsWith(addr(9).slice(2))); i++) {
+    assert.ok(i < 1000, 'the read reached its call');
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  c.dispose();
+  assert.equal(worlds[0].closed, false, 'not while a read runs in it');
+  open();
+  assert.equal((await during.catch((e) => e)).name, 'Replaced');
+  assert.equal(worlds[0].closed, true);
+  // A build without the EVM: NoEvm for the page to name.
+  const noEvm = readers({ log });
+  noEvm.State1 = r.State1;
+  noEvm.loadEvm = async () => { throw Object.assign(new Error('this build has no EVM: no evm.mjs'), { name: 'NoEvm' }); };
+  const ne = await new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: trust(), readers: noEvm }).tokenBalances(addr(7), [{ address: token }]).catch((e) => e);
+  assert.equal(ne.name, 'NoEvm');
+  // No state1, or no EVM in the build: no token balances.
+  assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).tokenBalances(addr(7), []), null);
+  const bare = readers({ log });
+  bare.State1 = r.State1;
+  assert.equal(await new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: trust(), readers: bare }).tokenBalances(addr(7), []), null);
+});
+
+test('balance: at the newest block with a stored version, finalized or from the head; else at the base', async () => {
+  const log = [];
+  const r = readers({ log });
+  let ready = { slot: 897, block: 102, blockHash: hash(102), stateRoot: hash(0) };
+  r.State1 = class {
+    close() {}
+    async base() { return { block: 90, blockHash: hash(90), cut: 'test' }; }
+    covers() { return true; }
+    async ready(slot) { log.push(['ready', slot]); return ready; }
+    async accountAt(a, header) {
+      log.push(['accountAt', a, header.number, header.by]);
+      if (header.number === 101) throw Object.assign(new Error('no version'), { name: 'Missing' });
+      return { block: header.number, blockHash: hash(header.number), account: { nonce: 4n, balance: 5n, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH } };
+    }
+    async account(a, header) {
+      log.push(['account', a, header.number]);
+      return { block: 90, blockHash: hash(90), account: { nonce: 3n, balance: 1n, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH } };
+    }
+  };
+  r.Blocks1.prototype.tips = async function (t, count) {
+    log.push(['tips', t.blockNumber, count]);
+    return { headers: [103, 102, 101].slice(0, count).map((n) => ({ ...header(n), by: 'tip' })), reaches: true };
+  };
+  r.head = async () => ({ signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 });
+  const t = trust();
+  t.synced.client = {};
+  let clock = 1000;
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: t, readers: r, now: () => clock });
+  // Above the finalized block (100): its header from the head, walked down by parent hash.
+  assert.deepEqual(await c.balance(addr(7)), { block: 102, blockHash: hash(102), head: true, account: { nonce: 4n, balance: 5n, contract: false }, owner: addr(0x51) });
+  assert.deepEqual(log.find((x) => x[0] === 'ready'), ['ready', 900], 'from the head\'s slot');
+  assert.deepEqual(log.find((x) => x[0] === 'accountAt'), ['accountAt', addr(7), 102, 'tip']);
+  // At or below the finalized block: its header from blocks1.
+  ready = { ...ready, block: 99, blockHash: hash(99) };
+  assert.deepEqual(await c.balance(addr(7)), { block: 99, blockHash: hash(99), head: false, account: { nonce: 4n, balance: 5n, contract: false }, owner: addr(0x51) });
+  assert.notEqual(log.filter((x) => x[0] === 'accountAt').at(-1)[3], 'tip', 'blocks1\'s header, not a tip');
+  // A version not there, or no ready record: the base.
+  ready = { ...ready, block: 101, blockHash: hash(101) };
+  assert.equal((await c.balance(addr(7))).block, 90);
+  ready = null;
+  assert.equal((await c.balance(addr(7))).block, 90);
+  // No ready record: not asked again for a minute.
+  const asked = log.filter((x) => x[0] === 'ready').length;
+  assert.equal((await c.balance(addr(7))).block, 90);
+  assert.equal(log.filter((x) => x[0] === 'ready').length, asked, 'no ready read within the minute');
+  clock += 61;
+  // A ready record above the head (the head publisher behind): the head's block.
+  ready = { slot: 897, block: 110, blockHash: hash(110), stateRoot: hash(0) };
+  assert.equal((await c.balance(addr(7))).block, 103);
+  // A head walk that fails, or a ready record that does not decode: the base, as without
+  // a follower.
+  ready = { slot: 897, block: 102, blockHash: hash(102), stateRoot: hash(0) };
+  const tips = r.Blocks1.prototype.tips;
+  r.Blocks1.prototype.tips = async () => { throw Object.assign(new Error('a tip that does not verify'), { name: 'VerifyError' }); };
+  assert.equal((await c.balance(addr(7))).block, 90);
+  r.Blocks1.prototype.tips = tips;
+  r.State1.prototype.ready = async () => { throw new Error('not a ready record'); };
+  assert.equal((await c.balance(addr(7))).block, 90);
+  // A part of a base never has versions: no ready record is read.
+  let partRead = false;
+  r.State1.prototype.ready = async () => { partRead = true; return null; };
+  const part = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee), state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: 0 }] }, trust: t, readers: r });
+  assert.equal((await part.balance(addr(7))).block, 90);
+  assert.equal(partRead, false);
+});
+
+test('balance: a list of bases, the first the node has that holds the address', async () => {
+  const log = [];
+  const r = readers({ log });
+  // The whole base 0x52 is on the node when `whole` says so; the part 0x51 (nibble 0)
+  // holds the addresses below 0x8.
+  let whole = 'there';
+  let missingAccount = false;
+  let badAccount = false;
+  let clock = 1000;
+  r.State1 = class {
+    constructor(e2s, src, { owner, nibble }) {
+      this.src = src;
+      this.owner = owner;
+      this.nibble = nibble;
+      log.push(['state1', owner, nibble]);
+    }
+    close() {}
+    async origin() {
+      log.push(['origin', this.owner]);
+      if (this.owner === addr(0x52) && (whole !== 'there' || this.src?.node === 'without')) throw Object.assign(new Error('not there'), { name: whole === 'there' ? 'Missing' : whole });
+      return { block: 90, blockHash: hash(90) };
+    }
+    async base() { return { block: 90, blockHash: hash(90), cut: 'test' }; }
+    covers(a) { return this.nibble === null || Number(BigInt(a)) < 8; }
+    async account(a) {
+      log.push(['account', this.owner, a]);
+      if (this.owner === addr(0x52) && missingAccount) throw Object.assign(new Error('not there'), { name: 'Missing' });
+      if (this.owner === addr(0x52) && badAccount) throw Object.assign(new Error('a wrong record'), { name: 'VerifyError' });
+      return { block: 90, blockHash: hash(90), account: { nonce: 1n, balance: 2n, storageRoot: hash(0), codeHash: EMPTY_CODE_HASH } };
+    }
+  };
+  const sources = [{ owner: addr(0x52), nibble: null }, { owner: addr(0x51), nibble: 0 }];
+  const cfg = { ...config, owners: { ...config.owners, state1: addr(0x52) }, state1Sources: sources };
+  const origins = () => log.filter((x) => x[0] === 'origin' && x[1] === addr(0x52)).length;
+  // The node has the whole base: every address is read from it.
+  let c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => clock });
+  assert.equal(origins(), 1, 'asked at once');
+  // While that probe is under way, an address a later base holds is read from that base,
+  // not held up; one only the whole base holds waits for it.
+  const early = [c.balance(addr(7)), c.balance(addr(0xf))];
+  assert.equal((await early[0]).owner, addr(0x51), 'not held up by the probe');
+  assert.equal((await early[1]).owner, addr(0x52), 'waits for it');
+  // Passed over, and the later base fails: the passed-over base answers.
+  const failing = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => clock });
+  const partAccount = r.State1.prototype.account;
+  r.State1.prototype.account = async function (a) {
+    if (this.owner === addr(0x51)) throw Object.assign(new Error('a node error'), { name: 'NodeError' });
+    return partAccount.call(this, a);
+  };
+  try {
+    assert.equal((await failing.balance(addr(7))).owner, addr(0x52));
+  } finally {
+    r.State1.prototype.account = partAccount;
+  }
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal((await c.balance(addr(7))).owner, addr(0x52));
+  assert.equal((await c.balance(addr(0xf))).owner, addr(0x52));
+  // A node without it (mainnet Swarm): the part, for an address it holds; outside for the
+  // rest. The miss is asked once, at the start.
+  whole = 'Missing';
+  log.length = 0;
+  c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => clock });
+  const b = await c.balance(addr(7));
+  assert.deepEqual([b.owner, b.account.balance], [addr(0x51), 2n]);
+  assert.deepEqual(await c.balance(addr(0xf)), { block: 90, blockHash: hash(90), outside: true, owner: addr(0x51) });
+  await c.balance(addr(3));
+  assert.equal(origins(), 1, 'a base not there is remembered');
+  assert.equal(log.filter((x) => x[0] === 'account' && x[1] === addr(0x52)).length, 0);
+  // Asked again after 10 minutes (a node that was still connecting), in the background: the
+  // page that asks goes on without it, the next one reads it.
+  clock += 601;
+  whole = 'there';
+  assert.equal((await c.balance(addr(3))).owner, addr(0x51));
+  assert.equal(origins(), 2, 'asked again');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal((await c.balance(addr(3))).owner, addr(0x52));
+  // A probe that failed otherwise (a timeout, a gateway's 502): the base is left out for a
+  // minute, then asked again in the background.
+  whole = 'Error';
+  log.length = 0;
+  c = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => clock });
+  assert.equal((await c.balance(addr(7))).owner, addr(0x51));
+  assert.match((await c.balance(addr(0xf)).catch((e) => e)).message, /did not answer whether it has state1 base/, 'not known: never "outside"');
+  // Failing so again: not there, its addresses outside.
+  clock += 61;
+  await c.balance(addr(7));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal((await c.balance(addr(0xf))).outside, true, 'a node that keeps failing so');
+  whole = 'there';
+  assert.equal((await c.balance(addr(7))).owner, addr(0x51), 'not asked within the minute');
+  clock += 61;
+  assert.equal((await c.balance(addr(7))).owner, addr(0x51));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal((await c.balance(addr(7))).owner, addr(0x52), 'asked again');
+  // Its origin there, a record of it not (an upload under way): the next base answers for
+  // an address it holds, and the error stands for one it does not.
+  missingAccount = true;
+  assert.equal((await c.balance(addr(7))).owner, addr(0x51));
+  assert.equal((await c.balance(addr(0xf)).catch((e) => e)).name, 'Missing');
+  missingAccount = false;
+  assert.equal((await c.balance(addr(7))).owner, addr(0x52), 'the base is read again');
+  // A record that does not verify: handed on for an address the next base holds, thrown for
+  // one only this base holds.
+  badAccount = true;
+  assert.equal((await c.balance(addr(7))).owner, addr(0x51));
+  assert.equal((await c.balance(addr(0xf)).catch((e) => e)).name, 'VerifyError');
+  badAccount = false;
+  // The node is asked past the cache (`uncached`): a cache that holds the whole base's
+  // origin from another node does not answer for this one.
+  const behind = new Chain({ e2s, src: { node: 'with', uncached: { node: 'without' } }, config: cfg, trust: trust(), readers: r, now: () => clock });
+  assert.equal((await behind.balance(addr(7))).owner, addr(0x51));
+  assert.equal(await behind.wholeBase(), null);
+  // A source replaced during the read: read again with the new bases, at most three times.
+  let swaps = 0;
+  const swapping = new Chain({ e2s, src: {}, config: cfg, trust: trust(), readers: r, now: () => clock });
+  await swapping.wholeBase();
+  const account0 = r.State1.prototype.account;
+  r.State1.prototype.account = async function (a) {
+    if (swaps-- > 0) swapping.setSource({});
+    return account0.call(this, a);
+  };
+  try {
+    swaps = 1;
+    assert.equal((await swapping.balance(addr(0xf))).account.balance, 2n, 'read again once');
+    swaps = 5;
+    assert.equal((await swapping.balance(addr(0xf)).catch((e) => e)).name, 'Swapped', 'no answer of an old source after three reads');
+    missingAccount = true;
+    swaps = 5;
+    assert.equal((await swapping.balance(addr(0xf)).catch((e) => e)).name, 'Swapped', 'no error of an old source either');
+    missingAccount = false;
+  } finally {
+    r.State1.prototype.account = account0;
+  }
+  // wholeBase: the first whole base the node has.
+  assert.equal((await c.wholeBase()).owner, addr(0x52));
+  // A new source asks again, at once.
+  const asked = origins();
+  c.setSource({ n: 2 });
+  assert.equal(origins(), asked + 1);
+});
+
+test('an address row reads its block\'s receipts only when its roles need them', async () => {
+  const log = [];
+  const r = readers({ log });
+  delete r.Addr1.prototype.verify; // detectRoles: the roles a block's fields show
+  const receipts0 = r.Blocks1.prototype.receipts;
+  r.Blocks1.prototype.receipts = async function (h, b) {
+    log.push(['receipts', h.number]);
+    return receipts0.call(this, h, b);
+  };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: r });
+  const got = (n) => log.filter((x) => x[0] === 'receipts' && x[1] === n).length;
+  // A sender's row: the body shows it.
+  const v = await c.verifyEntry(addr(1), { block: 70, slot: 1, roles: 0x01 });
+  assert.equal(v.verifiedRoles, 0x01);
+  assert.equal(v.txHash, txHash(70, 0));
+  assert.equal(got(70), 0);
+  // A block's fee recipient: the header shows it.
+  assert.equal((await c.verifyEntry(addr(0xfee), { block: 71, slot: 0, roles: 0x40 })).verifiedRoles, 0x40);
+  assert.equal(got(71), 0);
+  // The created contract (`TO` of a creation) is in the receipt; so are the logs.
+  assert.equal((await c.verifyEntry(addr(9), { block: 70, slot: 2, roles: 0x02 })).verifiedRoles, 0x02);
+  assert.equal(got(70), 1);
+  await c.verifyEntry(addr(2), { block: 72, slot: 1, roles: 0x04 });
+  assert.equal(got(72), 1);
+  // The block page needs them; read once for a block that has them.
+  await c.block(70);
+  await c.block(71);
+  assert.equal(got(70), 1);
+  assert.equal(got(71), 1);
+  assert.equal((await c.block(71)).transactions[0].status, true);
+  assert.equal(needsReceipts({ slot: 3, roles: 0x04 }, body(1)), false, 'no such transaction: nothing to read');
+});
+
+test('with addr1\'s verify: receipts only for EMITTER or TOPIC, or when it could not decide', async () => {
+  const log = [];
+  const r = readers({ log });
+  const receipts0 = r.Blocks1.prototype.receipts;
+  r.Blocks1.prototype.receipts = async function (h, b) {
+    log.push(['receipts', h.number]);
+    return receipts0.call(this, h, b);
+  };
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: r });
+  const got = (n) => log.filter((x) => x[0] === 'receipts' && x[1] === n).length;
+  assert.equal((await c.verifyEntry(addr(1), { block: 70, slot: 1, roles: 0x01 })).verifiedRoles, 0x01);
+  assert.equal(got(70), 0, 'a sender\'s row reads no receipts');
+  await c.verifyEntry(addr(1), { block: 71, slot: 1, roles: 0x04 });
+  assert.equal(got(71), 1, 'EMITTER: given at once');
+  assert.equal(log.filter((x) => x[0] === 'verify' && x[1] === 71).length, 1, 'in one call');
+  await c.verifyEntry(addr(9), { block: 73, slot: 2, roles: 0x02 });
+  assert.equal(got(73), 1, 'TO of a creation: given at once');
+  const v = await c.verifyEntry(addr(1), { block: 72, slot: 1, roles: 0x11 });
+  assert.equal(got(72), 1, 'WORD undecided without them: asked again with them');
+  assert.equal(v.undecided, 0);
+  assert.equal(log.filter((x) => x[0] === 'verify' && x[1] === 72).length, 2);
+});
+
+test('rows of one block share its read', async () => {
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log }) });
+  const [a, b] = await Promise.all([c.block(95), c.block(95), c.block(95)]);
+  assert.equal(a.header.number, 95);
+  assert.equal(b.header.number, 95);
+  assert.equal(log.filter((x) => x[0] === 'header' && x[1] === 95).length, 1, 'one read');
+});
+
+test('head blocks: a light client replaced during the read is asked once more', async () => {
+  const r = readers({});
+  const top = { signatureSlot: 900, attestedSlot: 899, blockNumber: 103, blockHash: hash(103), participants: 470 };
+  r.Blocks1.prototype.tips = async () => ({ headers: [header(103)], reaches: true });
+  const t = trust();
+  const first = {};
+  const second = {};
+  t.synced.client = first;
+  const asked = [];
+  r.head = async (e2s, src, client) => {
+    asked.push(client);
+    if (client === first) {
+      t.synced.client = second; // dropped under the read: its checks fail, no head
+      return null;
+    }
+    return top;
+  };
+  const c = new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, head: addr(0xee) } }, trust: t, readers: r });
+  const out = await c.headBlocks(1);
+  assert.equal(out.top.blockNumber, 103);
+  assert.deepEqual(asked, [first, second]);
+});
+
+test('tip headers are kept by hash between walks', async () => {
+  const asked = [];
+  const reader = {
+    async tip(h) {
+      asked.push(h);
+      return { hash: h, number: 1 };
+    },
+    async tips(top, count) {
+      const out = [];
+      for (let i = 0; i < count; i++) out.push(await this.tip(`0x${(top + i).toString(16)}`));
+      return out;
+    },
+  };
+  keepTips(reader, 3);
+  await reader.tips(1, 2);
+  await reader.tips(1, 3);
+  assert.deepEqual(asked, ['0x1', '0x2', '0x3'], 'a refresh reads the new ones only');
+  await reader.tips(5, 1);
+  await reader.tips(1, 1);
+  assert.deepEqual(asked.slice(3), ['0x5', '0x1'], 'the oldest dropped past the bound');
+});
+
+test('a user checkpoint: which failures are its own', () => {
+  const err = (name, message) => Object.assign(new Error(message), { name });
+  const root = `0x${'ab'.repeat(32)}`;
+  // The module's and lc1.mjs's messages (crates/verify/src/lc1/verify.rs, crates/wasm/js/lc1.mjs).
+  assert.ok(anchorBroken(err('VerifyError', `the bootstrap is for block ${root}, not 0x${'11'.repeat(32)}`)));
+  assert.ok(anchorBroken(err('VerifyError', `the bootstrap of ${root} does not verify: InvalidBranch`)));
+  assert.ok(anchorBroken(err('Error', 'the bootstrap of period 1928 is for a block in period 1929')));
+  assert.ok(anchorBroken(err('Stale', 'the anchor of period 1900 is older than 13 periods')));
+  // The node's moment: neither removed nor refused.
+  assert.ok(!anchorBroken(err('VerifyError', 'the file of lc1 bootstrap:1929 is not the file 0x12')));
+  assert.ok(!anchorRefused(err('Missing', 'the root chunk of the file of lc1 bootstrap:1929 (0x12) is not there')));
+  // Not there at all: not kept, never removed.
+  assert.ok(anchorRefused(err('Missing', 'lc1 bootstrap:1928 is not there')));
+  assert.ok(!anchorBroken(err('Missing', 'lc1 bootstrap:1928 is not there')));
+});

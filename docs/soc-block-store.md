@@ -85,7 +85,7 @@ cargo run -- --bee http://localhost:1633 get 3 --owner <owner> --anchor <anchor>
 cargo run -- --bee http://localhost:1633 verify-epoch 0 --owner <owner> --anchor <anchor>
 
 # The same on the nuc: Erigon, and the patched bee-factory ports (the default ones belong to
-# the DAppNode Bee there)
+# the standalone mainnet Bee, `bee-mainnet`, there)
 cargo run -- --rpc http://127.0.0.1:8645 --bee http://localhost:1735 import --key <hex key> \
   --epoch-size 64 --epochs 4
 cargo run -- --bee http://localhost:1733 get 3 --owner <owner> --anchor <anchor>

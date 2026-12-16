@@ -266,8 +266,9 @@ ethswarm --bee <bee> addr-upload ~/addr1-<name>/export --batch <permanent batch>
 - **Origin check:** the upload checks the index's origin first, and refuses an export whose
   key already published another index.
 - **Mainnet Swarm** takes the same command, with `--bee` pointed at a Bee node on Swarm
-  mainnet: Gnosis Chain, a funded wallet, and batches the owner bought. No such node is set up
-  yet; see [sepolia-notes.md](sepolia-notes.md) for running one. A month is about 1.7 GB of
+  mainnet: Gnosis Chain, a funded wallet, and batches the owner bought. Since 2026-12-06 the nuc's
+  `bee-mainnet` is one, funded, and publishes the explorer (step 10); see
+  [sepolia-notes.md](sepolia-notes.md) for running another. A month is about 1.7 GB of
   export and half an hour of upload on bee-factory (2.3 GB once it has followed the tip for
   two more days). Following grows it in steps, not at a rate: the log keeps every merged
   copy, and a high-level merge can add the whole index again.
@@ -321,7 +322,7 @@ ethswarm --bee http://localhost:1733 --rpc http://127.0.0.1:8645 addr-lookup <ad
   --against-chain --trace-index ~/erigon-data/a1tr/mainnet-month --concurrency 4
 
 # The inspector: heads, slices, buckets and lookups in a browser. Name the nodes: the default
-# list has the unpatched ports, which on the nuc are the DAppNode Bee, not bee-factory
+# list has the unpatched ports, which on the nuc are the standalone mainnet Bee (`bee-mainnet`), not bee-factory
 ethswarm --rpc http://127.0.0.1:8645 serve --owner <owner> --node queen=http://localhost:1733 \
   --node worker1=http://localhost:1735 [--tailscale]
 ```
@@ -399,8 +400,48 @@ curl -s localhost:1735/wallet | python3 -c 'import json,sys; print(json.load(sys
 4. Read the queen's peer id again (`curl localhost:1733/addresses`) for anything that dials
    it, such as Myotis's Swarm node.
 
+## 10. The explorer on Swarm mainnet
+
+What runs, the key, the feed and the batches: [mainnet-run.md](mainnet-run.md). Against
+`.claude/agent/long-jobs.md`, none of its jobs is checked yet. Their user units restart them
+by themselves (`Restart=always` or `on-failure`), so whether that is acceptable for each is
+put to the owner in the PR that adds this step (PR 112); the answer and its date go here.
+Signed off by the owner on 2026-12-15 in the project thread ("3 a-e -> yes", asked after
+claude-review of PR 174): the follower's catch-up and the upload rounds as below; the state1
+upload with a saved group of 4,096 records as its step (no `--hours`); the stepped jobs
+(`state1-dump-erigon`, `state1-storage`, `state1-code-stage`, `state1-storage-stage`) stopping
+only between units, with `--hours` 7.5 by default (and in `state1-dump-erigon.sh`) so that a
+step and the unit in progress stay inside 8 hours; and `bee-factory-week.sh` with `NOSYNC=1`
+starting over after a machine crash (bee-factory loses its chain at a reboot anyway).
+
+- **The follower's catch-up** (`scripts/mainnet-week.sh export`): resumes from its state
+  directory; on this window a catch-up was minutes (3,096 blocks in about 22 minutes on the
+  nuc). Not checked: an interrupt just before a save.
+- **The upload rounds** (`scripts/mainnet/upload-loop.sh`): each resumes from the export's
+  `uploaded.json`; the first blocks1 round (980 MB) took about 18 minutes. Not checked as
+  above.
+- **The state1 upload** (`state1-upload` of nibble 0, 593,463 records): resumes from
+  `upload.json` (docs/state1.md). The end-to-end test stops it once in each phase and resumes
+  it on the flat cut (state1.md, *Running it*); not covered is the mainnet cut's step from one
+  staged file to the next. Estimate from this run on the nuc's Bee: 593,463 records in about
+  8 hours (2026-12-06/07, with an RPC outage in between), so one saved group of 4,096
+  records is about 3 minutes, and a stop loses about that.
+- **On Wasp, not mainnet: the state1 storage and code upload** (`state1-upload-storage`,
+  beside a base whose `state1-upload` is done; PR 167, 2026-12-14): resumes from
+  `upload-storage.json`, a group of 4,096 objects at a time. Its unit test stops it after a
+  saved group in each phase (stored, fetched back) against an in-process Wasp and resumes it
+  to the end. A stop loses one group; the batch's capacity is checked before the first group
+  only (a resume could not fail it), so a restart reads nothing again. It has no `--hours`: whether a saved group counts as a step of
+  `.claude/agent/long-jobs.md` was the owner's to sign off, as for `state1-upload`
+  (docs/state1.md, *Running it*): signed off on 2026-12-15 in the project thread, at 00:39
+  ("That's fine", on this unit and a restart that read every staged file again) and at 00:41
+  ("The resume granularity is fine"). Since 4e29db1 (the same day) a restart reads nothing
+  again: the cost of a stop went down, the unit stayed the same. Not checked yet: an interrupt on a real base, and its
+  rate (to be measured on the full base's run on Wasp).
+
 ## Open, as of 2026-11-22
 
 - **`--follow` with a frame index** (an export that keeps up, and an import that re-reads
   its files).
-- **A Bee node on Swarm mainnet,** and its funding, for publishing the full index.
+- **A Bee node on Swarm mainnet,** and its funding, for publishing the full index: the
+  nuc's `bee-mainnet` since 2026-12-06 (step 10).

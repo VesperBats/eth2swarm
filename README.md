@@ -22,10 +22,11 @@ Importer of Ethereum blocks into Ethereum Swarm.
   [docs/runbook.md](docs/runbook.md); `appearances`, `addr-stats`, `addr-import`,
   `addr-upload`, `addr-verify`, `addr-lookup`, `stamps` and `stamps plan` for postage batches
   (and `devnet-activity` for test traffic).
-- State on Swarm (design sketch, not implemented): accounts, storage and code on Swarm,
+- State on Swarm (design sketch; the account trie's base is built as state1, see
+  [docs/state1.md](docs/state1.md)): accounts, storage and code on Swarm,
   read by a light client and checked against the state root, with no trust in the
   publisher — see [docs/state-on-swarm.md](docs/state-on-swarm.md).
-- One-week explorer dataset with a block follower (plan, not started): one `ethswarm follow`
+- One-week explorer dataset with a block follower (in progress): one `ethswarm follow`
   that publishes blocks, a tx-hash index, the address index and state block by block, in the
   full-scale formats with only the window smaller — see
   [docs/explorer-follower-plan.md](docs/explorer-follower-plan.md).
@@ -40,7 +41,8 @@ Importer of Ethereum blocks into Ethereum Swarm.
   see [docs/inspector.md](docs/inspector.md).
 - `ethswarm wasp` — a fake Bee node for tests at a scale bee-factory cannot hold (hundreds of
   millions of chunks): Bee's upload and download API over a plain on-disk store, free
-  simulated postage batches, optional random delays and failures; see
+  simulated postage batches, optional random delays and failures, and websites under `/bzz`
+  (feeds included) that `ethswarm bzz-copy` copies from a Bee node; see
   [docs/wasp.md](docs/wasp.md).
 
 ## Ethereum mainnet nodes
@@ -73,7 +75,7 @@ bee-factory stop                               # tear down
 
 | Workflow | When | What |
 |---|---|---|
-| `CI` (`.github/workflows/ci.yml`) | every PR, the merge queue, pushes to `main` | `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (fails if no test ran) |
+| `CI` (`.github/workflows/ci.yml`) | every PR, the merge queue, pushes to `main` | `cargo fmt --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace` (fails if no test ran) |
 | `integration` (`.github/workflows/integration.yml`) | PRs and pushes touching the code, toolchain, e2e script or workflow (a PR outside them gets a passing `integration result` and no run); every merge-queue entry; weekly | starts bee-factory on the runner and runs `scripts/e2e-bee-factory.sh` against its Anvil chain: import, verified reads through another node, rejected bad inputs, and an inspector check |
 | `claude-review` | PR opened / reopened / ready | automated review (needs the `CLAUDE_CODE_OAUTH_TOKEN` secret) |
 
@@ -83,6 +85,8 @@ updates to them as PRs (7-day cooldown).
 
 ## License
 
-eth2swarm is licensed under the [Apache License, Version 2.0](LICENSE).
+eth2swarm is licensed under the [Apache License, Version 2.0](LICENSE), except the fonts in
+`explorer/fonts/` (Vend Sans, Geist, JetBrains Mono), which are under the SIL Open Font
+License 1.1, each with its `*-OFL.txt` beside it (sources in `explorer/fonts/SOURCES.md`).
 
 Copyright 2026 Dirk Jäckel.

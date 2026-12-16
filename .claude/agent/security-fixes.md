@@ -77,8 +77,9 @@ again (steps 7 to 9 need them), but every one of them stays neutral:
    checks in an advisory's temporary private fork, and no integration (the
    CI reviewer among them) can reach it. Run:
    - What `ci.yml` runs (`.claude/agent/pull-requests.md`, "Drive CI to
-     green"): `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D
-     warnings` and `cargo test --locked`.
+     green"): `cargo fmt --check`, `cargo clippy --locked --workspace
+     --all-targets -- -D warnings` and `cargo test --locked --workspace`
+     (owner's decision, 2026-12-14, PR 165).
    - What `integration.yml` runs, for a fix inside its paths: start a local
      bee-factory and run `EPOCH_SIZE=16 EPOCHS=4 scripts/e2e-bee-factory.sh`
      with `ETH2SWARM_RPC` and the Bee URLs of your stack (the script's header;

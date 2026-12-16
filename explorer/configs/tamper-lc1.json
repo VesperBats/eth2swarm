@@ -1,0 +1,12 @@
+{
+  "chain": 1,
+  "release": "tamper demo (bee-factory): lc1 with a forged period update, under test key 0xfd5da3199826161656751253fa0643b52c770036",
+  "anchor": { "period": 1928, "root": "0x810ab3467b5379845b2876a0d3ee7f0d31ccd9e983ebdcfacd340e24f3b25069" },
+  "owners": {
+    "blocks1": "0x471905dcad3bebc432c490d9308a60d2fcb85a66",
+    "tx1": "0x471905dcad3bebc432c490d9308a60d2fcb85a66",
+    "addr1": "0x471905dcad3bebc432c490d9308a60d2fcb85a66",
+    "lc1": "0xfd5da3199826161656751253fa0643b52c770036",
+    "state1": null
+  }
+}

@@ -9,3 +9,6 @@
 
 # Built by tools/erigon-trace-export's README
 /tools/erigon-trace-export/erigon-trace-export
+
+# Python bytecode
+__pycache__/

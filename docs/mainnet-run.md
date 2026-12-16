@@ -1,0 +1,201 @@
+# The explorer on Swarm mainnet (M9)
+
+Started 2026-12-06 on the owner's go-ahead, from the nuc. This records what runs, what it
+publishes and which batches it stamps with (`.claude/agent/postage.md`, rule 3).
+
+## What is published
+
+| | |
+|---|---|
+| Owner key | `0xf234bf24d08b794704a2ef11d60ffe967a904d16` (`~/eth2swarm-mainnet/key` on the nuc, mode 600) |
+| Window | from block 26,570,380, the first block of beacon period 1930; follows the finalized chain, no end set (owner: follow as long as the batches are funded) |
+| lc1 | anchored at period 1929's first slot (root `0x5bd86b4d…69a9`), so it writes period 1930's bootstrap; the app's anchor is period 1930, root `0x53b26278…2c18` |
+| Head | `ethswarm head`, optimistic and tip records under the same key |
+| lc1 of Gnosis Chain | chain 100's lc1 records with hourly postage proofs of the eight batches of *Batches* (and the three they replaced), under the same key, from block 49,697,832; the release's `funding.proof.anchor` is period 3852, root `0x1271b27e…1461` (*What runs*, `e2s-gnosis-lc1`) |
+| state1 | the base at block 26,573,507 (state root `0xe88861ad…6cfd`), nibble 0 only (`state1-select --nibble 0`), 593,463 records; see *Departures from the plan* |
+| state1, whole base (Wasp only) | the same base, all 16 nibbles, 9,494,445 records, under a second key, `0x4d04fa246cee51055cd9bde8cf3def2c144b1ced` (`~/wasp-full/key` on the nuc and zbox, mode 600), on Wasp (zbox, `https://zbox.tail2ab6c8.ts.net:1833`) only, with the state1 follower's versions under the same key. The release lists it before the nibble (`owners.state1` as a list, PR 169): read where the node has it, the nibble elsewhere |
+| App | ENS `ethOnSwarm.eth` → the feed manifest `8a7201176f051d2cbb84ab7eccf4d940c9d4b13949fe7fba9f14dd0360e0b251` (topic `eth2swarm-webapp`, the owner key); each release updates the feed |
+
+Contenthash: `0xe40101fa011b20` followed by the feed manifest (EIP-1577: Swarm, manifest, keccak-256).
+
+## Departures from the plan
+
+Both from the owner's instructions in the project thread on 2026-12-06:
+
+- **A window with no end.** The owner asked for the window to start at the last beacon
+  period ("Start at the last period: 1930", no five days of backfill) and to follow "as long
+  as it is funded". blocks1 therefore has no last block, and state1's base cannot sit there
+  as decision 6 of [explorer-follower-plan.md](explorer-follower-plan.md) and
+  [state1.md](state1.md), *Publishing*, assume: it is the block zbox's geth had finalized
+  when the dump ran (26,573,507), inside the window, and balances are as of that block.
+- **One nibble, not the whole base.** The owner asked to "upload the state1 nibble last":
+  a sixteenth of the base (state1.md, *A part of the base*), about 0.6 M chunks at depth 22
+  instead of 9.4 M at depth 25. On mainnet Swarm the app shows a balance for addresses in
+  nibble 0 only; on Wasp, which holds the whole base under the second key, for every
+  address (2026-12-14, PR 169). What that key can do: it cannot make the page show a
+  wrong balance (every record is proved against the state root of a verified header), but
+  on a node that has an origin record signed by it, its base is read first, and its records
+  are what an address outside nibble 0 is read from. A record of it that does not verify
+  hands the read on to the nibble where the nibble holds the address, and is shown as an
+  error only for the addresses the whole base alone holds.
+
+## Batches (all immutable, bought by the owner)
+
+| Index | Batch | Depth | Lifetime at purchase |
+|---|---|---|---|
+| webapp and its feed | `e011be99da6843a86b1d3d3d7ba568ed600fd1781c020b91b92df2ab986cd759` | 18 | 14 days |
+| lc1 | `f372e245cd3f8bcb62273a97e6bdaadf8cb380c86af585c7cfe520708c43e094` | 19 | 14 days |
+| blocks1 | `fcf80226297f34c919f464a7908ae3ab4a3c265e57bd2ed787e463bd0b078871` | 23 | 14 days |
+| tx1 (since 2026-12-12 09:15 UTC) | `a25db92d9f512c6cdc1a0c308ddc90ece70f8259512fb7b11b303dcfbef4a972` | 21 | 9 days |
+| addr1 (since 2026-12-12 09:15 UTC) | `2fb42a43ed88c9eebce237c55870ee116222b223de6f5fa54bfaefc402e5907e` | 22 | 9 days |
+| head (since 2026-12-12 09:15 UTC) | `9950cb114cc08eae35a3da413f2d199cd4201475b4512e0ef9d7d767722c1923` | 23 | 5 days |
+| state1 nibble 0 | `e738451d4dfea6eada462bc9d2bdf63b94e91ea6c749dc8b7bdfeb9cdd5da301` | 22 | 14 days |
+| lc1 of Gnosis Chain, with the postage proofs (demo, bought 2026-12-09; permanent role, `--state ~/eth2swarm-gnosis/state`, mainnet Bee) | `3fab2fe6024704809635a537f02c8e7e82a9a2a84a843c6e26b72891ba13acc0` | 21 | 70 days |
+
+Replaced on 2026-12-12 09:15 UTC and left to expire with what they hold (`batch-<index>.1`
+on the nuc): tx1 `39afb52bb1fb00fdca9a947699e10d0ea082967346e3f0941e450df0ef903e1a` (depth
+20), addr1 `2bdaae500511be0f9208fe39d7660ae96c1f974941c7cf5713de68eb10866844` (21), head
+`63e65b3af48109b10d94409463101f76c21bac0c4455bdc54c0f232a78026402` (22, runs out on
+2026-12-14). No new data goes to them. The old head batch holds only short-lived head
+records and needs no top-up. tx1's and addr1's exports are uploaded again, from the start,
+onto the new batches by `scripts/mainnet/restamp.sh` (run once from
+`~/eth2swarm-mainnet` with `e2s-mainnet-upload` stopped, which takes the same exports' lock;
+log `restamp.log`, progress in `export/<index>/uploaded.json`, resumed by running it again;
+start the unit again once both have finished): tx1 finished 2026-12-12 10:54 UTC, addr1 was still running at
+13:30 UTC. Until addr1's has finished, the old addr1 batch alone holds the window's first
+addr1 records: it must not run out before then (8.7 days left on 2026-12-12).
+`e2s-mainnet-batch-watch` keeps watching the replaced batches (`batch-<index>.1`), so their
+WARNs (the old head's under 3 days) are expected; once a re-upload has finished, move that
+index's `.1` files out of `~/eth2swarm-mainnet` (say to `retired/`) and the watch stops.
+The Gnosis writer keeps proving them, so that a release that still names them reads; take
+them out of its `replaced` list once no release names them.
+
+The explorer's settings show these batches' funding from `funding.batches` in
+`explorer/configs/mainnet.json`, a copy of this table, verified from the Gnosis writer's
+postage records (`funding.proof`: its owner, the period 3852 bootstrap block
+`0x1271b27edcf8f4227431b5e4218e41ef4ef8788d798913ec32e3e40308751461` at slot 31,563,344,
+interval 45 epochs). Once the writer runs with `--lc1-postage-list` (below), the settings
+show its signed batch list instead, and `funding.batches` is only the fallback
+([lc1-postage.md](lc1-postage.md), *Batch lists*): a batch switched in a `batch-<index>`
+file shows within the hour, with no restart and no release. The release's own list is still
+the fallback when the list record cannot be read, and the live release before the first with
+the list reader has only that: until no live release names a switched-out batch, add it to
+`replaced` in `run.sh` (a writer restart), as for the three above, or that table shows an
+error in place of the batches. A `batch-<index>` file that is gone or unreadable keeps the last
+list for five minutes (a rewrite), then is left out and logged hourly. A new index is a new entry in
+`scripts/mainnet/gnosis-lc1/list.json`, installed beside `run.sh` (read again within a
+minute); check it with `lc1-check --postage-list`. Before then, a batch added or replaced
+here needed that list changed and a release, in this order: the writer first, then the
+release after its next postage record (a release that names a batch the newest record does
+not prove shows an error in place of the verified table).
+
+Depths from `ethswarm stamps plan` on the export of the first 3,096 blocks (blocks1:
+242,086 chunks, fullest bucket 46), with room for the window to grow; blocks1's batch is
+expected to fill in about ten days of following. tx1's and addr1's first batches were
+nearly full on 2026-12-12 (fullest bucket 14 of 16 and 29 of 32): their second batches are
+one depth deeper and take the whole history again (the re-upload above) and what follows; the head's second batch is
+one deeper too. The head batch takes each block's body
+and receipts once more, about 0.53 M chunks a day.
+
+## What runs (user units on the nuc, `scripts/mainnet/systemd/`)
+
+- `e2s-mainnet-follow`: `scripts/mainnet-week.sh export`, `follow --out` from the nuc's
+  Erigon (addr1 with `--traces`) and zbox's Nimbus; resumes from its state directory.
+- `e2s-mainnet-beacon-proxy` (added 2026-12-11; not installed yet, until the switch-over
+  below): `scripts/mainnet-week.sh proxy`, the beacon proxy on 127.0.0.1:5098
+  (`scripts/mainnet/beacon-proxy.py`: Lodestar's historical_summaries for lc1 from the
+  public node, everything else, beacon blocks by slot included unless `BLOCKS_BEACON` is set, from
+  zbox's Nimbus). Before, the follower started the proxy in the background, outside any
+  unit, so a proxy killed on its own stopped lc1 until the follower's next start.
+  The unit runs the proxy with the script's defaults. While it runs or is enabled, `export`
+  and `lc1` on the default `DIR` and port only wait for it (60 s) and check its settings
+  (`$DIR/proxy.conf`): one with other `BEACON`, `LODESTAR` or `BLOCKS_BEACON` fails with
+  "runs with other settings", and a manual `export` or `lc1` fails while an enabled unit
+  is stopped (start it first). The follower's `Wants=` starts the unit on every follower
+  start: to keep the proxy down, stop the follower too, or mask the unit. A second run next
+  to the follower needs its own `DIR` (state and export) and its own `PROXY_PORT`.
+  Switching over: install both units, `systemctl --user daemon-reload`, `systemctl --user
+  enable --now e2s-mainnet-beacon-proxy` (it stops the proxy the follower started and takes
+  the port over; lc1 and blocks1 retry the seconds in between). Then watch `journalctl
+  --user -f -u e2s-mainnet-beacon-proxy -u e2s-mainnet-follow` through a restart of the
+  proxy unit, a `kill` of its python child and a restart of the follower.
+- `e2s-mainnet-lc1-upload`, `e2s-mainnet-upload`: `scripts/mainnet/upload-loop.sh`, which
+  runs `addr-upload` every 30 s (resuming from each export's `uploaded.json`) and logs each
+  batch's fill and remaining days, with `WARN` above 70 % or under 3 days.
+- `e2s-mainnet-head`: `scripts/mainnet/run-head.sh`, blocks from zbox's geth (the nuc's
+  Erigon stalled under IO load), beacon updates from zbox's Nimbus; `e2s-mainnet-head-watch`
+  restarts it after 3 minutes without a published slot.
+- `e2s-mainnet-batch-watch`: `scripts/mainnet/batch-watch.sh`, every 10 minutes the fill and
+  remaining days of every batch in `~/eth2swarm-mainnet` (`journalctl --user -u
+  e2s-mainnet-batch-watch | grep WARN`), replaced ones (`batch-<index>.1`, *Batches*) included
+  until their files are moved out.
+- `e2s-gnosis-lc1` (since 2026-12-09): the Gnosis lc1 writer of
+  [lc1-postage.md](lc1-postage.md), *Running it*. Its script and unit are in
+  `scripts/mainnet/gnosis-lc1/`, installed by copying: `run.sh` to `~/eth2swarm-gnosis/`, the
+  unit to `~/.config/systemd/user/` (`systemctl --user enable --now e2s-gnosis-lc1`:
+  `Restart=always`, and it comes back after a reboot like the others). Unlike them it runs
+  from `~/eth2swarm-gnosis`, not from the units' checkout, with a binary of its own
+  (`~/eth2swarm-gnosis/ethswarm`, its commit in `ethswarm.commit` beside it), so no build
+  elsewhere changes what it runs; replacing that binary and restarting the unit is how it
+  is updated. Its batches come from `list.json` beside it (`--lc1-postage-list`, the run's
+  `batch-<index>` files and the Gnosis batch; going live with the first binary that has it),
+  besides the replaced ones in `run.sh`. `follow --datasets lc1 --lc1-no-summaries` from zbox's Gnosis geth (RPC
+  `zbox.tail2ab6c8.ts.net:8562`) and Nimbus (beacon API `:5053`) since 2026-12-12, when the
+  nuc's Gnosis Erigon (RPC 8665, Caplin 5657) was shut down for good, to the mainnet Bee, under the webapp's
+  owner key (passed as `ETH2SWARM_KEY`, never on the command line), on the Gnosis demo
+  batch after `check-batch.sh`; it proves the eight batches of the table above every 45
+  epochs (an hour), and the three they replaced on 2026-12-12, which an expired batch does
+  not harm (it shows as expired), until the writer's list is changed again. Window from block 49,697,832, writer anchor (`--lc1-anchor`)
+  `0x2dcda999567892ae76ca735c0529f8cce8a68430e72b3ef349e6677975bebaeb` (slot 31,563,328,
+  checked against `rpc-gbc.gnosischain.com`). That is not the release's
+  `funding.proof.anchor`, which is the block of the first `bootstrap:<p>` record it
+  published (period 3852, `0x1271b27e…1461`; lc1-postage.md, *Running it*, step 3). The
+  batch is watched by `e2s-mainnet-batch-watch` through
+  `~/eth2swarm-mainnet/batch-gnosis-lc1`; whether records still go out is not watched yet
+  (`journalctl --user -u e2s-gnosis-lc1`). With Caplin, a writer more than a period behind
+  after a Caplin restart could not walk forward (lc1-postage.md, *Running it*); how zbox's
+  Nimbus serves past periods' updates is not tested yet.
+- `e2s-mainnet-state1` (one-shot, finished 2026-12-07): `state1-upload` of the nibble.
+- The state1 dump ran on zbox through `scripts/mainnet/state1-dump-zbox.sh` (sudo, geth
+  stopped for about 40 minutes).
+- `e2s-mainnet-state1-dump` (since 2026-12-09, no upload): `scripts/mainnet/state1-dump-erigon.sh`,
+  the full state of block 26,476,544 from the nuc's Erigon over paged RPC into
+  `~/state1-full`, step after step until it is finished; a failure that repeats 3 times in
+  3 hours leaves it failed. It runs the script and binary of its own checkout
+  `~/eth2swarm-erigon` (PR 132's branch, built there at the commit `git -C ~/eth2swarm-erigon
+  log -1` names), not the shared one, so a build in the shared checkout does not change it
+  between steps.
+- A release: `scripts/mainnet/publish-webapp.sh` builds the wasm module and the app with
+  `explorer/configs/mainnet.json`, uploads it on the webapp batch and updates the feed
+  (`feed-update.cjs`, bee-js from `BEE_JS`; on the nuc
+  `~/tools/bee-factory-patched/node_modules/@ethersphere/bee-js`). Each release is logged in
+  `~/eth2swarm-mainnet/webapp-releases.log`; build it from a checkout of its own (such as
+  `~/eth2swarm-release`), never by switching the branch of the units' checkout. Every script that stamps checks first that the
+  node reports chain 100 and the batch is usable and immutable: `check-batch.sh` in
+  `scripts/mainnet/`, `chain_of` and `batch_state` in `mainnet-week.sh upload`.
+
+The units start at boot without a login (`loginctl enable-linger` is on for biafra). Those
+of `scripts/mainnet/systemd/` run the scripts and `target/release/ethswarm` of the checkout
+`/home/biafra/eth2swarm`, so a
+build or branch switch there goes live at their next restart. Restarting a stamping unit is
+a resume and goes on, without asking, on the batches recorded for it; running
+`publish-webapp.sh` is a new upload and in a later conversation first asks the owner for the
+batches again (`postage.md`, rule 4).
+
+Bee (`bee-mainnet`) read Gnosis from the nuc's Gnosis Erigon from 2026-12-07, when zbox
+was offline, until that node was shut down on 2026-12-12; since then from zbox's Gnosis
+geth (`blockchain-rpc-endpoint: http://100.108.254.12:8562` in `~/bee-mainnet/bee.yaml`), so
+a zbox outage also cuts Bee off from the chain (new batches, top-ups, expiry). Everything above depends on zbox
+(its Nimbus for beacon data, the Gnosis writer on its Gnosis geth and Nimbus too); after that outage
+the follower and the head publisher recovered by themselves once zbox's Nimbus and geth had
+caught up.
+
+## Known issues
+
+- Feed-resolved files carry no cache headers: after a release, a browser that loaded the
+  previous one may combine an old `worker.mjs` with the new `main.mjs` and hang at
+  "Connecting…" until a hard reload. Fixed by versioned module URLs (`v/<version>/`), the
+  layout of every release since 2026-12-09.
+- Whether these jobs meet `.claude/agent/long-jobs.md` is not checked; `docs/runbook.md`,
+  step 10, says so per job, and each resumes from its own record (the follower's state,
+  `uploaded.json`, `head.json`, `upload.json`).

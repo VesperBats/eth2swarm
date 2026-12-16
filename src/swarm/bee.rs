@@ -24,6 +24,8 @@ async fn backoff(attempt: u32) {
 pub struct Bee {
     base: Url,
     http: reqwest::Client,
+    /// Sent with every request, by `http` and by the purchase's own client.
+    headers: reqwest::header::HeaderMap,
     retries: u32,
 }
 
@@ -78,6 +80,9 @@ pub struct BatchInfo {
     /// The batch still exists on chain (Bee's `exists`; `true` when Bee did not say).
     #[serde(default = "yes")]
     pub exists: bool,
+    /// The block of its purchase (Bee's `blockNumber`), if Bee said.
+    #[serde(rename = "blockNumber", default)]
+    pub block_number: Option<u64>,
 }
 
 fn yes() -> bool {
@@ -90,6 +95,33 @@ impl BatchInfo {
         1u64 << self.depth.saturating_sub(self.bucket_depth).min(63)
     }
 }
+
+/// What a purchase may take, at most: the node answers once its transactions are mined.
+pub(crate) const BUY_WAIT: Duration = Duration::from_secs(600);
+
+/// A node wallet's funds ([`Bee::wallet_funds`]).
+#[derive(Debug, Clone, Copy)]
+pub struct WalletFunds {
+    /// xBZZ, PLUR.
+    pub bzz: u128,
+    /// xDAI, wei.
+    pub native: u128,
+    /// The chain the node buys on (`chainID`).
+    pub chain: u64,
+}
+
+/// A purchase the node answered 400 to 405 or 429 ([`Bee::buy_batch`]): refused before any
+/// transaction, nothing spent.
+#[derive(Debug)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "refused by the node: {}", self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 /// What `GET /chainstate` says: the storage price, in PLUR per chunk per block.
 #[derive(Debug, Clone)]
@@ -112,14 +144,17 @@ pub(crate) fn big_number(v: &serde_json::Value, what: &str) -> Result<u128> {
     .with_context(|| format!("{what}: not a non-negative integer: {v}"))
 }
 
-fn http_client(token: Option<&str>) -> Result<reqwest::Client> {
-    let mut headers = reqwest::header::HeaderMap::new();
-    if let Some(t) = token {
-        let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {t}"))
-            .context("the Bee token is not a valid header value")?;
-        value.set_sensitive(true);
-        headers.insert(reqwest::header::AUTHORIZATION, value);
-    }
+/// The `Authorization: Bearer <token>` header.
+fn auth_headers(token: &str) -> Result<reqwest::header::HeaderMap> {
+    let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+        .context("the Bee token is not a valid header value")?;
+    value.set_sensitive(true);
+    Ok([(reqwest::header::AUTHORIZATION, value)]
+        .into_iter()
+        .collect())
+}
+
+fn http_client(headers: reqwest::header::HeaderMap) -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         // Per read, not per request: a large body arriving slowly but steadily completes, and
@@ -139,7 +174,8 @@ impl Bee {
         }
         Ok(Self {
             base,
-            http: http_client(None)?,
+            http: http_client(Default::default())?,
+            headers: Default::default(),
             retries: RETRIES,
         })
     }
@@ -147,13 +183,20 @@ impl Bee {
     /// Sends `Authorization: Bearer <token>` with every request: a Wasp node started with
     /// `--write-token` takes uploads and purchases only with it (`docs/wasp.md`).
     /// Surrounding whitespace is dropped, as Wasp does with its `--write-token`; a blank token
-    /// counts as none.
+    /// clears an earlier one, `None` leaves it as it is.
     pub fn with_token(mut self, token: Option<&str>) -> Result<Self> {
         match token.map(str::trim) {
-            Some("") => tracing::warn!(
-                "the Bee token (--bee-token, ETH2SWARM_BEE_TOKEN) is blank: Bee requests carry none"
-            ),
-            Some(t) => self.http = http_client(Some(t))?,
+            Some("") => {
+                tracing::warn!(
+                    "the Bee token (--bee-token, ETH2SWARM_BEE_TOKEN) is blank: Bee requests carry none"
+                );
+                self.headers = Default::default();
+                self.http = http_client(Default::default())?;
+            }
+            Some(t) => {
+                self.headers = auth_headers(t)?;
+                self.http = http_client(self.headers.clone())?;
+            }
             None => {}
         }
         Ok(self)
@@ -298,6 +341,74 @@ impl Bee {
         })
     }
 
+    /// The node wallet's funds (`GET /wallet`): xBZZ in PLUR (`bzzBalance`) and xDAI in wei
+    /// (`nativeTokenBalance`), which pays the gas of its transactions.
+    pub async fn wallet_funds(&self) -> Result<WalletFunds> {
+        let v: serde_json::Value = self.get_json("wallet").await?;
+        Ok(WalletFunds {
+            bzz: big_number(&v["bzzBalance"], "wallet bzzBalance")?,
+            native: big_number(&v["nativeTokenBalance"], "wallet nativeTokenBalance")?,
+            chain: v["chainID"]
+                .as_u64()
+                .context("GET /wallet answered without a chainID")?,
+        })
+    }
+
+    /// Buys an immutable batch of `depth` with `amount` PLUR per chunk, labelled `label`
+    /// (`POST /stamps/{amount}/{depth}`, the `immutable: true` header named, never left to
+    /// a default). Spends the node wallet's funds: only the rolling-batch manager calls it,
+    /// within the owner's budget (`crate::rolling`, `.claude/agent/postage.md`, rule 3).
+    /// Never retried: a request that fails after the node sent its transaction must not buy
+    /// twice; the caller looks the batch up by its label instead. A 4xx answer is a
+    /// [`Refused`]: the node sent nothing.
+    pub async fn buy_batch(&self, amount: u128, depth: u8, label: &str) -> Result<B256> {
+        self.buy_batch_within(amount, depth, label, BUY_WAIT).await
+    }
+
+    async fn buy_batch_within(
+        &self,
+        amount: u128,
+        depth: u8,
+        label: &str,
+        wait: Duration,
+    ) -> Result<B256> {
+        #[derive(Deserialize)]
+        struct Bought {
+            #[serde(rename = "batchID")]
+            batch_id: B256,
+        }
+        let mut url = self.url(&format!("stamps/{amount}/{depth}"))?;
+        url.query_pairs_mut().append_pair("label", label);
+        // The node answers once its transactions are in blocks: a client of its own, whose
+        // read timeout is that wait too (the shared one's 120 s would end it first).
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(wait)
+            .timeout(wait)
+            .default_headers(self.headers.clone())
+            .build()
+            .context("building HTTP client")?;
+        let resp = http
+            .post(url.clone())
+            .header("immutable", "true")
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        // Answers that mean nothing was sent: Bee's own refusals before any transaction (a
+        // bad request: depth, amount, the minimum validity, out of funds; payment required;
+        // too many on-chain operations at once), and a request that never reached the
+        // handler (unauthorized, forbidden, no such path or method). Any other 4xx (a
+        // proxy's timeout, a conflict) may come after a transaction: left pending.
+        if matches!(resp.status().as_u16(), 400..=405 | 429) {
+            return Err(Refused(format!("{:#}", error_from(resp).await)).into());
+        }
+        if !resp.status().is_success() {
+            return Err(error_from(resp).await);
+        }
+        let b: Bought = resp.json().await.context("parsing the purchase's answer")?;
+        Ok(b.batch_id)
+    }
+
     /// First usable immutable postage batch owned by this node.
     pub async fn usable_batch(&self) -> Result<B256> {
         self.stamps()
@@ -327,6 +438,31 @@ impl Bee {
             }
         );
         Ok(info)
+    }
+
+    /// [`Bee::batch`], with Bee's 400 ("batch not usable") as `None` too: the node answered,
+    /// and has no usable batch of that ID. Any other answer than 200, 400 and 404 is an
+    /// error, as is a node that could not be asked: neither says anything of the batch.
+    pub async fn batch_answer(&self, id: &B256) -> Result<Option<BatchInfo>> {
+        let url = self.url(&format!("stamps/{}", hex::encode(id)))?;
+        let mut last = None;
+        for attempt in 0..self.retries {
+            backoff(attempt).await;
+            match self.http.get(url.clone()).send().await {
+                Ok(resp) if matches!(resp.status().as_u16(), 400 | 404) => return Ok(None),
+                Ok(resp) if resp.status().is_client_error() => return Err(error_from(resp).await),
+                Ok(resp) if resp.status().is_success() => {
+                    return resp
+                        .json()
+                        .await
+                        .map(Some)
+                        .context("parsing /stamps/{batch}");
+                }
+                Ok(resp) => last = Some(error_from(resp).await),
+                Err(e) => last = Some(e.into()),
+            }
+        }
+        Err(last.unwrap()).with_context(|| format!("GET {url} failed"))
     }
 
     /// A postage batch of this node: whether it is usable and how long it lives; `None` if
@@ -392,6 +528,29 @@ impl Bee {
             .await
     }
 
+    /// Upload a SOC as `GET /chunks` returns it (`identifier ‖ signature ‖ span ‖ payload`),
+    /// keeping its span as it is (that of an intermediate chunk, say); returns its address.
+    pub async fn upload_soc_wire(
+        &self,
+        batch: &B256,
+        owner: &Address,
+        wire: &[u8],
+    ) -> Result<B256> {
+        anyhow::ensure!(
+            (32 + 65 + 8..=32 + 65 + 8 + super::bmt::CHUNK_SIZE).contains(&wire.len()),
+            "SOC of {} bytes",
+            wire.len()
+        );
+        let path = format!(
+            "soc/{}/{}?sig={}",
+            hex::encode(owner),
+            hex::encode(&wire[..32]),
+            hex::encode(&wire[32..97])
+        );
+        self.post_with_retry(self.url(&path)?, batch, wire[97..].to_vec(), &[])
+            .await
+    }
+
     async fn post_with_retry(
         &self,
         url: Url,
@@ -446,11 +605,38 @@ impl Bee {
             .await
     }
 
+    /// A chunk, or `None` when Bee does not have it: a 404, or Bee 2.8.3's 500 `read chunk
+    /// failed`, which it answers for a chunk that does not exist and for one it cannot
+    /// reach alike (measured on bee-factory, 2026-12-04). Retried like any 500 first.
+    pub async fn get_chunk_if_any(&self, address: &B256) -> Result<Option<Vec<u8>>> {
+        self.get_or_missing(
+            &format!("chunks/{}", hex::encode(address)),
+            4096 + 105,
+            true,
+        )
+        .await
+    }
+
     async fn get_with_retry(&self, path: &str, max_len: usize) -> Result<Vec<u8>> {
+        match self.get_or_missing(path, max_len, false).await? {
+            Some(body) => Ok(body),
+            None => bail!("GET {} failed: 404 Not Found", self.url(path)?),
+        }
+    }
+
+    /// `None` on a 404, and with `read_failed_is_missing` on a 500 `read chunk failed`.
+    async fn get_or_missing(
+        &self,
+        path: &str,
+        max_len: usize,
+        read_failed_is_missing: bool,
+    ) -> Result<Option<Vec<u8>>> {
         let url = self.url(path)?;
+        let mut not_found = false;
         let mut last = String::new();
         for attempt in 0..self.retries {
             backoff(attempt).await;
+            not_found = false;
             let resp = match self.http.get(url.clone()).send().await {
                 Ok(r) => r,
                 Err(e) => {
@@ -461,7 +647,7 @@ impl Bee {
             let status = resp.status();
             if status.is_success() {
                 match read_capped(resp, max_len).await {
-                    Ok(body) => return Ok(body),
+                    Ok(body) => return Ok(Some(body)),
                     // Oversized is the content's fault: retrying cannot help.
                     Err(ReadError::TooLarge(max)) => {
                         bail!("GET {url}: response exceeds {max} bytes")
@@ -473,17 +659,25 @@ impl Bee {
                     }
                 }
             }
-            last = format!("{status}: {}", error_body(resp).await);
-            if !(status.as_u16() == 404 || status.is_server_error()) {
+            let body = error_body(resp).await;
+            not_found = status.as_u16() == 404
+                || (read_failed_is_missing
+                    && status.as_u16() == 500
+                    && body.contains("read chunk failed"));
+            last = format!("{status}: {body}");
+            if !(not_found || status.is_server_error()) {
                 break;
             }
+        }
+        if not_found {
+            return Ok(None);
         }
         bail!("GET {url} failed: {last}")
     }
 }
 
 #[derive(Debug)]
-enum ReadError {
+pub(crate) enum ReadError {
     TooLarge(usize),
     Transport(reqwest::Error),
 }
@@ -507,7 +701,10 @@ impl std::error::Error for ReadError {
 }
 
 /// Read a response body, refusing more than `max` bytes.
-async fn read_capped(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, ReadError> {
+pub(crate) async fn read_capped(
+    mut resp: reqwest::Response,
+    max: usize,
+) -> Result<Vec<u8>, ReadError> {
     let mut body = Vec::new();
     while let Some(part) = resp.chunk().await.map_err(ReadError::Transport)? {
         if body.len() + part.len() > max {
@@ -520,7 +717,7 @@ async fn read_capped(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>,
 
 /// At most [`ERROR_BODY_MAX`] bytes of an error response's body, for a message; the rest is
 /// never read (dropping the response closes the connection).
-async fn error_body(mut resp: reqwest::Response) -> String {
+pub(crate) async fn error_body(mut resp: reqwest::Response) -> String {
     let mut body = Vec::new();
     while body.len() < ERROR_BODY_MAX {
         match resp.chunk().await {
@@ -545,6 +742,52 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    /// A purchase answered after the shared client's read timeout would have ended it, and
+    /// a 4xx answer, which is a refusal.
+    #[tokio::test]
+    async fn a_purchase_waits_for_its_answer_and_tells_a_refusal() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (delay, status, body) in [
+                (
+                    1500,
+                    "201 Created",
+                    format!(r#"{{"batchID":"{}"}}"#, hex::encode([7u8; 32])),
+                ),
+                (
+                    0,
+                    "400 Bad Request",
+                    r#"{"message":"insufficient amount"}"#.to_string(),
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0u8; 8192]);
+                std::thread::sleep(Duration::from_millis(delay));
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: \
+                     {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let bee = Bee::new(url.parse().unwrap()).unwrap();
+        // The shared client would give up after its read timeout; this one waits.
+        let short = reqwest::Client::builder()
+            .read_timeout(Duration::from_millis(500))
+            .build()
+            .unwrap();
+        let bee = Bee { http: short, ..bee };
+        let id = bee
+            .buy_batch_within(1, 17, "t #1", Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(id, B256::repeat_byte(7));
+        let e = bee.buy_batch(1, 17, "t #2").await.unwrap_err();
+        assert!(e.downcast_ref::<Refused>().is_some(), "{e:#}");
+    }
 
     #[tokio::test]
     async fn only_bee_factory_has_a_default_batch() {
@@ -605,6 +848,45 @@ mod tests {
         .into_bytes();
         r.extend_from_slice(body);
         r
+    }
+
+    /// Bee 2.8.3 answers a chunk it does not have with 500 `read chunk failed`: a miss for
+    /// `get_chunk_if_any`, unlike any other 500.
+    #[tokio::test]
+    async fn read_chunk_failed_is_a_miss() {
+        let failed = br#"{"code":500,"message":"read chunk failed"}"#;
+        let bee = Bee::new(serve(vec![http(
+            "500 Internal Server Error",
+            failed.len(),
+            failed,
+        )]))
+        .unwrap()
+        .with_retries(1);
+        assert_eq!(bee.get_chunk_if_any(&B256::ZERO).await.unwrap(), None);
+        let bee = Bee::new(serve(vec![http("404 Not Found", 2, b"{}")]))
+            .unwrap()
+            .with_retries(1);
+        assert_eq!(bee.get_chunk_if_any(&B256::ZERO).await.unwrap(), None);
+        let other = br#"{"code":500,"message":"internal error"}"#;
+        let bee = Bee::new(serve(vec![http(
+            "500 Internal Server Error",
+            other.len(),
+            other,
+        )]))
+        .unwrap()
+        .with_retries(1);
+        assert!(bee.get_chunk_if_any(&B256::ZERO).await.is_err());
+        let bee = Bee::new(serve(vec![http(
+            "500 Internal Server Error",
+            failed.len(),
+            failed,
+        )]))
+        .unwrap()
+        .with_retries(1);
+        assert!(
+            bee.get_chunk(&B256::ZERO).await.is_err(),
+            "get_chunk keeps failing"
+        );
     }
 
     #[tokio::test]

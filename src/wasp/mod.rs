@@ -53,7 +53,7 @@ pub struct Options {
     /// reads only.
     #[arg(long)]
     pub tailscale: bool,
-    /// A second, read-only listener (chunks, SOCs, bytes, stamps and status by GET or HEAD):
+    /// A second, read-only listener (chunks, SOCs, bytes, /bzz, stamps and status by GET or HEAD):
     /// `0.0.0.0:1834` serves reads on every address. It needs a port of its own when it
     /// covers --listen's address. Writes stay on --listen.
     #[arg(long)]
@@ -112,7 +112,8 @@ pub struct Options {
     /// Start a new store without a batch.
     #[arg(long)]
     pub no_initial_batch: bool,
-    /// The largest request body (`POST /bytes`), and the largest file `GET /bytes` returns.
+    /// The largest request body (`POST /bytes`), and the largest file `GET /bytes` and
+    /// `GET /bzz` return.
     #[arg(long, default_value_t = 256 << 20)]
     pub max_body_bytes: usize,
 }
@@ -572,7 +573,10 @@ fn router(app: Shared, read_only: bool) -> Router {
         .route("/stamps/{id}/buckets", get(stamp_buckets))
         .route("/chunks/{address}", get(get_chunk))
         .route("/soc/{owner}/{id}", get(get_soc))
-        .route("/bytes/{address}", get(get_bytes));
+        .route("/bytes/{address}", get(get_bytes))
+        .route("/bzz/{address}", get(bzz_root))
+        .route("/bzz/{address}/", get(bzz_index))
+        .route("/bzz/{address}/{*path}", get(bzz_path));
     if read_only {
         return reads
             .fallback(unknown)
@@ -762,7 +766,7 @@ fn replaces(address: &B256) -> impl FnOnce(&[u8], &[u8]) -> bool + '_ {
 
 /// Whether a chunk `span ‖ payload` has the payload its span states, if it is a plain chunk
 /// (span below 2^56: no redundancy level in its top byte, nor encrypted noise).
-fn plain_well_formed(wire: &[u8]) -> Option<bool> {
+pub(crate) fn plain_well_formed(wire: &[u8]) -> Option<bool> {
     let span = u64::from_le_bytes(wire.get(..SPAN)?.try_into().ok()?);
     let payload = wire.len() - SPAN;
     if span >> 56 != 0 {
@@ -1035,7 +1039,7 @@ async fn get_soc(
 }
 
 /// `POST /bytes`: the data as a chunk tree without erasure coding or encryption, whatever
-/// `Swarm-Redundancy-Level` says (the reference is the one `swarm::file` computes).
+/// `Swarm-Redundancy-Level` says (the reference is the one `ethswarm_verify::file` computes).
 async fn post_bytes(
     State(app): State<Shared>,
     headers: HeaderMap,
@@ -1088,7 +1092,20 @@ impl ChunkSource for StoreSource {
         let store = self.0.clone();
         tokio::task::spawn_blocking(move || store.get(&address))
             .await??
-            .with_context(|| format!("chunk {address} not found"))
+            .ok_or_else(|| crate::swarm::bzz::Missing(address).into())
+    }
+}
+
+/// Whether an error is the store's own (an I/O error, or a read that panicked): a `500`.
+fn store_fault(e: &anyhow::Error) -> bool {
+    e.chain()
+        .any(|c| c.is::<std::io::Error>() || c.is::<tokio::task::JoinError>())
+}
+
+impl crate::swarm::bzz::ChunkProbe for StoreSource {
+    async fn chunk_if_any(&self, address: B256) -> Result<Option<Vec<u8>>> {
+        let store = self.0.clone();
+        Ok(tokio::task::spawn_blocking(move || store.get(&address)).await??)
     }
 }
 
@@ -1097,8 +1114,22 @@ async fn get_bytes(
     Path(address): Path<String>,
 ) -> Result<Response, ApiError> {
     let root = hex32(&address)?;
-    if read(&app, root).await?.is_none() {
+    let Some(root_chunk) = read(&app, root).await? else {
         return Err(status(StatusCode::NOT_FOUND));
+    };
+    // An erasure-coded file (one bzz-copy brought from Bee's `/bzz`) is read from its data
+    // chunks, as `/bzz` reads it; a plain one through `read_leaves`, several leaves at a time.
+    if crate::swarm::bzz::is_coded(&root_chunk) {
+        let src = StoreSource(app.store.clone());
+        let data = crate::swarm::bzz::read_file(&src, root, app.max_body as u64)
+            .await
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+        let mut resp = octets(data);
+        resp.headers_mut().insert(
+            header::ETAG,
+            HeaderValue::from_str(&format!("\"{}\"", hex::encode(root))).unwrap(),
+        );
+        return Ok(resp);
     }
     let mut data = Vec::new();
     read_leaves(
@@ -1121,5 +1152,240 @@ async fn get_bytes(
     Ok(resp)
 }
 
+/// `GET /bzz/{address}`: like Bee, a redirect to `/bzz/{address}/`, so that the page's
+/// relative links resolve below its reference. The location is relative (`{address}/`): it
+/// stays right behind a proxy that serves Wasp below a path prefix.
+async fn bzz_root(
+    Path(address): Path<String>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Result<Response, ApiError> {
+    hex32(&address)?;
+    let query = query.as_deref().map_or(String::new(), |q| format!("?{q}"));
+    Ok((
+        StatusCode::PERMANENT_REDIRECT,
+        [(
+            header::LOCATION,
+            HeaderValue::from_str(&format!("{address}/{query}"))
+                .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid path params"))?,
+        )],
+    )
+        .into_response())
+}
+
+async fn bzz_index(
+    State(app): State<Shared>,
+    Path(address): Path<String>,
+) -> Result<Response, ApiError> {
+    bzz(app, address, String::new(), None).await
+}
+
+async fn bzz_path(
+    State(app): State<Shared>,
+    Path((address, path)): Path<(String, String)>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Result<Response, ApiError> {
+    bzz(app, address, path, query).await
+}
+
+/// A path segment for a relative `Location`: percent-encoded but for RFC 3986's unreserved
+/// characters and sub-delimiters, after `./` so that a `:` in it is never read as a scheme.
+fn relative_segment(segment: &str) -> String {
+    let mut out = String::from("./");
+    for b in segment.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=@".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Bee's answer for a path a manifest does not hold.
+fn not_in_manifest() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "address not found or incorrect")
+}
+
+/// `GET /bzz/{address}/{path}`: the file at `path` in the Mantaray manifest `address`, as Bee
+/// serves it. A feed manifest is first resolved to its newest update's content
+/// (`Swarm-Feed-Index`, `Swarm-Feed-Resolved-Version`). An empty path is the manifest's
+/// `website-index-document`; a path that is not a file is tried as a directory holding it
+/// (`path/index.html`; asked for without its slash, a redirect to `path/`), then the
+/// `website-error-document` is served, with `200` as Bee does.
+async fn bzz(
+    app: Shared,
+    address: String,
+    path: String,
+    query: Option<String>,
+) -> Result<Response, ApiError> {
+    use crate::swarm::bzz::{self, Feed, WithChunk};
+    let mut root = hex32(&address)?;
+    let store = StoreSource(app.store.clone());
+    // A store error is a 500, as on `GET /bytes`. A manifest that cannot be read is Bee's
+    // 404: logged as a warning for a chunk missing below a stored root (a copy that stopped
+    // halfway), at debug for anything else (a reference that is no manifest: the client's).
+    // The path is the client's, decoded: logged escaped (`{:?}`), on one line.
+    let fail = |e: anyhow::Error| {
+        if store_fault(&e) {
+            tracing::warn!("bzz {address}/{path:?}: {e:#}");
+            return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "wasp: store error");
+        }
+        if bzz::is_missing(&e) {
+            tracing::warn!("bzz {address}/{path:?}: {e:#}");
+        } else {
+            tracing::debug!("bzz {address}/{path:?}: {e:#}");
+        }
+        not_in_manifest()
+    };
+    if read(&app, root).await?.is_none() {
+        return Err(not_in_manifest());
+    }
+    let mut src = WithChunk {
+        inner: store.clone(),
+        extra: None,
+    };
+    let mut meta = bzz::root_metadata(&src, root).await.map_err(fail)?;
+    let mut feed_headers = None;
+    if let Some(feed) = Feed::from_metadata(&meta).map_err(fail)? {
+        let Some((index, wire)) = feed.latest(&store, None).await.map_err(fail)? else {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "feed not found"));
+        };
+        let w = bzz::wrapped(&feed, index, &wire).map_err(fail)?;
+        root = w.address;
+        src.extra = w.chunk.map(|c| (root, Arc::new(c)));
+        meta = bzz::root_metadata(&src, root).await.map_err(fail)?;
+        feed_headers = Some((index, w.version));
+    }
+    let index_doc = meta.get("website-index-document").cloned();
+    let error_doc = meta.get("website-error-document").cloned();
+    let mut candidates = Vec::new();
+    match (&index_doc, path.is_empty()) {
+        (Some(doc), true) => candidates.push(doc.clone()),
+        (None, true) => {}
+        (doc, false) => {
+            candidates.push(path.clone());
+            if let Some(doc) = doc {
+                candidates.push(format!("{}/{doc}", path.trim_end_matches('/')));
+            }
+        }
+    }
+    let mut found = None;
+    for (k, c) in candidates.iter().enumerate() {
+        if let Some(f) = bzz::lookup_file(&src, root, c.as_bytes())
+            .await
+            .map_err(fail)?
+        {
+            // A directory asked for without its slash: like Bee, a redirect to it with the
+            // slash, so that the page's relative links resolve inside it (relative, as in
+            // `bzz_root`).
+            if k == 1 && !path.ends_with('/') {
+                let last = path.rsplit('/').next().unwrap_or_default();
+                let query = query.as_deref().map_or(String::new(), |q| format!("?{q}"));
+                let location = format!("{}/{query}", relative_segment(last));
+                return Ok((
+                    StatusCode::PERMANENT_REDIRECT,
+                    [(
+                        header::LOCATION,
+                        HeaderValue::from_str(&location).map_err(|_| not_in_manifest())?,
+                    )],
+                )
+                    .into_response());
+            }
+            found = Some((f, c.clone()));
+            break;
+        }
+    }
+    // The error document stands in for a path that is not there; an empty path is the index
+    // document or a 404 (both as Bee 2.8.3 does, checked on bee-factory, 2026-12-15).
+    if found.is_none()
+        && !path.is_empty()
+        && let Some(doc) = &error_doc
+        && let Some(f) = bzz::lookup_file(&src, root, doc.as_bytes())
+            .await
+            .map_err(fail)?
+    {
+        // Served with 200, as Bee does.
+        found = Some((f, doc.clone()));
+    }
+    let Some(((file, file_meta), served)) = found else {
+        return Err(not_in_manifest());
+    };
+    let data = bzz::read_file(&src, file, app.max_body as u64)
+        .await
+        .map_err(|e| {
+            tracing::warn!("bzz {address}/{path:?}: file {file}: {e:#}");
+            if store_fault(&e) {
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "wasp: store error")
+            } else {
+                ApiError::new(StatusCode::NOT_FOUND, "wasp: file unreadable")
+            }
+        })?;
+    let filename = file_meta
+        .get("Filename")
+        .cloned()
+        .unwrap_or_else(|| served.rsplit('/').next().unwrap_or_default().to_owned());
+    let content_type = file_meta
+        .get("Content-Type")
+        .cloned()
+        .unwrap_or_else(|| guess_type(&filename).to_owned());
+    let mut resp = data.into_response();
+    let h = resp.headers_mut();
+    let value = |s: &str| HeaderValue::from_str(s).ok();
+    // A manifest's Content-Type that is no valid header value: the name's type instead.
+    if let Some(v) = value(&content_type).or_else(|| value(guess_type(&filename))) {
+        h.insert(header::CONTENT_TYPE, v);
+    }
+    if let Some(v) = value(&format!(
+        "inline; filename=\"{}\"",
+        filename.replace(['"', '\\'], "_")
+    )) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    h.insert(
+        header::ETAG,
+        HeaderValue::from_str(&format!("\"{}\"", hex::encode(file))).unwrap(),
+    );
+    if let Some((index, version)) = feed_headers {
+        h.insert(
+            "swarm-feed-index",
+            HeaderValue::from_str(&format!("{index:016x}")).unwrap(),
+        );
+        h.insert(
+            "swarm-feed-resolved-version",
+            HeaderValue::from_static(version),
+        );
+        // As Bee sends it: a CORS front (wasp-cors, Caddy) adds the Allow-Origin.
+        h.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("Swarm-Feed-Index, Swarm-Feed-Resolved-Version"),
+        );
+    }
+    Ok(resp)
+}
+
+/// A content type from a file name's extension, for a manifest entry that names none.
+fn guess_type(name: &str) -> &'static str {
+    let ext = name
+        .rsplit_once('.')
+        .map_or("", |(_, e)| e)
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "wasm" => "application/wasm",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "txt" => "text/plain; charset=utf-8",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    }
+}
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

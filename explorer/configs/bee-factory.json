@@ -1,0 +1,13 @@
+{
+  "chain": 1,
+  "release": "bee-factory test build: five days, blocks 26526205 to 26562204",
+  "anchor": { "period": 1929, "root": "0x980f1397ee8c616919d96ccc0735a83db33cb10f3a02f02c801531e21ed4f339" },
+  "owners": {
+    "blocks1": "0x471905dcad3bebc432c490d9308a60d2fcb85a66",
+    "tx1": "0x471905dcad3bebc432c490d9308a60d2fcb85a66",
+    "addr1": "0x471905dcad3bebc432c490d9308a60d2fcb85a66",
+    "lc1": "0x471905dcad3bebc432c490d9308a60d2fcb85a66",
+    "state1": null
+  },
+  "node": "http://localhost:1733"
+}

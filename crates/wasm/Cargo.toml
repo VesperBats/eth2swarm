@@ -1,0 +1,21 @@
+[package]
+name = "ethswarm-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "The browser's verifier: ethswarm-verify as a wasm module (docs/wasm-verifier.md)"
+publish = false
+
+[lib]
+# cdylib: the module for wasm32-unknown-unknown. rlib: the native tests call the same
+# exports.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1.0.104"
+ethswarm-verify = { path = "../verify" }
+serde_json = "1.0.154"
+
+[dev-dependencies]
+# Signs the test records' SOCs (the module itself only recovers signers).
+k256 = { version = "0.13.4", features = ["ecdsa"] }

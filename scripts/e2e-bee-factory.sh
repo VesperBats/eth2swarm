@@ -8,7 +8,8 @@
 # via worker 1 (which holds the postage batch), then reads and verifies them through the queen
 # (proves p2p retrieval), checks that bad inputs are rejected, exercises the address index
 # (detection, slices, import with deferred merges and crash recovery, verification, and on a
-# dev chain lookups checked against the chain), and checks that the inspector
+# dev chain lookups checked against the chain), runs the explorer follower (`ethswarm
+# follow`), and checks that the inspector
 # (`ethswarm serve`) verifies a block too.
 #
 # Against the local Anvil chain instead (what the integration workflow does):
@@ -593,6 +594,101 @@ if [ "$CHAIN_ID" = 1337 ] || [ "$CHAIN_ID" = 31337 ]; then
   echo "ok: the index from block $((S * 64)) verifies, holds the busy address's $N entries and the sender's $LATE_SENDER since its start, matches the chain from there, and keeps its start"
 fi
 
+echo "== explorer follower (ethswarm follow): addr1 equals addr-import's, through stops, restarts and streaming"
+# Blocks 64..=191 (units 1 and 2). The follower's addr1 export must be the export addr-import
+# writes unit by unit (`--init --from-block 64 --units 2`, then `--units 3`), byte for byte:
+# straight through, and after a stop on either side of sending its records (written ahead in
+# follow.json), restarted with the same command line.
+FW_KEY=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+FW_ROOT=$(mktemp -d)
+fw() {
+  $BIN --bee http://127.0.0.1:9 follow --key "$FW_KEY" --state "$FW_ROOT/$1-state" \
+    --out "$FW_ROOT/$1-out" --datasets addr1 --to 191 "${TRACE_FLAG[@]}" "${@:2}"
+}
+for u in 2 3; do
+  $BIN --bee http://127.0.0.1:9 addr-import --key "$FW_KEY" --state "$FW_ROOT/ai-state" \
+    --out "$FW_ROOT/ai-out" "${TRACE_FLAG[@]}" --units "$u" \
+    $([ "$u" = 2 ] && echo --init --from-block 64) >/dev/null \
+    || { echo "FAIL: addr-import --out to $u units (the follower's reference)"; exit 1; }
+done
+fw_same() {
+  for f in addr1.log committed addr1-export.json; do
+    cmp -s "$FW_ROOT/ai-out/$f" "$FW_ROOT/$1-out/addr1/$f" \
+      || { echo "FAIL: the follower's addr1 export ($1) differs from addr-import's in $f"; exit 1; }
+  done
+}
+OUT=$(fw straight --from 64) || { echo "FAIL: follow --out"; echo "$OUT"; exit 1; }
+fw_same straight
+for fp in before-records after-records; do
+  if ETH2SWARM_FOLLOW_FAILPOINT=$fp fw stopped --from 64 >/dev/null 2>&1; then
+    echo "FAIL: failpoint $fp did not stop the follower"; exit 1
+  fi
+done
+fw stopped --from 64 >/dev/null || { echo "FAIL: follow, restarted with the same --from"; exit 1; }
+fw_same stopped
+# Without --from it continues too; another --from would start another window: refused.
+fw stopped >/dev/null || { echo "FAIL: follow, restarted without --from"; exit 1; }
+if OUT=$(fw stopped --from 128 2>&1); then
+  echo "FAIL: a follower state accepted another --from"; exit 1
+fi
+echo "$OUT" | grep -q "window from block 64" || { echo "FAIL: unexpected refusal: $OUT"; exit 1; }
+fw_same stopped
+echo "ok: the follower's addr1 export equals addr-import's, straight and through two stops"
+# Streamed to Bee with bee-factory's batch (the fill check passes its small buckets), then
+# read back through the queen: the index verifies from block 64.
+FW_STATE=$(mktemp -d)
+OUT=$($BIN --bee "$UPLOAD_BEE" follow --key "$FW_KEY" --state "$FW_STATE" --datasets addr1 \
+  --from 64 --to 191 "${TRACE_FLAG[@]}") || { echo "FAIL: follow to $UPLOAD_BEE"; echo "$OUT"; exit 1; }
+FW_OWNER=$(echo "$OUT" | awk '/^Follower of owner/ {print $4}')
+OUT=$($BIN --bee "$READ_BEE" addr-verify --owner "$FW_OWNER" --chain-id "$CHAIN_ID" --units 3) \
+  || { echo "FAIL: addr-verify of the followed index"; echo "$OUT"; exit 1; }
+echo "$OUT" | tail -1 | grep -q "from block 64 " || { echo "FAIL: the followed index does not start at block 64: $OUT"; exit 1; }
+rm -rf "$FW_ROOT" "$FW_STATE"
+echo "ok: the follower streamed addr1 to Bee, and the index verifies through $READ_BEE"
+
+echo "== explorer follower: tx1 from inside a unit, beside addr1, and its origin guards"
+# tx1 from block 64 and from block 84, inside unit 1: the lead-in fetches blocks 64..=83
+# itself, so the two exports are equal. Then tx1 and addr1 in one window: each export equals
+# the one its dataset writes alone. Exports only, no Bee node.
+TX_KEY=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+TX_ROOT=$(mktemp -d)
+tx() {
+  $BIN --bee http://127.0.0.1:9 follow --key "$TX_KEY" --state "$TX_ROOT/$1-state" \
+    --out "$TX_ROOT/$1-out" --to 191 "${@:2}"
+}
+tx_same() {
+  for f in "$TX_ROOT/$1-out/$3"/*; do
+    cmp -s "$f" "$TX_ROOT/$2-out/$3/$(basename "$f")" \
+      || { echo "FAIL: the $3 export of $2 differs from $1's in $(basename "$f")"; exit 1; }
+  done
+}
+OUT=$(tx unit --datasets tx1 --from 64 2>&1) || { echo "FAIL: follow tx1 from 64"; echo "$OUT"; exit 1; }
+OUT=$(tx inside --datasets tx1 --from 84 2>&1) || { echo "FAIL: follow tx1 from 84"; echo "$OUT"; exit 1; }
+tx_same unit inside tx1
+OUT=$(tx both --datasets tx1,addr1 --from 64 "${TRACE_FLAG[@]}" 2>&1) \
+  || { echo "FAIL: follow tx1,addr1"; echo "$OUT"; exit 1; }
+tx_same unit both tx1
+OUT=$(tx addr --datasets addr1 --from 64 "${TRACE_FLAG[@]}" 2>&1) \
+  || { echo "FAIL: follow addr1 (tx1's neighbour)"; echo "$OUT"; exit 1; }
+tx_same addr both addr1
+echo "ok: tx1 from inside a unit equals tx1 from its start, and tx1 beside addr1 equals each alone"
+# Streamed to Bee, then two refusals under the same key: a new tx1 index on Bee (its origin
+# is there), and the upload of a tx1 export of another window (another origin).
+OUT=$($BIN --bee "$UPLOAD_BEE" follow --key "$TX_KEY" --state "$TX_ROOT/bee-state" --datasets tx1 \
+  --from 64 --to 191 2>&1) || { echo "FAIL: follow tx1 to $UPLOAD_BEE"; echo "$OUT"; exit 1; }
+if OUT=$($BIN --bee "$UPLOAD_BEE" follow --key "$TX_KEY" --state "$TX_ROOT/bee2-state" \
+  --datasets tx1 --from 128 --to 191 2>&1); then
+  echo "FAIL: a second tx1 index under the same key was started on Bee"; exit 1
+fi
+echo "$OUT" | grep -q "already published a tx1 index" || { echo "FAIL: unexpected refusal: $OUT"; exit 1; }
+OUT=$(tx other --datasets tx1 --from 128 2>&1) || { echo "FAIL: follow tx1 from 128"; echo "$OUT"; exit 1; }
+if OUT=$($BIN --bee "$UPLOAD_BEE" addr-upload "$TX_ROOT/other-out/tx1" 2>&1); then
+  echo "FAIL: addr-upload sent a tx1 export with another origin"; exit 1
+fi
+echo "$OUT" | grep -q "with another origin" || { echo "FAIL: unexpected refusal: $OUT"; exit 1; }
+rm -rf "$TX_ROOT"
+echo "ok: tx1 streamed to Bee; a second tx1 index and another window's tx1 export under its key are refused"
+
 echo "== postage batches by lifetime: lower slices go to the batch that expires soonest after them"
 # Two lower batches on the upload node: one at the minimum validity (about 17,500 s on
 # bee-factory) and a long one. A dev chain is short, so --slot-secs 78 stretches a unit to
@@ -763,5 +859,177 @@ if [ -n "${LM_OWNER:-}" ]; then
   done
   echo "ok: inspector's head probing found update 3 of the index from block 64, then again from its cache"
 fi
+
+echo "== state1: a flat-cut base of the dev chain, built, uploaded through four stops, and read back"
+# bee-factory cannot hold the mainnet cut (docs/state1.md, *Testing the mainnet cut*): this
+# publishes the flat cut of Anvil's whole account trie at the tip and proves every account.
+case "$CHAIN_ID" in
+1337 | 31337)
+  ST=$(mktemp -d)
+  rpc() {
+    curl -s -X POST -H 'content-type: application/json' \
+      --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}" "$ETH2SWARM_RPC"
+  }
+  bn() { rpc eth_blockNumber '[]' | python3 -c 'import json, sys; print(int(json.load(sys.stdin)["result"], 16))'; }
+  # 150 funded accounts more, so the one bucket does not fit a record and splits into node
+  # records: several groups, and a walk below a split on every read.
+  for i in $(seq 1 150); do
+    R=$(rpc anvil_setBalance "[\"0x$(printf '%040x' $((0x5a000 + i)))\", \"0x$(printf '%x' $((i * 1000)))\"]")
+    echo "$R" | grep -q '"error"' && { echo "FAIL: anvil_setBalance: $R"; exit 1; }
+  done
+  FUNDED=$(bn)
+  for ((i = 0; i < 30; i++)); do [ "$(bn)" -gt $((FUNDED + 1)) ] && break; sleep 1; done
+  [ "$(bn)" -gt $((FUNDED + 1)) ] || { echo "FAIL: no block mined after the funding (tip $FUNDED)"; exit 1; }
+  S=$(bn)
+  # Every account Anvil holds now (anvil_dumpState: gzipped JSON, or plain in older Anvils).
+  # Those created after the block come back empty and are left out; the build proves the
+  # rest whole.
+  accounts() {
+    rpc anvil_dumpState '[]' | python3 -c '
+import gzip, json, sys
+raw = bytes.fromhex(json.load(sys.stdin)["result"][2:])
+try:
+    raw = gzip.decompress(raw)
+except OSError:
+    pass
+for a in json.loads(raw)["accounts"]:
+    print(a)'
+  }
+  accounts >"$ST/addresses"
+  [ -s "$ST/addresses" ] || { echo "FAIL: anvil_dumpState listed no account"; exit 1; }
+  read -r S_HASH S_ROOT < <(rpc eth_getBlockByNumber "[\"$(printf '0x%x' "$S")\", false]" \
+    | python3 -c 'import json, sys; b = json.load(sys.stdin)["result"]; print(b["hash"], b["stateRoot"])')
+  OUT=$($BIN state1-dump-dev --addresses "$ST/addresses" --block "$S" --out "$ST/dump.bin") \
+    || { echo "FAIL: state1-dump-dev"; echo "$OUT"; exit 1; }
+  N_ACCOUNTS=$(echo "$OUT" | awk '/^dumped/ {print $2}')
+  OUT=$($BIN state1-build --dump "$ST/dump.bin" --out "$ST/base" --chain-id "$CHAIN_ID" \
+    --block "$S" --block-hash "$S_HASH" --state-root "$S_ROOT" --flat) \
+    || { echo "FAIL: state1-build of block $S"; echo "$OUT"; exit 1; }
+  echo "$OUT"
+  N_RECORDS=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["records"])' "$ST/base/build.json")
+  # Groups of 2: at least three groups, so a stop falls inside buckets.bin with records left.
+  [ "$N_RECORDS" -gt 4 ] || { echo "FAIL: $N_RECORDS records: the bucket did not split, no stop falls inside buckets.bin"; exit 1; }
+  # A base built for another hash is refused before anything is sent.
+  WRONG=$(mktemp -d)
+  $BIN state1-build --dump "$ST/dump.bin" --out "$WRONG" --chain-id "$CHAIN_ID" --block "$S" \
+    --block-hash 0x$(printf '11%.0s' {1..32}) --state-root "$S_ROOT" --flat >/dev/null \
+    || { echo "FAIL: state1-build with another hash"; exit 1; }
+  ST_KEY=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+  if OUT=$($BIN --bee "$UPLOAD_BEE" state1-upload "$WRONG" --key "$ST_KEY" 2>&1); then
+    echo "FAIL: a base built for another block hash was uploaded"; exit 1
+  fi
+  echo "$OUT" | grep -q "the base was built for" || { echo "FAIL: unexpected refusal: $OUT"; exit 1; }
+  [ ! -e "$WRONG/upload.json" ] || { echo "FAIL: the refused upload saved a state"; exit 1; }
+  rm -rf "$WRONG"
+  # A stop at each phase. The run that stops in the check also finds its first record
+  # missing (ETH2SWARM_STATE1_MISS), and sends it again.
+  up() { ETH2SWARM_STATE1_GROUP=2 $BIN --bee "$UPLOAD_BEE" state1-upload "$ST/base" --key "$ST_KEY" "$@"; }
+  for fp in stored-group head checked-group origin; do
+    miss=0; [ "$fp" = checked-group ] && miss=1
+    if OUT=$(ETH2SWARM_STATE1_MISS=$miss ETH2SWARM_STATE1_FAILPOINT=$fp up 2>&1); then
+      echo "FAIL: failpoint $fp did not stop the upload: $OUT"; exit 1
+    fi
+    echo "$OUT" | grep -q "failpoint $fp" || { echo "FAIL: the upload stopped elsewhere than $fp: $OUT"; exit 1; }
+    [ "$miss" = 0 ] || echo "$OUT" | grep -q "not found, sending it again" \
+      || { echo "FAIL: a record missing at its fetch-back was not sent again: $OUT"; exit 1; }
+  done
+  OUT=$(up) || { echo "FAIL: resuming state1-upload"; echo "$OUT"; exit 1; }
+  echo "$OUT"
+  ST_OWNER=$(echo "$OUT" | awk '/uploaded under owner/ {print $9}')
+  # The counts an uninterrupted upload ends with: every staged record once, all fetched back.
+  echo "$OUT" | grep -q ": $((N_RECORDS + 2)) records, $((N_RECORDS + 1)) fetched back" \
+    || { echo "FAIL: the resumed upload's counts, expected $((N_RECORDS + 2)) records: $OUT"; exit 1; }
+  OUT=$(up 2>&1) || { echo "FAIL: a finished upload run again"; echo "$OUT"; exit 1; }
+  echo "$OUT" | grep -q "already uploaded" || { echo "FAIL: a finished upload did not say so: $OUT"; exit 1; }
+  # Another base under the same key is refused before anything is sent: its origin would
+  # take the same SOC address.
+  S2=$(bn)
+  accounts >"$ST/addresses2"
+  $BIN state1-dump-dev --addresses "$ST/addresses2" --block "$S2" --out "$ST/dump2.bin" >/dev/null \
+    || { echo "FAIL: state1-dump-dev of block $S2"; exit 1; }
+  read -r S2_HASH S2_ROOT < <(rpc eth_getBlockByNumber "[\"$(printf '0x%x' "$S2")\", false]" \
+    | python3 -c 'import json, sys; b = json.load(sys.stdin)["result"]; print(b["hash"], b["stateRoot"])')
+  $BIN state1-build --dump "$ST/dump2.bin" --out "$ST/base2" --chain-id "$CHAIN_ID" --block "$S2" \
+    --block-hash "$S2_HASH" --state-root "$S2_ROOT" --flat >/dev/null \
+    || { echo "FAIL: state1-build of block $S2"; exit 1; }
+  if OUT=$($BIN --bee "$UPLOAD_BEE" state1-upload "$ST/base2" --key "$ST_KEY" 2>&1); then
+    echo "FAIL: a second state1 base was uploaded under the same key"; exit 1
+  fi
+  echo "$OUT" | grep -q "already published a state1 base" || { echo "FAIL: unexpected refusal: $OUT"; exit 1; }
+  # Every account of the dump, read through the queen against the header's state root, and
+  # one that is not there proved absent.
+  n=0
+  while read -r A; do
+    GOT=$($BIN --bee "$READ_BEE" state-get account "$A" --owner "$ST_OWNER" --chain-id "$CHAIN_ID") \
+      || { echo "FAIL: state-get account $A"; echo "$GOT"; exit 1; }
+    BAL=$(echo "$GOT" | awk '/^account/ {print $6}')
+    WANT=$(rpc eth_getBalance "[\"$A\", \"$(printf '0x%x' "$S")\"]" | python3 -c 'import json, sys; print(int(json.load(sys.stdin)["result"], 16))')
+    if echo "$GOT" | grep -q "absent (proved)"; then
+      [ "$WANT" = 0 ] || { echo "FAIL: $A proved absent, its balance at $S is $WANT"; exit 1; }
+    else
+      [ "$BAL" = "$WANT" ] || { echo "FAIL: $A has balance $BAL in state1, $WANT at block $S"; exit 1; }
+      n=$((n + 1))
+    fi
+  done <"$ST/addresses"
+  [ "$n" = "$N_ACCOUNTS" ] || { echo "FAIL: $n accounts read, the dump has $N_ACCOUNTS"; exit 1; }
+  GOT=$($BIN --bee "$READ_BEE" state-get account 0x$(printf '5a%.0s' {1..20}) --owner "$ST_OWNER" --chain-id "$CHAIN_ID") \
+    || { echo "FAIL: state-get of an absent account"; echo "$GOT"; exit 1; }
+  echo "$GOT" | grep -q "absent (proved)" || { echo "FAIL: an unknown account was not proved absent: $GOT"; exit 1; }
+  # Changed records, each copy of the base under a key of its own, over which a read must
+  # be refused (issue 52, part 7): one child reference in the bucket's root node, so the records
+  # rebuild another root; and a head that names another block than the origin.
+  tampered() { # <name> <staged file> <python that changes the file at sys.argv[1]>
+    local T K OUT
+    T=$(mktemp -d)
+    cp -r "$ST/base/." "$T/"
+    rm -f "$T/upload.json" "$T/upload.lock"
+    python3 -c "$3" "$T/$2" || { echo "FAIL: changing $2 for $1"; rm -rf "$T"; exit 1; }
+    K=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+    OUT=$($BIN --bee "$UPLOAD_BEE" state1-upload "$T" --key "$K" 2>&1) \
+      || { echo "FAIL: uploading the base with $1"; echo "$OUT"; rm -rf "$T"; exit 1; }
+    TAMPERED_OWNER=$(echo "$OUT" | awk '/uploaded under owner/ {print $9}')
+    [ -n "$TAMPERED_OWNER" ] || { echo "FAIL: no owner in the upload's output: $OUT"; rm -rf "$T"; exit 1; }
+    rm -rf "$T"
+  }
+  refused() { # <name> <what the refusal says>
+    local A OUT
+    A=$(head -n 1 "$ST/addresses")
+    if OUT=$($BIN --bee "$READ_BEE" state-get account "$A" --owner "$TAMPERED_OWNER" --chain-id "$CHAIN_ID" 2>&1); then
+      echo "FAIL: a read over $1 was accepted: $OUT"; exit 1
+    fi
+    echo "$OUT" | grep -q "$2" || { echo "FAIL: a read over $1 failed elsewhere than expected: $OUT"; exit 1; }
+  }
+  tampered "a changed root node" buckets.bin '
+import sys
+b = bytearray(open(sys.argv[1], "rb").read())
+i = 0
+while i < len(b):
+    n, p = int.from_bytes(b[i + 32:i + 34], "big"), i + 34
+    # The bucket record (kind 25) in the split form: the root node (its u16 length at byte
+    # 10, the node from byte 12), a branch: a long RLP list, 0xf8 or 0xf9 and one or two
+    # length bytes. Its first hashed child (0xa0 and 32 bytes) gets one bit flipped.
+    if b[p + 4] == 25 and b[p + 9] == 1:
+        end = p + 12 + int.from_bytes(b[p + 10:p + 12], "big")
+        if b[p + 12] not in (0xf8, 0xf9):
+            sys.exit("the root node is not a branch")
+        j = b.index(0xa0, p + 13 + b[p + 12] - 0xf7, end)
+        b[j + 1] ^= 1
+        open(sys.argv[1], "wb").write(b)
+        sys.exit(0)
+    i = p + n
+sys.exit("no split bucket record")'
+  refused "a changed root node" "rebuild root"
+  tampered "a head of another block" head.bin '
+import sys
+b = bytearray(open(sys.argv[1], "rb").read())
+# The head record after its identifier and length: the block (u64 from byte 5) one higher.
+b[34 + 5:34 + 13] = (int.from_bytes(b[34 + 5:34 + 13], "big") + 1).to_bytes(8, "big")
+open(sys.argv[1], "wb").write(b)'
+  refused "a head of another block" "head of block"
+  rm -rf "$ST"
+  echo "ok: state1's flat cut of block $S ($N_ACCOUNTS accounts) uploaded through stops at every phase, every account read back against the state root, a changed root node and a head of another block refused"
+  ;;
+*) echo "skip: state1's end-to-end test needs a dev chain (chain $CHAIN_ID)" ;;
+esac
 
 echo "== all checks passed (anchor $ANCHOR)"

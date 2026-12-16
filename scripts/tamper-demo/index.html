@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Explorer tamper demo</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #1c1c1c; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  .lead { color: #555; margin-top: 0; }
+  .case { border: 1px solid #ddd; border-left: 4px solid #c0392b; border-radius: 6px; padding: .8rem 1rem; margin: 1rem 0; }
+  .case.good { border-left-color: #27ae60; }
+  .case h2 { font-size: 1.1rem; margin: 0 0 .3rem; }
+  .case p { margin: .3rem 0; }
+  a.go { display: inline-block; margin-top: .3rem; font-weight: 600; }
+  code { font-size: .9em; background: #f4f4f4; padding: 0 .2em; border-radius: 3px; }
+  .note { color: #555; font-size: .9rem; }
+</style>
+</head>
+<body>
+<h1>Explorer tamper demo</h1>
+<p class="lead">Data on Swarm that does <strong>not</strong> verify, and the explorer refusing it in the browser.</p>
+
+<p>Each link opens a test build of the explorer that trusts a test key, under which honest records
+were copied and a few were forged. Everything else is the real chain data of the five-day test
+set. The browser checks every record against the beacon chain's light client, so a forged one
+is refused, whoever signed it.</p>
+
+<div class="case good">
+  <h2>For comparison: an honest block</h2>
+  <p>Block 26,550,001, copied unchanged. It verifies like on the real explorer.</p>
+  <a class="go" href="/bzz/{{DATA}}/#/block/26550001">Open block 26,550,001 →</a>
+</div>
+
+<div class="case">
+  <h2>1. A transaction's value changed</h2>
+  <p>In block 26,550,000, transaction 25 sent 0.7667 ETH. The forged body says 766.7 ETH.
+  The block header commits to its transactions (the transactions root), so the changed body no
+  longer matches its header: the page shows nothing from the block.</p>
+  <a class="go" href="/bzz/{{DATA}}/#/block/26550000">Open block 26,550,000 →</a>
+</div>
+
+<div class="case">
+  <h2>2. A block header changed</h2>
+  <p>The header record of block 26,550,003 names <code>0x…dEaD</code> as the fee recipient. The record
+  is correctly signed by the dataset's key, but its hash is no longer the block's: the proof from
+  the beacon chain leads to another block, and the header is refused.</p>
+  <a class="go" href="/bzz/{{DATA}}/#/block/26550003">Open block 26,550,003 →</a>
+</div>
+
+<div class="case">
+  <h2>3. The address index claims a transaction that does not exist</h2>
+  <p>The index entry for <code>0xdb93…7332</code> was given a third appearance, as the sender of
+  transaction 3 in block 26,550,005. The page lists the index's claims, then checks each against
+  its verified block: the two real ones say "verified", the forged one says the index's claim is wrong.</p>
+  <a class="go" href="/bzz/{{DATA}}/#/address/0xdb939bceeb6dd002f599e1dfe75c112922037332">Open the address →</a>
+</div>
+
+<div class="case">
+  <h2>4. The light client is fed a forged sync-committee update</h2>
+  <p>The light client starts from a trusted checkpoint (period 1,928) and reads the period's update,
+  which is signed by the sync committee. In the forged copy one validator was removed from the list
+  of signers, so the aggregate signature no longer verifies. The light client stops there, and the
+  explorer shows no data at all rather than unverified data.</p>
+  <a class="go" href="/bzz/{{LC1}}/#/">Open the explorer with the forged update →</a>
+</div>
+
+<p class="note">Test data on a local Swarm test cluster (bee-factory). The forged records are under
+their own test keys (<code>{{DATA_OWNER}}</code> for blocks and the address index,
+<code>{{LC1_OWNER}}</code> for the light client); the real datasets are untouched. How they were
+made: <code>docs/tamper-demo.md</code> in the eth2swarm repository.</p>
+</body>
+</html>

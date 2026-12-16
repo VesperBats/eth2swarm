@@ -26,14 +26,15 @@ use super::build::{Output, STREAM_FILE, SliceBuilder, is_slice_dir, is_slice_dir
 use super::detect::role;
 use super::export::{self, ExportLog, ExportMeta};
 use super::fetch::{Traces, fetch_appearances};
-use super::io::{join_one, write_atomic};
+use super::io::write_atomic;
 use super::layout::{
     HeadRecord, L_MAX, MAX_UNITS, UNIT_BLOCKS, bucket_id, first_block, head_id, held_first_block,
     last_block, origin_id, slice_id,
 };
 use super::slice::{SliceId, cover, held, held_level, new_slice, resolve_after, units};
-use super::stamps::{self, Stamps, record_batches};
+use super::stamps::{self, Stamps};
 use super::trace_index::TraceIndex;
+use crate::sink::{Object, Sink};
 use crate::swarm::{bee::Bee, soc};
 
 /// Name of the state file in the state directory.
@@ -274,7 +275,7 @@ pub struct BackfillProgress {
 }
 
 /// The name a state records for a `TRACE` source: `None` without traces.
-fn trace_source(traces: &Traces) -> Option<String> {
+pub(crate) fn trace_source(traces: &Traces) -> Option<String> {
     match traces {
         Traces::Off => None,
         Traces::Rpc => Some("trace_block".into()),
@@ -348,7 +349,7 @@ impl State {
 
 /// Deferred merges listed as pending at a time, queued or running (they are built one at a
 /// time). At this limit the importer waits for one to finish before deferring another.
-const MAX_PENDING_MERGES: usize = 16;
+pub(crate) const MAX_PENDING_MERGES: usize = 16;
 
 /// Holds the state directory for one run: a second importer on the same directory would
 /// write the same heads from a diverging state.
@@ -421,28 +422,14 @@ pub struct ImportOptions {
     pub checkpoint_every: Option<std::time::Duration>,
 }
 
-/// Where the importer's records go: a Bee node, or an export directory's log, written in
-/// the order they would be uploaded.
-#[derive(Clone)]
-enum Sink {
-    Bee {
-        bee: Bee,
-        stamps: std::sync::Arc<Stamps>,
-    },
-    Dir(std::sync::Arc<std::sync::Mutex<ExportLog>>),
-}
-
-fn lock(log: &std::sync::Mutex<ExportLog>) -> Result<std::sync::MutexGuard<'_, ExportLog>> {
-    log.lock()
-        .map_err(|_| anyhow::anyhow!("an export write panicked"))
-}
-
 /// What the importer needs to build and upload slices, cloned into background tasks.
 #[derive(Clone)]
-struct Ctx<P> {
+pub(crate) struct Ctx<P> {
     provider: P,
     sink: Sink,
-    signer: PrivateKeySigner,
+    /// Whether [`Ctx::save`] writes the state (and commits an export): `addr-import`'s own
+    /// state file. The follower saves the state of every dataset itself, so there it does not.
+    persist: bool,
     chain_id: u64,
     /// The first unit the index covers.
     first_unit: u64,
@@ -472,14 +459,6 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// Where a SOC goes: a batch already chosen, or the batch (for an export: the lifetime) for
-/// a record that must live this many more units (`None`: permanently).
-#[derive(Clone, Copy)]
-enum Stamp {
-    Batch(B256),
-    Life(Option<u64>),
-}
-
 /// The last block of a published slice.
 struct Published {
     last_hash: B256,
@@ -487,6 +466,53 @@ struct Published {
 }
 
 impl<P: Provider + Clone + 'static> Ctx<P> {
+    /// The context of an address index the follower publishes (`super::dataset`): its sink,
+    /// and sort runs in `sort_dir` (created, locked and cleaned as `addr-import`'s). The
+    /// follower saves the state itself, so [`Ctx::save`] does nothing here.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn for_follower(
+        provider: P,
+        sink: Sink,
+        signer: &PrivateKeySigner,
+        chain_id: u64,
+        first_unit: u64,
+        traces: Traces,
+        concurrency: usize,
+        sort_dir: PathBuf,
+        sort_buffer: usize,
+    ) -> Result<Self> {
+        ensure!(
+            sink.owner() == signer.address(),
+            "the sink signs as {}, the index is {}'s",
+            sink.owner(),
+            signer.address()
+        );
+        let lock = prepare_sort_dir(&sort_dir, None)?;
+        let stream_file = if sink.export_format()?.is_some_and(|f| f < 3) {
+            usize::MAX
+        } else {
+            STREAM_FILE
+        };
+        Ok(Self {
+            provider,
+            sink,
+            persist: false,
+            chain_id,
+            first_unit,
+            traces,
+            max_level: L_MAX,
+            concurrency,
+            sort_dir,
+            _sort_lock: std::sync::Arc::new(lock),
+            sort_buffer,
+            stream_file,
+            // No slice checkpoints (`backfill` checkpoints only with `persist`): the follower
+            // backfills one unit, 64 blocks, which a checkpoint could not spare.
+            checkpoint_file: PathBuf::new(),
+            checkpoint_every: None,
+        })
+    }
+
     /// Builds slice `slice` and publishes it as it is built: its blocks go into a
     /// [`SliceBuilder`] (sort runs on disk under the sort directory), then every file and
     /// bucket goes to the sink as it is made, the descriptor last. With `parent`, the slice's
@@ -507,10 +533,11 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         resume: Option<SliceCheckpoint>,
     ) -> Result<Published> {
         check_level(slice, self.first_unit, self.max_level)?;
+        ensure!(
+            !checkpointed || !self.checkpoint_file.as_os_str().is_empty(),
+            "a checkpointed slice on a context without a checkpoint file"
+        );
         let life = stamps::life_units(slice, head_units);
-        // The batch is chosen when the first record is ready to upload, after the blocks are
-        // fetched (hours, for a large slice): its TTL is then as current as it can be.
-        let mut batch: Option<B256> = None;
         let (level, index) = slice;
         let roles = role::mask(self.traces.detects());
         let (first, last) = (
@@ -753,119 +780,59 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                     .map_err(|_| anyhow::anyhow!("publishing stopped"))
             })
         });
-        let owner = self.signer.address();
-        let mut set = tokio::task::JoinSet::new();
-        let limit = self.concurrency.max(1);
+        let mut writer = None;
         while let Some(out) = rx.recv().await {
-            match (&self.sink, out) {
-                (Sink::Dir(log), Output::File(reference, file)) => {
-                    lock(log)?.append(export::FILE, &reference, life, &file)?
-                }
-                (Sink::Dir(log), Output::Chunk(address, wire)) => {
-                    lock(log)?.append(export::CHUNK, &address, life, &wire)?
-                }
-                (Sink::Dir(log), Output::Bucket(k, payload)) => {
-                    let soc = soc::sign(
-                        &self.signer,
-                        bucket_id(self.chain_id, level, index, k),
-                        payload,
-                    )?;
-                    lock(log)?.append_soc(export::SOC, &owner, life, &soc)?
-                }
-                (Sink::Bee { bee, stamps }, out) => {
-                    if set.len() >= limit {
-                        join_one(&mut set).await?;
-                    }
-                    let batch = match batch {
-                        Some(b) => b,
-                        None => *batch.insert(stamps.batch_for(life).await?),
-                    };
-                    let bee = bee.clone();
-                    match out {
-                        Output::File(reference, file) => set.spawn(async move {
-                            let got = bee.upload_file(&batch, file).await?;
-                            ensure!(
-                                got == reference,
-                                "Bee stored a file under {got}, the bucket names {reference}"
-                            );
-                            Ok(())
-                        }),
-                        Output::Chunk(address, wire) => set.spawn(async move {
-                            let got = bee.upload_chunk(&batch, wire).await?;
-                            ensure!(
-                                got == address,
-                                "Bee stored a chunk under {got}, it hashes to {address}"
-                            );
-                            Ok(())
-                        }),
-                        Output::Bucket(k, payload) => {
-                            let id = bucket_id(self.chain_id, level, index, k);
-                            let soc = soc::sign(&self.signer, id, payload)?;
-                            set.spawn(async move {
-                                bee.upload_soc(&batch, &owner, &soc).await?;
-                                Ok(())
-                            })
-                        }
-                    };
-                }
-            }
+            let w = match &mut writer {
+                Some(w) => w,
+                // The batch is chosen when the first record is ready to upload, after the
+                // blocks are fetched (hours, for a large slice): its TTL is then as current
+                // as it can be.
+                None => writer.insert(self.sink.writer(self.sink.stamp(life).await?)),
+            };
+            w.put(match out {
+                Output::File(reference, data) => Object::File { reference, data },
+                Output::Chunk(address, wire) => Object::Chunk { address, wire },
+                Output::Bucket(k, payload) => Object::Soc {
+                    identifier: bucket_id(self.chain_id, level, index, k),
+                    payload,
+                },
+            })
+            .await?;
         }
         let built = build.await.context("slice build panicked")??;
-        while !set.is_empty() {
-            join_one(&mut set).await?;
-        }
+        let stamp = match writer {
+            Some(w) => {
+                let stamp = w.stamp();
+                w.finish().await?;
+                stamp
+            }
+            None => self.sink.stamp(life).await?,
+        };
         // The descriptor last: once it is there, the slice is complete.
-        self.upload_soc(
-            export::SOC,
-            slice_id(self.chain_id, level, index),
-            built.record.encode(),
-            batch.map_or(Stamp::Life(life), Stamp::Batch),
-        )
-        .await?;
+        self.sink
+            .put(
+                Object::Soc {
+                    identifier: slice_id(self.chain_id, level, index),
+                    payload: built.record.encode(),
+                },
+                stamp,
+            )
+            .await?;
         Ok(Published {
             last_hash,
             last_timestamp,
         })
     }
 
-    /// Uploads one SOC; `kind` says, for an export, whether it is a head ([`export::HEAD`]),
-    /// `stamp` which batch it goes to (or, for an export, how long it must live).
-    async fn upload_soc(&self, kind: u8, id: B256, payload: Vec<u8>, stamp: Stamp) -> Result<()> {
-        let soc = soc::sign(&self.signer, id, payload)?;
-        let owner = self.signer.address();
-        match (&self.sink, stamp) {
-            (Sink::Bee { bee, .. }, Stamp::Batch(batch)) => {
-                bee.upload_soc(&batch, &owner, &soc).await?;
-            }
-            (Sink::Bee { bee, stamps }, Stamp::Life(life)) => {
-                let batch = stamps.batch_for(life).await?;
-                bee.upload_soc(&batch, &owner, &soc).await?;
-            }
-            (Sink::Dir(log), Stamp::Life(life)) => {
-                lock(log)?.append_soc(kind, &owner, life, &soc)?
-            }
-            (Sink::Dir(_), Stamp::Batch(_)) => bail!("an export has no batches"),
-        }
-        Ok(())
-    }
-
     async fn publish_head(&self, n: u64, head: &HeadRecord) -> Result<()> {
         let payload = head.encode();
-        self.upload_soc(
-            export::HEAD,
-            head_id(self.chain_id, n),
-            payload.clone(),
-            Stamp::Life(None),
-        )
-        .await?;
-        if n == 0 {
-            self.upload_soc(
-                export::HEAD,
-                origin_id(self.chain_id),
-                payload,
-                Stamp::Life(None),
-            )
+        self.sink
+            .put_record(head_id(self.chain_id, n), payload.clone())
             .await?;
+        if n == 0 {
+            self.sink
+                .put_record(origin_id(self.chain_id), payload)
+                .await?;
         }
         Ok(())
     }
@@ -873,19 +840,13 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
     /// Saves the state. For an export, the log is synced first and its length recorded in
     /// the state; only after the state is saved may the uploader read that far.
     fn save(&self, state: &mut State, dir: &Path) -> Result<()> {
-        match &self.sink {
-            Sink::Bee { stamps, .. } => {
-                record_batches(&mut state.batches, stamps.used().into_keys());
-                state.save(dir)
-            }
-            Sink::Dir(log) => {
-                let mut log = lock(log)?;
-                let len = log.checkpoint()?;
-                state.export_len = Some(len);
-                state.save(dir)?;
-                log.commit(len)
-            }
+        if !self.persist {
+            return Ok(());
         }
+        self.sink.save(|saved| {
+            saved.record(&mut state.export_len, &mut state.batches);
+            state.save(dir)
+        })
     }
 
     /// Uploads the prepared head of `state`, if any, and records it as published.
@@ -939,7 +900,7 @@ fn sort_dir_path(opts: &ImportOptions) -> PathBuf {
 
 /// Creates, locks and cleans the sort directory `dir` (see [`sort_dir`]), all but `keep`:
 /// the runs of a slice's checkpoint.
-fn prepare_sort_dir(dir: &Path, keep: Option<&Path>) -> Result<std::fs::File> {
+pub(crate) fn prepare_sort_dir(dir: &Path, keep: Option<&Path>) -> Result<std::fs::File> {
     let dir = dir.to_path_buf();
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join("sort.lock");
@@ -977,25 +938,29 @@ fn check_level(slice: SliceId, first_unit: u64, max_level: u8) -> Result<()> {
 }
 
 /// Builds deferred merges one at a time, in the order they were deferred.
-struct MergeWorker {
+pub(crate) struct MergeWorker {
     queue: std::collections::VecDeque<SliceId>,
     running: tokio::task::JoinSet<Result<SliceId>>,
 }
 
 impl MergeWorker {
-    fn new(queue: Vec<SliceId>) -> Self {
+    pub(crate) fn new(queue: Vec<SliceId>) -> Self {
         Self {
             queue: queue.into(),
             running: tokio::task::JoinSet::new(),
         }
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.queue.len() + self.running.len()
     }
 
     /// Starts the next queued merge if none is running.
-    fn kick<P: Provider + Clone + 'static>(&mut self, ctx: &Ctx<P>, state: &State) -> Result<()> {
+    pub(crate) fn kick<P: Provider + Clone + 'static>(
+        &mut self,
+        ctx: &Ctx<P>,
+        state: &State,
+    ) -> Result<()> {
         if !self.running.is_empty() {
             return Ok(());
         }
@@ -1016,7 +981,7 @@ impl MergeWorker {
     }
 
     /// Records a finished merge and starts the next. With `wait`, waits for one to finish.
-    async fn collect<P: Provider + Clone + 'static>(
+    pub(crate) async fn collect<P: Provider + Clone + 'static>(
         &mut self,
         ctx: &Ctx<P>,
         state: &mut State,
@@ -1279,9 +1244,7 @@ where
             );
             let meta = ExportMeta::new(chain_id, signer.address());
             let resume = existing.as_ref().and_then(|s| s.export_len);
-            Sink::Dir(std::sync::Arc::new(std::sync::Mutex::new(ExportLog::open(
-                out, &meta, resume,
-            )?)))
+            Sink::dir(ExportLog::open(out, &meta, resume)?, signer.clone())
         }
         (None, None | Some(None)) => {
             let permanent = match opts.batch {
@@ -1297,9 +1260,9 @@ where
                         .await?
                 }
             };
-            Sink::Bee {
-                bee: bee.clone(),
-                stamps: std::sync::Arc::new(
+            Sink::bee(
+                bee.clone(),
+                std::sync::Arc::new(
                     Stamps::open(
                         bee.clone(),
                         permanent,
@@ -1309,7 +1272,9 @@ where
                     )
                     .await?,
                 ),
-            }
+                signer.clone(),
+                opts.concurrency,
+            )
         }
         (Some(_), Some(None)) => bail!(
             "the index in {} uploads to a Bee node; it cannot switch to --out",
@@ -1324,7 +1289,7 @@ where
     let stream_file = match (&sink, std::env::var("ETH2SWARM_ADDR_STREAM_FILE_BYTES")) {
         // An export started before layout 3 has no chunk records: its spill files stay whole
         // (and stay within MAX_FILE).
-        (Sink::Dir(log), _) if lock(log)?.format() < 3 => usize::MAX,
+        (sink, _) if sink.export_format()?.is_some_and(|f| f < 3) => usize::MAX,
         // Test hook: a small value makes a dev chain's busy address go through the chunked
         // path (`scripts/e2e-bee-factory.sh`).
         (_, Ok(v)) => v
@@ -1335,7 +1300,7 @@ where
     let ctx = Ctx {
         provider: provider.clone(),
         sink,
-        signer: signer.clone(),
+        persist: true,
         chain_id,
         first_unit,
         traces,
@@ -1379,7 +1344,7 @@ where
                 s
             }
         }
-        None if matches!(ctx.sink, Sink::Dir(_)) => {
+        None if ctx.sink.is_export() => {
             // Nothing to check against here: addr-upload reads the origin before it sends
             // anything of a new export, and refuses if the key published another index.
             tracing::warn!(
@@ -1390,33 +1355,8 @@ where
             backfill(&ctx, target, roles, dir, None, None).await?
         }
         None => {
-            // An origin under this key means an index exists: a second backfill would write
-            // another origin and other heads under the same write-once identifiers. The read
-            // is best effort: Bee 2.8.3 answers a missing chunk and a failed retrieval alike
-            // (500), so only finding the origin is conclusive; --init is the guard. Any SOC of
-            // this owner there counts, also one that no longer decodes (an earlier format).
-            let address = soc::soc_address(&origin_id(chain_id), &signer.address());
-            match bee.get_chunk(&address).await {
-                Ok(raw) => {
-                    let what = match soc::verify(&raw, &address, &signer.address())
-                        .and_then(|p| HeadRecord::decode(&p))
-                    {
-                        Ok(origin) => format!("origin at {} units", origin.units),
-                        Err(e) => format!("an origin this version cannot read: {e:#}"),
-                    };
-                    bail!(
-                        "owner {} already published an index on chain {chain_id} ({what}); \
-                         restore its state directory instead of starting over, or use another \
-                         key",
-                        signer.address()
-                    )
-                }
-                Err(e) => tracing::warn!(
-                    "no origin found for owner {} on chain {chain_id}, starting a new index \
-                     ({e:#})",
-                    signer.address()
-                ),
-            }
+            // An origin under this key means an index exists.
+            refuse_published_origin(bee, chain_id, signer.address()).await?;
             backfill(&ctx, target, roles, dir, None, None).await?
         }
     };
@@ -1453,10 +1393,7 @@ where
         merges.collect(&ctx, &mut state, true).await?;
         ctx.save(&mut state, dir)?;
     }
-    let (batches, fell_back) = match &ctx.sink {
-        Sink::Bee { stamps, .. } => (stamps.used(), stamps.fell_back()),
-        Sink::Dir(_) => (BTreeMap::new(), 0),
-    };
+    let (batches, fell_back) = ctx.sink.usage();
     Ok(Summary {
         owner: signer.address(),
         chain_id,
@@ -1465,6 +1402,56 @@ where
         batches,
         fell_back,
     })
+}
+
+/// Refuses a new index for `owner` on `chain_id` if Bee holds an origin under that key: a
+/// second backfill would write another origin and other heads under the same write-once
+/// identifiers. A miss (a 404, or Bee 2.8.3's 500 "read chunk failed", which a failed
+/// retrieval also answers) lets the index start, so only finding the origin is conclusive;
+/// any other error (the node down, a refusal) fails the start. Any SOC of this owner there
+/// counts, also one that no longer decodes (an earlier format).
+pub(crate) async fn refuse_published_origin(
+    bee: &Bee,
+    chain_id: u64,
+    owner: Address,
+) -> Result<()> {
+    refuse_published(bee, "an index", origin_id(chain_id), chain_id, owner).await
+}
+
+/// [`refuse_published_origin`] for any of the explorer's indexes that writes an origin and
+/// heads (addr1, tx1): `origin` is its origin's identifier, `index` names it in messages ("an
+/// index" for addr1, as before).
+pub(crate) async fn refuse_published(
+    bee: &Bee,
+    index: &str,
+    origin: B256,
+    chain_id: u64,
+    owner: Address,
+) -> Result<()> {
+    let address = soc::soc_address(&origin, &owner);
+    let found = bee.get_chunk_if_any(&address).await.with_context(|| {
+        format!("looking for a published origin of owner {owner} before starting {index}")
+    })?;
+    match found {
+        Some(raw) => {
+            let what =
+                match soc::verify(&raw, &address, &owner).and_then(|p| HeadRecord::decode(&p)) {
+                    Ok(origin) => format!("origin at {} units", origin.units),
+                    Err(e) => format!("an origin this version cannot read: {e:#}"),
+                };
+            bail!(
+                "owner {owner} already published {index} on chain {chain_id} ({what}); restore \
+                 its state directory instead of starting over, or use another key"
+            )
+        }
+        None => {
+            tracing::warn!(
+                "no origin of {index} found for owner {owner} on chain {chain_id}, starting a \
+                 new index (a 404, or Bee's 500 \"read chunk failed\")"
+            );
+            Ok(())
+        }
+    }
 }
 
 /// Publishes the unit that completes `n` units: its slice (or level-0 slice and a deferred
@@ -1476,14 +1463,31 @@ async fn import_unit<P: Provider + Clone + 'static>(
     n: u64,
     opts: &ImportOptions,
 ) -> Result<()> {
+    prepare_unit(ctx, state, merges, n, opts.defer_level, opts.max_level).await?;
+    ctx.save(state, &opts.state_dir)?;
+    ctx.publish_prepared(state, &opts.state_dir).await
+}
+
+/// Publishes the slices of the unit that completes `n` units (or its level-0 slice, with
+/// the merge deferred) and prepares its head in `state.prepared`, unsaved and unpublished:
+/// `addr-import` saves and publishes it next, the follower writes it ahead with the other
+/// datasets' records.
+pub(crate) async fn prepare_unit<P: Provider + Clone + 'static>(
+    ctx: &Ctx<P>,
+    state: &mut State,
+    merges: &mut MergeWorker,
+    n: u64,
+    defer_level: u8,
+    max_level: u8,
+) -> Result<()> {
     merges.collect(ctx, state, false).await?;
-    let (now, deferred) = match unit_work(n, opts.defer_level) {
+    let (now, deferred) = match unit_work(n, defer_level) {
         UnitWork::Build(s) => (s, None),
         UnitWork::Defer { level0, merge } => (level0, Some(merge)),
     };
     // A merge listed as pending must be buildable: fail before a head lists it.
     for s in [Some(now), deferred].into_iter().flatten() {
-        check_level(s, state.first_unit, opts.max_level)
+        check_level(s, state.first_unit, max_level)
             .with_context(|| format!("publishing unit {}", n - 1))?;
     }
     let parent = state.parent_of(held(now, state.first_unit).start)?;
@@ -1506,14 +1510,13 @@ async fn import_unit<P: Provider + Clone + 'static>(
         pending: state.schedule.next_head_pending(),
     });
     state.prune(n);
-    ctx.save(state, &opts.state_dir)?;
-    ctx.publish_prepared(state, &opts.state_dir).await
+    Ok(())
 }
 
 /// The slices a backfill of `target` units from `first_unit` writes: what a client reads for
 /// head update 0, the cover's slices after the start. Refused if there is nothing to import
 /// or a slice is above `max_level`.
-fn backfill_slices(target: u64, first_unit: u64, max_level: u8) -> Result<Vec<SliceId>> {
+pub(crate) fn backfill_slices(target: u64, first_unit: u64, max_level: u8) -> Result<Vec<SliceId>> {
     ensure!(
         target > first_unit,
         "nothing to import: {target} complete units, the index starts at unit {first_unit} \
@@ -1566,7 +1569,7 @@ fn resume_at(
 /// start, `target` and `batches`, and continues after the last slice it finished
 /// ([`State::backfill_progress`]); records of a slice it stopped in are written again. A
 /// `checkpoint` of that slice spares fetching its blocks again up to where it was written.
-async fn backfill<P: Provider + Clone + 'static>(
+pub(crate) async fn backfill<P: Provider + Clone + 'static>(
     ctx: &Ctx<P>,
     target: u64,
     roles: u8,
@@ -1577,7 +1580,7 @@ async fn backfill<P: Provider + Clone + 'static>(
     let slices = backfill_slices(target, ctx.first_unit, ctx.max_level)?;
     let fresh = |batches| State {
         chain_id: ctx.chain_id,
-        owner: ctx.signer.address(),
+        owner: ctx.sink.owner(),
         roles,
         first_unit: ctx.first_unit,
         n0: target,
@@ -1626,7 +1629,10 @@ async fn backfill<P: Provider + Clone + 'static>(
         info!(level = s.0, index = s.1, "backfill");
         let parent = last.as_ref().map(|l| l.last_hash);
         let resume = checkpoint.take().filter(|cp| cp.slice == s);
-        let f = ctx.publish(s, parent, None, target, true, resume).await?;
+        // Checkpointed only where the state is saved here: the follower saves its own.
+        let f = ctx
+            .publish(s, parent, None, target, ctx.persist, resume)
+            .await?;
         failpoint("backfill-slice-unsaved")?;
         state.unit_hashes.insert(units(s).end - 1, f.last_hash);
         state.backfill_progress = Some(BackfillProgress {

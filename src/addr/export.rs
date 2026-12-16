@@ -110,14 +110,46 @@ pub struct ExportMeta {
     pub format: u32,
     pub chain_id: u64,
     pub owner: Address,
+    /// The dataset the export holds (`ethswarm follow` writes one export per dataset):
+    /// `addr1` when absent, as in every export `addr-import` writes.
+    #[serde(default = "addr1", skip_serializing_if = "is_addr1")]
+    pub dataset: String,
+}
+
+fn addr1() -> String {
+    ADDR1.into()
+}
+
+fn is_addr1(d: &str) -> bool {
+    d == ADDR1
+}
+
+/// The address index's dataset name.
+const ADDR1: &str = "addr1";
+
+/// The identifier of `dataset`'s origin, for the datasets that write one (an origin and heads,
+/// as addr1, tx1 and blocks1 do).
+fn origin_of(dataset: &str, chain_id: u64) -> Option<B256> {
+    match dataset {
+        ADDR1 => Some(origin_id(chain_id)),
+        "tx1" => Some(crate::tx::layout::origin_id(chain_id)),
+        "blocks1" => Some(crate::blocks1::layout::origin_id(chain_id)),
+        _ => None,
+    }
 }
 
 impl ExportMeta {
     pub fn new(chain_id: u64, owner: Address) -> Self {
+        Self::for_dataset(ADDR1, chain_id, owner)
+    }
+
+    /// The export of `dataset` (`blocks1`, `tx1`, …) by `owner` on chain `chain_id`.
+    pub fn for_dataset(dataset: &str, chain_id: u64, owner: Address) -> Self {
         Self {
             format: FORMAT,
             chain_id,
             owner,
+            dataset: dataset.into(),
         }
     }
 
@@ -187,11 +219,15 @@ impl ExportLog {
             Some(_) => {
                 let found = ExportMeta::read(dir)?;
                 ensure!(
-                    (found.chain_id, found.owner) == (meta.chain_id, meta.owner),
-                    "{} is an export for chain {}, owner {}; this run is for chain {}, owner {}",
+                    (found.chain_id, found.owner, &found.dataset)
+                        == (meta.chain_id, meta.owner, &meta.dataset),
+                    "{} is an export of {} for chain {}, owner {}; this run is of {} for chain \
+                     {}, owner {}",
                     dir.display(),
+                    found.dataset,
                     found.chain_id,
                     found.owner,
+                    meta.dataset,
                     meta.chain_id,
                     meta.owner
                 );
@@ -507,13 +543,20 @@ fn check(rec: &Record, owner: &Address) -> Result<Option<SignedSoc>> {
 /// Refuses an export whose key already published another index: if Bee has a chunk at the
 /// origin's address, it must be this export's origin (a repeated upload). Bee 2.8.3 answers a
 /// missing and an unretrievable chunk alike, so only a chunk that comes back is conclusive.
-async fn check_origin(bee: &Bee, dir: &Path, meta: &ExportMeta, committed: u64) -> Result<()> {
-    let address = soc_address(&origin_id(meta.chain_id), &meta.owner);
+async fn check_origin(
+    bee: &Bee,
+    dir: &Path,
+    meta: &ExportMeta,
+    origin: B256,
+    committed: u64,
+) -> Result<()> {
+    let address = soc_address(&origin, &meta.owner);
     let published = match bee.clone().with_retries(2).get_chunk(&address).await {
         Ok(raw) => raw,
         Err(e) => {
             tracing::warn!(
-                "no origin found for owner {} on chain {}: uploading a new index ({e:#})",
+                "no {} origin found for owner {} on chain {}: uploading a new index ({e:#})",
+                meta.dataset,
                 meta.owner,
                 meta.chain_id
             );
@@ -523,9 +566,10 @@ async fn check_origin(bee: &Bee, dir: &Path, meta: &ExportMeta, committed: u64) 
     let ours = find_record(dir, meta.format, committed, HEAD, &address)?;
     ensure!(
         ours.as_deref() == Some(&published[..]),
-        "owner {} already published an index on chain {} with another origin: this export \
+        "owner {} already published an index of {} on chain {} with another origin: this export \
          would write other records under the same identifiers. Export under another key.",
         meta.owner,
+        meta.dataset,
         meta.chain_id
     );
     Ok(())
@@ -720,17 +764,17 @@ async fn check_capacity(
 
 /// The fullest bucket that would overflow, if any.
 #[derive(Debug, PartialEq, Eq)]
-struct Overflow {
-    bucket: usize,
-    have: u32,
-    new: u32,
-    total: u64,
+pub(crate) struct Overflow {
+    pub bucket: usize,
+    pub have: u32,
+    pub new: u32,
+    pub total: u64,
 }
 
 /// Whether `new` chunks per bucket fit a batch filled as `have` says: the bucket that would
 /// overflow it by most, if any. With `reuse`, the batch's chunks are counted among `new`
 /// (sent again into their slots), so a bucket ends with the larger of the two.
-fn overflow(new: &[u32], have: &Buckets, reuse: bool) -> Option<Overflow> {
+pub(crate) fn overflow(new: &[u32], have: &Buckets, reuse: bool) -> Option<Overflow> {
     new.iter()
         .enumerate()
         .filter(|(_, n)| **n > 0)
@@ -899,9 +943,14 @@ pub async fn upload(
             ),
         }
     }
-    // Before a fresh upload sends anything: the key must not have published another index.
-    if progress.last_head.is_none() {
-        check_origin(bee, dir, &meta, committed).await?;
+    // Before a fresh upload sends anything: the key must not have published another index of
+    // this dataset. A dataset with write-once records of its own adds its origin to
+    // `origin_of` (`docs/explorer-follower-interfaces.md`, "Rules"): a dataset built for an
+    // export has no Bee node to check against.
+    if progress.last_head.is_none()
+        && let Some(origin) = origin_of(&meta.dataset, meta.chain_id)
+    {
+        check_origin(bee, dir, &meta, origin, committed).await?;
     }
     if committed > progress.offset && !batches.skip_capacity_check {
         // Sent again from the start with no lower batch, into the one batch that holds every
@@ -1445,5 +1494,19 @@ mod tests {
             .unwrap_err();
         assert!(format!("{err:#}").contains("runs past"), "{err:#}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn addr1_and_tx1_exports_are_checked_against_their_own_origin() {
+        assert_eq!(origin_of("addr1", 1), Some(origin_id(1)));
+        assert_eq!(origin_of("tx1", 1), Some(crate::tx::layout::origin_id(1)));
+        assert_ne!(origin_of("tx1", 1), origin_of("addr1", 1));
+        assert_eq!(
+            origin_of("blocks1", 1),
+            Some(crate::blocks1::layout::origin_id(1))
+        );
+        assert_ne!(origin_of("blocks1", 1), origin_of("addr1", 1));
+        assert_ne!(origin_of("blocks1", 1), origin_of("tx1", 1));
+        assert_eq!(origin_of("lc1", 1), None);
     }
 }

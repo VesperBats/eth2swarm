@@ -1,0 +1,8 @@
+[Unit]
+Description=eth2swarm Gnosis lc1 writer with hourly postage proofs (~/eth2swarm-gnosis)
+[Service]
+ExecStart=/home/biafra/eth2swarm-gnosis/run.sh
+Restart=always
+RestartSec=60
+[Install]
+WantedBy=default.target

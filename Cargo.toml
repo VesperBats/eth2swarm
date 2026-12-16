@@ -1,3 +1,25 @@
+[workspace]
+# The tool (this package), the verification core it shares with the browser, the wasm
+# module built from that core (docs/wasm-verifier.md), and the browser's EVM, a wasm
+# module of its own (docs/wasm-evm.md). `cargo test` and `cargo clippy` at the root cover
+# the first three; the EVM, which the tool does not use, is no default member (a root
+# build never compiles revm): `--workspace` covers all four, as CI runs them.
+members = ["crates/verify", "crates/wasm", "crates/evm"]
+default-members = [".", "crates/verify", "crates/wasm"]
+# Git worktrees of this repository inside a checkout are packages of their own, not members.
+exclude = [".claude"]
+
+# The browser's modules, each by a cargo build of its own (one build of both would unify
+# their shared dependencies' features, and the verifier would no longer be built as it
+# ships): `cargo build -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm`,
+# then the same with `-p ethswarm-evm`. Small and self-contained: whole-program LTO, no unwinding.
+[profile.wasm]
+inherits = "release"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
 [package]
 name = "ethswarm"
 version = "0.1.0"
@@ -8,11 +30,29 @@ license = "Apache-2.0"
 alloy = { version = "2.5.0", features = ["full"] }
 anyhow = "1.0.104"
 axum = "0.8"
+# Verification without I/O, shared with the browser's wasm module (crates/verify). It
+# brings Myotis's light-client verifier, pinned there.
+ethswarm-verify = { path = "crates/verify", features = ["serde"] }
+futures = "0.3.34"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 libc = "0.2.191"
 reqwest = { version = "0.13.5", features = ["json"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.10.9"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "sync"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+# blocks1's files at zstd level 3 (src/blocks1/pack.rs). Pinned, with libzstd (zstd-sys) by
+# Cargo.lock: another version may write other bytes for the same block, so a bump is a
+# format decision (the fixed-output test there fails on one).
+zstd = { version = "=0.14.5", default-features = false }
+redb = "2"
+
+[dev-dependencies]
+# Synthetic state1 bases for the wasm reader's test store (src/state1/node_fixture.rs).
+ethswarm-verify = { path = "crates/verify", features = ["serde", "testkit"] }
+# The reference trie for state1's builder tests (src/state1/base.rs).
+alloy-trie = "0.9.9"
+# A paused clock for the follower's time limits.
+tokio = { version = "1.54.1", features = ["test-util"] }
