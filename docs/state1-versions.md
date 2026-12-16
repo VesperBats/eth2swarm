@@ -95,7 +95,8 @@ below, this section holds:
   groups that do not fit one record together need a chunk boundary exactly between them,
   which an unbounded search finds only near `2^bits` (2^23 chunks in section 0), and
   anyone can make such a spot with a few transfers to ground addresses (claude-review of
-  PR 174; the owner's decision to fix it before the merge, 2026-12-15).
+  PR 174; the owner's decision to fix it before the merge, 2026-12-15; this design and its
+  bound signed off by the owner on 2026-12-16, PR 180).
   - **Chunk parts.** A chunk whose groups do not fit one record is written in parts, each
     holding as many whole groups as fit, in order. Part 0, at the chunk's identifier, is a
     `SliceMoreRecord` (kind 47): the part count `P` (u16, 2 to 1,023), the first group key of
