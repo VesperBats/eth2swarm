@@ -1494,12 +1494,10 @@ async fn main() -> Result<()> {
             out,
             concurrency,
         } => {
-            let copy = match (&base, &dump) {
-                (Some(base), Some(dump)) if !work.join("work.json").exists() => {
-                    state1::disk::Disk::init(dump, base, &work)?
-                }
-                _ => state1::disk::Disk::open(&work)?,
-            };
+            // One follower per working copy: two would write its files from diverging states.
+            // The lock lives to the end of this arm, the whole run.
+            let (_lock, copy) =
+                state1::disk::Disk::open_locked(&work, base.as_deref(), dump.as_deref())?;
             let chain = copy.state.chain;
             let sink = match (&out, batch) {
                 (Some(dir), _) => {
