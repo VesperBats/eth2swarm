@@ -352,15 +352,32 @@ pub async fn root_metadata<S: ChunkSource>(
         .unwrap_or_default())
 }
 
-/// Every manifest node reference below `root` (itself included) and every file reference,
-/// each once, nodes first by depth.
-pub async fn manifest_refs<S: ChunkSource>(src: &S, root: B256) -> Result<(Vec<B256>, Vec<B256>)> {
-    let (mut nodes, mut files) = (vec![root], Vec::new());
+/// What a manifest names: its file references and the parity references of its nodes' chunk
+/// trees, each once.
+pub struct ManifestRefs {
+    pub files: Vec<B256>,
+    pub node_parities: Vec<B256>,
+}
+
+/// Every manifest node below `root` (itself included), read once each (at most a million),
+/// and what it names.
+pub async fn manifest_refs<S: ChunkSource>(src: &S, root: B256) -> Result<ManifestRefs> {
+    let (mut nodes, mut files, mut node_parities) = (vec![root], Vec::new(), Vec::new());
     let mut seen = std::collections::HashSet::from([root]);
     let mut seen_files = std::collections::HashSet::new();
     let mut i = 0;
     while i < nodes.len() {
-        let node = load_node(src, nodes[i]).await?;
+        let mut data = Vec::new();
+        walk_file(src, nodes[i], MAX_NODE, &mut |p| {
+            match p {
+                Piece::Leaf(l) => data.extend_from_slice(&l),
+                Piece::Parity(a) => node_parities.push(a),
+            }
+            Ok(())
+        })
+        .await
+        .with_context(|| format!("manifest node {}", nodes[i]))?;
+        let node = parse_node(&data).with_context(|| format!("manifest node {}", nodes[i]))?;
         if let Some(e) = node.entry
             && seen_files.insert(e)
         {
@@ -377,7 +394,10 @@ pub async fn manifest_refs<S: ChunkSource>(src: &S, root: B256) -> Result<(Vec<B
             "manifest {root} of over a million nodes"
         );
     }
-    Ok((nodes, files))
+    Ok(ManifestRefs {
+        files,
+        node_parities,
+    })
 }
 
 // ---------------------------------------------------------------------------------------

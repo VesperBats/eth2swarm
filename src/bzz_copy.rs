@@ -5,11 +5,12 @@
 //!
 //! Chunks the target holds are read from it, so a run after a complete one reads the source
 //! only for what is new: with a feed, the update after the newest the target has. For a feed,
-//! the newest release's content is copied first (and walked again on every run), then the
-//! older releases the target lacks (best effort; not with `--newest-only`), then their
-//! updates, oldest first: the target
-//! resolves the feed to its new newest release only once that is complete. Every run is a
-//! resume.
+//! the newest update the target holds is checked first, and stored again from the source when
+//! it no longer passes the owner's signature check. Then the newest release's content is
+//! copied (and walked again on every run), then the older releases the target lacks (one with
+//! a chunk on neither node skipped; not with `--newest-only`), then their updates, oldest
+//! first: the target resolves the feed to its new newest release only once that is
+//! complete. A repair of a damaged chunk is read back. Every run is a resume.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,8 +43,8 @@ struct Copying {
 }
 
 /// Marks any error from either node but a missing chunk (a 404, Bee's `read chunk failed`):
-/// one that does not answer, another status, an oversized answer, a chunk that does not hash
-/// to its address, the target refusing or misstoring a chunk. A run stops on it, so that the
+/// one that does not answer, another status, an oversized answer, a chunk from the source that
+/// does not hash to its address, the target refusing or misstoring a chunk. A run stops on it, so that the
 /// next tries again; `--newest-only` gets a feed past an older release whose content keeps
 /// failing (not past an older update that cannot be read).
 #[derive(Debug)]
@@ -60,6 +61,55 @@ fn is_stop(e: &anyhow::Error) -> bool {
 }
 
 impl Copying {
+    /// A chunk from the source, checked against its address: a chunk on neither node is a
+    /// [`bzz::Missing`]; a wrong answer is the source's or the line's fault, not the
+    /// content's (a [`Stop`]: the next run asks again).
+    async fn fetch_source(&self, address: B256) -> Result<Vec<u8>> {
+        let w = match self.from.get_chunk_if_any(&address).await {
+            Ok(w) => w,
+            Err(e) => return Err(e.context(Stop)),
+        }
+        .ok_or(bzz::Missing(address))
+        .context("on neither node")?;
+        check_cac(&w, address).context(Stop)?;
+        Ok(w)
+    }
+
+    /// A chunk as the target holds it, repaired when damaged on its disk (Wasp does not check
+    /// what it reads back). Bytes that do not hash are replaced by the source's (checked to
+    /// hash); bytes that hash but disagree with their span only by a copy that agrees (Wasp's
+    /// `replaces` follows the same two rules), and are kept otherwise. Bytes that do not hash
+    /// and that the source lacks are a missing chunk (a [`bzz::Missing`]: an older release
+    /// with one is skipped and listed). A chunk kept so is read from the source again on
+    /// every run.
+    async fn checked_target(&self, address: B256, w: Vec<u8>) -> Result<Vec<u8>> {
+        let hashes = check_cac(&w, address).is_ok();
+        if hashes && crate::wasp::plain_well_formed(&w) != Some(false) {
+            return Ok(w);
+        }
+        let fresh = match self.fetch_source(address).await {
+            Ok(f) => Some(f),
+            Err(e) if bzz::is_missing(&e) => None,
+            Err(e) => return Err(e.context(format!("chunk {address} is damaged on the target"))),
+        };
+        match fresh {
+            Some(f) if !hashes || crate::wasp::plain_well_formed(&f) == Some(true) => {
+                tracing::warn!("chunk {address} is damaged on the target: copied again");
+                self.store(address, f.clone()).await?;
+                repaired(self, address, &f).await?;
+                Ok(f)
+            }
+            None if !hashes => Err(anyhow::Error::new(bzz::Missing(address))
+                .context("damaged on the target and not on the source")),
+            _ => {
+                tracing::warn!(
+                    "chunk {address} disagrees with its span on the target, and the source has no better copy: kept"
+                );
+                Ok(w)
+            }
+        }
+    }
+
     /// Stores a checked chunk on the target.
     async fn store(&self, address: B256, wire: Vec<u8>) -> Result<()> {
         let got = self
@@ -85,18 +135,9 @@ impl ChunkSource for Copying {
             .await
             .context(Stop)?
         {
-            return Ok(w);
+            return self.checked_target(address, w).await;
         }
-        let w = match self.from.get_chunk_if_any(&address).await {
-            Ok(w) => w,
-            Err(e) => return Err(e.context(Stop)),
-        }
-        .ok_or(bzz::Missing(address))
-        .context("on neither node")?;
-        // The walks check every chunk against its address before using it; checked here
-        // too, since a chunk is stored before its walk sees it. A wrong answer is the
-        // source's or the line's fault, not the content's: the next run asks again.
-        check_cac(&w, address).context(Stop)?;
+        let w = self.fetch_source(address).await?;
         self.store(address, w.clone()).await?;
         Ok(w)
     }
@@ -119,6 +160,10 @@ fn check_cac(wire: &[u8], address: B256) -> Result<()> {
 pub struct Report {
     pub copied: u64,
     pub parities_missing: u64,
+    /// Older feed updates whose content was not (fully) copied: a chunk on neither node (or
+    /// damaged on the target and not on the source, which then stays as it is), or content
+    /// this tool cannot read. Their updates are stored; a later run does not retry.
+    pub releases_skipped: Vec<u64>,
     pub feed: Option<(u64, B256)>,
 }
 
@@ -151,6 +196,7 @@ pub async fn run(
         copied: Default::default(),
     };
     let mut missing = 0;
+    let mut skipped = Vec::new();
     let meta = bzz::root_metadata(&c, reference)
         .await
         .with_context(|| format!("reading manifest {reference}"))?;
@@ -163,27 +209,29 @@ pub async fn run(
             None
         }
         Some(feed) => {
-            bzz::manifest_refs(&c, reference).await?;
-            Some(copy_feed(&c, &feed, &mut missing, newest_only).await?)
+            // The feed manifest itself, with its nodes' parities.
+            missing += copy_site(&c, reference, None).await?;
+            Some(copy_feed(&c, &feed, &mut missing, &mut skipped, newest_only).await?)
         }
     };
     Ok(Report {
         copied: c.copied.load(Ordering::Relaxed),
         parities_missing: missing,
+        releases_skipped: skipped,
         feed,
     })
 }
 
-/// The manifest under `root` and every file it names; returns the parity chunks missing
-/// on both nodes.
+/// The manifest under `root` and every file it names, with the parities of both; returns
+/// the parity chunks missing on both nodes, or damaged on the target and not on the source.
 async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>) -> Result<u64> {
     let src = WithChunk {
         inner: c.clone(),
         extra,
     };
-    let (_nodes, files) = bzz::manifest_refs(&src, root).await?;
-    let mut parities = Vec::new();
-    for f in files {
+    let refs = bzz::manifest_refs(&src, root).await?;
+    let mut parities = refs.node_parities;
+    for f in refs.files {
         bzz::walk_file(&src, f, MAX_FILE, &mut |p| {
             if let Piece::Parity(a) = p {
                 parities.push(a);
@@ -195,12 +243,9 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
     }
     let mut missing = 0;
     for p in parities {
-        if c.to_probe
-            .get_chunk_if_any(&p)
-            .await
-            .context(Stop)?
-            .is_some()
-        {
+        // A parity's span need not describe its payload: the hash alone tells a sound one.
+        let held = c.to_probe.get_chunk_if_any(&p).await.context(Stop)?;
+        if held.as_ref().is_some_and(|w| check_cac(w, p).is_ok()) {
             continue;
         }
         let got = match c.from_probe.get_chunk_if_any(&p).await {
@@ -210,27 +255,60 @@ async fn copy_site(c: &Copying, root: B256, extra: Option<(B256, Arc<Vec<u8>>)>)
         match got {
             Some(w) => {
                 check_cac(&w, p).context(Stop)?;
-                c.store(p, w).await?;
+                c.store(p, w.clone()).await?;
+                // Over a damaged copy: read back, as for content chunks.
+                if held.is_some() {
+                    repaired(c, p, &w).await?;
+                }
             }
             None => missing += 1,
         }
     }
     if missing > 0 {
-        tracing::warn!("{missing} parity chunks of {root} are on neither node");
+        tracing::warn!(
+            "{missing} parity chunks of {root} are on neither node, or damaged on the target and not on the source"
+        );
     }
     Ok(missing)
 }
 
-/// For a feed: the newest update's content (always), the older releases' content the target
-/// lacks (best effort; not with `newest_only`), then the updates the target lacks, oldest
+/// Reads a repaired chunk back from the target (after `store` counted the upload in
+/// `copied`): the repair took when the target now answers
+/// the bytes stored. A Wasp of another build may keep its damaged copy; that is a [`Stop`].
+async fn repaired(c: &Copying, address: B256, wire: &[u8]) -> Result<()> {
+    let back = c.to_probe.get_chunk_if_any(&address).await.context(Stop)?;
+    if back.as_deref() != Some(wire) {
+        return Err(anyhow::anyhow!("the target kept its damaged copy of {address}").context(Stop));
+    }
+    Ok(())
+}
+
+/// Stores feed update `i` on the target (counted in `copied`); a refusal is a [`Stop`].
+async fn store_update(c: &Copying, feed: &Feed, i: u64, wire: &[u8]) -> Result<()> {
+    let got =
+        c.to.upload_soc_wire(&c.batch, &feed.owner, wire)
+            .await
+            .context(Stop)?;
+    if got != feed.address(i) {
+        return Err(anyhow::anyhow!("the target stored feed update {i} as {got}").context(Stop));
+    }
+    c.copied.fetch_add(1, Ordering::Relaxed);
+    Ok(())
+}
+
+/// For a feed: the newest update the target holds, stored again when damaged there (counted in
+/// `copied`); the newest update's content (always), the older releases' content the target
+/// lacks (one with a chunk on neither node skipped; not with `newest_only`), then the updates the target lacks, oldest
 /// first.
 async fn copy_feed(
     c: &Copying,
     feed: &Feed,
     missing: &mut u64,
+    skipped: &mut Vec<u64>,
     newest_only: bool,
 ) -> Result<(u64, B256)> {
-    let have = feed.latest(&c.to_probe, None).await?.map(|(i, _)| i);
+    let held = feed.latest(&c.to_probe, None).await?;
+    let have = held.as_ref().map(|(i, _)| *i);
     let (newest, wire) = feed
         .latest(&c.from_probe, have)
         .await?
@@ -241,6 +319,41 @@ async fn copy_feed(
             None => "the feed has no update on the source".to_owned(),
         })?;
     let w = bzz::wrapped(feed, newest, &wire)?;
+    // The newest update the target holds, as it holds it: one damaged on its disk (no longer
+    // the owner's) is stored again from the source; a SOC upload replaces the record. One the
+    // owner signed differently from the source's is valid, and kept. Before the newest
+    // content is copied, which needs none of it: a failure there leaves the target's newest
+    // release served.
+    if let Some((h, held)) = &held
+        && bzz::FeedUpdate::checked(feed, *h, held).is_err()
+    {
+        let fix = async {
+            let good = if *h == newest {
+                wire.clone()
+            } else {
+                c.from_probe
+                    .chunk_if_any(feed.address(*h))
+                    .await
+                    .context(Stop)?
+                    .with_context(|| {
+                        format!("feed update {h} is damaged on the target and not on the source")
+                    })?
+            };
+            bzz::FeedUpdate::checked(feed, *h, &good).context(Stop)?;
+            tracing::warn!("feed update {h} is damaged on the target: stored again");
+            store_update(c, feed, *h, &good).await?;
+            repaired(c, feed.address(*h), &good).await
+        };
+        match fix.await {
+            Ok(()) => {}
+            // An older update the newer ones about to be stored supersede: a warning, never a
+            // reason to hold the feed back.
+            Err(e) if *h < newest => {
+                tracing::warn!("feed update {h}, damaged on the target, not repaired: {e:#}")
+            }
+            Err(e) => return Err(e),
+        }
+    }
     // The newest update's content, always: a walk of it reads only the target once it is
     // complete there (on Wasp, some 450 local reads for the webapp), so a run never ends with
     // the newest update on the target and its content partly missing.
@@ -264,10 +377,12 @@ async fn copy_feed(
         bzz::FeedUpdate::checked(feed, i, &wire)?;
         updates.push((i, wire));
     }
-    // The older releases, all before any update is stored. A chunk the source lacks (a 404,
-    // `read chunk failed`) or content this tool cannot read skips the release with a warning,
-    // and a later run does not try it again. Any other error ([`Stop`]) stops the run before
-    // any update is stored, so that the next run tries again.
+    // The older releases, all before any update is stored. A release with a chunk on neither
+    // node, or damaged on the target and not on the source (lost with an expired batch, or
+    // one Bee failed to retrieve this time: the two look alike) or content this tool cannot read is skipped, warned about and listed in the
+    // report; its update is stored, and a later run does not try it again. Anything else (a
+    // node not answering, another status, a bad hash, Wasp refusing a chunk) stops the run
+    // before any update is stored, so that the next run tries again.
     if newest_only && updates.len() > 1 {
         tracing::warn!(
             "--newest-only: the content of feed updates {} to {}, older than the newest, is not copied; once they are stored, a later run does not copy it either",
@@ -279,27 +394,35 @@ async fn copy_feed(
         if *i == newest || newest_only {
             continue;
         }
-        let copied = match bzz::wrapped(feed, *i, wire) {
-            Ok(u) => {
-                let extra = u.chunk.clone().map(|ch| (u.address, Arc::new(ch)));
-                copy_site(c, u.address, extra).await
+        let u = match bzz::wrapped(feed, *i, wire) {
+            Ok(u) => u,
+            Err(e) => {
+                tracing::warn!("content of feed update {i}, not copied: {e:#}");
+                skipped.push(*i);
+                continue;
             }
-            Err(e) => Err(e),
         };
-        match copied {
+        let extra = u.chunk.clone().map(|ch| (u.address, Arc::new(ch)));
+        match copy_site(c, u.address, extra).await {
             Ok(m) => *missing += m,
             Err(e) if is_stop(&e) => return Err(e.context(format!("copying feed update {i}"))),
-            Err(e) => tracing::warn!("content of feed update {i}, not (fully) copied: {e:#}"),
+            Err(e) => {
+                tracing::warn!("content of feed update {i}, not (fully) copied: {e:#}");
+                skipped.push(*i);
+            }
         }
+    }
+    // The point of no return for what was skipped: once an update is stored, no later run
+    // copies its content. Named here, before the first upload, so that a run that fails or
+    // is stopped amid the uploads below still said it.
+    if !skipped.is_empty() {
+        tracing::warn!(
+            "the content of feed updates {skipped:?} was not (fully) copied; once their updates are stored (next), no later run copies it"
+        );
     }
     // Then the updates, oldest first: only SOC uploads, after every content copy above.
     for (i, wire) in updates {
-        let got = c.to.upload_soc_wire(&c.batch, &feed.owner, &wire).await?;
-        anyhow::ensure!(
-            got == feed.address(i),
-            "the target stored feed update {i} as {got}"
-        );
-        c.copied.fetch_add(1, Ordering::Relaxed);
+        store_update(c, feed, i, &wire).await?;
     }
     Ok((newest, w.address))
 }

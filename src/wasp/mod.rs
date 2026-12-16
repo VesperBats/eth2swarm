@@ -766,7 +766,7 @@ fn replaces(address: &B256) -> impl FnOnce(&[u8], &[u8]) -> bool + '_ {
 
 /// Whether a chunk `span ‖ payload` has the payload its span states, if it is a plain chunk
 /// (span below 2^56: no redundancy level in its top byte, nor encrypted noise).
-fn plain_well_formed(wire: &[u8]) -> Option<bool> {
+pub(crate) fn plain_well_formed(wire: &[u8]) -> Option<bool> {
     let span = u64::from_le_bytes(wire.get(..SPAN)?.try_into().ok()?);
     let payload = wire.len() - SPAN;
     if span >> 56 != 0 {
@@ -1331,7 +1331,8 @@ async fn bzz(
     let mut resp = data.into_response();
     let h = resp.headers_mut();
     let value = |s: &str| HeaderValue::from_str(s).ok();
-    if let Some(v) = value(&content_type) {
+    // A manifest's Content-Type that is no valid header value: the name's type instead.
+    if let Some(v) = value(&content_type).or_else(|| value(guess_type(&filename))) {
         h.insert(header::CONTENT_TYPE, v);
     }
     if let Some(v) = value(&format!(
@@ -1353,6 +1354,7 @@ async fn bzz(
             "swarm-feed-resolved-version",
             HeaderValue::from_static(version),
         );
+        // As Bee sends it: a CORS front (wasp-cors, Caddy) adds the Allow-Origin.
         h.insert(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             HeaderValue::from_static("Swarm-Feed-Index, Swarm-Feed-Resolved-Version"),

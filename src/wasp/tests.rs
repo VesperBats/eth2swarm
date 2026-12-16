@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::swarm::bee::{BEE_FACTORY_CHAIN, Bee};
-use crate::swarm::file::file_reference;
+use crate::swarm::file::{chunk_wire, file_reference};
 use crate::swarm::soc;
 use alloy::signers::local::PrivateKeySigner;
 pub(crate) use store::tests::tempdir;
@@ -751,6 +751,10 @@ async fn bzz_serves_a_site_and_its_feed_as_bee_does() {
         assert_eq!((code, body.as_slice()), (200, &b"new"[..]));
         assert_eq!(h["swarm-feed-index"], "0000000000000001");
         assert_eq!(h["swarm-feed-resolved-version"], "v1");
+        assert_eq!(
+            h["access-control-expose-headers"],
+            "Swarm-Feed-Index, Swarm-Feed-Resolved-Version"
+        );
         let (code, _, body) =
             bzz_get(node, &format!("bzz/{}/a/b.css", hex::encode(manifest))).await;
         assert_eq!((code, body.as_slice()), (200, &b"body{}"[..]));
@@ -1168,5 +1172,357 @@ async fn bzz_copy_stops_on_a_node_error_in_an_older_release_and_stores_no_update
             .await
             .2,
         b"good"
+    );
+}
+
+#[tokio::test]
+async fn bzz_copy_copies_a_chunk_damaged_on_the_target_again() {
+    use crate::swarm::bzz::tests as t;
+    let (d1, d2) = (tempdir(), tempdir());
+    let (from, _) = start(options(d1.to_path_buf())).await;
+    let (to, app) = start(options(d2.to_path_buf())).await;
+    let batch = to.usable_batch().await.unwrap();
+    let mem = t::Mem::default();
+    let site = t::site(&mem, [0; 32], b"intact");
+    upload_all(&from, &mem, Address::ZERO).await;
+    crate::bzz_copy::run(from.clone(), to.clone(), batch, site, false)
+        .await
+        .unwrap();
+    // Damage the index file's leaf on the target: other bytes under its address.
+    let html = mem.file(b"intact");
+    app.store
+        .put::<std::io::Error>(&html, 0, &chunk_wire(6, b"broken"), || Ok(true), || {})
+        .unwrap();
+    assert_eq!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(site))).await.0,
+        404
+    );
+    let r = crate::bzz_copy::run(from.clone(), to.clone(), batch, site, false)
+        .await
+        .unwrap();
+    assert_eq!(r.copied, 1);
+    let (code, _, body) = bzz_get(&to, &format!("bzz/{}/", hex::encode(site))).await;
+    assert_eq!((code, body.as_slice()), (200, &b"intact"[..]));
+    // The same leaf padded with zeros: it hashes to the address (the BMT pads), but its span
+    // and payload disagree, which readers refuse.
+    let mut padded = b"intact".to_vec();
+    padded.resize(64, 0);
+    app.store
+        .put::<std::io::Error>(&html, 0, &chunk_wire(6, &padded), || Ok(true), || {})
+        .unwrap();
+    assert_ne!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(site))).await.0,
+        200
+    );
+    let r = crate::bzz_copy::run(from.clone(), to.clone(), batch, site, false)
+        .await
+        .unwrap();
+    assert_eq!(r.copied, 1);
+    let (code, _, body) = bzz_get(&to, &format!("bzz/{}/", hex::encode(site))).await;
+    assert_eq!((code, body.as_slice()), (200, &b"intact"[..]));
+    // Nothing left to repair: a run copies nothing.
+    let r = crate::bzz_copy::run(from, to.clone(), batch, site, false)
+        .await
+        .unwrap();
+    assert_eq!(r.copied, 0);
+    // Damaged on the target and not on the source: a missing chunk (here, in the only release,
+    // the run fails; an older release would be skipped and listed).
+    let d3 = tempdir();
+    let (empty, _) = start(options(d3.to_path_buf())).await;
+    app.store
+        .put::<std::io::Error>(&html, 0, &chunk_wire(6, b"broken"), || Ok(true), || {})
+        .unwrap();
+    let e = crate::bzz_copy::run(empty.clone(), to.clone(), batch, site, false)
+        .await
+        .unwrap_err();
+    assert!(crate::swarm::bzz::is_missing(&e), "{e:#}");
+    assert!(
+        format!("{e:#}").contains("damaged on the target and not on the source"),
+        "{e:#}"
+    );
+    // Padded (it hashes) and not on the source: kept as it is, which the walk then refuses
+    // as content (no stop: there is nothing to retry).
+    app.store
+        .put::<std::io::Error>(&html, 0, &chunk_wire(6, &padded), || Ok(true), || {})
+        .unwrap();
+    let e = crate::bzz_copy::run(empty, to, batch, site, false)
+        .await
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("states span 6"), "{e:#}");
+}
+
+#[tokio::test]
+async fn bzz_copy_skips_and_lists_older_releases_with_a_chunk_on_neither_node() {
+    use crate::swarm::bzz::{Feed, tests as t};
+    let (d1, d2) = (tempdir(), tempdir());
+    let (from, _) = start(options(d1.to_path_buf())).await;
+    let (to, _) = start(options(d2.to_path_buf())).await;
+    let batch = to.usable_batch().await.unwrap();
+    let signer = PrivateKeySigner::random();
+    let feed = Feed {
+        owner: signer.address(),
+        topic: alloy::primitives::keccak256("partly"),
+    };
+    let mem = t::Mem::default();
+    let manifest = t::feed_manifest(&mem, &feed);
+    // Release 0 lacks its index file on the source; release 1 is gone entirely; release 2 is
+    // whole.
+    let partial = t::site(&mem, [0; 32], b"partial");
+    let html = mem.file(b"partial");
+    let good = t::site(&mem, [0; 32], b"good");
+    for (i, s) in [(0, partial), (1, B256::repeat_byte(0xee)), (2, good)] {
+        let (a, w) = t::update(&signer, &feed, i, s);
+        mem.soc(a, w);
+    }
+    mem.0.lock().unwrap().remove(&html);
+    upload_all(&from, &mem, signer.address()).await;
+    let r = crate::bzz_copy::run(from, to.clone(), batch, manifest, false)
+        .await
+        .unwrap();
+    assert_eq!((r.feed, r.releases_skipped), (Some((2, good)), vec![0, 1]));
+    for i in 0..3 {
+        assert!(
+            to.get_chunk_if_any(&feed.address(i))
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    assert_eq!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(manifest)))
+            .await
+            .2,
+        b"good"
+    );
+}
+
+#[tokio::test]
+async fn bzz_copy_copies_a_parity_damaged_on_the_target_again() {
+    use crate::swarm::bzz::tests as t;
+    let (d1, d2) = (tempdir(), tempdir());
+    let (from, _) = start(options(d1.to_path_buf())).await;
+    let (to, app) = start(options(d2.to_path_buf())).await;
+    let batch = to.usable_batch().await.unwrap();
+    let mem = t::Mem::default();
+    let data: Vec<u8> = (0..(119 * 4096 + 5000)).map(|i| (i % 251) as u8).collect();
+    let (file, parities) = t::coded_file(&mem, &data);
+    let slash = mem.file(&t::node_bytes([0; 32], None, &[]));
+    let leaf = mem.file(&t::node_bytes([0; 32], Some(file), &[]));
+    let site = mem.file(&t::node_bytes(
+        [0; 32],
+        None,
+        &[
+            (0x02, b"/", slash, r#"{"website-index-document":"f"}"#),
+            (0x02, b"f", leaf, ""),
+        ],
+    ));
+    upload_all(&from, &mem, Address::ZERO).await;
+    crate::bzz_copy::run(from.clone(), to.clone(), batch, site, false)
+        .await
+        .unwrap();
+    app.store
+        .put::<std::io::Error>(&parities[0], 0, &chunk_wire(4, b"junk"), || Ok(true), || {})
+        .unwrap();
+    let r = crate::bzz_copy::run(from, to.clone(), batch, site, false)
+        .await
+        .unwrap();
+    assert_eq!((r.copied, r.parities_missing), (1, 0));
+    let w = to.get_chunk_if_any(&parities[0]).await.unwrap().unwrap();
+    assert_eq!(w, mem.0.lock().unwrap()[&parities[0]]);
+}
+
+#[tokio::test]
+async fn bzz_copy_skips_an_older_release_damaged_on_the_target_and_gone_from_the_source() {
+    use crate::swarm::bzz::{Feed, tests as t};
+    let (d2, d3) = (tempdir(), tempdir());
+    let (to, app) = start(options(d2.to_path_buf())).await;
+    let batch = to.usable_batch().await.unwrap();
+    let signer = PrivateKeySigner::random();
+    let feed = Feed {
+        owner: signer.address(),
+        topic: alloy::primitives::keccak256("damaged"),
+    };
+    let mem = t::Mem::default();
+    let manifest = t::feed_manifest(&mem, &feed);
+    let old = t::site(&mem, [0; 32], b"old");
+    let (a, w) = t::update(&signer, &feed, 0, old);
+    mem.soc(a, w);
+    // The target holds release 0's content, its index file damaged, but not its update yet.
+    for (addr, wire) in mem.0.lock().unwrap().iter() {
+        if *addr != feed.address(0) {
+            app.store
+                .put::<std::io::Error>(addr, 0, wire, || Ok(true), || {})
+                .unwrap();
+        }
+    }
+    let html = mem.file(b"old");
+    app.store
+        .put::<std::io::Error>(&html, 0, &chunk_wire(3, b"bad"), || Ok(true), || {})
+        .unwrap();
+    // A source with release 0's update and a newer release, but not release 0's index file.
+    let (src, _) = start(options(d3.to_path_buf())).await;
+    let mem2 = t::Mem::default();
+    let new = t::site(&mem2, [0; 32], b"new");
+    let (a, w) = t::update(&signer, &feed, 1, new);
+    mem2.soc(a, w);
+    let all = t::Mem::default();
+    for (addr, wire) in mem
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .chain(mem2.0.lock().unwrap().iter())
+    {
+        if *addr != html {
+            all.0.lock().unwrap().insert(*addr, wire.clone());
+        }
+    }
+    upload_all(&src, &all, signer.address()).await;
+    let r = crate::bzz_copy::run(src, to.clone(), batch, manifest, false)
+        .await
+        .unwrap();
+    assert_eq!((r.feed, r.releases_skipped), (Some((1, new)), vec![0]));
+    assert_eq!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(manifest)))
+            .await
+            .2,
+        b"new"
+    );
+}
+
+#[tokio::test]
+async fn bzz_falls_back_to_the_name_for_a_content_type_that_is_no_header_value() {
+    use crate::swarm::bzz::tests as t;
+    let dir = tempdir();
+    let (bee, _app) = start(options(dir.to_path_buf())).await;
+    let mem = t::Mem::default();
+    let slash = mem.file(&t::node_bytes([0; 32], None, &[]));
+    let f = mem.file(b"body{}");
+    let leaf = mem.file(&t::node_bytes([0; 32], Some(f), &[]));
+    let site = mem.file(&t::node_bytes(
+        [0; 32],
+        None,
+        &[
+            (0x02, b"/", slash, ""),
+            (
+                0x02,
+                b"a.css",
+                leaf,
+                "{\"Content-Type\":\"text/css\\u0001\"}",
+            ),
+        ],
+    ));
+    upload_all(&bee, &mem, Address::ZERO).await;
+    let (code, h, _) = bzz_get(&bee, &format!("bzz/{}/a.css", hex::encode(site))).await;
+    assert_eq!(
+        (code, &h["content-type"]),
+        (
+            200,
+            &"text/css; charset=utf-8".parse::<HeaderValue>().unwrap()
+        )
+    );
+}
+
+#[tokio::test]
+async fn bzz_copy_stores_a_newest_feed_update_damaged_on_the_target_again() {
+    use crate::swarm::bzz::{Feed, tests as t};
+    let (d1, d2) = (tempdir(), tempdir());
+    let (from, _) = start(options(d1.to_path_buf())).await;
+    let (to, app) = start(options(d2.to_path_buf())).await;
+    let batch = to.usable_batch().await.unwrap();
+    let signer = PrivateKeySigner::random();
+    let feed = Feed {
+        owner: signer.address(),
+        topic: alloy::primitives::keccak256("soc"),
+    };
+    let mem = t::Mem::default();
+    let manifest = t::feed_manifest(&mem, &feed);
+    let site = t::site(&mem, [0; 32], b"site");
+    let (a, w) = t::update(&signer, &feed, 0, site);
+    mem.soc(a, w.clone());
+    upload_all(&from, &mem, signer.address()).await;
+    crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest, false)
+        .await
+        .unwrap();
+    // Flip a byte of the update's payload on the target.
+    let mut bad = w.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    app.store
+        .put::<std::io::Error>(&a, 0, &bad, || Ok(true), || {})
+        .unwrap();
+    assert_eq!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(manifest)))
+            .await
+            .0,
+        404
+    );
+    let r = crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest, false)
+        .await
+        .unwrap();
+    assert_eq!(r.copied, 1);
+    assert_eq!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(manifest)))
+            .await
+            .2,
+        b"site"
+    );
+    // An update the owner signed differently (another timestamp) is valid: kept.
+    let mut payload = 1_800_000_000u64.to_be_bytes().to_vec();
+    payload.extend_from_slice(site.as_slice());
+    let other = soc::sign(&signer, feed.identifier(0), payload)
+        .unwrap()
+        .wire();
+    app.store
+        .put::<std::io::Error>(&a, 0, &other, || Ok(true), || {})
+        .unwrap();
+    let r = crate::bzz_copy::run(from, to.clone(), batch, manifest, false)
+        .await
+        .unwrap();
+    assert_eq!(r.copied, 0);
+    assert_eq!(to.get_chunk_if_any(&a).await.unwrap().unwrap(), other);
+}
+
+#[tokio::test]
+async fn bzz_copy_repairs_a_held_feed_update_also_when_the_source_is_ahead() {
+    use crate::swarm::bzz::{Feed, tests as t};
+    let (d1, d2) = (tempdir(), tempdir());
+    let (from, _) = start(options(d1.to_path_buf())).await;
+    let (to, app) = start(options(d2.to_path_buf())).await;
+    let batch = to.usable_batch().await.unwrap();
+    let signer = PrivateKeySigner::random();
+    let feed = Feed {
+        owner: signer.address(),
+        topic: alloy::primitives::keccak256("ahead"),
+    };
+    let mem = t::Mem::default();
+    let manifest = t::feed_manifest(&mem, &feed);
+    let old = t::site(&mem, [0; 32], b"old");
+    let (a0, w0) = t::update(&signer, &feed, 0, old);
+    mem.soc(a0, w0.clone());
+    upload_all(&from, &mem, signer.address()).await;
+    crate::bzz_copy::run(from.clone(), to.clone(), batch, manifest, false)
+        .await
+        .unwrap();
+    let mut bad = w0.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    app.store
+        .put::<std::io::Error>(&a0, 0, &bad, || Ok(true), || {})
+        .unwrap();
+    // The source moves on to release 1.
+    let mem2 = t::Mem::default();
+    let new = t::site(&mem2, [0; 32], b"new");
+    let (a1, w1) = t::update(&signer, &feed, 1, new);
+    mem2.soc(a1, w1);
+    upload_all(&from, &mem2, signer.address()).await;
+    let r = crate::bzz_copy::run(from, to.clone(), batch, manifest, false)
+        .await
+        .unwrap();
+    assert_eq!(r.feed, Some((1, new)));
+    assert_eq!(to.get_chunk_if_any(&a0).await.unwrap().unwrap(), w0);
+    assert_eq!(
+        bzz_get(&to, &format!("bzz/{}/", hex::encode(manifest)))
+            .await
+            .2,
+        b"new"
     );
 }
