@@ -324,7 +324,10 @@ pub async fn stage(
     if !s.find_done {
         let missing = read_hashes(&out.join("code-missing.bin"))?;
         // To the base block: the latest accounts to take a hash are the likeliest to hold it.
-        while s.find_next <= spec.block {
+        // None when every hash is in Erigon's dump: then no block needs tracing (and a trace
+        // that fails would stop a stage that has all it needs). Otherwise every block to the
+        // base, for the latest accounts that took each hash.
+        while !missing.is_empty() && s.find_next <= spec.block {
             let to = (s.find_next + FIND_STEP - 1).min(spec.block);
             let mut blocks = futures::stream::iter(s.find_next..=to)
                 .map(|n| {
