@@ -138,7 +138,8 @@ run() { # <what> <command...>: its stdout in $out
 }
 cli="$target/release/ethswarm"
 REL=$DIR/releases/$version-${commit:0:12}
-if [ ! -d "$REL" ]; then
+# A bundle is finished by its release.json; an unfinished one site-bundle builds again.
+if [ ! -e "$REL/release.json" ]; then
   # The newest index already used: the log's last, and every earlier bundle's (built, maybe
   # never uploaded). The mainnet Bee must see at least it, or the bundle would sign a second
   # version of an index. Older log lines have none (the bee-js releases before this procedure).
@@ -146,7 +147,9 @@ if [ ! -d "$REL" ]; then
   after=$( {
     grep -o ' feed-index [0-9]*' "$DIR/webapp-releases.log" 2>/dev/null | awk '{print $2}' || true
     for m in "$DIR"/releases/*/release.json; do
-      [ -e "$m" ] && python3 -c 'import json,sys; f=json.load(open(sys.argv[1]))["feed"]; print(f["index"]) if f else None' "$m"
+      if [ -e "$m" ]; then
+        python3 -c 'import json,sys; f=json.load(open(sys.argv[1]))["feed"]; print(f["index"]) if f else None' "$m"
+      fi
     done
   } | sort -n | tail -n 1)
   # The key in the environment of the CLI only, never on a command line; a Wasp write token

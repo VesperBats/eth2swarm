@@ -6,8 +6,9 @@
 //!
 //! The update's index is chosen once, when the bundle is built: the node named then (the
 //! mainnet Bee) is asked for the feed's newest, and `--feed-after` refuses a node that sees
-//! less than the release log says was written. A bundle is never built twice: an existing
-//! one is refused, so a release that stopped is resumed by uploading the same bundle again.
+//! less than the newest index already used (the release log's, an earlier bundle's). A
+//! finished bundle (one with `release.json`) is never built again, so a release that stopped
+//! is resumed by uploading the same bundle; an unfinished one is removed and built again.
 //!
 //! Layout: `release.json` (what the bundle holds), `chunks.bin` (every content-addressed
 //! chunk, `u32` length (big-endian) ‖ `span ‖ payload`), and with a feed `feed-update.bin`
@@ -84,16 +85,31 @@ pub async fn next_index<P: ChunkProbe>(node: &P, feed: &Feed, after: Option<u64>
     }
 }
 
-/// Whether `out` holds a bundle already. A directory without `release.json` is a build that
-/// stopped, never read or uploaded: it is removed, and the bundle is built again.
+/// Whether `out` holds a bundle already. A directory that holds only a bundle's other files
+/// (`chunks.bin`, `feed-update.bin`, or nothing) is a build that stopped, never read or
+/// uploaded: it is removed, and the bundle is built again. Any other directory is refused,
+/// never removed.
 pub fn exists(out: &Path) -> Result<bool> {
     if out.join(META).exists() {
         return Ok(true);
     }
-    if out.exists() {
-        std::fs::remove_dir_all(out)
-            .with_context(|| format!("removing the unfinished bundle {}", out.display()))?;
+    if !out.exists() {
+        return Ok(false);
     }
+    let mut names = Vec::new();
+    for e in std::fs::read_dir(out).with_context(|| format!("reading {}", out.display()))? {
+        names.push(e?.file_name().to_string_lossy().into_owned());
+    }
+    ensure!(
+        names.iter().all(|n| n == CHUNKS || n == UPDATE),
+        "{} exists and is no bundle (it holds {names:?}): choose another --out",
+        out.display()
+    );
+    for n in &names {
+        std::fs::remove_file(out.join(n))?;
+    }
+    std::fs::remove_dir(out)
+        .with_context(|| format!("removing the unfinished bundle {}", out.display()))?;
     Ok(false)
 }
 
@@ -146,6 +162,9 @@ pub fn write(
         chunks_hash: keccak256(&body),
         feed: feed_meta,
     };
+    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
     std::fs::create_dir(out).with_context(|| format!("creating {}", out.display()))?;
     put(&out.join(CHUNKS), &body)?;
     if let Some(u) = &update {
@@ -414,6 +433,14 @@ mod tests {
         let key = PrivateKeySigner::random();
         write(&path, &s, Some((&key, "t", 0)), 7).unwrap();
         read(&path).unwrap();
+        // A directory that is no bundle is refused, and kept.
+        let other = out.join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("key"), b"secret").unwrap();
+        assert!(write(&other, &s, None, 0).is_err());
+        assert!(other.join("key").exists());
+        // A missing parent is made.
+        write(&out.join("a/b"), &s, None, 0).unwrap();
         // release.json's timestamp and manifest must be the update's and the feed's.
         let good = std::fs::read(path.join(META)).unwrap();
         let mut m: Meta = serde_json::from_slice(&good).unwrap();

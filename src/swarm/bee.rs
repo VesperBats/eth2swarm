@@ -522,8 +522,8 @@ impl Bee {
     }
 
     /// Pins `reference` on this node (`POST /pins/{reference}`): Bee keeps the chunks it
-    /// reaches from it (a manifest's files included) in its local store. Retried once a second
-    /// for a few seconds, as a just uploaded chunk may still be on its way.
+    /// reaches from it (a manifest's files included) in its local store. Retried with the
+    /// client's attempts and back-off, as a just uploaded chunk may still be on its way.
     pub async fn pin(&self, reference: &B256) -> Result<()> {
         let url = self.url(&format!("pins/{}", hex::encode(reference)))?;
         let mut last = String::new();
