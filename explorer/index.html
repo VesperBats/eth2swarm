@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>eth2swarm explorer</title>
 <link rel="stylesheet" href="./style.css">
+<!-- The release (explorer/build.sh fills it in): shown in the colophon, in the settings and
+     on the error page (explorer/src/version.mjs). -->
+<script type="application/json" id="e2s-release">{"version": null, "commit": null}</script>
 <!-- The trust configuration (docs/explorer-app-plan.md, *Trust configuration in the HTML*).
      A release fills in the owners and a fresh anchor; the anchor below is mainnet's period
      1927 bootstrap root from testdata/lc1. -->
@@ -35,7 +38,8 @@
 <main id="view"><p class="muted"><span class="spin" aria-hidden="true"></span>Loading the explorer…</p></main>
 <footer id="node">Connecting…</footer>
 <!-- Whose site this is: the style follows ethswarm.org (style.css), and nothing here may
-     read as Swarm's own. Outside #node, which main.mjs rebuilds. -->
-<p class="colophon">An independent project, not made or endorsed by the Swarm Foundation. Styled after ethswarm.org. Fonts: Vend Sans, Geist and JetBrains Mono, under the SIL Open Font License.</p>
+     read as Swarm's own. Outside #node, which main.mjs rebuilds; main.mjs fills in only
+     #e2s-version, the release. -->
+<p class="colophon">An independent project, not made or endorsed by the Swarm Foundation. Styled after ethswarm.org. Fonts: Vend Sans, Geist and JetBrains Mono, under the SIL Open Font License. <span id="e2s-version"></span></p>
 </body>
 </html>
