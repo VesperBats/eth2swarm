@@ -227,8 +227,9 @@ impl World {
         self.take().0
     }
 
-    /// What the last call found missing, and whether a read of it was refused (not only
-    /// noted by a discovery wave); both forgotten here.
+    /// What the last call found missing, and whether a read was refused (not only noted by a
+    /// discovery wave; a read at another root is refused and notes nothing); both forgotten
+    /// here.
     pub fn take(&self) -> (Needs, bool) {
         let mut s = self.state();
         (std::mem::take(&mut s.needs), std::mem::take(&mut s.refused))
@@ -434,7 +435,7 @@ impl Session {
 /// What a run came to, from its result, what it noted missing and whether a read of it was
 /// refused. An answer only over state that was handed in, whatever the executor made of a
 /// refused read: a run in which one was refused asks for what it noted, even if it ended
-/// with an answer or an error. What a discovery wave alone noted (a pass on placeholders)
+/// with an answer or an error, or fails when it noted nothing. What a discovery wave alone noted (a pass on placeholders)
 /// does not hold back an answer the real run made over held state.
 fn outcome(result: Result<Vec<u8>, EvmError>, needs: Needs, refused: bool) -> Result<Outcome> {
     let blocked = match &result {
@@ -444,8 +445,8 @@ fn outcome(result: Result<Vec<u8>, EvmError>, needs: Needs, refused: bool) -> Re
     if blocked {
         ensure!(
             !needs.is_empty(),
-            "the call misses state it did not name (or read another block's state): {}",
-            result.err().map_or_else(String::new, |e| e.to_string())
+            "the call misses state it did not name (or read another block's state){}",
+            result.err().map_or_else(String::new, |e| format!(": {e}"))
         );
         ensure!(
             needs.len() <= MAX_NEEDS,

@@ -378,7 +378,11 @@ fn state_of_another_root_or_handed_in_twice_differently_is_refused() {
     assert!(needs.is_empty(), "another root's state is never asked for");
     assert!(refused, "but the read counts as refused");
     assert!(w.fetch_storage(&[0; 32], TOKEN, U256::from(1u64)).is_err());
-    assert!(w.take().1, "a slot at another root too");
+    assert_eq!(
+        w.take(),
+        (Needs::default(), true),
+        "a slot at another root too"
+    );
     // A run with such a read and nothing noted gives no answer, whatever the executor made
     // of it.
     assert!(outcome(Ok(vec![1]), Needs::default(), true).is_err());
