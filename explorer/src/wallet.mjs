@@ -32,8 +32,9 @@ export const TRANSFER = '0xa9059cbb'; // transfer(address,uint256)
 export const REMAINING = '0xd71ba7c4'; // remainingBalance(bytes32)
 export const MIN_VALIDITY = '0xdd483cfb'; // minimumValidityBlocks()
 export const PAUSED = '0x5c975abb'; // paused()
-export const PANIC = '0x4e487b71'; // Panic(uint256), Solidity's
-export const ERROR_STRING = '0x08c379a0'; // Error(string), Solidity's
+// Solidity's built-in revert selectors, which knownRevert reads.
+export const PANIC = '0x4e487b71'; // Panic(uint256)
+export const ERROR_STRING = '0x08c379a0'; // Error(string)
 
 // How long a request that needs nothing from the reader (a read, a receipt, the chain) may
 // take before it counts as failed: a wallet whose background page or node stopped answering
