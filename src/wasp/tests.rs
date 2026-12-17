@@ -312,7 +312,7 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
     // Restart on the same directory after a clean save: everything is still there.
     app.batches.save(true).unwrap();
     drop(app);
-    let (bee, _app) = start(Options {
+    let (bee, app) = start(Options {
         no_initial_batch: true,
         ..options(dir.to_path_buf())
     })
@@ -323,12 +323,141 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
         other
     );
     assert!(bee.get_chunk(&address).await.is_err());
+    // A dilution (Bee's `PATCH /stamps/dilute`), on a batch with ten times the value: depth 18
+    // holds four chunks per bucket, the counts and the amount stay, the TTL halves, and the
+    // chunk an overissued bucket refused fits.
+    let (code, v) = raw(
+        &bee,
+        reqwest::Method::POST,
+        "stamps/4200000000/17",
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 201, "{v}");
+    let id: B256 = v["batchID"].as_str().unwrap().parse().unwrap();
+    let slot = app.batches.for_upload(&id).unwrap();
+    app.batches.stamp(slot, bucket(&address)).unwrap();
+    app.batches.stamp(slot, bucket(&address)).unwrap();
+    assert!(bee.upload_chunk(&id, wire.clone()).await.is_err());
+    let before = bee.batch(&id).await.unwrap().unwrap();
+    let amount = app.batches.get(&id).unwrap()["amount"].clone();
+    let saved = |dir: &std::path::Path| -> (u64, u128) {
+        let state: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+        let rec = state["batches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == id.to_string())
+            .unwrap()
+            .clone();
+        assert_eq!(rec["amount"], amount);
+        (
+            rec["depth"].as_u64().unwrap(),
+            rec["value"].as_str().unwrap().parse().unwrap(),
+        )
+    };
+    let old = saved(&dir);
+    let (code, v) = raw(
+        &bee,
+        reqwest::Method::PATCH,
+        &format!("stamps/dilute/{id:x}/18"),
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 202, "{v}");
+    assert_eq!(
+        v["batchID"].as_str().unwrap(),
+        format!("{id:x}").trim_start_matches("0x")
+    );
+    let info = bee.batch(&id).await.unwrap().unwrap();
+    assert_eq!((info.depth, info.utilization), (18, 2));
+    assert_eq!(app.batches.get(&id).unwrap()["amount"], amount);
+    // Written to state.json by the dilution itself, before anything else writes it: depth
+    // 18, and about half the value left (the old one held 4.2e9 more than the total).
+    let new = saved(&dir);
+    assert_eq!((old.0, new.0), (17, 18));
+    let shed = old.1 - new.1;
+    assert!((2_090_000_000..=2_100_000_000).contains(&shed), "{shed}");
+    assert!(
+        (before.ttl / 2 - 2..=before.ttl / 2 + 1).contains(&info.ttl),
+        "{} -> {}",
+        before.ttl,
+        info.ttl
+    );
+    bee.upload_chunk(&id, wire.clone()).await.unwrap();
+    assert_eq!(bee.batch(&id).await.unwrap().unwrap().utilization, 3);
+    // Refused: not deeper, a TTL under the minimum validity (depth 22 leaves a 32nd), an
+    // unknown batch, a malformed depth. None of them changes the batch.
+    for (path, want, message) in [
+        (format!("stamps/dilute/{id:x}/18"), 400, "invalid depth"),
+        (format!("stamps/dilute/{id:x}/17"), 400, "invalid depth"),
+        (
+            format!("stamps/dilute/{id:x}/22"),
+            400,
+            "insufficient amount for 24h minimum validity",
+        ),
+        (
+            format!("stamps/dilute/{:x}/20", B256::repeat_byte(7)),
+            404,
+            "issuer does not exist",
+        ),
+        (
+            format!("stamps/dilute/{id:x}/x"),
+            400,
+            "invalid path params",
+        ),
+    ] {
+        let (code, v) = raw(&bee, reqwest::Method::PATCH, &path, &[], vec![]).await;
+        assert_eq!(
+            (code, v["message"].as_str()),
+            (want, Some(message)),
+            "{path}: {v}"
+        );
+    }
+    assert_eq!(bee.batch(&id).await.unwrap().unwrap().depth, 18);
+    // A mutable batch is not diluted.
+    let (code, v) = raw(
+        &bee,
+        reqwest::Method::POST,
+        "stamps/4200000000/17",
+        &[("immutable", "false")],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 201, "{v}");
+    let mutable = v["batchID"].as_str().unwrap().to_string();
+    let (code, v) = raw(
+        &bee,
+        reqwest::Method::PATCH,
+        &format!("stamps/dilute/{mutable}/18"),
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        (code, v["message"].as_str()),
+        (400, Some("wasp: only an immutable batch is diluted")),
+        "{v}"
+    );
+    // The new depth survives a restart without a clean save, which counts the stamps again
+    // from the store (where the two set by hand are not).
+    drop(app);
+    let (bee, _app) = start(Options {
+        no_initial_batch: true,
+        ..options(dir.to_path_buf())
+    })
+    .await;
+    let info = bee.batch(&id).await.unwrap().unwrap();
+    assert_eq!((info.depth, info.utilization), (18, 1));
 }
 
 #[tokio::test]
 async fn injected_failures_and_delays() {
     let (dir, dir2) = (tempdir(), tempdir());
-    let (bee, _app) = start(Options {
+    let (bee, app) = start(Options {
         error_rate: 1.0,
         ..options(dir.to_path_buf())
     })
@@ -339,7 +468,21 @@ async fn injected_failures_and_delays() {
         "{e}"
     );
     // A purchase is never failed: a 500 to one would count as maybe bought.
-    bee.buy_batch(420_000_000, 17, "chaos").await.unwrap();
+    let id = bee.buy_batch(420_000_000, 17, "chaos").await.unwrap();
+    // A dilution may be: it changes nothing then.
+    let resp = reqwest::Client::new()
+        .patch(format!("{}stamps/dilute/{id:x}/18", bee.base_url()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        resp.text()
+            .await
+            .unwrap()
+            .contains("wasp: injected failure")
+    );
+    assert_eq!(app.batches.get(&id).unwrap()["depth"], 17);
     // Every other request still fails, uploads included.
     let resp = reqwest::Client::new()
         .post(format!("{}chunks", bee.base_url()))

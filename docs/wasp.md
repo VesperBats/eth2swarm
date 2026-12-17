@@ -63,6 +63,7 @@ chunks and files they point to are unsigned.
 | `GET`, `HEAD /bzz/{reference}/{path}` | partly | Mantaray 0.2 manifests and sequence feeds (below); the whole file, no `Range`; no ENS names |
 | `GET /stamps`, `/stamps/{id}`, `/stamps/{id}/buckets` | yes | |
 | `POST /stamps/{amount}/{depth}?label=` | yes | free; `immutable` header (default true) |
+| `PATCH /stamps/dilute/{id}/{depth}` | partly | free; `202`, the counts and the amount kept, the TTL divided by `2^(depth - old depth)`; a mutable batch is refused (below) |
 | `GET /chainstate`, `/wallet`, `/health`, `/readiness`, `/node`, `/status` | yes | fixed values; `/wallet` reports `--chain-id`, `/readiness` is `503` during a stop |
 
 **A missing chunk.** Bee 2.8.3 answers a `GET` for a chunk it does not have with `500 {"code":500,"message":"read chunk failed"}`, the
@@ -72,7 +73,7 @@ explorer's `explorer/src/transport.mjs`), so a run against Wasp does not exercis
 tests that do serve Bee's answer themselves (`src/swarm/bee.rs`, `src/lc1/read.rs`).
 
 Anything else answers `404 {"code":404,"message":"Not Found"}` and logs a warning
-(`not served by wasp: …`), so a client that needs more shows up in the log. Not served: uploads to `bzz`, `/feeds`, tags, pins, stewardship, pss, ACT, top-ups and dilutions, the chequebook
+(`not served by wasp: …`), so a client that needs more shows up in the log. Not served: uploads to `bzz`, `/feeds`, tags, pins, stewardship, pss, ACT, top-ups, the chequebook
 and the peers. `Swarm-Tag`, `Swarm-Pin` and `Swarm-Deferred-Upload` are accepted and ignored;
 pre-signed stamps (`Swarm-Postage-Stamp`) are refused.
 
@@ -162,6 +163,22 @@ A new store starts with one immutable batch (`--initial-batch-depth 30`, ten yea
   `amount / price · block-secs` at purchase and runs down from there. An expired batch is gone
   from `/stamps` and refuses uploads; the chunks it stamped stay readable.
 - `--usable-after-secs` makes a new batch wait before it is usable (Bee waits for confirmations).
+- `PATCH /stamps/dilute/{id}/{depth}` deepens a batch as Bee's dilution does (the postage
+  contract's `increaseDepth`): each bucket then holds `2^(depth - old depth)` times the chunks,
+  the counts and the amount paid stay, and the value left is spread over them, so the TTL
+  divides by the same factor. A depth not deeper than the batch's, or deeper than Wasp sells,
+  is `400 invalid depth`; a batch not usable yet `400 batch not usable`; one whose diluted TTL
+  would fall under the minimum validity `400 insufficient amount for 24h minimum validity`
+  (Wasp's purchase answer; Bee's chain would refuse it); an unknown or expired batch
+  `404 issuer does not exist`; a mutable batch `400` (the project refuses mutable batches).
+  Like a purchase it is free and written to `state.json` at once; unlike one, `--error-rate`
+  may fail it (nothing changes then, and a retry is safe on Wasp). Against Bee a `500` may come
+  after its transaction was sent: a retry to the same depth then only reverts on chain (the
+  contract takes a deeper depth only), so it costs gas but never dilutes twice. Wasp applies the new depth at once;
+  Bee shows it in `/stamps` only once its chain listener has seen the `BatchDepthIncrease`
+  event, some blocks after the `202`, so a client should not count on the new capacity
+  straight away. The full state1 base needed it on 2026-12-17: its storage outgrew the
+  account base's depth-26 batch, which its upload must share.
 - `/wallet` reports chain 1337 by default, bee-factory's (owner's decision, 2026-12-10), so the
   tools' test for bee-factory (`GET /wallet` `chainID` 1337) passes and `--batch` may default as
   there; `scripts/e2e-bee-factory.sh` runs against it. `--chain-id` reports another chain. The

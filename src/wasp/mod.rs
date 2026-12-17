@@ -24,7 +24,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
@@ -587,6 +587,7 @@ fn router(app: Shared, read_only: bool) -> Router {
     // The write listener serves the reads too, so that the two cannot drift apart.
     reads
         .route("/stamps/{id}/{depth}", post(buy))
+        .route("/stamps/dilute/{id}/{depth}", patch(dilute))
         .route("/chunks", post(post_chunk))
         .route("/soc/{owner}/{id}", post(post_soc))
         .route("/bytes", post(post_bytes))
@@ -922,6 +923,31 @@ async fn buy(
     );
     Ok((
         StatusCode::CREATED,
+        Json(json!({"batchID": hex::encode(id), "txHash": format!("0x{}", hex::encode(id))})),
+    )
+        .into_response())
+}
+
+/// `PATCH /stamps/dilute/{id}/{depth}`: Bee's dilution, free like a purchase.
+async fn dilute(
+    State(app): State<Shared>,
+    Path((id, depth)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let id = hex32(&id)?;
+    let depth: u8 = depth
+        .parse()
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid path params"))?;
+    let app2 = app.clone();
+    let writing = Writing::start(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let _writing = writing;
+        app2.batches.dilute(&id, depth)
+    })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    tracing::info!("diluted batch {} to depth {depth}", hex::encode(id));
+    Ok((
+        StatusCode::ACCEPTED,
         Json(json!({"batchID": hex::encode(id), "txHash": format!("0x{}", hex::encode(id))})),
     )
         .into_response())

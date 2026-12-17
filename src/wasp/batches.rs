@@ -499,6 +499,75 @@ impl Batches {
         Ok(id)
     }
 
+    /// `PATCH /stamps/dilute/{id}/{depth}`: a deeper batch with the same remaining value, as
+    /// the postage contract's `increaseDepth`: every bucket holds `2^(depth - old depth)` times
+    /// the chunks, and the value left is spread over them, so the TTL divides by that factor.
+    /// The counts and the amount paid stay. Refused: a mutable batch (unlike Bee), one not
+    /// usable yet, a depth not deeper or deeper than Wasp sells, and a dilution that would
+    /// leave less than the minimum validity, as a purchase is.
+    pub fn dilute(&self, id: &B256, depth: u8) -> Result<(), ApiError> {
+        let block = self.block();
+        let total = self.total_amount(block);
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner
+            .batches
+            .iter()
+            .position(|b| b.rec.id == *id && self.alive(b, block))
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "issuer does not exist"))?;
+        let b = &inner.batches[slot];
+        // A mutable batch's counts stop at the capacity while it takes more chunks, so a
+        // deeper one would count differently after a restart; the project refuses mutable
+        // batches anyway (.claude/agent/postage.md).
+        if !b.rec.immutable {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "wasp: only an immutable batch is diluted",
+            ));
+        }
+        if !self.usable(b) {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "batch not usable"));
+        }
+        if depth <= b.rec.depth || depth > MAX_DEPTH {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid depth"));
+        }
+        let shift = u32::from(depth - b.rec.depth);
+        let left = (b.value - total) >> shift;
+        // As a purchase: what is left must outlive the minimum validity, or the dilution
+        // would expire the batch it answers for.
+        if left
+            <= self
+                .chain
+                .price
+                .saturating_mul(u128::from(self.chain.minimum_validity_blocks))
+        {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "insufficient amount for 24h minimum validity",
+            ));
+        }
+        let value = total + left;
+        let old = (b.rec.clone(), b.value);
+        let b = &mut inner.batches[slot];
+        // The amount paid stays; the depth and the value it expires at change.
+        b.rec.depth = depth;
+        b.rec.value = value.to_string();
+        b.value = value;
+        // Written under the lock, like a purchase; put back if it cannot be written.
+        if let Err(e) = write_atomic(
+            &self.dir.join("state.json"),
+            &self.state(&inner, false),
+            true,
+        ) {
+            let b = &mut inner.batches[slot];
+            (b.rec, b.value) = old;
+            return Err(ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{e:#}"),
+            ));
+        }
+        Ok(())
+    }
+
     fn state(&self, inner: &Inner, clean: bool) -> Vec<u8> {
         serde_json::to_vec_pretty(&State {
             genesis_unix: inner.genesis_unix,
