@@ -292,7 +292,7 @@ decodes is then checked against the header as before (`transactions_root`, `omme
 any transaction or receipt is built, a file listing more of them than the block can hold
 (its `gas_used` over 10,500, the least a transaction adds net of a refund, or for receipts
 the checked body's count; the 10,500 is checked at every fork, since a fork that lowers
-the intrinsic cost would make it refuse real blocks) is refused: a lean
+the intrinsic cost or raises the refund cap would make it refuse real blocks) is refused: a lean
 receipt of 5 bytes would otherwise take some 300 bytes of memory with its bloom. The
 browser's module decodes with ruzstd, a pure-Rust decoder.
 
