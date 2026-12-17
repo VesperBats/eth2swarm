@@ -199,7 +199,7 @@ impl Stage {
     /// Fetches what is missing for `plan` from `api`: the two bootstraps, and the updates of
     /// every period from the anchor's to the one before the trusted block's. The source is
     /// not trusted: [`verify`] checks everything. Returns how many files were fetched.
-    pub async fn fill(&self, api: &BeaconApi, plan: &Plan) -> Result<usize> {
+    pub async fn fill(&self, spec: &ChainSpec, api: &BeaconApi, plan: &Plan) -> Result<usize> {
         let mut fetched = 0;
         for root in [plan.anchor.1, plan.trust.1] {
             let path = self.bootstrap_path(&root);
@@ -230,6 +230,19 @@ impl Stage {
                 "asked for {n} updates from period {p}, the node served {}",
                 updates.len()
             );
+            // Filed by the period each is attested in, not by its place in the answer: a node
+            // without an update for a period may serve the next one there (`asked_for`).
+            for (i, u) in updates.iter().enumerate() {
+                let period = p + i as u64;
+                let slot = super::verify::update_attested_slot(spec, u)
+                    .with_context(|| format!("the update served for period {period}"))?;
+                ensure!(
+                    spec.period_of(slot) == period,
+                    "the node served an update attested at slot {slot} (period {}) for period \
+                     {period}; nothing of this answer was staged",
+                    spec.period_of(slot)
+                );
+            }
             for (i, u) in updates.iter().enumerate() {
                 Self::write(&self.update_path(p + i as u64), u)?;
             }
@@ -674,8 +687,9 @@ mod tests {
         std::fs::remove_file(s.update_path(1926)).unwrap();
         let e = verify(&spec, &s, &plan(None, Some(1925)).unwrap()).unwrap_err();
         assert!(format!("{e:#}").contains("not staged"), "{e:#}");
-        // A trusted block whose committee the chain does not reach: 1,927's bootstrap named
-        // as period 1,926's (the chain reaches 1,927's committee, the store is at 1,926).
+        // A trusted block whose period the chain does not reach: 1,927's bootstrap named as
+        // period 1,926's, so only 1,925's update is applied and the store knows committees
+        // 1,925 and 1,926, not 1,927.
         let (_dir, s) = stage();
         let wrong = Plan::new(
             (1925, ROOT_1925.parse().unwrap()),
@@ -774,5 +788,88 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{e:#}").contains("other versions"), "{e:#}");
+    }
+
+    /// An upload to an in-process node (Wasp): the records go up, file first, and come back
+    /// identical; a second run writes nothing; a stage changed after the upload is refused.
+    #[tokio::test]
+    async fn uploads_and_resumes_on_a_node() {
+        use alloy::signers::local::PrivateKeySigner;
+        let node = crate::wasp::tests::tempdir();
+        let bee = crate::wasp::tests::start_default(node.to_path_buf()).await;
+        let batch = bee.default_batch("test").await.unwrap();
+        let (_dir, s) = stage();
+        let spec = ChainSpec::known(1).unwrap();
+        let out = verify(&spec, &s, &plan(None, None).unwrap()).unwrap();
+        let signer = PrivateKeySigner::random();
+        let owner = signer.address();
+        let stamps = crate::addr::stamps::Stamps::open(bee.clone(), batch, vec![], 0, 12)
+            .await
+            .unwrap();
+        let sink = Sink::bee_with_fill_limit(
+            bee.clone(),
+            std::sync::Arc::new(stamps),
+            signer.clone(),
+            2,
+            0.9,
+        );
+        let upload = |adopt_present| Target::Upload {
+            sink: &sink,
+            batch,
+            adopt_present,
+        };
+
+        let first = write(&bee, &s, &owner, &out, upload(false), 0.9)
+            .await
+            .unwrap();
+        assert_eq!((first.written, first.present), (2, 0));
+        assert_eq!(
+            first.chunks_to_write,
+            2 * addresses(&owner, &out[0]).unwrap().len()
+        );
+        for p in &out {
+            assert_eq!(
+                s.written(&p.label).unwrap().as_deref(),
+                Some(&p.payload[..])
+            );
+            // The record and its file read back as a reader reads them.
+            let reader = crate::lc1::read::Reader {
+                bee: bee.clone(),
+                owner,
+                chain_id: 1,
+            };
+            let (_, object) = reader.object(Kind::Update, p.key).await.unwrap();
+            assert_eq!(object, p.files[0].1);
+        }
+        // Run again: everything is there, nothing is written.
+        let again = write(&bee, &s, &owner, &out, upload(false), 0.9)
+            .await
+            .unwrap();
+        assert_eq!((again.written, again.present), (0, 2));
+        assert!(again.foreign.is_empty());
+        // Another stage (no ledger) finds them as another writer's: refused, then adopted.
+        let (_other_dir, other) = stage();
+        let e = write(&bee, &other, &owner, &out, upload(false), 0.9)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("another writer has them"),
+            "{e:#}"
+        );
+        let adopted = write(&bee, &other, &owner, &out, upload(true), 0.9)
+            .await
+            .unwrap();
+        assert_eq!((adopted.written, adopted.foreign.len()), (0, 2));
+        assert!(other.written("update:1926").unwrap().is_some());
+        // A changed stage after the upload is refused before the node is asked.
+        let mut changed = out.clone();
+        changed[1].payload[30] ^= 1;
+        let e = write(&bee, &s, &owner, &changed, upload(false), 0.9)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("update:1926 was uploaded"),
+            "{e:#}"
+        );
     }
 }

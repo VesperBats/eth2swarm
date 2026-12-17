@@ -76,6 +76,19 @@ fn decode_shaped<T>(
     )
 }
 
+/// The attested slot of a `LightClientUpdate`, decoded in its fork's shape and not
+/// verified: for filing a fetched update under its period (`lc1-backfill`).
+pub fn update_attested_slot(spec: &ChainSpec, ssz: &[u8]) -> Result<u64> {
+    let u = decode_shaped(
+        &fork_schedule(spec),
+        ssz,
+        LightClientUpdate::decode_for,
+        |u| u.attested_header.beacon.slot,
+        "a light-client update",
+    )?;
+    Ok(u.attested_header.beacon.slot)
+}
+
 /// What the store learned from a finality update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finality {
@@ -795,6 +808,30 @@ mod tests {
         assert!(v.check_committee(&root_1925, &bs_1925).is_err());
         // Another root than the bootstrap's.
         assert!(v.check_committee(&root_1925, &bs_1927).is_err());
+        // A store whose committee of the period is not the bootstrap's: period 1,925's
+        // header with committee 1,927's (real bootstraps carry the canonical one).
+        let s = fork_schedule(&mainnet());
+        let b25 = decode_bootstrap(&s, &bs_1925).unwrap();
+        let b27 = decode_bootstrap(&s, &bs_1927).unwrap();
+        let mut v = start();
+        v.processor
+            .store
+            .initialize(b25.header.clone(), b27.current_sync_committee.clone());
+        let e = v.check_committee(&root_1925, &bs_1925).unwrap_err();
+        assert!(
+            format!("{e:#}").contains("is not the one of the trusted block"),
+            "{e:#}"
+        );
+    }
+
+    #[test]
+    fn reads_the_attested_slot_of_an_update() {
+        let updates = split_updates(&testdata("updates-mainnet-1925-1926.bin")).unwrap();
+        assert_eq!(
+            update_attested_slot(&mainnet(), &updates[0]).unwrap(),
+            15_769_667
+        );
+        assert!(update_attested_slot(&mainnet(), &updates[0][..100]).is_err());
     }
 
     #[test]

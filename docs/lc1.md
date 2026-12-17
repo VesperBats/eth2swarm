@@ -193,7 +193,8 @@ because the best update depends on what the beacon node served.
 **Backfill.** Period updates go 16 to a step, so the follower saves between batches. The follower is started with a trusted block root, the finalized
 epoch-boundary block it verifies everything from, and publishes `update:<p>` for every
 period from that block's on. It cannot verify an update older than its anchor, so the
-anchor sets how far back the dataset reaches. A reader only walks from an anchor within the
+anchor sets how far back the follower reaches; older periods are added by `lc1-backfill`
+(*Backfill before the anchor*, below). A reader only walks from an anchor within the
 weak-subjectivity bound (13 periods on mainnet), so the proposal is an anchor 16 periods
 before the run. A first run (no state directory) writing to a Bee node refuses to start
 when its key already has one of these there: `update:<p>` of the anchor's period (written
@@ -217,7 +218,9 @@ can use. The anchor's own bootstrap is not published (`bootstrap:<p>` is the one
 `summaries:<p>`'s block). Finality, summaries and bootstrap records are not backfilled: each new one supersedes the
 last.
 
-**Backfill before the anchor** (`ethswarm lc1-backfill`). A publisher started from a later
+**Backfill before the anchor** (`ethswarm lc1-backfill`; owner's decision, 2026-12-17, in the
+project chat: collect every older mainnet update still to be had and put it on Swarm, lc1
+only, on lc1's own batch). A publisher started from a later
 anchor writes nothing before it; its earlier periods are added afterwards, `update:<p>` only,
 under the same key, by a separate command that writes no other kind of record and nothing
 from the publisher's anchor period on (that update is the publisher's, already written):
@@ -241,7 +244,8 @@ from the publisher's anchor period on (that update is the publisher's, already w
    the batch's buckets must hold the new chunks (`--max-fill`). Each record's payload is
    saved in the staging directory (`written/`) before its upload, and a later run from a stage
    whose update has changed since is refused even where the node cannot see the record; a
-   record the lookup missed is looked for again just before it is written. The file goes
+   record the first lookup missed is looked for again, with the node's full retries, before
+   the first write, so a conflict it finds writes nothing. The file goes
    first, the SOC last, so a run stopped halfway is simply run again. Without `--upload` it is a dry run that
    reports what it would write.
 

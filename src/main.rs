@@ -2138,7 +2138,7 @@ async fn main() -> Result<()> {
                     "the beacon node is of chain {}, not {chain_id}",
                     node.chain_id
                 );
-                let n = stage.fill(&api, &plan).await?;
+                let n = stage.fill(&spec, &api, &plan).await?;
                 println!("fetched {n} files");
             }
             let records = lc1::backfill::verify(&spec, &stage, &plan)?;
