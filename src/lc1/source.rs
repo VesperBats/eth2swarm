@@ -103,7 +103,8 @@ impl BeaconApi {
         let shown = match reqwest::Url::parse(&base) {
             // A path is appended to the base as text: a query or a fragment would swallow it.
             Ok(u) if u.query().is_some() || u.fragment().is_some() => anyhow::bail!(
-                "a beacon node URL with a query or a fragment ({}…): pass a key another way",
+                "a beacon node URL with a query or a fragment ({} and more): pass a key another \
+                 way",
                 shown_url(&u)
             ),
             Ok(u) => shown_url(&u).trim_end_matches('/').to_string(),
@@ -315,7 +316,13 @@ mod tests {
                 .unwrap()
         );
         assert!(e.contains("with a query") && !e.contains("secret"), "{e}");
-        assert!(BeaconApi::new("http://127.0.0.1:1/v1/#x").is_err());
+        let e = format!(
+            "{:#}",
+            BeaconApi::new("http://127.0.0.1:1/v1/#key=secret")
+                .err()
+                .unwrap()
+        );
+        assert!(e.contains("a fragment") && !e.contains("secret"), "{e}");
     }
 
     /// A beacon node answering the updates route with `body` as `content_type`.

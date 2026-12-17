@@ -50,10 +50,11 @@ impl BeaconBlocks {
     }
 
     pub fn new(mut base: Url, spec: BeaconEras) -> Result<Self> {
-        // `join` keeps no query: a key passed in one would be lost on every request.
+        // `join` keeps no query nor fragment: a key passed in one would be lost on every
+        // request.
         ensure!(
-            base.query().is_none(),
-            "a beacon node URL with a query ({}?…): pass the key another way",
+            base.query().is_none() && base.fragment().is_none(),
+            "a beacon node URL with a query or a fragment ({} and more): pass a key another way",
             shown_url(&base)
         );
         // `join` replaces the last path segment of a base without a trailing slash.
