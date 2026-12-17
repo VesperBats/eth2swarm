@@ -338,6 +338,13 @@ async fn injected_failures_and_delays() {
         e.contains("500") && e.contains("wasp: injected failure"),
         "{e}"
     );
+    // A purchase is never failed: a 500 to one would count as maybe bought.
+    let resp = reqwest::Client::new()
+        .post(format!("{}stamps/1000000/17", bee.base_url()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
 
     let (bee, _app) = start(Options {
         delay_ms: (150, 150),

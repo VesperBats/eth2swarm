@@ -666,12 +666,25 @@ async fn chaos(State(app): State<Shared>, req: Request, next: Next) -> Response 
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;
     }
-    if fail {
+    // A purchase is never failed: a 500 to one is "maybe bought" to the rolling manager, which
+    // then holds the next purchase back for hours over a batch Wasp never made (issue 177).
+    // It is delayed like every request.
+    if fail && !is_purchase(&req) {
         tracing::debug!("injected failure: {} {}", req.method(), req.uri());
         return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "wasp: injected failure")
             .into_response();
     }
     next.run(req).await
+}
+
+/// `POST /stamps/{amount}/{depth}`.
+fn is_purchase(req: &Request) -> bool {
+    req.method() == Method::POST
+        && req
+            .uri()
+            .path()
+            .strip_prefix("/stamps/")
+            .is_some_and(|rest| rest.split('/').count() == 2)
 }
 
 async fn unknown(method: Method, uri: Uri) -> ApiError {
