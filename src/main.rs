@@ -2195,7 +2195,7 @@ async fn main() -> Result<()> {
             };
             let s = lc1::backfill::write(&bee, &stage, &owner, &records, target, max_fill).await?;
             let fill = match s.fullest_bucket {
-                Some((n, cap)) => format!(", fullest bucket afterwards {n} of {cap}"),
+                Some((n, cap)) => format!(", fullest bucket afterwards at most {n} of {cap}"),
                 None => String::new(),
             };
             println!(
