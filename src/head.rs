@@ -593,10 +593,12 @@ async fn put_optimistic(
     id: B256,
     payload: Vec<u8>,
 ) -> Result<()> {
-    // Written ahead: nothing is put before a save that succeeded (durably). A failed one puts
-    // the state in memory back as it was, so that the slot is tried again (issue 177). Even
-    // when it renamed the file before failing (the directory's sync), the record there was
-    // never put: the next save overwrites it, so no second version of a slot goes out.
+    // Written ahead: every put of a slot's record follows a successful save of that same
+    // record. A failed save puts the state in memory back as it was, so that the slot is
+    // tried again (issue 177). Even when it renamed the file before failing (the directory's
+    // sync), the record there was never put: the next save overwrites it, or a restart before
+    // one loads and puts it, still the slot's only version. (`step` clears `pending` before
+    // calling this, so an earlier pending record is restored only defensively.)
     let before = (state.last_slot, state.pending.take());
     state.last_slot = Some(s);
     state.pending = Some((id, payload.clone().into()));
@@ -1262,7 +1264,8 @@ mod tests {
         let base = dir("unsaved");
         let d = base.join("file");
         std::fs::write(&d, b"").unwrap();
-        // A record of an earlier slot still pending stays so.
+        // Defensive (`step` never calls with one): a record of an earlier slot still pending
+        // stays so when the save fails.
         let earlier = Some((B256::repeat_byte(6), vec![9].into()));
         let mut state = State {
             last_slot: Some(8),
