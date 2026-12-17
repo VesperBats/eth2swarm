@@ -488,6 +488,14 @@ pub async fn write(
     } = target
     {
         refuse_foreign(&summary.foreign, adopt_present)?;
+        // Records found there go into the ledger at once, so that a later run from a
+        // changed stage is refused even when the node cannot reach them.
+        let missing_keys: std::collections::BTreeSet<u64> = missing.iter().map(|m| m.key).collect();
+        for p in publications {
+            if !missing_keys.contains(&p.key) && stage.written(&p.label)?.is_none() {
+                Stage::write(&stage.written_path(&p.label), &p.payload)?;
+            }
+        }
         // Looked for again, with the node's full retries, a few at a time, all before the
         // first write: a record the quick lookup missed (Bee answers one it cannot reach as
         // missing) is neither written twice nor found to differ after others were written.
@@ -513,20 +521,17 @@ pub async fn write(
         {
             bail!(
                 "owner {owner} already has another version of {}: records are write-once, \
-                 nothing was written",
+                 nothing was uploaded",
                 p.label
             );
         }
-        // Records found there go into the ledger too, so that a later run from a changed
-        // stage is refused even when the node cannot reach them.
-        for p in publications {
-            let late_same = missing
-                .iter()
-                .zip(&again)
-                .any(|(m, f)| m.key == p.key && *f == Presence::Same);
-            let found = !missing.iter().any(|m| m.key == p.key) || late_same;
-            if found && stage.written(&p.label)?.is_none() {
-                Stage::write(&stage.written_path(&p.label), &p.payload)?;
+        // Those the second lookup found go into the ledger too, and out of the count.
+        for (p, found) in missing.iter().zip(&again) {
+            if *found == Presence::Same {
+                if stage.written(&p.label)?.is_none() {
+                    Stage::write(&stage.written_path(&p.label), &p.payload)?;
+                }
+                summary.chunks_to_write -= addresses(owner, p)?.len();
             }
         }
         for (p, found) in missing.into_iter().zip(again) {
