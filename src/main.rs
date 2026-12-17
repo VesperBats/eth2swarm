@@ -2436,6 +2436,11 @@ async fn main() -> Result<()> {
                 site.files,
                 site.chunks.len()
             );
+            if key.is_some() && feed_topic.is_none() {
+                eprintln!(
+                    "warning: a key (--key or ETH2SWARM_KEY) but no --feed-topic: no feed is written"
+                );
+            }
             let feed = key.as_ref().zip(feed_topic.as_deref());
             if dry_run {
                 if let Some((key, topic)) = feed {

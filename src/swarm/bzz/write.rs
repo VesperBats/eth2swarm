@@ -7,9 +7,10 @@
 //! metadata as JSON padded with newlines to a multiple of 32 bytes. Nothing is random and
 //! nothing is erasure-coded (each node is stored as a plain chunk tree), so the same paths,
 //! entries and metadata, added in the same order, always give the same reference
-//! (`site-publish` adds them in name order). The order matters only where a path runs on
-//! more than 30 bytes past the point where it parts from another: as in Bee, a new fork takes
-//! 30 bytes, and a later split cuts where the paths part.
+//! (`site-publish` adds them in name order). The order can matter where a path is longer than
+//! 30 bytes below the node it forks from: as in Bee, a new fork takes the first 30 bytes, and
+//! a path added later that parts from it within them splits it there, which leaves the rest
+//! as one fork; added the other way round, the rest is cut at 30 bytes from the node.
 
 use std::collections::BTreeMap;
 
@@ -289,10 +290,10 @@ mod tests {
         assert_eq!(lens, vec![30]);
     }
 
-    /// Paths that part within 30 bytes: the order they are added in does not matter (for
-    /// longer ones it does, as in Bee; see the module's doc).
+    /// Short paths: the order they are added in does not matter (for long ones it can, as in
+    /// Bee; see the module's doc and the next test).
     #[test]
-    fn the_reference_does_not_depend_on_the_order_paths_are_added_in() {
+    fn the_reference_of_short_paths_does_not_depend_on_the_order_they_are_added_in() {
         let entries: Vec<(String, B256)> = (0..40)
             .map(|i| (format!("d{}/f{i}.js", i % 3), keccak256([i as u8])))
             .collect();
@@ -306,6 +307,20 @@ mod tests {
         let a = build(&mut entries.iter());
         let b = build(&mut entries.iter().rev());
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn the_reference_of_long_paths_can_depend_on_the_order() {
+        let long = format!("{}{}", "a".repeat(10), "b".repeat(25));
+        let short = format!("{}c", "a".repeat(10));
+        let build = |paths: [&str; 2]| {
+            let mut m = Manifest::default();
+            for p in paths {
+                m.add(p.as_bytes(), keccak256(p), BTreeMap::new()).unwrap();
+            }
+            m.save(&mut |_, _, _| Ok(())).unwrap()
+        };
+        assert_ne!(build([&long, &short]), build([&short, &long]));
     }
 
     #[test]

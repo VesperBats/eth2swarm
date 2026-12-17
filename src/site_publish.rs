@@ -15,7 +15,7 @@ use alloy::signers::local::PrivateKeySigner;
 use anyhow::{Context, Result, bail, ensure};
 use futures::{StreamExt, TryStreamExt};
 
-use crate::swarm::bee::Bee;
+use crate::swarm::bee::{BEE_FACTORY_CHAIN, Bee};
 use crate::swarm::bzz::{self, Feed, write::Manifest};
 use crate::swarm::file::{chunk_wire, file_tree};
 use crate::swarm::soc;
@@ -105,14 +105,20 @@ pub fn build(dir: &Path, index: &str, error: Option<&str>) -> Result<Site> {
     let mut total = 0u64;
     for (path, full) in &files {
         // The size before the read: a stray large file is refused, not loaded.
-        total += std::fs::metadata(full)
+        let len = std::fs::metadata(full)
             .with_context(|| format!("reading {}", full.display()))?
             .len();
+        total += len;
         ensure!(
             total <= MAX_SITE,
             "the site is larger than {MAX_SITE} bytes"
         );
         let data = std::fs::read(full).with_context(|| format!("reading {}", full.display()))?;
+        ensure!(
+            data.len() as u64 == len,
+            "{} changed while it was read",
+            full.display()
+        );
         ensure!(!data.is_empty(), "{} is empty", full.display());
         let r = file_tree(&data, &mut sink)?;
         let name = path.rsplit('/').next().unwrap();
@@ -175,13 +181,27 @@ pub struct Published {
 
 /// Uploads every chunk of `site` to `bee` on `batch` (immutable), and with `feed` its
 /// manifest and, unless the feed's newest update names the site already, the next update
-/// (v1, `timestamp ‖ reference`, as bee-js's `uploadReference` writes).
+/// (v1, `timestamp ‖ reference`, as bee-js's `uploadReference` writes). A feed is written
+/// only on a test stack, a node reporting chain 1337 (Wasp, bee-factory); see below.
 pub async fn publish(
     bee: &Bee,
     batch: B256,
     site: &Site,
     feed: Option<(&PrivateKeySigner, &str)>,
 ) -> Result<Published> {
+    // A feed has one publisher, through one node. Bee answers a chunk it cannot reach as it
+    // answers a missing one, so a Bee on a real network that cannot retrieve the newest update
+    // yet takes the one before for the newest, and a run would write a second version of that
+    // index. On a test stack (Wasp's store, bee-factory's few local nodes) a missing update is
+    // missing. Refused before anything is uploaded.
+    if feed.is_some() {
+        let chain = bee.wallet_chain().await?;
+        ensure!(
+            chain == BEE_FACTORY_CHAIN,
+            "the node reports chain {chain}: site-publish writes a feed only on a test stack \
+             (chain {BEE_FACTORY_CHAIN}: Wasp, bee-factory); publish without --feed-topic"
+        );
+    }
     let info = bee.immutable_batch(&batch, "the batch (--batch)").await?;
     ensure!(info.usable, "the batch {batch} is not usable");
     let mut chunks: Vec<(B256, Vec<u8>)> =
@@ -214,10 +234,7 @@ pub async fn publish(
             feed: None,
         });
     };
-    // A feed has one publisher, through one node. Bee answers a chunk it cannot reach as it
-    // answers a missing one, so a Bee that cannot retrieve the newest update yet takes the one
-    // before for the newest, and this would write a second version of that index; Wasp's
-    // store answers for itself (docs/wasp.md, "Publishing a site").
+    // The newest update: on a test stack (checked above), a missing one is missing.
     let next = match f.latest(bee, None).await? {
         Some((i, wire)) => {
             if bzz::wrapped(&f, i, &wire)?.address == site.reference {

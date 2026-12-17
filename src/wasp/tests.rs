@@ -1746,3 +1746,31 @@ async fn site_publish_stages_a_site_and_its_feed_on_wasp() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn site_publish_writes_a_feed_only_on_a_test_stack() {
+    use crate::site_publish;
+    let (data, site_dir) = (tempdir(), tempdir());
+    let (bee, _app) = start(Options {
+        chain_id: 100,
+        ..options(data.to_path_buf())
+    })
+    .await;
+    let batch = bee.usable_batch().await.unwrap();
+    std::fs::write(site_dir.join("index.html"), b"<html>x</html>").unwrap();
+    let site = site_publish::build(&site_dir, "index.html", None).unwrap();
+    let key = PrivateKeySigner::random();
+    let err = site_publish::publish(&bee, batch, &site, Some((&key, "t")))
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("chain 100"), "{err:#}");
+    // Nothing was uploaded before the refusal.
+    let (code, _, _) = bzz_get(&bee, &format!("bzz/{}/", hex::encode(site.reference))).await;
+    assert_eq!(code, 404);
+    // The site alone goes to any node.
+    site_publish::publish(&bee, batch, &site, None)
+        .await
+        .unwrap();
+    let (code, _, _) = bzz_get(&bee, &format!("bzz/{}/", hex::encode(site.reference))).await;
+    assert_eq!(code, 200);
+}

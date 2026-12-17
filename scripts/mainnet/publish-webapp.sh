@@ -25,12 +25,11 @@ if [ "$dest" = wasp ]; then
   BEE=${BEE:-https://zbox.tail2ab6c8.ts.net:1833}
   B=$(tr -d '\n' < "$DIR/batch-wasp")
   [ -s "$DIR/key" ] || { echo "no staging key in $DIR/key (docs/wasp.md, \"Staging webapp releases\")" >&2; exit 1; }
-  # Staging is for Wasp: the node must report Wasp's chain (1337 by default, STAGING_CHAIN
-  # names another, never 100, Swarm mainnet), so a Bee on a real chain is refused and this
-  # target never stamps on a real batch. The batch must be one the node knows, usable and
-  # immutable (site-publish checks it again before uploading).
-  want=${STAGING_CHAIN:-1337}
-  [ "$want" != 100 ] || { echo "STAGING_CHAIN 100 is Swarm mainnet: --target wasp stages on Wasp only" >&2; exit 1; }
+  # Staging is for Wasp: the node must report chain 1337 (Wasp's default; bee-factory's too),
+  # so a Bee on a real chain is refused and this target never stamps on a real batch
+  # (site-publish refuses to write a feed elsewhere too). The batch must be one the node
+  # knows, usable and immutable (site-publish checks it again before uploading).
+  want=1337
   chain=$(curl -sf -m 10 "$BEE/wallet" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("chainID"))' 2>/dev/null || echo none)
   case "$chain" in
     "$want") ;;
@@ -97,10 +96,13 @@ if [ "$dest" = wasp ]; then
   # A failed run is logged too, with what it printed (the site's reference, say): its chunks
   # or its feed update may be on the node already. Rerunning it is the resume.
   st=0
+  errf=$(mktemp)
   out=$(ETH2SWARM_KEY=$(tr -d '\n' < "$DIR/key") "$target/release/ethswarm" --bee "$BEE" site-publish . \
-    --batch "$B" --feed-topic eth2swarm-webapp-staging) || st=$?
+    --batch "$B" --feed-topic eth2swarm-webapp-staging 2>"$errf") || st=$?
   printf '%s\n' "$out"
-  [ "$st" -eq 0 ] && res=ok || res="FAILED (exit $st)"
+  cat "$errf" >&2
+  if [ "$st" -eq 0 ]; then res=ok; else res="FAILED (exit $st: $(tail -n 1 "$errf"))"; fi
+  rm -f "$errf"
   echo "$(date -u +%FT%TZ) $res $(printf '%s' "$out" | tr '\n' ' ') version $version commit $commit bee $BEE" >> "$DIR/webapp-releases.log"
   exit "$st"
 fi

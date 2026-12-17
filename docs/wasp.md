@@ -167,10 +167,12 @@ the same against Wasp and against Bee, and the site has the same reference on bo
   reference`, as bee-js's `uploadReference`), and is read back. A rerun uploads the chunks again
   (content-addressed, so nothing changes) and writes no update when the newest already names
   the site: a run that stopped is resumed by running it again.
-- A feed has one publisher, through one node. Bee answers a chunk it cannot reach as it answers
-  a missing one, so through a Bee that cannot retrieve the newest update yet, a run would take
-  the one before for the newest and write a second version of that index; Wasp's store answers
-  for itself. The staging feed is written on Wasp only.
+- A feed is written only on a test stack, a node that reports chain 1337 (Wasp, bee-factory),
+  and refused elsewhere before anything is uploaded. Bee answers a chunk it cannot reach as it
+  answers a missing one, so through a Bee on a real network that cannot retrieve the newest
+  update yet, a run would take the one before for the newest and write a second version of
+  that index; on a test stack a missing update is missing. A site alone (no `--feed-topic`)
+  goes to any node.
 - `--batch` must be usable and immutable on the node. `--dry-run` prints the site's reference
   (and with `--feed-topic` and `--key`, the feed manifest's) without a node. `--key` (or
   `ETH2SWARM_KEY`) is used only with `--feed-topic`.
@@ -200,8 +202,7 @@ from that commit, and runs `site-publish` against Wasp on the **staging feed**:
   and `webapp-releases.log`. `BEE` defaults to Wasp on zbox,
   `https://zbox.tail2ab6c8.ts.net:1833`; a Wasp started with `--write-token` needs
   `ETH2SWARM_BEE_TOKEN` in the environment. The node must report chain 1337 in `GET /wallet`
-  (Wasp's default; `STAGING_CHAIN` names another, never 100, Swarm mainnet): a Bee on a real
-  chain is refused, so staging never stamps on a real batch.
+  (Wasp's default): a Bee on a real chain is refused, so staging never stamps on a real batch.
 - **Testing it:** the script prints the feed manifest; the staged release is
   `https://zbox.tail2ab6c8.ts.net:1833/bzz/<staging feed manifest>/` on the tailnet (a
   release's own reference works too). Through a read-only proxy in front of Wasp's read
@@ -211,7 +212,8 @@ from that commit, and runs `site-publish` against Wasp on the **staging feed**:
 
 The mainnet release (`publish-webapp.sh` without `--target`) is unchanged: it still uploads the
 tar through Bee's `/bzz`, so the staged release and the mainnet one are the same files but not
-the same reference. Publishing mainnet releases with `site-publish` too would make them the same.
+the same reference. Uploading mainnet releases with `site-publish` too (without `--feed-topic`,
+the feed still through `feed-update.cjs`) would make them the same.
 
 ## Postage batches
 
