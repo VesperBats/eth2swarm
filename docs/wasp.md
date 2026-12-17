@@ -57,7 +57,7 @@ chunks and files they point to are unsigned.
 | `POST /chunks` | yes | `span ‖ payload`; a body longer than one chunk is taken as a SOC in wire form, as Bee does |
 | `GET`, `HEAD /chunks/{address}` | partly | a SOC comes back in wire form, `id ‖ sig ‖ span ‖ payload`; a missing chunk is `404 chunk not found`, where Bee 2.8.3 answers a `GET` with `500 read chunk failed` (below) |
 | `POST /soc/{owner}/{id}?sig=` | yes | the signature must recover to the owner (`401 invalid chunk`) |
-| `GET /soc/{owner}/{id}` | yes | the payload, with `Swarm-Soc-Signature` |
+| `GET /soc/{owner}/{id}` | yes | the payload, with `Swarm-Soc-Signature`; a missing one is a `404` (Bee's answer for a missing SOC was not measured) |
 | `POST /bytes` | partly | always the plain chunk tree: `Swarm-Redundancy-Level` is ignored (Bee erasure-codes unless it is 0), encryption is refused |
 | `GET`, `HEAD /bytes/{reference}` | partly | the whole file, no `Range`; an erasure-coded one (as `bzz-copy` brings from Bee's `/bzz`) from its data chunks |
 | `GET`, `HEAD /bzz/{reference}/{path}` | partly | Mantaray 0.2 manifests and sequence feeds (below); the whole file, no `Range`; no ENS names |
