@@ -63,23 +63,24 @@ test('the keccak here is keccak256', () => {
   assert.equal(keccak256(''), 'c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470');
 });
 
+const cases = [
+  [wallet.TOP_UP, 'topUp(bytes32,uint256)'],
+  [wallet.BZZ_TOKEN, 'bzzToken()'],
+  [wallet.APPROVE, 'approve(address,uint256)'],
+  [wallet.ALLOWANCE, 'allowance(address,address)'],
+  [wallet.BALANCE_OF, 'balanceOf(address)'],
+  [wallet.TRANSFER, 'transfer(address,uint256)'],
+  [wallet.REMAINING, 'remainingBalance(bytes32)'],
+  [wallet.MIN_VALIDITY, 'minimumValidityBlocks()'],
+  [wallet.PAUSED, 'paused()'],
+  [funding.LAST_PRICE, 'lastPrice()'],
+  [funding.TOTAL_OUT, 'currentTotalOutPayment()'],
+  [funding.BATCHES, 'batches(bytes32)'],
+  [funding.BZZ_TOKEN, 'bzzToken()'],
+  [funding.BALANCE_OF, 'balanceOf(address)'],
+];
+
 test('every selector is keccak256 of its signature', () => {
-  const cases = [
-    [wallet.TOP_UP, 'topUp(bytes32,uint256)'],
-    [wallet.BZZ_TOKEN, 'bzzToken()'],
-    [wallet.APPROVE, 'approve(address,uint256)'],
-    [wallet.ALLOWANCE, 'allowance(address,address)'],
-    [wallet.BALANCE_OF, 'balanceOf(address)'],
-    [wallet.TRANSFER, 'transfer(address,uint256)'],
-    [wallet.REMAINING, 'remainingBalance(bytes32)'],
-    [wallet.MIN_VALIDITY, 'minimumValidityBlocks()'],
-    [wallet.PAUSED, 'paused()'],
-    [funding.LAST_PRICE, 'lastPrice()'],
-    [funding.TOTAL_OUT, 'currentTotalOutPayment()'],
-    [funding.BATCHES, 'batches(bytes32)'],
-    [funding.BZZ_TOKEN, 'bzzToken()'],
-    [funding.BALANCE_OF, 'balanceOf(address)'],
-  ];
   for (const [literal, signature] of cases) assert.equal(literal, selector(signature), signature);
 });
 
@@ -91,4 +92,13 @@ test("PostageStamp's errors, Solidity's Panic and Error, and the token lookup's 
   assert.equal(calls.balanceOf('0x' + '11'.repeat(20)).slice(0, 10), selector('balanceOf(address)'));
   assert.equal(calls.decimals, selector('decimals()'));
   assert.equal(calls.symbol, selector('symbol()'));
+});
+
+test('every exported selector has a row', () => {
+  const rows = new Set([...cases.map(([v]) => v), wallet.PANIC, wallet.ERROR_STRING]);
+  for (const [m, mod] of Object.entries({ wallet, funding })) {
+    for (const [name, v] of Object.entries(mod)) {
+      if (typeof v === 'string' && /^0x[0-9a-f]{8}$/i.test(v)) assert.ok(rows.has(v), `${m}.${name} has no signature row`);
+    }
+  }
 });
