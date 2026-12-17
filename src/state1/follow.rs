@@ -256,26 +256,34 @@ impl<C: WorkCopy> Follower<C> {
     fn prune_sidecars(&self) -> Result<()> {
         let dir = self.dir.join("sidecars");
         for e in std::fs::read_dir(&dir).with_context(|| format!("listing {}", dir.display()))? {
-            let e = e?;
+            let Ok(e) = e else { continue };
             let name = e.file_name();
-            let Some((level, last)) = name.to_str().and_then(|s| {
-                let (l, n) = s.split_once('-')?;
-                Some((l.parse::<u8>().ok()?, n.parse::<u64>().ok()?))
-            }) else {
-                continue;
-            };
-            if !(HEAD_LEVELS..versions::MAX_LEVEL).contains(&level) {
-                continue;
-            }
-            let half = 1u64 << level;
-            let read_at = if last.is_multiple_of(half << 1) {
-                last
+            let Some(name) = name.to_str() else { continue };
+            // A half-written sidecar a stop left: no writer runs at open.
+            let stale = if name.ends_with(".tmp") {
+                true
+            } else if let Some((level, last)) = name
+                .split_once('-')
+                .and_then(|(l, n)| Some((l.parse::<u8>().ok()?, n.parse::<u64>().ok()?)))
+            {
+                // Read by the merge at `level + 1` that ends at `last` (a newer half) or
+                // 2^level blocks on (an older one); none is read above MAX_LEVEL.
+                let half = 1u64 << level.min(63);
+                let read_at = if last.is_multiple_of(half << 1) {
+                    last
+                } else {
+                    last.saturating_add(half)
+                };
+                level >= versions::MAX_LEVEL || read_at <= self.state.merged
             } else {
-                last.saturating_add(half)
+                false
             };
-            if read_at <= self.state.merged {
-                std::fs::remove_file(e.path())
-                    .with_context(|| format!("removing {}", e.path().display()))?;
+            // Only clean-up: a file that cannot go is reported, never a reason not to resume.
+            if stale && let Err(err) = std::fs::remove_file(e.path()) {
+                tracing::warn!(
+                    "state1 follow: {} could not be removed: {err}",
+                    e.path().display()
+                );
             }
         }
         Ok(())
