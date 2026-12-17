@@ -213,6 +213,11 @@ impl Bee {
         &self.base
     }
 
+    /// Whether requests carry a token ([`Bee::with_token`]).
+    pub fn has_token(&self) -> bool {
+        self.headers.contains_key(reqwest::header::AUTHORIZATION)
+    }
+
     fn url(&self, path: &str) -> Result<Url> {
         self.base
             .join(path)
@@ -764,6 +769,15 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn has_token_says_whether_requests_carry_one() {
+        let bee = Bee::new("http://127.0.0.1:1/".parse().unwrap()).unwrap();
+        assert!(!bee.has_token());
+        let bee = bee.with_token(Some("t")).unwrap();
+        assert!(bee.has_token());
+        assert!(!bee.with_token(Some(" ")).unwrap().has_token());
+    }
 
     #[test]
     fn shown_urls_lose_userinfo_query_and_fragment() {
