@@ -745,6 +745,8 @@ async fn error_from(resp: reqwest::Response) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
 
     #[test]
     fn has_token_says_whether_requests_carry_one() {
@@ -754,8 +756,6 @@ mod tests {
         assert!(bee.has_token());
         assert!(!bee.with_token(Some(" ")).unwrap().has_token());
     }
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
 
     /// A purchase answered after the shared client's read timeout would have ended it, and
     /// a 4xx answer, which is a refusal.

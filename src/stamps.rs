@@ -356,9 +356,10 @@ fn shell_quote(s: &str) -> String {
 }
 
 /// The command that buys an immutable batch of `depth` with `amount` per chunk on the node at
-/// `base`: the label percent-encoded in the URL, the URL shell-quoted. With `token`, the node
-/// takes purchases only with one (a Wasp node's `--write-token`): the command sends it from
-/// `$ETH2SWARM_BEE_TOKEN`, so that the token itself is never printed.
+/// `base`: the label percent-encoded in the URL, the URL shell-quoted. With `token` (one is
+/// configured, as a Wasp node's `--write-token` asks), the command sends it from
+/// `$ETH2SWARM_BEE_TOKEN`: never printed, and handed to curl on its standard input, so that it
+/// is not on curl's command line (`ps`); an unset variable stops it before anything is sent.
 fn buy_command(
     base: &alloy::transports::http::reqwest::Url,
     amount: u128,
@@ -372,15 +373,14 @@ fn buy_command(
     if let Some(label) = label {
         url.query_pairs_mut().append_pair("label", label);
     }
-    let auth = if token {
-        r#" -H "Authorization: Bearer ${ETH2SWARM_BEE_TOKEN:?set it to the token of the node}""#
+    let url = shell_quote(url.as_str());
+    Ok(if token {
+        format!(
+            r#": "${{ETH2SWARM_BEE_TOKEN:?set it to the token of the node}}" && printf 'Authorization: Bearer %s\n' "$ETH2SWARM_BEE_TOKEN" | curl -X POST -H 'immutable: true' -H @- {url}"#
+        )
     } else {
-        ""
-    };
-    Ok(format!(
-        "curl -X POST -H 'immutable: true'{auth} {}",
-        shell_quote(url.as_str())
-    ))
+        format!("curl -X POST -H 'immutable: true' {url}")
+    })
 }
 
 /// The default seconds per block for `--block-secs`.
@@ -418,7 +418,7 @@ mod tests {
         // A node that takes a token: sent from the environment, never printed.
         assert_eq!(
             buy_command(&base, 1200, 22, None, true).unwrap(),
-            r#"curl -X POST -H 'immutable: true' -H "Authorization: Bearer ${ETH2SWARM_BEE_TOKEN:?set it to the token of the node}" 'http://localhost:1635/stamps/1200/22'"#
+            r#": "${ETH2SWARM_BEE_TOKEN:?set it to the token of the node}" && printf 'Authorization: Bearer %s\n' "$ETH2SWARM_BEE_TOKEN" | curl -X POST -H 'immutable: true' -H @- 'http://localhost:1635/stamps/1200/22'"#
         );
     }
 }
