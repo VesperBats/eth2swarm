@@ -27,7 +27,8 @@ export async function load(source) {
 /**
  * The module's block context from `header`, a verified header as blocks1.mjs gives it:
  * its state root, number, parent hash, timestamp, base fee, beneficiary, mixHash
- * (PREVRANDAO) and gas limit.
+ * (PREVRANDAO) and gas limit, and from Amsterdam on its slot number (EIP-7843's SLOTNUM),
+ * sent only when the header has one.
  */
 export function context(header, chainId) {
   for (const k of ['stateRoot', 'parentHash', 'beneficiary', 'mixHash']) {
@@ -49,6 +50,7 @@ export function context(header, chainId) {
     prevRandao: header.mixHash,
     gasLimit: num(header.gasLimit, 'gasLimit'),
     chainId,
+    ...(header.slotNumber == null ? {} : { slotNumber: num(header.slotNumber, 'slotNumber') }),
   };
 }
 

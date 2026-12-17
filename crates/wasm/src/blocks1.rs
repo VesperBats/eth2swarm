@@ -75,6 +75,8 @@ pub(crate) fn header_json(h: &Header, hash: &B256) -> Value {
         "excessBlobGas": h.excess_blob_gas,
         "parentBeaconBlockRoot": h.parent_beacon_block_root.map(|r| r.to_string()),
         "requestsHash": h.requests_hash.map(|r| r.to_string()),
+        // From Amsterdam on (EIP-7843): the EVM's context takes it (`evm.mjs`).
+        "slotNumber": h.slot_number,
         "extraData": hex(&h.extra_data),
         "rlp": hex(&ethswarm_verify::alloy_rlp::encode(h)),
     })

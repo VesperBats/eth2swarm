@@ -122,6 +122,8 @@ test('headers walked down from the trusted block, through group files', async ()
   const h = await b.header(top, trusted);
   assert.equal(h.hash, hashes[199]);
   assert.equal(h.by, 'walk');
+  // Before Amsterdam a header has no slot number (the EVM's context sends none then).
+  assert.equal(h.slotNumber, null);
   for (const n of [FIRST + 198, FIRST + 128, FIRST + 40, FIRST]) {
     const x = await b.header(n, trusted);
     assert.equal(x.hash, hashes[n - FIRST], `block ${n}`);
