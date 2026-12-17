@@ -30,7 +30,8 @@ export function explain(e, anchor) {
     const plain = e.name === 'Stale' ? e : explain(Object.assign(new Error(e.message), { name: e.name, progress: e.progress ?? null, lags: e.lags === true }), null);
     const whose = e.gnosis === 'records' ? "The Gnosis publisher's postage records" : 'The Gnosis light client of the postage proofs';
     // Not twice, when the message names the records already.
-    const text = plain.message.toLowerCase().startsWith(whose.toLowerCase()) ? plain.message : `${whose}: ${plain.message}`;
+    const named = plain.message.toLowerCase().startsWith(whose.toLowerCase());
+    const text = named ? plain.message[0].toUpperCase() + plain.message.slice(1) : `${whose}: ${plain.message}`;
     return Object.assign(new Error(text), { name: e.name, progress: e.progress ?? null, lags: e.lags === true, gnosis: e.gnosis, worded: true });
   }
   const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null, lags: e.lags === true });

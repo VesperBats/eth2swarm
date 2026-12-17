@@ -451,7 +451,7 @@ const ops = {
     } catch (e) {
       throw markGnosis(e, 'records');
     }
-    if (!r) throw Object.assign(new Error('no postage record of the last hours verifies: the Gnosis publisher is behind'), { gnosis: 'records', worded: true });
+    if (!r) throw Object.assign(new Error("The Gnosis publisher's postage records: none of the last hours verifies, the publisher is behind"), { name: 'Missing', gnosis: 'records', worded: true });
     return r;
   },
 
