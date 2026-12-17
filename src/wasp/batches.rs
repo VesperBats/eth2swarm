@@ -502,8 +502,9 @@ impl Batches {
     /// `PATCH /stamps/dilute/{id}/{depth}`: a deeper batch with the same remaining value, as
     /// the postage contract's `increaseDepth`: every bucket holds `2^(depth - old depth)` times
     /// the chunks, and the value left is spread over them, so the TTL divides by that factor.
-    /// The counts and the amount paid stay. A dilution that would leave less than the minimum
-    /// validity is refused, as a purchase is.
+    /// The counts and the amount paid stay. Refused: a mutable batch (unlike Bee), one not
+    /// usable yet, a depth not deeper or deeper than Wasp sells, and a dilution that would
+    /// leave less than the minimum validity, as a purchase is.
     pub fn dilute(&self, id: &B256, depth: u8) -> Result<(), ApiError> {
         let block = self.block();
         let total = self.total_amount(block);
@@ -514,9 +515,6 @@ impl Batches {
             .position(|b| b.rec.id == *id && self.alive(b, block))
             .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "issuer does not exist"))?;
         let b = &inner.batches[slot];
-        if !self.usable(b) {
-            return Err(ApiError::new(StatusCode::BAD_REQUEST, "batch not usable"));
-        }
         // A mutable batch's counts stop at the capacity while it takes more chunks, so a
         // deeper one would count differently after a restart; the project refuses mutable
         // batches anyway (.claude/agent/postage.md).
@@ -525,6 +523,9 @@ impl Batches {
                 StatusCode::BAD_REQUEST,
                 "wasp: only an immutable batch is diluted",
             ));
+        }
+        if !self.usable(b) {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "batch not usable"));
         }
         if depth <= b.rec.depth || depth > MAX_DEPTH {
             return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid depth"));

@@ -63,7 +63,7 @@ chunks and files they point to are unsigned.
 | `GET`, `HEAD /bzz/{reference}/{path}` | partly | Mantaray 0.2 manifests and sequence feeds (below); the whole file, no `Range`; no ENS names |
 | `GET /stamps`, `/stamps/{id}`, `/stamps/{id}/buckets` | yes | |
 | `POST /stamps/{amount}/{depth}?label=` | yes | free; `immutable` header (default true) |
-| `PATCH /stamps/dilute/{id}/{depth}` | yes | free; `202`, the counts and the amount kept, the TTL divided by `2^(depth - old depth)` |
+| `PATCH /stamps/dilute/{id}/{depth}` | partly | free; `202`, the counts and the amount kept, the TTL divided by `2^(depth - old depth)`; a mutable batch is refused (below) |
 | `GET /chainstate`, `/wallet`, `/health`, `/readiness`, `/node`, `/status` | yes | fixed values; `/wallet` reports `--chain-id`, `/readiness` is `503` during a stop |
 
 **A missing chunk.** Bee 2.8.3 answers a `GET` for a chunk it does not have with `500 {"code":500,"message":"read chunk failed"}`, the
@@ -172,7 +172,8 @@ A new store starts with one immutable batch (`--initial-batch-depth 30`, ten yea
   (Wasp's purchase answer; Bee's chain would refuse it); an unknown or expired batch
   `404 issuer does not exist`; a mutable batch `400` (the project refuses mutable batches).
   Like a purchase it is free and written to `state.json` at once; unlike one, `--error-rate`
-  may fail it (nothing changes then, and a retry is safe). Wasp applies the new depth at once;
+  may fail it (nothing changes then, and a retry is safe on Wasp; against Bee, whose `500` may
+  come after its transaction was sent, check the depth before retrying). Wasp applies the new depth at once;
   Bee shows it in `/stamps` only once its chain listener has seen the `BatchDepthIncrease`
   event, some blocks after the `202`, so a client should not count on the new capacity
   straight away. The full state1 base needed it on 2026-12-17: its storage outgrew the

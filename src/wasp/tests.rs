@@ -342,6 +342,21 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
     assert!(bee.upload_chunk(&id, wire.clone()).await.is_err());
     let before = bee.batch(&id).await.unwrap().unwrap();
     let amount = app.batches.get(&id).unwrap()["amount"].clone();
+    let saved_value = |dir: &std::path::Path| -> u128 {
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+        let rec = saved["batches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == id.to_string())
+            .unwrap()
+            .clone();
+        assert_eq!(rec["amount"], amount);
+        u128::from(rec["depth"].as_u64().unwrap()) << 120
+            | rec["value"].as_str().unwrap().parse::<u128>().unwrap()
+    };
+    let old = saved_value(&dir);
     let (code, v) = raw(
         &bee,
         reqwest::Method::PATCH,
@@ -358,19 +373,13 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
     let info = bee.batch(&id).await.unwrap().unwrap();
     assert_eq!((info.depth, info.utilization), (18, 2));
     assert_eq!(app.batches.get(&id).unwrap()["amount"], amount);
-    // Written to state.json by the dilution itself, before anything else writes it.
-    let saved: Value =
-        serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
-    let rec = saved["batches"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|b| b["id"] == id.to_string())
-        .unwrap();
-    assert_eq!(rec["depth"], 18);
-    assert_eq!(rec["amount"], amount);
-    let value: u128 = rec["value"].as_str().unwrap().parse().unwrap();
-    assert!(value < 4_200_000_000 * 2, "{value}");
+    // Written to state.json by the dilution itself, before anything else writes it: depth
+    // 18, and about half the value left (the old one held 4.2e9 more than the total).
+    let new = saved_value(&dir);
+    let low = (1u128 << 120) - 1;
+    assert_eq!((old >> 120, new >> 120), (17, 18));
+    let shed = (old & low) - (new & low);
+    assert!((2_090_000_000..=2_100_000_000).contains(&shed), "{shed}");
     assert!(
         (before.ttl / 2 - 2..=before.ttl / 2 + 1).contains(&info.ttl),
         "{} -> {}",
@@ -458,7 +467,15 @@ async fn injected_failures_and_delays() {
         "{e}"
     );
     // A purchase is never failed: a 500 to one would count as maybe bought.
-    bee.buy_batch(420_000_000, 17, "chaos").await.unwrap();
+    let id = bee.buy_batch(420_000_000, 17, "chaos").await.unwrap();
+    // A dilution may be: it changes nothing then.
+    let resp = reqwest::Client::new()
+        .patch(format!("{}stamps/dilute/{id:x}/18", bee.base_url()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(_app.batches.get(&id).unwrap()["depth"], 17);
     // Every other request still fails, uploads included.
     let resp = reqwest::Client::new()
         .post(format!("{}chunks", bee.base_url()))
