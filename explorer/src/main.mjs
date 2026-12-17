@@ -19,6 +19,7 @@ import { fillStatus, currentBatches, readFunding, provenFunding, fundingRows, fu
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TRACE, TX_ROLES, units, verdict, MISMATCH, shownAsData } from './format.mjs';
 import { tokensOf, tokenAddress } from './tokens.mjs';
+import { Resync } from './resync.mjs';
 
 const app = {
   config: null,
@@ -39,8 +40,7 @@ const app = {
   keeping: null, // a waiting "Use and keep": the generations of its own anchor changes
   notice: null, // a line about the anchor shown above every page (a kept one dropped or not kept)
   dismissed: new Set(), // `node=` / `anchor=` / `anchor-error=` values the user declined this session
-  resync: 0, // > 0: a new anchor or node since the last render drew with it; it shows its steps
-  resyncGen: 0, // counts the user's changes of anchor or node; `resync` is the newest not yet drawn
+  resync: new Resync(), // a new anchor or node since a reading render drew (resync.mjs)
   persistent: false,
   shown: null, // shownKey of the light client's answer on the home page
   drawn: null, // the route the view shows (a redraw of it keeps it up while it reads)
@@ -295,15 +295,22 @@ async function useNode() {
   return true;
 }
 
-/** Switches to a node the user chose (settings, or a link they accepted), once it answers. */
-async function chooseExplicit(url) {
-  if (!(await answers(url))) {
-    throw new Error(`${shownAsData(url, 120)} does not answer as a Bee API (GET /health). A node of your own needs --cors-allowed-origins=${location.origin}.`);
-  }
-  app.chosen = url;
-  await useNode();
-  app.resync = ++app.resyncGen;
-  render();
+/**
+ * Switches to a node the user chose (settings, or a link they accepted), once it answers.
+ * One switch at a time: a redraw during the probe draws the prompt again, and every button
+ * shares the one in flight (issue 177).
+ */
+let switching = null;
+function chooseExplicit(url) {
+  return (switching ??= (async () => {
+    if (!(await answers(url))) {
+      throw new Error(`${shownAsData(url, 120)} does not answer as a Bee API (GET /health). A node of your own needs --cors-allowed-origins=${location.origin}.`);
+    }
+    app.chosen = url;
+    await useNode();
+    app.resync.bump();
+    render();
+  })().finally(() => { switching = null; }));
 }
 
 // A button that starts a sync (a node or an anchor): disabled once clicked, so that a
@@ -464,7 +471,7 @@ function linkPrompts(route) {
       h('div', { class: 'prompt' },
         h('p', {}, `This link names a checkpoint for period ${a.period}: `, h('code', {}, a.root), '. The explorer holds ',
           h('code', {}, `${held.period}:${held.root}`), '. Use it only if a source you trust gave you that root.'),
-        h('button', { onclick: once(async () => { await setAnchor(a, 'link'); render(); }) }, 'Use it for this session'),
+        h('button', { onclick: once(async () => { await setAnchor(a, 'link'); app.resync.bump(); render(); }) }, 'Use it for this session'),
         ' ',
         h('button', { onclick: () => { app.dismissed.add(`anchor=${a.period}:${a.root}`); render(); } }, 'Ignore'),
       ),
@@ -510,11 +517,6 @@ async function setAnchor(a, from) {
   app.anchor = from === 'fallback' ? null : a;
   app.anchorFrom = a ? from : null;
   app.shown = null;
-  // A change the user made: the next render syncs anew, and shows its steps whatever page
-  // was drawn (issue 177). The start's own changes (a kept checkpoint, its fallback) have
-  // the start's steps.
-  // (The settings' keep and reset bump it themselves.)
-  if (from === 'link' || from === 'settings') app.resync = ++app.resyncGen;
   return gen;
 }
 
@@ -1200,6 +1202,7 @@ function anchorSettings() {
     app.notice = null;
     if (!keep) {
       await setAnchor({ ...p, set }, 'settings');
+      app.resync.bump();
       location.hash = '#/';
       return;
     }
@@ -1214,7 +1217,7 @@ function anchorSettings() {
         setAnchor: (x, from) => {
           const started = setAnchor(x, from); // bumps app.anchorGen before its first await
           mine.add(app.anchorGen);
-          app.resync = ++app.resyncGen; // the user's change, and its restore
+          app.resync.bump(); // the user's change, and its restore
           return started;
         },
         newest: () => app.anchorGen,
@@ -1245,7 +1248,7 @@ function anchorSettings() {
     if (!sharedOrigin(location)) storage()?.removeItem(anchorKey());
     app.notice = null;
     await setAnchor(null, null);
-    app.resync = ++app.resyncGen;
+    app.resync.bump();
     location.hash = '#/';
   }, msg);
   const canKeep = !sharedOrigin(location) && storage() !== null;
@@ -1831,7 +1834,7 @@ const pages = {
         : h('p', {}, h('button', { onclick: () => choose(LOCAL_NODE) }, `Use my local node (${LOCAL_NODE})`),
           ' Your browser may ask whether this page may reach your local network. The node needs ',
           h('code', {}, `--cors-allowed-origins=${location.origin}`), '.'),
-      app.chosen ? h('p', {}, h('button', { onclick: once(async () => { app.chosen = null; await useNode(); app.resync = ++app.resyncGen; render(); }, msg) }, 'Back to the default node')) : null,
+      app.chosen ? h('p', {}, h('button', { onclick: once(async () => { app.chosen = null; await useNode(); app.resync.bump(); render(); }, msg) }, 'Back to the default node')) : null,
       msg,
       h('p', {}, 'A choice made here holds for this session.'),
       ...anchorSettings(),
@@ -2029,7 +2032,7 @@ async function render() {
       // not `drawn`, which a render that was still reading may set again meanwhile. Only a
       // reading page uses it, and clears it when it draws, unless a newer change came after
       // it read it.
-      resyncSeen = app.resync;
+      resyncSeen = app.resync.read();
       loader ??= !resyncSeen && app.drawn === location.hash ? null : newSteps();
       const show = () => {
         if (seq !== renderSeq || !loader) return;
@@ -2069,7 +2072,7 @@ async function render() {
   rowObserver?.disconnect();
   rowObserver = null;
   app.drawn = location.hash;
-  if (resyncSeen && app.resync === resyncSeen) app.resync = 0;
+  app.resync.drew(resyncSeen);
   clear(view);
   const notice = app.notice && h('p', { class: 'warn' }, app.notice, ' ',
     h('button', { onclick: () => { app.notice = null; notice.remove(); } }, 'Dismiss'));
@@ -2160,6 +2163,9 @@ async function start() {
         .then((r) => {
           if (!r.notice) return;
           app.notice = r.notice;
+          // A new anchor after the start (the shipped one): its sync shows its steps, also
+          // where the first render drew an error page.
+          app.resync.bump();
           render();
         })
         .catch((e) => console.error(e));
