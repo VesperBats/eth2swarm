@@ -293,10 +293,7 @@ async fn rpc_retry(
             Ok(v) => return Ok(v),
             Err(e) if attempt < 3 => {
                 attempt += 1;
-                let shown = reqwest::Url::parse(rpc)
-                    .map(|u| crate::swarm::bee::shown_url(&u))
-                    .unwrap_or_else(|_| "the RPC".into());
-                tracing::warn!("{shown} {method}, attempt {attempt}: {e:#}");
+                tracing::warn!("{rpc} {method}, attempt {attempt}: {e:#}");
                 tokio::time::sleep(std::time::Duration::from_secs(1 << attempt)).await;
             }
             Err(e) => return Err(e),
