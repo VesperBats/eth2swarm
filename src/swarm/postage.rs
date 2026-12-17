@@ -48,7 +48,8 @@ impl Seen {
     /// The addresses remembered at most.
     pub const REMEMBERED: usize = 1 << 24;
 
-    /// Whether an address was left unremembered: the counts are an upper bound then.
+    /// Whether an address was left unremembered (the table full, or a load past 31): the
+    /// counts are an upper bound then.
     pub fn full(&self) -> bool {
         self.full
     }
@@ -57,6 +58,7 @@ impl Seen {
     /// marking it counted there.
     pub fn first(&mut self, address: &B256, load: usize) -> bool {
         let Some(bit) = u32::try_from(load).ok().and_then(|l| 1u32.checked_shl(l)) else {
+            self.full = true;
             return true;
         };
         let key: [u8; 16] = address.0[..16].try_into().expect("16 bytes");
@@ -196,10 +198,12 @@ mod tests {
             }
         }
         assert_eq!((load.chunks(), load.fullest()), (4, 4));
+        assert!(!seen.full());
         // The same chunk is new to another load, once; a load past 31 is never remembered.
         assert!(seen.first(&addr(0x12, 0x34, 0), 1));
         assert!(!seen.first(&addr(0x12, 0x34, 0), 1));
         assert!(seen.first(&addr(0x12, 0x34, 0), 32) && seen.first(&addr(0x12, 0x34, 0), 32));
+        assert!(seen.full());
     }
 
     #[test]

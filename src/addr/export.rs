@@ -766,7 +766,7 @@ async fn check_capacity(
                 },
                 dir.display(),
                 if seen.full() {
-                    ", and past 16.7 million distinct chunks one listed again is too"
+                    ", and past 16.7 million distinct chunks (or with more than 32 batches) one listed again is too"
                 } else {
                     ""
                 }
