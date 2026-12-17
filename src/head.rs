@@ -593,9 +593,15 @@ async fn put_optimistic(
     id: B256,
     payload: Vec<u8>,
 ) -> Result<()> {
+    // Written ahead: a failed save leaves the state as it was, so that the slot is tried
+    // again and no record is left pending that was never saved (issue 177).
+    let before = (state.last_slot, state.pending.take());
     state.last_slot = Some(s);
     state.pending = Some((id, payload.clone().into()));
-    save(dir, state)?;
+    if let Err(e) = save(dir, state) {
+        (state.last_slot, state.pending) = before;
+        return Err(e);
+    }
     if let Err(e) = out.put_record(id, payload).await {
         tries.pending = Some(Instant::now());
         return Err(e.context(format!("putting the optimistic record of slot {s}")));
@@ -1245,6 +1251,25 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(state.pending, None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_puts_nothing_and_leaves_the_state() {
+        let out = Puts::default();
+        // A "directory" that is a file: the write-ahead save fails.
+        let base = dir("unsaved");
+        let d = base.join("file");
+        std::fs::write(&d, b"").unwrap();
+        let mut state = State {
+            last_slot: Some(8),
+            ..State::default()
+        };
+        let mut tries = Tries::default();
+        let id = B256::repeat_byte(7);
+        let r = put_optimistic(&out, &d, &mut state, &mut tries, 9, id, vec![1, 2, 3]);
+        assert!(r.await.is_err());
+        assert_eq!((state.last_slot, &state.pending), (Some(8), &None));
+        assert!(out.records.lock().unwrap().is_empty());
     }
 
     #[test]
