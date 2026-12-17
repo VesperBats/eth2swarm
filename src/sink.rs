@@ -166,7 +166,7 @@ impl std::error::Error for BatchFull {}
 /// The floor of free chunks for a bucket of `cap`: [`MIN_FREE`], but at most half the
 /// bucket, so that a small batch (bee-factory's depth 17, two chunks a bucket) stays usable
 /// and `--max-fill` decides from depth 21 on (32 a bucket: 16 free is half).
-fn min_free(cap: u64) -> u64 {
+pub(crate) fn min_free(cap: u64) -> u64 {
     MIN_FREE.min(cap / 2)
 }
 
