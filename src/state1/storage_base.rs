@@ -1003,7 +1003,8 @@ mod tests {
     }
 
     /// The records this writer stages, read through the published reader
-    /// (`ethswarm_verify::state1::sread`, what the app and `state-get` read with): a large
+    /// (`ethswarm_verify::state1::read::Base`, its `slot` in `sread.rs`: what the app and
+    /// `state-get` read with): a large
     /// contract with a split bucket, small contracts, and a split companion, every slot and
     /// an absent one (issue 177; before, each side was tested against a reader or a writer
     /// of its own).
@@ -1133,7 +1134,7 @@ mod tests {
                 storage_root: root(&keyed(c)),
                 code_hash: keccak256(b"code"),
             };
-            for (raw, _, value) in c.iter().step_by(5) {
+            for (raw, _, value) in c {
                 let got = base.slot(account, &state, raw, &mut fetch).unwrap();
                 assert_eq!(got, U256::from_be_slice(value), "slot {raw} of {account}");
             }
