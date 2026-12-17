@@ -238,15 +238,20 @@ pub async fn plan(bee: &Bee, dir: &Path, opts: &PlanOptions) -> Result<()> {
         "The export {} (owner {}, chain {}, layout {}) stamps {} chunks: fullest bucket {}, mean \
          {:.1}. Each chunk address is counted once (a merge a stopped run wrote again, leaves \
          two files share): Bee stamps a chunk it stamped before with the same batch into the \
-         same slot. Past 16.7 million distinct chunks a new one is counted at every listing, \
-         so a count that large is an upper bound.",
+         same slot.{}",
         dir.display(),
         meta.owner,
         meta.chain_id,
         meta.format,
         group(all.chunks()),
         group(all.fullest()),
-        all.mean()
+        all.mean(),
+        if seen.full() {
+            " Past 16.7 million distinct chunks one listed again is counted again: these \
+             counts are an upper bound."
+        } else {
+            ""
+        }
     );
     let mut sizes = vec![("one batch for everything", &all)];
     if lower.chunks() > 0 {

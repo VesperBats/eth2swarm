@@ -724,7 +724,8 @@ async fn check_capacity(
     chunks_between(dir, format, from, to, |address, life| {
         with_life |= life.is_some();
         let batch = plan.batch_for(life);
-        // Each batch gets an index of its own in `seen`, in the order it first comes.
+        // Each batch gets an index of its own in `seen`, in the order it first comes (from
+        // the 33rd on, `Seen` remembers none: its repeats count each time, an upper bound).
         let n = batches.len();
         let load = *batches.entry(batch).or_insert(n);
         if seen.first(address, load) {
@@ -750,8 +751,8 @@ async fn check_capacity(
                 "batch {batch} cannot take this upload of {}: its bucket {:#06x} would hold {} \
                  chunks, and holds at most {} ({} there now, {} from this upload{}). Nothing \
                  is uploaded. `ethswarm stamps plan {}` sizes a batch that fits. The count is \
-                 an upper bound: a chunk a stopped upload sent already is counted again; for \
-                 a batch that close to full, --no-capacity-check uploads anyway",
+                 an upper bound: a chunk a stopped upload sent already is counted again{}; \
+                 for a batch that close to full, --no-capacity-check uploads anyway",
                 dir.display(),
                 o.bucket,
                 o.total,
@@ -763,7 +764,12 @@ async fn check_capacity(
                 } else {
                     ""
                 },
-                dir.display()
+                dir.display(),
+                if seen.full() {
+                    ", and past 16.7 million distinct chunks one listed again is too"
+                } else {
+                    ""
+                }
             );
         }
     }
@@ -1296,8 +1302,11 @@ mod tests {
             "{:#}",
             upload(&bee, batches, &dir, 1, false).await.unwrap_err()
         );
-        // It goes on to upload (and then finds no node).
-        assert!(!e.contains("cannot take"), "{e}");
+        // It goes on to upload the head (and then finds no node).
+        assert!(
+            !e.contains("cannot take") && e.contains("POST") && e.contains("/soc/"),
+            "{e}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

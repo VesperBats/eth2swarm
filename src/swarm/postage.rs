@@ -34,15 +34,24 @@ pub fn bucket(address: &B256) -> usize {
 /// It keeps the first 128 bits of an address (two addresses that share them count once:
 /// that takes a deliberate search of 2^64), about 20 to 40 bytes each, for at most
 /// [`Seen::REMEMBERED`] addresses. Past that, a new address is not remembered and counts at
-/// every listing, so the counts stay an upper bound and the memory bounded (some 700 MB).
+/// every listing ([`Seen::full`]), so the counts stay an upper bound and the memory bounded
+/// (some 700 MB, about 1.1 GB for a moment while the table grows the last time). A chunk
+/// listed many times is usually listed early (blocks1's all-zero chunk is at the window's
+/// start), so it is remembered before that.
 #[derive(Debug, Default)]
 pub struct Seen {
     loads: std::collections::HashMap<[u8; 16], u32>,
+    full: bool,
 }
 
 impl Seen {
     /// The addresses remembered at most.
     pub const REMEMBERED: usize = 1 << 24;
+
+    /// Whether an address was left unremembered: the counts are an upper bound then.
+    pub fn full(&self) -> bool {
+        self.full
+    }
 
     /// Whether `address` is new to load `load` (0 to 31; a higher one is never remembered),
     /// marking it counted there.
@@ -58,6 +67,8 @@ impl Seen {
         }
         if self.loads.len() < Self::REMEMBERED {
             self.loads.insert(key, bit);
+        } else {
+            self.full = true;
         }
         true
     }
