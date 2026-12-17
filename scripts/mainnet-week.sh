@@ -183,7 +183,7 @@ do_export() {
   # The follower's own status (a `wait` cut short by the trap gave 128 + the signal).
   wait "$pid" && rc=0 || rc=$?
   trap - TERM INT
-  if [ "$stopped" = 1 ] && { [ "$rc" = 0 ] || [ "$rc" = 130 ] || [ "$rc" = 143 ]; }; then
+  if [ "$stopped" = 1 ] && { [ "$rc" = 0 ] || [ "$rc" = 143 ]; }; then
     log "export ended after a stop signal (status $rc)"
   elif [ "$rc" != 0 ]; then log "export ended with status $rc"; exit "$rc"
   else log "export finished"; fi
