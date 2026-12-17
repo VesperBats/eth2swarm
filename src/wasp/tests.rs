@@ -323,9 +323,25 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
         other
     );
     assert!(bee.get_chunk(&address).await.is_err());
-    // Diluted to depth 18 (Bee's `PATCH /stamps/dilute`): four chunks per bucket, the counts
-    // kept, the TTL halved; the chunk refused above now fits.
-    let ttl = bee.batch(&id).await.unwrap().unwrap().ttl;
+    // A dilution (Bee's `PATCH /stamps/dilute`), on a batch with ten times the value: depth 18
+    // holds four chunks per bucket, the counts and the amount stay, the TTL halves, and the
+    // chunk an overissued bucket refused fits.
+    let (code, v) = raw(
+        &bee,
+        reqwest::Method::POST,
+        "stamps/4200000000/17",
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 201, "{v}");
+    let id: B256 = v["batchID"].as_str().unwrap().parse().unwrap();
+    let slot = _app.batches.for_upload(&id).unwrap();
+    _app.batches.stamp(slot, bucket(&address)).unwrap();
+    _app.batches.stamp(slot, bucket(&address)).unwrap();
+    assert!(bee.upload_chunk(&id, wire.clone()).await.is_err());
+    let before = bee.batch(&id).await.unwrap().unwrap();
+    let amount = _app.batches.get(&id).unwrap()["amount"].clone();
     let (code, v) = raw(
         &bee,
         reqwest::Method::PATCH,
@@ -335,28 +351,36 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
     )
     .await;
     assert_eq!(code, 202, "{v}");
-    assert_eq!(v["batchID"], format!("{id:x}").trim_start_matches("0x"));
+    assert_eq!(
+        v["batchID"].as_str().unwrap(),
+        format!("{id:x}").trim_start_matches("0x")
+    );
     let info = bee.batch(&id).await.unwrap().unwrap();
     assert_eq!((info.depth, info.utilization), (18, 2));
+    assert_eq!(_app.batches.get(&id).unwrap()["amount"], amount);
     assert!(
-        (ttl / 2 - 2..=ttl / 2 + 1).contains(&info.ttl),
-        "{ttl} -> {}",
+        (before.ttl / 2 - 2..=before.ttl / 2 + 1).contains(&info.ttl),
+        "{} -> {}",
+        before.ttl,
         info.ttl
     );
     bee.upload_chunk(&id, wire.clone()).await.unwrap();
     assert_eq!(bee.batch(&id).await.unwrap().unwrap().utilization, 3);
-    // Not deeper, or an unknown batch: refused as Bee refuses them.
+    // Refused: not deeper, a TTL under the minimum validity (depth 22 leaves a 32nd), an
+    // unknown batch, a malformed depth. None of them changes the batch.
     for (path, want) in [
         (format!("stamps/dilute/{id:x}/18"), 400),
         (format!("stamps/dilute/{id:x}/17"), 400),
+        (format!("stamps/dilute/{id:x}/22"), 400),
         (format!("stamps/dilute/{:x}/20", B256::repeat_byte(7)), 404),
         (format!("stamps/dilute/{id:x}/x"), 400),
     ] {
         let (code, v) = raw(&bee, reqwest::Method::PATCH, &path, &[], vec![]).await;
         assert_eq!(code, want, "{path}: {v}");
     }
+    assert_eq!(bee.batch(&id).await.unwrap().unwrap().depth, 18);
     // The new depth is written at once: it survives a restart without a clean save, which
-    // counts the stamps again from the store (where the two set by hand above are not).
+    // counts the stamps again from the store (where the two set by hand are not).
     drop(_app);
     let (bee, _app) = start(Options {
         no_initial_batch: true,

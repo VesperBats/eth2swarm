@@ -63,7 +63,7 @@ chunks and files they point to are unsigned.
 | `GET`, `HEAD /bzz/{reference}/{path}` | partly | Mantaray 0.2 manifests and sequence feeds (below); the whole file, no `Range`; no ENS names |
 | `GET /stamps`, `/stamps/{id}`, `/stamps/{id}/buckets` | yes | |
 | `POST /stamps/{amount}/{depth}?label=` | yes | free; `immutable` header (default true) |
-| `PATCH /stamps/dilute/{id}/{depth}` | yes | free; `202`, the counts kept, the TTL divided by `2^(depth - old depth)` |
+| `PATCH /stamps/dilute/{id}/{depth}` | yes | free; `202`, the counts and the amount kept, the TTL divided by `2^(depth - old depth)` |
 | `GET /chainstate`, `/wallet`, `/health`, `/readiness`, `/node`, `/status` | yes | fixed values; `/wallet` reports `--chain-id`, `/readiness` is `503` during a stop |
 
 **A missing chunk.** Bee 2.8.3 answers a `GET` for a chunk it does not have with `500 {"code":500,"message":"read chunk failed"}`, the
@@ -165,10 +165,13 @@ A new store starts with one immutable batch (`--initial-batch-depth 30`, ten yea
 - `--usable-after-secs` makes a new batch wait before it is usable (Bee waits for confirmations).
 - `PATCH /stamps/dilute/{id}/{depth}` deepens a batch as Bee's dilution does (the postage
   contract's `increaseDepth`): each bucket then holds `2^(depth - old depth)` times the chunks,
-  the counts stay, and the value left is spread over them, so the TTL divides by the same
-  factor. A depth not deeper than the batch's is `400 invalid depth`, an unknown or expired
-  batch `404`. Like a purchase it is free, written to `state.json` at once, and never failed
-  by `--error-rate`. The full state1 base needed it on 2026-12-17: its storage outgrew the
+  the counts and the amount paid stay, and the value left is spread over them, so the TTL
+  divides by the same factor. A depth not deeper than the batch's, or deeper than Wasp sells,
+  is `400 invalid depth`; a batch not usable yet `400 batch not usable`; one whose diluted TTL
+  would fall under the minimum validity `400 insufficient amount for 24h minimum validity`
+  (Wasp's purchase answer; Bee's chain would refuse it); an unknown or expired batch
+  `404 issuer does not exist`. Like a purchase it is free, written to `state.json` at once,
+  and never failed by `--error-rate`. The full state1 base needed it on 2026-12-17: its storage outgrew the
   account base's depth-26 batch, which its upload must share.
 - `/wallet` reports chain 1337 by default, bee-factory's (owner's decision, 2026-12-10), so the
   tools' test for bee-factory (`GET /wallet` `chainID` 1337) passes and `--batch` may default as

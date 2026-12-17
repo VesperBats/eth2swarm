@@ -668,8 +668,9 @@ async fn chaos(State(app): State<Shared>, req: Request, next: Next) -> Response 
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;
     }
-    // A purchase is never failed: a 500 to one is "maybe bought" to the rolling manager, which
-    // then holds the next purchase back for hours over a batch Wasp never made (issue 177).
+    // A purchase or a dilution is never failed: a 500 to a purchase is "maybe bought" to the
+    // rolling manager, which then holds the next purchase back for hours over a batch Wasp
+    // never made (issue 177); a dilution, like it, is paid on Bee's chain.
     // It is delayed like every request.
     if fail && !is_purchase(&req) {
         tracing::debug!("injected failure: {} {}", req.method(), req.uri());
@@ -679,14 +680,19 @@ async fn chaos(State(app): State<Shared>, req: Request, next: Next) -> Response 
     next.run(req).await
 }
 
-/// `POST /stamps/{amount}/{depth}` or `PATCH /stamps/dilute/{id}/{depth}`.
+/// A purchase, `POST /stamps/{amount}/{depth}`, or a dilution,
+/// `PATCH /stamps/dilute/{id}/{depth}`: what the chaos layer never fails.
 fn is_purchase(req: &Request) -> bool {
-    let path = req.uri().path();
-    (req.method() == Method::POST
-        && path
-            .strip_prefix("/stamps/")
-            .is_some_and(|rest| rest.split('/').count() == 2))
-        || (req.method() == Method::PATCH && path.starts_with("/stamps/dilute/"))
+    let Some(rest) = req.uri().path().strip_prefix("/stamps/") else {
+        return false;
+    };
+    match *req.method() {
+        Method::POST => rest.split('/').count() == 2,
+        Method::PATCH => rest
+            .strip_prefix("dilute/")
+            .is_some_and(|rest| rest.split('/').count() == 2),
+        _ => false,
+    }
 }
 
 async fn unknown(method: Method, uri: Uri) -> ApiError {
