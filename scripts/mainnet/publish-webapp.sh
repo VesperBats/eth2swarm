@@ -56,9 +56,11 @@ else
   DIR=${DIR:-$HOME/eth2swarm-mainnet}
   BEE=${BEE:-http://127.0.0.1:1633}
   WASP=${WASP:-https://zbox.tail2ab6c8.ts.net:1833}
+  for f in key batch-webapp batch-wasp-webapp; do
+    [ -s "$DIR/$f" ] || { echo "no $f in $DIR (docs/mainnet-run.md, the release)" >&2; exit 1; }
+  done
   B=$(tr -d '\n' < "$DIR/batch-webapp")
   WB=$(tr -d '\n' < "$DIR/batch-wasp-webapp")
-  [ -s "$DIR/key" ] || { echo "no key in $DIR/key" >&2; exit 1; }
   # Both nodes before anything is built or uploaded: the mainnet Bee (chain 100, the batch
   # usable and immutable) and Wasp.
   "$HERE/scripts/mainnet/check-batch.sh" "$BEE" "$B"
