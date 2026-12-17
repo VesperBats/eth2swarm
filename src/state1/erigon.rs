@@ -161,7 +161,10 @@ async fn call(provider: &impl Provider, method: &'static str, params: Value) -> 
         {
             Ok(v) => return Ok(v),
             Err(e) if attempt < 6 => {
-                tracing::warn!("{method} failed (attempt {attempt}): {e}; trying again");
+                tracing::warn!(
+                    "{method} failed (attempt {attempt}): {:#}; trying again",
+                    anyhow::Error::from(e)
+                );
                 tokio::time::sleep(wait).await;
                 wait *= 2;
             }

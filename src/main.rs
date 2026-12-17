@@ -25,7 +25,7 @@ mod tx;
 mod wasp;
 
 use alloy::primitives::{Address, B256};
-use alloy::providers::{Provider, ProviderBuilder};
+use alloy::providers::Provider;
 use alloy::signers::local::PrivateKeySigner;
 use alloy::transports::http::reqwest::Url;
 use anyhow::{Context, Result, ensure};
@@ -73,6 +73,19 @@ struct Cli {
         hide_env_values = true
     )]
     bee_token: Option<String>,
+
+    /// Seconds one JSON-RPC request may take before it fails as a transport error (retried
+    /// where the command retries one): a node that accepts a request and never answers would
+    /// otherwise hold the run for good. Raise it for a node whose slowest answers (a large
+    /// account range, a heavy block's traces) take longer. checkpoint-table keeps its own 120 s.
+    #[arg(
+        long,
+        global = true,
+        env = "ETH2SWARM_RPC_TIMEOUT",
+        default_value_t = chain::RPC_TIMEOUT.as_secs(),
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    rpc_timeout: u64,
 
     #[command(subcommand)]
     command: Command,
@@ -1117,7 +1130,9 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let provider = ProviderBuilder::new().connect_http(cli.rpc.clone());
+    let rpc_timeout = std::time::Duration::from_secs(cli.rpc_timeout);
+    chain::set_rpc_timeout(rpc_timeout);
+    let provider = chain::http_provider(cli.rpc.clone(), rpc_timeout)?;
     if let Some(url) = &cli.receipts_rpc {
         addr::fetch::set_receipts_rpc(url.clone())?;
     }
@@ -1529,12 +1544,8 @@ async fn main() -> Result<()> {
                 }
                 (None, None) => anyhow::bail!("--batch or --out"),
             };
-            let trace = alloy::providers::ProviderBuilder::new()
-                .connect_http(erigon)
-                .erased();
-            let proof = alloy::providers::ProviderBuilder::new()
-                .connect_http(geth)
-                .erased();
+            let trace = chain::http_provider(erigon, rpc_timeout)?.erased();
+            let proof = chain::http_provider(geth, rpc_timeout)?.erased();
             let rt = tokio::runtime::Handle::current();
             // Without quick repair (`Store::open_quick_repair`): with a durable commit per
             // block it would write the allocator state of the whole file each block. A crash
