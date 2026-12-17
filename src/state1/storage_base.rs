@@ -1004,16 +1004,16 @@ mod tests {
 
     /// The records this writer stages, read through the published reader
     /// (`ethswarm_verify::state1::read::Base`, its `slot` in `sread.rs`: what the wasm module
-    /// reads slots with, through `SlotRead`): a large
-    /// contract with a split bucket, small contracts, and a split companion, every slot and
-    /// an absent one (issue 177; before, each side was tested against a reader or a writer
-    /// of its own).
+    /// reads slots with, through `SlotRead`): large contracts cut at 0, 3, 4 and 6 bits (split
+    /// buckets with one and two top nodes, a node record of nodes, path records at depth 2),
+    /// small contracts and a split companion, every slot and an absent one (issue 177;
+    /// before, each side was tested against a reader or a writer of its own).
     #[test]
     fn the_published_reader_reads_what_this_writer_stages() {
         use ethswarm_verify::state1::account::Account;
         use ethswarm_verify::state1::read::Base;
         use ethswarm_verify::state1::records::{Cut, Origin};
-        use std::collections::HashMap;
+        use std::collections::{BTreeSet, HashMap};
         const CHAIN: u64 = 1;
         const S: u64 = 9;
         // A slot: its raw key (what a reader asks for), its trie key, its value.
@@ -1061,7 +1061,11 @@ mod tests {
                 let c = class(&key);
                 if taken[c] < quota[c] {
                     taken[c] += 1;
-                    v.push((raw, key, vec![0xab; len]));
+                    // A value of its own for every slot, so a read of a neighbour fails.
+                    let mut value = vec![0xab; len];
+                    value[0] = 1 + (i % 251) as u8;
+                    value[len - 1] = (i % 256) as u8;
+                    v.push((raw, key, value));
                 }
             }
             v.sort_by_key(|(_, k, _)| *k);
@@ -1086,10 +1090,16 @@ mod tests {
             },
             &[70, 80, 150],
         );
+        // b = 4: one top node a bucket; 150 of 400 slots under key bytes below 0x20 split the
+        // buckets 0 and 1.
+        let four = large(0x93, 32, &|k| usize::from(k[0] >= 0x20), &[150, 250]);
         // b = 6: path records at depth 2, four top nodes per bucket.
         let six = large(0x92, 32, &|_| 0, &[1000]);
         let mut wanted_bits = vec![];
-        for (n, (c, bits)) in [(zero, 0), (three, 3), (six, 6)].into_iter().enumerate() {
+        for (n, (c, bits)) in [(zero, 0), (three, 3), (four, 4), (six, 6)]
+            .into_iter()
+            .enumerate()
+        {
             let account = in_bucket(1000 + n as u32);
             wanted_bits.push((account, bits));
             contracts.push((account, c));
@@ -1106,7 +1116,8 @@ mod tests {
             Ok(())
         };
         let mut entries = vec![];
-        let (mut split, mut nodes) = (false, false);
+        // The accounts whose large contract wrote a split bucket, a node record of nodes.
+        let (mut split, mut nodes) = (BTreeSet::new(), BTreeSet::new());
         for (account, c) in &contracts {
             let slots = keyed(c);
             let e = entry(&slots);
@@ -1115,28 +1126,37 @@ mod tests {
             }
             if let CompanionEntry::Large(bits) = e {
                 large_objects(*account, &slots, bits as u32, &mut |o| {
-                    split |= matches!(
+                    if matches!(
                         &o,
                         Object::Bucket {
                             bucket: Bucket::Split(_),
                             ..
                         }
-                    );
-                    nodes |= matches!(
+                    ) {
+                        split.insert(*account);
+                    }
+                    if matches!(
                         &o,
                         Object::Node {
                             node: NodeForm::Node(_),
                             ..
                         }
-                    );
+                    ) {
+                        nodes.insert(*account);
+                    }
                     put(o)
                 })
                 .unwrap();
             }
             entries.push((*account, e));
         }
-        assert!(split, "a split bucket is among the records");
-        assert!(nodes, "a node record that holds nodes is among them");
+        // b = 3 and 4 have their split buckets; b = 3 a node record of nodes too.
+        let (three_at, four_at) = (wanted_bits[1].0, wanted_bits[2].0);
+        assert!(
+            split.contains(&three_at) && split.contains(&four_at),
+            "{split:?}"
+        );
+        assert!(nodes.contains(&three_at), "{nodes:?}");
         let mut companion_split = false;
         companion_objects(bucket, &entries, &mut |o| {
             companion_split |= matches!(
