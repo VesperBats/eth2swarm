@@ -24,7 +24,8 @@ Batches on bee-factory, immutable, amount 2·10¹⁰ (about 9.6 days there), one
 | addr1 | `2ce3b23eea6bd77590f94b6a51d5be65fbf1d3415ced67062f1b49b1013b7256` | 22 | 658,018, fullest bucket 29 of 64 |
 | lc1 | `faf7f44b487736555e2195e5b16080ebe9c753a6f32df3e95ef27f9a4e5792a9` | 18 | 148 at the end of the export, then about 260 a day |
 
-"Listed" is `stamps plan`'s count, an upper bound (*Findings*, 3); the fullest bucket is
+"Listed" is `stamps plan`'s count as it was then, before issue 177: an upper bound that
+counted a chunk listed again each time (*Findings*, 3); the fullest bucket is
 Bee's `utilization` after the upload. Together about 3.8 M chunks, 106 a block: the cluster
 held 4.06 M afterwards (0.26 M from earlier tests) at storage radius 0, inside one reserve
 (4.19 M). The plan's estimate for five days was 4.9 M (blocks1 72, tx1 16, addr1 48 a block);
@@ -109,8 +110,8 @@ change to a record format; 1, 2 and 4 need a decision.
    window's first period lists one all-zero chunk about 1,200 times, and a missed slot adds
    one more each. `stamps plan` gave a fullest bucket of 1,761 (depth 28, 16 times the
    batch); Bee stamped the repeats into one slot, and the real fullest bucket was 76 of 256
-   at depth 24. `upload` passes `--no-capacity-check` for blocks1. **Fix:** count each chunk
-   address once per batch.
+   at depth 24. **Fixed** (issue 177): the check and `stamps plan` count each chunk address
+   once per batch, and `upload` no longer passes `--no-capacity-check` for blocks1.
 4. **The indexes and blocks1 cover different blocks.** addr1 and tx1 work in units of 64
    blocks: they start at 26,526,144, 61 blocks before blocks1 (M7's `Tx1.find` lists those
    as `outside`, as `docs/wasm-readers.md` says), and stop after the last full unit, 29

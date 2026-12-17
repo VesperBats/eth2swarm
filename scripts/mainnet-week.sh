@@ -210,11 +210,7 @@ do_upload() {
       *) log "$BEE does not answer for batch $id of $d: try again later"; failed=1; continue ;;
     esac
     log "upload $d with batch $id"
-    # blocks1: the period proofs' all-zero chunk is listed once per slot before the window
-    # (scripts/bee-factory-week.sh), so the capacity check over-counts; stamps plan sizes it.
-    local nocheck=()
-    [ "$d" = blocks1 ] && nocheck=(--no-capacity-check)
-    if "$ETHSWARM" --bee "$BEE" addr-upload "$ex" --batch "$id" --concurrency "$CONCURRENCY" "${nocheck[@]}" \
+    if "$ETHSWARM" --bee "$BEE" addr-upload "$ex" --batch "$id" --concurrency "$CONCURRENCY" \
       2>&1 | tee -a "$DIR/upload-$d.log"; then
       log "upload of $d finished"
     else
