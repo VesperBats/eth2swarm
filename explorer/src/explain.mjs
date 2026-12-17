@@ -4,6 +4,17 @@
 import { MISMATCH } from './format.mjs';
 
 /**
+ * A failure of the Gnosis light client behind the postage proofs (`gnosis` 'client') or of
+ * the publisher's records ('records'), marked for explain() on a copy: the caught error may be
+ * shared (a refresh's cached failure). The name is kept (a refusing Freedom node's
+ * `Unavailable` moves the page to the next node); `Replaced` passes as it is.
+ */
+export function markGnosis(e, gnosis) {
+  if (e?.name === 'Replaced') return e;
+  return Object.assign(new Error(String(e?.message ?? e)), { name: e?.name ?? 'Error', progress: e?.progress ?? null, lags: e?.lags === true, gnosis, cause: e });
+}
+
+/**
  * What the page says for the readers' refusals (docs/wasm-readers.md, *Errors*), with
  * `anchor` the checkpoint the user set (`{ period, root }`), or null for the shipped one.
  */
@@ -18,9 +29,11 @@ export function explain(e, anchor) {
     // The generic words, except a Stale's, which are the mainnet checkpoint's.
     const plain = e.name === 'Stale' ? e : explain(Object.assign(new Error(e.message), { name: e.name, progress: e.progress ?? null, lags: e.lags === true }), null);
     const whose = e.gnosis === 'records' ? "The Gnosis publisher's postage records" : 'The Gnosis light client of the postage proofs';
-    return Object.assign(new Error(`${whose}: ${plain.message}`), { name: e.name, progress: e.progress ?? null, lags: e.lags === true, gnosis: e.gnosis, worded: true });
+    // Not twice, when the message names the records already.
+    const text = plain.message.toLowerCase().startsWith(whose.toLowerCase()) ? plain.message : `${whose}: ${plain.message}`;
+    return Object.assign(new Error(text), { name: e.name, progress: e.progress ?? null, lags: e.lags === true, gnosis: e.gnosis, worded: true });
   }
-  const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null, lags: e.lags === true, gnosis: e.gnosis === true });
+  const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null, lags: e.lags === true });
   // A checkpoint the user set: its bootstrap record is what refuses it, not the node.
   if (anchor && /bootstrap/.test(e.message ?? '')) {
     const p = anchor.period;
