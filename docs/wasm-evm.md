@@ -45,7 +45,8 @@ already decides what the page shows.
 
 `load(source)` gives an `Evm`; `evm.world(header, chainId)` a `World` at the block of a
 verified header (blocks1.mjs's `Header`: state root, number, parent hash, timestamp, base
-fee, beneficiary, mixHash, gas limit).
+fee, beneficiary, mixHash, gas limit, and from Amsterdam on its slot number, EIP-7843, sent
+only when the header has one).
 
 | Method | Returns | Notes |
 |---|---|---|

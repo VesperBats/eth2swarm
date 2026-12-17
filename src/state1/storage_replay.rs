@@ -394,13 +394,17 @@ pub(crate) async fn call(p: &DynProvider, method: &'static str, params: Value) -
     let mut wait = Duration::from_secs(1);
     for attempt in 1..=5 {
         match tokio::time::timeout(
-            Duration::from_secs(300),
+            // A backstop behind the client's own bound (`--rpc-timeout`).
+            crate::chain::rpc_timeout().saturating_add(Duration::from_secs(30)),
             p.raw_request::<_, Value>(method.into(), &params),
         )
         .await
         {
             Ok(Ok(v)) => return Ok(v),
-            Ok(Err(e)) if attempt < 5 => tracing::warn!("{method} failed ({attempt}): {e}"),
+            // The cause chain: a timeout is the source of the transport error.
+            Ok(Err(e)) if attempt < 5 => {
+                tracing::warn!("{method} failed ({attempt}): {:#}", anyhow::Error::from(e))
+            }
             Err(_) if attempt < 5 => tracing::warn!("{method} timed out ({attempt})"),
             Ok(Err(e)) => return Err(e).with_context(|| format!("{method} {params}")),
             Err(_) => bail!("{method} {params}: timed out"),

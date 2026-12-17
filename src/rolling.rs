@@ -389,6 +389,9 @@ struct Inner {
     waiting: Option<(B256, Instant)>,
     /// When it was last logged that the node could not list its batches.
     list_warned: Option<Instant>,
+    /// When the node last did not say its chain, or said one that does not fit: purchases are
+    /// held back for LOOK_EVERY from then, and the wallet is asked again after it.
+    chain_warned: Option<Instant>,
 }
 
 fn now() -> u64 {
@@ -423,6 +426,7 @@ impl Rolling {
                 buying: None,
                 waiting: None,
                 list_warned: None,
+                chain_warned: None,
             }),
         })
     }
@@ -451,9 +455,22 @@ impl Rolling {
     pub async fn batch(&self) -> Result<B256> {
         let mut guard = self.inner.lock().await;
         let inner = &mut *guard;
-        if !inner.chain_checked {
-            self.check_chain().await?;
-            inner.chain_checked = true;
+        // Stamping with the current batch needs no chain check, a purchase does (`buy` checks
+        // it first): a node that cannot say is asked again once per LOOK_EVERY, not at every
+        // record, and the record goes on with the current batch (issue 177).
+        if !inner.chain_checked && inner.chain_warned.is_none_or(|t| t.elapsed() >= LOOK_EVERY) {
+            match self.bee.wallet_funds().await {
+                Ok(funds) => self.chain_fits(inner, funds.chain)?,
+                Err(e) => {
+                    inner.chain_warned = Some(Instant::now());
+                    warn!(
+                        "rolling batches ({}): the node did not say its chain ({e:#}); asked \
+                         again at a record after {} s, and before any purchase",
+                        self.settings.label,
+                        LOOK_EVERY.as_secs()
+                    );
+                }
+            }
         }
         self.collect(inner).await?;
         if let (Some(b), Some(t)) = (inner.ledger.current, inner.looked)
@@ -526,6 +543,12 @@ impl Rolling {
             }
         } else if let Some(why) = too_soon(&self.settings, &inner.ledger, now()) {
             (None, why, false)
+        } else if inner.chain_warned.is_some_and(|t| t.elapsed() < LOOK_EVERY) {
+            // Not asked again before LOOK_EVERY is over (`buy` would ask at once).
+            // Warned of above, once per LOOK_EVERY.
+            let why = "the node did not say its chain, or it did not fit: no purchase starts \
+                       until it says one that fits";
+            (None, why.to_string(), true)
         } else {
             match self.buy(inner).await {
                 Ok(()) => (None, "a purchase is under way".to_string(), true),
@@ -695,12 +718,26 @@ impl Rolling {
         Ok(true)
     }
 
+    /// [`Rolling::check_chain`], recorded: checked from then on, and a recovery after a node
+    /// that did not say logged.
+    fn chain_fits(&self, inner: &mut Inner, chain: u64) -> Result<()> {
+        self.check_chain(chain)?;
+        inner.chain_checked = true;
+        if inner.chain_warned.take().is_some() {
+            info!(
+                "rolling batches ({}): the node says its chain, and it fits, again",
+                self.settings.label
+            );
+        }
+        Ok(())
+    }
+
     /// The lifetime is right only with the chain's own block time: checked at the first
-    /// call, not first at a purchase days later.
-    async fn check_chain(&self) -> Result<()> {
+    /// call where the node answers, not first at a purchase days later, and always before
+    /// one.
+    fn check_chain(&self, chain: u64) -> Result<()> {
         let s = &self.settings;
-        let funds = self.bee.wallet_funds().await?;
-        match funds.chain {
+        match chain {
             crate::swarm::bee::BEE_FACTORY_CHAIN => {}
             GNOSIS_CHAIN => ensure!(
                 s.block_secs == crate::swarm::postage::GNOSIS_BLOCK_SECS,
@@ -715,10 +752,31 @@ impl Rolling {
         Ok(())
     }
 
+    /// [`Rolling::buy`] now, whatever the current batch (tests).
+    #[cfg(test)]
+    async fn buy_now_for_test(&self) -> Result<()> {
+        let mut guard = self.inner.lock().await;
+        self.buy(&mut guard).await
+    }
+
     /// Starts the purchase of the next batch within the budget, recorded as pending first;
     /// [`Rolling::collect`] records its answer, [`Rolling::switch`] makes it current.
     async fn buy(&self, inner: &mut Inner) -> Result<()> {
         let s = &self.settings;
+        // The chain first, at every purchase, before its block time is used: the node behind
+        // --bee may have changed since the run's first check.
+        // A failure holds the next purchase back for LOOK_EVERY (the gate in `batch`).
+        let checked = match self.bee.wallet_funds().await {
+            Ok(funds) => self.chain_fits(inner, funds.chain).map(|()| funds),
+            Err(e) => Err(e),
+        };
+        let funds = match checked {
+            Ok(funds) => funds,
+            Err(e) => {
+                inner.chain_warned = Some(Instant::now());
+                return Err(e);
+            }
+        };
         let chain = self.bee.chain_state().await?;
         ensure!(
             chain.current_price > 0,
@@ -737,7 +795,6 @@ impl Rolling {
         }
         let amount = amount_for(chain.current_price, secs, s.block_secs);
         let cost = cost_plur(amount, s.depth);
-        let funds = self.bee.wallet_funds().await?;
         ensure!(
             funds.native >= MIN_GAS_WEI,
             "the node wallet holds {} wei of xDAI, less than the {MIN_GAS_WEI} kept for a \
@@ -1142,6 +1199,8 @@ mod tests {
             pub list_down: bool,
             /// `GET /wallet`'s chain.
             pub chain: u64,
+            /// `GET /wallet` answers 500.
+            pub wallet_down: bool,
         }
 
         pub type Shared = Arc<Mutex<Node>>;
@@ -1165,6 +1224,7 @@ mod tests {
                 down: false,
                 list_down: false,
                 chain: 1337,
+                wallet_down: false,
             }));
             async fn stamps(State(n): State<Shared>) -> Response {
                 let n = n.lock().unwrap();
@@ -1191,7 +1251,13 @@ mod tests {
                 .into_response()
             }
             async fn wallet(State(n): State<Shared>) -> Response {
-                let chain = n.lock().unwrap().chain;
+                let (chain, down) = {
+                    let n = n.lock().unwrap();
+                    (n.chain, n.wallet_down)
+                };
+                if down {
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
                 axum::Json(serde_json::json!({
                     "bzzBalance": "100000000000000000",
                     "nativeTokenBalance": "1000000000000000000",
@@ -1455,6 +1521,43 @@ mod tests {
         let r = Rolling::open(bee, dir5.path(), "t", wallet_only()).unwrap();
         until_a_batch(&r).await;
         assert_eq!(node.lock().unwrap().posts, 1);
+    }
+
+    #[tokio::test]
+    async fn a_silent_wallet_stops_purchases_not_the_current_batch() {
+        let dir = TempDir::new("wallet");
+        let (bee, node) = node::start(node::Sale::Sell, vec![]).await;
+        let r = Rolling::open(bee.clone(), dir.path(), "t", wallet_only()).unwrap();
+        let b = until_a_batch(&r).await;
+        // The node behind --bee changes chain during the run: the next purchase is refused.
+        node.lock().unwrap().chain = 7;
+        let e = r.buy_now_for_test().await.unwrap_err();
+        assert!(format!("{e:#}").contains("chain 7"), "{e:#}");
+        assert_eq!(node.lock().unwrap().posts, 1);
+        node.lock().unwrap().chain = 1337;
+        drop(r);
+        // A new run, its first call with `GET /wallet` failing: the current batch is used.
+        node.lock().unwrap().wallet_down = true;
+        let r = Rolling::open(bee.clone(), dir.path(), "t", wallet_only()).unwrap();
+        assert_eq!(r.batch().await.unwrap(), b);
+        assert_eq!(node.lock().unwrap().posts, 1);
+        // The wallet back on a chain whose block time is not known: no purchase starts, the
+        // reason named.
+        let dir2 = TempDir::new("wallet2");
+        let (bee2, node2) = node::start(node::Sale::Sell, vec![]).await;
+        node2.lock().unwrap().wallet_down = true;
+        let r = Rolling::open(bee2, dir2.path(), "t", wallet_only()).unwrap();
+        // No batch, and the wallet says nothing: no purchase is tried (the gate's reason).
+        let e = r.batch().await.unwrap_err();
+        assert!(format!("{e:#}").contains("did not say its chain"), "{e:#}");
+        {
+            let mut n = node2.lock().unwrap();
+            n.wallet_down = false;
+            n.chain = 7;
+        }
+        let e = r.buy_now_for_test().await.unwrap_err();
+        assert!(format!("{e:#}").contains("chain 7"), "{e:#}");
+        assert_eq!(node2.lock().unwrap().posts, 0);
     }
 
     #[tokio::test]

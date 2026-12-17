@@ -100,6 +100,8 @@ pub async fn prepare_early_receipts(
             }
             let client = alloy::transports::http::reqwest::Client::builder()
                 .connect_timeout(EARLY_CONNECT_TIMEOUT)
+                // As --rpc's (`--rpc-timeout`): a node that never answers fails.
+                .timeout(crate::chain::rpc_timeout())
                 .build()
                 .context("building the --receipts-rpc client")?;
             let node = alloy::providers::ProviderBuilder::new()

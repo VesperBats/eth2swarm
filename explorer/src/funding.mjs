@@ -61,12 +61,12 @@ export const TARGET_DAYS = 30;
 
 // Function selectors: the first four bytes of keccak256 of each signature.
 export const LAST_PRICE = '0x053f14da'; // lastPrice()
-const TOTAL_OUT = '0x51b17cd0'; // currentTotalOutPayment()
+export const TOTAL_OUT = '0x51b17cd0'; // currentTotalOutPayment()
 export const BATCHES = '0xc81e25ab'; // batches(bytes32): owner, depth, bucketDepth, immutable, normalisedBalance, lastUpdatedBlockNumber
 
 const BATCH_ID = /^(0x)?[0-9a-fA-F]{64}$/;
-const BZZ_TOKEN = '0x420fc4db'; // bzzToken()
-const BALANCE_OF = '0x70a08231'; // balanceOf(address)
+export const BZZ_TOKEN = '0x420fc4db'; // bzzToken()
+export const BALANCE_OF = '0x70a08231'; // balanceOf(address)
 /** The wallet warning: fewer days of rolling batches left than this. */
 export const WALLET_LOW_DAYS = 30;
 

@@ -239,6 +239,43 @@ pub fn header_field_count(header: &Header) -> usize {
     .count()
 }
 
+/// The default of `--rpc-timeout`: how long one JSON-RPC request may take before it fails as
+/// a transport error (and is retried where the caller retries one). A node that accepts a
+/// request and never answers would otherwise hold a step or the follower for good, with no
+/// error, so no restart and no report (issue 177).
+pub const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+static RPC_TIMEOUT_GIVEN: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+
+/// Sets `--rpc-timeout` for the clients built away from `main` (`--receipts-rpc`, the state1
+/// replay's own bound); once, at the start.
+pub fn set_rpc_timeout(timeout: std::time::Duration) {
+    let _ = RPC_TIMEOUT_GIVEN.set(timeout);
+}
+
+/// `--rpc-timeout`, [`RPC_TIMEOUT`] unless given.
+pub fn rpc_timeout() -> std::time::Duration {
+    RPC_TIMEOUT_GIVEN.get().copied().unwrap_or(RPC_TIMEOUT)
+}
+
+/// `ProviderBuilder::new().connect_http(url)` with its requests bounded: connecting by 10 s,
+/// a whole request by `timeout` (`--rpc-timeout`, [`RPC_TIMEOUT`] unless given).
+pub fn http_provider(
+    url: alloy::transports::http::reqwest::Url,
+    timeout: std::time::Duration,
+) -> Result<impl Provider + Clone> {
+    use alloy::transports::http::{Http, reqwest};
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(timeout)
+        .build()
+        .context("building the RPC client")?;
+    let http = Http::with_client(client, url);
+    let local = http.guess_local();
+    Ok(alloy::providers::ProviderBuilder::new()
+        .connect_client(alloy::rpc::client::RpcClient::new(http, local)))
+}
+
 /// A provider that answers its requests with `responses`, in order, and fails a request it
 /// holds no answer for (tests of this module and of `addr::fetch`).
 #[cfg(test)]
@@ -255,6 +292,28 @@ pub fn mocked(responses: &[serde_json::Value]) -> alloy::providers::DynProvider 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_node_that_never_answers_is_a_transport_error() {
+        // Accepts the connection, reads nothing, answers nothing.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let _held = tokio::spawn(async move {
+            let mut kept = vec![];
+            while let Ok((s, _)) = listener.accept().await {
+                kept.push(s);
+            }
+        });
+        let p = http_provider(url.parse().unwrap(), std::time::Duration::from_millis(300)).unwrap();
+        // An outer bound, so that a lost timeout fails the test instead of hanging it.
+        let e = tokio::time::timeout(std::time::Duration::from_secs(10), p.get_chain_id())
+            .await
+            .expect("the request is bounded")
+            .unwrap_err();
+        let e = anyhow::Error::from(e);
+        // What addr1's and tx1's fetches retry.
+        assert!(crate::addr::fetch::is_retryable(&e), "{e:#}");
+    }
 
     /// Gnosis Chain blocks as nuc's Erigon serves them (`eth_getBlockByNumber`, full
     /// transactions): 1 (AuRa), 20,000,000 (AuRa after London, with `baseFeePerGas`) and

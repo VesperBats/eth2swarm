@@ -17,9 +17,10 @@ import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { fillStatus, currentBatches, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
-import { age, count, eth, gwei, progressText, roleNames, short, size, TRACE, TX_ROLES, units, verdict, MISMATCH, shownAsData } from './format.mjs';
+import { age, count, eth, gwei, progressText, roleNames, short, size, TRACE, TX_ROLES, units, verdict, shownAsData } from './format.mjs';
 import { tokensOf, tokenAddress } from './tokens.mjs';
 import { Resync } from './resync.mjs';
+import { explain as explainFor } from './explain.mjs';
 
 const app = {
   config: null,
@@ -154,7 +155,7 @@ function onWorkerMessage(event) {
     if (!c) return;
     app.calls.delete(m.id);
     if (m.ok) c.resolve(m.value);
-    else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name, progress: m.error.progress ?? null, lags: m.error.lags === true }));
+    else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name, progress: m.error.progress ?? null, lags: m.error.lags === true, gnosis: m.error.gnosis ?? null, worded: m.error.worded === true }));
   } else if (m?.type === 'event' && m.name === 'activity') {
     app.activity = { reads: m.reads, net: m.net, bytes: m.bytes, last: m.last };
     for (const fn of app.watchers) fn(app.activity);
@@ -1409,29 +1410,8 @@ async function askx(op, args) {
 /** The light client's newest finalized block. */
 const trusted = () => askx('trust');
 
-// What the page says for the readers' refusals (docs/wasm-readers.md, *Errors*).
-function explain(e) {
-  const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null, lags: e.lags === true });
-  // A checkpoint the user set: its bootstrap record is what refuses it, not the node.
-  if (app.anchor && /bootstrap/.test(e.message ?? '')) {
-    const p = app.anchor.period;
-    // The module's message names the published root: not shown, so it is not pasted back in
-    // in place of one from a source the user trusts. A chunk that does not verify is the
-    // node's, below.
-    if (MISMATCH.test(e.message ?? '')) return out(`The checkpoint you set does not match the bootstrap published for period ${p}: that record is for another block, or does not verify for this root. Check its root and period with a source you trust, or go back to the shipped anchor in the settings.`);
-    if (e.name === 'Missing' && /lc1 bootstrap:\d+ is not there/.test(e.message ?? '')) return out(`No bootstrap is published for period ${p}, the period of the checkpoint you set: ${e.message}. Set one of another period, or go back to the shipped anchor in the settings.`);
-  }
-  if (app.anchor && e.name === 'Stale') {
-    return out(`${e.message}. The checkpoint you set (period ${app.anchor.period}) is too old: set a newer one, or go back to the shipped anchor in the settings.`);
-  }
-  if (e.name === 'NotPublished') return out('This release names no lc1 owner yet, so there is no light client to start: the datasets are not published.');
-  if (e.name === 'Stale') return out(`${e.message}. Set a newer checkpoint from a source you trust in the settings (or open a link with anchor=<period>:<root>), or use a newer release of the explorer.`);
-  if (e.name === 'Missing') return out(`Not published on Swarm (yet): ${e.message}. Try again later.`);
-  if (e.name === 'OutOfWindow') return out(`Outside this explorer's window: ${e.message}.`);
-  if (e.name === 'BelowHead') return out(`Not published as a finalized block yet, and too far below the head to reach from it: ${e.message}.`);
-  if (e.name === 'VerifyError') return out(`The data node served something that does not verify, so nothing is shown: ${e.message}.`);
-  return e;
-}
+// What the page says for the readers' refusals (`explain.mjs`).
+const explain = (e) => explainFor(e, app.anchor);
 
 const addrLink = (a) => (a ? copyable(a, h('a', { href: href({ page: 'address', address: a.toLowerCase(), roles: 'tx', before: null }) }, h('code', {}, a))) : '—');
 // In a table: shortened like the hash column, the whole address in the tooltip.

@@ -4,14 +4,17 @@
 // and the batches' fill (the `fill` op), which the publisher reports and nothing proves.
 //
 // Messages from the page: `{type: 'call', id, op, args}`, answered with
-// `{type: 'reply', id, ok, value}` or `{…, ok: false, error: {name, message, progress, lags}}`
-// (`progress` on a `Missing` of blocks1 that waits, else null). Events the
+// `{type: 'reply', id, ok, value}` or `{…, ok: false, error: {name, message, progress, lags,
+// gnosis, worded}}` (`progress` on a `Missing` of blocks1 that waits, else null; `gnosis`
+// 'client' or 'records' on a failure of the Gnosis light client behind the postage proofs or
+// of the publisher's records, else null; `worded` when the worker worded the message). Events the
 // page did not ask for: `{type: 'event', name, …}`. Freedom reads go out as
 // `{type: 'freedom', …}` (freedom.mjs).
 
 import { load } from '../wasm/e2s.mjs';
 import { clock, checkSummaries, head, postage, fill, batchList, readObject, KIND, Missing } from '../wasm/lc1.mjs';
 import { absent, absentStatus } from './release.mjs';
+import { markGnosis } from './explain.mjs';
 import { readSoc } from '../wasm/swarm.mjs';
 import { ReadQueue, FREEDOM_BUDGET } from './queue.mjs';
 import { httpSource, freedomSource, hex32 } from './transport.mjs';
@@ -427,17 +430,28 @@ const ops = {
     }
     const g = state.gnosis;
     if (g.src !== state.source) g.setSource(state.source);
-    const now = Date.now() / 1000;
+    // The Gnosis client's failures are marked `gnosis`: the page never gives them the advice
+    // it gives for the mainnet checkpoint (issue 177). Its age is said here; the rest keep
+    // their names (a refusing Freedom node's `Unavailable` moves the page to the next node).
+    // A copy carries the mark: the caught error may be shared (a refresh's cached failure).
     try {
-      await g.refresh(now);
+      await g.refresh(Date.now() / 1000);
     } catch (e) {
-      if (e?.name !== 'Stale') throw e;
-      throw Object.assign(new Error(`this release's Gnosis anchor is older than the demo's two months (${e.message}): a newer release of the explorer is needed`), { name: 'Stale' });
+      if (e?.name === 'Stale') throw Object.assign(new Error(`this release's Gnosis anchor is older than the demo's two months (${e.message}): a newer release of the explorer is needed`), { name: 'Stale', gnosis: 'client', worded: true });
+      throw markGnosis(e, 'client');
     }
     if (ids !== null && !(Array.isArray(ids) && ids.length && ids.every((id) => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id)))) throw new Error('not a list of batch IDs');
     const batches = ids ?? funding.batches.map((b) => b.id);
-    const r = await postage(state.e2s, state.source, g.synced, { chainId: GNOSIS, owner: p.owner, now, batches, interval: p.interval, fast: p.fast, strict: !listed });
-    if (!r) throw new Error('no postage record of the last hours verifies: the Gnosis publisher is behind');
+    // The clock after the refresh, which can walk for minutes: a record attested meanwhile
+    // is not later than it.
+    const now = Date.now() / 1000;
+    let r;
+    try {
+      r = await postage(state.e2s, state.source, g.synced, { chainId: GNOSIS, owner: p.owner, now, batches, interval: p.interval, fast: p.fast, strict: !listed });
+    } catch (e) {
+      throw markGnosis(e, 'records');
+    }
+    if (!r) throw Object.assign(new Error("The Gnosis publisher's postage records: none of the last hours verifies, the publisher is behind"), { name: 'Missing', gnosis: 'records', worded: true });
     return r;
   },
 
@@ -484,6 +498,6 @@ self.addEventListener('message', async (event) => {
     self.postMessage({ type: 'reply', id: m.id, ok: true, value });
   } catch (e) {
     flushActivity();
-    self.postMessage({ type: 'reply', id: m.id, ok: false, error: { name: e?.name ?? 'Error', message: String(e?.message ?? e), progress: e?.progress ?? null, lags: e?.lags === true } });
+    self.postMessage({ type: 'reply', id: m.id, ok: false, error: { name: e?.name ?? 'Error', message: String(e?.message ?? e), progress: e?.progress ?? null, lags: e?.lags === true, gnosis: e?.gnosis ?? null, worded: e?.worded === true } });
   }
 });

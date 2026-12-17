@@ -11,7 +11,11 @@ The paths and hosts are the nuc's ([README, *Ethereum mainnet nodes*](../README.
 - **Erigon, the main mainnet node,** is the v3.8.1 archive node at `http://127.0.0.1:8645`,
   with its datadir at `~/erigon-data/mainnet-archive`. Every command below that reads the
   chain passes it as `--rpc`: without the flag (or `ETH2SWARM_RPC`), a command reads from
-  zbox, the built-in default.
+  zbox, the built-in default. Every request to it (and to `--receipts-rpc` and state1-follow's nodes)
+  fails after `--rpc-timeout` seconds (300, or `ETH2SWARM_RPC_TIMEOUT`) as a transport
+  error, which the fetches retry: raise it for a call that takes longer on a busy node
+  (issue 177). A connection must be made within 10 s. `checkpoint-table` keeps its own 120 s
+  per request.
 - **geth, the fallback and second opinion,** is zbox's, at `http://zbox.tail2ab6c8.ts.net:8561`,
   over Tailscale: the cross-check of the checkpoint table, the receipts before Byzantium,
   and the node to fall back to when Erigon is down or behind.
