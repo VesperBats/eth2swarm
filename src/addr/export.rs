@@ -634,8 +634,8 @@ pub struct Batches {
     /// Seconds per block of the chain.
     pub slot_secs: u64,
     /// Upload without checking that the batches can take it (`--no-capacity-check`): the
-    /// check counts a chunk a stopped upload sent already again, so a batch within a few
-    /// chunks of full can be refused though Bee would take it.
+    /// check counts a chunk that a stopped upload already sent again, so a batch within a
+    /// few chunks of full can be refused though Bee would take it.
     pub skip_capacity_check: bool,
 }
 

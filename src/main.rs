@@ -790,8 +790,8 @@ enum Command {
         #[arg(long)]
         from_start: bool,
         /// Skip the check that the batches can take the upload. The check counts each chunk
-        /// once per batch, but a chunk a stopped upload already sent again: for a batch within
-        /// a few chunks of full it can refuse what Bee would take.
+        /// once per batch, but a chunk that a stopped upload already sent is counted again:
+        /// for a batch within a few chunks of full it can refuse what Bee would take.
         #[arg(long)]
         no_capacity_check: bool,
     },

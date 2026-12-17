@@ -259,7 +259,8 @@ ethswarm --bee <bee> addr-upload ~/addr1-<name>/export --batch <permanent batch>
 - **`--batch` is required** on every node but bee-factory, even to resume.
 - **Capacity check:** before sending anything, the upload counts its chunks per bucket of
   each batch and refuses a batch that cannot take them. `stamps plan` sizes one that can.
-  Each chunk address counts once per batch, and the counts add up, an upper bound as of the
+  Each chunk address counts once per batch (up to 16.7 million distinct chunks), and the
+  counts add up, an upper bound as of the
   start. The one exception is `--from-start`
   into the single batch every earlier upload used, with no lower batch: there the chunks
   take their old slots. `--no-capacity-check` skips the check. A lower batch must be usable
