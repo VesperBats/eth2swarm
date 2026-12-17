@@ -348,7 +348,12 @@ async fn injected_failures_and_delays() {
         .await
         .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(resp.text().await.unwrap().contains("wasp: injected failure"));
+    assert!(
+        resp.text()
+            .await
+            .unwrap()
+            .contains("wasp: injected failure")
+    );
 
     let (bee, _app) = start(Options {
         delay_ms: (150, 150),
