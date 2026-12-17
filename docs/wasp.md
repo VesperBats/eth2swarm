@@ -203,7 +203,9 @@ from that commit, and runs `site-publish` against Wasp on the **staging feed**:
   later writes differently. Since Wasp gets nothing from a Bee, the production releases reach
   Wasp no longer by `bzz-copy`: the owner chose on 2026-12-17 that a release is built once from
   the tag and the same chunks and the same signed feed update go to the mainnet Bee and to
-  Wasp, which a following PR implements.
+  Wasp, which a following PR implements with tools of its own (not `site-publish`, which
+  writes a feed on a test stack only). Until it is merged, the production feed on Wasp stays
+  at the release it holds, while mainnet releases move on.
 - **Its files** are in `STAGING` (default `~/eth2swarm-staging`) on the host that publishes:
   `key` (the staging key, mode 600; not made yet: the owner makes it with
   `(umask 077; mkdir -p ~/eth2swarm-staging; set -C; echo "0x$(openssl rand -hex 32)" > ~/eth2swarm-staging/key)` on that

@@ -236,7 +236,8 @@ pub async fn publish(
             feed: None,
         });
     };
-    // The newest update: on Wasp a missing one is missing (see the check above).
+    // The newest update: on Wasp a missing one is missing; bee-factory is disposable (see the
+    // check above).
     let next = match f.latest(bee, None).await? {
         Some((i, wire)) => {
             if bzz::wrapped(&f, i, &wire)?.address == site.reference {
