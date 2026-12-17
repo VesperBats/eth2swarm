@@ -1003,8 +1003,8 @@ mod tests {
     }
 
     /// The records this writer stages, read through the published reader
-    /// (`ethswarm_verify::state1::read::Base`, its `slot` in `sread.rs`: what the app and
-    /// `state-get` read with): a large
+    /// (`ethswarm_verify::state1::read::Base`, its `slot` in `sread.rs`: what the wasm module
+    /// reads slots with, through `SlotRead`): a large
     /// contract with a split bucket, small contracts, and a split companion, every slot and
     /// an absent one (issue 177; before, each side was tested against a reader or a writer
     /// of its own).
@@ -1047,25 +1047,53 @@ mod tests {
         let mut contracts: Vec<(B256, Vec<Raw>)> = (0..40u32)
             .map(|i| (in_bucket(i), contract(8, i as u8, 20)))
             .collect();
-        // One large contract among them, with 150 of its 400 slots under one 3-bit key
-        // prefix, so that the bucket holding them overflows a record and is split.
-        let crowded = {
+        // Large contracts among them, each cut at other bits (asserted below). `class` sorts a
+        // slot's key into a group and `quota` says how many of each group to take, so that
+        // chosen buckets overflow a record and are split.
+        let large = |seed: u8, len: usize, class: &dyn Fn(&B256) -> usize, quota: &[usize]| {
             let mut v: Vec<Raw> = Vec::new();
-            let (mut i, mut under) = (0u32, 0);
-            while v.len() < 400 {
-                let raw = keccak256([&[0x99, 0xee][..], &i.to_be_bytes()[..]].concat());
+            let mut taken = vec![0; quota.len()];
+            let mut i = 0u32;
+            while taken.iter().zip(quota).any(|(t, q)| t < q) {
+                let raw = keccak256([&[seed, 0xee][..], &i.to_be_bytes()[..]].concat());
                 let key = keccak256(raw);
                 i += 1;
-                let low = key[0] < 0x20;
-                if (low && under < 150) || (!low && v.len() - under < 250) {
-                    under += usize::from(low);
-                    v.push((raw, key, vec![0xab; 32]));
+                let c = class(&key);
+                if taken[c] < quota[c] {
+                    taken[c] += 1;
+                    v.push((raw, key, vec![0xab; len]));
                 }
             }
             v.sort_by_key(|(_, k, _)| *k);
             v
         };
-        contracts.push((in_bucket(1000), crowded));
+        // b = 0: one bucket record, no path record.
+        let zero = large(0x90, 20, &|_| 0, &[25]);
+        // b = 3: 150 of 300 slots under the 3-bit prefix 3, so that bucket is split, with two
+        // top nodes; 70 of them share the first byte 0x60, more than a node record of slots
+        // holds, so a node record below holds nodes.
+        let three = large(
+            0x91,
+            32,
+            &|k| {
+                if k[0] == 0x60 {
+                    0
+                } else if k[0] >> 5 == 3 {
+                    1
+                } else {
+                    2
+                }
+            },
+            &[70, 80, 150],
+        );
+        // b = 6: path records at depth 2, four top nodes per bucket.
+        let six = large(0x92, 32, &|_| 0, &[1000]);
+        let mut wanted_bits = vec![];
+        for (n, (c, bits)) in [(zero, 0), (three, 3), (six, 6)].into_iter().enumerate() {
+            let account = in_bucket(1000 + n as u32);
+            wanted_bits.push((account, bits));
+            contracts.push((account, c));
+        }
         contracts.sort_by_key(|c| c.0);
 
         let mut records: HashMap<B256, Vec<u8>> = HashMap::new();
@@ -1078,16 +1106,26 @@ mod tests {
             Ok(())
         };
         let mut entries = vec![];
-        let mut split = false;
+        let (mut split, mut nodes) = (false, false);
         for (account, c) in &contracts {
             let slots = keyed(c);
             let e = entry(&slots);
+            if let Some((_, want)) = wanted_bits.iter().find(|(a, _)| a == account) {
+                assert_eq!(e, CompanionEntry::Large(*want), "the bits of {account}");
+            }
             if let CompanionEntry::Large(bits) = e {
                 large_objects(*account, &slots, bits as u32, &mut |o| {
                     split |= matches!(
                         &o,
                         Object::Bucket {
                             bucket: Bucket::Split(_),
+                            ..
+                        }
+                    );
+                    nodes |= matches!(
+                        &o,
+                        Object::Node {
+                            node: NodeForm::Node(_),
                             ..
                         }
                     );
@@ -1098,6 +1136,7 @@ mod tests {
             entries.push((*account, e));
         }
         assert!(split, "a split bucket is among the records");
+        assert!(nodes, "a node record that holds nodes is among them");
         let mut companion_split = false;
         companion_objects(bucket, &entries, &mut |o| {
             companion_split |= matches!(
