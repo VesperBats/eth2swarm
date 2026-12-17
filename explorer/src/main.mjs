@@ -153,7 +153,7 @@ function onWorkerMessage(event) {
     if (!c) return;
     app.calls.delete(m.id);
     if (m.ok) c.resolve(m.value);
-    else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name, progress: m.error.progress ?? null, lags: m.error.lags === true }));
+    else c.reject(Object.assign(new Error(m.error.message), { name: m.error.name, progress: m.error.progress ?? null, lags: m.error.lags === true, gnosis: m.error.gnosis === true }));
   } else if (m?.type === 'event' && m.name === 'activity') {
     app.activity = { reads: m.reads, net: m.net, bytes: m.bytes, last: m.last };
     for (const fn of app.watchers) fn(app.activity);

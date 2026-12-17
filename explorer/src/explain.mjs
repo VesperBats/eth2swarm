@@ -9,9 +9,12 @@ import { MISMATCH } from './format.mjs';
  */
 export function explain(e, anchor) {
   // The Gnosis client of the postage proofs starts from the release's own anchor: nothing
-  // said of the mainnet checkpoint applies to it, and its words are shown as they are.
-  if (e?.name === 'Gnosis') return e;
-  const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null, lags: e.lags === true });
+  // said of the mainnet checkpoint applies to it (its age is worded in the worker).
+  if (e?.gnosis) {
+    if (e.name === 'Stale') return e;
+    anchor = null;
+  }
+  const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null, lags: e.lags === true, gnosis: e.gnosis === true });
   // A checkpoint the user set: its bootstrap record is what refuses it, not the node.
   if (anchor && /bootstrap/.test(e.message ?? '')) {
     const p = anchor.period;

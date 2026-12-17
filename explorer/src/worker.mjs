@@ -4,8 +4,9 @@
 // and the batches' fill (the `fill` op), which the publisher reports and nothing proves.
 //
 // Messages from the page: `{type: 'call', id, op, args}`, answered with
-// `{type: 'reply', id, ok, value}` or `{…, ok: false, error: {name, message, progress, lags}}`
-// (`progress` on a `Missing` of blocks1 that waits, else null). Events the
+// `{type: 'reply', id, ok, value}` or `{…, ok: false, error: {name, message, progress, lags,
+// gnosis}}` (`progress` on a `Missing` of blocks1 that waits, else null; `gnosis` on a failure
+// of the Gnosis light client behind the postage proofs). Events the
 // page did not ask for: `{type: 'event', name, …}`. Freedom reads go out as
 // `{type: 'freedom', …}` (freedom.mjs).
 
@@ -427,13 +428,15 @@ const ops = {
     }
     const g = state.gnosis;
     if (g.src !== state.source) g.setSource(state.source);
-    // The Gnosis client's failures are named `Gnosis`: the page shows them as they are,
-    // never with the advice it gives for the mainnet checkpoint (issue 177).
+    // The Gnosis client's failures are marked `gnosis`: the page never gives them the advice
+    // it gives for the mainnet checkpoint (issue 177). Its age is said here; the rest keep
+    // their names (a refusing Freedom node's `Unavailable` moves the page to the next node).
     try {
       await g.refresh(Date.now() / 1000);
     } catch (e) {
-      if (e?.name === 'Stale') throw Object.assign(new Error(`this release's Gnosis anchor is older than the demo's two months (${e.message}): a newer release of the explorer is needed`), { name: 'Gnosis' });
-      throw Object.assign(new Error(`the Gnosis light client: ${e?.message ?? e}`), { name: 'Gnosis' });
+      if (e?.name === 'Stale') throw Object.assign(new Error(`this release's Gnosis anchor is older than the demo's two months (${e.message}): a newer release of the explorer is needed`), { name: 'Stale', gnosis: true });
+      if (e && typeof e === 'object' && e.name !== 'Replaced') e.gnosis = true;
+      throw e;
     }
     if (ids !== null && !(Array.isArray(ids) && ids.length && ids.every((id) => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id)))) throw new Error('not a list of batch IDs');
     const batches = ids ?? funding.batches.map((b) => b.id);
@@ -488,6 +491,6 @@ self.addEventListener('message', async (event) => {
     self.postMessage({ type: 'reply', id: m.id, ok: true, value });
   } catch (e) {
     flushActivity();
-    self.postMessage({ type: 'reply', id: m.id, ok: false, error: { name: e?.name ?? 'Error', message: String(e?.message ?? e), progress: e?.progress ?? null, lags: e?.lags === true } });
+    self.postMessage({ type: 'reply', id: m.id, ok: false, error: { name: e?.name ?? 'Error', message: String(e?.message ?? e), progress: e?.progress ?? null, lags: e?.lags === true, gnosis: e?.gnosis === true } });
   }
 });
