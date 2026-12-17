@@ -156,11 +156,37 @@ do_export() {
   [ -e "$DIR/state/follow.json" ] || first=(--from "$FROM" --lc1-anchor "$ANCHOR")
   if [ ${#first[@]} -gt 0 ]; then log "export ${DATASETS[*]} from $FROM to ${TO:-live} into $DIR/export"
   else log "export ${DATASETS[*]}: resuming from $DIR/state to ${TO:-live}"; fi
-  ETH2SWARM_KEY=$(key) "$ETHSWARM" --rpc "$RPC" follow \
+  # Outlive the stop's SIGTERM: bash, the unit's main process, waits for the follower, and
+  # systemd sends no second SIGTERM (its final-sigterm, which the follower would take as
+  # "stop at once") while it lives. The follower gets the unit's SIGTERM itself; one that
+  # came before it was started is passed on once it is (a caught signal is reset in the
+  # children, so the follower takes its own). tee ignores SIGTERM and SIGINT, so the clean
+  # stop is still logged (an ignored signal stays ignored across exec). From a terminal: the
+  # follower, a background job, starts with SIGINT ignored until it has opened its datasets,
+  # so a Ctrl-C before that is not seen; press it again, or stop it with kill (SIGTERM).
+  local k sets stopped=0 pid='' rc=0
+  k=$(key); sets=$(IFS=,; echo "${DATASETS[*]}")
+  trap 'stopped=1' TERM INT
+  [ "$stopped" = 0 ] || { trap - TERM INT; log "export stopped before it started"; return; }
+  ETH2SWARM_KEY=$k "$ETHSWARM" --rpc "$RPC" follow \
     --state "$DIR/state" --out "$DIR/export" --traces \
-    --datasets "$(IFS=,; echo "${DATASETS[*]}")" "${first[@]}" "${to[@]}" "${end[@]}" \
-    --beacon "http://127.0.0.1:$PROXY_PORT" --concurrency 8 2>&1 | tee -a "$DIR/export.log"
-  log "export finished"
+    --datasets "$sets" "${first[@]}" "${to[@]}" "${end[@]}" \
+    --beacon "http://127.0.0.1:$PROXY_PORT" --concurrency 8 \
+    > >(trap '' TERM INT; exec tee -a "$DIR/export.log") 2>&1 &
+  pid=$!
+  [ "$stopped" = 0 ] || kill -TERM "$pid" 2>/dev/null || true
+  # `wait` returns early when a trapped signal comes: wait again while the follower runs.
+  while :; do
+    wait "$pid" && rc=0 || rc=$?
+    kill -0 "$pid" 2>/dev/null || break
+  done
+  # The follower's own status (a `wait` cut short by the trap gave 128 + the signal).
+  wait "$pid" && rc=0 || rc=$?
+  trap - TERM INT
+  if [ "$stopped" = 1 ] && { [ "$rc" = 0 ] || [ "$rc" = 143 ]; }; then
+    log "export ended after a stop signal (status $rc)"
+  elif [ "$rc" != 0 ]; then log "export ended with status $rc"; exit "$rc"
+  else log "export finished"; fi
 }
 
 do_plan() {

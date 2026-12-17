@@ -19,6 +19,7 @@ mod sink;
 mod sort;
 mod stamps;
 mod state1;
+mod stop;
 mod swarm;
 mod tx;
 mod wasp;
@@ -450,8 +451,8 @@ enum Command {
     /// Follow the chain with state1 versions (docs/state1-versions.md, *As built*): keeps a
     /// working copy of the account trie at the finalized block in --work, and for every
     /// block publishes its slices, crown and version, keyed by its state root, with merges
-    /// at finality. Runs until stopped (Ctrl-C), and resumes from --work. A new --work is
-    /// filled from a done base build (--base) and the dump it was built from (--dump).
+    /// at finality. Runs until stopped (Ctrl-C or SIGTERM), and resumes from --work. A new
+    /// --work is filled from a done base build (--base) and the dump it was built from (--dump).
     State1Follow {
         /// The working directory.
         #[arg(long)]
@@ -541,7 +542,7 @@ enum Command {
     /// Publish the newest blocks before they are final (docs/explorer-live.md, *Head
     /// blocks*): each optimistic update the beacon node serves as `lc1:optimistic:<slot>`,
     /// after a `blocks1:tip:<hash>` record for every block from it down to the finalized
-    /// one. Streams to Bee until Ctrl-C; resumes from --state.
+    /// one. Streams to Bee until Ctrl-C or SIGTERM; resumes from --state.
     Head {
         /// Private key of the SOC owner.
         #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
@@ -591,7 +592,8 @@ enum Command {
         /// Start a new window at this block (first run only).
         #[arg(long)]
         from: Option<u64>,
-        /// Stop after this block. Without it, follow the finalized chain until Ctrl-C.
+        /// Stop after this block. Without it, follow the finalized chain until Ctrl-C or
+        /// SIGTERM.
         #[arg(long)]
         to: Option<u64>,
         /// End the window for good after --to: blocks1 publishes its last period's record and
@@ -1560,11 +1562,25 @@ async fn main() -> Result<()> {
             let src = state1::rpc_source::RpcSource::new(rt.clone(), trace, proof, chain, store)?;
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             {
+                // Ctrl-C or SIGTERM (systemd's stop): a kill would cost a full repair of the
+                // storage database at the next start.
+                let mut signals = stop::StopSignals::new()
+                    .context("installing the Ctrl-C and SIGTERM handlers")?;
                 let stop = stop.clone();
                 tokio::spawn(async move {
-                    let _ = tokio::signal::ctrl_c().await;
-                    eprintln!("state1 follow: stopping after the current step");
+                    if !signals.next().await {
+                        return;
+                    }
+                    // The flag first: a log write that fails (a pipe whose reader the same
+                    // SIGTERM ended) must not keep the step from seeing it.
                     stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    // Later signals are taken and ignored: stopping mid-step costs a full
+                    // repair of the storage database, so only SIGKILL does that.
+                    tracing::info!(
+                        "state1 follow: stopping after the current step (later signals are \
+                         ignored; SIGKILL stops at once, and the next start then repairs the \
+                         storage database)"
+                    );
                 });
             }
             tokio::task::spawn_blocking(move || {

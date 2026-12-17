@@ -456,7 +456,7 @@ async fn finish(state: &mut State, sets: &mut [Published], dir: &Path) -> Result
 }
 
 /// Runs the follower over `sets` (in [`ORDER`]) from `state`, until `opts.to` or until
-/// `stop` resolves (Ctrl-C), and returns the state it ends with.
+/// `stop` resolves (Ctrl-C or SIGTERM), and returns the state it ends with.
 pub async fn run<P>(
     provider: &P,
     mut state: State,
@@ -483,7 +483,7 @@ where
     ensure!(
         !(clock_only && opts.to.is_some()),
         "datasets {names:?} read no blocks, so a run of them does not end at a block: drop \
-         --to and stop it with Ctrl-C"
+         --to and stop it with Ctrl-C or SIGTERM"
     );
     // Records saved but perhaps not published (the previous run stopped in between).
     publish_prepared(&mut state, &sets, dir).await?;
@@ -731,16 +731,16 @@ pub struct OpenDataset<'a, P> {
     /// `--to` with `--end`: the window ends for good after this block. A dataset that ends
     /// (blocks1's end record) does so in its `finish` once it has published it.
     pub end: Option<u64>,
-    /// Turns true on the first Ctrl-C. The follower stops after the block it is publishing;
-    /// a dataset may cut its `finish` short on it with an error (blocks1 abandons its end,
-    /// before or during it), and the others still finish.
+    /// Turns true on the first Ctrl-C or SIGTERM. The follower stops after the block it is
+    /// publishing; a dataset may cut its `finish` short on it with an error (blocks1 abandons
+    /// its end, before or during it), and the others still finish.
     pub stop: tokio::sync::watch::Receiver<bool>,
 }
 
-/// Watches for Ctrl-C in a task of its own, not in a future `run` polls between blocks, so
-/// that one is seen wherever the run is: the first sets `tx`, the second stops at once. On
-/// unix one signal stream serves both, so that a quick second press is not lost. The task
-/// ends when the returned guard is dropped.
+/// Watches for Ctrl-C or SIGTERM ([`crate::stop`]) in a task of its own, not in a future `run`
+/// polls between blocks, so that one is seen wherever the run is: the first sets `tx`, the
+/// second stops at once. One signal stream serves both, so that a quick second press is not
+/// lost. The task ends when the returned guard is dropped.
 fn ctrl_c_watch(tx: tokio::sync::watch::Sender<bool>) -> impl Drop {
     struct Abort(tokio::task::AbortHandle);
     impl Drop for Abort {
@@ -749,30 +749,26 @@ fn ctrl_c_watch(tx: tokio::sync::watch::Sender<bool>) -> impl Drop {
         }
     }
     let task = tokio::spawn(async move {
-        #[cfg(unix)]
-        let mut signals =
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
-                Ok(s) => s,
-                Err(e) => {
-                    // Without a handler, only the end of the window stops the run.
-                    tracing::warn!("Ctrl-C cannot be caught ({e}); stop the follower with a kill");
-                    return std::future::pending::<()>().await;
-                }
-            };
-        #[cfg(unix)]
-        let mut next = async || signals.recv().await.is_some();
-        #[cfg(not(unix))]
-        let next = async || tokio::signal::ctrl_c().await.is_ok();
-        if !next().await {
+        let mut signals = match crate::stop::StopSignals::new() {
+            Ok(s) => s,
+            Err(e) => {
+                // Without a handler, only the end of the window stops the run.
+                tracing::warn!(
+                    "Ctrl-C and SIGTERM cannot be caught ({e}); stop the follower with a kill"
+                );
+                return std::future::pending::<()>().await;
+            }
+        };
+        if !signals.next().await {
             return std::future::pending::<()>().await;
         }
         info!(
             "stopping after the block being published and the merges running (blocks1 closing \
              a period may wait an hour or two for the beacon node; one ending gives up); \
-             Ctrl-C again stops at once (a resumed run redoes what was cut off)"
+             Ctrl-C or SIGTERM again stops at once (a resumed run redoes what was cut off)"
         );
         let _ = tx.send(true);
-        if next().await {
+        if signals.next().await {
             tracing::warn!("stopped at once");
             std::process::exit(130);
         }
@@ -967,7 +963,7 @@ fn check_batches(
 }
 
 /// `ethswarm follow`: opens (or, with `init_from`, starts) the follower's state, a sink and a
-/// dataset for each name, and runs until `args.to` or Ctrl-C.
+/// dataset for each name, and runs until `args.to`, Ctrl-C or SIGTERM.
 pub async fn cli<P: Provider + Clone + 'static>(
     provider: &P,
     bee: &crate::swarm::bee::Bee,
@@ -1044,7 +1040,8 @@ pub async fn cli<P: Provider + Clone + 'static>(
             dir.display()
         ),
     };
-    // Set by Ctrl-C only once the datasets are open: until then a Ctrl-C kills the run.
+    // Set by Ctrl-C or SIGTERM only once the datasets are open: until then either kills the
+    // run (a resumed run redoes what was cut off).
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut sets = Vec::new();
     for name in &names {

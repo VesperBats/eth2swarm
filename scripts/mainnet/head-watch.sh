@@ -11,6 +11,9 @@ while true; do
   # -a and the escape filter: a line the formatter colours still counts.
   if ! journalctl --user -u e2s-mainnet-head --no-pager -a --since "-3min" | sed 's/\x1b\[[0-9;]*m//g' | grep -q "head: published"; then
     echo "$(date -u +%FT%TZ) no head published in 3 min: restarting"
+    # A hung head never reaches the check of its stop flag: killed, as before SIGTERM became
+    # a clean stop (records are written ahead, so a kill costs nothing).
+    systemctl --user kill -s KILL e2s-mainnet-head || true
     systemctl --user restart e2s-mainnet-head
   fi
 done
