@@ -13,8 +13,8 @@
 # releases"): the same checks of the commit and its tag, then `ethswarm site-publish` uploads
 # the site chunk by chunk and points the staging feed (its own key, topic
 # eth2swarm-webapp-staging) at it. It never writes the production feed, and nothing comes
-# from a Bee (docs/wasp.md: Wasp gets nothing from a Bee). Its files are in STAGING (default ~/eth2swarm-staging): key, batch-wasp,
-# site/, webapp-releases.log.
+# from a Bee (docs/wasp.md: Wasp gets nothing from a Bee). Its files are in STAGING (default
+# ~/eth2swarm-staging): key, batch-wasp, site/, webapp-releases.log.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 # A Wasp node and its batch: chain 1337 (Wasp's default), so a Bee on a real chain is refused,
@@ -98,10 +98,18 @@ nice -n 19 cargo build --locked -j 3 -p ethswarm-evm --target wasm32-unknown-unk
 # The two modules just built, named: nothing inherited (E2S_WASM, E2S_EVM_WASM,
 # CARGO_TARGET_DIR) decides what ships.
 target=$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')
+<<<<<<< HEAD
 # The CLI of this commit too, since what builds and uploads the release is part of it. In a
 # target directory of its own: target/release/ethswarm may be what a checkout's units run.
 cli_target="$target/release-cli"
 nice -n 19 cargo build --locked -j 3 --release -p ethswarm --target-dir "$cli_target"
+=======
+# Staging: the CLI of this commit too, since what uploads the release is part of it. In a
+# target directory of its own in this checkout: target/release/ethswarm may be what the
+# checkout's units run, and a shared CARGO_TARGET_DIR may hold another checkout's build.
+cli_target="$HERE/target/release-cli"
+[ "$dest" = mainnet ] || nice -n 19 cargo build --locked -j 3 --release -p ethswarm --target-dir "$cli_target"
+>>>>>>> claude/wasp-site-publish
 E2S_CONFIG=explorer/configs/mainnet.json E2S_VERSION="$version" \
   E2S_WASM="$target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm" \
   E2S_EVM_WASM="$target/wasm32-unknown-unknown/wasm/ethswarm_evm.wasm" \

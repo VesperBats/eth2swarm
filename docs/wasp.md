@@ -80,7 +80,8 @@ pre-signed stamps (`Swarm-Postage-Stamp`) are refused.
 ## Websites
 
 `GET /bzz/{reference}/{path}` serves a website the way Bee 2.8.3 does, from chunks already in the
-store (Wasp takes no `/bzz` uploads; `bzz-copy` below fills it):
+store (Wasp takes no `/bzz` uploads: `site-publish` below writes a site chunk by chunk;
+`bzz-copy` can copy one from a Bee, which the project's Wasp no longer takes):
 
 - The manifest is read as Mantaray 0.2 (Bee 2.x and bee-js), obfuscated or not; encrypted
   references are refused. A file is read from its data chunks, also when it is erasure-coded
@@ -105,10 +106,11 @@ store (Wasp takes no `/bzz` uploads; `bzz-copy` below fills it):
   intermediate chunk too) are both read (a 40-byte payload is v1: a 40-byte chunk can be no manifest); the owner's signature is
   checked.
 
-**Wasp gets nothing from a Bee** (owner's decision, 2026-12-17): what Wasp serves comes from
-its own disks, and they from a geth or Erigon node or from a build of this repository, never
-from a Bee node. `bzz-copy` below stays a command, but feeds no Wasp that serves the project's
-data, the webapp's releases included (*Staging webapp releases*).
+**Wasp gets nothing from a Bee.** The owner, 2026-12-17: "Wasp should not get anything from
+the bee. Any feeding should come from its disks and in turn from a geth or Erigon." Read here
+as: the webapp's releases, built from this repository's tagged commits, are written to Wasp
+directly (*Staging webapp releases*), never copied from a Bee; `bzz-copy` below stays a
+command, and the project's Wasp is not fed with it.
 
 `ethswarm --bee <wasp> bzz-copy --from <bee> --batch <wasp batch> <reference>` copies a site
 chunk by chunk from a Bee node, so that Wasp serves it under the same reference: the manifest,
@@ -198,12 +200,24 @@ from that commit, and runs `site-publish` against Wasp on the **staging feed**:
   production key (`~/eth2swarm-mainnet/key`), and its topic is `eth2swarm-webapp-staging`.
   Staging therefore never writes the production feed (`8a720117…b251`, topic
   `eth2swarm-webapp`): an update written there first would sit at an index that mainnet
+<<<<<<< HEAD
   later writes differently. The production releases reach Wasp as a bundle built once
   (*Releases built once*), never by `bzz-copy`.
+=======
+  later writes differently. Since Wasp gets nothing from a Bee, the production releases reach
+  Wasp no longer by `bzz-copy`: the owner chose on 2026-12-17 that a release is built once from
+  the tag and the same chunks and the same signed feed update go to the mainnet Bee and to
+  Wasp, which a following PR implements with tools of its own (not `site-publish`, which
+  writes a feed on a test stack only). Until it is merged, the production feed on Wasp stays
+  at the release it holds, while mainnet releases move on.
+>>>>>>> claude/wasp-site-publish
 - **Its files** are in `STAGING` (default `~/eth2swarm-staging`) on the host that publishes:
   `key` (the staging key, mode 600; not made yet: the owner makes it with
   `(umask 077; mkdir -p ~/eth2swarm-staging; set -C; echo "0x$(openssl rand -hex 32)" > ~/eth2swarm-staging/key)` on that
-  host, netcup is the proposal), `batch-wasp` (an immutable batch on Wasp), `site/` (the build)
+  host, netcup is the proposal), `batch-wasp` (an immutable batch on Wasp: by default Wasp's
+  existing batch `0740444acde9ce458bc3172184d791369826ba0bf18c86d716fd7fbb790db431`, label
+  `wasp`, depth 30; Wasp's simulated batches cost nothing, so staging needs none of its own),
+  `site/` (the build)
   and `webapp-releases.log`. `BEE` defaults to Wasp on zbox,
   `https://zbox.tail2ab6c8.ts.net:1833`; a Wasp started with `--write-token` needs
   `ETH2SWARM_BEE_TOKEN` in the environment. The node must report chain 1337 in `GET /wallet`

@@ -186,9 +186,14 @@ and receipts once more, about 0.53 M chunks a day.
   bundle refuses a mainnet Bee that sees less than that (`--feed-after`). `publish-webapp.sh --target wasp` stages the
   same release on Wasp first, on a staging feed of its own key and topic, never the production
   feed ([wasp.md](wasp.md), *Staging webapp releases*). Wasp gets nothing from a Bee (owner's
+<<<<<<< HEAD
   decision, 2026-12-17): a release is no longer copied to Wasp with `bzz-copy`. Wasp's batch is
   checked like a Wasp's (chain 1337, usable, immutable). Every script that stamps checks first that the
   node reports chain 100 (Wasp, in `publish-webapp.sh`: chain 1337) and the
+=======
+  decision, 2026-12-17): a release is no longer copied to Wasp with `bzz-copy`. Every script that stamps checks first that the
+  node reports chain 100 (`publish-webapp.sh --target wasp`: chain 1337, Wasp's or bee-factory's) and the
+>>>>>>> claude/wasp-site-publish
   batch is usable and immutable: `check-batch.sh` in
   `scripts/mainnet/`, `chain_of` and `batch_state` in `mainnet-week.sh upload`.
 
