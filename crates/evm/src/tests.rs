@@ -374,10 +374,18 @@ fn state_of_another_root_or_handed_in_twice_differently_is_refused() {
         w.fetch_account(&[0; 32], TOKEN),
         Err(OracleError::StateUnavailable { .. })
     ));
-    assert!(
-        w.take_needs().is_empty(),
-        "another root's state is never asked for"
+    let (needs, refused) = w.take();
+    assert!(needs.is_empty(), "another root's state is never asked for");
+    assert!(refused, "but the read counts as refused");
+    assert!(w.fetch_storage(&[0; 32], TOKEN, U256::from(1u64)).is_err());
+    assert_eq!(
+        w.take(),
+        (Needs::default(), true),
+        "a slot at another root too"
     );
+    // A run with such a read and nothing noted gives no answer, whatever the executor made
+    // of it.
+    assert!(outcome(Ok(vec![1]), Needs::default(), true).is_err());
     w.put(Item::Slot(TOKEN, word(1), U256::from(1u64))).unwrap();
     w.put(Item::Slot(TOKEN, word(1), U256::from(1u64))).unwrap();
     assert!(w.put(Item::Slot(TOKEN, word(1), U256::from(2u64))).is_err());
@@ -603,4 +611,27 @@ fn the_node_fixture_is_current() {
         std::fs::read_to_string(path).unwrap() == want,
         "{path} is stale: E2S_REGENERATE=1 cargo test -p ethswarm-evm"
     );
+}
+
+#[test]
+fn the_context_reads_the_slot_number_the_page_sends() {
+    let base = serde_json::json!({
+        "stateRoot": format!("0x{}", ROOT.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+        "number": "0x16e3600",
+        "parentHash": format!("0x{}", "11".repeat(32)),
+        "timestamp": "0x69559a00",
+        "baseFee": "0x3b9aca00",
+        "coinbase": format!("0x{}", "22".repeat(20)),
+        "prevRandao": format!("0x{}", "33".repeat(32)),
+        "gasLimit": "0x3938700",
+        "chainId": 1,
+    });
+    assert_eq!(context(&base).unwrap().slot_number, None);
+    let mut null = base.clone();
+    null["slotNumber"] = serde_json::Value::Null;
+    assert_eq!(context(&null).unwrap().slot_number, None);
+    // evm.mjs sends it as 0x hex (`evm.test.mjs`: 13,000,000 as "0xc65d40").
+    let mut with = base.clone();
+    with["slotNumber"] = "0xc65d40".into();
+    assert_eq!(context(&with).unwrap().slot_number, Some(13_000_000));
 }

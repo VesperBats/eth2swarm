@@ -11,6 +11,7 @@
 
 use std::path::Path;
 
+use alloy::primitives::B256;
 use alloy::providers::Provider;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -117,7 +118,7 @@ impl<P: Provider + Clone + 'static> Addr1<P> {
 
     /// Publishes the unit that completes `n` units and returns its head (and for the first,
     /// the origin) as records.
-    async fn unit(&mut self, n: u64) -> Result<Vec<Prepared>> {
+    async fn unit(&mut self, n: u64, end: B256) -> Result<Vec<Prepared>> {
         // On a failure the dataset keeps the state it had.
         let state = match self.state.clone() {
             Some(mut s) => {
@@ -127,8 +128,16 @@ impl<P: Provider + Clone + 'static> Addr1<P> {
                     s.units,
                     n - 1
                 );
-                import::prepare_unit(&self.ctx, &mut s, &mut self.merges, n, DEFER_LEVEL, L_MAX)
-                    .await?;
+                import::prepare_unit(
+                    &self.ctx,
+                    &mut s,
+                    &mut self.merges,
+                    n,
+                    Some(end),
+                    DEFER_LEVEL,
+                    L_MAX,
+                )
+                .await?;
                 s
             }
             None => {
@@ -140,7 +149,16 @@ impl<P: Provider + Clone + 'static> Addr1<P> {
                 );
                 import::backfill_slices(n, self.first_unit, L_MAX)?;
                 // The work directory is not read: the follower saves addr1's state.
-                import::backfill(&self.ctx, n, self.roles, Path::new(""), None, None).await?
+                import::backfill(
+                    &self.ctx,
+                    n,
+                    self.roles,
+                    Path::new(""),
+                    None,
+                    None,
+                    Some(end),
+                )
+                .await?
             }
         };
         let mut state = state;
@@ -190,7 +208,10 @@ impl<P: Provider + Clone + 'static> Dataset for Addr1<P> {
                 }
                 return Ok(Vec::new());
             }
-            self.unit((number + 1) / UNIT_BLOCKS).await
+            // Published from the unit's blocks fetched again, tied to the block the follower
+            // verified (issue 177), as tx1's are.
+            self.unit((number + 1) / UNIT_BLOCKS, block.block.hash)
+                .await
         })
     }
 

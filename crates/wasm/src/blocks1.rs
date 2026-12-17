@@ -22,6 +22,7 @@ use ethswarm_verify::blocks1::layout::{
     EndRecord, GroupRecord, OriginRecord, PeriodRecord, TipRecord, end_id, group_id, header_id,
     origin_id, period_id, tip_id,
 };
+use ethswarm_verify::blocks1::max_transactions;
 use ethswarm_verify::blocks1::read::{self as check, Need, Route};
 use ethswarm_verify::blocks1::receipts;
 use serde_json::{Value, json};
@@ -74,6 +75,8 @@ pub(crate) fn header_json(h: &Header, hash: &B256) -> Value {
         "excessBlobGas": h.excess_blob_gas,
         "parentBeaconBlockRoot": h.parent_beacon_block_root.map(|r| r.to_string()),
         "requestsHash": h.requests_hash.map(|r| r.to_string()),
+        // From Amsterdam on (EIP-7843): the EVM's context takes it (`evm.mjs`).
+        "slotNumber": h.slot_number,
         "extraData": hex(&h.extra_data),
         "rlp": hex(&ethswarm_verify::alloy_rlp::encode(h)),
     })
@@ -650,7 +653,7 @@ pub unsafe extern "C" fn blocks1_body(
     finish((|| {
         // SAFETY: the caller's inputs.
         let header = header_rlp(unsafe { input(rlp, rlp_len) })?;
-        let body = decode_body(unsafe { input(file, file_len) })?;
+        let body = decode_body(unsafe { input(file, file_len) }, max_transactions(&header))?;
         check_body(&header, &body)?;
         json_out(body_json(&body)?)
     })())
@@ -673,9 +676,10 @@ pub unsafe extern "C" fn blocks1_receipts(
     finish((|| {
         // SAFETY: the caller's inputs.
         let header = header_rlp(unsafe { input(rlp, rlp_len) })?;
-        let body = decode_body(unsafe { input(body, body_len) })?;
+        let body = decode_body(unsafe { input(body, body_len) }, max_transactions(&header))?;
         check_body(&header, &body)?;
-        let rs = receipts::decode(unsafe { input(file, file_len) })?;
+        // A checked body says how many receipts there are; more are refused unbuilt.
+        let rs = receipts::decode(unsafe { input(file, file_len) }, body.transactions.len())?;
         receipts::check(&header, &rs)?;
         json_out(receipts_json(&header, &body, &rs)?)
     })())

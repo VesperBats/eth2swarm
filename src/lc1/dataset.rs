@@ -97,16 +97,16 @@ impl Lc1 {
         anchor: Option<B256>,
         options: &Options,
     ) -> Result<Self> {
-        let beacon = o
+        let beacon_url = o
             .beacon
-            .context("lc1 needs --beacon <beacon node URL> (Lodestar)")?
-            .to_string();
+            .context("lc1 needs --beacon <beacon node URL> (Lodestar)")?;
+        let beacon = beacon_url.to_string();
         let api = || BeaconApi::new(&beacon);
         let spec = api()?.chain_spec().await?;
         ensure!(
             spec.chain_id == o.chain_id,
             "the beacon node {} is on chain {}, the follower on chain {}",
-            beacon,
+            crate::swarm::bee::shown_url(beacon_url),
             spec.chain_id,
             o.chain_id
         );

@@ -4,5 +4,7 @@ Description=eth2swarm explorer on Swarm mainnet: head blocks (optimistic and tip
 ExecStart=/home/biafra/eth2swarm/scripts/mainnet/run-head.sh
 Restart=always
 RestartSec=30
+# A clean stop (SIGTERM) is one block's put.
+TimeoutStopSec=60
 [Install]
 WantedBy=default.target

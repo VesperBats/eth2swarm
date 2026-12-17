@@ -150,9 +150,9 @@ of kinds 1 and 2 yet; when it does, `trust` takes their roots too.
 transactionsRoot, receiptsRoot, withdrawalsRoot, logsBloom, difficulty, mixHash, nonce,
 gasLimit, gasUsed,
 baseFeePerGas, blobGasUsed, excessBlobGas, parentBeaconBlockRoot, requestsHash,
-extraData, by, bodyRef, bodyCodec, bodyLength, receiptsRef, receiptsCodec, receiptsLength,
-slot, period, rlp }`, `slot` and `period` the beacon
-slot and sync-committee period of its timestamp, with `by` `'period'` or `'walk'` and fields a
+slotNumber, extraData, by, bodyRef, bodyCodec, bodyLength, receiptsRef, receiptsCodec, receiptsLength,
+slot, period, rlp }`, `slotNumber` the header's own EIP-7843 field (`null` before
+Amsterdam), `slot` and `period` the beacon slot and sync-committee period of its timestamp, with `by` `'period'` or `'walk'` and fields a
 block does not have `null`. `bodyCodec` and `receiptsCodec` say how each file is stored
 (`docs/blocks1.md`, *Compression*): 0 as it is (`…Length` `null`), 1 zstd, which `body()` and
 `receipts()` unpack in the module (`blocks1_unpack`) to exactly `…Length` bytes, at most

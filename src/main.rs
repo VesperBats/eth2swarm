@@ -19,12 +19,13 @@ mod sink;
 mod sort;
 mod stamps;
 mod state1;
+mod stop;
 mod swarm;
 mod tx;
 mod wasp;
 
 use alloy::primitives::{Address, B256};
-use alloy::providers::{Provider, ProviderBuilder};
+use alloy::providers::Provider;
 use alloy::signers::local::PrivateKeySigner;
 use alloy::transports::http::reqwest::Url;
 use anyhow::{Context, Result, ensure};
@@ -72,6 +73,19 @@ struct Cli {
         hide_env_values = true
     )]
     bee_token: Option<String>,
+
+    /// Seconds one JSON-RPC request may take before it fails as a transport error (retried
+    /// where the command retries one): a node that accepts a request and never answers would
+    /// otherwise hold the run for good. Raise it for a node whose slowest answers (a large
+    /// account range, a heavy block's traces) take longer. checkpoint-table keeps its own 120 s.
+    #[arg(
+        long,
+        global = true,
+        env = "ETH2SWARM_RPC_TIMEOUT",
+        default_value_t = chain::RPC_TIMEOUT.as_secs(),
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    rpc_timeout: u64,
 
     #[command(subcommand)]
     command: Command,
@@ -450,8 +464,8 @@ enum Command {
     /// Follow the chain with state1 versions (docs/state1-versions.md, *As built*): keeps a
     /// working copy of the account trie at the finalized block in --work, and for every
     /// block publishes its slices, crown and version, keyed by its state root, with merges
-    /// at finality. Runs until stopped (Ctrl-C), and resumes from --work. A new --work is
-    /// filled from a done base build (--base) and the dump it was built from (--dump).
+    /// at finality. Runs until stopped (Ctrl-C or SIGTERM), and resumes from --work. A new
+    /// --work is filled from a done base build (--base) and the dump it was built from (--dump).
     State1Follow {
         /// The working directory.
         #[arg(long)]
@@ -541,7 +555,7 @@ enum Command {
     /// Publish the newest blocks before they are final (docs/explorer-live.md, *Head
     /// blocks*): each optimistic update the beacon node serves as `lc1:optimistic:<slot>`,
     /// after a `blocks1:tip:<hash>` record for every block from it down to the finalized
-    /// one. Streams to Bee until Ctrl-C; resumes from --state.
+    /// one. Streams to Bee until Ctrl-C or SIGTERM; resumes from --state.
     Head {
         /// Private key of the SOC owner.
         #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
@@ -591,7 +605,8 @@ enum Command {
         /// Start a new window at this block (first run only).
         #[arg(long)]
         from: Option<u64>,
-        /// Stop after this block. Without it, follow the finalized chain until Ctrl-C.
+        /// Stop after this block. Without it, follow the finalized chain until Ctrl-C or
+        /// SIGTERM.
         #[arg(long)]
         to: Option<u64>,
         /// End the window for good after --to: blocks1 publishes its last period's record and
@@ -789,9 +804,9 @@ enum Command {
         /// Upload everything again, ignoring the progress of earlier uploads.
         #[arg(long)]
         from_start: bool,
-        /// Skip the check that the batches can take the upload. The check counts a chunk the
-        /// export lists twice, or one a stopped upload already sent, twice: for a batch within
-        /// a few chunks of full it can refuse what Bee would take.
+        /// Skip the check that the batches can take the upload. The check counts each chunk
+        /// once per batch, but a chunk that a stopped upload already sent is counted again:
+        /// for a batch within a few chunks of full it can refuse what Bee would take.
         #[arg(long)]
         no_capacity_check: bool,
     },
@@ -1115,7 +1130,9 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let provider = ProviderBuilder::new().connect_http(cli.rpc.clone());
+    let rpc_timeout = std::time::Duration::from_secs(cli.rpc_timeout);
+    chain::set_rpc_timeout(rpc_timeout);
+    let provider = chain::http_provider(cli.rpc.clone(), rpc_timeout)?;
     if let Some(url) = &cli.receipts_rpc {
         addr::fetch::set_receipts_rpc(url.clone())?;
     }
@@ -1527,12 +1544,8 @@ async fn main() -> Result<()> {
                 }
                 (None, None) => anyhow::bail!("--batch or --out"),
             };
-            let trace = alloy::providers::ProviderBuilder::new()
-                .connect_http(erigon)
-                .erased();
-            let proof = alloy::providers::ProviderBuilder::new()
-                .connect_http(geth)
-                .erased();
+            let trace = chain::http_provider(erigon, rpc_timeout)?.erased();
+            let proof = chain::http_provider(geth, rpc_timeout)?.erased();
             let rt = tokio::runtime::Handle::current();
             // Without quick repair (`Store::open_quick_repair`): with a durable commit per
             // block it would write the allocator state of the whole file each block. A crash
@@ -1560,11 +1573,25 @@ async fn main() -> Result<()> {
             let src = state1::rpc_source::RpcSource::new(rt.clone(), trace, proof, chain, store)?;
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             {
+                // Ctrl-C or SIGTERM (systemd's stop): a kill would cost a full repair of the
+                // storage database at the next start.
+                let mut signals = stop::StopSignals::new()
+                    .context("installing the Ctrl-C and SIGTERM handlers")?;
                 let stop = stop.clone();
                 tokio::spawn(async move {
-                    let _ = tokio::signal::ctrl_c().await;
-                    eprintln!("state1 follow: stopping after the current step");
+                    if !signals.next().await {
+                        return;
+                    }
+                    // The flag first: a log write that fails (a pipe whose reader the same
+                    // SIGTERM ended) must not keep the step from seeing it.
                     stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    // Later signals are taken and ignored: stopping mid-step costs a full
+                    // repair of the storage database, so only SIGKILL does that.
+                    tracing::info!(
+                        "state1 follow: stopping after the current step (later signals are \
+                         ignored; SIGKILL stops at once, and the next start then repairs the \
+                         storage database)"
+                    );
                 });
             }
             tokio::task::spawn_blocking(move || {

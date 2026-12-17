@@ -47,7 +47,7 @@ use super::layout::origin_id;
 use super::stamps::{Stamps, record_batches};
 use crate::swarm::bee::{BEE_FACTORY_CHAIN, Bee, Buckets};
 use crate::swarm::file::file_reference;
-use crate::swarm::postage::BucketLoad;
+use crate::swarm::postage::{BucketLoad, Seen};
 use crate::swarm::soc::{self, SignedSoc, soc_address};
 
 pub const FILE: u8 = 1;
@@ -634,8 +634,8 @@ pub struct Batches {
     /// Seconds per block of the chain.
     pub slot_secs: u64,
     /// Upload without checking that the batches can take it (`--no-capacity-check`): the
-    /// check counts a chunk listed twice twice, so a batch within a few chunks of full can
-    /// be refused though Bee would take it.
+    /// check counts a chunk that a stopped upload already sent again, so a batch within a
+    /// few chunks of full can be refused though Bee would take it.
     pub skip_capacity_check: bool,
 }
 
@@ -700,8 +700,9 @@ pub fn upload_batches(dir: &Path) -> Result<(ExportMeta, Option<B256>, Vec<B256>
 /// Refuses an upload its batches cannot take (`.claude/agent/postage.md`): every chunk the
 /// records from `from` to `to` stamp, counted per bucket of the batch it goes to as of now
 /// ([`Stamps::plan`]), on top of what that batch holds already. Bee stamps a chunk it stamped
-/// before with the same batch into the same slot, so for a batch in `again` the larger of the
-/// two counts is taken. `again` is the batch every earlier upload of the directory sent
+/// before with the same batch into the same slot, so each chunk address is counted once per
+/// batch ([`Seen`]), and for a batch in `again` the larger of the two counts
+/// is taken. `again` is the batch every earlier upload of the directory sent
 /// everything to, re-used from the start with no lower batch: the routing cannot have
 /// changed, and the batch serves this index only. Otherwise the counts add up, an upper bound
 /// for the batch choice as of now (a record that moves to a longer lower batch during a long
@@ -717,10 +718,19 @@ async fn check_capacity(
 ) -> Result<()> {
     let plan = stamps.plan().await;
     let mut loads: std::collections::BTreeMap<B256, BucketLoad> = Default::default();
+    let mut batches: std::collections::HashMap<B256, usize> = Default::default();
+    let mut seen = Seen::default();
     let mut with_life = false;
     chunks_between(dir, format, from, to, |address, life| {
         with_life |= life.is_some();
-        loads.entry(plan.batch_for(life)).or_default().add(address)
+        let batch = plan.batch_for(life);
+        // Each batch gets an index of its own in `seen`, in the order it first comes (from
+        // the 33rd on, `Seen` remembers none: its repeats count each time, an upper bound).
+        let n = batches.len();
+        let load = *batches.entry(batch).or_insert(n);
+        if seen.first(address, load) {
+            loads.entry(batch).or_default().add(address)
+        }
     })?;
     // Only a record with a lifetime can go to a lower batch.
     if let Some(b) = plan.left_out.first().filter(|_| with_life) {
@@ -741,9 +751,8 @@ async fn check_capacity(
                 "batch {batch} cannot take this upload of {}: its bucket {:#06x} would hold {} \
                  chunks, and holds at most {} ({} there now, {} from this upload{}). Nothing \
                  is uploaded. `ethswarm stamps plan {}` sizes a batch that fits. The count is \
-                 an upper bound: a chunk the export lists twice, or one a stopped upload sent \
-                 already, is counted twice; for a batch that close to full, \
-                 --no-capacity-check uploads anyway",
+                 an upper bound: a chunk a stopped upload sent already is counted again{}; \
+                 for a batch that close to full, --no-capacity-check uploads anyway",
                 dir.display(),
                 o.bucket,
                 o.total,
@@ -755,7 +764,12 @@ async fn check_capacity(
                 } else {
                     ""
                 },
-                dir.display()
+                dir.display(),
+                if seen.full() {
+                    ", and past 16.8 million distinct chunks (or with more than 32 batches) one listed again is too"
+                } else {
+                    ""
+                }
             );
         }
     }
@@ -1249,6 +1263,50 @@ mod tests {
         let mut b = vec![B256::repeat_byte(5)];
         record_batches(&mut b, [B256::repeat_byte(1), B256::repeat_byte(5)]);
         assert_eq!(b, [B256::repeat_byte(1), B256::repeat_byte(5)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chunk_the_export_lists_again_is_counted_once() {
+        use crate::addr::stamps::tests::serve;
+        let dir = tmp("capacity-again");
+        let signer = PrivateKeySigner::random();
+        let meta = ExportMeta::new(1, signer.address());
+        let mut log = ExportLog::open(&dir, &meta, None).unwrap();
+        let head = soc::sign(&signer, B256::repeat_byte(2), b"head".to_vec()).unwrap();
+        // Written three times (a merge a stopped run wrote again): one slot in the batch.
+        for _ in 0..3 {
+            log.append_soc(HEAD, &meta.owner, None, &head).unwrap();
+        }
+        let end = log.checkpoint().unwrap();
+        log.commit(end).unwrap();
+        drop(log);
+        let k = crate::swarm::postage::bucket(&soc_address(&B256::repeat_byte(2), &meta.owner));
+        let ok: &'static str = r#"{"usable":true,"batchTTL":1000,"immutableFlag":true}"#;
+        // One slot left in the chunk's bucket: enough for the one chunk, not for three.
+        let fill: &'static str = Box::leak(
+            format!(
+                r#"{{"depth":17,"bucketDepth":16,"bucketUpperBound":2,"buckets":[{{"bucketID":{k},"collisions":1}}]}}"#
+            )
+            .into_boxed_str(),
+        );
+        let bee = Bee::new(serve(vec![Some(ok), None, None, Some(fill)]))
+            .unwrap()
+            .with_retries(1);
+        let batches = Batches {
+            permanent: Some(B256::repeat_byte(9)),
+            grace_days: 7,
+            slot_secs: 12,
+            ..Default::default()
+        };
+        let e = format!(
+            "{:#}",
+            upload(&bee, batches, &dir, 1, false).await.unwrap_err()
+        );
+        // It goes on to upload the head (and then finds no node).
+        assert!(
+            !e.contains("cannot take") && e.contains("POST") && e.contains("/soc/"),
+            "{e}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

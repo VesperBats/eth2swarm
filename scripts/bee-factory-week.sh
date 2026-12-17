@@ -267,13 +267,7 @@ print(b[2:] if b.startswith("0x") else b)' "$ex/uploaded.json") ||
       fi
     fi
     log "upload $d with batch $id"
-    # blocks1's capacity check fails: a period proofs file holds a zero entry for every slot
-    # before the window's first block, so one all-zero chunk is listed about 1,200 times per
-    # such period, and the check counts each listing (`stamps plan`: fullest bucket 1,279 of
-    # 356,540 chunks). Bee stamps a chunk it already stamped with the batch into its old slot.
-    local nocheck=()
-    [ "$d" = blocks1 ] && nocheck=(--no-capacity-check)
-    "$ETHSWARM" --bee "$BEE" addr-upload "$ex" --batch "$id" --concurrency "$CONCURRENCY" "${fresh[@]}" "${nocheck[@]}" \
+    "$ETHSWARM" --bee "$BEE" addr-upload "$ex" --batch "$id" --concurrency "$CONCURRENCY" "${fresh[@]}" \
       2>&1 | tee -a "$DIR/upload-$d.log"
     log "upload of $d finished"
   done

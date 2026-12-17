@@ -331,29 +331,28 @@ impl Out for Sink {
     }
 }
 
-/// Ctrl-C, watched for the whole run: a step looks at it between blocks. A second one stops
-/// at once (a restart redoes what was cut off; records are written once).
+/// Ctrl-C or SIGTERM ([`crate::stop`]), watched for the whole run: a step looks at it between
+/// blocks. A second one stops at once (a restart redoes what was cut off; records are written
+/// once).
 fn ctrl_c_watch(tx: watch::Sender<bool>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        #[cfg(unix)]
-        let mut signals =
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::warn!("head: Ctrl-C cannot be caught ({e}); stop it with a kill");
-                    return;
-                }
-            };
-        #[cfg(unix)]
-        let mut next = async || signals.recv().await.is_some();
-        #[cfg(not(unix))]
-        let next = async || tokio::signal::ctrl_c().await.is_ok();
-        if !next().await {
+        let mut signals = match crate::stop::StopSignals::new() {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(
+                    "head: Ctrl-C and SIGTERM cannot be caught ({e}); stop it with a kill"
+                );
+                return;
+            }
+        };
+        if !signals.next().await {
             return;
         }
-        tracing::info!("head: stopping after the block being put; Ctrl-C again stops at once");
+        tracing::info!(
+            "head: stopping after the block being put; Ctrl-C or SIGTERM again stops at once"
+        );
         let _ = tx.send(true);
-        if next().await {
+        if signals.next().await {
             tracing::warn!("head: stopped at once");
             std::process::exit(130);
         }
@@ -593,9 +592,21 @@ async fn put_optimistic(
     id: B256,
     payload: Vec<u8>,
 ) -> Result<()> {
+    // Written ahead: every put of a slot's record follows a successful save of that same
+    // record. A failed save puts the state in memory back as it was, so that the slot is
+    // tried again (issue 177). Even when it renamed the file before failing (the directory's
+    // sync), the record there was never put: the next save overwrites it, or a restart before
+    // one loads and puts it, still the slot's only version. (`step` clears `pending` before
+    // calling this, so an earlier pending record is restored only defensively.)
+    let before = (state.last_slot, state.pending.take());
     state.last_slot = Some(s);
     state.pending = Some((id, payload.clone().into()));
-    save(dir, state)?;
+    if let Err(e) = save(dir, state) {
+        (state.last_slot, state.pending) = before;
+        return Err(e.context(format!(
+            "saving the optimistic record of slot {s} before its put"
+        )));
+    }
     if let Err(e) = out.put_record(id, payload).await {
         tries.pending = Some(Instant::now());
         return Err(e.context(format!("putting the optimistic record of slot {s}")));
@@ -1245,6 +1256,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(state.pending, None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_puts_nothing_and_leaves_the_state() {
+        let out = Puts::default();
+        // A "directory" that is a file: the write-ahead save fails.
+        let base = dir("unsaved");
+        let d = base.join("file");
+        std::fs::write(&d, b"").unwrap();
+        // Defensive (`step` never calls with one): a record of an earlier slot still pending
+        // stays so when the save fails.
+        let earlier = Some((B256::repeat_byte(6), vec![9].into()));
+        let mut state = State {
+            last_slot: Some(8),
+            pending: earlier.clone(),
+            ..State::default()
+        };
+        let mut tries = Tries::default();
+        let id = B256::repeat_byte(7);
+        let r = put_optimistic(&out, &d, &mut state, &mut tries, 9, id, vec![1, 2, 3]);
+        assert!(r.await.is_err());
+        assert_eq!((state.last_slot, &state.pending), (Some(8), &earlier));
+        assert!(out.records.lock().unwrap().is_empty());
     }
 
     #[test]
