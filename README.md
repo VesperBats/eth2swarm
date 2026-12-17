@@ -57,6 +57,9 @@ Importer of Ethereum blocks into Ethereum Swarm.
   simulated postage batches, optional random delays and failures, and websites under `/bzz`
   (feeds included) that `ethswarm bzz-copy` copies from a Bee node; see
   [docs/wasp.md](docs/wasp.md).
+- `ethswarm site-publish` — uploads a website chunk by chunk with a manifest built on the
+  client, to Wasp or Bee under the same reference, and points a feed at it (the webapp's staging
+  releases on Wasp); see [docs/wasp.md](docs/wasp.md), *Publishing a site*.
 
 ## Ethereum mainnet nodes
 

@@ -175,7 +175,9 @@ and receipts once more, about 0.53 M chunks a day.
   that carries a `webapp-v<x.y.z>` tag, which the owner sets (webapp-only, apart from the `ethswarm` tool's own version), and the page shows "Version x.y.z ·
   commit abc1234" in its colophon, its settings and on its error page, so a report names
   the release (`explorer/src/version.mjs`). The tag must be on GitHub, pointing at the
-  commit built. The log records the version too. Every script that stamps checks first that the
+  commit built. The log records the version too. `publish-webapp.sh --target wasp` stages the
+  same release on Wasp first, on a staging feed of its own key and topic, never the production
+  feed ([wasp.md](wasp.md), *Staging webapp releases*). Every script that stamps checks first that the
   node reports chain 100 and the batch is usable and immutable: `check-batch.sh` in
   `scripts/mainnet/`, `chain_of` and `batch_state` in `mainnet-week.sh upload`.
 

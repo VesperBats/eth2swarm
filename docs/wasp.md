@@ -147,6 +147,66 @@ feed (`docs/mainnet-run.md`, at index 8) took 28 s and 599 chunks from the nuc's
 Wasp on zbox on 2026-12-15 (newest release only, before older releases were copied too), and
 its 32 files were then byte for byte those Bee serves.
 
+## Publishing a site
+
+`ethswarm --bee <node> site-publish <dir> --batch <batch> [--feed-topic <topic> --key …]` uploads
+a website without `/bzz`: it builds every file's chunk tree and a Mantaray 0.2 manifest itself
+(`src/swarm/bzz/write.rs`), sends them through `POST /chunks`, and with `--feed-topic` and
+`--key` (or `ETH2SWARM_KEY`) points that sequence feed at the site through `POST /soc`. It works
+the same against Wasp and against Bee, and the site has the same reference on both:
+
+- The manifest is Bee's and bee-js's layout with nothing random in it: a zero obfuscation key,
+  forks in byte order, prefixes of at most 30 bytes, no erasure coding. Files are added in name
+  order, each with `Content-Type` (by extension, the types of Go's `mime` package that Bee's tar
+  upload uses; `application/octet-stream` for anything else) and `Filename`; `/` names the index
+  document (`--index-document`, default `index.html`) and, with `--error-document`, the error
+  document. Names starting with `.` are left out (`explorer/build.sh`'s marker). A feed manifest
+  is written byte for byte as bee-js's `createFeedManifest` (the webapp's `8a720117…b251` is the
+  test).
+- The feed update is the next index after the newest the node holds, v1 (`timestamp ‖
+  reference`, as bee-js's `uploadReference`), and is read back. A rerun uploads the chunks again
+  (content-addressed, so nothing changes) and writes no update when the newest already names
+  the site: a run that stopped is resumed by running it again.
+- `--batch` must be usable and immutable on the node. `--dry-run` prints the site's reference
+  (and with `--key`, the feed manifest's) without a node.
+
+On Bee it stamps like any upload (`.claude/agent/postage.md`). `/bzz` uploads through Bee
+erasure-code their files by default, so the same directory uploaded there gets another
+reference than `site-publish` gives it.
+
+### Staging webapp releases
+
+`scripts/mainnet/publish-webapp.sh --target wasp` stages a webapp release on Wasp before it goes
+to Swarm (owner's request, 2026-12-17, issue 206). It makes the same checks of the commit as a
+release (a clean tree, a `webapp-v<x.y.z>` tag on GitHub on this commit, on GitHub's `main`),
+builds the wasm modules, the app with `explorer/configs/mainnet.json` and the `ethswarm` CLI
+from that commit, and runs `site-publish` against Wasp on the **staging feed**:
+
+- **Its own key and topic.** The owner of the staging feed is a key of its own, never the
+  production key (`~/eth2swarm-mainnet/key`), and its topic is `eth2swarm-webapp-staging`.
+  Staging therefore never writes the production feed (`8a720117…b251`, topic
+  `eth2swarm-webapp`), which Wasp keeps getting only through `bzz-copy` from Bee: an update
+  written there first would sit at an index that mainnet later writes differently, and
+  `bzz-copy` keeps the copy Wasp holds.
+- **Its files** are in `STAGING` (default `~/eth2swarm-staging`) on the host that publishes:
+  `key` (the staging key, mode 600; not made yet: the owner makes it with
+  `(umask 077; set -C; echo "0x$(openssl rand -hex 32)" > ~/eth2swarm-staging/key)` on that
+  host, netcup is the proposal), `batch-wasp` (an immutable batch on Wasp), `site/` (the build)
+  and `webapp-releases.log`. `BEE` defaults to Wasp on zbox,
+  `https://zbox.tail2ab6c8.ts.net:1833`; a Wasp started with `--write-token` needs
+  `ETH2SWARM_BEE_TOKEN` in the environment. A node that reports chain 100 (Swarm mainnet) is
+  refused.
+- **Testing it:** the script prints the feed manifest; the staged release is
+  `https://zbox.tail2ab6c8.ts.net:1833/bzz/<staging feed manifest>/` on the tailnet (a
+  release's own reference works too). Through a read-only proxy in front of Wasp's read
+  listener, such as the one at `netcup.jaeckel.com` (it served the production feed at Wasp's
+  index 9 on 2026-12-17), the same path works if the proxy sends `/bzz` to this Wasp; anything
+  else needs a `/bzz` route there, which is the owner's change to that Caddy.
+
+The mainnet release (`publish-webapp.sh` without `--target`) is unchanged: it still uploads the
+tar through Bee's `/bzz`, so the staged release and the mainnet one are the same files but not
+the same reference. Publishing mainnet releases with `site-publish` too would make them the same.
+
 ## Postage batches
 
 A new store starts with one immutable batch (`--initial-batch-depth 30`, ten years; label

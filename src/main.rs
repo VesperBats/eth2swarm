@@ -16,6 +16,7 @@ mod lc1;
 mod node_view;
 mod rolling;
 mod sink;
+mod site_publish;
 mod sort;
 mod stamps;
 mod state1;
@@ -1142,6 +1143,38 @@ enum Command {
         /// A release skipped so is not copied by a later run either.
         #[arg(long)]
         newest_only: bool,
+    },
+    /// Uploads a website (a directory) chunk by chunk with a manifest built here, so that Wasp,
+    /// which takes no /bzz uploads, and Bee alike serve it under the same reference, and with
+    /// --key and --feed-topic points that sequence feed at it (docs/wasp.md, "Publishing a
+    /// site"). Names starting with `.` are left out. A rerun is a resume: no feed update is
+    /// written when the newest already names the site.
+    SitePublish {
+        /// The site's directory.
+        dir: std::path::PathBuf,
+        /// The postage batch (immutable) on --bee. Required unless --dry-run.
+        #[arg(long, required_unless_present = "dry_run")]
+        batch: Option<B256>,
+        /// The index document, a file of the site.
+        #[arg(long, default_value = "index.html")]
+        index_document: String,
+        /// The error document, a file of the site.
+        #[arg(long)]
+        error_document: Option<String>,
+        /// The feed's topic, as a string (bee-js's Topic.fromString). Needs --key.
+        #[arg(long, requires = "key")]
+        feed_topic: Option<String>,
+        /// Private key of the feed's owner.
+        #[arg(
+            long,
+            env = "ETH2SWARM_KEY",
+            hide_env_values = true,
+            requires = "feed_topic"
+        )]
+        key: Option<PrivateKeySigner>,
+        /// Print the references only; nothing is sent to a node.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Local web UI to inspect SOCs, blocks, epochs, raw references and the address index on
     /// Swarm nodes, and a node's wallet, chequebook and postage batches (read only).
@@ -2392,6 +2425,48 @@ async fn main() -> Result<()> {
             );
         }
         Command::Wasp(opts) => wasp::run(opts).await?,
+        Command::SitePublish {
+            dir,
+            batch,
+            index_document,
+            error_document,
+            feed_topic,
+            key,
+            dry_run,
+        } => {
+            let site = site_publish::build(&dir, &index_document, error_document.as_deref())?;
+            println!(
+                "site {} ({} files, {} chunks)",
+                site.reference,
+                site.files,
+                site.chunks.len()
+            );
+            let feed = key.as_ref().zip(feed_topic.as_deref());
+            if dry_run {
+                if let Some((key, topic)) = feed {
+                    let f = site_publish::feed_of(key, topic);
+                    let (manifest, _) = site_publish::feed_manifest(&f)?;
+                    println!(
+                        "feed manifest {manifest} (owner {}, topic {topic})",
+                        f.owner
+                    );
+                }
+            } else {
+                let batch = batch.context("--batch is required")?;
+                let r = site_publish::publish(&bee, batch, &site, feed).await?;
+                println!("uploaded {} chunks", r.chunks);
+                if let Some((manifest, index, written)) = r.feed {
+                    println!(
+                        "feed manifest {manifest}: update {index} {}",
+                        if written {
+                            "written"
+                        } else {
+                            "already names the site"
+                        }
+                    );
+                }
+            }
+        }
         Command::BzzCopy {
             from,
             batch,

@@ -2,16 +2,49 @@
 # A release: build the app (wasm included) with explorer/configs/mainnet.json, upload it on
 # the webapp batch, and point the webapp feed at it (ENS keeps the feed manifest,
 # docs/mainnet-run.md).
+#
+# --target wasp stages the same release on Wasp first (docs/wasp.md, "Staging webapp
+# releases"): the same checks of the commit and its tag, then `ethswarm site-publish` uploads
+# the site chunk by chunk and points the staging feed (its own key, topic
+# eth2swarm-webapp-staging) at it. It never writes the production feed, which Wasp gets only
+# through bzz-copy. Its files are in STAGING (default ~/eth2swarm-staging): key, batch-wasp,
+# site/, webapp-releases.log.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
-DIR=${DIR:-$HOME/eth2swarm-mainnet}
-BEE=${BEE:-http://127.0.0.1:1633}
-B=$(tr -d '\n' < "$DIR/batch-webapp")
-"$HERE/scripts/mainnet/check-batch.sh" "$BEE" "$B"
-# Resolved before anything is uploaded, so a missing bee-js costs no stamps.
-# The same lookup as feed-update.cjs: from scripts/mainnet/, not the caller's directory.
-node -e "require(require.resolve(process.env.BEE_JS || '@ethersphere/bee-js', {paths: ['$HERE/scripts/mainnet']}))" 2>/dev/null ||
-  { echo "bee-js not found: set BEE_JS to its package directory" >&2; exit 1; }
+dest=mainnet
+case "${1:-}" in
+  '') ;;
+  --target=wasp|--target=mainnet) dest=${1#--target=} ;;
+  --target) case "${2:-}" in wasp|mainnet) dest=$2 ;; *) echo "--target is wasp or mainnet" >&2; exit 1 ;; esac ;;
+  *) echo "usage: $0 [--target wasp|mainnet]" >&2; exit 1 ;;
+esac
+if [ "$dest" = wasp ]; then
+  DIR=${STAGING:-$HOME/eth2swarm-staging}
+  BEE=${BEE:-https://zbox.tail2ab6c8.ts.net:1833}
+  B=$(tr -d '\n' < "$DIR/batch-wasp")
+  [ -s "$DIR/key" ] || { echo "no staging key in $DIR/key (docs/wasp.md, \"Staging webapp releases\")" >&2; exit 1; }
+  # Staging is for a node that is not Swarm mainnet: a node reporting chain 100 is refused,
+  # so this target never stamps on a real batch. The batch must be one the node knows,
+  # usable and immutable (site-publish checks it again before uploading).
+  chain=$(curl -sf -m 10 "$BEE/wallet" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("chainID"))' 2>/dev/null || echo none)
+  case "$chain" in
+    100) echo "$BEE reports chain 100, Swarm mainnet: --target wasp stages on Wasp only" >&2; exit 1 ;;
+    none) echo "$BEE did not answer GET /wallet" >&2; exit 1 ;;
+  esac
+  curl -sf -m 30 "$BEE/stamps/$B" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+sys.exit(0 if d.get("usable") and d.get("immutableFlag") else 1)' 2>/dev/null ||
+    { echo "batch $B is not usable and immutable on $BEE" >&2; exit 1; }
+else
+  DIR=${DIR:-$HOME/eth2swarm-mainnet}
+  BEE=${BEE:-http://127.0.0.1:1633}
+  B=$(tr -d '\n' < "$DIR/batch-webapp")
+  "$HERE/scripts/mainnet/check-batch.sh" "$BEE" "$B"
+  # Resolved before anything is uploaded, so a missing bee-js costs no stamps.
+  # The same lookup as feed-update.cjs: from scripts/mainnet/, not the caller's directory.
+  node -e "require(require.resolve(process.env.BEE_JS || '@ethersphere/bee-js', {paths: ['$HERE/scripts/mainnet']}))" 2>/dev/null ||
+    { echo "bee-js not found: set BEE_JS to its package directory" >&2; exit 1; }
+fi
 cd "$HERE"
 # A release is traceable to its commit: no uncommitted change to tracked files, and no
 # untracked file where the build reads (build.sh copies every module it finds; cargo
@@ -44,6 +77,8 @@ nice -n 19 cargo build --locked -j 3 -p ethswarm-evm --target wasm32-unknown-unk
 # The two modules just built, named: nothing inherited (E2S_WASM, E2S_EVM_WASM,
 # CARGO_TARGET_DIR) decides what ships.
 target=$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')
+# Staging: the CLI of this commit too, since what uploads the release is part of it.
+[ "$dest" = mainnet ] || nice -n 19 cargo build --locked -j 3 --release -p ethswarm
 E2S_CONFIG=explorer/configs/mainnet.json E2S_VERSION="$version" \
   E2S_WASM="$target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm" \
   E2S_EVM_WASM="$target/wasm32-unknown-unknown/wasm/ethswarm_evm.wasm" \
@@ -52,6 +87,13 @@ cd "$DIR/site"
 # The members are named: a top-level entry build.sh adds later fails here, never left out.
 [ "$(ls -A | grep -vx .e2s-explorer-build | sort | tr '\n' ' ')" = "index.html src v " ] ||
   { echo "$DIR/site holds $(ls -A | tr '\n' ' '), not index.html src v: update the tar list" >&2; exit 1; }
+if [ "$dest" = wasp ]; then
+  out=$(ETH2SWARM_KEY=$(tr -d '\n' < "$DIR/key") "$target/release/ethswarm" --bee "$BEE" site-publish . \
+    --batch "$B" --feed-topic eth2swarm-webapp-staging)
+  printf '%s\n' "$out"
+  echo "$(date -u +%FT%TZ) $(printf '%s' "$out" | tr '\n' ' ')version $version commit $commit bee $BEE" >> "$DIR/webapp-releases.log"
+  exit 0
+fi
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-12-06 00:00Z' --exclude=.e2s-explorer-build \
   -cf "$DIR/site.tar" index.html src v
 ref=$(curl -sf -X POST -H "swarm-postage-batch-id: $B" -H 'content-type: application/x-tar' -H 'swarm-collection: true' \

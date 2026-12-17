@@ -1685,3 +1685,64 @@ async fn bzz_copy_repairs_a_held_feed_update_also_when_the_source_is_ahead() {
         b"new"
     );
 }
+
+#[tokio::test]
+async fn site_publish_stages_a_site_and_its_feed_on_wasp() {
+    use crate::site_publish;
+    let (data, site_dir) = (tempdir(), tempdir());
+    let (bee, _app) = start(options(data.to_path_buf())).await;
+    let batch = bee.usable_batch().await.unwrap();
+    std::fs::create_dir_all(site_dir.join("v/1")).unwrap();
+    std::fs::write(site_dir.join("index.html"), b"<html>one</html>").unwrap();
+    std::fs::write(site_dir.join("v/1/m.wasm"), vec![5u8; 9000]).unwrap();
+    let key = PrivateKeySigner::random();
+    let topic = "eth2swarm-webapp-staging";
+
+    let one = site_publish::build(&site_dir, "index.html", None).unwrap();
+    let r = site_publish::publish(&bee, batch, &one, Some((&key, topic)))
+        .await
+        .unwrap();
+    let (manifest, index, written) = r.feed.unwrap();
+    assert_eq!((index, written), (0, true));
+    let feed_path = format!("bzz/{}/", hex::encode(manifest));
+    let (code, h, body) = bzz_get(&bee, &feed_path).await;
+    assert_eq!((code, body.as_slice()), (200, &b"<html>one</html>"[..]));
+    assert_eq!(h["content-type"], "text/html; charset=utf-8");
+    assert_eq!(h["swarm-feed-index"], "0000000000000000");
+    let (code, h, body) = bzz_get(&bee, &format!("{feed_path}v/1/m.wasm")).await;
+    assert_eq!((code, body.len()), (200, 9000));
+    assert_eq!(h["content-type"], "application/wasm");
+    // The site under its own reference too.
+    let (code, _, body) = bzz_get(&bee, &format!("bzz/{}/", hex::encode(one.reference))).await;
+    assert_eq!((code, body.as_slice()), (200, &b"<html>one</html>"[..]));
+
+    // A rerun writes no second update.
+    let again = site_publish::publish(&bee, batch, &one, Some((&key, topic)))
+        .await
+        .unwrap();
+    assert_eq!(again.feed, Some((manifest, 0, false)));
+
+    // A new release is the next update, and the feed serves it.
+    std::fs::write(site_dir.join("index.html"), b"<html>two</html>").unwrap();
+    let two = site_publish::build(&site_dir, "index.html", None).unwrap();
+    assert_ne!(two.reference, one.reference);
+    let r = site_publish::publish(&bee, batch, &two, Some((&key, topic)))
+        .await
+        .unwrap();
+    assert_eq!(r.feed, Some((manifest, 1, true)));
+    let (code, h, body) = bzz_get(&bee, &feed_path).await;
+    assert_eq!((code, body.as_slice()), (200, &b"<html>two</html>"[..]));
+    assert_eq!(h["swarm-feed-index"], "0000000000000001");
+
+    // Without a feed, the site alone.
+    let r = site_publish::publish(&bee, batch, &two, None)
+        .await
+        .unwrap();
+    assert!(r.feed.is_none());
+    // A batch the node does not know is refused before anything is uploaded.
+    assert!(
+        site_publish::publish(&bee, B256::repeat_byte(7), &two, None)
+            .await
+            .is_err()
+    );
+}
