@@ -1371,7 +1371,7 @@ const wholeStateInRelease = () => (app.config.state1Sources ?? []).some((b) => b
 function ensFailure(e, what) {
   if (e.name === 'Missing') return h('p', { class: 'muted' }, 'The ENS contracts\' state is not readable from this node yet.');
   if (e.name === 'NoEvm') return h('p', { class: 'muted' }, 'This build of the explorer does not include the EVM that runs ENS\'s contracts.');
-  if (e.name === 'OverBudget') return h('p', { class: 'warn' }, `${what} could not be looked up: ENS's contracts read more state for it than this explorer allows one lookup (${e.message}).`);
+  if (e.name === 'OverBudget') return h('p', { class: 'warn' }, `${what} could not be looked up: ENS's contracts read more state for it than this explorer allows one lookup.`);
   return h('p', { class: 'warn' }, `${what} could not be looked up: ${e.message}`);
 }
 

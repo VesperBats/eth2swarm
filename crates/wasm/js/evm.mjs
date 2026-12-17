@@ -188,9 +188,7 @@ export class World {
    * went off-chain, null when the reverse record itself did). As `ensAddress()` otherwise.
    */
   async ensName(address, read, { rounds = 64 } = {}) {
-    if (!(address instanceof Uint8Array && address.length === 20) && !(typeof address === 'string' && /^(0x)?[0-9a-fA-F]{40}$/.test(address))) {
-      throw new TypeError('an address is 20 bytes, or 40 hex digits');
-    }
+    // `bytes()` refuses anything but 20 bytes or 40 hex digits, with a TypeError.
     return this.#drive((p, n) => this.#x().evm_ens_name(this.h, p, n), bytes(address, 20), [ZERO, this.coinbase], read, rounds);
   }
 
