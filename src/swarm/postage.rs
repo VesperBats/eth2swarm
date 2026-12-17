@@ -27,10 +27,17 @@ pub fn bucket(address: &B256) -> usize {
 }
 
 /// Chunks per bucket.
+///
+/// [`BucketLoad::distinct`] counts each chunk address once: Bee stamps a chunk it stamped
+/// before with the same batch into the same slot, so a chunk listed again takes no new one
+/// (blocks1's period proofs list their all-zero chunk once per slot before the window,
+/// `docs/bee-factory-week.md`). It keeps the first 128 bits of every address it counted,
+/// about 20 bytes per chunk; [`BucketLoad::default`] keeps none and counts every `add`.
 #[derive(Debug, Clone)]
 pub struct BucketLoad {
     counts: Vec<u32>,
     chunks: u64,
+    seen: Option<std::collections::HashSet<u128>>,
 }
 
 impl Default for BucketLoad {
@@ -38,12 +45,27 @@ impl Default for BucketLoad {
         Self {
             counts: vec![0; 1 << BUCKET_DEPTH],
             chunks: 0,
+            seen: None,
         }
     }
 }
 
 impl BucketLoad {
+    /// A load that counts each chunk address once.
+    pub fn distinct() -> Self {
+        Self {
+            seen: Some(Default::default()),
+            ..Self::default()
+        }
+    }
+
     pub fn add(&mut self, address: &B256) {
+        if let Some(seen) = &mut self.seen {
+            let key = u128::from_be_bytes(address.0[..16].try_into().expect("16 bytes"));
+            if !seen.insert(key) {
+                return;
+            }
+        }
         self.counts[bucket(address)] += 1;
         self.chunks += 1;
     }
@@ -130,6 +152,24 @@ mod tests {
         }
         load.add(&addr(0, 1, 0));
         assert_eq!((load.chunks(), load.fullest()), (4, 3));
+    }
+
+    #[test]
+    fn a_distinct_load_counts_each_address_once() {
+        let mut every = BucketLoad::default();
+        let mut distinct = BucketLoad::distinct();
+        // blocks1's all-zero chunk, listed once per slot before the window.
+        for _ in 0..1_200 {
+            every.add(&addr(0x12, 0x34, 0));
+            distinct.add(&addr(0x12, 0x34, 0));
+        }
+        for rest in 1..4 {
+            every.add(&addr(0x12, 0x34, rest));
+            distinct.add(&addr(0x12, 0x34, rest));
+        }
+        assert_eq!((every.chunks(), every.fullest()), (1_203, 1_203));
+        assert_eq!((distinct.chunks(), distinct.fullest()), (4, 4));
+        assert_eq!(distinct.counts()[0x1234], 4);
     }
 
     #[test]

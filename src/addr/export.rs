@@ -634,8 +634,8 @@ pub struct Batches {
     /// Seconds per block of the chain.
     pub slot_secs: u64,
     /// Upload without checking that the batches can take it (`--no-capacity-check`): the
-    /// check counts a chunk listed twice twice, so a batch within a few chunks of full can
-    /// be refused though Bee would take it.
+    /// check counts a chunk a stopped upload sent already again, so a batch within a few
+    /// chunks of full can be refused though Bee would take it.
     pub skip_capacity_check: bool,
 }
 
@@ -700,8 +700,9 @@ pub fn upload_batches(dir: &Path) -> Result<(ExportMeta, Option<B256>, Vec<B256>
 /// Refuses an upload its batches cannot take (`.claude/agent/postage.md`): every chunk the
 /// records from `from` to `to` stamp, counted per bucket of the batch it goes to as of now
 /// ([`Stamps::plan`]), on top of what that batch holds already. Bee stamps a chunk it stamped
-/// before with the same batch into the same slot, so for a batch in `again` the larger of the
-/// two counts is taken. `again` is the batch every earlier upload of the directory sent
+/// before with the same batch into the same slot, so each chunk address is counted once per
+/// batch ([`BucketLoad::distinct`]), and for a batch in `again` the larger of the two counts
+/// is taken. `again` is the batch every earlier upload of the directory sent
 /// everything to, re-used from the start with no lower batch: the routing cannot have
 /// changed, and the batch serves this index only. Otherwise the counts add up, an upper bound
 /// for the batch choice as of now (a record that moves to a longer lower batch during a long
@@ -720,7 +721,10 @@ async fn check_capacity(
     let mut with_life = false;
     chunks_between(dir, format, from, to, |address, life| {
         with_life |= life.is_some();
-        loads.entry(plan.batch_for(life)).or_default().add(address)
+        loads
+            .entry(plan.batch_for(life))
+            .or_insert_with(BucketLoad::distinct)
+            .add(address)
     })?;
     // Only a record with a lifetime can go to a lower batch.
     if let Some(b) = plan.left_out.first().filter(|_| with_life) {
@@ -741,9 +745,8 @@ async fn check_capacity(
                 "batch {batch} cannot take this upload of {}: its bucket {:#06x} would hold {} \
                  chunks, and holds at most {} ({} there now, {} from this upload{}). Nothing \
                  is uploaded. `ethswarm stamps plan {}` sizes a batch that fits. The count is \
-                 an upper bound: a chunk the export lists twice, or one a stopped upload sent \
-                 already, is counted twice; for a batch that close to full, \
-                 --no-capacity-check uploads anyway",
+                 an upper bound: a chunk a stopped upload sent already is counted again; for \
+                 a batch that close to full, --no-capacity-check uploads anyway",
                 dir.display(),
                 o.bucket,
                 o.total,

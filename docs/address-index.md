@@ -565,9 +565,10 @@ How the importer stamps (`addr-import` and `addr-upload`, `--batch` and `--lower
     lower batches, records move between batches from one upload to the next: a record's
     lifetime is fixed when it is written, while the batches' TTLs count down.
   - **In every other case the counts add up**, an upper bound for the batch choice as of
-    the start. A chunk the export lists twice (a merge a stopped run wrote again), or one a
-    stopped upload sent already, counts twice. `--no-capacity-check` uploads to a batch the
-    check refuses by a few chunks.
+    the start. Each chunk address counts once per batch: a chunk the export lists twice (a
+    merge a stopped run wrote again, blocks1's all-zero chunk in the period proofs) takes one
+    slot. One a stopped upload sent already counts again. `--no-capacity-check` uploads to a
+    batch the check refuses by a few chunks.
   - **Not counted:** a record that moves to a longer lower batch while a long upload runs,
     as the TTLs count down.
   - **A lower batch not usable yet is refused** while records with a lifetime are still to

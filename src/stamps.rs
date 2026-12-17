@@ -218,9 +218,9 @@ pub async fn plan(bee: &Bee, dir: &Path, opts: &PlanOptions) -> Result<()> {
             Some((days, secs, state))
         }
     };
-    let mut all = BucketLoad::default();
-    let mut permanent = BucketLoad::default();
-    let mut lower = BucketLoad::default();
+    let mut all = BucketLoad::distinct();
+    let mut permanent = BucketLoad::distinct();
+    let mut lower = BucketLoad::distinct();
     let meta = export::for_each_chunk(dir, |address, life| {
         all.add(address);
         match life {
@@ -230,9 +230,9 @@ pub async fn plan(bee: &Bee, dir: &Path, opts: &PlanOptions) -> Result<()> {
     })?;
     println!(
         "The export {} (owner {}, chain {}, layout {}) stamps {} chunks: fullest bucket {}, mean \
-         {:.1}. A chunk written more than once (a merge a stopped run wrote again, leaves two \
-         files share) is counted each time, so this is an upper bound: Bee may stamp a chunk \
-         it stamped before with the same batch into the same slot.",
+         {:.1}. Each chunk address is counted once (a merge a stopped run wrote again, leaves \
+         two files share): Bee stamps a chunk it stamped before with the same batch into the \
+         same slot.",
         dir.display(),
         meta.owner,
         meta.chain_id,

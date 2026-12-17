@@ -789,8 +789,8 @@ enum Command {
         /// Upload everything again, ignoring the progress of earlier uploads.
         #[arg(long)]
         from_start: bool,
-        /// Skip the check that the batches can take the upload. The check counts a chunk the
-        /// export lists twice, or one a stopped upload already sent, twice: for a batch within
+        /// Skip the check that the batches can take the upload. The check counts each chunk
+        /// once per batch, but a chunk a stopped upload already sent again: for a batch within
         /// a few chunks of full it can refuse what Bee would take.
         #[arg(long)]
         no_capacity_check: bool,
