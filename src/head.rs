@@ -604,7 +604,9 @@ async fn put_optimistic(
     state.pending = Some((id, payload.clone().into()));
     if let Err(e) = save(dir, state) {
         (state.last_slot, state.pending) = before;
-        return Err(e);
+        return Err(e.context(format!(
+            "saving the optimistic record of slot {s} before its put"
+        )));
     }
     if let Err(e) = out.put_record(id, payload).await {
         tries.pending = Some(Instant::now());
