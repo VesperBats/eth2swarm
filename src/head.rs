@@ -593,21 +593,15 @@ async fn put_optimistic(
     id: B256,
     payload: Vec<u8>,
 ) -> Result<()> {
-    // Written ahead. A save that failed before its rename leaves the state as it was, so
-    // that the slot is tried again and no record is pending that was never saved (issue
-    // 177); one that failed after it (the directory's sync) has the record on disk, so the
-    // record stays pending, to be put again unchanged.
+    // Written ahead: nothing is put before a save that succeeded (durably). A failed one puts
+    // the state in memory back as it was, so that the slot is tried again (issue 177). Even
+    // when it renamed the file before failing (the directory's sync), the record there was
+    // never put: the next save overwrites it, so no second version of a slot goes out.
     let before = (state.last_slot, state.pending.take());
     state.last_slot = Some(s);
     state.pending = Some((id, payload.clone().into()));
     if let Err(e) = save(dir, state) {
-        let on_disk = matches!(
-            load(dir),
-            Ok(Some(d)) if d.last_slot == Some(s) && d.pending == state.pending
-        );
-        if !on_disk {
-            (state.last_slot, state.pending) = before;
-        }
+        (state.last_slot, state.pending) = before;
         return Err(e);
     }
     if let Err(e) = out.put_record(id, payload).await {
