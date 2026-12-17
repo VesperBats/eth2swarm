@@ -1583,7 +1583,9 @@ fn resume_at(
 /// ([`State::backfill_progress`]); records of a slice it stopped in are written again. A
 /// `checkpoint` of that slice spares fetching its blocks again up to where it was written.
 /// With `end`, the last slice's last block (block `target · 64 − 1`) must be that one (the
-/// follower's verified block, issue 177), checked before that slice is published.
+/// follower's verified block, issue 177), checked before that slice is published (earlier
+/// slices of a longer cover are not; the follower's is one slice). Such a backfill keeps no
+/// checkpoint and does not resume.
 pub(crate) async fn backfill<P: Provider + Clone + 'static>(
     ctx: &Ctx<P>,
     target: u64,
@@ -1595,7 +1597,8 @@ pub(crate) async fn backfill<P: Provider + Clone + 'static>(
 ) -> Result<State> {
     let slices = backfill_slices(target, ctx.first_unit, ctx.max_level)?;
     let count = slices.len();
-    // A refused end leaves no slice checkpoint behind only without one (the follower's).
+    // `publish` does not drop a slice checkpoint when it refuses the end, so a backfill tied
+    // to an end must neither checkpoint nor resume (the follower's does neither).
     ensure!(
         end.is_none() || (!ctx.persist && resumed.is_none()),
         "a backfill tied to an end block keeps no checkpoint and does not resume"
