@@ -99,6 +99,40 @@ mod tests {
         let mut long = file.clone();
         long.push(0);
         assert!(decode_body(&long, max).is_err());
+        // One list item holding two typed transactions back to back: never two transactions.
+        {
+            use alloy_eips::eip2718::Encodable2718;
+            let typed: Vec<_> = body
+                .transactions
+                .iter()
+                .filter(|t| !t.is_legacy())
+                .take(2)
+                .collect();
+            let mut both = typed[0].encoded_2718();
+            both.extend(typed[1].encoded_2718());
+            let mut txs = Vec::new();
+            alloy_rlp::Encodable::encode(&alloy_primitives::Bytes::from(both), &mut txs);
+            let mut inner = Vec::new();
+            alloy_rlp::Header {
+                list: true,
+                payload_length: txs.len(),
+            }
+            .encode(&mut inner);
+            inner.extend(&txs);
+            inner.extend([0xc0, 0xc0]);
+            let mut forged = Vec::new();
+            alloy_rlp::Header {
+                list: true,
+                payload_length: inner.len(),
+            }
+            .encode(&mut forged);
+            forged.extend(&inner);
+            let got = decode_body(&forged, 1);
+            assert!(
+                got.map_or(true, |b| b.transactions.len() <= 1),
+                "two from one item"
+            );
+        }
         // A header whose gas holds fewer transactions than the body lists.
         let e = format!("{:#}", decode_body(&file, 138).unwrap_err());
         assert!(
