@@ -232,8 +232,11 @@ from the publisher's anchor period on (that update is the publisher's, already w
    block's bootstrap. A missing or refused update, or another committee, writes nothing.
 3. **Write.** Each record is looked up under the key first: byte-identical, it is skipped;
    another payload stops the run before anything is written (records are write-once). Then
-   the batch's buckets must hold the new chunks (`--max-fill`). The file goes first, the SOC
-   last, so a run stopped halfway is simply run again. Without `--upload` it is a dry run that
+   the batch's buckets must hold the new chunks (`--max-fill`). Each record's payload is
+   saved in the staging directory (`written/`) before its upload, and a later run from a stage
+   whose update has changed since is refused even where the node cannot see the record; a
+   record the lookup missed is looked for again just before it is written. The file goes
+   first, the SOC last, so a run stopped halfway is simply run again. Without `--upload` it is a dry run that
    reports what it would write.
 
 What this proves, and what it does not. Sync-committee signatures carry trust forward only:

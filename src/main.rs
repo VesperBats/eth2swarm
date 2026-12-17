@@ -2101,21 +2101,6 @@ async fn main() -> Result<()> {
         } => {
             let spec = lc1::source::ChainSpec::known(chain_id)
                 .with_context(|| format!("no lc1 parameters for chain {chain_id}"))?;
-            let owner = match (&key, owner) {
-                (Some(k), Some(o)) => {
-                    ensure!(
-                        k.address() == o,
-                        "--owner {o} is not the key's address {}",
-                        k.address()
-                    );
-                    o
-                }
-                (Some(k), None) => k.address(),
-                (None, Some(o)) => o,
-                (None, None) => {
-                    anyhow::bail!("name the SOC owner: --key, or --owner for a dry run")
-                }
-            };
             let plan = lc1::backfill::Plan::new(anchor, trust, from, to)?;
             let stage = lc1::backfill::Stage::new(&stage);
             if let Some(beacon) = &beacon {
@@ -2145,6 +2130,21 @@ async fn main() -> Result<()> {
             if verify_only {
                 return Ok(());
             }
+            let owner = match (&key, owner) {
+                (Some(k), Some(o)) => {
+                    ensure!(
+                        k.address() == o,
+                        "--owner {o} is not the key's address {}",
+                        k.address()
+                    );
+                    o
+                }
+                (Some(k), None) => k.address(),
+                (None, Some(o)) => o,
+                (None, None) => {
+                    anyhow::bail!("name the SOC owner: --key, or --owner for a dry run")
+                }
+            };
             let target_batch;
             let sink;
             let target = if upload {
@@ -2179,7 +2179,7 @@ async fn main() -> Result<()> {
             } else {
                 lc1::backfill::Target::DryRun { batch }
             };
-            let s = lc1::backfill::write(&bee, &owner, &records, target, max_fill).await?;
+            let s = lc1::backfill::write(&bee, &stage, &owner, &records, target, max_fill).await?;
             let fill = match s.fullest_bucket {
                 Some((n, cap)) => format!(", fullest bucket afterwards {n} of {cap}"),
                 None => String::new(),

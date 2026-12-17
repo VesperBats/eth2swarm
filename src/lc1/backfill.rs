@@ -101,6 +101,21 @@ impl Stage {
         self.dir.join("bootstrap").join(format!("{root}.ssz"))
     }
 
+    /// The ledger of records this command uploaded from the directory: each record's
+    /// payload, saved before its upload starts.
+    fn written_path(&self, label: &str) -> PathBuf {
+        self.dir.join("written").join(label.replace(':', "-"))
+    }
+
+    /// The payload saved for `label` by an earlier upload, if any.
+    fn written(&self, label: &str) -> Result<Option<Vec<u8>>> {
+        match std::fs::read(self.written_path(label)) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("reading the ledger entry of {label}")),
+        }
+    }
+
     fn read(path: &Path) -> Result<Vec<u8>> {
         std::fs::read(path)
             .with_context(|| format!("{} is not staged (fetch it with --beacon)", path.display()))
@@ -119,7 +134,8 @@ impl Stage {
             .parent()
             .context("a staging path without a directory")?;
         std::fs::create_dir_all(parent)?;
-        let tmp = path.with_extension("tmp");
+        // Unique per process: two runs on one directory never share a temporary file.
+        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
         std::fs::write(&tmp, data).with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
     }
@@ -193,9 +209,13 @@ pub fn verify(spec: &ChainSpec, stage: &Stage, plan: &Plan) -> Result<Vec<Public
     let mut out = Vec::new();
     for p in plan.anchor.0..plan.trust.0 {
         let ssz = stage.update(p)?;
-        let slot = v
-            .apply_update(p, &ssz)
-            .with_context(|| format!("the update of period {p}"))?;
+        let slot = v.apply_update(p, &ssz).with_context(|| {
+            format!(
+                "the update of period {p} ({}; a file fetched from a node that served it \
+                 wrong is fetched again once deleted)",
+                stage.update_path(p).display()
+            )
+        })?;
         if (plan.from..=plan.to).contains(&p) {
             out.push(Publication::new(spec, Kind::Update, p, slot, &ssz)?);
         }
@@ -277,6 +297,7 @@ pub enum Target<'a> {
 /// anything is written. Before writing, the batch's buckets must hold every new chunk.
 pub async fn write(
     bee: &Bee,
+    stage: &Stage,
     owner: &Address,
     publications: &[Publication],
     target: Target<'_>,
@@ -288,6 +309,20 @@ pub async fn write(
     };
     let mut missing = Vec::new();
     let mut different = Vec::new();
+    // What an earlier upload from this directory wrote is what must be there: a stage
+    // fetched again since, from a node that served another best update, is refused even
+    // where the node cannot see the record it wrote.
+    for p in publications {
+        if let Some(saved) = stage.written(&p.label)? {
+            ensure!(
+                saved == p.payload,
+                "{} was uploaded from this directory with another payload ({}); the staged \
+                 update has changed since: restore it, nothing was written",
+                p.label,
+                stage.written_path(&p.label).display()
+            );
+        }
+    }
     // A record not written yet is the expected answer: two attempts, as the readers do,
     // not the default backoff.
     let lookup = bee.clone().with_retries(2);
@@ -322,6 +357,8 @@ pub async fn write(
         Target::Upload { batch, .. } => Some(*batch),
     };
     if let Some(batch) = batch {
+        // As the upload's `Stamps::open` does: known and immutable.
+        bee.immutable_batch(&batch, "the batch (--batch)").await?;
         let buckets = bee.buckets(&batch).await?;
         let mut added: BTreeMap<usize, u64> = BTreeMap::new();
         for a in &new_chunks {
@@ -349,6 +386,20 @@ pub async fn write(
     }
     if let Target::Upload { sink, .. } = target {
         for p in missing {
+            // Looked for again, with the node's full retries: a record the quick lookup
+            // missed (Bee answers one it cannot reach as missing) is not written twice.
+            match presence(bee, owner, p).await? {
+                Presence::Missing => {}
+                Presence::Same => {
+                    summary.present += 1;
+                    continue;
+                }
+                Presence::Different => bail!(
+                    "owner {owner} already has another version of {}: records are write-once",
+                    p.label
+                ),
+            }
+            Stage::write(&stage.written_path(&p.label), &p.payload)?;
             let stamp = sink.stamp(None).await?;
             for (reference, data) in &p.files {
                 sink.put(
@@ -492,5 +543,31 @@ mod tests {
         )
         .unwrap();
         assert!(verify(&spec, &s, &wrong).is_err());
+    }
+
+    /// A stage changed since an upload from it is refused before the node is asked.
+    #[tokio::test]
+    async fn refuses_a_stage_that_changed_since_its_upload() {
+        let (_dir, s) = stage();
+        let spec = ChainSpec::known(1).unwrap();
+        let out = verify(&spec, &s, &plan(None, None).unwrap()).unwrap();
+        Stage::write(&s.written_path(&out[1].label), b"another payload").unwrap();
+        // Nothing listens there: the run must stop before asking it.
+        let bee = Bee::new("http://127.0.0.1:9/".parse().unwrap()).unwrap();
+        let e = write(
+            &bee,
+            &s,
+            &Address::ZERO,
+            &out,
+            Target::DryRun { batch: None },
+            0.9,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("update:1926 was uploaded"),
+            "{e:#}"
+        );
+        assert_eq!(s.written("update:1925").unwrap(), None);
     }
 }
