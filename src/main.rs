@@ -451,8 +451,8 @@ enum Command {
     /// Follow the chain with state1 versions (docs/state1-versions.md, *As built*): keeps a
     /// working copy of the account trie at the finalized block in --work, and for every
     /// block publishes its slices, crown and version, keyed by its state root, with merges
-    /// at finality. Runs until stopped (Ctrl-C or SIGTERM), and resumes from --work. A new --work is
-    /// filled from a done base build (--base) and the dump it was built from (--dump).
+    /// at finality. Runs until stopped (Ctrl-C or SIGTERM), and resumes from --work. A new
+    /// --work is filled from a done base build (--base) and the dump it was built from (--dump).
     State1Follow {
         /// The working directory.
         #[arg(long)]
@@ -1574,14 +1574,13 @@ async fn main() -> Result<()> {
                     // The flag first: a log write that fails (a pipe whose reader the same
                     // SIGTERM ended) must not keep the step from seeing it.
                     stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    // Later signals are taken and ignored: stopping mid-step costs a full
+                    // repair of the storage database, so only SIGKILL does that.
                     tracing::info!(
-                        "state1 follow: stopping after the current step; Ctrl-C or SIGTERM \
-                         again stops at once (the next start repairs the storage database)"
+                        "state1 follow: stopping after the current step (later signals are \
+                         ignored; SIGKILL stops at once, and the next start then repairs the \
+                         storage database)"
                     );
-                    if signals.next().await {
-                        tracing::warn!("state1 follow: stopped at once");
-                        std::process::exit(130);
-                    }
                 });
             }
             tokio::task::spawn_blocking(move || {

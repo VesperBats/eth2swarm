@@ -731,9 +731,9 @@ pub struct OpenDataset<'a, P> {
     /// `--to` with `--end`: the window ends for good after this block. A dataset that ends
     /// (blocks1's end record) does so in its `finish` once it has published it.
     pub end: Option<u64>,
-    /// Turns true on the first Ctrl-C or SIGTERM. The follower stops after the block it is publishing;
-    /// a dataset may cut its `finish` short on it with an error (blocks1 abandons its end,
-    /// before or during it), and the others still finish.
+    /// Turns true on the first Ctrl-C or SIGTERM. The follower stops after the block it is
+    /// publishing; a dataset may cut its `finish` short on it with an error (blocks1 abandons
+    /// its end, before or during it), and the others still finish.
     pub stop: tokio::sync::watch::Receiver<bool>,
 }
 
