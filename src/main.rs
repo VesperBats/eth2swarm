@@ -76,7 +76,7 @@ struct Cli {
     /// Seconds one JSON-RPC request may take before it fails as a transport error (retried
     /// where the command retries one): a node that accepts a request and never answers would
     /// otherwise hold the run for good. Raise it for a node whose slowest answers (a large
-    /// account range, a heavy block's traces) take longer.
+    /// account range, a heavy block's traces) take longer. checkpoint-table keeps its own 120 s.
     #[arg(
         long,
         global = true,

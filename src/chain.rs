@@ -242,7 +242,7 @@ pub fn header_field_count(header: &Header) -> usize {
 /// The default of `--rpc-timeout`: how long one JSON-RPC request may take before it fails as
 /// a transport error (and is retried where the caller retries one). A node that accepts a
 /// request and never answers would otherwise hold a step or the follower for good, with no
-/// error, so no restart and no report (issue 177). As long as `state1-storage`'s own bound.
+/// error, so no restart and no report (issue 177).
 pub const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 static RPC_TIMEOUT_GIVEN: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();

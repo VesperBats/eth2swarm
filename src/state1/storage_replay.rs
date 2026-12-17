@@ -395,7 +395,7 @@ pub(crate) async fn call(p: &DynProvider, method: &'static str, params: Value) -
     for attempt in 1..=5 {
         match tokio::time::timeout(
             // A backstop behind the client's own bound (`--rpc-timeout`).
-            crate::chain::rpc_timeout() + Duration::from_secs(30),
+            crate::chain::rpc_timeout().saturating_add(Duration::from_secs(30)),
             p.raw_request::<_, Value>(method.into(), &params),
         )
         .await
