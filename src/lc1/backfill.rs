@@ -236,19 +236,25 @@ impl Stage {
             fetched += good;
             if good < n as usize {
                 let period = p + good as u64;
-                let served = match updates.get(good).map(|u| update_slots(spec, u)) {
-                    None => "nothing".to_string(),
-                    Some(Ok((a, s))) => format!(
-                        "an update attested in period {} and signed in {}",
-                        spec.period_of(a),
+                let problem = match updates.get(good).map(|u| update_slots(spec, u)) {
+                    None => format!("the node served no update of period {period}"),
+                    Some(Ok((a, s))) if spec.period_of(a) == period => format!(
+                        "the update of period {period} is signed in period {}, which lc1's \
+                         verifier refuses",
                         spec.period_of(s)
                     ),
-                    Some(Err(e)) => format!("{e:#}"),
+                    Some(Ok((a, _))) => format!(
+                        "the node served an update of period {} in period {period}'s place",
+                        spec.period_of(a)
+                    ),
+                    Some(Err(e)) => format!("the update served for period {period}: {e:#}"),
                 };
-                bail!(
-                    "the node served no update of period {period} ({served} in its place); \
-                     the periods before it are staged"
-                );
+                let staged = if good == 0 {
+                    "none staged from this answer".to_string()
+                } else {
+                    format!("periods {p} to {} staged", period - 1)
+                };
+                bail!("{problem}; {staged}");
             }
             tracing::info!(
                 "lc1-backfill: fetched the updates of periods {p} to {}",
