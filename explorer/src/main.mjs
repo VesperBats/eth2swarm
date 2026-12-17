@@ -300,8 +300,7 @@ async function chooseExplicit(url) {
     throw new Error(`${shownAsData(url, 120)} does not answer as a Bee API (GET /health). A node of your own needs --cors-allowed-origins=${location.origin}.`);
   }
   app.chosen = url;
-  await useNode();
-  app.resync = true;
+  if (await useNode()) app.resync = true;
   render();
 }
 
@@ -1825,7 +1824,7 @@ const pages = {
         : h('p', {}, h('button', { onclick: () => choose(LOCAL_NODE) }, `Use my local node (${LOCAL_NODE})`),
           ' Your browser may ask whether this page may reach your local network. The node needs ',
           h('code', {}, `--cors-allowed-origins=${location.origin}`), '.'),
-      app.chosen ? h('p', {}, h('button', { onclick: once(async () => { app.chosen = null; await useNode(); app.resync = true; render(); }, msg) }, 'Back to the default node')) : null,
+      app.chosen ? h('p', {}, h('button', { onclick: once(async () => { app.chosen = null; if (await useNode()) app.resync = true; render(); }, msg) }, 'Back to the default node')) : null,
       msg,
       h('p', {}, 'A choice made here holds for this session.'),
       ...anchorSettings(),
@@ -2019,10 +2018,9 @@ async function render() {
       // link prompts and its loading steps are shown, unless this redraws the same page.
       // The start's steps are on the page already and carry on.
       // A render after a new anchor or node shows them too (issue 177): a flag, not `drawn`,
-      // which a render that was still reading may set again meanwhile.
-      const resync = app.resync;
-      app.resync = false;
-      loader ??= !resync && app.drawn === location.hash ? null : newSteps();
+      // which a render that was still reading may set again meanwhile. Cleared by the render
+      // that drew with it, not by one a newer render replaced.
+      loader ??= !app.resync && app.drawn === location.hash ? null : newSteps();
       const show = () => {
         if (seq !== renderSeq || !loader) return;
         // The start's steps are up already: the link prompts go above them.
@@ -2061,6 +2059,7 @@ async function render() {
   rowObserver?.disconnect();
   rowObserver = null;
   app.drawn = location.hash;
+  app.resync = false;
   clear(view);
   const notice = app.notice && h('p', { class: 'warn' }, app.notice, ' ',
     h('button', { onclick: () => { app.notice = null; notice.remove(); } }, 'Dismiss'));
