@@ -170,7 +170,11 @@ and receipts once more, about 0.53 M chunks a day.
   (`feed-update.cjs`, bee-js from `BEE_JS`; on the nuc
   `~/tools/bee-factory-patched/node_modules/@ethersphere/bee-js`). Each release is logged in
   `~/eth2swarm-mainnet/webapp-releases.log`; build it from a checkout of its own (such as
-  `~/eth2swarm-release`), never by switching the branch of the units' checkout. Every script that stamps checks first that the
+  `~/eth2swarm-release`), never by switching the branch of the units' checkout. A release
+  is a version (owner's decision, 2026-12-17): the script builds only a commit on `main`
+  that carries a `v<x.y.z>` tag, which the owner sets, and the page shows "Version x.y.z ·
+  commit abc1234" in its colophon, its settings and with every error, so a report names
+  the release (`explorer/version.mjs`). The log records the version too. Every script that stamps checks first that the
   node reports chain 100 and the batch is usable and immutable: `check-batch.sh` in
   `scripts/mainnet/`, `chain_of` and `batch_state` in `mainnet-week.sh upload`.
 

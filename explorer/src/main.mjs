@@ -21,6 +21,7 @@ import { age, count, eth, gwei, progressText, roleNames, short, size, TRACE, TX_
 import { tokensOf, tokenAddress } from './tokens.mjs';
 import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
+import { parseRelease, releaseText, commitUrl } from './version.mjs';
 
 const app = {
   config: null,
@@ -67,6 +68,22 @@ const app = {
 
 const view = document.getElementById('view');
 const footer = document.getElementById('node');
+// The release this page is (version.mjs), from index.html: a page without one is a
+// development build.
+const release = parseRelease(document.getElementById('e2s-release')?.textContent);
+// The release, linked to its commit when it names one.
+function releaseLine() {
+  const url = commitUrl(release);
+  return url ? h('a', { href: url, rel: 'noopener' }, releaseText(release)) : releaseText(release);
+}
+// Into the colophon, on every page.
+function showRelease() {
+  const el = document.getElementById('e2s-version');
+  if (el) {
+    clear(el);
+    el.append(releaseLine(), '.');
+  }
+}
 
 function call(op, args) {
   return new Promise((resolve, reject) => {
@@ -1822,6 +1839,8 @@ const pages = {
       msg,
       h('p', {}, 'A choice made here holds for this session.'),
       ...anchorSettings(),
+      h('h2', {}, 'This release'),
+      h('p', {}, releaseLine(), '. Name it when you report a problem.'),
       sharedOrigin(location)
         ? h('p', {}, 'This page shares its origin with other Swarm sites on its node, so it keeps nothing in the browser.')
         : app.persistent && navigator.storage?.persist
@@ -2037,7 +2056,8 @@ async function render() {
     // Built after the wait, so they name the node in use now.
     prompts = safePrompts(route);
   } catch (e) {
-    content = [h('h1', {}, e?.name === 'VerifyError' ? 'Verification failed' : 'Something went wrong'), h('p', { class: 'warn' }, String(e?.message ?? e))];
+    content = [h('h1', {}, e?.name === 'VerifyError' ? 'Verification failed' : 'Something went wrong'), h('p', { class: 'warn' }, String(e?.message ?? e)),
+      h('p', { class: 'muted' }, `${releaseText(release)}. Name it when you report this.`)];
     // Steps that were shown stay below the message, ending at the one that failed.
     // A superseded render's list is marked too, but not drawn: the view is the newer page's.
     if (loader?.el.isConnected) {
@@ -2090,6 +2110,7 @@ async function start() {
       .then((r) => r.ok || console.warn(`index.html read again: HTTP ${r.status}`))
       .catch((e) => console.warn('index.html read again:', e));
   }
+  showRelease();
   try {
     app.config = parseConfig(document.getElementById('e2s-config').textContent);
   } catch (e) {

@@ -22,6 +22,13 @@ untracked=$(git status --porcelain --untracked-files=normal -- explorer crates C
 [ -z "$untracked" ] ||
   { printf 'untracked files where the build reads, in %s: commit or remove them first\n%s\n' "$HERE" "$untracked" >&2; exit 1; }
 commit=$(git rev-parse HEAD)
+# A release is a version: a v<x.y.z> tag on this commit, which is on main. The tag is the
+# owner's (CLAUDE.md); it is shown on every page and with every error (explorer/version.mjs).
+tag=$(git tag --points-at HEAD --list 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -1)
+[ -n "$tag" ] || { echo "HEAD ($commit) has no v<x.y.z> tag: the owner tags the release first" >&2; exit 1; }
+git fetch -q origin main || { echo "could not fetch origin main to check $tag is on it" >&2; exit 1; }
+git merge-base --is-ancestor HEAD FETCH_HEAD || { echo "$tag ($commit) is not on origin/main: a release is built from main" >&2; exit 1; }
+version=${tag#v}
 nice -n 19 cargo build --locked -j 3 -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
 # The EVM (docs/wasm-evm.md), a build of its own: build.sh ships whatever module target/
 # holds, so it is built from this commit too.
@@ -29,7 +36,7 @@ nice -n 19 cargo build --locked -j 3 -p ethswarm-evm --target wasm32-unknown-unk
 # The two modules just built, named: nothing inherited (E2S_WASM, E2S_EVM_WASM,
 # CARGO_TARGET_DIR) decides what ships.
 target=$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')
-E2S_CONFIG=explorer/configs/mainnet.json \
+E2S_CONFIG=explorer/configs/mainnet.json E2S_VERSION="$version" \
   E2S_WASM="$target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm" \
   E2S_EVM_WASM="$target/wasm32-unknown-unknown/wasm/ethswarm_evm.wasm" \
   explorer/build.sh "$DIR/site"
@@ -45,4 +52,4 @@ ref=$(curl -sf -X POST -H "swarm-postage-batch-id: $B" -H 'content-type: applica
 echo "build $ref"
 ETH2SWARM_KEY=$(tr -d '\n' < "$DIR/key") node "$HERE/scripts/mainnet/feed-update.cjs" "$BEE" "$B" "$ref"
 bee_js=$(node -p "require(require.resolve((process.env.BEE_JS || '@ethersphere/bee-js') + '/package.json', {paths: ['$HERE/scripts/mainnet']})).version" 2>/dev/null || echo unknown)
-echo "$(date -u +%FT%TZ) $ref commit $commit bee-js $bee_js" >> "$DIR/webapp-releases.log"
+echo "$(date -u +%FT%TZ) $ref version $version commit $commit bee-js $bee_js" >> "$DIR/webapp-releases.log"
