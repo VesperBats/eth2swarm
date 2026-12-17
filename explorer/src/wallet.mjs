@@ -21,16 +21,20 @@ export const GNOSIS_CHAIN = {
   blockExplorerUrls: ['https://gnosisscan.io'],
 };
 
-// Function selectors (keccak256 of each signature, first four bytes).
-const TOP_UP = '0xb67644b9'; // topUp(bytes32,uint256)
-const BZZ_TOKEN = '0x420fc4db'; // bzzToken()
-const APPROVE = '0x095ea7b3'; // approve(address,uint256)
-const ALLOWANCE = '0xdd62ed3e'; // allowance(address,address)
-const BALANCE_OF = '0x70a08231'; // balanceOf(address)
-const TRANSFER = '0xa9059cbb'; // transfer(address,uint256)
-const REMAINING = '0xd71ba7c4'; // remainingBalance(bytes32)
-const MIN_VALIDITY = '0xdd483cfb'; // minimumValidityBlocks()
-const PAUSED = '0x5c975abb'; // paused()
+// Function selectors (keccak256 of each signature, first four bytes), checked against
+// keccak256 in test/selectors.test.mjs; PostageStamp's also against its deployed code.
+export const TOP_UP = '0xb67644b9'; // topUp(bytes32,uint256)
+export const BZZ_TOKEN = '0x420fc4db'; // bzzToken()
+export const APPROVE = '0x095ea7b3'; // approve(address,uint256)
+export const ALLOWANCE = '0xdd62ed3e'; // allowance(address,address)
+export const BALANCE_OF = '0x70a08231'; // balanceOf(address)
+export const TRANSFER = '0xa9059cbb'; // transfer(address,uint256)
+export const REMAINING = '0xd71ba7c4'; // remainingBalance(bytes32)
+export const MIN_VALIDITY = '0xdd483cfb'; // minimumValidityBlocks()
+export const PAUSED = '0x5c975abb'; // paused()
+// Solidity's built-in revert selectors, which knownRevert reads.
+export const PANIC = '0x4e487b71'; // Panic(uint256)
+export const ERROR_STRING = '0x08c379a0'; // Error(string)
 
 // How long a request that needs nothing from the reader (a read, a receipt, the chain) may
 // take before it counts as failed: a wallet whose background page or node stopped answering
@@ -475,14 +479,14 @@ function withApproved(e, allowance) {
 // PostageStamp's own errors (custom errors, found in its code on Gnosis 2026-12-08; there is
 // no InsufficientBalance or TransferFailed in it), by selector: a refusal of the contract
 // whatever a wallet or a node wraps it in (neither makes up these selectors).
-const POSTAGE_ERRORS = {
+export const POSTAGE_ERRORS = Object.freeze({
   '0x4ee9bc0f': 'BatchDoesNotExist',
   '0x68aebbc5': 'BatchExpired',
   '0x7103b805': 'BatchTooSmall',
   '0xd92e233d': 'ZeroAddress',
   '0xb72bcb2f': 'NotBatchOwner',
   '0xd5fd03fc': 'DepthNotIncreasing',
-};
+});
 
 // The revert a failed eth_call's data plainly is, by its whole shape (so a hash that starts
 // with a selector is none): one of PostageStamp's errors (no arguments: the selector, at
@@ -492,8 +496,8 @@ function knownRevert(d) {
   const sel = d.slice(0, 10).toLowerCase();
   const body = d.slice(10);
   if (POSTAGE_ERRORS[sel] && /^0*$/.test(body)) return POSTAGE_ERRORS[sel];
-  if (sel === '0x4e487b71' && /^[0-9a-f]{64}$/i.test(body)) return `Panic(${cut(`0x${BigInt('0x' + body).toString(16)}`, 12)})`;
-  if (sel === '0x08c379a0' && /^([0-9a-f]{64}){2,}$/i.test(body)) {
+  if (sel === PANIC && /^[0-9a-f]{64}$/i.test(body)) return `Panic(${cut(`0x${BigInt('0x' + body).toString(16)}`, 12)})`;
+  if (sel === ERROR_STRING && /^([0-9a-f]{64}){2,}$/i.test(body)) {
     const at = Number.parseInt(body.slice(0, 64), 16) * 2;
     const len = Number.parseInt(body.slice(at, at + 64), 16);
     const bytes = body.slice(at + 64, at + 64 + len * 2).match(/../g) ?? [];
