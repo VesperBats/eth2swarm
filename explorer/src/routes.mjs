@@ -153,8 +153,9 @@ export function classifySearch(text) {
   if (h) return { page: 'tx', hash: h, hint: null };
   const a = address20(s);
   if (a) return { page: 'address', address: a, roles: 'tx', before: null };
-  // A name has a dot, and a top-level label that is not a number: "17.000.000", "1.5" or
-  // "17." is a mistyped number, not a name.
+  // A name has a dot and no numeric top-level label ("foo.123" is none), and text of only
+  // digits and dots ("17.000.000", "1.5", "17.") is a mistyped number. A name with a
+  // trailing dot ("vitalik.eth.") reaches the name's own error, its empty label.
   if (s.includes('.') && !/^[0-9]+$/.test(s.slice(s.lastIndexOf('.') + 1)) && !/^[0-9.]+$/.test(s)) {
     const n = normalizeName(s);
     return n.error ? { error: n.error } : { page: 'name', name: n.name };

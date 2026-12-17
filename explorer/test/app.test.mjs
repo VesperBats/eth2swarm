@@ -101,6 +101,9 @@ test('the search box', () => {
   assert.match(classifySearch('1.5').error, /not a block number/);
   assert.match(classifySearch('17.').error, /not a block number/);
   assert.match(classifySearch('vitalik.eth.').error, /empty label/);
+  assert.match(classifySearch('a.1.').error, /empty label/);
+  assert.match(classifySearch('foo.123').error, /not a block number/);
+  assert.match(classifySearch('17..').error, /not a block number/);
   assert.match(classifySearch('99999999999999999999').error, /too large/);
   assert.deepEqual(classifySearch('0123'), { page: 'block', number: 123 });
   assert.deepEqual(classifySearch('000'), { page: 'block', number: 0 });
