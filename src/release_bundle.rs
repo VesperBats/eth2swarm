@@ -16,7 +16,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use alloy::primitives::{Address, B256};
+use alloy::primitives::{Address, B256, keccak256};
 use alloy::signers::local::PrivateKeySigner;
 use anyhow::{Context, Result, bail, ensure};
 use futures::{StreamExt, TryStreamExt};
@@ -40,6 +40,9 @@ pub struct Meta {
     pub site: B256,
     pub files: usize,
     pub chunks: usize,
+    /// keccak256 of `chunks.bin`: a chunk changed on disk hashes to another address, valid
+    /// in itself, so the file as a whole is checked.
+    pub chunks_hash: B256,
     pub feed: Option<FeedMeta>,
 }
 
@@ -69,8 +72,9 @@ pub async fn next_index<P: ChunkProbe>(node: &P, feed: &Feed, after: Option<u64>
     if let Some(after) = after {
         ensure!(
             newest.is_some_and(|n| n >= after),
-            "the node's newest update of the feed is {}, below update {after} that the release \
-             log records: it does not see the newest yet; try again later",
+            "the node's newest update of the feed is {}, below update {after} (--feed-after: \
+             the release log's newest, or an earlier bundle's): the node does not see it yet, \
+             or that bundle was never uploaded",
             newest.map_or("none".to_string(), |n| n.to_string())
         );
     }
@@ -80,9 +84,23 @@ pub async fn next_index<P: ChunkProbe>(node: &P, feed: &Feed, after: Option<u64>
     }
 }
 
-/// Writes the bundle of `site` to `out`, which must not exist, with `feed` (key, topic and the
-/// update's index) signed now. Written to a temporary directory beside `out` and renamed, so
-/// `out` is either complete or absent.
+/// Whether `out` holds a bundle already. A directory without `release.json` is a build that
+/// stopped, never read or uploaded: it is removed, and the bundle is built again.
+pub fn exists(out: &Path) -> Result<bool> {
+    if out.join(META).exists() {
+        return Ok(true);
+    }
+    if out.exists() {
+        std::fs::remove_dir_all(out)
+            .with_context(|| format!("removing the unfinished bundle {}", out.display()))?;
+    }
+    Ok(false)
+}
+
+/// Writes the bundle of `site` to `out`, which must not hold one, with `feed` (key, topic and
+/// the update's index) signed at `timestamp`. `out` is made with `create_dir`, which fails if
+/// it exists (two builds at once: one fails), and `release.json` is written last: a bundle
+/// without it is unfinished ([`exists`]).
 pub fn write(
     out: &Path,
     site: &Site,
@@ -90,8 +108,8 @@ pub fn write(
     timestamp: u64,
 ) -> Result<Meta> {
     ensure!(
-        !out.exists(),
-        "{} exists: a bundle is built once; upload it with site-upload",
+        !exists(out)?,
+        "{} holds a bundle: a bundle is built once; upload it with site-upload",
         out.display()
     );
     let mut chunks: Vec<Vec<u8>> = site.chunks.values().cloned().collect();
@@ -116,33 +134,26 @@ pub fn write(
     };
     chunks.sort();
     chunks.dedup();
-    let meta = Meta {
-        site: site.reference,
-        files: site.files,
-        chunks: chunks.len(),
-        feed: feed_meta,
-    };
-    let name = out
-        .file_name()
-        .context("the bundle's path has no name")?
-        .to_string_lossy();
-    let tmp = out.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
-    if tmp.exists() {
-        std::fs::remove_dir_all(&tmp)?;
-    }
-    std::fs::create_dir_all(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
     let mut body = Vec::new();
     for c in &chunks {
         body.extend_from_slice(&(c.len() as u32).to_be_bytes());
         body.extend_from_slice(c);
     }
-    put(&tmp.join(CHUNKS), &body)?;
+    let meta = Meta {
+        site: site.reference,
+        files: site.files,
+        chunks: chunks.len(),
+        chunks_hash: keccak256(&body),
+        feed: feed_meta,
+    };
+    std::fs::create_dir(out).with_context(|| format!("creating {}", out.display()))?;
+    put(&out.join(CHUNKS), &body)?;
     if let Some(u) = &update {
-        put(&tmp.join(UPDATE), u)?;
+        put(&out.join(UPDATE), u)?;
     }
-    put(&tmp.join(META), &serde_json::to_vec_pretty(&meta)?)?;
-    std::fs::rename(&tmp, out)
-        .with_context(|| format!("renaming {} to {}", tmp.display(), out.display()))?;
+    std::fs::File::open(out)?.sync_all()?;
+    put(&out.join(META), &serde_json::to_vec_pretty(&meta)?)?;
+    std::fs::File::open(out)?.sync_all()?;
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::File::open(parent)?.sync_all()?;
     }
@@ -166,6 +177,10 @@ pub fn read(dir: &Path) -> Result<Bundle> {
     )
     .context("parsing release.json")?;
     let body = std::fs::read(dir.join(CHUNKS))?;
+    ensure!(
+        keccak256(&body) == meta.chunks_hash,
+        "chunks.bin is not the file the bundle was built with"
+    );
     let mut chunks = Vec::new();
     let mut addresses = std::collections::BTreeSet::new();
     let mut rest = &body[..];
@@ -206,7 +221,19 @@ pub fn read(dir: &Path) -> Result<Bundle> {
                 owner: fm.owner,
                 topic: fm.topic,
             };
+            let (manifest, _) = site_publish::feed_manifest(&f)?;
+            ensure!(
+                manifest == fm.manifest,
+                "release.json names the feed manifest {}, the feed's is {manifest}",
+                fm.manifest
+            );
             let w = bzz::wrapped(&f, fm.index, &wire).context("the bundle's feed update")?;
+            let parsed = soc::parse(&wire).context("the bundle's feed update")?;
+            ensure!(
+                parsed.payload.get(..8) == Some(&fm.timestamp.to_be_bytes()[..]),
+                "the feed update's timestamp is not release.json's {}",
+                fm.timestamp
+            );
             ensure!(
                 w.address == meta.site,
                 "the bundle's feed update names {}, not the site {}",
@@ -232,13 +259,13 @@ pub enum UpdateOutcome {
     AlreadyThere,
 }
 
-/// Uploads `bundle` to `bee` on `batch` (immutable): every chunk, then the feed update,
-/// unless the node holds it already. The node must hold the update before it (no gap: feeds
-/// are read as having none), and must not hold another update at its index.
-pub async fn upload(bee: &Bee, batch: B256, bundle: &Bundle) -> Result<UpdateOutcome> {
+/// What [`upload`] asks of the node before it sends anything: the batch usable and immutable,
+/// no other update at the update's index, and the update before it there (no gap: feeds are
+/// read as having none). Returns whether the node holds the update already. `site-upload
+/// --check` runs only this, so a release checks every node before it goes to any.
+pub async fn check(bee: &Bee, batch: B256, bundle: &Bundle) -> Result<bool> {
     let info = bee.immutable_batch(&batch, "the batch (--batch)").await?;
     ensure!(info.usable, "the batch {batch} is not usable");
-    // Before anything is uploaded: what the node holds at the update's index and before it.
     let feed = bundle.meta.feed.as_ref().zip(bundle.update.as_ref());
     let mut held = None;
     if let Some((fm, wire)) = feed {
@@ -264,6 +291,15 @@ pub async fn upload(bee: &Bee, batch: B256, bundle: &Bundle) -> Result<UpdateOut
             );
         }
     }
+    Ok(held.is_some())
+}
+
+/// Uploads `bundle` to `bee` on `batch` (immutable), after [`check`]: every chunk, then the
+/// feed update unless the node holds it already; with `pin`, pins the site and the feed
+/// manifest on the node.
+pub async fn upload(bee: &Bee, batch: B256, bundle: &Bundle, pin: bool) -> Result<UpdateOutcome> {
+    let held = check(bee, batch, bundle).await?;
+    let feed = bundle.meta.feed.as_ref().zip(bundle.update.as_ref());
     futures::stream::iter(bundle.chunks.iter().cloned())
         .map(|w| async move {
             let a = cac_address(u64::from_le_bytes(w[..8].try_into().unwrap()), &w[8..]);
@@ -277,10 +313,16 @@ pub async fn upload(bee: &Bee, batch: B256, bundle: &Bundle) -> Result<UpdateOut
         .buffer_unordered(CONCURRENCY)
         .try_collect::<()>()
         .await?;
+    if pin {
+        bee.pin(&bundle.meta.site).await?;
+        if let Some(fm) = &bundle.meta.feed {
+            bee.pin(&fm.manifest).await?;
+        }
+    }
     let Some((fm, wire)) = feed else {
         return Ok(UpdateOutcome::None);
     };
-    if held.is_some() {
+    if held {
         return Ok(UpdateOutcome::AlreadyThere);
     }
     let f = Feed {
@@ -358,6 +400,29 @@ mod tests {
         let m = u.len();
         u[m - 1] ^= 1;
         std::fs::write(path.join(UPDATE), &u).unwrap();
+        assert!(read(&path).is_err());
+    }
+
+    #[test]
+    fn an_unfinished_bundle_is_built_again_and_release_json_is_checked() {
+        let (_d, s) = site();
+        let out = crate::wasp::tests::tempdir();
+        let path = out.join("rel");
+        // A build that stopped before release.json: removed, and built again.
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join(CHUNKS), b"partial").unwrap();
+        let key = PrivateKeySigner::random();
+        write(&path, &s, Some((&key, "t", 0)), 7).unwrap();
+        read(&path).unwrap();
+        // release.json's timestamp and manifest must be the update's and the feed's.
+        let good = std::fs::read(path.join(META)).unwrap();
+        let mut m: Meta = serde_json::from_slice(&good).unwrap();
+        m.feed.as_mut().unwrap().timestamp = 8;
+        std::fs::write(path.join(META), serde_json::to_vec(&m).unwrap()).unwrap();
+        assert!(read(&path).is_err());
+        let mut m: Meta = serde_json::from_slice(&good).unwrap();
+        m.feed.as_mut().unwrap().manifest = s.reference;
+        std::fs::write(path.join(META), serde_json::to_vec(&m).unwrap()).unwrap();
         assert!(read(&path).is_err());
     }
 

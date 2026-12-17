@@ -521,6 +521,23 @@ impl Bee {
             .await
     }
 
+    /// Pins `reference` on this node (`POST /pins/{reference}`): Bee keeps the chunks it
+    /// reaches from it (a manifest's files included) in its local store. Retried once a second
+    /// for a few seconds, as a just uploaded chunk may still be on its way.
+    pub async fn pin(&self, reference: &B256) -> Result<()> {
+        let url = self.url(&format!("pins/{}", hex::encode(reference)))?;
+        let mut last = String::new();
+        for attempt in 0..self.retries {
+            backoff(attempt).await;
+            match self.http.post(url.clone()).send().await {
+                Ok(r) if r.status().is_success() => return Ok(()),
+                Ok(r) => last = format!("{} {}", r.status(), r.text().await.unwrap_or_default()),
+                Err(e) => last = format!("{:#}", anyhow::Error::from(e)),
+            }
+        }
+        anyhow::bail!("POST {url} failed: {last}")
+    }
+
     /// Upload a signed SOC; returns its address as reported by Bee.
     pub async fn upload_soc(&self, batch: &B256, owner: &Address, soc: &SignedSoc) -> Result<B256> {
         let path = format!(

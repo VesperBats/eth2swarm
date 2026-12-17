@@ -104,7 +104,7 @@ E2S_CONFIG=explorer/configs/mainnet.json E2S_VERSION="$version" \
 cd "$DIR/site"
 # The members are named: a top-level entry build.sh adds later fails here, never left out.
 [ "$(ls -A | grep -vx .e2s-explorer-build | sort | tr '\n' ' ')" = "index.html src v " ] ||
-  { echo "$DIR/site holds $(ls -A | tr '\n' ' '), not index.html src v: update the tar list" >&2; exit 1; }
+  { echo "$DIR/site holds $(ls -A | tr '\n' ' '), not index.html src v: update this list (what a release ships)" >&2; exit 1; }
 if [ "$dest" = wasp ]; then
   # A failed run is logged too, with what it printed (the site's reference, say): its chunks
   # or its feed update may be on the node already. Rerunning it is the resume.
@@ -139,10 +139,16 @@ run() { # <what> <command...>: its stdout in $out
 cli="$target/release/ethswarm"
 REL=$DIR/releases/$version-${commit:0:12}
 if [ ! -d "$REL" ]; then
-  # The index the log records last: the mainnet Bee must see at least it (an older log line
-  # has none, the bee-js releases before this procedure).
-  after=$(grep -o ' feed-index [0-9]*' "$DIR/webapp-releases.log" 2>/dev/null | tail -n 1 | awk '{print $2}' || true)
+  # The newest index already used: the log's last, and every earlier bundle's (built, maybe
+  # never uploaded). The mainnet Bee must see at least it, or the bundle would sign a second
+  # version of an index. Older log lines have none (the bee-js releases before this procedure).
   mkdir -p "$DIR/releases"
+  after=$( {
+    grep -o ' feed-index [0-9]*' "$DIR/webapp-releases.log" 2>/dev/null | awk '{print $2}' || true
+    for m in "$DIR"/releases/*/release.json; do
+      [ -e "$m" ] && python3 -c 'import json,sys; f=json.load(open(sys.argv[1]))["feed"]; print(f["index"]) if f else None' "$m"
+    done
+  } | sort -n | tail -n 1)
   # The key in the environment of the CLI only, never on a command line; a Wasp write token
   # never goes to the Bee.
   bundle() (
@@ -162,7 +168,11 @@ print(d)' "$REL/release.json" "$@"
 }
 ref=$(meta site); index=$(meta feed index); manifest=$(meta feed manifest)
 echo "bundle $REL: site $ref, feed update $index"
-run mainnet env -u ETH2SWARM_BEE_TOKEN "$cli" --bee "$BEE" site-upload "$REL" --batch "$B"
+# Both nodes take the bundle (no other update at its index, none missing before it) before it
+# goes to either: a release reaches both or neither.
+run check-mainnet env -u ETH2SWARM_BEE_TOKEN "$cli" --bee "$BEE" site-upload "$REL" --batch "$B" --check
+run check-wasp "$cli" --bee "$WASP" site-upload "$REL" --batch "$WB" --check
+run mainnet env -u ETH2SWARM_BEE_TOKEN "$cli" --bee "$BEE" site-upload "$REL" --batch "$B" --pin
 log "$ref mainnet feed-index $index manifest $manifest version $version commit $commit bee $BEE"
 run wasp "$cli" --bee "$WASP" site-upload "$REL" --batch "$WB"
 log "$ref wasp feed-index $index manifest $manifest version $version commit $commit bee $WASP"

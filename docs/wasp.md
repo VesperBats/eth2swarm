@@ -228,16 +228,21 @@ Bee and both serve the same reference at the same feed index with the same times
   [--feed-after <n>]` (key in `ETH2SWARM_KEY`) builds the site as `site-publish` does, the
   feed manifest, and one update signed now at the next index after the newest the Bee holds,
   into a new directory: `release.json`, `chunks.bin`, `feed-update.bin`. It uploads nothing.
-  `--feed-after` is the newest index the release log records: a Bee that sees less (it cannot
-  retrieve the newest update yet, and answers that as a missing one) is refused, since the
-  bundle would sign a second version of an index. A bundle is written to a temporary
-  directory and renamed, and never written over: the same release is not built twice.
+  `--feed-after` is the newest index already used (`publish-webapp.sh`: the release log's
+  last, and every earlier bundle's, uploaded or not): a Bee that sees less (it cannot retrieve
+  the newest update yet and answers that as a missing one, or an earlier bundle never reached
+  it) is refused, since the bundle would sign a second version of an index. The directory is
+  made with `create_dir` and `release.json` (with the hash of `chunks.bin`) is written last; a
+  directory without it is an unfinished build, removed and built again. A finished bundle is
+  never written over: the same release is not built twice.
 - `ethswarm --bee <node> site-upload <bundle> --batch <batch>` checks the bundle (every chunk
   hashes, the update is the owner's, at its index, naming the site), then asks the node at the
   update's index: the same update is not sent again, another one is refused, and so is a node
   that lacks the update before it (feeds are read as having no gaps; a bundle of that release,
   uploaded first, fills it). Then it sends every chunk and the update, and reads it back. A
-  rerun is the resume.
+  rerun is the resume. `--check` does the checks only: `publish-webapp.sh` checks the mainnet
+  Bee and Wasp before the bundle goes to either. `--pin` pins the site and the feed manifest
+  (on the mainnet Bee, as the tar upload's `swarm-pin` did; Wasp keeps everything anyway).
 
 A Wasp whose copy of the production feed lacks the mainnet Bee's newest update (a release
 published before this procedure and not copied) refuses the next bundle: that update can come

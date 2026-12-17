@@ -1806,12 +1806,16 @@ async fn a_release_bundle_goes_to_two_nodes_as_the_same_bytes() {
     let one = bundle("one", 0);
     for (node, batch) in [(&a, ba), (&b, bb)] {
         assert_eq!(
-            release_bundle::upload(node, batch, &one).await.unwrap(),
+            release_bundle::upload(node, batch, &one, false)
+                .await
+                .unwrap(),
             UpdateOutcome::Written
         );
         // A rerun is the resume: nothing new.
         assert_eq!(
-            release_bundle::upload(node, batch, &one).await.unwrap(),
+            release_bundle::upload(node, batch, &one, false)
+                .await
+                .unwrap(),
             UpdateOutcome::AlreadyThere
         );
     }
@@ -1840,7 +1844,8 @@ async fn a_release_bundle_goes_to_two_nodes_as_the_same_bytes() {
     // A node lacking update 1 refuses update 2 (a gap) before uploading anything.
     std::fs::write(site_dir.join("index.html"), b"<html>three</html>").unwrap();
     let three = bundle("three", 2);
-    assert!(release_bundle::upload(&b, bb, &three).await.is_err());
+    assert!(release_bundle::check(&b, bb, &three).await.is_err());
+    assert!(release_bundle::upload(&b, bb, &three, false).await.is_err());
     let (code, _, _) = bzz_get(&b, &format!("bzz/{}/", hex::encode(three.meta.site))).await;
     assert_eq!(code, 404);
     // Another update at an index the node holds is refused.
@@ -1849,11 +1854,15 @@ async fn a_release_bundle_goes_to_two_nodes_as_the_same_bytes() {
         release_bundle::write(&out.join("other"), &site, Some((&key, topic, 0)), 5).unwrap();
         release_bundle::read(&out.join("other")).unwrap()
     };
-    assert!(release_bundle::upload(&a, ba, &other).await.is_err());
+    assert!(release_bundle::upload(&a, ba, &other, false).await.is_err());
     // Release two on both, three after it.
     for (node, batch) in [(&a, ba), (&b, bb)] {
-        release_bundle::upload(node, batch, &two).await.unwrap();
-        release_bundle::upload(node, batch, &three).await.unwrap();
+        release_bundle::upload(node, batch, &two, false)
+            .await
+            .unwrap();
+        release_bundle::upload(node, batch, &three, false)
+            .await
+            .unwrap();
         let (code, h, body) = bzz_get(node, &path).await;
         assert_eq!((code, body.as_slice()), (200, &b"<html>three</html>"[..]));
         assert_eq!(h["swarm-feed-index"], "0000000000000002");

@@ -1195,7 +1195,8 @@ enum Command {
         /// Private key of the feed's owner; used only with --feed-topic.
         #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
         key: Option<PrivateKeySigner>,
-        /// The newest update index the release log records: --bee must see at least it.
+        /// The newest update index already used (the release log's, an earlier bundle's):
+        /// --bee must see at least it.
         #[arg(long, requires = "feed_topic")]
         feed_after: Option<u64>,
     },
@@ -1208,6 +1209,13 @@ enum Command {
         /// The postage batch (immutable) on --bee.
         #[arg(long)]
         batch: B256,
+        /// Only check what an upload asks of the node (the batch, no other update at the
+        /// index, no gap); send nothing.
+        #[arg(long)]
+        check: bool,
+        /// Pin the site and the feed manifest on the node (a Bee's local store keeps them).
+        #[arg(long, conflicts_with = "check")]
+        pin: bool,
     },
     /// Local web UI to inspect SOCs, blocks, epochs, raw references and the address index on
     /// Swarm nodes, and a node's wallet, chequebook and postage batches (read only).
@@ -2519,6 +2527,12 @@ async fn main() -> Result<()> {
                     "warning: a key (--key or ETH2SWARM_KEY) but no --feed-topic: no feed update is built"
                 );
             }
+            // Before the node is asked anything: a bundle is built once.
+            anyhow::ensure!(
+                !release_bundle::exists(&out)?,
+                "{} holds a bundle: a bundle is built once; upload it with site-upload",
+                out.display()
+            );
             let site = site_publish::build(&dir, &index_document, error_document.as_deref())?;
             let feed = match key.as_ref().zip(feed_topic.as_deref()) {
                 Some((key, topic)) => {
@@ -2544,9 +2558,27 @@ async fn main() -> Result<()> {
             }
             println!("bundle {}", out.display());
         }
-        Command::SiteUpload { bundle, batch } => {
+        Command::SiteUpload {
+            bundle,
+            batch,
+            check,
+            pin,
+        } => {
             let b = release_bundle::read(&bundle)?;
-            let r = release_bundle::upload(&bee, batch, &b).await?;
+            if check {
+                let held = release_bundle::check(&bee, batch, &b).await?;
+                println!(
+                    "site {}: the node takes the bundle{}",
+                    b.meta.site,
+                    if held {
+                        " (it holds its feed update already)"
+                    } else {
+                        ""
+                    }
+                );
+                return Ok(());
+            }
+            let r = release_bundle::upload(&bee, batch, &b, pin).await?;
             println!("site {}: uploaded {} chunks", b.meta.site, b.chunks.len());
             if let Some(f) = &b.meta.feed {
                 println!(

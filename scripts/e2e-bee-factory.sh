@@ -1083,9 +1083,12 @@ echo "$OUT" | grep -q " index 1 " || { echo "FAIL: the bundle is not update 1: $
 if ETH2SWARM_KEY=$SITE_KEY $BIN --bee "$UPLOAD_BEE" site-bundle "$SITE" --out "$BUNDLE" --feed-topic e2e-site >/dev/null 2>&1; then
   echo "FAIL: a bundle was built twice"; exit 1
 fi
-OUT=$($BIN --bee "$UPLOAD_BEE" site-upload "$BUNDLE" --batch "$PERM") || { echo "FAIL: site-upload"; echo "$OUT"; exit 1; }
+$BIN --bee "$UPLOAD_BEE" site-upload "$BUNDLE" --batch "$PERM" --check >/dev/null || { echo "FAIL: site-upload --check"; exit 1; }
+OUT=$($BIN --bee "$UPLOAD_BEE" site-upload "$BUNDLE" --batch "$PERM" --pin) || { echo "FAIL: site-upload"; echo "$OUT"; exit 1; }
 echo "$OUT" | grep -q "update 1 written" || { echo "FAIL: site-upload wrote no update 1: $OUT"; exit 1; }
 bzz_ok "$SITE_FEED/" "$SITE/index.html"
+SITE_REF=$(echo "$OUT" | awk '/^site / {print $2}' | tr -d ':' | sed 's/^0x//')
+curl -sf "$UPLOAD_BEE/pins/$SITE_REF" >/dev/null || { echo "FAIL: the bundle's site $SITE_REF is not pinned"; exit 1; }
 OUT=$($BIN --bee "$UPLOAD_BEE" site-upload "$BUNDLE" --batch "$PERM") || { echo "FAIL: site-upload again"; echo "$OUT"; exit 1; }
 echo "$OUT" | grep -q "update 1 already there" || { echo "FAIL: the rerun of site-upload: $OUT"; exit 1; }
 rm -rf "$(dirname "$BUNDLE")"
