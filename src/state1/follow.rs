@@ -250,13 +250,20 @@ impl<C: WorkCopy> Follower<C> {
     }
 
     /// Removes the sidecars no merge after `merged` reads: a newer half (its last block a
-    /// multiple of 2^(level+1)) or an older one whose merge 2^level blocks on is done. Left by
-    /// a stop between a merge's save and its clean-up, or by a build that wrote the top
-    /// slice's sidecar whatever came next (issue 177).
+    /// multiple of 2^(level+1)) or an older one whose merge 2^level blocks on is done, any at
+    /// or above MAX_LEVEL, and a half-written `.tmp` a stop left. Left by a stop between a
+    /// merge's save and its clean-up, or by a build that wrote the top slice's sidecar
+    /// whatever came next (issue 177). Only clean-up: it never fails the open.
     fn prune_sidecars(&self) -> Result<()> {
         let dir = self.dir.join("sidecars");
         for e in std::fs::read_dir(&dir).with_context(|| format!("listing {}", dir.display()))? {
-            let Ok(e) = e else { continue };
+            let e = match e {
+                Ok(e) => e,
+                Err(err) => {
+                    tracing::warn!("state1 follow: listing {}: {err}", dir.display());
+                    continue;
+                }
+            };
             let name = e.file_name();
             let Some(name) = name.to_str() else { continue };
             // A half-written sidecar a stop left: no writer runs at open.
