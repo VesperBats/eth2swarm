@@ -444,7 +444,7 @@ fn outcome(result: Result<Vec<u8>, EvmError>, needs: Needs, refused: bool) -> Re
     if blocked {
         ensure!(
             !needs.is_empty(),
-            "the call misses state it did not name: {}",
+            "the call misses state it did not name (or read another block's state): {}",
             result.err().map_or_else(String::new, |e| e.to_string())
         );
         ensure!(
