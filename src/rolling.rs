@@ -473,7 +473,7 @@ impl Rolling {
                     inner.chain_warned = Some(Instant::now());
                     warn!(
                         "rolling batches ({}): the node did not say its chain ({e:#}); asked \
-                         again in {} s, and before any purchase",
+                         again at a record after {} s, and before any purchase",
                         self.settings.label,
                         LOOK_EVERY.as_secs()
                     );
@@ -551,6 +551,12 @@ impl Rolling {
             }
         } else if let Some(why) = too_soon(&self.settings, &inner.ledger, now()) {
             (None, why, false)
+        } else if !inner.chain_checked
+            && inner.chain_warned.is_some_and(|t| t.elapsed() < LOOK_EVERY)
+        {
+            // Not asked again before LOOK_EVERY is over (`buy` would ask at once).
+            let why = "the node did not say its chain: no purchase starts until it does";
+            (None, why.to_string(), false)
         } else {
             match self.buy(inner).await {
                 Ok(()) => (None, "a purchase is under way".to_string(), true),
@@ -773,6 +779,12 @@ impl Rolling {
         if !inner.chain_checked {
             self.check_chain(funds.chain)?;
             inner.chain_checked = true;
+            if inner.chain_warned.take().is_some() {
+                info!(
+                    "rolling batches ({}): the node says its chain again; it fits",
+                    s.label
+                );
+            }
         }
         ensure!(
             funds.native >= MIN_GAS_WEI,
