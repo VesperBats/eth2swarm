@@ -20,7 +20,7 @@ import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectA
 import { age, count, eth, gwei, progressText, roleNames, short, size, TRACE, TX_ROLES, units, verdict, shownAsData } from './format.mjs';
 import { tokensOf, tokenAddress } from './tokens.mjs';
 import { explain as explainFor } from './explain.mjs';
-import { isNormalized } from './ens.mjs';
+import { isNormalized, ensOn, ensRefusal } from './ens.mjs';
 
 const app = {
   config: null,
@@ -1433,11 +1433,14 @@ function ensSection(address) {
     if (ok === false) {
       return void body.append(h('p', { class: 'warn' }, 'Its reverse record names ', h('code', {}, shownAsData(r.name, 100)), ', which is not a normalized ENS name (ENSIP-15): not shown as its name, as ENS\'s own apps do (', ...at, ').'));
     }
+    if (ok === null) {
+      return void body.append(h('p', { class: 'warn' }, 'Its reverse record names ', h('code', {}, shownAsData(r.name, 100)), ', which has characters this explorer cannot normalize (ENSIP-15) yet: it cannot tell whether that is a valid ENS name or one made to look like another, so it is not shown as its name (', ...at, ').'));
+    }
     body.append(h('p', {},
-      'Primary name: ', ok ? h('a', { href: href({ page: 'name', name: r.name }) }, h('strong', {}, r.name)) : h('strong', {}, shownAsData(r.name, 100)),
-      ', ', ...at, ', verified: its reverse record names it, and the name\'s address record is this address.'),
-    ok ? null : h('p', { class: 'warn' }, 'The name has characters this explorer cannot normalize (ENSIP-15), so it cannot tell whether it may look like another name.'));
+      'Primary name: ', h('a', { href: href({ page: 'name', name: r.name }) }, h('strong', {}, r.name)),
+      ', ', ...at, ', verified: its reverse record names it, and the name\'s address record is this address.'));
   });
+  if (!ensOn(app.config.chain).reverse) return null;
   if (!wholeStateInRelease()) {
     return h('section', { class: 'ens' }, h('h2', {}, 'ENS name'),
       h('p', { class: 'muted' }, 'ENS names need the whole state with contract storage and code, which this release does not publish yet.'));
@@ -1945,6 +1948,8 @@ const pages = {
   },
   async name(r) {
     const out = [h('h1', {}, 'ENS name'), h('p', {}, copyable(r.name, h('code', {}, r.name), r.name))];
+    const refused = ensRefusal(app.config.chain, r.name);
+    if (refused) return [...out, h('p', { class: 'muted' }, refused)];
     if (!app.config.owners.state1 || !wholeStateInRelease()) {
       return [...out, h('p', { class: 'muted' }, 'ENS names need the whole state with contract storage and code, which this release does not publish yet.')];
     }

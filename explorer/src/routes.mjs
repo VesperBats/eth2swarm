@@ -153,9 +153,9 @@ export function classifySearch(text) {
   if (h) return { page: 'tx', hash: h, hint: null };
   const a = address20(s);
   if (a) return { page: 'address', address: a, roles: 'tx', before: null };
-  // A name has a dot, and a top-level label that is not a number: "17.000.000" or "1.5"
-  // is a mistyped number, not a name.
-  if (s.includes('.') && !/^[0-9]+$/.test(s.slice(s.lastIndexOf('.') + 1))) {
+  // A name has a dot, and a top-level label that is not a number: "17.000.000", "1.5" or
+  // "17." is a mistyped number, not a name.
+  if (s.includes('.') && !/^[0-9]*$/.test(s.slice(s.lastIndexOf('.') + 1))) {
     const n = normalizeName(s);
     return n.error ? { error: n.error } : { page: 'name', name: n.name };
   }

@@ -50,3 +50,23 @@ export function isNormalized(name) {
   const r = normalizeName(name);
   return !r.error && r.name === name;
 }
+
+/**
+ * What the browser's EVM can look up on chain `chain`, as Myotis's name trees have it
+ * (`myotis_evm::ens::Namespace`): ENS on mainnet, Sepolia and Holesky, any name and
+ * primary names; Genome's `.gno` names on Gnosis Chain, with no primary names; nothing
+ * elsewhere. `{names, reverse}`: `names` true, a TLD the names must end in, or false.
+ */
+export function ensOn(chain) {
+  if ([1, 11155111, 17000].includes(chain)) return { names: true, reverse: true };
+  if (chain === 100) return { names: 'gno', reverse: false };
+  return { names: false, reverse: false };
+}
+
+/** Why `name` cannot be looked up on `chain` (`ensOn`), or null when it can. */
+export function ensRefusal(chain, name) {
+  const on = ensOn(chain);
+  if (!on.names) return 'This chain has no name service this explorer reads.';
+  if (on.names !== true && !name.endsWith(`.${on.names}`)) return `Only .${on.names} names are looked up on this chain.`;
+  return null;
+}

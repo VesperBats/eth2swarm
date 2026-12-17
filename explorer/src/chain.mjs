@@ -1025,9 +1025,15 @@ export class Chain {
   async ens(lookup) {
     if (typeof lookup?.name !== 'string' && typeof lookup?.address !== 'string') throw new TypeError('an ENS lookup is {name} or {address}');
     return this.#onWholeBase((state, bases) => this.#inWorld(state, bases, async (world, read, stop) => {
-      const budget = { left: ENS_READ_BUDGET, limit: ENS_READ_BUDGET, what: 'an ENS lookup' };
-      const r = lookup.name !== undefined ? await world.ensAddress(lookup.name, read.withBudget(budget)) : await world.ensName(lookup.address, read.withBudget(budget));
-      if (stop()) throw Object.assign(new Error('the read was stopped: its chain or reader changed'), { name: 'Stopped' });
+      const stopped = () => Object.assign(new Error('the read was stopped: its chain or reader changed'), { name: 'Stopped' });
+      const budgeted = read.withBudget({ left: ENS_READ_BUDGET, limit: ENS_READ_BUDGET, what: 'an ENS lookup' });
+      // A chain replaced or a reader swapped meanwhile stops the lookup at its next round.
+      const each = (needs) => {
+        if (stop()) throw stopped();
+        return budgeted(needs);
+      };
+      const r = typeof lookup.name === 'string' ? await world.ensAddress(lookup.name, each) : await world.ensName(lookup.address, each);
+      if (stop()) throw stopped();
       // An address in the form the page shows (EIP-55), as every other address it gets.
       return r.address ? { ...r, address: this.#addr(r.address) } : r;
     }));

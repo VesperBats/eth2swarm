@@ -99,6 +99,7 @@ test('the search box', () => {
   assert.match(classifySearch('0x12').error, /not a block number/);
   assert.match(classifySearch('17.000.000').error, /not a block number/);
   assert.match(classifySearch('1.5').error, /not a block number/);
+  assert.match(classifySearch('17.').error, /not a block number/);
   assert.match(classifySearch('99999999999999999999').error, /too large/);
   assert.deepEqual(classifySearch('0123'), { page: 'block', number: 123 });
   assert.deepEqual(classifySearch('000'), { page: 'block', number: 0 });
@@ -1052,4 +1053,19 @@ test('loading steps: elapsed time, reads and chunk tags', async () => {
   assert.equal(readsText(z, { reads: 33, net: 18, bytes: 4096 + 2048 }), '23 chunks, 2 KiB from Swarm, 9 from this browser');
   assert.equal(chunkTag('0x3fa9c1e2' + '0'.repeat(56)), '3fa9c1e20000…');
   assert.equal(chunkTag(null), '');
+});
+
+test('ENS on a chain: what Myotis\'s name trees look up', async () => {
+  const { ensOn, ensRefusal, isNormalized } = await import('../src/ens.mjs');
+  assert.deepEqual(ensOn(1), { names: true, reverse: true });
+  assert.deepEqual(ensOn(100), { names: 'gno', reverse: false });
+  assert.deepEqual(ensOn(10200), { names: false, reverse: false });
+  assert.equal(ensRefusal(1, 'vitalik.eth'), null);
+  assert.equal(ensRefusal(100, 'levvv.gno'), null);
+  assert.match(ensRefusal(100, 'vitalik.eth'), /\.gno/);
+  assert.match(ensRefusal(1337, 'vitalik.eth'), /no name service/);
+  assert.equal(isNormalized('vitalik.eth'), true);
+  assert.equal(isNormalized('Vitalik.eth'), false);
+  assert.equal(isNormalized('vitalik.eth '), false);
+  assert.equal(isNormalized('vİtalik.eth'), null);
 });
