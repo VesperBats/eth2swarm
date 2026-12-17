@@ -1426,7 +1426,9 @@ function ensSection(address) {
     if (r.status === 'offchain') {
       return void body.append(h('p', {}, ...offchainText(r, r.claim ? ['The reverse record names ', h('code', {}, shownAsData(r.claim, 100)), ', whose address'] : 'Its reverse record'), ' (', ...at, ')'));
     }
-    if (r.name === null) {
+    // Myotis's forward check takes a claim it cannot encode as no name; should one come
+    // back as invalid all the same, it is that, not a name to show.
+    if (r.status === 'invalid' || r.name === null) {
       return void body.append(h('p', {}, 'No primary name ', ...at, ', verified: no reverse record, or one whose name does not resolve back to this address.'));
     }
     const ok = isNormalized(r.name);
@@ -1962,7 +1964,7 @@ const pages = {
     const none = ensNoAnswer(a);
     if (none) return [...out, none];
     const at = ['As of block ', blockLink(a.block), ', the state1 base'];
-    if (a.status === 'invalid') return [...out, h('p', { class: 'warn' }, `ENS cannot look up this name: ${shownAsData(a.reason, 200)}.`)];
+    if (a.status === 'invalid') return [...out, h('p', { class: 'warn' }, `This explorer cannot look up this name: Myotis's resolver walk refuses it (${shownAsData(a.reason, 200)}).`)];
     if (a.status === 'offchain') return [...out, h('p', {}, ...offchainText(a, 'This name\'s address'), ' (as of block ', blockLink(a.block), ', the state1 base)')];
     if (a.address === null) {
       return [...out, h('p', {}, ...at, ', verified: no address record for this name (no resolver, or no address set). Not the current record.')];

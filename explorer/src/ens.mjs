@@ -31,7 +31,7 @@ export function normalizeName(input) {
     if (l === '') return { error: `an empty label: ${name}` };
     if (!LABEL.test(l)) {
       const bad = [...l].find((c) => !/[a-z0-9_-]/.test(c));
-      return { error: bad ? `"${bad}" is not in an ENS name (${name})` : `an underscore only at the start of a label (${name})` };
+      return { error: bad ? `"${bad}": this explorer looks up only names of a–z, 0–9, hyphens and leading underscores (${name})` : `an underscore only at the start of a label (${name})` };
     }
     // ENSIP-15's label extension: "--" at the third and fourth characters is refused.
     if (l.length >= 4 && l[2] === '-' && l[3] === '-') return { error: `a label with "--" at its third and fourth characters (${l}) is not a valid ENS name` };

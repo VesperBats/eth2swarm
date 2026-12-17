@@ -49,7 +49,8 @@ pub enum EnsOutcome {
         lookup: Option<Box<OffchainLookup>>,
         claim: Option<String>,
     },
-    /// A name ENS cannot hash (an empty label, a label longer than 63 bytes).
+    /// A name Myotis's walk refuses: one it cannot DNS-encode (an empty label, a label
+    /// longer than 63 bytes). A limit of the walk, not of ENS, which hashes any label.
     Invalid(String),
     /// A call of the walk needs this state first: hand it in and run the lookup again.
     Needs(Needs),

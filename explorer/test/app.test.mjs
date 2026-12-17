@@ -93,7 +93,7 @@ test('the search box', () => {
   assert.match(classifySearch('vitalik..eth').error, /empty label/);
   assert.match(classifySearch('a_b.eth').error, /underscore/);
   assert.match(classifySearch('ab--c.eth').error, /--/);
-  assert.match(classifySearch('a b.eth').error, /" " is not in an ENS name/);
+  assert.match(classifySearch('a b.eth').error, /" ": this explorer looks up only names of a–z/);
   assert.match(classifySearch('💩.eth').error, /ENSIP-15/);
   assert.match(classifySearch('x'.repeat(300) + '.eth').error, /at most 255/);
   assert.match(classifySearch('0x12').error, /not a block number/);

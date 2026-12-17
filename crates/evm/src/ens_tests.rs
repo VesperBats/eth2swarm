@@ -190,6 +190,14 @@ fn answers_known_off_chain() {
         &json!({ "status": "done", "name": "vitalik.eth" })
     );
     assert_eq!(
+        out(Lookup::Address("nick.eth".into())),
+        &json!({ "status": "done", "address": "0xb8c2c29ee19d8307cb7255e1cd9cbde883a267d5" })
+    );
+    assert_eq!(
+        out(Lookup::Name(a("b8c2c29ee19d8307cb7255e1cd9cbde883a267d5"))),
+        &json!({ "status": "done", "name": "nick.eth" })
+    );
+    assert_eq!(
         out(Lookup::Address("e2s-no-such-name-4f1c9.eth".into())),
         &json!({ "status": "done", "address": null })
     );
