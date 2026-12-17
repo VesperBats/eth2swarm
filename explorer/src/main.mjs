@@ -38,7 +38,8 @@ const app = {
   anchorGen: 0, // bumped by every anchor change, when it starts
   keeping: null, // a waiting "Use and keep": the generations of its own anchor changes
   notice: null, // a line about the anchor shown above every page (a kept one dropped or not kept)
-  dismissed: new Set(), // `node=` / `anchor=` values the user declined this session
+  dismissed: new Set(), // `node=` / `anchor=` / `anchor-error=` values the user declined this session
+  resync: false, // the next render syncs anew (a new anchor or node): it shows its steps
   persistent: false,
   shown: null, // shownKey of the light client's answer on the home page
   drawn: null, // the route the view shows (a redraw of it keeps it up while it reads)
@@ -284,8 +285,6 @@ async function useNode() {
   const { name } = await call('setNode', { node: c.kind === 'freedom' ? { ...c, connected } : c });
   if (seq !== app.nodeSeq) return false;
   app.node = { ...c, name };
-  // The next render reads through another node: it shows its steps, whatever page was drawn.
-  app.drawn = null;
   // A spent Freedom window is no longer this page's concern on another node.
   app.budgetLeft = 0;
   app.usage = null;
@@ -302,21 +301,24 @@ async function chooseExplicit(url) {
   }
   app.chosen = url;
   await useNode();
+  app.resync = true;
   render();
 }
 
-// A button that starts a sync (a node or an anchor from a link): disabled until its action
-// has ended, so that a second click does not start the sync again (issue 177).
-function once(fn) {
+// A button that starts a sync (a node or an anchor): disabled once clicked, so that a
+// second click does not start the sync again (issue 177); the render it starts replaces it.
+// Enabled again only when its action failed.
+function once(fn, where) {
   return guarded(async (ev) => {
     const b = ev?.currentTarget;
     if (b) b.disabled = true;
     try {
       await fn(ev);
-    } finally {
+    } catch (e) {
       if (b) b.disabled = false;
+      throw e;
     }
-  });
+  }, where);
 }
 
 // An action from a button or form: a failure is shown in `where` (or the view), never lost.
@@ -455,8 +457,7 @@ function linkPrompts(route) {
   if (route.anchorError && !app.dismissed.has(`anchor-error=${route.anchorError}`)) {
     out.push(h('div', { class: 'prompt' }, `${route.anchorError} `,
       h('button', { onclick: () => { app.dismissed.add(`anchor-error=${route.anchorError}`); render(); } }, 'Ignore')));
-  }
-  else if (route.anchor && !app.dismissed.has(`anchor=${route.anchor.period}:${route.anchor.root}`) && !same(route.anchor)) {
+  } else if (route.anchor && !app.dismissed.has(`anchor=${route.anchor.period}:${route.anchor.root}`) && !same(route.anchor)) {
     const a = route.anchor;
     out.push(
       h('div', { class: 'prompt' },
@@ -509,7 +510,7 @@ async function setAnchor(a, from) {
   app.anchorFrom = a ? from : null;
   app.shown = null;
   // The next render syncs anew: it shows its steps, whatever page was drawn (issue 177).
-  app.drawn = null;
+  app.resync = true;
   return gen;
 }
 
@@ -1824,7 +1825,7 @@ const pages = {
         : h('p', {}, h('button', { onclick: () => choose(LOCAL_NODE) }, `Use my local node (${LOCAL_NODE})`),
           ' Your browser may ask whether this page may reach your local network. The node needs ',
           h('code', {}, `--cors-allowed-origins=${location.origin}`), '.'),
-      app.chosen ? h('p', {}, h('button', { onclick: guarded(async () => { app.chosen = null; await useNode(); render(); }, msg) }, 'Back to the default node')) : null,
+      app.chosen ? h('p', {}, h('button', { onclick: once(async () => { app.chosen = null; await useNode(); app.resync = true; render(); }, msg) }, 'Back to the default node')) : null,
       msg,
       h('p', {}, 'A choice made here holds for this session.'),
       ...anchorSettings(),
@@ -2017,7 +2018,11 @@ async function render() {
       // A page that reads (the light client first) may take a while: after a moment the
       // link prompts and its loading steps are shown, unless this redraws the same page.
       // The start's steps are on the page already and carry on.
-      loader ??= app.drawn === location.hash ? null : newSteps();
+      // A render after a new anchor or node shows them too (issue 177): a flag, not `drawn`,
+      // which a render that was still reading may set again meanwhile.
+      const resync = app.resync;
+      app.resync = false;
+      loader ??= !resync && app.drawn === location.hash ? null : newSteps();
       const show = () => {
         if (seq !== renderSeq || !loader) return;
         // The start's steps are up already: the link prompts go above them.
