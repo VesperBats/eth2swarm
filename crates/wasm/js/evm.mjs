@@ -171,7 +171,8 @@ export class World {
    * `{status: 'done', address}` (`0x` hex, or null: no record), `{status: 'offchain',
    * lookup, claim}` (the resolver answers through a CCIP-Read gateway, EIP-3668: `lookup`
    * is what its `OffchainLookup` names, `{sender, urls, callData, callback, extraData}`, or
-   * null; nothing is fetched), or `{status: 'invalid', reason}` (a name Myotis's walk cannot DNS-encode: an empty label, a label over 63 bytes).
+   * null; nothing is fetched), or `{status: 'invalid', reason}` (a name Myotis's walk
+   * cannot DNS-encode: an empty label, a label over 63 bytes).
    * Throws as `call()`, and `EvmError` for a chain the module knows no name tree on.
    */
   async ensAddress(name, read, { rounds = 64 } = {}) {

@@ -1426,9 +1426,13 @@ function ensSection(address) {
     if (r.status === 'offchain') {
       return void body.append(h('p', {}, ...offchainText(r, r.claim ? ['The reverse record names ', h('code', {}, shownAsData(r.claim, 100)), ', whose address'] : 'Its reverse record'), ' (', ...at, ')'));
     }
-    // Myotis's forward check takes a claim it cannot encode as no name; should one come
-    // back as invalid all the same, it is that, not a name to show.
-    if (r.status === 'invalid' || r.name === null) {
+    // Myotis's `verify_reverse_claim` (myotis-evm/src/ens/mod.rs at the pinned commit) takes
+    // a claim it cannot encode as no name, so the module gives no `invalid` here today; one
+    // after a Myotis bump is said as what it is, unchecked.
+    if (r.status === 'invalid') {
+      return void body.append(h('p', { class: 'warn' }, `Its reverse record names something Myotis's resolver walk refuses (${shownAsData(r.reason, 200)}): not shown as a name (`, ...at, ').'));
+    }
+    if (r.name === null) {
       return void body.append(h('p', {}, 'No primary name ', ...at, ', verified: no reverse record, or one whose name does not resolve back to this address.'));
     }
     const ok = isNormalized(r.name);
