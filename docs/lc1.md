@@ -206,13 +206,50 @@ failed` (bee-factory, 2026-12-04); the guard takes that as a miss, so a record B
 reach does not stop the run. A key that stopped more than two periods ago, short of the
 anchor, is not found. An export run is
 not checked. Before Capella the light-client header has no
-execution part and Myotis's verifier (`LcFork::PreGloas` starts at Capella) does not read
-it, so the earliest useful period is Capella's (mainnet 758): about 1,170 periods, some
-10,500 chunks. Lodestar served every period since Altair (period 290) on 2026-12-03
-(*measured*), so the plan's "since Altair" is possible but buys nothing a reader can use.
-The anchor's own bootstrap is not published (`bootstrap:<p>` is the one of
+execution part, and Myotis's verifier (pinned at `8a28636c`) reads the execution payload
+header in its Deneb shape only (17 fields; Capella's has 15): a Capella bootstrap or update
+fails its execution branch (measured 2026-12-17 on periods 758 and 900). So the earliest
+period the verifier, and so the reader, can use is Deneb's (mainnet 1,053, epoch 269,568);
+Capella's 758 to 1,052 need Myotis to read Capella's header first. From 1,053, about 880
+periods, some 7,900 chunks. Lodestar served every period since Altair (period 290) on
+2026-12-03 (*measured*), so the plan's "since Altair" is possible but buys nothing a reader
+can use. The anchor's own bootstrap is not published (`bootstrap:<p>` is the one of
 `summaries:<p>`'s block). Finality, summaries and bootstrap records are not backfilled: each new one supersedes the
 last.
+
+**Backfill before the anchor** (`ethswarm lc1-backfill`). A publisher started from a later
+anchor writes nothing before it; its earlier periods are added afterwards, `update:<p>` only,
+under the same key, by a separate command that writes no other kind of record and nothing
+from the publisher's anchor period on (that update is the publisher's, already written):
+
+1. **Stage.** Updates go into a staging directory, `updates/<p>.ssz`, beside
+   `bootstrap/<root>.ssz` for the two blocks below; `--beacon` fetches what is missing, 16
+   periods per request, a second apart, and never fetches a file again.
+2. **Verify, all before writing.** A store starts from the bootstrap of `--anchor
+   <p>:<root>`, an epoch-boundary block whose root the operator trusts, and applies the
+   update of every period up to the one before `--trust <p>:<root>`, the publisher's own
+   trusted block (its writer's anchor). The committee it reaches must be the one in that
+   block's bootstrap. A missing or refused update, or another committee, writes nothing.
+3. **Write.** Each record is looked up under the key first: byte-identical, it is skipped;
+   another payload stops the run before anything is written (records are write-once). Then
+   the batch's buckets must hold the new chunks (`--max-fill`). The file goes first, the SOC
+   last, so a run stopped halfway is simply run again. Without `--upload` it is a dry run that
+   reports what it would write.
+
+What this proves, and what it does not. Sync-committee signatures carry trust forward only:
+the committee chain reaching the publisher's trusted committee shows the updates are one
+consistent chain, but a source could have made up a whole chain of committees whose last
+update names the real one. The past is as trusted as `--anchor`'s root. That root is proven
+against the publisher's own `summaries:<p>` record: its `block_summary_root` for the anchor's
+period is the hash tree root of that period's `block_roots`, which the beacon state of the
+next period's first slot holds (an era file has it). The root at the anchor's slot in that
+vector must be `--anchor`'s. Then every committee after it is the canonical one under the
+same two-thirds-honest assumption the reader already makes. Mainnet, 2026-12-17: the anchor
+`1053:0xa471c762…62fe` was proven so against `summaries:1930`, with the state of era file
+`mainnet-01054-b0075cb6.era`, and periods 1,053 to 1,928 verified up to the writer's anchor
+`1929:0x5bd86b4d…69a9`; nothing is uploaded yet. The command does not do the era check
+itself: it is done once per anchor, by hand. A reader uses these records only from an older
+anchor of its own; the app's anchor (period 1,930) is unchanged.
 
 **Volume.** Mainnet: 225 finality records a day (one chunk each), one summaries and one
 bootstrap record and one period update per period (21 + 9 + 9, about 40 chunks every 27

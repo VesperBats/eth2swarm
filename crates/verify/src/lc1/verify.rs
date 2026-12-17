@@ -550,6 +550,37 @@ impl Verifier {
         Ok(b.header.beacon.slot)
     }
 
+    /// Checks that the bootstrap of the trusted block `root` holds the committee this store
+    /// reached for the bootstrap's period: its current one, or the next one it learned from
+    /// the update of the period before (`lc1-backfill`, docs/lc1.md, *Backfill before the
+    /// anchor*). A chain of updates that ends in another committee, or that does not reach
+    /// the period, is refused. Returns the period. The store is not changed.
+    pub fn check_committee(&self, root: &B256, ssz: &[u8]) -> Result<u64> {
+        let b = decode_bootstrap(&self.schedule, ssz)?;
+        check_bootstrap(&self.processor, &b, root)?;
+        let period = self.spec.period_of(b.header.beacon.slot);
+        let store = &self.processor.store;
+        let derived = if period == self.period() {
+            store.current_sync_committee()
+        } else if period == self.period() + 1 {
+            store.next_sync_committee()
+        } else {
+            None
+        };
+        let derived = derived.with_context(|| {
+            format!(
+                "the store (period {}) does not know the committee of period {period}",
+                self.period()
+            )
+        })?;
+        ensure!(
+            *derived == b.current_sync_committee,
+            "the committee of period {period} the updates lead to is not the one of the \
+             trusted block {root}"
+        );
+        Ok(period)
+    }
+
     /// A bootstrap record of `period` without a summaries record (docs/lc1-postage.md):
     /// the bootstrap is consistent (its committee branch reaches its own header's state
     /// root) and its header is in `period`. Its block is not proven by the store: it is an
@@ -737,6 +768,33 @@ mod tests {
         assert_eq!(mainnet().period_of(attested), 1927);
         assert_eq!(v.period(), 1927);
         assert!(v.finalized_slot() >= finalized);
+    }
+
+    /// The committee check of `lc1-backfill`: after the updates of 1,925 and 1,926 the store
+    /// knows committee 1,927, which the bootstrap of block 0x5e82a5a6… (period 1,927)
+    /// carries; a period the store has left, or not reached, is refused.
+    #[test]
+    fn checks_a_trusted_committee_the_updates_reach() {
+        let root_1927: B256 = "0x5e82a5a6d5933f32454a3caff6cffa33f60f39c7178d058bda2d61d0cfb43ef2"
+            .parse()
+            .unwrap();
+        let bs_1927 = testdata("bootstrap-mainnet-0x5e82a5a6.ssz");
+        let bs_1925 = testdata("bootstrap-mainnet-0x3a714899.ssz");
+        let root_1925: B256 = ROOT_1925.parse().unwrap();
+        let mut v = start();
+        // Not reached yet: the store is at 1,925 and does not know 1,926's committee.
+        assert!(v.check_committee(&root_1927, &bs_1927).is_err());
+        assert_eq!(v.check_committee(&root_1925, &bs_1925).unwrap(), 1925);
+        let updates = split_updates(&testdata("updates-mainnet-1925-1926.bin")).unwrap();
+        v.apply_update(1925, &updates[0]).unwrap();
+        v.apply_update(1926, &updates[1]).unwrap();
+        let saved = v.save();
+        assert_eq!(v.check_committee(&root_1927, &bs_1927).unwrap(), 1927);
+        assert_eq!(v.save(), saved, "the check changes nothing");
+        // Left behind: the store is at 1,926.
+        assert!(v.check_committee(&root_1925, &bs_1925).is_err());
+        // Another root than the bootstrap's.
+        assert!(v.check_committee(&root_1925, &bs_1927).is_err());
     }
 
     #[test]

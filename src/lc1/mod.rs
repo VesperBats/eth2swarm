@@ -1,6 +1,7 @@
 //! lc1: light-client records on Swarm ([docs/lc1.md](../../docs/lc1.md)), explorer
 //! milestone M6.
 
+pub mod backfill;
 pub mod dataset;
 pub mod json_ssz;
 pub mod list;

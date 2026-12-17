@@ -898,6 +898,59 @@ enum Command {
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         postage_interval: Option<u64>,
     },
+    /// Write lc1 period updates before a publisher's anchor (docs/lc1.md, *Backfill before
+    /// the anchor*): verified as one chain from the trusted --anchor block to the committee
+    /// of the publisher's trusted --trust block, from a staging directory (filled from
+    /// --beacon). A dry run unless --upload; a record already there is skipped when it is
+    /// identical and stops the run when it is not. Nothing at or after --trust's period is
+    /// written.
+    Lc1Backfill {
+        /// Private key of the SOC owner (the publisher's key). Required with --upload; a dry
+        /// run takes --owner instead.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
+        key: Option<PrivateKeySigner>,
+        /// Address of the SOC owner, for a dry run without the key.
+        #[arg(long, env = "ETH2SWARM_OWNER")]
+        owner: Option<Address>,
+        /// Execution chain ID of the records' identifiers (1: mainnet, 100: Gnosis Chain).
+        #[arg(long, default_value_t = 1)]
+        chain_id: u64,
+        /// The staging directory: updates/<period>.ssz and bootstrap/<root>.ssz.
+        #[arg(long)]
+        stage: std::path::PathBuf,
+        /// A beacon node to fetch what the staging directory lacks from (16 periods per
+        /// request, a second apart). Not trusted: everything is verified.
+        #[arg(long)]
+        beacon: Option<Url>,
+        /// The block the chain is verified from, `<period>:<block root>`: an epoch-boundary
+        /// block whose root is trusted (proven, for example, against the publisher's
+        /// summaries record).
+        #[arg(long, value_parser = parse_lc1_anchor)]
+        anchor: (u64, B256),
+        /// The publisher's trusted block, `<period>:<block root>` (its writer's anchor): the
+        /// chain must reach its committee, and nothing from its period on is written.
+        #[arg(long, value_parser = parse_lc1_anchor)]
+        trust: (u64, B256),
+        /// First period written (default: the anchor's).
+        #[arg(long)]
+        from: Option<u64>,
+        /// Last period written (default: the one before --trust's).
+        #[arg(long)]
+        to: Option<u64>,
+        /// Only fetch and verify; do not ask the Bee node.
+        #[arg(long, conflicts_with = "upload")]
+        verify_only: bool,
+        /// Write the records. Without it, a dry run: nothing is stamped or written.
+        #[arg(long)]
+        upload: bool,
+        /// The permanent batch the records go to. Required with --upload unless the node is
+        /// bee-factory; with a dry run, checks that its buckets hold the new chunks.
+        #[arg(long)]
+        batch: Option<B256>,
+        /// Refuse once a bucket of the batch would be this full (a share, 0 to 1).
+        #[arg(long, default_value_t = 0.9, value_parser = share)]
+        max_fill: f64,
+    },
     /// Read a published explorer window back the way a client does and verify it: lc1 from
     /// the anchor, blocks1's end and every --every-th block (header, body, receipts), and
     /// transactions of those blocks looked up in tx1 by hash (addr1: `addr-verify`).
@@ -2029,6 +2082,119 @@ async fn main() -> Result<()> {
                 "lc1 of {owner} on chain {} verified: {} period updates, finalized slot {} \
                  (block {}), {closed}",
                 spec.chain_id, walk.updates, walk.finalized_slot, walk.finalized_root,
+            );
+        }
+        Command::Lc1Backfill {
+            key,
+            owner,
+            chain_id,
+            stage,
+            beacon,
+            anchor,
+            trust,
+            from,
+            to,
+            verify_only,
+            upload,
+            batch,
+            max_fill,
+        } => {
+            let spec = lc1::source::ChainSpec::known(chain_id)
+                .with_context(|| format!("no lc1 parameters for chain {chain_id}"))?;
+            let owner = match (&key, owner) {
+                (Some(k), Some(o)) => {
+                    ensure!(
+                        k.address() == o,
+                        "--owner {o} is not the key's address {}",
+                        k.address()
+                    );
+                    o
+                }
+                (Some(k), None) => k.address(),
+                (None, Some(o)) => o,
+                (None, None) => {
+                    anyhow::bail!("name the SOC owner: --key, or --owner for a dry run")
+                }
+            };
+            let plan = lc1::backfill::Plan::new(anchor, trust, from, to)?;
+            let stage = lc1::backfill::Stage::new(&stage);
+            if let Some(beacon) = &beacon {
+                let api = lc1::source::BeaconApi::new(beacon.as_str())?;
+                let node = api.chain_spec().await?;
+                ensure!(
+                    node.chain_id == chain_id,
+                    "the beacon node is of chain {}, not {chain_id}",
+                    node.chain_id
+                );
+                let n = stage.fill(&api, &plan).await?;
+                println!("fetched {n} files");
+            }
+            let records = lc1::backfill::verify(&spec, &stage, &plan)?;
+            println!(
+                "verified: periods {} to {} from the anchor {} reach the committee of the \
+                 trusted block {} (period {}); {} records for periods {} to {}",
+                plan.anchor.0,
+                plan.trust.0 - 1,
+                plan.anchor.1,
+                plan.trust.1,
+                plan.trust.0,
+                records.len(),
+                plan.from,
+                plan.to
+            );
+            if verify_only {
+                return Ok(());
+            }
+            let target_batch;
+            let sink;
+            let target = if upload {
+                let key = key.context("--upload needs --key")?;
+                let permanent = match batch {
+                    Some(b) => b,
+                    None => {
+                        bee.default_batch("lc1-backfill --upload needs --batch")
+                            .await?
+                    }
+                };
+                let stamps = addr::stamps::Stamps::open(
+                    bee.clone(),
+                    permanent,
+                    vec![],
+                    0,
+                    addr::stamps::SLOT_SECS,
+                )
+                .await?;
+                sink = sink::Sink::bee_with_fill_limit(
+                    bee.clone(),
+                    std::sync::Arc::new(stamps),
+                    key,
+                    4,
+                    max_fill,
+                );
+                target_batch = permanent;
+                lc1::backfill::Target::Upload {
+                    sink: &sink,
+                    batch: target_batch,
+                }
+            } else {
+                lc1::backfill::Target::DryRun { batch }
+            };
+            let s = lc1::backfill::write(&bee, &owner, &records, target, max_fill).await?;
+            let fill = match s.fullest_bucket {
+                Some((n, cap)) => format!(", fullest bucket afterwards {n} of {cap}"),
+                None => String::new(),
+            };
+            println!(
+                "{} records: {} already there (identical), {} to write in {} chunks{fill}; {}",
+                s.records,
+                s.present,
+                s.records - s.present,
+                s.chunks_to_write,
+                if upload {
+                    format!("{} written", s.written)
+                } else {
+                    "dry run, nothing written (--upload writes)".to_string()
+                }
             );
         }
         Command::ExplorerCheck {
