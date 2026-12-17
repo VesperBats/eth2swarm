@@ -40,7 +40,7 @@ const app = {
   notice: null, // a line about the anchor shown above every page (a kept one dropped or not kept)
   dismissed: new Set(), // `node=` / `anchor=` / `anchor-error=` values the user declined this session
   resync: 0, // > 0: a new anchor or node since the last render drew with it; it shows its steps
-  resyncGen: 0,
+  resyncGen: 0, // counts the user's changes of anchor or node; `resync` is the newest not yet drawn
   persistent: false,
   shown: null, // shownKey of the light client's answer on the home page
   drawn: null, // the route the view shows (a redraw of it keeps it up while it reads)
@@ -286,8 +286,6 @@ async function useNode() {
   const { name } = await call('setNode', { node: c.kind === 'freedom' ? { ...c, connected } : c });
   if (seq !== app.nodeSeq) return false;
   app.node = { ...c, name };
-  // The next render reads through another node: it shows its steps (issue 177).
-  app.resync = ++app.resyncGen;
   // A spent Freedom window is no longer this page's concern on another node.
   app.budgetLeft = 0;
   app.usage = null;
@@ -304,6 +302,7 @@ async function chooseExplicit(url) {
   }
   app.chosen = url;
   await useNode();
+  app.resync = ++app.resyncGen;
   render();
 }
 
@@ -511,8 +510,10 @@ async function setAnchor(a, from) {
   app.anchor = from === 'fallback' ? null : a;
   app.anchorFrom = a ? from : null;
   app.shown = null;
-  // The next render syncs anew: it shows its steps, whatever page was drawn (issue 177).
-  app.resync = ++app.resyncGen;
+  // A change the user made: the next render syncs anew, and shows its steps whatever page
+  // was drawn (issue 177). The start's own changes (a kept checkpoint, its fallback) have
+  // the start's steps.
+  if (from === 'link' || from === 'settings' || a === null) app.resync = ++app.resyncGen;
   return gen;
 }
 
@@ -1827,7 +1828,7 @@ const pages = {
         : h('p', {}, h('button', { onclick: () => choose(LOCAL_NODE) }, `Use my local node (${LOCAL_NODE})`),
           ' Your browser may ask whether this page may reach your local network. The node needs ',
           h('code', {}, `--cors-allowed-origins=${location.origin}`), '.'),
-      app.chosen ? h('p', {}, h('button', { onclick: once(async () => { app.chosen = null; await useNode(); render(); }, msg) }, 'Back to the default node')) : null,
+      app.chosen ? h('p', {}, h('button', { onclick: once(async () => { app.chosen = null; await useNode(); app.resync = ++app.resyncGen; render(); }, msg) }, 'Back to the default node')) : null,
       msg,
       h('p', {}, 'A choice made here holds for this session.'),
       ...anchorSettings(),
@@ -2021,9 +2022,10 @@ async function render() {
       // A page that reads (the light client first) may take a while: after a moment the
       // link prompts and its loading steps are shown, unless this redraws the same page.
       // The start's steps are on the page already and carry on.
-      // A render after a new anchor or node shows them too (issue 177): a generation, not
-      // `drawn`, which a render that was still reading may set again meanwhile. Cleared when
-      // this render draws, unless a newer change came after it read it.
+      // A render after the user's new anchor or node shows them too (issue 177): a generation,
+      // not `drawn`, which a render that was still reading may set again meanwhile. Only a
+      // reading page uses it, and clears it when it draws, unless a newer change came after
+      // it read it.
       resyncSeen = app.resync;
       loader ??= !resyncSeen && app.drawn === location.hash ? null : newSteps();
       const show = () => {
