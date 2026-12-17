@@ -247,7 +247,7 @@ pub async fn plan(bee: &Bee, dir: &Path, opts: &PlanOptions) -> Result<()> {
         group(all.fullest()),
         all.mean(),
         if seen.full() {
-            " Past 16.7 million distinct chunks one listed again is counted again: these \
+            " Past 16.8 million distinct chunks one listed again is counted again: these \
              counts are an upper bound."
         } else {
             ""

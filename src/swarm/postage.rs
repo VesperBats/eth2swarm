@@ -30,9 +30,10 @@ pub fn bucket(address: &B256) -> usize {
 /// of `stamps plan`): Bee stamps a chunk it stamped before with the same batch into the same
 /// slot, so a chunk listed again takes no new one there (blocks1's period proofs list their
 /// all-zero chunk once per slot before the window, `docs/bee-factory-week.md`). Issue 177.
-/// Exact because a record written again is an identical copy (SOCs are write-once,
-/// `.claude/agent/long-jobs.md`): a SOC address signed again with other content would take
-/// another slot.
+/// Exact as long as a record written again is an identical copy, which the datasets' rule
+/// that a job never writes a second, different version of anything ensures
+/// (`.claude/agent/long-jobs.md`); how Bee would stamp a SOC signed again with other
+/// content is not relied on.
 ///
 /// It keeps the first 128 bits of an address (two addresses that share them count once:
 /// that takes a deliberate search of 2^64), about 20 to 40 bytes each, for at most
