@@ -156,6 +156,10 @@ do_export() {
   [ -e "$DIR/state/follow.json" ] || first=(--from "$FROM" --lc1-anchor "$ANCHOR")
   if [ ${#first[@]} -gt 0 ]; then log "export ${DATASETS[*]} from $FROM to ${TO:-live} into $DIR/export"
   else log "export ${DATASETS[*]}: resuming from $DIR/state to ${TO:-live}"; fi
+  # Outlive the stop's SIGTERM: bash runs this trap only once the pipeline has ended, and
+  # systemd sends no second SIGTERM (its final-sigterm) while its main process lives. A
+  # caught signal is reset in the children, so the follower takes its own.
+  trap : TERM
   ETH2SWARM_KEY=$(key) "$ETHSWARM" --rpc "$RPC" follow \
     --state "$DIR/state" --out "$DIR/export" --traces \
     --datasets "$(IFS=,; echo "${DATASETS[*]}")" "${first[@]}" "${to[@]}" "${end[@]}" \
