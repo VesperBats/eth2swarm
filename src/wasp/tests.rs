@@ -323,6 +323,48 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
         other
     );
     assert!(bee.get_chunk(&address).await.is_err());
+    // Diluted to depth 18 (Bee's `PATCH /stamps/dilute`): four chunks per bucket, the counts
+    // kept, the TTL halved; the chunk refused above now fits.
+    let ttl = bee.batch(&id).await.unwrap().unwrap().ttl;
+    let (code, v) = raw(
+        &bee,
+        reqwest::Method::PATCH,
+        &format!("stamps/dilute/{id:x}/18"),
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 202, "{v}");
+    assert_eq!(v["batchID"], format!("{id:x}").trim_start_matches("0x"));
+    let info = bee.batch(&id).await.unwrap().unwrap();
+    assert_eq!((info.depth, info.utilization), (18, 2));
+    assert!(
+        (ttl / 2 - 2..=ttl / 2 + 1).contains(&info.ttl),
+        "{ttl} -> {}",
+        info.ttl
+    );
+    bee.upload_chunk(&id, wire.clone()).await.unwrap();
+    assert_eq!(bee.batch(&id).await.unwrap().unwrap().utilization, 3);
+    // Not deeper, or an unknown batch: refused as Bee refuses them.
+    for (path, want) in [
+        (format!("stamps/dilute/{id:x}/18"), 400),
+        (format!("stamps/dilute/{id:x}/17"), 400),
+        (format!("stamps/dilute/{:x}/20", B256::repeat_byte(7)), 404),
+        (format!("stamps/dilute/{id:x}/x"), 400),
+    ] {
+        let (code, v) = raw(&bee, reqwest::Method::PATCH, &path, &[], vec![]).await;
+        assert_eq!(code, want, "{path}: {v}");
+    }
+    // The new depth is written at once: it survives a restart without a clean save, which
+    // counts the stamps again from the store (where the two set by hand above are not).
+    drop(_app);
+    let (bee, _app) = start(Options {
+        no_initial_batch: true,
+        ..options(dir.to_path_buf())
+    })
+    .await;
+    let info = bee.batch(&id).await.unwrap().unwrap();
+    assert_eq!((info.depth, info.utilization), (18, 1));
 }
 
 #[tokio::test]

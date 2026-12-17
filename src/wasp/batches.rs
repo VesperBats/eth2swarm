@@ -499,6 +499,52 @@ impl Batches {
         Ok(id)
     }
 
+    /// `PATCH /stamps/dilute/{id}/{depth}`: a deeper batch with the same remaining value, as
+    /// the postage contract's `increaseDepth`: every bucket holds `2^(depth - old depth)` times
+    /// the chunks, and the value left is spread over them, so the TTL divides by that factor.
+    /// The counts stay; only the capacity grows.
+    pub fn dilute(&self, id: &B256, depth: u8) -> Result<(), ApiError> {
+        let block = self.block();
+        let total = self.total_amount(block);
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner
+            .batches
+            .iter()
+            .position(|b| b.rec.id == *id && self.alive(b, block))
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "issuer does not exist"))?;
+        let b = &inner.batches[slot];
+        if !self.usable(b) {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "batch not usable"));
+        }
+        if depth <= b.rec.depth || depth > MAX_DEPTH {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid depth"));
+        }
+        let shift = u32::from(depth - b.rec.depth);
+        let value = total + ((b.value - total) >> shift);
+        let amount = b.amount >> shift;
+        let old = (b.rec.clone(), b.amount, b.value);
+        let b = &mut inner.batches[slot];
+        b.rec.depth = depth;
+        b.rec.amount = amount.to_string();
+        b.rec.value = value.to_string();
+        b.amount = amount;
+        b.value = value;
+        // Written under the lock, like a purchase; put back if it cannot be written.
+        if let Err(e) = write_atomic(
+            &self.dir.join("state.json"),
+            &self.state(&inner, false),
+            true,
+        ) {
+            let b = &mut inner.batches[slot];
+            (b.rec, b.amount, b.value) = old;
+            return Err(ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{e:#}"),
+            ));
+        }
+        Ok(())
+    }
+
     fn state(&self, inner: &Inner, clean: bool) -> Vec<u8> {
         serde_json::to_vec_pretty(&State {
             genesis_unix: inner.genesis_unix,
