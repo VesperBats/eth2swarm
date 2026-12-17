@@ -139,6 +139,10 @@ impl World {
         if *root == self.root {
             Ok(())
         } else {
+            // A refused read like any other: no answer from a run that saw one, whatever the
+            // executor made of it (issue 177). Nothing is noted: another root's state is
+            // never asked for.
+            self.state().refused = true;
             Err(OracleError::StateUnavailable {
                 state_root: *root,
                 address,

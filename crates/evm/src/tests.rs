@@ -374,10 +374,9 @@ fn state_of_another_root_or_handed_in_twice_differently_is_refused() {
         w.fetch_account(&[0; 32], TOKEN),
         Err(OracleError::StateUnavailable { .. })
     ));
-    assert!(
-        w.take_needs().is_empty(),
-        "another root's state is never asked for"
-    );
+    let (needs, refused) = w.take();
+    assert!(needs.is_empty(), "another root's state is never asked for");
+    assert!(refused, "but the read counts as refused");
     w.put(Item::Slot(TOKEN, word(1), U256::from(1u64))).unwrap();
     w.put(Item::Slot(TOKEN, word(1), U256::from(1u64))).unwrap();
     assert!(w.put(Item::Slot(TOKEN, word(1), U256::from(2u64))).is_err());
