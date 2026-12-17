@@ -1001,4 +1001,147 @@ mod tests {
             matches!(&one[..], [Object::Companion { record: Companion::List(l), .. }] if l.len() == 3)
         );
     }
+
+    /// The records this writer stages, read through the published reader
+    /// (`ethswarm_verify::state1::sread`, what the app and `state-get` read with): a large
+    /// contract with a split bucket, small contracts, and a split companion, every slot and
+    /// an absent one (issue 177; before, each side was tested against a reader or a writer
+    /// of its own).
+    #[test]
+    fn the_published_reader_reads_what_this_writer_stages() {
+        use ethswarm_verify::state1::account::Account;
+        use ethswarm_verify::state1::read::Base;
+        use ethswarm_verify::state1::records::{Cut, Origin};
+        use std::collections::HashMap;
+        const CHAIN: u64 = 1;
+        const S: u64 = 9;
+        // A slot: its raw key (what a reader asks for), its trie key, its value.
+        type Raw = (B256, B256, Vec<u8>);
+        // Slot `i` of a contract keyed `seed`: the raw slot, its key, a value of `len` bytes.
+        let contract = |n: u32, seed: u8, len: usize| -> Vec<Raw> {
+            let mut v: Vec<_> = (0..n)
+                .map(|i| {
+                    let raw = keccak256([&[seed, 0xee][..], &i.to_be_bytes()[..]].concat());
+                    let mut value = vec![0xabu8; len];
+                    value[0] = 1 + (i % 200) as u8;
+                    (raw, keccak256(raw), value)
+                })
+                .collect();
+            v.sort_by_key(|(_, k, _)| *k);
+            v
+        };
+        let keyed =
+            |c: &[Raw]| -> Vec<Slot> { c.iter().map(|(_, k, v)| (*k, v.clone())).collect() };
+        // Account keys in one account bucket, enough contracts to split its companion.
+        let bucket = 0x15_e6f7u32;
+        let in_bucket = |i: u32| -> B256 {
+            let h = keccak256([&b"acct"[..], &i.to_be_bytes()[..]].concat());
+            let top =
+                ((bucket as u64) << 41) | (u64::from_be_bytes(h[..8].try_into().unwrap()) >> 23);
+            let mut k = [0u8; 32];
+            k[..8].copy_from_slice(&top.to_be_bytes());
+            k[8..].copy_from_slice(&h[8..]);
+            B256::from(k)
+        };
+        let mut contracts: Vec<(B256, Vec<Raw>)> = (0..40u32)
+            .map(|i| (in_bucket(i), contract(8, i as u8, 20)))
+            .collect();
+        // One large contract among them, with 150 of its 400 slots under one 3-bit key
+        // prefix, so that the bucket holding them overflows a record and is split.
+        let crowded = {
+            let mut v: Vec<Raw> = Vec::new();
+            let (mut i, mut under) = (0u32, 0);
+            while v.len() < 400 {
+                let raw = keccak256([&[0x99, 0xee][..], &i.to_be_bytes()[..]].concat());
+                let key = keccak256(raw);
+                i += 1;
+                let low = key[0] < 0x20;
+                if (low && under < 150) || (!low && v.len() - under < 250) {
+                    under += usize::from(low);
+                    v.push((raw, key, vec![0xab; 32]));
+                }
+            }
+            v.sort_by_key(|(_, k, _)| *k);
+            v
+        };
+        contracts.push((in_bucket(1000), crowded));
+        contracts.sort_by_key(|c| c.0);
+
+        let mut records: HashMap<B256, Vec<u8>> = HashMap::new();
+        let mut put = |o: Object| -> Result<()> {
+            let (id, rec) = record(CHAIN, S, &o)?;
+            assert!(
+                records.insert(id, rec).is_none(),
+                "one record per identifier"
+            );
+            Ok(())
+        };
+        let mut entries = vec![];
+        let mut split = false;
+        for (account, c) in &contracts {
+            let slots = keyed(c);
+            let e = entry(&slots);
+            if let CompanionEntry::Large(bits) = e {
+                large_objects(*account, &slots, bits as u32, &mut |o| {
+                    split |= matches!(
+                        &o,
+                        Object::Bucket {
+                            bucket: Bucket::Split(_),
+                            ..
+                        }
+                    );
+                    put(o)
+                })
+                .unwrap();
+            }
+            entries.push((*account, e));
+        }
+        assert!(split, "a split bucket is among the records");
+        let mut companion_split = false;
+        companion_objects(bucket, &entries, &mut |o| {
+            companion_split |= matches!(
+                &o,
+                Object::Companion {
+                    record: Companion::Split(_),
+                    ..
+                }
+            );
+            put(o)
+        })
+        .unwrap();
+        assert!(companion_split, "the companion is split");
+
+        let base = Base {
+            chain: CHAIN,
+            origin: Origin {
+                block: S,
+                block_hash: B256::repeat_byte(0xbb),
+            },
+            cut: Cut::Mainnet,
+            crown: vec![],
+        };
+        let mut fetch = |id: B256| {
+            records
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("no record {id}"))
+        };
+        for (account, c) in &contracts {
+            let state = Account {
+                nonce: 1,
+                balance: U256::ZERO,
+                storage_root: root(&keyed(c)),
+                code_hash: keccak256(b"code"),
+            };
+            for (raw, _, value) in c.iter().step_by(5) {
+                let got = base.slot(account, &state, raw, &mut fetch).unwrap();
+                assert_eq!(got, U256::from_be_slice(value), "slot {raw} of {account}");
+            }
+            let absent = keccak256(b"never written");
+            assert_eq!(
+                base.slot(account, &state, &absent, &mut fetch).unwrap(),
+                U256::ZERO
+            );
+        }
+    }
 }
