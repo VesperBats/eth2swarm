@@ -542,12 +542,11 @@ impl Rolling {
             }
         } else if let Some(why) = too_soon(&self.settings, &inner.ledger, now()) {
             (None, why, false)
-        } else if !inner.chain_checked
-            && inner.chain_warned.is_some_and(|t| t.elapsed() < LOOK_EVERY)
-        {
+        } else if inner.chain_warned.is_some_and(|t| t.elapsed() < LOOK_EVERY) {
             // Not asked again before LOOK_EVERY is over (`buy` would ask at once).
             // Warned of above, once per LOOK_EVERY.
-            let why = "the node did not say its chain: no purchase starts until it does";
+            let why = "the node did not say its chain, or it did not fit: no purchase starts \
+                       until it says one that fits";
             (None, why.to_string(), true)
         } else {
             match self.buy(inner).await {
@@ -765,8 +764,18 @@ impl Rolling {
         let s = &self.settings;
         // The chain first, at every purchase, before its block time is used: the node behind
         // --bee may have changed since the run's first check.
-        let funds = self.bee.wallet_funds().await?;
-        self.chain_fits(inner, funds.chain)?;
+        // A failure holds the next purchase back for LOOK_EVERY (the gate in `batch`).
+        let checked = match self.bee.wallet_funds().await {
+            Ok(funds) => self.chain_fits(inner, funds.chain).map(|()| funds),
+            Err(e) => Err(e),
+        };
+        let funds = match checked {
+            Ok(funds) => funds,
+            Err(e) => {
+                inner.chain_warned = Some(Instant::now());
+                return Err(e);
+            }
+        };
         let chain = self.bee.chain_state().await?;
         ensure!(
             chain.current_price > 0,
@@ -1519,6 +1528,12 @@ mod tests {
         let (bee, node) = node::start(node::Sale::Sell, vec![]).await;
         let r = Rolling::open(bee.clone(), dir.path(), "t", wallet_only()).unwrap();
         let b = until_a_batch(&r).await;
+        // The node behind --bee changes chain during the run: the next purchase is refused.
+        node.lock().unwrap().chain = 7;
+        let e = r.buy_now_for_test().await.unwrap_err();
+        assert!(format!("{e:#}").contains("chain 7"), "{e:#}");
+        assert_eq!(node.lock().unwrap().posts, 1);
+        node.lock().unwrap().chain = 1337;
         drop(r);
         // A new run, its first call with `GET /wallet` failing: the current batch is used.
         node.lock().unwrap().wallet_down = true;
