@@ -83,7 +83,8 @@ pub struct Options {
     #[arg(long, value_parser = parse_delay, default_value = "0")]
     pub delay_ms: (u64, u64),
     /// Share of requests (0 to 1) answered with an injected `500 Internal Server Error`
-    /// before they are handled: nothing is stored.
+    /// before they are handled: nothing is stored. Purchases (`POST /stamps/{amount}/{depth}`)
+    /// are delayed but never failed (docs/wasp.md).
     #[arg(long, default_value_t = 0.0)]
     pub error_rate: f64,
     /// Seed of the random delays and failures (default: the clock).

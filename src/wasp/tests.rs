@@ -339,12 +339,7 @@ async fn injected_failures_and_delays() {
         "{e}"
     );
     // A purchase is never failed: a 500 to one would count as maybe bought.
-    let resp = reqwest::Client::new()
-        .post(format!("{}stamps/420000000/17", bee.base_url()))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
+    bee.buy_batch(420_000_000, 17, "chaos").await.unwrap();
     // Every other request still fails, uploads included.
     let resp = reqwest::Client::new()
         .post(format!("{}chunks", bee.base_url()))

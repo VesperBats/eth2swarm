@@ -55,7 +55,7 @@ chunks and files they point to are unsigned.
 | Endpoint | As Bee | Notes |
 |---|---|---|
 | `POST /chunks` | yes | `span ‖ payload`; a body longer than one chunk is taken as a SOC in wire form, as Bee does |
-| `GET`, `HEAD /chunks/{address}` | partly | a SOC comes back in wire form, `id ‖ sig ‖ span ‖ payload`; a missing chunk is `404 chunk not found`, where Bee 2.8.3 answers `500 read chunk failed` (below) |
+| `GET`, `HEAD /chunks/{address}` | partly | a SOC comes back in wire form, `id ‖ sig ‖ span ‖ payload`; a missing chunk is `404 chunk not found`, where Bee 2.8.3 answers a `GET` with `500 read chunk failed` (below) |
 | `POST /soc/{owner}/{id}?sig=` | yes | the signature must recover to the owner (`401 invalid chunk`) |
 | `GET /soc/{owner}/{id}` | yes | the payload, with `Swarm-Soc-Signature` |
 | `POST /bytes` | partly | always the plain chunk tree: `Swarm-Redundancy-Level` is ignored (Bee erasure-codes unless it is 0), encryption is refused |
@@ -65,7 +65,7 @@ chunks and files they point to are unsigned.
 | `POST /stamps/{amount}/{depth}?label=` | yes | free; `immutable` header (default true) |
 | `GET /chainstate`, `/wallet`, `/health`, `/readiness`, `/node`, `/status` | yes | fixed values; `/wallet` reports `--chain-id`, `/readiness` is `503` during a stop |
 
-**A missing chunk.** Bee 2.8.3 answers a chunk it does not have with `500 {"code":500,"message":"read chunk failed"}`, the
+**A missing chunk.** Bee 2.8.3 answers a `GET` for a chunk it does not have with `500 {"code":500,"message":"read chunk failed"}`, the
 answer it also gives for one it failed to retrieve; Wasp, whose store is local, answers `404`. The reads
 that tell a miss from a failure take both as a miss (`Bee::get_chunk_if_any` in `src/swarm/bee.rs`, the
 explorer's `explorer/src/transport.mjs`), so a run against Wasp does not exercise the `500` path: the
