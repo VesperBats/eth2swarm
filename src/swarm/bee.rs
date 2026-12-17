@@ -213,6 +213,11 @@ impl Bee {
         &self.base
     }
 
+    /// Whether requests carry a token ([`Bee::with_token`]).
+    pub fn has_token(&self) -> bool {
+        !self.headers.is_empty()
+    }
+
     fn url(&self, path: &str) -> Result<Url> {
         self.base
             .join(path)
