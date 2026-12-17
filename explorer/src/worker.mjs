@@ -331,6 +331,16 @@ const ops = {
     return onChain((c) => c.tokenBalances(address, tokens));
   },
 
+  /** An ENS name's address, at state1's base block (`Chain.ens`). */
+  ensAddress({ name }) {
+    return onChain((c) => c.ens({ name }));
+  },
+
+  /** An address's primary ENS name, with its forward check, at state1's base block (`Chain.ens`). */
+  ensName({ address }) {
+    return onChain((c) => c.ens({ address }));
+  },
+
   /** One claim of the address page checked against its block (`Chain.verifyEntry`). */
   verifyEntry({ address, entry }) {
     return onChain((c) => c.verifyEntry(address, entry));

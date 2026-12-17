@@ -41,6 +41,8 @@ use myotis_evm::{
 };
 use serde_json::{Value, json};
 
+pub mod ens;
+
 /// The call succeeded; the output buffer holds its result.
 pub const OK: i32 = 0;
 /// The call failed; the output buffer holds the reason.
@@ -745,6 +747,45 @@ pub unsafe extern "C" fn evm_call(h: u32, ptr: *const u8, len: usize) -> i32 {
         with_session(h, |s| {
             let o = s.call(from.try_into()?, to.try_into()?, calldata)?;
             Ok(serde_json::to_vec(&outcome_json(s.world(), &o))?)
+        })
+    })())
+}
+
+/// Looks up the address record of an ENS name in world `h` ([`ens::run`]): the input is
+/// the name, normalized (ENSIP-15), as UTF-8. Returns the outcome as JSON
+/// ([`ens::outcome_json`]).
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn evm_ens_address(h: u32, ptr: *const u8, len: usize) -> i32 {
+    // SAFETY: the caller's input.
+    let b = unsafe { input(ptr, len) };
+    finish((|| {
+        let name = std::str::from_utf8(b).context("a name that is not UTF-8")?;
+        with_session(h, |s| {
+            let o = ens::run(s, &ens::Lookup::Address(name.to_string()))?;
+            Ok(serde_json::to_vec(&ens::outcome_json(s, &o))?)
+        })
+    })())
+}
+
+/// Looks up the primary ENS name of an address in world `h` ([`ens::run`]): the input is
+/// the address, 20 bytes. Returns the outcome as JSON ([`ens::outcome_json`]).
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn evm_ens_name(h: u32, ptr: *const u8, len: usize) -> i32 {
+    // SAFETY: the caller's input.
+    let b = unsafe { input(ptr, len) };
+    finish((|| {
+        let address: [u8; 20] = b
+            .try_into()
+            .map_err(|_| anyhow!("an address is 20 bytes, not {}", b.len()))?;
+        with_session(h, |s| {
+            let o = ens::run(s, &ens::Lookup::Name(address))?;
+            Ok(serde_json::to_vec(&ens::outcome_json(s, &o))?)
         })
     })())
 }

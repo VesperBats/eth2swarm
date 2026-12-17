@@ -138,3 +138,57 @@ test('the context comes from a verified header; a header without its fields is r
   // A context the module cannot read is refused.
   assert.throws(() => evm.world({ ...world.header, number: 'x' }, 1));
 });
+
+// ENS lookups (crates/evm/src/ens.rs) over mainnet state recorded at one block
+// (crates/evm/tests/ens-mainnet.json, `record_ens_fixture` in crates/evm/src/ens_tests.rs):
+// each comes to what the Rust replay of the same fixture comes to.
+const ens = JSON.parse(readFileSync(`${repo}crates/evm/tests/ens-mainnet.json`, 'utf8'));
+
+function ensReader(log = []) {
+  const acc = new Map(ens.accounts.map((a) => [a.address, a.account]));
+  const sto = new Map(ens.storage.map((s) => [`${s.address}:${s.slot}`, s.value]));
+  const cod = new Map(ens.code.map((c) => [c.hash, c.code]));
+  return async (needs) => {
+    log.push(needs);
+    const got = needs.accounts.map((address) => {
+      assert.ok(acc.has(address), `the fixture holds ${address}`);
+      return { address, account: acc.get(address) };
+    });
+    const hashes = new Set(got.filter((a) => a.account && cod.has(a.account.codeHash)).map((a) => a.account.codeHash));
+    for (const { hash } of needs.code) hashes.add(hash);
+    return {
+      stateRoot: ens.header.stateRoot,
+      accounts: got,
+      slots: needs.slots.map(({ address, slot }) => {
+        assert.ok(sto.has(`${address}:${slot}`), `the fixture holds ${address}:${slot}`);
+        return { address, slot, value: BigInt(sto.get(`${address}:${slot}`)) };
+      }),
+      code: [...hashes].map((h) => cod.get(h)),
+    };
+  };
+}
+
+test('ENS lookups give what the Rust replay of the same mainnet state gives', async () => {
+  const w = evm.world(ens.header, ens.chainId);
+  for (const { lookup, outcome } of ens.lookups) {
+    const got = lookup.kind === 'address' ? await w.ensAddress(lookup.name, ensReader()) : await w.ensName(lookup.address, ensReader());
+    assert.deepEqual(got, outcome, JSON.stringify(lookup));
+  }
+  // Asked again, a lookup reads nothing.
+  const log = [];
+  assert.deepEqual(await w.ensAddress('vitalik.eth', ensReader(log)), { status: 'done', address: '0xd8da6bf26964af9d7eed9e03e53415d37aa96045' });
+  assert.equal(log.length, 0);
+  w.close();
+});
+
+test('an ENS lookup on a chain without a name tree, or with too few rounds, is an EvmError', async () => {
+  const other = evm.world(ens.header, 1337);
+  await assert.rejects(other.ensAddress('vitalik.eth', ensReader()), (e) => e instanceof EvmError && /no name service/.test(e.message));
+  await assert.rejects(other.ensName('0x' + '11'.repeat(20), ensReader()), (e) => e instanceof EvmError && /no name service/.test(e.message));
+  other.close();
+  const short = evm.world(ens.header, ens.chainId);
+  await assert.rejects(short.ensAddress('nick.eth', ensReader(), { rounds: 2 }), (e) => e instanceof EvmError && /no answer in 2 runs/.test(e.message));
+  await assert.rejects(short.ensAddress('', ensReader()), TypeError);
+  await assert.rejects(short.ensName('0x12', ensReader()), TypeError);
+  short.close();
+});

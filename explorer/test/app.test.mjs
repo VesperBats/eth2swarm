@@ -56,6 +56,7 @@ test('routes', () => {
   for (const [route, prefix] of [
     ['#/tx/', 'not a transaction hash: '],
     ['#/address/', 'not an address: '],
+    ['#/name/', 'not a name: '],
     ['#/a/b/c/', 'unknown route: #'],
   ]) {
     const e = parseRoute(`${route}${'\u202e'}${'z'.repeat(500)}`).error;
@@ -74,6 +75,8 @@ test('links round-trip through the parser', () => {
     { page: 'tx', hash: H, hint: null },
     { page: 'address', address: A.toLowerCase(), roles: 'all', before: { block: 5, slot: 1 } },
     { page: 'address', address: A.toLowerCase(), roles: 'tx', before: null },
+    { page: 'name', name: 'vitalik.eth' },
+    { page: 'name', name: '_x.a-b.eth' },
   ]) {
     const back = parseRoute(href(r));
     for (const [k, v] of Object.entries(r)) assert.deepEqual(back[k], v, `${href(r)}: ${k}`);
@@ -84,11 +87,23 @@ test('the search box', () => {
   assert.deepEqual(classifySearch(' 17 '), { page: 'block', number: 17 });
   assert.equal(classifySearch(H).page, 'tx');
   assert.equal(classifySearch(A).address, A.toLowerCase());
-  const ens = classifySearch('vitalik.eth').error;
-  assert.match(ens, /ENS/);
-  assert.match(ens, /state/);
-  assert.match(ens, /EVM/);
-  assert.doesNotMatch(ens, /RPC/);
+  // ENS names: normalized (ENSIP-15 for ASCII names), anything else refused, never guessed.
+  assert.deepEqual(classifySearch(' Vitalik.ETH '), { page: 'name', name: 'vitalik.eth' });
+  assert.deepEqual(classifySearch('_dmarc.x-y.eth'), { page: 'name', name: '_dmarc.x-y.eth' });
+  assert.match(classifySearch('vitalik..eth').error, /empty label/);
+  assert.match(classifySearch('a_b.eth').error, /underscore/);
+  assert.match(classifySearch('ab--c.eth').error, /--/);
+  assert.match(classifySearch('a b.eth').error, /" ": this explorer looks up only names of ASCII letters/);
+  assert.match(classifySearch('💩.eth').error, /ENSIP-15/);
+  assert.match(classifySearch('x'.repeat(300) + '.eth').error, /at most 255/);
+  assert.match(classifySearch('0x12').error, /not a block number/);
+  assert.match(classifySearch('17.000.000').error, /not a block number/);
+  assert.match(classifySearch('1.5').error, /not a block number/);
+  assert.match(classifySearch('17.').error, /not a block number/);
+  assert.match(classifySearch('vitalik.eth.').error, /empty label/);
+  assert.match(classifySearch('a.1.').error, /empty label/);
+  assert.match(classifySearch('foo.123').error, /not a block number/);
+  assert.match(classifySearch('17..').error, /not a block number/);
   assert.match(classifySearch('99999999999999999999').error, /too large/);
   assert.deepEqual(classifySearch('0123'), { page: 'block', number: 123 });
   assert.deepEqual(classifySearch('000'), { page: 'block', number: 0 });
@@ -1054,4 +1069,19 @@ test('loading steps: elapsed time, reads and chunk tags', async () => {
   assert.equal(readsText(z, { reads: 33, net: 18, bytes: 4096 + 2048 }), '23 chunks, 2 KiB from Swarm, 9 from this browser');
   assert.equal(chunkTag('0x3fa9c1e2' + '0'.repeat(56)), '3fa9c1e20000…');
   assert.equal(chunkTag(null), '');
+});
+
+test('ENS on a chain: what Myotis\'s name trees look up', async () => {
+  const { ensOn, ensRefusal, isNormalized } = await import('../src/ens.mjs');
+  assert.deepEqual(ensOn(1), { names: true, reverse: true });
+  assert.deepEqual(ensOn(100), { names: 'gno', reverse: false });
+  assert.deepEqual(ensOn(10200), { names: false, reverse: false });
+  assert.equal(ensRefusal(1, 'vitalik.eth'), null);
+  assert.equal(ensRefusal(100, 'levvv.gno'), null);
+  assert.match(ensRefusal(100, 'vitalik.eth'), /\.gno/);
+  assert.match(ensRefusal(1337, 'vitalik.eth'), /no name service/);
+  assert.equal(isNormalized('vitalik.eth'), true);
+  assert.equal(isNormalized('Vitalik.eth'), false);
+  assert.equal(isNormalized('vitalik.eth '), false);
+  assert.equal(isNormalized('vİtalik.eth'), null);
 });

@@ -155,26 +155,62 @@ export class World {
    * account or a state root, or `rounds` that is not a whole number from 1.
    */
   async call(to, data, read, { from = ZERO, rounds = 16 } = {}) {
-    if (!Number.isInteger(rounds) || rounds < 1) throw new TypeError(`rounds must be a whole number from 1, not ${rounds}`);
     const input = new Uint8Array(40 + bytes(data).length);
     input.set(bytes(from, 20), 0);
     input.set(bytes(to, 20), 20);
     input.set(bytes(data), 40);
     // The caller, the target and the coinbase are read by every call: ask for them at once.
-    const first = [...new Set([addr(from), addr(to), this.coinbase])].filter((a) => !this.known.has(a));
-    if (first.length) this.put(await read({ accounts: first, slots: [], code: [] }));
+    return this.#drive((p, n) => this.#x().evm_call(this.h, p, n), input, [addr(from), addr(to), this.coinbase], read, rounds);
+  }
+
+  /**
+   * The address record of the ENS name `name` (normalized, ENSIP-15; the page's to do),
+   * looked up in this world with Myotis's resolver walk (crates/evm/src/ens.rs): the
+   * registry, an ancestor's wildcard resolver (ENSIP-10), the resolver's `addr`. `read` and
+   * `rounds` as `call()`, where a round is a run of the whole walk. Resolves to
+   * `{status: 'done', address}` (`0x` hex, or null: no record), `{status: 'offchain',
+   * lookup, claim}` (the resolver answers through a CCIP-Read gateway, EIP-3668: `lookup`
+   * is what its `OffchainLookup` names, `{sender, urls, callData, callback, extraData}`, or
+   * null; nothing is fetched), or `{status: 'invalid', reason}` (a name Myotis's walk
+   * cannot DNS-encode: an empty label, a label over 63 bytes).
+   * Throws as `call()`, and `EvmError` for a chain the module knows no name tree on.
+   */
+  async ensAddress(name, read, { rounds = 64 } = {}) {
+    if (typeof name !== 'string' || name === '') throw new TypeError('a name is a non-empty string');
+    const input = new TextEncoder().encode(name);
+    return this.#drive((p, n) => this.#x().evm_ens_address(this.h, p, n), input, [ZERO, this.coinbase], read, rounds);
+  }
+
+  /**
+   * The primary ENS name of `address` in this world: its reverse record, kept only when
+   * the name's own address record is `address` again (the forward check), as Myotis's
+   * `reverse_resolve` does. `{status: 'done', name}` (null: none, or a failed forward
+   * check), or `{status: 'offchain', lookup, claim}` (`claim` the name whose forward check
+   * went off-chain, null when the reverse record itself did). As `ensAddress()` otherwise.
+   */
+  async ensName(address, read, { rounds = 64 } = {}) {
+    // `bytes()` refuses anything but 20 bytes or 40 hex digits, with a TypeError.
+    return this.#drive((p, n) => this.#x().evm_ens_name(this.h, p, n), bytes(address, 20), [ZERO, this.coinbase], read, rounds);
+  }
+
+  // Runs `run` on `input` until it answers, handing in what each run needs through `read`
+  // (`call()`); `first` the accounts every run reads, asked for at once.
+  async #drive(run, input, first, read, rounds) {
+    if (!Number.isInteger(rounds) || rounds < 1) throw new TypeError(`rounds must be a whole number from 1, not ${rounds}`);
+    const ask = [...new Set(first)].filter((a) => !this.known.has(a));
+    if (ask.length) this.put(await read({ accounts: ask, slots: [], code: [] }));
     let last = null;
-    for (let run = 1; ; run++) {
+    for (let n = 1; ; n++) {
       let out;
       try {
-        out = this.evm.e2s._json(this.evm.e2s._call([input], (p, n) => this.#x().evm_call(this.h, p, n)));
+        out = this.evm.e2s._json(this.evm.e2s._call([input], run));
       } catch (e) {
         if (e.name === 'VerifyError') throw new EvmError(e.message);
         throw e;
       }
       if (out.status !== 'needs') return out;
       // No read for a run that will not be made.
-      if (run >= rounds) throw new EvmError(`no answer in ${rounds} runs`);
+      if (n >= rounds) throw new EvmError(`no answer in ${rounds} runs`);
       // A read that does not answer: the same ask again, or an account or slot it handed in
       // already asked for once more (the module holds what it was handed).
       const now = asked(out);
@@ -184,6 +220,7 @@ export class World {
       this.put(await read({ accounts: out.accounts, slots: out.slots, code: out.code }));
     }
   }
+
   /** Drops the world from the module. */
   close() {
     if (!this.evm.e2s.trapped) this.evm.e2s._call([], () => this.#x().evm_drop(this.h));

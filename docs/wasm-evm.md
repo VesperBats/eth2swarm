@@ -1,7 +1,7 @@
 # The browser's EVM
 
 Status: **built** (2026-12-14): the module and `evm.mjs`, for the explorer's ERC-20
-balances (`eth_call` in the browser over state the page proved from state1, without any
+balances and, since 2026-12-17, its ENS names (`eth_call` in the browser over state the page proved from state1, without any
 RPC). Where the EVM lives (Myotis's `myotis-evm`, as a module of its own): the owner's
 decision of 2026-12-14 (*Owner decisions*).
 
@@ -51,6 +51,8 @@ only when the header has one).
 | Method | Returns | Notes |
 |---|---|---|
 | `world.call(to, data, read, { from, rounds })` | `{ status, output }` | `status` `'done'` or `'reverted'` (a revert is an answer), `output` `0x` hex; `to` and `from` (default the zero address) as bytes or hex. `read(needs)` is asked for what the call needs, `{ accounts, slots: [{ address, slot }], code: [{ hash, from }] }` (code through any account in `from`), and resolves to `{ stateRoot, accounts: [{ address, account }], slots: [{ address, slot, value }], code }`: `stateRoot` the root it proved them at, `account` `null` for a proved absence. The first round asks for the caller, the target and the coinbase. At most `rounds` (16) runs, and no read for a run that will not be made. `EvmError` for a call the module cannot run (an unsupported fork, out of gas), state it refuses (another root, code of no account), a round that asks for what the round before asked or for an account or slot already handed in (the read did not answer it), or more runs; `TypeError` for a read without an account or a state root, or `rounds` not a whole number from 1 |
+| `world.ensAddress(name, read, { rounds })` | `{ status, … }` | the address record of an ENS name, normalized (ENSIP-15; the page's to do), by Myotis's resolver walk (*ENS names*): `{status: 'done', address}` (`0x` hex or `null`: no record), `{status: 'offchain', lookup, claim}` (the resolver reverted with EIP-3668's `OffchainLookup`: `lookup` `{sender, urls, callData, callback, extraData}` or `null` if the revert does not parse; nothing is fetched), or `{status: 'invalid', reason}` (a name Myotis's walk cannot DNS-encode: an empty label, a label over 63 bytes). `read` as `call()`; a round is a run of the whole walk, at most `rounds` (64). `EvmError` for a chain with no name tree, and as `call()` |
+| `world.ensName(address, read, { rounds })` | `{ status, … }` | the primary name of `address`: its reverse record, kept only when the name's own address record is `address` again: `{status: 'done', name}` (`null`: none, or a failed forward check), or `{status: 'offchain', lookup, claim}` (`claim` the name whose forward check went off-chain, `null` when the reverse record itself did). As `ensAddress()` otherwise |
 | `world.put(state)` | | hands in state as `read` returns it, all of it or none; a refusal is an `EvmError` |
 | `world.close()` | | drops the world and its state |
 
@@ -59,8 +61,39 @@ only when the header has one).
 `evm_new` (a world from the context's JSON), `evm_put` (state as JSON, with the
 `stateRoot` it was proved at), `evm_call`
 (`from ‖ to ‖ calldata`: `{status: "done" | "reverted", output}` or `{status: "needs",
-accounts, slots, code}`), `evm_drop`; `e2s_alloc`, `e2s_free`, `e2s_out_ptr`,
+accounts, slots, code}`), `evm_ens_address` (a name, UTF-8) and `evm_ens_name` (an address,
+20 bytes) (`{status: "done" | "offchain" | "invalid", …}` or the needs of `evm_call`),
+`evm_drop`; `e2s_alloc`, `e2s_free`, `e2s_out_ptr`,
 `e2s_out_len` as in the verifier.
+
+## ENS names
+
+`crates/evm/src/ens.rs` runs Myotis's ENS resolver (`myotis_evm::ens`: `resolve_address`,
+`reverse_resolve`) over a world (the owner's request, 2026-12-17 in the project chat, to
+reuse as much of Myotis's code as makes sense). The owner then chose ENS's Universal
+Resolver for both projects, to come through Myotis, and kept this walk here until a Myotis
+release brings it (2026-12-17, project chat: "pr 202 can keep the walk … we will reconcile
+that later"), through an `EthCaller` whose calls are the world's. The
+walk is Myotis's, unchanged: the registry's `resolver` for the name and then each ancestor,
+`supportsInterface` for ENSIP-10, the resolver's `addr` (or `resolve(dns, addr(node))` for a
+wildcard one); for a primary name the reverse record of `<addr>.addr.reverse` (or the
+wildcard resolver of `addr.reverse`) and the forward check of the name it gives. ENSv2's
+names resolve through the wildcard resolver ENSv2 put on `eth` in the v1 registry.
+
+The walk makes one call after another and cannot wait for a fetch. So a lookup runs the
+walk until a call needs state the world does not hold and stops it there: that call's needs
+are the lookup's, and the page hands them in and runs the lookup again from the start. The
+calls already answered run again over held state, which costs microseconds. No answer comes
+from a stopped walk: Myotis's walk takes only a revert as "no record" and passes every other
+failure on, and a lookup whose walk was stopped reports needs before its result is looked at.
+At mainnet block 26,649,182 the lookups of `ens_tests.rs` took 1 to 17 runs and read 18
+accounts, 56 slots and the code of 15 contracts together. The explorer allows a lookup 256
+items (`ENS_READ_BUDGET` in `chain.mjs`).
+
+A resolver that reverts with `OffchainLookup` (EIP-3668, CCIP-Read) is reported as
+off-chain with what the revert names; the module fetches nothing, and the explorer does not
+contact the gateway. Verifying such names (the resolver's callback run over state1, with
+the gateway's answer: Myotis's `ccip_callback`) is not built.
 
 ## Tests
 
@@ -70,6 +103,13 @@ way the page does, from a made-up chain: a proxy reaches its implementation's ad
 then its code, then the slots in its own storage. It writes the same world and the answers
 to `crates/evm/tests/world.json`; `crates/wasm/js/test/evm.test.mjs` runs the calls in the
 module through `evm.mjs` and expects the same answers.
+
+`crates/evm/src/ens_tests.rs` replays ENS lookups over mainnet state recorded from a node
+(`crates/evm/tests/ens-mainnet.json`: every account, slot and code they read at one block,
+and what each came to; `record_ens_fixture`, ignored, records it again from `E2S_ENS_RPC`),
+and checks the answers known off chain (`vitalik.eth`, its primary name, a name with no
+record, an address with no primary name, a Basename as off-chain). `evm.test.mjs` runs the
+same lookups in the module.
 
 ## Building and checking
 

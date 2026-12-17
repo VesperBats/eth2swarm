@@ -121,9 +121,10 @@ export function stateReader(state, header) {
 function reader(state, header, budget) {
   const outside = (a) => Object.assign(new Error(`the state data this explorer reads does not hold ${a}`), { name: 'Outside' });
   return async (needs) => {
-    // A bound on what one token may cost the page: accounts, slots and code read, all rounds.
+    // A bound on what one token (or lookup: `budget.what`) may cost the page: accounts,
+    // slots and code read, all rounds.
     const n = needs.accounts.length + needs.slots.length + needs.code.length;
-    if (n > budget.left) throw Object.assign(new Error(`the call reads more state than a token balance may (${READ_BUDGET} items)`), { name: 'OverBudget' });
+    if (n > budget.left) throw Object.assign(new Error(`the call reads more state than ${budget.what ?? 'a token balance'} may (${budget.limit ?? READ_BUDGET} items)`), { name: 'OverBudget' });
     budget.left -= n;
     const bySlots = new Map();
     for (const { address, slot } of needs.slots) {
