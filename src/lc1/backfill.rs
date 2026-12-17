@@ -130,7 +130,9 @@ impl Stage {
                         }
                     };
                     for e in entries {
-                        let path = e?.path();
+                        let path = e
+                            .with_context(|| format!("reading {}", dir.display()))?
+                            .path();
                         // The names [`Stage::write`] gives its temporary files.
                         if path.extension().is_some_and(|x| x == "tmp") {
                             std::fs::remove_file(&path)
@@ -186,7 +188,10 @@ impl Stage {
             // On disk before it is in place: a ledger entry is the record of an upload.
             f.sync_all()?;
             std::fs::rename(&tmp, path)?;
-            std::fs::File::open(parent)?.sync_all()
+            // The rename on disk too (a directory opens as a file on Unix only).
+            #[cfg(unix)]
+            std::fs::File::open(parent)?.sync_all()?;
+            Ok(())
         };
         write().with_context(|| format!("writing {}", path.display()))
     }
