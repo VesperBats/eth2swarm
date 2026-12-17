@@ -73,6 +73,18 @@ struct Cli {
     )]
     bee_token: Option<String>,
 
+    /// Seconds one JSON-RPC request may take before it fails as a transport error (retried
+    /// where the command retries one): a node that accepts a request and never answers would
+    /// otherwise hold the run for good. Raise it for a node whose slowest answers (a large
+    /// account range, a heavy block's traces) take longer.
+    #[arg(
+        long,
+        global = true,
+        env = "ETH2SWARM_RPC_TIMEOUT",
+        default_value_t = 300
+    )]
+    rpc_timeout: u64,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -1115,7 +1127,8 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let provider = chain::http_provider(cli.rpc.clone())?;
+    let rpc_timeout = std::time::Duration::from_secs(cli.rpc_timeout.max(1));
+    let provider = chain::http_provider(cli.rpc.clone(), rpc_timeout)?;
     if let Some(url) = &cli.receipts_rpc {
         addr::fetch::set_receipts_rpc(url.clone())?;
     }
@@ -1527,8 +1540,8 @@ async fn main() -> Result<()> {
                 }
                 (None, None) => anyhow::bail!("--batch or --out"),
             };
-            let trace = chain::http_provider(erigon)?.erased();
-            let proof = chain::http_provider(geth)?.erased();
+            let trace = chain::http_provider(erigon, rpc_timeout)?.erased();
+            let proof = chain::http_provider(geth, rpc_timeout)?.erased();
             let rt = tokio::runtime::Handle::current();
             // Without quick repair (`Store::open_quick_repair`): with a durable commit per
             // block it would write the allocator state of the whole file each block. A crash

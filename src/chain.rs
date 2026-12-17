@@ -239,19 +239,15 @@ pub fn header_field_count(header: &Header) -> usize {
     .count()
 }
 
-/// How long one JSON-RPC request may take before it fails as a transport error (and is
-/// retried where the caller retries one): a node that accepts a request and never answers
-/// would otherwise hold a step or the follower for good, with no error, so no restart and no
-/// report (issue 177). As long as `state1-storage`'s own bound, far above any answer seen.
+/// The default of `--rpc-timeout`: how long one JSON-RPC request may take before it fails as
+/// a transport error (and is retried where the caller retries one). A node that accepts a
+/// request and never answers would otherwise hold a step or the follower for good, with no
+/// error, so no restart and no report (issue 177). As long as `state1-storage`'s own bound.
 pub const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// `ProviderBuilder::new().connect_http(url)` with its requests bounded: connecting by 10 s,
-/// a whole request by [`RPC_TIMEOUT`].
-pub fn http_provider(url: alloy::transports::http::reqwest::Url) -> Result<impl Provider + Clone> {
-    http_provider_within(url, RPC_TIMEOUT)
-}
-
-fn http_provider_within(
+/// a whole request by `timeout` (`--rpc-timeout`, [`RPC_TIMEOUT`] unless given).
+pub fn http_provider(
     url: alloy::transports::http::reqwest::Url,
     timeout: std::time::Duration,
 ) -> Result<impl Provider + Clone> {
@@ -295,11 +291,13 @@ mod tests {
                 kept.push(s);
             }
         });
-        let p = http_provider_within(url.parse().unwrap(), std::time::Duration::from_millis(300))
-            .unwrap();
-        let t = std::time::Instant::now();
-        let e = anyhow::Error::from(p.get_chain_id().await.unwrap_err());
-        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        let p = http_provider(url.parse().unwrap(), std::time::Duration::from_millis(300)).unwrap();
+        // An outer bound, so that a lost timeout fails the test instead of hanging it.
+        let e = tokio::time::timeout(std::time::Duration::from_secs(10), p.get_chain_id())
+            .await
+            .expect("the request is bounded")
+            .unwrap_err();
+        let e = anyhow::Error::from(e);
         // What addr1's and tx1's fetches retry.
         assert!(crate::addr::fetch::is_retryable(&e), "{e:#}");
     }
