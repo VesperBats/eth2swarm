@@ -118,7 +118,7 @@ that produced this note.
   - `CI` (`.github/workflows/ci.yml`, every PR): rustfmt, clippy with
     warnings denied and the tests, all `--locked --workspace`, and the
     `Wasm module` job (the wasm builds, the Node tests, the explorer site;
-    owner's decision, 2026-12-17). It fails when no test
+    owner's decision, 2026-12-15, written here 2026-12-17). It fails when no test
     passed at all. Beyond that, a check that ran nothing (a filtered or
     ignored test) is "not run", never "passed": say so in the PR.
   - `integration` (`.github/workflows/integration.yml`): the bee-factory
