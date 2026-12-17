@@ -172,8 +172,9 @@ A new store starts with one immutable batch (`--initial-batch-depth 30`, ten yea
   (Wasp's purchase answer; Bee's chain would refuse it); an unknown or expired batch
   `404 issuer does not exist`; a mutable batch `400` (the project refuses mutable batches).
   Like a purchase it is free and written to `state.json` at once; unlike one, `--error-rate`
-  may fail it (nothing changes then, and a retry is safe on Wasp; against Bee, whose `500` may
-  come after its transaction was sent, check the depth before retrying). Wasp applies the new depth at once;
+  may fail it (nothing changes then, and a retry is safe on Wasp). Against Bee a `500` may come
+  after its transaction was sent: a retry to the same depth then only reverts on chain (the
+  contract takes a deeper depth only), so it costs gas but never dilutes twice. Wasp applies the new depth at once;
   Bee shows it in `/stamps` only once its chain listener has seen the `BatchDepthIncrease`
   event, some blocks after the `202`, so a client should not count on the new capacity
   straight away. The full state1 base needed it on 2026-12-17: its storage outgrew the

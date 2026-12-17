@@ -342,10 +342,10 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
     assert!(bee.upload_chunk(&id, wire.clone()).await.is_err());
     let before = bee.batch(&id).await.unwrap().unwrap();
     let amount = app.batches.get(&id).unwrap()["amount"].clone();
-    let saved_value = |dir: &std::path::Path| -> u128 {
-        let saved: Value =
+    let saved = |dir: &std::path::Path| -> (u64, u128) {
+        let state: Value =
             serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
-        let rec = saved["batches"]
+        let rec = state["batches"]
             .as_array()
             .unwrap()
             .iter()
@@ -353,10 +353,12 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
             .unwrap()
             .clone();
         assert_eq!(rec["amount"], amount);
-        u128::from(rec["depth"].as_u64().unwrap()) << 120
-            | rec["value"].as_str().unwrap().parse::<u128>().unwrap()
+        (
+            rec["depth"].as_u64().unwrap(),
+            rec["value"].as_str().unwrap().parse().unwrap(),
+        )
     };
-    let old = saved_value(&dir);
+    let old = saved(&dir);
     let (code, v) = raw(
         &bee,
         reqwest::Method::PATCH,
@@ -375,10 +377,9 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
     assert_eq!(app.batches.get(&id).unwrap()["amount"], amount);
     // Written to state.json by the dilution itself, before anything else writes it: depth
     // 18, and about half the value left (the old one held 4.2e9 more than the total).
-    let new = saved_value(&dir);
-    let low = (1u128 << 120) - 1;
-    assert_eq!((old >> 120, new >> 120), (17, 18));
-    let shed = (old & low) - (new & low);
+    let new = saved(&dir);
+    assert_eq!((old.0, new.0), (17, 18));
+    let shed = old.1 - new.1;
     assert!((2_090_000_000..=2_100_000_000).contains(&shed), "{shed}");
     assert!(
         (before.ttl / 2 - 2..=before.ttl / 2 + 1).contains(&info.ttl),
@@ -456,7 +457,7 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
 #[tokio::test]
 async fn injected_failures_and_delays() {
     let (dir, dir2) = (tempdir(), tempdir());
-    let (bee, _app) = start(Options {
+    let (bee, app) = start(Options {
         error_rate: 1.0,
         ..options(dir.to_path_buf())
     })
@@ -475,7 +476,13 @@ async fn injected_failures_and_delays() {
         .await
         .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(_app.batches.get(&id).unwrap()["depth"], 17);
+    assert!(
+        resp.text()
+            .await
+            .unwrap()
+            .contains("wasp: injected failure")
+    );
+    assert_eq!(app.batches.get(&id).unwrap()["depth"], 17);
     // Every other request still fails, uploads included.
     let resp = reqwest::Client::new()
         .post(format!("{}chunks", bee.base_url()))
