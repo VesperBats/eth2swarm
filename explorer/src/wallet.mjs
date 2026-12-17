@@ -22,7 +22,7 @@ export const GNOSIS_CHAIN = {
 };
 
 // Function selectors (keccak256 of each signature, first four bytes), checked against
-// keccak256 in test/selectors.test.mjs and against the deployed PostageStamp's code.
+// keccak256 in test/selectors.test.mjs; PostageStamp's also against its deployed code.
 export const TOP_UP = '0xb67644b9'; // topUp(bytes32,uint256)
 export const BZZ_TOKEN = '0x420fc4db'; // bzzToken()
 export const APPROVE = '0x095ea7b3'; // approve(address,uint256)
@@ -476,7 +476,7 @@ function withApproved(e, allowance) {
 // PostageStamp's own errors (custom errors, found in its code on Gnosis 2026-12-08; there is
 // no InsufficientBalance or TransferFailed in it), by selector: a refusal of the contract
 // whatever a wallet or a node wraps it in (neither makes up these selectors).
-const POSTAGE_ERRORS = {
+export const POSTAGE_ERRORS = {
   '0x4ee9bc0f': 'BatchDoesNotExist',
   '0x68aebbc5': 'BatchExpired',
   '0x7103b805': 'BatchTooSmall',

@@ -2,11 +2,12 @@
 // of their signatures, computed here independently of the literals (issue 177). The deployed
 // PostageStamp (funding.mjs, POSTAGE) holds every one of its selectors below in its code, and
 // `batches(bytes32)` answers (owner, depth, bucketDepth, immutable, normalisedBalance,
-// lastUpdatedBlockNumber): checked on Gnosis Chain on 2026-12-17.
+// lastUpdatedBlockNumber): checked by hand on Gnosis Chain on 2026-12-17, not by this test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as wallet from '../src/wallet.mjs';
 import * as funding from '../src/funding.mjs';
+import { calls } from '../src/tokens.mjs';
 
 // Keccak-256 (the original padding, as Ethereum uses it), small and slow: for tests only.
 const RC = [
@@ -80,4 +81,14 @@ test('every selector is keccak256 of its signature', () => {
     [funding.BALANCE_OF, 'balanceOf(address)'],
   ];
   for (const [literal, signature] of cases) assert.equal(literal, selector(signature), signature);
+});
+
+test("PostageStamp's errors, Solidity's Panic and Error, and the token lookup's calls", () => {
+  for (const [sel, name] of Object.entries(wallet.POSTAGE_ERRORS)) assert.equal(sel, selector(`${name}()`), name);
+  // knownRevert's two literals.
+  assert.equal(selector('Panic(uint256)'), '0x4e487b71');
+  assert.equal(selector('Error(string)'), '0x08c379a0');
+  assert.equal(calls.balanceOf('0x' + '11'.repeat(20)).slice(0, 10), selector('balanceOf(address)'));
+  assert.equal(calls.decimals, selector('decimals()'));
+  assert.equal(calls.symbol, selector('symbol()'));
 });
