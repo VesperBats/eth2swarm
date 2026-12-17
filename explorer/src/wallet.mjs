@@ -32,6 +32,8 @@ export const TRANSFER = '0xa9059cbb'; // transfer(address,uint256)
 export const REMAINING = '0xd71ba7c4'; // remainingBalance(bytes32)
 export const MIN_VALIDITY = '0xdd483cfb'; // minimumValidityBlocks()
 export const PAUSED = '0x5c975abb'; // paused()
+export const PANIC = '0x4e487b71'; // Panic(uint256), Solidity's
+export const ERROR_STRING = '0x08c379a0'; // Error(string), Solidity's
 
 // How long a request that needs nothing from the reader (a read, a receipt, the chain) may
 // take before it counts as failed: a wallet whose background page or node stopped answering
@@ -476,14 +478,14 @@ function withApproved(e, allowance) {
 // PostageStamp's own errors (custom errors, found in its code on Gnosis 2026-12-08; there is
 // no InsufficientBalance or TransferFailed in it), by selector: a refusal of the contract
 // whatever a wallet or a node wraps it in (neither makes up these selectors).
-export const POSTAGE_ERRORS = {
+export const POSTAGE_ERRORS = Object.freeze({
   '0x4ee9bc0f': 'BatchDoesNotExist',
   '0x68aebbc5': 'BatchExpired',
   '0x7103b805': 'BatchTooSmall',
   '0xd92e233d': 'ZeroAddress',
   '0xb72bcb2f': 'NotBatchOwner',
   '0xd5fd03fc': 'DepthNotIncreasing',
-};
+});
 
 // The revert a failed eth_call's data plainly is, by its whole shape (so a hash that starts
 // with a selector is none): one of PostageStamp's errors (no arguments: the selector, at
@@ -493,8 +495,8 @@ function knownRevert(d) {
   const sel = d.slice(0, 10).toLowerCase();
   const body = d.slice(10);
   if (POSTAGE_ERRORS[sel] && /^0*$/.test(body)) return POSTAGE_ERRORS[sel];
-  if (sel === '0x4e487b71' && /^[0-9a-f]{64}$/i.test(body)) return `Panic(${cut(`0x${BigInt('0x' + body).toString(16)}`, 12)})`;
-  if (sel === '0x08c379a0' && /^([0-9a-f]{64}){2,}$/i.test(body)) {
+  if (sel === PANIC && /^[0-9a-f]{64}$/i.test(body)) return `Panic(${cut(`0x${BigInt('0x' + body).toString(16)}`, 12)})`;
+  if (sel === ERROR_STRING && /^([0-9a-f]{64}){2,}$/i.test(body)) {
     const at = Number.parseInt(body.slice(0, 64), 16) * 2;
     const len = Number.parseInt(body.slice(at, at + 64), 16);
     const bytes = body.slice(at + 64, at + 64 + len * 2).match(/../g) ?? [];

@@ -84,10 +84,10 @@ test('every selector is keccak256 of its signature', () => {
 });
 
 test("PostageStamp's errors, Solidity's Panic and Error, and the token lookup's calls", () => {
+  assert.equal(Object.keys(wallet.POSTAGE_ERRORS).length, 6);
   for (const [sel, name] of Object.entries(wallet.POSTAGE_ERRORS)) assert.equal(sel, selector(`${name}()`), name);
-  // knownRevert's two literals.
-  assert.equal(selector('Panic(uint256)'), '0x4e487b71');
-  assert.equal(selector('Error(string)'), '0x08c379a0');
+  assert.equal(wallet.PANIC, selector('Panic(uint256)'));
+  assert.equal(wallet.ERROR_STRING, selector('Error(string)'));
   assert.equal(calls.balanceOf('0x' + '11'.repeat(20)).slice(0, 10), selector('balanceOf(address)'));
   assert.equal(calls.decimals, selector('decimals()'));
   assert.equal(calls.symbol, selector('symbol()'));
