@@ -1001,4 +1001,207 @@ mod tests {
             matches!(&one[..], [Object::Companion { record: Companion::List(l), .. }] if l.len() == 3)
         );
     }
+
+    /// The records this writer stages, read through the published reader
+    /// (`ethswarm_verify::state1::read::Base`, its `slot` in `sread.rs`: what the wasm module
+    /// reads slots with, through `SlotRead`): large contracts cut at 0, 3, 4 and 6 bits (split
+    /// buckets with one and two top nodes, a node record of nodes, path records at depth 2),
+    /// small contracts and a split companion, every slot and an absent one (issue 177;
+    /// before, each side was tested against a reader or a writer of its own).
+    #[test]
+    fn the_published_reader_reads_what_this_writer_stages() {
+        use ethswarm_verify::state1::account::Account;
+        use ethswarm_verify::state1::read::Base;
+        use ethswarm_verify::state1::records::{Cut, Origin};
+        use std::collections::{BTreeSet, HashMap};
+        const CHAIN: u64 = 1;
+        const S: u64 = 9;
+        // A slot: its raw key (what a reader asks for), its trie key, its value.
+        type Raw = (B256, B256, Vec<u8>);
+        // Slot `i` of a contract keyed `seed`: the raw slot, its key, a value of `len` bytes.
+        let contract = |n: u32, seed: u8, len: usize| -> Vec<Raw> {
+            let mut v: Vec<_> = (0..n)
+                .map(|i| {
+                    let raw = keccak256([&[seed, 0xee][..], &i.to_be_bytes()[..]].concat());
+                    let mut value = vec![0xabu8; len];
+                    value[0] = 1 + (i % 200) as u8;
+                    (raw, keccak256(raw), value)
+                })
+                .collect();
+            v.sort_by_key(|(_, k, _)| *k);
+            v
+        };
+        let keyed =
+            |c: &[Raw]| -> Vec<Slot> { c.iter().map(|(_, k, v)| (*k, v.clone())).collect() };
+        // Account keys in one account bucket, enough contracts to split its companion.
+        let bucket = 0x15_e6f7u32;
+        let in_bucket = |i: u32| -> B256 {
+            let h = keccak256([&b"acct"[..], &i.to_be_bytes()[..]].concat());
+            let top =
+                ((bucket as u64) << 41) | (u64::from_be_bytes(h[..8].try_into().unwrap()) >> 23);
+            let mut k = [0u8; 32];
+            k[..8].copy_from_slice(&top.to_be_bytes());
+            k[8..].copy_from_slice(&h[8..]);
+            B256::from(k)
+        };
+        let mut contracts: Vec<(B256, Vec<Raw>)> = (0..40u32)
+            .map(|i| (in_bucket(i), contract(8, i as u8, 20)))
+            .collect();
+        // Large contracts among them, each cut at other bits (asserted below). `class` sorts a
+        // slot's key into a group and `quota` says how many of each group to take, so that
+        // chosen buckets overflow a record and are split.
+        let large = |seed: u8, len: usize, class: &dyn Fn(&B256) -> usize, quota: &[usize]| {
+            let mut v: Vec<Raw> = Vec::new();
+            let mut taken = vec![0; quota.len()];
+            let mut i = 0u32;
+            while taken.iter().zip(quota).any(|(t, q)| t < q) {
+                let raw = keccak256([&[seed, 0xee][..], &i.to_be_bytes()[..]].concat());
+                let key = keccak256(raw);
+                i += 1;
+                let c = class(&key);
+                if taken[c] < quota[c] {
+                    taken[c] += 1;
+                    // A value of its own for every slot, so a read of a neighbour fails.
+                    let mut value = vec![0xab; len];
+                    value[0] = 1 + (i % 251) as u8;
+                    value[len - 1] = (i % 256) as u8;
+                    v.push((raw, key, value));
+                }
+            }
+            v.sort_by_key(|(_, k, _)| *k);
+            v
+        };
+        // b = 0: one bucket record, no path record.
+        let zero = large(0x90, 20, &|_| 0, &[25]);
+        // b = 3: 150 of 300 slots under the 3-bit prefix 3, so that bucket is split, with two
+        // top nodes; 70 of them share the first byte 0x60, more than a node record of slots
+        // holds, so a node record below holds nodes.
+        let three = large(
+            0x91,
+            32,
+            &|k| {
+                if k[0] == 0x60 {
+                    0
+                } else if k[0] >> 5 == 3 {
+                    1
+                } else {
+                    2
+                }
+            },
+            &[70, 80, 150],
+        );
+        // b = 4: one top node a bucket; 150 of 400 slots under key bytes below 0x20 split the
+        // buckets 0 and 1.
+        let four = large(0x93, 32, &|k| usize::from(k[0] >= 0x20), &[150, 250]);
+        // b = 6: path records at depth 2, four top nodes per bucket.
+        let six = large(0x92, 32, &|_| 0, &[1000]);
+        let mut wanted_bits = vec![];
+        for (n, (c, bits)) in [(zero, 0), (three, 3), (four, 4), (six, 6)]
+            .into_iter()
+            .enumerate()
+        {
+            let account = in_bucket(1000 + n as u32);
+            wanted_bits.push((account, bits));
+            contracts.push((account, c));
+        }
+        contracts.sort_by_key(|c| c.0);
+
+        let mut records: HashMap<B256, Vec<u8>> = HashMap::new();
+        let mut put = |o: Object| -> Result<()> {
+            let (id, rec) = record(CHAIN, S, &o)?;
+            assert!(
+                records.insert(id, rec).is_none(),
+                "one record per identifier"
+            );
+            Ok(())
+        };
+        let mut entries = vec![];
+        // The accounts whose large contract wrote a split bucket, a node record of nodes.
+        let (mut split, mut nodes) = (BTreeSet::new(), BTreeSet::new());
+        for (account, c) in &contracts {
+            let slots = keyed(c);
+            let e = entry(&slots);
+            if let Some((_, want)) = wanted_bits.iter().find(|(a, _)| a == account) {
+                assert_eq!(e, CompanionEntry::Large(*want), "the bits of {account}");
+            }
+            if let CompanionEntry::Large(bits) = e {
+                large_objects(*account, &slots, bits as u32, &mut |o| {
+                    if matches!(
+                        &o,
+                        Object::Bucket {
+                            bucket: Bucket::Split(_),
+                            ..
+                        }
+                    ) {
+                        split.insert(*account);
+                    }
+                    if matches!(
+                        &o,
+                        Object::Node {
+                            node: NodeForm::Node(_),
+                            ..
+                        }
+                    ) {
+                        nodes.insert(*account);
+                    }
+                    put(o)
+                })
+                .unwrap();
+            }
+            entries.push((*account, e));
+        }
+        // b = 3 and 4 have their split buckets; b = 3 a node record of nodes too.
+        let (three_at, four_at) = (wanted_bits[1].0, wanted_bits[2].0);
+        assert!(
+            split.contains(&three_at) && split.contains(&four_at),
+            "{split:?}"
+        );
+        assert!(nodes.contains(&three_at), "{nodes:?}");
+        let mut companion_split = false;
+        companion_objects(bucket, &entries, &mut |o| {
+            companion_split |= matches!(
+                &o,
+                Object::Companion {
+                    record: Companion::Split(_),
+                    ..
+                }
+            );
+            put(o)
+        })
+        .unwrap();
+        assert!(companion_split, "the companion is split");
+
+        let base = Base {
+            chain: CHAIN,
+            origin: Origin {
+                block: S,
+                block_hash: B256::repeat_byte(0xbb),
+            },
+            cut: Cut::Mainnet,
+            crown: vec![],
+        };
+        let mut fetch = |id: B256| {
+            records
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("no record {id}"))
+        };
+        for (account, c) in &contracts {
+            let state = Account {
+                nonce: 1,
+                balance: U256::ZERO,
+                storage_root: root(&keyed(c)),
+                code_hash: keccak256(b"code"),
+            };
+            for (raw, _, value) in c {
+                let got = base.slot(account, &state, raw, &mut fetch).unwrap();
+                assert_eq!(got, U256::from_be_slice(value), "slot {raw} of {account}");
+            }
+            let absent = keccak256(b"never written");
+            assert_eq!(
+                base.slot(account, &state, &absent, &mut fetch).unwrap(),
+                U256::ZERO
+            );
+        }
+    }
 }
