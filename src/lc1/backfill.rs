@@ -121,13 +121,18 @@ impl Stage {
             Ok(()) => {
                 // No other run writes now: what a stopped one left half written goes.
                 for sub in ["updates", "bootstrap", "written"] {
-                    let Ok(entries) = std::fs::read_dir(self.dir.join(sub)) else {
-                        continue;
+                    let dir = self.dir.join(sub);
+                    let entries = match std::fs::read_dir(&dir) {
+                        Ok(entries) => entries,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(e) => {
+                            return Err(e).with_context(|| format!("reading {}", dir.display()));
+                        }
                     };
                     for e in entries {
                         let path = e?.path();
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        if name.ends_with(".tmp") || name.contains(".tmp.") {
+                        // The names [`Stage::write`] gives its temporary files.
+                        if path.extension().is_some_and(|x| x == "tmp") {
                             std::fs::remove_file(&path)
                                 .with_context(|| format!("removing {}", path.display()))?;
                         }
@@ -171,11 +176,19 @@ impl Stage {
             .parent()
             .context("a staging path without a directory")?;
         std::fs::create_dir_all(parent)?;
-        // One run at a time holds the directory ([`Stage::lock`]): a temporary file a
-        // stopped run left is overwritten by the next.
+        // One run at a time holds the directory, and removes what a stopped run left
+        // ([`Stage::lock`]).
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, data).with_context(|| format!("writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+        let write = || -> std::io::Result<()> {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(data)?;
+            // On disk before it is in place: a ledger entry is the record of an upload.
+            f.sync_all()?;
+            std::fs::rename(&tmp, path)?;
+            std::fs::File::open(parent)?.sync_all()
+        };
+        write().with_context(|| format!("writing {}", path.display()))
     }
 
     /// Fetches what is missing for `plan` from `api`: the two bootstraps, and the updates of
@@ -452,6 +465,11 @@ pub async fn write(
             .buffered(LOOKUPS)
             .try_collect()
             .await?;
+        for (p, found) in missing.iter().zip(&again) {
+            if *found == Presence::Same {
+                Stage::write(&stage.written_path(&p.label), &p.payload)?;
+            }
+        }
         if let Some((p, _)) = missing
             .iter()
             .zip(&again)
@@ -466,7 +484,6 @@ pub async fn write(
         for (p, found) in missing.into_iter().zip(again) {
             if found == Presence::Same {
                 summary.present += 1;
-                Stage::write(&stage.written_path(&p.label), &p.payload)?;
                 continue;
             }
             Stage::write(&stage.written_path(&p.label), &p.payload)?;
@@ -644,7 +661,11 @@ mod tests {
     #[test]
     fn one_run_at_a_time_holds_the_stage() {
         let (_dir, s) = stage();
+        let stale = s.update_path(1930).with_extension("tmp");
+        std::fs::write(&stale, b"half").unwrap();
         let held = s.lock().unwrap();
+        assert!(!stale.exists(), "a stopped run's temporary file is removed");
+        assert!(s.update_path(1925).exists(), "staged files stay");
         assert!(s.lock().is_err());
         drop(held);
         s.lock().unwrap();
