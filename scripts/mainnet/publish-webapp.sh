@@ -24,8 +24,11 @@ untracked=$(git status --porcelain --untracked-files=normal -- explorer crates C
 commit=$(git rev-parse HEAD)
 # A release is a version: a v<x.y.z> tag on this commit, which is on main. The tag is the
 # owner's (CLAUDE.md); it is shown on every page and with every error (explorer/version.mjs).
-tag=$(git tag --points-at HEAD --list 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -1)
+tag=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
 [ -n "$tag" ] || { echo "HEAD ($commit) has no v<x.y.z> tag: the owner tags the release first" >&2; exit 1; }
+# The owner's tag, as GitHub has it: on this commit there too.
+remote=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" | awk '{print $1}' | tail -1)
+[ "$remote" = "$commit" ] || { echo "tag $tag on origin names ${remote:-nothing}, not $commit: push or fix the tag first" >&2; exit 1; }
 git fetch -q origin main || { echo "could not fetch origin main to check $tag is on it" >&2; exit 1; }
 git merge-base --is-ancestor HEAD FETCH_HEAD || { echo "$tag ($commit) is not on origin/main: a release is built from main" >&2; exit 1; }
 version=${tag#v}

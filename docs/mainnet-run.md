@@ -173,8 +173,9 @@ and receipts once more, about 0.53 M chunks a day.
   `~/eth2swarm-release`), never by switching the branch of the units' checkout. A release
   is a version (owner's decision, 2026-12-17): the script builds only a commit on `main`
   that carries a `v<x.y.z>` tag, which the owner sets, and the page shows "Version x.y.z ·
-  commit abc1234" in its colophon, its settings and with every error, so a report names
-  the release (`explorer/version.mjs`). The log records the version too. Every script that stamps checks first that the
+  commit abc1234" in its colophon, its settings and on its error page, so a report names
+  the release (`explorer/src/version.mjs`). The tag must be on GitHub, pointing at the
+  commit built. The log records the version too. Every script that stamps checks first that the
   node reports chain 100 and the batch is usable and immutable: `check-batch.sh` in
   `scripts/mainnet/`, `chain_of` and `batch_state` in `mainnet-week.sh upload`.
 

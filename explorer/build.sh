@@ -19,8 +19,9 @@
 # E2S_CONFIG=<file.json> puts that trust config into index.html in place of the shipped
 # one: a test build, such as explorer/configs/bee-factory.json (docs/explorer-app.md).
 # E2S_VERSION=<x.y.z> names the release (publish-webapp.sh passes its v<x.y.z> tag); the
-# commit is this checkout's HEAD, unless tracked files have changes. Both go into index.html's
-# e2s-release, which the page shows in its colophon, its settings and with every error.
+# commit is this checkout's HEAD, unless tracked files have changes or untracked files lie
+# where this script copies from. Both go into index.html's e2s-release, which the page shows
+# in its colophon, its settings and on its error page.
 # Without them the page says it is a development build.
 # Needs the wasm modules built first, each by a build of its own (the EVM's is optional):
 #   cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
@@ -68,7 +69,8 @@ if [ -n "$version_name" ] && ! [[ $version_name =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; 
   exit 1
 fi
 commit=
-if git -C "$repo" rev-parse --verify -q HEAD >/dev/null && git -C "$repo" diff --quiet HEAD 2>/dev/null; then
+if git -C "$repo" rev-parse --verify -q HEAD >/dev/null && git -C "$repo" diff --quiet HEAD 2>/dev/null \
+  && [ -z "$(git -C "$repo" status --porcelain --untracked-files=normal -- explorer crates/wasm/js 2>/dev/null)" ]; then
   commit=$(git -C "$repo" rev-parse HEAD)
 fi
 python3 - "$out/index.html" "$version_name" "$commit" <<'PY'
