@@ -737,10 +737,10 @@ pub struct OpenDataset<'a, P> {
     pub stop: tokio::sync::watch::Receiver<bool>,
 }
 
-/// Watches for Ctrl-C in a task of its own, not in a future `run` polls between blocks, so
-/// that one is seen wherever the run is: the first sets `tx`, the second stops at once. On
-/// unix one signal stream serves both, so that a quick second press is not lost. The task
-/// ends when the returned guard is dropped.
+/// Watches for Ctrl-C or SIGTERM ([`crate::stop`]) in a task of its own, not in a future `run`
+/// polls between blocks, so that one is seen wherever the run is: the first sets `tx`, the
+/// second stops at once. One signal stream serves both, so that a quick second press is not
+/// lost. The task ends when the returned guard is dropped.
 fn ctrl_c_watch(tx: tokio::sync::watch::Sender<bool>) -> impl Drop {
     struct Abort(tokio::task::AbortHandle);
     impl Drop for Abort {
@@ -749,30 +749,26 @@ fn ctrl_c_watch(tx: tokio::sync::watch::Sender<bool>) -> impl Drop {
         }
     }
     let task = tokio::spawn(async move {
-        #[cfg(unix)]
-        let mut signals =
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
-                Ok(s) => s,
-                Err(e) => {
-                    // Without a handler, only the end of the window stops the run.
-                    tracing::warn!("Ctrl-C cannot be caught ({e}); stop the follower with a kill");
-                    return std::future::pending::<()>().await;
-                }
-            };
-        #[cfg(unix)]
-        let mut next = async || signals.recv().await.is_some();
-        #[cfg(not(unix))]
-        let next = async || tokio::signal::ctrl_c().await.is_ok();
-        if !next().await {
+        let mut signals = match crate::stop::StopSignals::new() {
+            Ok(s) => s,
+            Err(e) => {
+                // Without a handler, only the end of the window stops the run.
+                tracing::warn!(
+                    "Ctrl-C and SIGTERM cannot be caught ({e}); stop the follower with a kill"
+                );
+                return std::future::pending::<()>().await;
+            }
+        };
+        if !signals.next().await {
             return std::future::pending::<()>().await;
         }
         info!(
             "stopping after the block being published and the merges running (blocks1 closing \
              a period may wait an hour or two for the beacon node; one ending gives up); \
-             Ctrl-C again stops at once (a resumed run redoes what was cut off)"
+             Ctrl-C or SIGTERM again stops at once (a resumed run redoes what was cut off)"
         );
         let _ = tx.send(true);
-        if next().await {
+        if signals.next().await {
             tracing::warn!("stopped at once");
             std::process::exit(130);
         }

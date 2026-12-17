@@ -19,6 +19,7 @@ mod sink;
 mod sort;
 mod stamps;
 mod state1;
+mod stop;
 mod swarm;
 mod tx;
 mod wasp;
@@ -1560,11 +1561,16 @@ async fn main() -> Result<()> {
             let src = state1::rpc_source::RpcSource::new(rt.clone(), trace, proof, chain, store)?;
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             {
+                // Ctrl-C or SIGTERM (systemd's stop): a kill would cost a full repair of the
+                // storage database at the next start.
+                let mut signals = stop::StopSignals::new()
+                    .context("installing the Ctrl-C and SIGTERM handlers")?;
                 let stop = stop.clone();
                 tokio::spawn(async move {
-                    let _ = tokio::signal::ctrl_c().await;
-                    eprintln!("state1 follow: stopping after the current step");
-                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    if signals.next().await {
+                        eprintln!("state1 follow: stopping after the current step");
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                 });
             }
             tokio::task::spawn_blocking(move || {

@@ -331,29 +331,28 @@ impl Out for Sink {
     }
 }
 
-/// Ctrl-C, watched for the whole run: a step looks at it between blocks. A second one stops
-/// at once (a restart redoes what was cut off; records are written once).
+/// Ctrl-C or SIGTERM ([`crate::stop`]), watched for the whole run: a step looks at it between
+/// blocks. A second one stops at once (a restart redoes what was cut off; records are written
+/// once).
 fn ctrl_c_watch(tx: watch::Sender<bool>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        #[cfg(unix)]
-        let mut signals =
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::warn!("head: Ctrl-C cannot be caught ({e}); stop it with a kill");
-                    return;
-                }
-            };
-        #[cfg(unix)]
-        let mut next = async || signals.recv().await.is_some();
-        #[cfg(not(unix))]
-        let next = async || tokio::signal::ctrl_c().await.is_ok();
-        if !next().await {
+        let mut signals = match crate::stop::StopSignals::new() {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(
+                    "head: Ctrl-C and SIGTERM cannot be caught ({e}); stop it with a kill"
+                );
+                return;
+            }
+        };
+        if !signals.next().await {
             return;
         }
-        tracing::info!("head: stopping after the block being put; Ctrl-C again stops at once");
+        tracing::info!(
+            "head: stopping after the block being put; Ctrl-C or SIGTERM again stops at once"
+        );
         let _ = tx.send(true);
-        if next().await {
+        if signals.next().await {
             tracing::warn!("head: stopped at once");
             std::process::exit(130);
         }
