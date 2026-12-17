@@ -25,12 +25,12 @@ Importer of Ethereum blocks into Ethereum Swarm.
 - State on Swarm (state1, on `main` since 2026-12-17): accounts, storage and code on Swarm,
   read by a light client and checked against the state root, with no trust in the
   publisher. Built: the account trie's base ([docs/state1.md](docs/state1.md)); contract
-  storage and code at the base, its writers and the reader, while reads at a version are
-  planned ([docs/state1-storage.md](docs/state1-storage.md)); and the versions follower
-  ([docs/state1-versions.md](docs/state1-versions.md)). On mainnet only account records of
-  one sixteenth of the base (nibble 0) are published so far, no storage or code
-  ([docs/mainnet-run.md](docs/mainnet-run.md)). The overall design, with what is still
-  planned: [docs/state-on-swarm.md](docs/state-on-swarm.md).
+  storage and code at the base (writers and reader built; reads at a version planned,
+  [docs/state1-storage.md](docs/state1-storage.md)); and the versions follower
+  ([docs/state1-versions.md](docs/state1-versions.md)). On mainnet Swarm one sixteenth of the
+  base's account records (nibble 0) is published; the whole base and the follower's
+  versions are on a Wasp node only ([docs/mainnet-run.md](docs/mainnet-run.md)). The
+  overall design: [docs/state-on-swarm.md](docs/state-on-swarm.md) (its status lines lag).
 - One-week explorer dataset with a block follower (on `main` since 2026-12-17): one
   `ethswarm follow` that publishes blocks, a tx-hash index, the address index and state
   block by block, in the full-scale formats with only the window smaller, and the explorer

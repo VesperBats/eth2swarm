@@ -1,12 +1,11 @@
 # State on Swarm (design sketch, base built)
 
-Status (2026-12-17): **the account trie's base is built**, as state1 (the PRs listed under
-*What is built*, 2026-12-05/06), and so are the versions (formats, reader and follower) and
-storage and code at the base (writers and reader); the rest is **planned**. The base's
+Status (2026-12-09): **the account trie's base is built**, as state1 (the PRs listed under
+*What is built*, 2026-12-05/06); everything else here is **planned**. The base's
 byte formats and identifiers are specified in [state1.md](state1.md), which is binding
 where it differs from this sketch, and the slices are designed further in
-[state1-versions.md](state1-versions.md) (*As built* there is binding). *What is built*
-below says which part is which, and each section marks what is not built yet.
+[state1-versions.md](state1-versions.md) (for the owner's decision, nothing built). *What is
+built* below says which part is which, and each section marks what is not built yet.
 Figures are **estimates** unless marked *measured*. The measurements that would replace
 them are listed under *Open questions*.
 
@@ -52,8 +51,8 @@ part in PR 106 (2026-12-06), is the **base of the account trie** at one block:
 | Reader: an account or its absence, proved against the state root | **built** | `ethswarm state-get account`, the step API `state1::step`, the wasm module and the explorer app |
 | End-to-end test on bee-factory (flat cut only) | **built** | `scripts/e2e-bee-factory.sh` |
 | On mainnet | **nibble 0 only**, block 26,573,507 (2026-12-06/07) | [mainnet-run.md](mainnet-run.md) |
-| Slices, the mountain range, a version every block | **formats, reader and follower built** (`ethswarm state1-follow`); [state1-versions.md](state1-versions.md), *As built*, keyed by state root | `crates/verify/src/state1/versions.rs`, `slice.rs`, `vread.rs` |
-| Storage tries and contract code | **format approved** 2026-12-11; codecs, the base's writers (`state1-storage`, `state1-storage-stage`, `state1-code-stage`, `state1-upload-storage`) and the reader's slot and code proofs (base) built, reads at a version planned: [state1-storage.md](state1-storage.md) | `crates/verify/src/state1/storage.rs`, `sproof.rs`, `sread.rs` |
+| Slices, the mountain range, a version every block | **formats and reader built** (2026-12-10), the publisher planned; [state1-versions.md](state1-versions.md), *As built*, keyed by state root | `crates/verify/src/state1/versions.rs`, `slice.rs`, `vread.rs` |
+| Storage tries and contract code | **format approved** 2026-12-11; codecs and the reader's slot and code proofs (base) built, writers and reads at a version planned: [state1-storage.md](state1-storage.md) | `crates/verify/src/state1/storage.rs`, `sproof.rs`, `sread.rs` |
 | Publisher that follows the chain (BALs or change sets), reorgs, handover | **planned** | — |
 | Reads at the head through BALs | **planned** | — |
 
