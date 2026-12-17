@@ -107,33 +107,24 @@ impl Stage {
         self.dir.join("written").join(label.replace(':', "-"))
     }
 
-    /// Removes temporary files a stopped run left (`*.tmp.<pid>`) of processes no longer
-    /// running.
-    fn remove_stale_temporaries(&self) -> Result<()> {
-        // Without /proc (not Linux) no process can be told to be gone: nothing is removed.
-        if !Path::new("/proc/self").exists() {
-            return Ok(());
-        }
-        for sub in ["updates", "bootstrap", "written"] {
-            let Ok(entries) = std::fs::read_dir(self.dir.join(sub)) else {
-                continue;
-            };
-            for e in entries {
-                let path = e?.path();
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                let Some((_, pid)) = name.rsplit_once(".tmp.") else {
-                    continue;
-                };
-                let alive = pid
-                    .parse::<u32>()
-                    .is_ok_and(|pid| Path::new(&format!("/proc/{pid}")).exists());
-                if !alive {
-                    std::fs::remove_file(&path)
-                        .with_context(|| format!("removing {}", path.display()))?;
-                }
+    /// Takes the staging directory for this run (a fetch or an upload): one run at a time,
+    /// so that no two write the same file. Held until the returned file is dropped; a run
+    /// that stopped holds nothing.
+    pub fn lock(&self) -> Result<std::fs::File> {
+        std::fs::create_dir_all(&self.dir)
+            .with_context(|| format!("creating {}", self.dir.display()))?;
+        let path = self.dir.join("lc1-backfill.lock");
+        let f =
+            std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+        match f.try_lock() {
+            Ok(()) => Ok(f),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                bail!("another lc1-backfill holds {}", path.display())
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                Err(e).with_context(|| format!("locking {}", path.display()))
             }
         }
-        Ok(())
     }
 
     /// The payload saved for `label` by an earlier upload, if any.
@@ -163,8 +154,9 @@ impl Stage {
             .parent()
             .context("a staging path without a directory")?;
         std::fs::create_dir_all(parent)?;
-        // Unique per process: two runs on one directory never share a temporary file.
-        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+        // One run at a time holds the directory ([`Stage::lock`]): a temporary file a
+        // stopped run left is overwritten by the next.
+        let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, data).with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
     }
@@ -173,7 +165,6 @@ impl Stage {
     /// every period from the anchor's to the one before the trusted block's. The source is
     /// not trusted: [`verify`] checks everything. Returns how many files were fetched.
     pub async fn fill(&self, api: &BeaconApi, plan: &Plan) -> Result<usize> {
-        self.remove_stale_temporaries()?;
         let mut fetched = 0;
         for root in [plan.anchor.1, plan.trust.1] {
             let path = self.bootstrap_path(&root);
@@ -344,7 +335,6 @@ pub async fn write(
         records: publications.len(),
         ..Summary::default()
     };
-    stage.remove_stale_temporaries()?;
     let mut missing = Vec::new();
     let mut different = Vec::new();
     // What an earlier upload from this directory wrote is what must be there: a stage
@@ -435,45 +425,48 @@ pub async fn write(
                 Stage::write(&stage.written_path(&p.label), &p.payload)?;
             }
         }
-        // Looked for again, with the node's full retries, several at a time: a record the
-        // quick lookup missed (Bee answers one it cannot reach as missing) is not written
-        // twice.
-        let again: Vec<Presence> = futures::stream::iter(missing.iter().copied())
-            .map(|p| presence(bee, owner, p))
-            .buffered(LOOKUPS)
-            .try_collect()
-            .await?;
-        for (p, found) in missing.into_iter().zip(again) {
-            match found {
-                Presence::Missing => {}
-                Presence::Same => {
-                    summary.present += 1;
-                    Stage::write(&stage.written_path(&p.label), &p.payload)?;
-                    continue;
+        // Looked for again just before they are written, with the node's full retries, a
+        // few at a time: a record the quick lookup missed (Bee answers one it cannot reach
+        // as missing) is not written twice.
+        for window in missing.chunks(LOOKUPS) {
+            let again: Vec<Presence> = futures::stream::iter(window.iter().copied())
+                .map(|p| presence(bee, owner, p))
+                .buffered(LOOKUPS)
+                .try_collect()
+                .await?;
+            for (p, found) in window.iter().copied().zip(again) {
+                match found {
+                    Presence::Missing => {}
+                    Presence::Same => {
+                        summary.present += 1;
+                        Stage::write(&stage.written_path(&p.label), &p.payload)?;
+                        continue;
+                    }
+                    Presence::Different => bail!(
+                        "owner {owner} already has another version of {}: records are \
+                         write-once",
+                        p.label
+                    ),
                 }
-                Presence::Different => bail!(
-                    "owner {owner} already has another version of {}: records are write-once",
-                    p.label
-                ),
+                Stage::write(&stage.written_path(&p.label), &p.payload)?;
+                let stamp = sink.stamp(None).await?;
+                for (reference, data) in &p.files {
+                    sink.put(
+                        Object::File {
+                            reference: *reference,
+                            data: data.clone(),
+                        },
+                        stamp,
+                    )
+                    .await
+                    .with_context(|| format!("storing the file of lc1 {}", p.label))?;
+                }
+                sink.put_record(p.identifier, p.payload.clone())
+                    .await
+                    .with_context(|| format!("storing lc1 {}", p.label))?;
+                summary.written += 1;
+                tracing::info!("lc1-backfill: wrote {}", p.label);
             }
-            Stage::write(&stage.written_path(&p.label), &p.payload)?;
-            let stamp = sink.stamp(None).await?;
-            for (reference, data) in &p.files {
-                sink.put(
-                    Object::File {
-                        reference: *reference,
-                        data: data.clone(),
-                    },
-                    stamp,
-                )
-                .await
-                .with_context(|| format!("storing the file of lc1 {}", p.label))?;
-            }
-            sink.put_record(p.identifier, p.payload.clone())
-                .await
-                .with_context(|| format!("storing lc1 {}", p.label))?;
-            summary.written += 1;
-            tracing::info!("lc1-backfill: wrote {}", p.label);
         }
     }
     Ok(summary)
@@ -629,18 +622,12 @@ mod tests {
     }
 
     #[test]
-    fn removes_the_temporaries_of_stopped_runs_only() {
+    fn one_run_at_a_time_holds_the_stage() {
         let (_dir, s) = stage();
-        let dead = s.update_path(1930).with_extension("tmp.4000000000");
-        let live = s
-            .update_path(1931)
-            .with_extension(format!("tmp.{}", std::process::id()));
-        std::fs::write(&dead, b"x").unwrap();
-        std::fs::write(&live, b"x").unwrap();
-        s.remove_stale_temporaries().unwrap();
-        assert!(!dead.exists());
-        assert!(live.exists());
-        assert!(s.update_path(1925).exists(), "staged files stay");
+        let held = s.lock().unwrap();
+        assert!(s.lock().is_err());
+        drop(held);
+        s.lock().unwrap();
     }
 
     /// A dry run against a node holding update:1925: identical, it is counted as there and

@@ -2113,6 +2113,12 @@ async fn main() -> Result<()> {
             let owner = key.as_ref().map(|k| k.address()).or(owner);
             let plan = lc1::backfill::Plan::new(anchor, trust, from, to)?;
             let stage = lc1::backfill::Stage::new(&stage);
+            // A run that writes into the staging directory holds it (a fetch, an upload).
+            let _lock = if beacon.is_some() || upload {
+                Some(stage.lock()?)
+            } else {
+                None
+            };
             if let Some(beacon) = &beacon {
                 let api = lc1::source::BeaconApi::new(beacon.as_str())?;
                 let node = api.chain_spec().await?;
