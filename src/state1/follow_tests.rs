@@ -274,9 +274,23 @@ fn the_follower_publishes_every_block_through_reorgs_finality_and_a_stop() {
     run(&mut f, &mut chain, &mut out);
     assert_eq!(f.tip(), (S + 170, chain.blocks[169].0.hash));
 
-    // A stop: the head above the copy is lost and rebuilt from the chain.
+    // The merge at 128 wrote no sidecar of level 6 there: level 7 never fits at 128.
+    assert!(!dir.join("sidecars").join("6-128").exists());
+    // A stop: the head above the copy is lost and rebuilt from the chain. A sidecar no merge
+    // reads any more (a newer half whose merge above never fits), and a half-written one,
+    // go at the open.
+    let stale = dir.join("sidecars").join("6-128");
+    std::fs::write(&stale, b"").unwrap();
+    let half_written = dir.join("sidecars").join("7-256.tmp");
+    std::fs::write(&half_written, b"").unwrap();
+    // An older half a later merge reads (6-192, read at 256) is kept; the merge at 192
+    // writes the real one over this placeholder.
+    let needed = dir.join("sidecars").join("6-192");
+    std::fs::write(&needed, b"").unwrap();
     let copy = f.copy;
     let mut f = Follower::open(&dir, copy, &mut out).unwrap();
+    assert!(!stale.exists() && !half_written.exists());
+    assert!(needed.exists(), "an older half a later merge reads is kept");
     for i in 170..290 {
         chain.push(block(i), "");
     }
@@ -286,6 +300,10 @@ fn the_follower_publishes_every_block_through_reorgs_finality_and_a_stop() {
     // sidecars are gone.
     assert!(f.state.stored.contains_key(&(7, 256)));
     assert!(!dir.join("sidecars").join("6-192").exists());
+    // Level 8 never fits at 256 (its first block would be below the base): the top slice
+    // keeps no sidecar, nor does level 6 at 128.
+    assert!(!dir.join("sidecars").join("7-256").exists());
+    assert!(!dir.join("sidecars").join("6-128").exists());
 
     // A node that falls behind is waited for, not taken for a reorganization.
     chain.behind = 5;

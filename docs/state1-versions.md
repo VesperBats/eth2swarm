@@ -207,8 +207,9 @@ resumes from its work directory.
   of the last 64; the highest slice of level 7 and up that ends at the copy's block is
   merged when the copy reaches it, from the sidecars of its two halves (the buckets and
   references the half changed, at its start) and the copy, never from the blocks again.
-  Every level's sidecar is written, for the merges above; sidecars are read and written
-  as streams, one bucket at a time. A merge built this way is byte for byte the slice built
+  A level's sidecar is written where a merge above reads it (not as the newer half of a
+  merge that never fits, issue 177), and a start removes those no merge will read;
+  sidecars are read and written as streams, one bucket at a time. A merge built this way is byte for byte the slice built
   from the states (tested). Unlike *Upload order* in the design, a merge is uploaded on
   the follower's one thread: no head block is added while it runs (issue 144).
 - **One version per state root**: a block whose state root an earlier head block has (a
