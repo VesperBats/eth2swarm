@@ -248,10 +248,17 @@ pub const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300)
 /// `ProviderBuilder::new().connect_http(url)` with its requests bounded: connecting by 10 s,
 /// a whole request by [`RPC_TIMEOUT`].
 pub fn http_provider(url: alloy::transports::http::reqwest::Url) -> Result<impl Provider + Clone> {
+    http_provider_within(url, RPC_TIMEOUT)
+}
+
+fn http_provider_within(
+    url: alloy::transports::http::reqwest::Url,
+    timeout: std::time::Duration,
+) -> Result<impl Provider + Clone> {
     use alloy::transports::http::{Http, reqwest};
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(RPC_TIMEOUT)
+        .timeout(timeout)
         .build()
         .context("building the RPC client")?;
     let http = Http::with_client(client, url);
@@ -276,6 +283,26 @@ pub fn mocked(responses: &[serde_json::Value]) -> alloy::providers::DynProvider 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_node_that_never_answers_is_a_transport_error() {
+        // Accepts the connection, reads nothing, answers nothing.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let _held = tokio::spawn(async move {
+            let mut kept = vec![];
+            while let Ok((s, _)) = listener.accept().await {
+                kept.push(s);
+            }
+        });
+        let p = http_provider_within(url.parse().unwrap(), std::time::Duration::from_millis(300))
+            .unwrap();
+        let t = std::time::Instant::now();
+        let e = anyhow::Error::from(p.get_chain_id().await.unwrap_err());
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        // What addr1's and tx1's fetches retry.
+        assert!(crate::addr::fetch::is_retryable(&e), "{e:#}");
+    }
 
     /// Gnosis Chain blocks as nuc's Erigon serves them (`eth_getBlockByNumber`, full
     /// transactions): 1 (AuRa), 20,000,000 (AuRa after London, with `baseFeePerGas`) and
