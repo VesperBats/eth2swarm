@@ -116,7 +116,7 @@ pub fn build(dir: &Path, index: &str, error: Option<&str>) -> Result<Site> {
         let data = std::fs::read(full).with_context(|| format!("reading {}", full.display()))?;
         ensure!(
             data.len() as u64 == len,
-            "{} changed while it was read",
+            "the size of {} changed while it was read",
             full.display()
         );
         ensure!(!data.is_empty(), "{} is empty", full.display());
@@ -192,8 +192,9 @@ pub async fn publish(
     // A feed has one publisher, through one node. Bee answers a chunk it cannot reach as it
     // answers a missing one, so a Bee on a real network that cannot retrieve the newest update
     // yet takes the one before for the newest, and a run would write a second version of that
-    // index. On a test stack (Wasp's store, bee-factory's few local nodes) a missing update is
-    // missing. Refused before anything is uploaded.
+    // index. On Wasp a missing update is missing, its store answers for itself
+    // missing (bee-factory is a disposable stack: a second version there harms nothing).
+    // Refused before anything is uploaded.
     if feed.is_some() {
         let chain = bee.wallet_chain().await?;
         ensure!(

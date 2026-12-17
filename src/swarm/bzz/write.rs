@@ -8,9 +8,11 @@
 //! nothing is erasure-coded (each node is stored as a plain chunk tree), so the same paths,
 //! entries and metadata, added in the same order, always give the same reference
 //! (`site-publish` adds them in name order). The order can matter where a path is longer than
-//! 30 bytes below the node it forks from: as in Bee, a new fork takes the first 30 bytes, and
-//! a path added later that parts from it within them splits it there, which leaves the rest
-//! as one fork; added the other way round, the rest is cut at 30 bytes from the node.
+//! 30 bytes below the node it forks from. As in Bee, a new fork takes the first 30 bytes: added
+//! first, such a path is cut at 30 bytes, and a path added later that parts from it within
+//! them splits that fork where they part, which keeps the cut at 30 (`a×10 b×25` then
+//! `a×10 c`: forks of 10, 20 and 5 bytes). Added after the shorter one, its rest below the
+//! split is a fork of its own (10, then 25).
 
 use std::collections::BTreeMap;
 
@@ -320,6 +322,7 @@ mod tests {
             }
             m.save(&mut |_, _, _| Ok(())).unwrap()
         };
+        // Long first: a×10 | b×20 | b×5; short first: a×10 | b×25.
         assert_ne!(build([&long, &short]), build([&short, &long]));
     }
 

@@ -97,12 +97,15 @@ if [ "$dest" = wasp ]; then
   # or its feed update may be on the node already. Rerunning it is the resume.
   st=0
   errf=$(mktemp)
+  trap 'rm -f "$errf"' EXIT
   out=$(ETH2SWARM_KEY=$(tr -d '\n' < "$DIR/key") "$target/release/ethswarm" --bee "$BEE" site-publish . \
     --batch "$B" --feed-topic eth2swarm-webapp-staging 2>"$errf") || st=$?
-  printf '%s\n' "$out"
+  # Its stderr after it ends: a tee would race the reading below.
   cat "$errf" >&2
-  if [ "$st" -eq 0 ]; then res=ok; else res="FAILED (exit $st: $(tail -n 1 "$errf"))"; fi
-  rm -f "$errf"
+  printf '%s\n' "$out"
+  # The error's top line (anyhow's "Error: ..."), else its last.
+  why=$(grep -m 1 '^Error:' "$errf" || tail -n 1 "$errf")
+  if [ "$st" -eq 0 ]; then res=ok; else res="FAILED (exit $st: $why)"; fi
   echo "$(date -u +%FT%TZ) $res $(printf '%s' "$out" | tr '\n' ' ') version $version commit $commit bee $BEE" >> "$DIR/webapp-releases.log"
   exit "$st"
 fi

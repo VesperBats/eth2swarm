@@ -171,8 +171,8 @@ the same against Wasp and against Bee, and the site has the same reference on bo
   and refused elsewhere before anything is uploaded. Bee answers a chunk it cannot reach as it
   answers a missing one, so through a Bee on a real network that cannot retrieve the newest
   update yet, a run would take the one before for the newest and write a second version of
-  that index; on a test stack a missing update is missing. A site alone (no `--feed-topic`)
-  goes to any node.
+  that index. On Wasp a missing update is missing (its store answers for itself), and
+  bee-factory is a disposable stack. A site alone (no `--feed-topic`) goes to any node.
 - `--batch` must be usable and immutable on the node. `--dry-run` prints the site's reference
   (and with `--feed-topic` and `--key`, the feed manifest's) without a node. `--key` (or
   `ETH2SWARM_KEY`) is used only with `--feed-topic`.
