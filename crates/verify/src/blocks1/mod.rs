@@ -9,10 +9,11 @@ pub mod layout;
 pub mod read;
 pub mod receipts;
 
-/// Gas every transaction pays at least (the intrinsic cost of a plain transfer).
-pub const MIN_TX_GAS: u64 = 21_000;
+/// The least gas a transaction adds to a block's `gas_used`: its intrinsic 21,000, less
+/// the most a refund gives back (half before London, a fifth after: EIP-3529).
+pub const MIN_TX_GAS: u64 = 10_500;
 
-/// The most transactions `header`'s block can hold: each pays at least [`MIN_TX_GAS`] of its
+/// The most transactions `header`'s block can hold: each adds at least [`MIN_TX_GAS`] to its
 /// `gas_used`. A body or receipts file listing more is refused before it is decoded, so a
 /// small file cannot make a reader allocate far beyond its size (issue 177).
 pub fn max_transactions(header: &alloy_consensus::Header) -> usize {
@@ -30,7 +31,7 @@ pub(crate) fn at_most_items(mut payload: &[u8], max: usize, what: &str) -> anyho
         n += 1;
         anyhow::ensure!(
             n <= max,
-            "more {what}s than the block can hold ({max} at {MIN_TX_GAS} gas each)"
+            "more {what}s than the block can hold ({max} at {MIN_TX_GAS} gas each, net of refunds)"
         );
     }
     Ok(())

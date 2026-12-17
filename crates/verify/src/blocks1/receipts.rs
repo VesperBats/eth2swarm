@@ -359,6 +359,12 @@ mod tests {
         };
         let max = super::super::max_transactions(&header);
         assert_eq!(max, 3);
+        // Three transfers and a transaction a refund left 13,000 of (before London): four.
+        let refunded = Header {
+            gas_used: 3 * 21_000 + 13_000,
+            ..Header::default()
+        };
+        assert!(super::super::max_transactions(&refunded) >= 4);
         let e = format!("{:#}", decode(&file, max).unwrap_err());
         assert!(
             e.contains("more lean receipts than the block can hold"),

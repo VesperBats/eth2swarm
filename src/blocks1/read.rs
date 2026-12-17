@@ -299,6 +299,8 @@ impl<S: ChunkSource> Reader<S> {
 
     /// The receipts of a verified block, their blooms rebuilt, checked against its header.
     pub async fn receipts(&self, v: &Verified) -> Result<Vec<ReceiptEnvelope>> {
+        // Bound by the header's gas (the body is not read here); the browser's module bounds
+        // them by its checked body's count.
         let r = receipts::decode(
             &self.file(v.record.receipts).await?,
             ethswarm_verify::blocks1::max_transactions(&v.header),
