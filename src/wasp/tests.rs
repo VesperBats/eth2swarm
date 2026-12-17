@@ -312,7 +312,7 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
     // Restart on the same directory after a clean save: everything is still there.
     app.batches.save(true).unwrap();
     drop(app);
-    let (bee, _app) = start(Options {
+    let (bee, app) = start(Options {
         no_initial_batch: true,
         ..options(dir.to_path_buf())
     })
@@ -336,12 +336,12 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
     .await;
     assert_eq!(code, 201, "{v}");
     let id: B256 = v["batchID"].as_str().unwrap().parse().unwrap();
-    let slot = _app.batches.for_upload(&id).unwrap();
-    _app.batches.stamp(slot, bucket(&address)).unwrap();
-    _app.batches.stamp(slot, bucket(&address)).unwrap();
+    let slot = app.batches.for_upload(&id).unwrap();
+    app.batches.stamp(slot, bucket(&address)).unwrap();
+    app.batches.stamp(slot, bucket(&address)).unwrap();
     assert!(bee.upload_chunk(&id, wire.clone()).await.is_err());
     let before = bee.batch(&id).await.unwrap().unwrap();
-    let amount = _app.batches.get(&id).unwrap()["amount"].clone();
+    let amount = app.batches.get(&id).unwrap()["amount"].clone();
     let (code, v) = raw(
         &bee,
         reqwest::Method::PATCH,
@@ -357,7 +357,7 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
     );
     let info = bee.batch(&id).await.unwrap().unwrap();
     assert_eq!((info.depth, info.utilization), (18, 2));
-    assert_eq!(_app.batches.get(&id).unwrap()["amount"], amount);
+    assert_eq!(app.batches.get(&id).unwrap()["amount"], amount);
     assert!(
         (before.ttl / 2 - 2..=before.ttl / 2 + 1).contains(&info.ttl),
         "{} -> {}",
@@ -379,9 +379,29 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
         assert_eq!(code, want, "{path}: {v}");
     }
     assert_eq!(bee.batch(&id).await.unwrap().unwrap().depth, 18);
+    // A mutable batch is not diluted.
+    let (code, v) = raw(
+        &bee,
+        reqwest::Method::POST,
+        "stamps/4200000000/17",
+        &[("immutable", "false")],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 201, "{v}");
+    let mutable = v["batchID"].as_str().unwrap().to_string();
+    let (code, v) = raw(
+        &bee,
+        reqwest::Method::PATCH,
+        &format!("stamps/dilute/{mutable}/18"),
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 400, "{v}");
     // The new depth is written at once: it survives a restart without a clean save, which
     // counts the stamps again from the store (where the two set by hand are not).
-    drop(_app);
+    drop(app);
     let (bee, _app) = start(Options {
         no_initial_batch: true,
         ..options(dir.to_path_buf())

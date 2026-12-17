@@ -170,8 +170,9 @@ A new store starts with one immutable batch (`--initial-batch-depth 30`, ten yea
   is `400 invalid depth`; a batch not usable yet `400 batch not usable`; one whose diluted TTL
   would fall under the minimum validity `400 insufficient amount for 24h minimum validity`
   (Wasp's purchase answer; Bee's chain would refuse it); an unknown or expired batch
-  `404 issuer does not exist`. Like a purchase it is free, written to `state.json` at once,
-  and never failed by `--error-rate`. The full state1 base needed it on 2026-12-17: its storage outgrew the
+  `404 issuer does not exist`; a mutable batch `400` (the project refuses mutable batches).
+  Like a purchase it is free and written to `state.json` at once; unlike one, `--error-rate`
+  may fail it (nothing changes then, and a retry is safe). The full state1 base needed it on 2026-12-17: its storage outgrew the
   account base's depth-26 batch, which its upload must share.
 - `/wallet` reports chain 1337 by default, bee-factory's (owner's decision, 2026-12-10), so the
   tools' test for bee-factory (`GET /wallet` `chainID` 1337) passes and `--batch` may default as
@@ -183,8 +184,7 @@ A new store starts with one immutable batch (`--initial-batch-depth 30`, ten yea
 
 `--delay-ms 200` delays every response by 200 ms, `--delay-ms 10..500` by a random time in that
 range. `--error-rate 0.01` answers 1 % of the requests with `500 wasp: injected failure` before
-handling them (nothing is stored), except purchases (`POST /stamps/{amount}/{depth}`) and
-dilutions (`PATCH /stamps/dilute/{id}/{depth}`), which are
+handling them (nothing is stored), except purchases (`POST /stamps/{amount}/{depth}`), which are
 delayed but never failed: the rolling batch manager counts a `500` to a purchase as possibly
 paid and holds the next one back for hours (that path, a purchase left pending, has tests of its own in
 `src/rolling.rs`). `--seed` makes both repeatable.

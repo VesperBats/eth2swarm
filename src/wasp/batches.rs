@@ -517,6 +517,15 @@ impl Batches {
         if !self.usable(b) {
             return Err(ApiError::new(StatusCode::BAD_REQUEST, "batch not usable"));
         }
+        // A mutable batch's counts stop at the capacity while it takes more chunks, so a
+        // deeper one would count differently after a restart; the project refuses mutable
+        // batches anyway (.claude/agent/postage.md).
+        if !b.rec.immutable {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "wasp: only an immutable batch is diluted",
+            ));
+        }
         if depth <= b.rec.depth || depth > MAX_DEPTH {
             return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid depth"));
         }
