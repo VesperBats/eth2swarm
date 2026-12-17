@@ -762,14 +762,14 @@ async fn error_from(resp: reqwest::Response) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
 
     #[test]
     fn shown_urls_lose_userinfo_query_and_fragment() {
         let u = reqwest::Url::parse("https://k:pw@node.example:5052/api/?key=x#f").unwrap();
         assert_eq!(shown_url(&u), "https://node.example:5052/api/");
     }
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
 
     /// A purchase answered after the shared client's read timeout would have ended it, and
     /// a 4xx answer, which is a refusal.

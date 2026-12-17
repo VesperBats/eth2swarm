@@ -101,6 +101,11 @@ impl BeaconApi {
             .build()?;
         let base = base.trim_end_matches('/').to_string();
         let shown = match reqwest::Url::parse(&base) {
+            // A path is appended to the base as text: a query would swallow it.
+            Ok(u) if u.query().is_some() => anyhow::bail!(
+                "a beacon node URL with a query ({}?…): pass the key another way",
+                shown_url(&u)
+            ),
             Ok(u) => shown_url(&u).trim_end_matches('/').to_string(),
             Err(_) => "(the beacon node)".to_string(),
         };
@@ -295,16 +300,21 @@ mod tests {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         };
-        let api = BeaconApi::new(&format!(
-            "http://user:secret-pw@127.0.0.1:{port}/v1/?apikey=secret-key"
-        ))
-        .unwrap();
+        let api = BeaconApi::new(&format!("http://user:secret-pw@127.0.0.1:{port}/v1/")).unwrap();
         let err = format!("{:#}", api.finalized_root().await.unwrap_err());
         assert!(!err.contains("secret"), "{err}");
         assert!(
             err.contains(&format!("GET http://127.0.0.1:{port}/v1/")),
             "{err}"
         );
+        // A query is refused, and the refusal shows no key either.
+        let e = format!(
+            "{:#}",
+            BeaconApi::new("http://127.0.0.1:1/v1/?apikey=secret-key")
+                .err()
+                .unwrap()
+        );
+        assert!(e.contains("with a query") && !e.contains("secret"), "{e}");
     }
 
     /// A beacon node answering the updates route with `body` as `content_type`.

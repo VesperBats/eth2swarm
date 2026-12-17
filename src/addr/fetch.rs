@@ -122,8 +122,12 @@ pub async fn prepare_early_receipts(
                         attempt += 1;
                     }
                     Err(e) => {
-                        return Err(anyhow::Error::from(e))
-                            .with_context(|| format!("querying --receipts-rpc {url}'s chain id"));
+                        return Err(anyhow::Error::from(e)).with_context(|| {
+                            format!(
+                                "querying --receipts-rpc {}'s chain id",
+                                crate::swarm::bee::shown_url(url)
+                            )
+                        });
                     }
                 }
             };
