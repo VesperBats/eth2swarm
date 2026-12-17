@@ -21,16 +21,17 @@ export const GNOSIS_CHAIN = {
   blockExplorerUrls: ['https://gnosisscan.io'],
 };
 
-// Function selectors (keccak256 of each signature, first four bytes).
-const TOP_UP = '0xb67644b9'; // topUp(bytes32,uint256)
-const BZZ_TOKEN = '0x420fc4db'; // bzzToken()
-const APPROVE = '0x095ea7b3'; // approve(address,uint256)
-const ALLOWANCE = '0xdd62ed3e'; // allowance(address,address)
-const BALANCE_OF = '0x70a08231'; // balanceOf(address)
-const TRANSFER = '0xa9059cbb'; // transfer(address,uint256)
-const REMAINING = '0xd71ba7c4'; // remainingBalance(bytes32)
-const MIN_VALIDITY = '0xdd483cfb'; // minimumValidityBlocks()
-const PAUSED = '0x5c975abb'; // paused()
+// Function selectors (keccak256 of each signature, first four bytes), checked against
+// keccak256 in test/selectors.test.mjs and against the deployed PostageStamp's code.
+export const TOP_UP = '0xb67644b9'; // topUp(bytes32,uint256)
+export const BZZ_TOKEN = '0x420fc4db'; // bzzToken()
+export const APPROVE = '0x095ea7b3'; // approve(address,uint256)
+export const ALLOWANCE = '0xdd62ed3e'; // allowance(address,address)
+export const BALANCE_OF = '0x70a08231'; // balanceOf(address)
+export const TRANSFER = '0xa9059cbb'; // transfer(address,uint256)
+export const REMAINING = '0xd71ba7c4'; // remainingBalance(bytes32)
+export const MIN_VALIDITY = '0xdd483cfb'; // minimumValidityBlocks()
+export const PAUSED = '0x5c975abb'; // paused()
 
 // How long a request that needs nothing from the reader (a read, a receipt, the chain) may
 // take before it counts as failed: a wallet whose background page or node stopped answering
