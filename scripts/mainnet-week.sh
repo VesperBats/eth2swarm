@@ -158,17 +158,21 @@ do_export() {
   else log "export ${DATASETS[*]}: resuming from $DIR/state to ${TO:-live}"; fi
   # Outlive the stop's SIGTERM: bash runs this trap only once the pipeline has ended, and
   # systemd sends no second SIGTERM (its final-sigterm) while its main process lives. A
-  # caught signal is reset in the children, so the follower takes its own.
-  trap : TERM
-  ETH2SWARM_KEY=$(key) "$ETHSWARM" --rpc "$RPC" follow \
+  # caught signal is reset in the children, so the follower takes its own. Everything the
+  # command line needs is read first, and a stop before the follower starts starts none.
+  local k sets stopped=0
+  k=$(key); sets=$(IFS=,; echo "${DATASETS[*]}")
+  trap 'stopped=1' TERM
+  [ "$stopped" = 0 ] || { log "export stopped before it started"; return; }
+  ETH2SWARM_KEY=$k "$ETHSWARM" --rpc "$RPC" follow \
     --state "$DIR/state" --out "$DIR/export" --traces \
-    --datasets "$(IFS=,; echo "${DATASETS[*]}")" "${first[@]}" "${to[@]}" "${end[@]}" \
+    --datasets "$sets" "${first[@]}" "${to[@]}" "${end[@]}" \
     --beacon "http://127.0.0.1:$PROXY_PORT" --concurrency 8 2>&1 |
     # systemd's stop sends SIGTERM to every process of the unit, and Ctrl-C SIGINT to the
     # terminal's group: tee ignores both, so the follower's clean stop is still logged (an
     # ignored signal stays ignored across exec).
     (trap '' TERM INT; exec tee -a "$DIR/export.log")
-  log "export finished"
+  if [ "$stopped" = 1 ]; then log "export stopped (SIGTERM)"; else log "export finished"; fi
 }
 
 do_plan() {
