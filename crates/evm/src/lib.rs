@@ -432,11 +432,12 @@ impl Session {
     }
 }
 
-/// What a run came to, from its result, what it noted missing and whether a read of it was
+/// What a run came to, from its result, what it noted missing and whether a read was
 /// refused. An answer only over state that was handed in, whatever the executor made of a
 /// refused read: a run in which one was refused asks for what it noted, even if it ended
-/// with an answer or an error, or fails when it noted nothing. What a discovery wave alone noted (a pass on placeholders)
-/// does not hold back an answer the real run made over held state.
+/// with an answer or an error, or fails when it noted nothing. What a discovery wave alone
+/// noted (a pass on placeholders) does not hold back an answer the real run made over held
+/// state.
 fn outcome(result: Result<Vec<u8>, EvmError>, needs: Needs, refused: bool) -> Result<Outcome> {
     let blocked = match &result {
         Ok(_) | Err(EvmError::Reverted { .. }) => refused,
