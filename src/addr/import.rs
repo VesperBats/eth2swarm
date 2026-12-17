@@ -763,7 +763,8 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
         if let Some(end) = end {
             ensure!(
                 last_hash == end,
-                "slice ({level}, {index}) ends in block {last_hash}, not the published {end}"
+                "slice ({level}, {index}) ends in block {last_hash}, not the expected {end} (the \
+                 published one, or the block the follower verified)"
             );
         }
 
@@ -1594,6 +1595,11 @@ pub(crate) async fn backfill<P: Provider + Clone + 'static>(
 ) -> Result<State> {
     let slices = backfill_slices(target, ctx.first_unit, ctx.max_level)?;
     let count = slices.len();
+    // A refused end leaves no slice checkpoint behind only without one (the follower's).
+    ensure!(
+        end.is_none() || (!ctx.persist && resumed.is_none()),
+        "a backfill tied to an end block keeps no checkpoint and does not resume"
+    );
     let fresh = |batches| State {
         chain_id: ctx.chain_id,
         owner: ctx.sink.owner(),
