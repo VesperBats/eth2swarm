@@ -288,7 +288,10 @@ writes none when it knows the input's size (the publisher's own decode check hol
 this); the bound keeps a reader's memory at about twice `length`. The length
 is known before the file is read, for a read budget, and bounds a decompression bomb. What it
 decodes is then checked against the header as before (`transactions_root`, `ommers_hash`,
-`withdrawals_root`, the receipts root and logs bloom): the codec moves no trust. The
+`withdrawals_root`, the receipts root and logs bloom): the codec moves no trust. Before
+any transaction or receipt is built, a file listing more of them than the block can hold
+(its `gas_used` over 21,000, or for receipts the checked body's count) is refused: a lean
+receipt of 5 bytes would otherwise take some 300 bytes of memory with its bloom. The
 browser's module decodes with ruzstd, a pure-Rust decoder.
 
 ## Anchors

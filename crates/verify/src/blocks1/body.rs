@@ -6,9 +6,24 @@ use anyhow::{Context, Result, ensure};
 
 pub type Body = BlockBody<TxEnvelope>;
 
-/// The body in a blocks1 body file (its RLP, nothing after it). Whether it is the block's is
-/// [`check_body`]'s.
-pub fn decode_body(file: &[u8]) -> Result<Body> {
+/// The body in a blocks1 body file (its RLP, nothing after it), refusing more than `max`
+/// transactions before decoding any ([`super::max_transactions`] of the block's header).
+/// Whether it is the block's is [`check_body`]'s.
+pub fn decode_body(file: &[u8], max: usize) -> Result<Body> {
+    // The body is `[transactions, ommers, withdrawals?]`: count the first list's items.
+    let mut peek = file;
+    let outer = alloy_rlp::Header::decode(&mut peek).context("decoding the body")?;
+    ensure!(outer.list, "decoding the body: not a list");
+    let txs = alloy_rlp::Header::decode(&mut peek).context("decoding the body's transactions")?;
+    ensure!(
+        txs.list,
+        "decoding the body: its transactions are not a list"
+    );
+    ensure!(
+        peek.len() >= txs.payload_length,
+        "decoding the body: its transactions are truncated"
+    );
+    super::at_most_items(&peek[..txs.payload_length], max, "transaction")?;
     let mut buf = file;
     let body = Body::decode(&mut buf).context("decoding the body")?;
     ensure!(buf.is_empty(), "{} bytes after the body", buf.len());
@@ -61,7 +76,8 @@ mod tests {
     #[test]
     fn a_mainnet_body_checks() {
         let (header, file) = mainnet();
-        let body = decode_body(&file).unwrap();
+        let max = super::super::max_transactions(&header);
+        let body = decode_body(&file, max).unwrap();
         check_body(&header, &body).unwrap();
         assert_eq!(body.transactions.len(), 139);
         assert_eq!(body.withdrawals.as_ref().unwrap().len(), 16);
@@ -82,6 +98,12 @@ mod tests {
         // Bytes after the body.
         let mut long = file.clone();
         long.push(0);
-        assert!(decode_body(&long).is_err());
+        assert!(decode_body(&long, max).is_err());
+        // A header whose gas holds fewer transactions than the body lists.
+        let e = format!("{:#}", decode_body(&file, 138).unwrap_err());
+        assert!(
+            e.contains("more transactions than the block can hold"),
+            "{e}"
+        );
     }
 }

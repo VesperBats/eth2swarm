@@ -8,3 +8,30 @@ pub mod codec;
 pub mod layout;
 pub mod read;
 pub mod receipts;
+
+/// Gas every transaction pays at least (the intrinsic cost of a plain transfer).
+pub const MIN_TX_GAS: u64 = 21_000;
+
+/// The most transactions `header`'s block can hold: each pays at least [`MIN_TX_GAS`] of its
+/// `gas_used`. A body or receipts file listing more is refused before it is decoded, so a
+/// small file cannot make a reader allocate far beyond its size (issue 177).
+pub fn max_transactions(header: &alloy_consensus::Header) -> usize {
+    usize::try_from(header.gas_used / MIN_TX_GAS).unwrap_or(usize::MAX)
+}
+
+/// Refuses an RLP list payload of more than `max` items, walking their headers only.
+pub(crate) fn at_most_items(mut payload: &[u8], max: usize, what: &str) -> anyhow::Result<()> {
+    let mut n = 0usize;
+    while !payload.is_empty() {
+        let h = alloy_rlp::Header::decode(&mut payload)
+            .map_err(|e| anyhow::anyhow!("{what} {n}: {e}"))?;
+        anyhow::ensure!(payload.len() >= h.payload_length, "{what} {n}: truncated");
+        payload = &payload[h.payload_length..];
+        n += 1;
+        anyhow::ensure!(
+            n <= max,
+            "more {what}s than the block can hold ({max} at {MIN_TX_GAS} gas each)"
+        );
+    }
+    Ok(())
+}

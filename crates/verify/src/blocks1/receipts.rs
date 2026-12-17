@@ -45,8 +45,10 @@ fn encode_one(r: &ReceiptEnvelope) -> Vec<u8> {
 }
 
 /// The receipts of a lean receipts file, with their blooms recomputed. Refuses an encoding
-/// that is not canonical; whether they are the block's is [`check`]'s.
-pub fn decode(file: &[u8]) -> Result<Vec<ReceiptEnvelope>> {
+/// that is not canonical, and more than `max` receipts before building any (a block's
+/// transaction count, or [`super::max_transactions`] of its header): a receipt can take 5
+/// bytes of the file and some 300 of memory. Whether they are the block's is [`check`]'s.
+pub fn decode(file: &[u8], max: usize) -> Result<Vec<ReceiptEnvelope>> {
     let mut buf = file;
     let list = alloy_rlp::Header::decode(&mut buf).context("lean receipts: list header")?;
     ensure!(list.list, "lean receipts: not a list");
@@ -56,6 +58,7 @@ pub fn decode(file: &[u8]) -> Result<Vec<ReceiptEnvelope>> {
         buf.len(),
         list.payload_length
     );
+    super::at_most_items(buf, max, "lean receipt")?;
     let mut receipts = Vec::new();
     while !buf.is_empty() {
         let i = receipts.len();
@@ -160,7 +163,8 @@ mod tests {
             let (header, receipts) = mainnet(n);
             check(&header, &receipts).unwrap();
             let file = encode(&receipts);
-            let back = decode(&file).unwrap();
+            // The real blocks stay within the bound their gas sets.
+            let back = decode(&file, super::super::max_transactions(&header)).unwrap();
             assert_eq!(back, receipts, "block {n}");
             check(&header, &back).unwrap();
         }
@@ -271,7 +275,7 @@ mod tests {
     fn roundtrip_rebuilds_the_blooms() {
         let receipts = sample();
         let file = encode(&receipts);
-        let decoded = decode(&file).unwrap();
+        let decoded = decode(&file, usize::MAX).unwrap();
         assert_eq!(decoded, receipts);
         check(&header_for(&receipts), &decoded).unwrap();
         // The bloom is not stored: 256 bytes per receipt less than the canonical encoding.
@@ -289,7 +293,7 @@ mod tests {
     #[test]
     fn empty_block_is_an_empty_list() {
         assert_eq!(encode(&[]), vec![0xc0]);
-        assert!(decode(&[0xc0]).unwrap().is_empty());
+        assert!(decode(&[0xc0], usize::MAX).unwrap().is_empty());
         check(&header_for(&[]), &[]).unwrap();
     }
 
@@ -302,7 +306,7 @@ mod tests {
             21_000,
             vec![log(4)],
         )];
-        let decoded = decode(&encode(&receipts)).unwrap();
+        let decoded = decode(&encode(&receipts), usize::MAX).unwrap();
         assert_eq!(decoded, receipts);
         check(&header_for(&receipts), &decoded).unwrap();
     }
@@ -313,7 +317,7 @@ mod tests {
         // Trailing bytes.
         let mut long = file.clone();
         long.push(0);
-        assert!(decode(&long).is_err());
+        assert!(decode(&long, usize::MAX).is_err());
         // A list header in a longer form than needed: a short list behind a one-byte length.
         let short = encode(&[receipt(
             TxType::Legacy,
@@ -324,7 +328,7 @@ mod tests {
         assert!(short[0] < 0xf8, "a short list");
         let mut wide = vec![0xf8, short.len() as u8 - 1];
         wide.extend_from_slice(&short[1..]);
-        assert!(decode(&wide).is_err());
+        assert!(decode(&wide, usize::MAX).is_err());
         // An unknown transaction type.
         let mut bad = encode(&[receipt(
             TxType::Legacy,
@@ -334,8 +338,33 @@ mod tests {
         )]);
         let at = bad.iter().position(|&b| b == 0x80).unwrap();
         bad[at] = 0x09;
-        let e = format!("{:#}", decode(&bad).unwrap_err());
+        let e = format!("{:#}", decode(&bad, usize::MAX).unwrap_err());
         assert!(e.contains("unknown transaction type 9"), "{e}");
+    }
+
+    #[test]
+    fn more_receipts_than_the_block_can_hold_are_refused_unbuilt() {
+        // 1,000 of the smallest lean receipt (5 bytes each), for a block of 3 transfers.
+        let one = [0xc4, 0x80, 0x80, 0x80, 0xc0];
+        let mut file = Vec::new();
+        alloy_rlp::Header {
+            list: true,
+            payload_length: one.len() * 1_000,
+        }
+        .encode(&mut file);
+        (0..1_000).for_each(|_| file.extend_from_slice(&one));
+        let header = Header {
+            gas_used: 3 * super::super::MIN_TX_GAS,
+            ..Header::default()
+        };
+        let max = super::super::max_transactions(&header);
+        assert_eq!(max, 3);
+        let e = format!("{:#}", decode(&file, max).unwrap_err());
+        assert!(
+            e.contains("more lean receipts than the block can hold"),
+            "{e}"
+        );
+        assert_eq!(decode(&file, 1_000).unwrap().len(), 1_000);
     }
 
     #[test]
