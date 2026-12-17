@@ -36,7 +36,8 @@ evm=${E2S_EVM_WASM:-$repo/target/wasm32-unknown-unknown/wasm/ethswarm_evm.wasm}
 [ -f "$wasm" ] || { echo "no wasm module at $wasm: build it first (see the header)" >&2; exit 1; }
 
 # The release: a version only as given and only with a commit, a commit only from a tree
-# without tracked changes or untracked files where this script copies from. Checked before
+# without tracked changes or untracked or ignored files where this script copies from, and
+# with a trust config (E2S_CONFIG) the repository tracks. Checked before
 # anything earlier is removed. The commit vouches for the tree, not for the wasm modules,
 # which come from E2S_WASM, E2S_EVM_WASM or target/ (publish-webapp.sh builds both first).
 version_name=${E2S_VERSION:-}
@@ -46,7 +47,8 @@ if [ -n "$version_name" ] && ! [[ $version_name =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; 
 fi
 commit=
 if git -C "$repo" rev-parse --verify -q HEAD >/dev/null && git -C "$repo" diff --quiet HEAD 2>/dev/null \
-  && [ -z "$(git -C "$repo" status --porcelain --untracked-files=normal -- explorer crates/wasm/js 2>/dev/null)" ]; then
+  && [ -z "$(git -C "$repo" status --porcelain --untracked-files=normal --ignored -- explorer/src explorer/fonts crates/wasm/js 2>/dev/null)" ] \
+  && { [ -z "${E2S_CONFIG:-}" ] || git -C "$repo" ls-files --error-unmatch -- "$(realpath --relative-to="$repo" "$E2S_CONFIG" 2>/dev/null)" >/dev/null 2>&1; }; then
   commit=$(git -C "$repo" rev-parse HEAD)
 fi
 [ -z "$version_name" ] || [ -n "$commit" ] ||

@@ -30,7 +30,9 @@ github=https://github.com/VesperBats/eth2swarm
 tag=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
 [ -n "$tag" ] || { echo "HEAD ($commit) has no v<x.y.z> tag: the owner tags the release first" >&2; exit 1; }
 # The owner's tag, as GitHub has it: on this commit there too.
-remote=$(git ls-remote --tags "$github" "refs/tags/$tag" "refs/tags/$tag^{}" | awk '{print $1}' | tail -1)
+refs=$(git ls-remote --tags "$github" "refs/tags/$tag" "refs/tags/$tag^{}") ||
+  { echo "could not read tag $tag from GitHub" >&2; exit 1; }
+remote=$(printf '%s\n' "$refs" | awk '{print $1}' | tail -1)
 [ "$remote" = "$commit" ] || { echo "tag $tag on GitHub names ${remote:-nothing}, not $commit: the owner pushes or fixes the tag first" >&2; exit 1; }
 git fetch -q "$github" main || { echo "could not fetch main from GitHub to check $tag is on it" >&2; exit 1; }
 git merge-base --is-ancestor HEAD FETCH_HEAD || { echo "$tag ($commit) is not on GitHub's main: a release is built from main" >&2; exit 1; }

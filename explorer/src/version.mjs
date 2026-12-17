@@ -1,7 +1,8 @@
 // The release a page belongs to (explorer/build.sh writes it into index.html as
 // `<script type="application/json" id="e2s-release">`): its version and the commit it was
-// built from, shown on every page and with every error, so a report names what it is
-// about. A page built without them (a dev server, a test build) is a development build.
+// built from, shown in the colophon of every page, in the settings and on the error page,
+// so a report names what it is about. build.sh writes the colophon's text as releaseText
+// does (app.test.mjs compares them). A page built without them (a dev server, a test build) is a development build.
 
 /** The repository the commits are in. */
 export const REPO = 'https://github.com/VesperBats/eth2swarm';

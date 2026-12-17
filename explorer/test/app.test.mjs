@@ -735,6 +735,10 @@ test('the bee-factory test config parses, and a build embeds it', async () => {
     assert.throws(() => execFileSync('bash', [`${repo}explorer/build.sh`, `${out}/site`],
       { env: { ...process.env, E2S_WASM: wasm, E2S_VERSION: 'v1' }, stdio: 'pipe' }));
     assert.ok(existsSync(`${out}/site/index.html`), 'the earlier build is kept');
+    // The colophon's static text is releaseText's.
+    const { parseRelease, releaseText } = await import('../src/version.mjs');
+    const span = page.match(/<span id="e2s-version">([^<]*)<\/span>/);
+    assert.equal(span[1], `${releaseText(parseRelease(rel[1]))}.`);
     assert.deepEqual(parseConfig(m[1]), c);
     // Every file of the release under v/<version>/, named by index.html; nothing at the
     // old unversioned paths, and the version follows the contents.
