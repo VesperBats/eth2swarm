@@ -593,13 +593,21 @@ async fn put_optimistic(
     id: B256,
     payload: Vec<u8>,
 ) -> Result<()> {
-    // Written ahead: a failed save leaves the state as it was, so that the slot is tried
-    // again and no record is left pending that was never saved (issue 177).
+    // Written ahead. A save that failed before its rename leaves the state as it was, so
+    // that the slot is tried again and no record is pending that was never saved (issue
+    // 177); one that failed after it (the directory's sync) has the record on disk, so the
+    // record stays pending, to be put again unchanged.
     let before = (state.last_slot, state.pending.take());
     state.last_slot = Some(s);
     state.pending = Some((id, payload.clone().into()));
     if let Err(e) = save(dir, state) {
-        (state.last_slot, state.pending) = before;
+        let on_disk = matches!(
+            load(dir),
+            Ok(Some(d)) if d.last_slot == Some(s) && d.pending == state.pending
+        );
+        if !on_disk {
+            (state.last_slot, state.pending) = before;
+        }
         return Err(e);
     }
     if let Err(e) = out.put_record(id, payload).await {
@@ -1260,15 +1268,18 @@ mod tests {
         let base = dir("unsaved");
         let d = base.join("file");
         std::fs::write(&d, b"").unwrap();
+        // A record of an earlier slot still pending stays so.
+        let earlier = Some((B256::repeat_byte(6), vec![9].into()));
         let mut state = State {
             last_slot: Some(8),
+            pending: earlier.clone(),
             ..State::default()
         };
         let mut tries = Tries::default();
         let id = B256::repeat_byte(7);
         let r = put_optimistic(&out, &d, &mut state, &mut tries, 9, id, vec![1, 2, 3]);
         assert!(r.await.is_err());
-        assert_eq!((state.last_slot, &state.pending), (Some(8), &None));
+        assert_eq!((state.last_slot, &state.pending), (Some(8), &earlier));
         assert!(out.records.lock().unwrap().is_empty());
     }
 
