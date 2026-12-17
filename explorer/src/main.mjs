@@ -513,7 +513,8 @@ async function setAnchor(a, from) {
   // A change the user made: the next render syncs anew, and shows its steps whatever page
   // was drawn (issue 177). The start's own changes (a kept checkpoint, its fallback) have
   // the start's steps.
-  if (from === 'link' || from === 'settings' || a === null) app.resync = ++app.resyncGen;
+  // (The settings' keep and reset bump it themselves.)
+  if (from === 'link' || from === 'settings') app.resync = ++app.resyncGen;
   return gen;
 }
 
@@ -1213,6 +1214,7 @@ function anchorSettings() {
         setAnchor: (x, from) => {
           const started = setAnchor(x, from); // bumps app.anchorGen before its first await
           mine.add(app.anchorGen);
+          app.resync = ++app.resyncGen; // the user's change, and its restore
           return started;
         },
         newest: () => app.anchorGen,
@@ -1243,6 +1245,7 @@ function anchorSettings() {
     if (!sharedOrigin(location)) storage()?.removeItem(anchorKey());
     app.notice = null;
     await setAnchor(null, null);
+    app.resync = ++app.resyncGen;
     location.hash = '#/';
   }, msg);
   const canKeep = !sharedOrigin(location) && storage() !== null;
