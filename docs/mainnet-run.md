@@ -170,7 +170,8 @@ and receipts once more, about 0.53 M chunks a day.
   `$DIR/releases/<version>-<commit>/`: the site's chunks and one signed update of the webapp
   feed at the next index after the mainnet Bee's newest. It uploads that bundle as it is to
   the mainnet Bee on the webapp batch and to Wasp (`WASP`, default zbox's) on
-  `batch-wasp-webapp`, so both serve the same reference at the same index and Wasp gets nothing
+  `batch-wasp-webapp` (by default Wasp's existing batch `0740444a…db431`, label `wasp`, as
+  for staging: [wasp.md](wasp.md)), so both serve the same reference at the same index and Wasp gets nothing
   from a Bee ([wasp.md](wasp.md), *Releases built once*; owner's choice, 2026-12-17). A rerun
   uploads the same bundle again. Each release is logged in
   `$DIR/webapp-releases.log` (`DIR` defaults to `~/eth2swarm-mainnet`); build it from a checkout of its own (such as
@@ -186,14 +187,9 @@ and receipts once more, about 0.53 M chunks a day.
   bundle refuses a mainnet Bee that sees less than that (`--feed-after`). `publish-webapp.sh --target wasp` stages the
   same release on Wasp first, on a staging feed of its own key and topic, never the production
   feed ([wasp.md](wasp.md), *Staging webapp releases*). Wasp gets nothing from a Bee (owner's
-<<<<<<< HEAD
   decision, 2026-12-17): a release is no longer copied to Wasp with `bzz-copy`. Wasp's batch is
   checked like a Wasp's (chain 1337, usable, immutable). Every script that stamps checks first that the
-  node reports chain 100 (Wasp, in `publish-webapp.sh`: chain 1337) and the
-=======
-  decision, 2026-12-17): a release is no longer copied to Wasp with `bzz-copy`. Every script that stamps checks first that the
-  node reports chain 100 (`publish-webapp.sh --target wasp`: chain 1337, Wasp's or bee-factory's) and the
->>>>>>> claude/wasp-site-publish
+  node reports chain 100 (Wasp, in `publish-webapp.sh`: chain 1337, Wasp's or bee-factory's) and the
   batch is usable and immutable: `check-batch.sh` in
   `scripts/mainnet/`, `chain_of` and `batch_state` in `mainnet-week.sh upload`.
 

@@ -200,17 +200,8 @@ from that commit, and runs `site-publish` against Wasp on the **staging feed**:
   production key (`~/eth2swarm-mainnet/key`), and its topic is `eth2swarm-webapp-staging`.
   Staging therefore never writes the production feed (`8a720117…b251`, topic
   `eth2swarm-webapp`): an update written there first would sit at an index that mainnet
-<<<<<<< HEAD
   later writes differently. The production releases reach Wasp as a bundle built once
   (*Releases built once*), never by `bzz-copy`.
-=======
-  later writes differently. Since Wasp gets nothing from a Bee, the production releases reach
-  Wasp no longer by `bzz-copy`: the owner chose on 2026-12-17 that a release is built once from
-  the tag and the same chunks and the same signed feed update go to the mainnet Bee and to
-  Wasp, which a following PR implements with tools of its own (not `site-publish`, which
-  writes a feed on a test stack only). Until it is merged, the production feed on Wasp stays
-  at the release it holds, while mainnet releases move on.
->>>>>>> claude/wasp-site-publish
 - **Its files** are in `STAGING` (default `~/eth2swarm-staging`) on the host that publishes:
   `key` (the staging key, mode 600; not made yet: the owner makes it with
   `(umask 077; mkdir -p ~/eth2swarm-staging; set -C; echo "0x$(openssl rand -hex 32)" > ~/eth2swarm-staging/key)` on that
