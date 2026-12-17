@@ -340,7 +340,7 @@ async fn injected_failures_and_delays() {
     );
     // A purchase is never failed: a 500 to one would count as maybe bought.
     let resp = reqwest::Client::new()
-        .post(format!("{}stamps/1000000/17", bee.base_url()))
+        .post(format!("{}stamps/420000000/17", bee.base_url()))
         .send()
         .await
         .unwrap();
