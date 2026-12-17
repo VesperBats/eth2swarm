@@ -205,22 +205,23 @@ pub async fn publish(
     }
     let info = bee.immutable_batch(&batch, "the batch (--batch)").await?;
     ensure!(info.usable, "the batch {batch} is not usable");
-    let mut chunks: Vec<(B256, Vec<u8>)> =
-        site.chunks.iter().map(|(a, w)| (*a, w.clone())).collect();
+    let mut more = BTreeMap::new();
     let feed = match feed {
         Some((key, topic)) => {
             let f = feed_of(key, topic);
-            let (manifest, more) = feed_manifest(&f)?;
-            chunks.extend(more);
+            let manifest;
+            (manifest, more) = feed_manifest(&f)?;
             Some((key, f, manifest))
         }
         None => None,
     };
-    let count = chunks.len();
-    futures::stream::iter(chunks)
+    let count = site.chunks.len() + more.len();
+    // One copy per upload in flight, not of the whole site.
+    futures::stream::iter(site.chunks.iter().chain(more.iter()))
         .map(|(a, w)| async move {
+            let a = *a;
             let got = bee
-                .upload_chunk(&batch, w)
+                .upload_chunk(&batch, w.clone())
                 .await
                 .with_context(|| format!("uploading chunk {a}"))?;
             ensure!(got == a, "the node stored chunk {a} as {got}");

@@ -80,7 +80,8 @@ pre-signed stamps (`Swarm-Postage-Stamp`) are refused.
 ## Websites
 
 `GET /bzz/{reference}/{path}` serves a website the way Bee 2.8.3 does, from chunks already in the
-store (Wasp takes no `/bzz` uploads; `bzz-copy` below fills it):
+store (Wasp takes no `/bzz` uploads: `site-publish` below writes a site chunk by chunk;
+`bzz-copy` can copy one from a Bee, which the project's Wasp no longer takes):
 
 - The manifest is read as Mantaray 0.2 (Bee 2.x and bee-js), obfuscated or not; encrypted
   references are refused. A file is read from its data chunks, also when it is erasure-coded
@@ -105,10 +106,11 @@ store (Wasp takes no `/bzz` uploads; `bzz-copy` below fills it):
   intermediate chunk too) are both read (a 40-byte payload is v1: a 40-byte chunk can be no manifest); the owner's signature is
   checked.
 
-**Wasp gets nothing from a Bee** (owner's decision, 2026-12-17): what Wasp serves comes from
-its own disks, and they from a geth or Erigon node or from a build of this repository, never
-from a Bee node. `bzz-copy` below stays a command, but feeds no Wasp that serves the project's
-data, the webapp's releases included (*Staging webapp releases*).
+**Wasp gets nothing from a Bee.** The owner, 2026-12-17: "Wasp should not get anything from
+the bee. Any feeding should come from its disks and in turn from a geth or Erigon." Read here
+as: the webapp's releases, built from this repository's tagged commits, are written to Wasp
+directly (*Staging webapp releases*), never copied from a Bee; `bzz-copy` below stays a
+command, and the project's Wasp is not fed with it.
 
 `ethswarm --bee <wasp> bzz-copy --from <bee> --batch <wasp batch> <reference>` copies a site
 chunk by chunk from a Bee node, so that Wasp serves it under the same reference: the manifest,
