@@ -330,6 +330,24 @@ fn addresses(owner: &Address, p: &Publication) -> Result<Vec<B256>> {
     Ok(out)
 }
 
+/// A record in the range that is there but was not written from this staging directory
+/// means another writer owns part of the range: the publisher, when `--trust` is a block
+/// after its own anchor. The node may not reach such a record next time, and the run would
+/// then write a second version of it. So an upload refuses, unless the operator checked
+/// and says so (`--adopt-present`).
+fn refuse_foreign(foreign: &[String], adopt_present: bool) -> Result<()> {
+    ensure!(
+        foreign.is_empty() || adopt_present,
+        "{} record(s) in the range are there but were not written from this staging \
+         directory ({}): another writer has them. Is --trust the publisher's own anchor (its \
+         writer's --lc1-anchor)? Its records from that period on are the publisher's. Once \
+         checked, --adopt-present takes them as written from here; nothing was written",
+        foreign.len(),
+        foreign.join(", ")
+    );
+    Ok(())
+}
+
 /// What a run found and did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Summary {
@@ -337,6 +355,9 @@ pub struct Summary {
     /// Chunks of the records not there yet (files and SOCs).
     pub chunks_to_write: usize,
     pub present: usize,
+    /// Of those, the ones this staging directory's ledger does not hold: written by
+    /// another writer (the publisher, when `--trust` is past its anchor) or a lost stage.
+    pub foreign: Vec<String>,
     pub written: usize,
     /// The fullest bucket of the batch after the records not there yet, and its capacity.
     pub fullest_bucket: Option<(u64, u64)>,
@@ -352,6 +373,9 @@ pub enum Target<'a> {
     Upload {
         sink: &'a Sink,
         batch: B256,
+        /// Records in the range already there that this directory's ledger does not hold
+        /// are taken as written from here (`--adopt-present`), instead of refusing the run.
+        adopt_present: bool,
     },
 }
 
@@ -401,7 +425,12 @@ pub async fn write(
     for (p, f) in publications.iter().zip(found) {
         match f {
             Presence::Missing => missing.push(p),
-            Presence::Same => summary.present += 1,
+            Presence::Same => {
+                summary.present += 1;
+                if stage.written(&p.label)?.is_none() {
+                    summary.foreign.push(p.label.clone());
+                }
+            }
             Presence::Different => different.push(p.label.clone()),
         }
     }
@@ -452,7 +481,13 @@ pub async fn write(
              more than --max-fill allows ({limit}); nothing was written"
         );
     }
-    if let Target::Upload { sink, .. } = target {
+    if let Target::Upload {
+        sink,
+        adopt_present,
+        ..
+    } = target
+    {
+        refuse_foreign(&summary.foreign, adopt_present)?;
         // Records found there go into the ledger too, so that a later run from a changed
         // stage is refused even when the node cannot reach them.
         for p in publications {
@@ -463,13 +498,20 @@ pub async fn write(
         // Looked for again, with the node's full retries, a few at a time, all before the
         // first write: a record the quick lookup missed (Bee answers one it cannot reach as
         // missing) is neither written twice nor found to differ after others were written.
-        // Another writer of these records beside this run is not guarded against: one run
-        // holds the stage ([`Stage::lock`]), and the publisher writes none of these periods.
+        // One run holds the stage ([`Stage::lock`]); a record another writer has in the
+        // range is refused above and here (`refuse_foreign`).
         let again: Vec<Presence> = futures::stream::iter(missing.iter().copied())
             .map(|p| presence(bee, owner, p))
             .buffered(LOOKUPS)
             .try_collect()
             .await?;
+        let late: Vec<String> = missing
+            .iter()
+            .zip(&again)
+            .filter(|(p, f)| **f == Presence::Same && !summary.foreign.contains(&p.label))
+            .map(|(p, _)| p.label.clone())
+            .collect();
+        refuse_foreign(&late, adopt_present)?;
         for (p, found) in missing.iter().zip(&again) {
             if *found == Presence::Same {
                 Stage::write(&stage.written_path(&p.label), &p.payload)?;
@@ -698,6 +740,17 @@ mod tests {
             (summary.records, summary.present, summary.written),
             (2, 1, 0)
         );
+        // Not written from this stage: another writer's, which an upload refuses.
+        assert_eq!(summary.foreign, vec!["update:1925".to_string()]);
+        assert!(refuse_foreign(&summary.foreign, false).is_err());
+        assert!(refuse_foreign(&summary.foreign, true).is_ok());
+        // Once in this stage's ledger, it is this stage's own.
+        Stage::write(&s.written_path("update:1925"), &out[0].payload).unwrap();
+        let again = write(&bee, &s, &owner, &out, Target::DryRun { batch: None }, 0.9)
+            .await
+            .unwrap();
+        assert!(again.foreign.is_empty());
+        std::fs::remove_file(s.written_path("update:1925")).unwrap();
         assert_eq!(
             summary.chunks_to_write,
             addresses(&owner, &out[1]).unwrap().len()

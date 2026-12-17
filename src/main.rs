@@ -927,8 +927,12 @@ enum Command {
         /// summaries record).
         #[arg(long, value_parser = parse_lc1_anchor)]
         anchor: (u64, B256),
-        /// The publisher's trusted block, `<period>:<block root>` (its writer's anchor): the
-        /// chain must reach its committee, and nothing from its period on is written.
+        /// The publisher's trusted block, `<period>:<block root>`: its writer's own anchor
+        /// (`--lc1-anchor`), never a later block, whose records from its period on are the
+        /// publisher's. The chain must reach its committee, and nothing from its period on is
+        /// written. A record in the range that is there but was not written from --stage
+        /// refuses an --upload (see --adopt-present).
+
         #[arg(long, value_parser = parse_lc1_anchor)]
         trust: (u64, B256),
         /// First period written (default: the anchor's).
@@ -947,6 +951,12 @@ enum Command {
         /// bee-factory; with a dry run, checks that its buckets hold the new chunks.
         #[arg(long)]
         batch: Option<B256>,
+        /// With --upload: take records in the range that are already there, identical, but
+        /// were not written from --stage (another writer's, or a lost stage's) as written
+        /// from here, instead of refusing. Only once checked that --trust is the publisher's
+        /// own anchor.
+        #[arg(long, requires = "upload")]
+        adopt_present: bool,
         /// Refuse once a bucket of the batch would be this full (a share, 0 to 1).
         #[arg(long, default_value_t = 0.9, value_parser = share)]
         max_fill: f64,
@@ -2097,6 +2107,7 @@ async fn main() -> Result<()> {
             verify_only,
             upload,
             batch,
+            adopt_present,
             max_fill,
         } => {
             let spec = lc1::source::ChainSpec::known(chain_id)
@@ -2177,6 +2188,7 @@ async fn main() -> Result<()> {
                 lc1::backfill::Target::Upload {
                     sink: &sink,
                     batch: target_batch,
+                    adopt_present,
                 }
             } else {
                 lc1::backfill::Target::DryRun { batch }
@@ -2187,9 +2199,16 @@ async fn main() -> Result<()> {
                 None => String::new(),
             };
             println!(
-                "{} records: {} already there (identical), {} to write in {} chunks{fill}; {}",
+                "{} records: {} already there (identical; {} not written from --stage{}), {} to \
+                 write in {} chunks{fill}; {}",
                 s.records,
                 s.present,
+                s.foreign.len(),
+                if s.foreign.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}, an --upload refuses them", s.foreign.join(", "))
+                },
                 s.records - s.present,
                 s.chunks_to_write,
                 if upload {

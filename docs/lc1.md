@@ -228,10 +228,16 @@ from the publisher's anchor period on (that update is the publisher's, already w
 2. **Verify, all before writing.** A store starts from the bootstrap of `--anchor
    <p>:<root>`, an epoch-boundary block whose root the operator trusts, and applies the
    update of every period up to the one before `--trust <p>:<root>`, the publisher's own
-   trusted block (its writer's anchor). The committee it reaches must be the one in that
-   block's bootstrap. A missing or refused update, or another committee, writes nothing.
+   trusted block: its writer's own anchor, never a later block, since the publisher's records
+   start at that period. The committee it reaches must be the one in that block's bootstrap.
+   A missing or refused update, or another committee, writes nothing.
 3. **Write.** Each record is looked up under the key first: byte-identical, it is skipped;
-   another payload stops the run before anything is written (records are write-once). Then
+   another payload stops the run before anything is written (records are write-once). An
+   upload also refuses a record that is there, identical, but was not written from this
+   staging directory: another writer has part of the range (the publisher, if `--trust` is
+   past its anchor), and a record of it the node cannot reach next time would be written
+   again from a stage whose best update may differ (`--adopt-present` takes such records
+   once the operator checked). Then
    the batch's buckets must hold the new chunks (`--max-fill`). Each record's payload is
    saved in the staging directory (`written/`) before its upload, and a later run from a stage
    whose update has changed since is refused even where the node cannot see the record; a
