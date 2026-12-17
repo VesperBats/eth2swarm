@@ -125,6 +125,13 @@ test('the context comes from a verified header; a header without its fields is r
   const big = { ...world.header, baseFeePerGas: BigInt(world.header.baseFeePerGas) };
   assert.equal(context(big, 1).baseFee, world.header.baseFeePerGas);
   evm.world(big, world.chainId).close();
+  // The slot number goes only with a header that has one (from Amsterdam on).
+  assert.equal('slotNumber' in ctx, false);
+  assert.equal('slotNumber' in context({ ...world.header, slotNumber: null }, 1), false);
+  const amsterdam = { ...world.header, slotNumber: 13_000_000 };
+  assert.equal(context(amsterdam, 1).slotNumber, '0xc65d40');
+  evm.world(amsterdam, world.chainId).close();
+  assert.throws(() => context({ ...world.header, slotNumber: 'x' }, 1), TypeError);
   // A context the module cannot read is refused.
   assert.throws(() => evm.world({ ...world.header, number: 'x' }, 1));
 });
