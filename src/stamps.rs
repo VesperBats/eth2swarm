@@ -12,7 +12,8 @@ use anyhow::{Context, Result, ensure};
 use crate::addr::export;
 use crate::swarm::bee::{BatchInfo, Bee};
 use crate::swarm::postage::{
-    BucketLoad, GNOSIS_BLOCK_SECS, MAX_DEPTH, amount_for, bucket_capacity, cost_plur, format_bzz,
+    BucketLoad, GNOSIS_BLOCK_SECS, MAX_DEPTH, Seen, amount_for, bucket_capacity, cost_plur,
+    format_bzz,
 };
 
 /// `n` with thousands separators.
@@ -218,21 +219,27 @@ pub async fn plan(bee: &Bee, dir: &Path, opts: &PlanOptions) -> Result<()> {
             Some((days, secs, state))
         }
     };
-    let mut all = BucketLoad::distinct();
-    let mut permanent = BucketLoad::distinct();
-    let mut lower = BucketLoad::distinct();
+    let mut all = BucketLoad::default();
+    let mut permanent = BucketLoad::default();
+    let mut lower = BucketLoad::default();
+    // Each line counts a chunk once (`Seen`): 0 all, 1 permanent, 2 lower.
+    let mut seen = Seen::default();
     let meta = export::for_each_chunk(dir, |address, life| {
-        all.add(address);
+        if seen.first(address, 0) {
+            all.add(address);
+        }
         match life {
-            None => permanent.add(address),
-            Some(_) => lower.add(address),
+            None if seen.first(address, 1) => permanent.add(address),
+            Some(_) if seen.first(address, 2) => lower.add(address),
+            _ => {}
         }
     })?;
     println!(
         "The export {} (owner {}, chain {}, layout {}) stamps {} chunks: fullest bucket {}, mean \
          {:.1}. Each chunk address is counted once (a merge a stopped run wrote again, leaves \
          two files share): Bee stamps a chunk it stamped before with the same batch into the \
-         same slot.",
+         same slot. Past 16.7 million distinct chunks a new one is counted at every listing, \
+         so a count that large is an upper bound.",
         dir.display(),
         meta.owner,
         meta.chain_id,

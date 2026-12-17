@@ -26,18 +26,48 @@ pub fn bucket(address: &B256) -> usize {
     u16::from_be_bytes([address[0], address[1]]) as usize
 }
 
-/// Chunks per bucket.
+/// Which chunk addresses were counted, and in which of up to 32 loads (a batch, or a line
+/// of `stamps plan`): Bee stamps a chunk it stamped before with the same batch into the same
+/// slot, so a chunk listed again takes no new one there (blocks1's period proofs list their
+/// all-zero chunk once per slot before the window, `docs/bee-factory-week.md`). Issue 177.
 ///
-/// [`BucketLoad::distinct`] counts each chunk address once: Bee stamps a chunk it stamped
-/// before with the same batch into the same slot, so a chunk listed again takes no new one
-/// (blocks1's period proofs list their all-zero chunk once per slot before the window,
-/// `docs/bee-factory-week.md`). It keeps the first 128 bits of every address it counted,
-/// about 20 bytes per chunk; [`BucketLoad::default`] keeps none and counts every `add`.
+/// It keeps the first 128 bits of an address (two addresses that share them count once:
+/// that takes a deliberate search of 2^64), about 20 to 40 bytes each, for at most
+/// [`Seen::REMEMBERED`] addresses. Past that, a new address is not remembered and counts at
+/// every listing, so the counts stay an upper bound and the memory bounded (some 700 MB).
+#[derive(Debug, Default)]
+pub struct Seen {
+    loads: std::collections::HashMap<[u8; 16], u32>,
+}
+
+impl Seen {
+    /// The addresses remembered at most.
+    pub const REMEMBERED: usize = 1 << 24;
+
+    /// Whether `address` is new to load `load` (0 to 31; a higher one is never remembered),
+    /// marking it counted there.
+    pub fn first(&mut self, address: &B256, load: usize) -> bool {
+        let Some(bit) = u32::try_from(load).ok().and_then(|l| 1u32.checked_shl(l)) else {
+            return true;
+        };
+        let key: [u8; 16] = address.0[..16].try_into().expect("16 bytes");
+        if let Some(loads) = self.loads.get_mut(&key) {
+            let new = *loads & bit == 0;
+            *loads |= bit;
+            return new;
+        }
+        if self.loads.len() < Self::REMEMBERED {
+            self.loads.insert(key, bit);
+        }
+        true
+    }
+}
+
+/// Chunks per bucket.
 #[derive(Debug, Clone)]
 pub struct BucketLoad {
     counts: Vec<u32>,
     chunks: u64,
-    seen: Option<std::collections::HashSet<u128>>,
 }
 
 impl Default for BucketLoad {
@@ -45,27 +75,12 @@ impl Default for BucketLoad {
         Self {
             counts: vec![0; 1 << BUCKET_DEPTH],
             chunks: 0,
-            seen: None,
         }
     }
 }
 
 impl BucketLoad {
-    /// A load that counts each chunk address once.
-    pub fn distinct() -> Self {
-        Self {
-            seen: Some(Default::default()),
-            ..Self::default()
-        }
-    }
-
     pub fn add(&mut self, address: &B256) {
-        if let Some(seen) = &mut self.seen {
-            let key = u128::from_be_bytes(address.0[..16].try_into().expect("16 bytes"));
-            if !seen.insert(key) {
-                return;
-            }
-        }
         self.counts[bucket(address)] += 1;
         self.chunks += 1;
     }
@@ -155,21 +170,25 @@ mod tests {
     }
 
     #[test]
-    fn a_distinct_load_counts_each_address_once() {
-        let mut every = BucketLoad::default();
-        let mut distinct = BucketLoad::distinct();
+    fn a_chunk_listed_again_counts_once_per_load() {
+        let mut seen = Seen::default();
+        let mut load = BucketLoad::default();
         // blocks1's all-zero chunk, listed once per slot before the window.
         for _ in 0..1_200 {
-            every.add(&addr(0x12, 0x34, 0));
-            distinct.add(&addr(0x12, 0x34, 0));
+            if seen.first(&addr(0x12, 0x34, 0), 0) {
+                load.add(&addr(0x12, 0x34, 0));
+            }
         }
         for rest in 1..4 {
-            every.add(&addr(0x12, 0x34, rest));
-            distinct.add(&addr(0x12, 0x34, rest));
+            if seen.first(&addr(0x12, 0x34, rest), 0) {
+                load.add(&addr(0x12, 0x34, rest));
+            }
         }
-        assert_eq!((every.chunks(), every.fullest()), (1_203, 1_203));
-        assert_eq!((distinct.chunks(), distinct.fullest()), (4, 4));
-        assert_eq!(distinct.counts()[0x1234], 4);
+        assert_eq!((load.chunks(), load.fullest()), (4, 4));
+        // The same chunk is new to another load, once; a load past 31 is never remembered.
+        assert!(seen.first(&addr(0x12, 0x34, 0), 1));
+        assert!(!seen.first(&addr(0x12, 0x34, 0), 1));
+        assert!(seen.first(&addr(0x12, 0x34, 0), 32) && seen.first(&addr(0x12, 0x34, 0), 32));
     }
 
     #[test]

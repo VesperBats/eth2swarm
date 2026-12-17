@@ -24,7 +24,8 @@ Batches on bee-factory, immutable, amount 2·10¹⁰ (about 9.6 days there), one
 | addr1 | `2ce3b23eea6bd77590f94b6a51d5be65fbf1d3415ced67062f1b49b1013b7256` | 22 | 658,018, fullest bucket 29 of 64 |
 | lc1 | `faf7f44b487736555e2195e5b16080ebe9c753a6f32df3e95ef27f9a4e5792a9` | 18 | 148 at the end of the export, then about 260 a day |
 
-"Listed" is `stamps plan`'s count, an upper bound (*Findings*, 3); the fullest bucket is
+"Listed" is `stamps plan`'s count as it was then, before issue 177: an upper bound that
+counted a chunk listed again each time (*Findings*, 3); the fullest bucket is
 Bee's `utilization` after the upload. Together about 3.8 M chunks, 106 a block: the cluster
 held 4.06 M afterwards (0.26 M from earlier tests) at storage radius 0, inside one reserve
 (4.19 M). The plan's estimate for five days was 4.9 M (blocks1 72, tx1 16, addr1 48 a block);
