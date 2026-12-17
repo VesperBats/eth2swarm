@@ -401,7 +401,10 @@ pub(crate) async fn call(p: &DynProvider, method: &'static str, params: Value) -
         .await
         {
             Ok(Ok(v)) => return Ok(v),
-            Ok(Err(e)) if attempt < 5 => tracing::warn!("{method} failed ({attempt}): {e}"),
+            // The cause chain: a timeout is the source of the transport error.
+            Ok(Err(e)) if attempt < 5 => {
+                tracing::warn!("{method} failed ({attempt}): {:#}", anyhow::Error::from(e))
+            }
             Err(_) if attempt < 5 => tracing::warn!("{method} timed out ({attempt})"),
             Ok(Err(e)) => return Err(e).with_context(|| format!("{method} {params}")),
             Err(_) => bail!("{method} {params}: timed out"),

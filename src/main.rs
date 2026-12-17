@@ -81,7 +81,7 @@ struct Cli {
         long,
         global = true,
         env = "ETH2SWARM_RPC_TIMEOUT",
-        default_value_t = 300,
+        default_value_t = chain::RPC_TIMEOUT.as_secs(),
         value_parser = clap::value_parser!(u64).range(1..)
     )]
     rpc_timeout: u64,
