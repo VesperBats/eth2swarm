@@ -389,7 +389,8 @@ struct Inner {
     waiting: Option<(B256, Instant)>,
     /// When it was last logged that the node could not list its batches.
     list_warned: Option<Instant>,
-    /// When it was last logged that the node did not say its chain.
+    /// When the node last did not say its chain, or said one that does not fit: purchases are
+    /// held back for LOOK_EVERY from then, and the wallet is asked again after it.
     chain_warned: Option<Instant>,
 }
 
@@ -724,7 +725,7 @@ impl Rolling {
         inner.chain_checked = true;
         if inner.chain_warned.take().is_some() {
             info!(
-                "rolling batches ({}): the node says its chain again; it fits",
+                "rolling batches ({}): the node says its chain, and it fits, again",
                 self.settings.label
             );
         }
