@@ -336,7 +336,8 @@ pub async fn plan(bee: &Bee, dir: &Path, opts: &PlanOptions) -> Result<()> {
     if bee.has_token() {
         println!(
             "  (A token is configured: the command sends it from ETH2SWARM_BEE_TOKEN, which it \
-             never prints. Export the bare token under that name in the shell that runs it.)"
+             never prints. Export the same bare token under that name in the POSIX shell \
+             that runs it.)"
         );
     }
     if lower.chunks() > 0 {

@@ -745,6 +745,15 @@ async fn error_from(resp: reqwest::Response) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn has_token_says_whether_requests_carry_one() {
+        let bee = Bee::new("http://127.0.0.1:1/".parse().unwrap()).unwrap();
+        assert!(!bee.has_token());
+        let bee = bee.with_token(Some("t")).unwrap();
+        assert!(bee.has_token());
+        assert!(!bee.with_token(Some(" ")).unwrap().has_token());
+    }
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
