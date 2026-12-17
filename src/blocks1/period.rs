@@ -733,7 +733,8 @@ mod tests {
     #[test]
     fn a_url_with_a_query_and_permanent_errors() {
         let url = "http://localhost:5052/?key=secret".parse().unwrap();
-        assert!(BeaconBlocks::new(url, BeaconEras::mainnet()).is_err());
+        let e = BeaconBlocks::new(url, BeaconEras::mainnet()).err().unwrap();
+        assert!(!format!("{e:#}").contains("secret"), "{e:#}");
         assert!(!transient(&anyhow::anyhow!("the node answered JSON")));
     }
 
