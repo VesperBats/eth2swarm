@@ -1774,3 +1774,88 @@ async fn site_publish_writes_a_feed_only_on_a_test_stack() {
     let (code, _, _) = bzz_get(&bee, &format!("bzz/{}/", hex::encode(site.reference))).await;
     assert_eq!(code, 200);
 }
+
+#[tokio::test]
+async fn a_release_bundle_goes_to_two_nodes_as_the_same_bytes() {
+    use crate::release_bundle::{self, UpdateOutcome};
+    use crate::site_publish;
+    let (da, db, site_dir, out) = (tempdir(), tempdir(), tempdir(), tempdir());
+    let (a, _app_a) = start(options(da.to_path_buf())).await;
+    let (b, _app_b) = start(options(db.to_path_buf())).await;
+    let (ba, bb) = (
+        a.usable_batch().await.unwrap(),
+        b.usable_batch().await.unwrap(),
+    );
+    std::fs::write(site_dir.join("index.html"), b"<html>one</html>").unwrap();
+    let key = PrivateKeySigner::random();
+    let topic = "eth2swarm-webapp";
+    let f = site_publish::feed_of(&key, topic);
+
+    let bundle = |name: &str, index: u64| {
+        let site = site_publish::build(&site_dir, "index.html", None).unwrap();
+        release_bundle::write(
+            &out.join(name),
+            &site,
+            Some((&key, topic, index)),
+            1_766_000_000,
+        )
+        .unwrap();
+        release_bundle::read(&out.join(name)).unwrap()
+    };
+    assert_eq!(release_bundle::next_index(&a, &f, None).await.unwrap(), 0);
+    let one = bundle("one", 0);
+    for (node, batch) in [(&a, ba), (&b, bb)] {
+        assert_eq!(
+            release_bundle::upload(node, batch, &one).await.unwrap(),
+            UpdateOutcome::Written
+        );
+        // A rerun is the resume: nothing new.
+        assert_eq!(
+            release_bundle::upload(node, batch, &one).await.unwrap(),
+            UpdateOutcome::AlreadyThere
+        );
+    }
+    let manifest = one.meta.feed.as_ref().unwrap().manifest;
+    let path = format!("bzz/{}/", hex::encode(manifest));
+    for node in [&a, &b] {
+        let (code, h, body) = bzz_get(node, &path).await;
+        assert_eq!((code, body.as_slice()), (200, &b"<html>one</html>"[..]));
+        assert_eq!(h["swarm-feed-index"], "0000000000000000");
+    }
+    // The same update on both, byte for byte.
+    assert_eq!(
+        a.get_chunk(&f.address(0)).await.unwrap(),
+        b.get_chunk(&f.address(0)).await.unwrap()
+    );
+
+    // The next release: its index follows the node's newest, and --feed-after refuses a node
+    // that sees less than the log.
+    std::fs::write(site_dir.join("index.html"), b"<html>two</html>").unwrap();
+    assert_eq!(
+        release_bundle::next_index(&a, &f, Some(0)).await.unwrap(),
+        1
+    );
+    assert!(release_bundle::next_index(&a, &f, Some(1)).await.is_err());
+    let two = bundle("two", 1);
+    // A node lacking update 1 refuses update 2 (a gap) before uploading anything.
+    std::fs::write(site_dir.join("index.html"), b"<html>three</html>").unwrap();
+    let three = bundle("three", 2);
+    assert!(release_bundle::upload(&b, bb, &three).await.is_err());
+    let (code, _, _) = bzz_get(&b, &format!("bzz/{}/", hex::encode(three.meta.site))).await;
+    assert_eq!(code, 404);
+    // Another update at an index the node holds is refused.
+    let other = {
+        let site = site_publish::build(&site_dir, "index.html", None).unwrap();
+        release_bundle::write(&out.join("other"), &site, Some((&key, topic, 0)), 5).unwrap();
+        release_bundle::read(&out.join("other")).unwrap()
+    };
+    assert!(release_bundle::upload(&a, ba, &other).await.is_err());
+    // Release two on both, three after it.
+    for (node, batch) in [(&a, ba), (&b, bb)] {
+        release_bundle::upload(node, batch, &two).await.unwrap();
+        release_bundle::upload(node, batch, &three).await.unwrap();
+        let (code, h, body) = bzz_get(node, &path).await;
+        assert_eq!((code, body.as_slice()), (200, &b"<html>three</html>"[..]));
+        assert_eq!(h["swarm-feed-index"], "0000000000000002");
+    }
+}

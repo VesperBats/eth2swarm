@@ -198,9 +198,8 @@ from that commit, and runs `site-publish` against Wasp on the **staging feed**:
   production key (`~/eth2swarm-mainnet/key`), and its topic is `eth2swarm-webapp-staging`.
   Staging therefore never writes the production feed (`8a720117…b251`, topic
   `eth2swarm-webapp`): an update written there first would sit at an index that mainnet
-  later writes differently. Since Wasp gets nothing from a Bee, the production releases reach
-  Wasp no longer by `bzz-copy`; how they do (built once from the tag, the same chunks and the
-  same signed feed update uploaded to mainnet and to Wasp) waits on the owner's decision.
+  later writes differently. The production releases reach Wasp as a bundle built once
+  (*Releases built once*), never by `bzz-copy`.
 - **Its files** are in `STAGING` (default `~/eth2swarm-staging`) on the host that publishes:
   `key` (the staging key, mode 600; not made yet: the owner makes it with
   `(umask 077; set -C; echo "0x$(openssl rand -hex 32)" > ~/eth2swarm-staging/key)` on that
@@ -216,10 +215,33 @@ from that commit, and runs `site-publish` against Wasp on the **staging feed**:
   index 9 on 2026-12-17), the same path works if the proxy sends `/bzz` to this Wasp; anything
   else needs a `/bzz` route there, which is the owner's change to that Caddy.
 
-The mainnet release (`publish-webapp.sh` without `--target`) is unchanged: it still uploads the
-tar through Bee's `/bzz`, so the staged release and the mainnet one are the same files but not
-the same reference. Uploading mainnet releases with `site-publish` too (without `--feed-topic`,
-the feed still through `feed-update.cjs`) would make them the same.
+The staged release and the mainnet one are built the same way from the same files, so the site
+has the same reference in both (the feeds differ).
+
+### Releases built once
+
+A production release (`publish-webapp.sh` without `--target`, owner's choice of 2026-12-17)
+goes to the mainnet Bee and to Wasp as the same bytes, built once, so Wasp gets nothing from a
+Bee and both serve the same reference at the same feed index with the same timestamp:
+
+- `ethswarm --bee <mainnet bee> site-bundle <dir> --out <bundle> --feed-topic eth2swarm-webapp
+  [--feed-after <n>]` (key in `ETH2SWARM_KEY`) builds the site as `site-publish` does, the
+  feed manifest, and one update signed now at the next index after the newest the Bee holds,
+  into a new directory: `release.json`, `chunks.bin`, `feed-update.bin`. It uploads nothing.
+  `--feed-after` is the newest index the release log records: a Bee that sees less (it cannot
+  retrieve the newest update yet, and answers that as a missing one) is refused, since the
+  bundle would sign a second version of an index. A bundle is written to a temporary
+  directory and renamed, and never written over: the same release is not built twice.
+- `ethswarm --bee <node> site-upload <bundle> --batch <batch>` checks the bundle (every chunk
+  hashes, the update is the owner's, at its index, naming the site), then asks the node at the
+  update's index: the same update is not sent again, another one is refused, and so is a node
+  that lacks the update before it (feeds are read as having no gaps; a bundle of that release,
+  uploaded first, fills it). Then it sends every chunk and the update, and reads it back. A
+  rerun is the resume.
+
+A Wasp whose copy of the production feed lacks the mainnet Bee's newest update (a release
+published before this procedure and not copied) refuses the next bundle: that update can come
+only from a bundle of its release, or Wasp starts the feed over, which is the owner's choice.
 
 ## Postage batches
 

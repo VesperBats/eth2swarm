@@ -165,23 +165,29 @@ and receipts once more, about 0.53 M chunks a day.
   `~/eth2swarm-erigon` (PR 132's branch, built there at the commit `git -C ~/eth2swarm-erigon
   log -1` names), not the shared one, so a build in the shared checkout does not change it
   between steps.
-- A release: `scripts/mainnet/publish-webapp.sh` builds the wasm module and the app with
-  `explorer/configs/mainnet.json`, uploads it on the webapp batch and updates the feed
-  (`feed-update.cjs`, bee-js from `BEE_JS`; on the nuc
-  `~/tools/bee-factory-patched/node_modules/@ethersphere/bee-js`). Each release is logged in
+- A release: `scripts/mainnet/publish-webapp.sh` builds the wasm module, the app with
+  `explorer/configs/mainnet.json` and the `ethswarm` CLI, then once a bundle in
+  `$DIR/releases/<version>-<commit>/`: the site's chunks and one signed update of the webapp
+  feed at the next index after the mainnet Bee's newest. It uploads that bundle as it is to
+  the mainnet Bee on the webapp batch and to Wasp (`WASP`, default zbox's) on
+  `batch-wasp-webapp`, so both serve the same reference at the same index and Wasp gets nothing
+  from a Bee ([wasp.md](wasp.md), *Releases built once*; owner's choice, 2026-12-17). A rerun
+  uploads the same bundle again. Each release is logged in
   `$DIR/webapp-releases.log` (`DIR` defaults to `~/eth2swarm-mainnet`); build it from a checkout of its own (such as
   `~/eth2swarm-release`), never by switching the branch of the units' checkout. Releases are
-  published on devcon1 now, with `DIR=/data/e2s/eth2swarm-mainnet` and Node and bee-js from
-  `~/tools` there (`BEE_JS` naming that bee-js package): `webapp-v0.1.0` was published that
-  way. A release
+  published on devcon1 now, with `DIR=/data/e2s/eth2swarm-mainnet`: `webapp-v0.1.0` was
+  published that way, still with the tar upload through Bee's `/bzz` and bee-js for the feed
+  (Node and bee-js from `~/tools` there), which this procedure replaces. A release
   is a version (owner's decision, 2026-12-17): the script builds only a commit on `main`
   that carries a `webapp-v<x.y.z>` tag, which the owner sets (webapp-only, apart from the `ethswarm` tool's own version), and the page shows "Version x.y.z ·
   commit abc1234" in its colophon, its settings and on its error page, so a report names
   the release (`explorer/src/version.mjs`). The tag must be on GitHub, pointing at the
-  commit built. The log records the version too. `publish-webapp.sh --target wasp` stages the
+  commit built. The log records the version, and the feed index each node got (`feed-index`): the next
+  bundle refuses a mainnet Bee that sees less than that (`--feed-after`). `publish-webapp.sh --target wasp` stages the
   same release on Wasp first, on a staging feed of its own key and topic, never the production
   feed ([wasp.md](wasp.md), *Staging webapp releases*). Wasp gets nothing from a Bee (owner's
-  decision, 2026-12-17): a release is no longer copied to Wasp with `bzz-copy`. Every script that stamps checks first that the
+  decision, 2026-12-17): a release is no longer copied to Wasp with `bzz-copy`. Wasp's batch is
+  checked like a Wasp's (chain 1337, usable, immutable). Every script that stamps checks first that the
   node reports chain 100 and the batch is usable and immutable: `check-batch.sh` in
   `scripts/mainnet/`, `chain_of` and `batch_state` in `mainnet-week.sh upload`.
 

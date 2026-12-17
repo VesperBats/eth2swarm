@@ -1073,7 +1073,24 @@ fi
 # A rerun is a resume: no second update.
 OUT=$(site_publish --batch "$PERM") || { echo "FAIL: site-publish again"; echo "$OUT"; exit 1; }
 echo "$OUT" | grep -q "update 0 already names the site" || { echo "FAIL: the rerun wrote an update: $OUT"; exit 1; }
+# A release bundle: built once against this node (the next index after site-publish's update
+# 0), then uploaded as it is; Bee takes the pre-signed update and resolves the feed to it.
+printf '<html>bundle %s</html>' "$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')" > "$SITE/index.html"
+BUNDLE=$(mktemp -d)/rel
+OUT=$(ETH2SWARM_KEY=$SITE_KEY $BIN --bee "$UPLOAD_BEE" site-bundle "$SITE" --out "$BUNDLE" --feed-topic e2e-site --feed-after 0) \
+  || { echo "FAIL: site-bundle"; echo "$OUT"; exit 1; }
+echo "$OUT" | grep -q " index 1 " || { echo "FAIL: the bundle is not update 1: $OUT"; exit 1; }
+if ETH2SWARM_KEY=$SITE_KEY $BIN --bee "$UPLOAD_BEE" site-bundle "$SITE" --out "$BUNDLE" --feed-topic e2e-site >/dev/null 2>&1; then
+  echo "FAIL: a bundle was built twice"; exit 1
+fi
+OUT=$($BIN --bee "$UPLOAD_BEE" site-upload "$BUNDLE" --batch "$PERM") || { echo "FAIL: site-upload"; echo "$OUT"; exit 1; }
+echo "$OUT" | grep -q "update 1 written" || { echo "FAIL: site-upload wrote no update 1: $OUT"; exit 1; }
+bzz_ok "$SITE_FEED/" "$SITE/index.html"
+OUT=$($BIN --bee "$UPLOAD_BEE" site-upload "$BUNDLE" --batch "$PERM") || { echo "FAIL: site-upload again"; echo "$OUT"; exit 1; }
+echo "$OUT" | grep -q "update 1 already there" || { echo "FAIL: the rerun of site-upload: $OUT"; exit 1; }
+rm -rf "$(dirname "$BUNDLE")"
 rm -rf "$SITE" "$SITE.got" "$SITE.hdr"
+echo "ok: a release bundle built once and uploaded to Bee, its pre-signed update resolved; a rerun sends no update"
 echo "ok: site-publish's manifest read by Bee (index document, types, a nested path) and its feed resolved by Bee; a rerun writes no update"
 
 echo "== all checks passed (anchor $ANCHOR)"

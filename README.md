@@ -60,6 +60,9 @@ Importer of Ethereum blocks into Ethereum Swarm.
 - `ethswarm site-publish` — uploads a website chunk by chunk with a manifest built on the
   client, to Wasp or Bee under the same reference, and points a feed at it (the webapp's staging
   releases on Wasp); see [docs/wasp.md](docs/wasp.md), *Publishing a site*.
+- `ethswarm site-bundle` and `site-upload` — a webapp release built once (the site and one signed
+  feed update) and uploaded as the same bytes to the mainnet Bee and to Wasp; see
+  [docs/wasp.md](docs/wasp.md), *Releases built once*.
 
 ## Ethereum mainnet nodes
 

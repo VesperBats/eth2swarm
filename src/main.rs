@@ -14,6 +14,7 @@ mod inspect;
 mod layout;
 mod lc1;
 mod node_view;
+mod release_bundle;
 mod rolling;
 mod sink;
 mod site_publish;
@@ -1170,6 +1171,43 @@ enum Command {
         /// Print the references only; nothing is sent to a node.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Builds a release once (docs/wasp.md, "Releases built once"): the site's chunks as
+    /// site-publish builds them, and with --feed-topic and --key the feed's manifest and one
+    /// signed update at the next index after the newest that --bee holds, written to --out,
+    /// which must not exist. site-upload sends the same bytes to every node. Nothing is
+    /// uploaded here; --bee is only read.
+    SiteBundle {
+        /// The site's directory.
+        dir: std::path::PathBuf,
+        /// The bundle's directory (must not exist).
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// The index document, a file of the site.
+        #[arg(long, default_value = "index.html")]
+        index_document: String,
+        /// The error document, a file of the site.
+        #[arg(long)]
+        error_document: Option<String>,
+        /// The feed's topic, as a string (bee-js's Topic.fromString). Needs --key.
+        #[arg(long, requires = "key")]
+        feed_topic: Option<String>,
+        /// Private key of the feed's owner; used only with --feed-topic.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
+        key: Option<PrivateKeySigner>,
+        /// The newest update index the release log records: --bee must see at least it.
+        #[arg(long, requires = "feed_topic")]
+        feed_after: Option<u64>,
+    },
+    /// Uploads a bundle that site-bundle wrote, as it is: every chunk, and its feed update
+    /// unless --bee holds it already (another update at that index, or none before it, is
+    /// refused before anything is uploaded). A rerun is the resume.
+    SiteUpload {
+        /// The bundle's directory.
+        bundle: std::path::PathBuf,
+        /// The postage batch (immutable) on --bee.
+        #[arg(long)]
+        batch: B256,
     },
     /// Local web UI to inspect SOCs, blocks, epochs, raw references and the address index on
     /// Swarm nodes, and a node's wallet, chequebook and postage batches (read only).
@@ -2465,6 +2503,61 @@ async fn main() -> Result<()> {
                         }
                     );
                 }
+            }
+        }
+        Command::SiteBundle {
+            dir,
+            out,
+            index_document,
+            error_document,
+            feed_topic,
+            key,
+            feed_after,
+        } => {
+            if key.is_some() && feed_topic.is_none() {
+                eprintln!(
+                    "warning: a key (--key or ETH2SWARM_KEY) but no --feed-topic: no feed update is built"
+                );
+            }
+            let site = site_publish::build(&dir, &index_document, error_document.as_deref())?;
+            let feed = match key.as_ref().zip(feed_topic.as_deref()) {
+                Some((key, topic)) => {
+                    let f = site_publish::feed_of(key, topic);
+                    let index = release_bundle::next_index(&bee, &f, feed_after).await?;
+                    Some((key, topic, index))
+                }
+                None => None,
+            };
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs();
+            let meta = release_bundle::write(&out, &site, feed, secs)?;
+            println!(
+                "site {} ({} files, {} chunks)",
+                meta.site, meta.files, meta.chunks
+            );
+            if let Some(f) = &meta.feed {
+                println!(
+                    "feed manifest {} index {} timestamp {} (owner {})",
+                    f.manifest, f.index, f.timestamp, f.owner
+                );
+            }
+            println!("bundle {}", out.display());
+        }
+        Command::SiteUpload { bundle, batch } => {
+            let b = release_bundle::read(&bundle)?;
+            let r = release_bundle::upload(&bee, batch, &b).await?;
+            println!("site {}: uploaded {} chunks", b.meta.site, b.chunks.len());
+            if let Some(f) = &b.meta.feed {
+                println!(
+                    "feed manifest {}: update {} {}",
+                    f.manifest,
+                    f.index,
+                    match r {
+                        release_bundle::UpdateOutcome::Written => "written",
+                        _ => "already there",
+                    }
+                );
             }
         }
         Command::BzzCopy {

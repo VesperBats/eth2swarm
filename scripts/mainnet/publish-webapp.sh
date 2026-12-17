@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
-# A release: build the app (wasm included) with explorer/configs/mainnet.json, upload it on
-# the webapp batch, and point the webapp feed at it (ENS keeps the feed manifest,
-# docs/mainnet-run.md).
+# A release: build the app (wasm included) with explorer/configs/mainnet.json, and once, from
+# that build, a bundle (`ethswarm site-bundle`, docs/wasp.md "Releases built once"): the
+# site's chunks and one signed update of the webapp feed (ENS keeps the feed manifest,
+# docs/mainnet-run.md), at the next index after the mainnet Bee's newest. The same bundle is
+# uploaded to the mainnet Bee on the webapp batch and to Wasp on its webapp batch
+# (`ethswarm site-upload`): both serve the same reference at the same index, and Wasp gets
+# nothing from a Bee. Its files are in DIR (default ~/eth2swarm-mainnet): key, batch-webapp,
+# batch-wasp-webapp, site/, releases/<version>-<commit>/ (the bundles), webapp-releases.log.
+# A rerun of the same release uploads its bundle again (the resume); it is never rebuilt.
 #
 # --target wasp stages the same release on Wasp first (docs/wasp.md, "Staging webapp
 # releases"): the same checks of the commit and its tag, then `ethswarm site-publish` uploads
@@ -11,6 +17,21 @@
 # site/, webapp-releases.log.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
+# A Wasp node and its batch: chain 1337 (Wasp's default), so a Bee on a real chain is refused,
+# and the batch usable and immutable there.
+check_wasp() { # <url> <batch>
+  local chain
+  chain=$(curl -sf -m 10 "$1/wallet" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("chainID"))' 2>/dev/null || echo none)
+  case "$chain" in
+    1337) ;;
+    none) echo "$1 did not answer GET /wallet" >&2; exit 1 ;;
+    *) echo "$1 reports chain $chain, not 1337: it is not Wasp" >&2; exit 1 ;;
+  esac
+  curl -sf -m 30 "$1/stamps/$2" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+sys.exit(0 if d.get("usable") and d.get("immutableFlag") else 1)' 2>/dev/null ||
+    { echo "batch $2 is not usable and immutable on $1" >&2; exit 1; }
+}
 dest=mainnet
 usage() { echo "usage: $0 [--target wasp|mainnet]" >&2; exit 1; }
 case "${1:-}" in
@@ -29,26 +50,18 @@ if [ "$dest" = wasp ]; then
   # so a Bee on a real chain is refused and this target never stamps on a real batch
   # (site-publish refuses to write a feed elsewhere too). The batch must be one the node
   # knows, usable and immutable (site-publish checks it again before uploading).
-  want=1337
-  chain=$(curl -sf -m 10 "$BEE/wallet" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("chainID"))' 2>/dev/null || echo none)
-  case "$chain" in
-    "$want") ;;
-    none) echo "$BEE did not answer GET /wallet" >&2; exit 1 ;;
-    *) echo "$BEE reports chain $chain, not $want: --target wasp stages on Wasp only" >&2; exit 1 ;;
-  esac
-  curl -sf -m 30 "$BEE/stamps/$B" | python3 -c 'import json,sys
-d=json.load(sys.stdin)
-sys.exit(0 if d.get("usable") and d.get("immutableFlag") else 1)' 2>/dev/null ||
-    { echo "batch $B is not usable and immutable on $BEE" >&2; exit 1; }
+  check_wasp "$BEE" "$B"
 else
   DIR=${DIR:-$HOME/eth2swarm-mainnet}
   BEE=${BEE:-http://127.0.0.1:1633}
+  WASP=${WASP:-https://zbox.tail2ab6c8.ts.net:1833}
   B=$(tr -d '\n' < "$DIR/batch-webapp")
+  WB=$(tr -d '\n' < "$DIR/batch-wasp-webapp")
+  [ -s "$DIR/key" ] || { echo "no key in $DIR/key" >&2; exit 1; }
+  # Both nodes before anything is built or uploaded: the mainnet Bee (chain 100, the batch
+  # usable and immutable) and Wasp.
   "$HERE/scripts/mainnet/check-batch.sh" "$BEE" "$B"
-  # Resolved before anything is uploaded, so a missing bee-js costs no stamps.
-  # The same lookup as feed-update.cjs: from scripts/mainnet/, not the caller's directory.
-  node -e "require(require.resolve(process.env.BEE_JS || '@ethersphere/bee-js', {paths: ['$HERE/scripts/mainnet']}))" 2>/dev/null ||
-    { echo "bee-js not found: set BEE_JS to its package directory" >&2; exit 1; }
+  check_wasp "$WASP" "$WB"
 fi
 cd "$HERE"
 # A release is traceable to its commit: no uncommitted change to tracked files, and no
@@ -82,8 +95,8 @@ nice -n 19 cargo build --locked -j 3 -p ethswarm-evm --target wasm32-unknown-unk
 # The two modules just built, named: nothing inherited (E2S_WASM, E2S_EVM_WASM,
 # CARGO_TARGET_DIR) decides what ships.
 target=$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')
-# Staging: the CLI of this commit too, since what uploads the release is part of it.
-[ "$dest" = mainnet ] || nice -n 19 cargo build --locked -j 3 --release -p ethswarm
+# The CLI of this commit too, since what builds and uploads the release is part of it.
+nice -n 19 cargo build --locked -j 3 --release -p ethswarm
 E2S_CONFIG=explorer/configs/mainnet.json E2S_VERSION="$version" \
   E2S_WASM="$target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm" \
   E2S_EVM_WASM="$target/wasm32-unknown-unknown/wasm/ethswarm_evm.wasm" \
@@ -109,12 +122,47 @@ if [ "$dest" = wasp ]; then
   echo "$(date -u +%FT%TZ) $res $(printf '%s' "$out" | tr '\n' ' ') version $version commit $commit bee $BEE" >> "$DIR/webapp-releases.log"
   exit "$st"
 fi
-tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-12-06 00:00Z' --exclude=.e2s-explorer-build \
-  -cf "$DIR/site.tar" index.html src v
-ref=$(curl -sf -X POST -H "swarm-postage-batch-id: $B" -H 'content-type: application/x-tar' -H 'swarm-collection: true' \
-  -H 'swarm-index-document: index.html' -H 'swarm-pin: true' -H 'swarm-deferred-upload: false' \
-  --data-binary @"$DIR/site.tar" "$BEE/bzz" | python3 -c 'import json,sys;print(json.load(sys.stdin)["reference"])')
-echo "build $ref"
-ETH2SWARM_KEY=$(tr -d '\n' < "$DIR/key") node "$HERE/scripts/mainnet/feed-update.cjs" "$BEE" "$B" "$ref"
-bee_js=$(node -p "require(require.resolve((process.env.BEE_JS || '@ethersphere/bee-js') + '/package.json', {paths: ['$HERE/scripts/mainnet']})).version" 2>/dev/null || echo unknown)
-echo "$(date -u +%FT%TZ) $ref version $version commit $commit bee-js $bee_js" >> "$DIR/webapp-releases.log"
+# A failed step is logged with the error's top line (anyhow's "Error: ..."), else its last.
+errf=$(mktemp)
+trap 'rm -f "$errf"' EXIT
+log() { echo "$(date -u +%FT%TZ) $*" >> "$DIR/webapp-releases.log"; }
+run() { # <what> <command...>: its stdout in $out
+  local st=0
+  out=$("${@:2}" 2>"$errf") || st=$?
+  cat "$errf" >&2
+  printf '%s\n' "$out"
+  if [ "$st" -ne 0 ]; then
+    log "FAILED $1 (exit $st: $(grep -m 1 '^Error:' "$errf" || tail -n 1 "$errf")) version $version commit $commit"
+    exit "$st"
+  fi
+}
+cli="$target/release/ethswarm"
+REL=$DIR/releases/$version-${commit:0:12}
+if [ ! -d "$REL" ]; then
+  # The index the log records last: the mainnet Bee must see at least it (an older log line
+  # has none, the bee-js releases before this procedure).
+  after=$(grep -o ' feed-index [0-9]*' "$DIR/webapp-releases.log" 2>/dev/null | tail -n 1 | awk '{print $2}' || true)
+  mkdir -p "$DIR/releases"
+  # The key in the environment of the CLI only, never on a command line; a Wasp write token
+  # never goes to the Bee.
+  bundle() (
+    unset ETH2SWARM_BEE_TOKEN
+    ETH2SWARM_KEY=$(tr -d '\n' < "$DIR/key")
+    export ETH2SWARM_KEY
+    exec "$cli" --bee "$BEE" site-bundle . --out "$REL" --feed-topic eth2swarm-webapp \
+      ${after:+--feed-after "$after"}
+  )
+  run bundle bundle
+fi
+meta() { # <key>...: a value of the bundle's release.json
+  python3 -c 'import json,sys
+d = json.load(open(sys.argv[1]))
+for k in sys.argv[2:]: d = d[k]
+print(d)' "$REL/release.json" "$@"
+}
+ref=$(meta site); index=$(meta feed index); manifest=$(meta feed manifest)
+echo "bundle $REL: site $ref, feed update $index"
+run mainnet env -u ETH2SWARM_BEE_TOKEN "$cli" --bee "$BEE" site-upload "$REL" --batch "$B"
+log "$ref mainnet feed-index $index manifest $manifest version $version commit $commit bee $BEE"
+run wasp "$cli" --bee "$WASP" site-upload "$REL" --batch "$WB"
+log "$ref wasp feed-index $index manifest $manifest version $version commit $commit bee $WASP"
