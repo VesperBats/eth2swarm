@@ -169,8 +169,11 @@ and receipts once more, about 0.53 M chunks a day.
   `explorer/configs/mainnet.json`, uploads it on the webapp batch and updates the feed
   (`feed-update.cjs`, bee-js from `BEE_JS`; on the nuc
   `~/tools/bee-factory-patched/node_modules/@ethersphere/bee-js`). Each release is logged in
-  `~/eth2swarm-mainnet/webapp-releases.log`; build it from a checkout of its own (such as
-  `~/eth2swarm-release`), never by switching the branch of the units' checkout. A release
+  `$DIR/webapp-releases.log` (`DIR` defaults to `~/eth2swarm-mainnet`); build it from a checkout of its own (such as
+  `~/eth2swarm-release`), never by switching the branch of the units' checkout. Releases are
+  published on devcon1 now, with `DIR=/data/e2s/eth2swarm-mainnet` and Node and bee-js from
+  `~/tools` there (`BEE_JS` naming that bee-js package): `webapp-v0.1.0` was published that
+  way. A release
   is a version (owner's decision, 2026-12-17): the script builds only a commit on `main`
   that carries a `webapp-v<x.y.z>` tag, which the owner sets (webapp-only, apart from the `ethswarm` tool's own version), and the page shows "Version x.y.z ·
   commit abc1234" in its colophon, its settings and on its error page, so a report names

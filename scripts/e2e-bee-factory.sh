@@ -1032,4 +1032,48 @@ open(sys.argv[1], "wb").write(b)'
 *) echo "skip: state1's end-to-end test needs a dev chain (chain $CHAIN_ID)" ;;
 esac
 
+echo "== site-publish: a manifest built on the client, served by Bee by reference and by feed"
+# docs/wasp.md, "Publishing a site": the chunks and the manifest go through POST /chunks and the
+# feed update through POST /soc; Bee's /bzz must read the manifest as its own (index document,
+# Content-Type) and resolve the feed to the site. A fresh key and site per run.
+SITE=$(mktemp -d)
+mkdir -p "$SITE/v/1"
+printf '<html>site %s</html>' "$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')" > "$SITE/index.html"
+head -c 9000 /dev/urandom > "$SITE/v/1/m.wasm"
+: > "$SITE/.e2s-explorer-build"
+SITE_KEY=0x$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+site_publish() { ETH2SWARM_KEY=$SITE_KEY $BIN --bee "$UPLOAD_BEE" site-publish "$SITE" --feed-topic e2e-site "$@"; }
+DRY=$(site_publish --dry-run) || { echo "FAIL: site-publish --dry-run"; echo "$DRY"; exit 1; }
+OUT=$(site_publish --batch "$PERM") || { echo "FAIL: site-publish"; echo "$OUT"; exit 1; }
+SITE_REF=$(echo "$OUT" | awk '/^site / {print $2}' | sed 's/^0x//')
+SITE_FEED=$(echo "$OUT" | awk '/^feed manifest / {print $3}' | tr -d ':' | sed 's/^0x//')
+[ -n "$SITE_REF" ] && [ -n "$SITE_FEED" ] || { echo "FAIL: no references in: $OUT"; exit 1; }
+echo "$OUT" | grep -q "update 0 written" || { echo "FAIL: the first run wrote no update 0: $OUT"; exit 1; }
+[ "$(echo "$DRY" | awk '/^site / {print $2}' | sed 's/^0x//')" = "$SITE_REF" ] \
+  && [ "$(echo "$DRY" | awk '/^feed manifest / {print $3}' | sed 's/^0x//')" = "$SITE_FEED" ] \
+  || { echo "FAIL: --dry-run gives other references: $DRY / $OUT"; exit 1; }
+# Read through the queen: p2p retrieval, and the feed lookup may need a moment.
+bzz_ok() { # <path> <expected file>
+  local i
+  for i in $(seq 1 30); do
+    if curl -sf -m 20 -o "$SITE.got" -D "$SITE.hdr" "$READ_BEE/bzz/$1" && cmp -s "$SITE.got" "$2"; then return 0; fi
+    sleep 2
+  done
+  echo "FAIL: $READ_BEE/bzz/$1 does not serve $2"; exit 1
+}
+bzz_ok "$SITE_REF/" "$SITE/index.html"
+grep -qi '^content-type: text/html' "$SITE.hdr" || { echo "FAIL: the index document's type: $(cat "$SITE.hdr")"; exit 1; }
+bzz_ok "$SITE_REF/v/1/m.wasm" "$SITE/v/1/m.wasm"
+grep -qi '^content-type: application/wasm' "$SITE.hdr" || { echo "FAIL: the wasm module's type: $(cat "$SITE.hdr")"; exit 1; }
+bzz_ok "$SITE_FEED/" "$SITE/index.html"
+bzz_ok "$SITE_FEED/v/1/m.wasm" "$SITE/v/1/m.wasm"
+if curl -sf -m 20 -o /dev/null "$READ_BEE/bzz/$SITE_REF/.e2s-explorer-build"; then
+  echo "FAIL: the marker file was published"; exit 1
+fi
+# A rerun is a resume: no second update.
+OUT=$(site_publish --batch "$PERM") || { echo "FAIL: site-publish again"; echo "$OUT"; exit 1; }
+echo "$OUT" | grep -q "update 0 already names the site" || { echo "FAIL: the rerun wrote an update: $OUT"; exit 1; }
+rm -rf "$SITE" "$SITE.got" "$SITE.hdr"
+echo "ok: site-publish's manifest read by Bee (index document, types, a nested path) and its feed resolved by Bee; a rerun writes no update"
+
 echo "== all checks passed (anchor $ANCHOR)"

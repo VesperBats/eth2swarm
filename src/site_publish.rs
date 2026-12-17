@@ -317,6 +317,26 @@ mod tests {
     }
 
     #[test]
+    fn leaves_out_dot_names_and_refuses_links_and_empty_files() {
+        let d = site_dir();
+        let p = d.to_path_buf();
+        std::fs::create_dir_all(p.join(".git")).unwrap();
+        std::fs::write(p.join(".git/HEAD"), b"ref").unwrap();
+        let names: Vec<String> = files(&p).unwrap().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(
+            names,
+            ["index.html", "v/abc/style.css", "v/abc/wasm/m.wasm"]
+        );
+        std::os::unix::fs::symlink(p.join("index.html"), p.join("link.html")).unwrap();
+        assert!(build(&p, "index.html", None).is_err());
+        std::fs::remove_file(p.join("link.html")).unwrap();
+        std::fs::write(p.join("empty.txt"), b"").unwrap();
+        assert!(build(&p, "index.html", None).is_err());
+        std::fs::remove_file(p.join("empty.txt")).unwrap();
+        assert!(build(&p, "index.html", None).is_ok());
+    }
+
+    #[test]
     fn content_types_by_extension() {
         assert_eq!(content_type("a.MJS"), "text/javascript; charset=utf-8");
         assert_eq!(content_type("index.html"), "text/html; charset=utf-8");
