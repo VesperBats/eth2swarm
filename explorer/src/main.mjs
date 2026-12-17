@@ -300,9 +300,13 @@ async function useNode() {
  * One switch at a time: a redraw during the probe draws the prompt again, and every button
  * shares the one in flight (issue 177).
  */
-let switching = null;
+let switching = null; // { url, done }
 function chooseExplicit(url) {
-  return (switching ??= (async () => {
+  if (switching && switching.url !== url) {
+    return Promise.reject(new Error(`a switch to ${shownAsData(switching.url, 120)} is still running: wait for it`));
+  }
+  switching ??= { url, done: null };
+  return (switching.done ??= (async () => {
     if (!(await answers(url))) {
       throw new Error(`${shownAsData(url, 120)} does not answer as a Bee API (GET /health). A node of your own needs --cors-allowed-origins=${location.origin}.`);
     }
