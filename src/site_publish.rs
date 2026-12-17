@@ -192,8 +192,8 @@ pub async fn publish(
     // A feed has one publisher, through one node. Bee answers a chunk it cannot reach as it
     // answers a missing one, so a Bee on a real network that cannot retrieve the newest update
     // yet takes the one before for the newest, and a run would write a second version of that
-    // index. On Wasp a missing update is missing, its store answers for itself
-    // missing (bee-factory is a disposable stack: a second version there harms nothing).
+    // index. On Wasp a missing update is missing: its store answers for itself
+    // (bee-factory is a disposable stack: a second version there harms nothing).
     // Refused before anything is uploaded.
     if feed.is_some() {
         let chain = bee.wallet_chain().await?;
@@ -235,7 +235,7 @@ pub async fn publish(
             feed: None,
         });
     };
-    // The newest update: on a test stack (checked above), a missing one is missing.
+    // The newest update: on Wasp a missing one is missing (see the check above).
     let next = match f.latest(bee, None).await? {
         Some((i, wire)) => {
             if bzz::wrapped(&f, i, &wire)?.address == site.reference {

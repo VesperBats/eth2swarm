@@ -199,11 +199,12 @@ from that commit, and runs `site-publish` against Wasp on the **staging feed**:
   Staging therefore never writes the production feed (`8a720117…b251`, topic
   `eth2swarm-webapp`): an update written there first would sit at an index that mainnet
   later writes differently. Since Wasp gets nothing from a Bee, the production releases reach
-  Wasp no longer by `bzz-copy`; how they do (built once from the tag, the same chunks and the
-  same signed feed update uploaded to mainnet and to Wasp) waits on the owner's decision.
+  Wasp no longer by `bzz-copy`: the owner chose on 2026-12-17 that a release is built once from
+  the tag and the same chunks and the same signed feed update go to the mainnet Bee and to
+  Wasp, which a following PR implements.
 - **Its files** are in `STAGING` (default `~/eth2swarm-staging`) on the host that publishes:
   `key` (the staging key, mode 600; not made yet: the owner makes it with
-  `(umask 077; set -C; echo "0x$(openssl rand -hex 32)" > ~/eth2swarm-staging/key)` on that
+  `(umask 077; mkdir -p ~/eth2swarm-staging; set -C; echo "0x$(openssl rand -hex 32)" > ~/eth2swarm-staging/key)` on that
   host, netcup is the proposal), `batch-wasp` (an immutable batch on Wasp), `site/` (the build)
   and `webapp-releases.log`. `BEE` defaults to Wasp on zbox,
   `https://zbox.tail2ab6c8.ts.net:1833`; a Wasp started with `--write-token` needs
