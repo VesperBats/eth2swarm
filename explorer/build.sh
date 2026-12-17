@@ -18,7 +18,7 @@
 # Usage: explorer/build.sh [out-dir]   (default target/explorer)
 # E2S_CONFIG=<file.json> puts that trust config into index.html in place of the shipped
 # one: a test build, such as explorer/configs/bee-factory.json (docs/explorer-app.md).
-# E2S_VERSION=<x.y.z> names the release (publish-webapp.sh passes its v<x.y.z> tag); the
+# E2S_VERSION=<x.y.z> names the release (publish-webapp.sh passes its webapp-v<x.y.z> tag); the
 # commit is this checkout's HEAD, unless tracked files have changes or untracked files lie
 # where this script copies from. Both go into index.html's e2s-release, which the page shows
 # in its colophon, its settings and on its error page.

@@ -172,7 +172,7 @@ and receipts once more, about 0.53 M chunks a day.
   `~/eth2swarm-mainnet/webapp-releases.log`; build it from a checkout of its own (such as
   `~/eth2swarm-release`), never by switching the branch of the units' checkout. A release
   is a version (owner's decision, 2026-12-17): the script builds only a commit on `main`
-  that carries a `v<x.y.z>` tag, which the owner sets, and the page shows "Version x.y.z ·
+  that carries a `webapp-v<x.y.z>` tag, which the owner sets (webapp-only, apart from the `ethswarm` tool's own version), and the page shows "Version x.y.z ·
   commit abc1234" in its colophon, its settings and on its error page, so a report names
   the release (`explorer/src/version.mjs`). The tag must be on GitHub, pointing at the
   commit built. The log records the version too. Every script that stamps checks first that the

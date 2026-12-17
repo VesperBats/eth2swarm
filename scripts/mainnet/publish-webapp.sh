@@ -22,13 +22,13 @@ untracked=$(git status --porcelain --untracked-files=normal -- explorer crates C
 [ -z "$untracked" ] ||
   { printf 'untracked files where the build reads, in %s: commit or remove them first\n%s\n' "$HERE" "$untracked" >&2; exit 1; }
 commit=$(git rev-parse HEAD)
-# A release is a version: a v<x.y.z> tag on this commit, which is on main. The tag is the
+# A release is a version: a webapp-v<x.y.z> tag on this commit, which is on main. The tag is the
 # owner's (CLAUDE.md); the page shows it in its colophon, its settings and on its error
 # page (explorer/src/version.mjs). Both are checked on GitHub itself, the repository the
 # page links the commit to, whatever this checkout's origin is.
 github=https://github.com/VesperBats/eth2swarm
-tag=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
-[ -n "$tag" ] || { echo "HEAD ($commit) has no v<x.y.z> tag: the owner tags the release first" >&2; exit 1; }
+tag=$(git tag --points-at HEAD | grep -E '^webapp-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+[ -n "$tag" ] || { echo "HEAD ($commit) has no webapp-v<x.y.z> tag: the owner tags the release first" >&2; exit 1; }
 # The owner's tag, as GitHub has it: on this commit there too.
 refs=$(git ls-remote --tags "$github" "refs/tags/$tag" "refs/tags/$tag^{}") ||
   { echo "could not read tag $tag from GitHub" >&2; exit 1; }
@@ -36,7 +36,7 @@ remote=$(printf '%s\n' "$refs" | awk '{print $1}' | tail -1)
 [ "$remote" = "$commit" ] || { echo "tag $tag on GitHub names ${remote:-nothing}, not $commit: the owner pushes or fixes the tag first" >&2; exit 1; }
 git fetch -q "$github" main || { echo "could not fetch main from GitHub to check $tag is on it" >&2; exit 1; }
 git merge-base --is-ancestor HEAD FETCH_HEAD || { echo "$tag ($commit) is not on GitHub's main: a release is built from main" >&2; exit 1; }
-version=${tag#v}
+version=${tag#webapp-v}
 nice -n 19 cargo build --locked -j 3 -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
 # The EVM (docs/wasm-evm.md), a build of its own: build.sh ships whatever module target/
 # holds, so it is built from this commit too.
