@@ -115,7 +115,6 @@ impl WorkCopy for Disk {
     }
 }
 
-/// Whether the level-`level` slice that ends at `n` lies after the base `s`.
 /// The block whose merge at `level + 1` reads the level-`level` sidecar ending at `last`: `last`
 /// itself for a newer half (a multiple of 2^(level+1)), else 2^level blocks on. The one rule
 /// the merges (which sidecars to write) and `prune_sidecars` (which to keep) share.
@@ -128,6 +127,7 @@ fn read_at(level: u8, last: u64) -> u64 {
     }
 }
 
+/// Whether the level-`level` slice that ends at `n` lies after the base `s`.
 fn fits(n: u64, s: u64, level: u8) -> bool {
     n.is_multiple_of(1 << level) && n.checked_sub(1u64 << level).is_some_and(|x| x >= s)
 }
@@ -563,8 +563,9 @@ impl<C: WorkCopy> Follower<C> {
             let half = 1u64 << (level - 1);
             let older = Sidecar::open(&side_path(&self.dir, level - 1, n - half))?;
             let newer = Sidecar::open(&side_path(&self.dir, level - 1, n))?;
-            // Every level's sidecar is kept for the merge above it; only the highest
-            // level's slice is sent (a lower one lies inside it, and no cover reaches it).
+            // A level's sidecar is kept where a merge above reads it ([`read_at`]); only the
+            // highest level's slice is sent (a lower one lies inside it, and no cover reaches
+            // it).
             let top = !(level < versions::MAX_LEVEL && fits(n, s, level + 1));
             if top {
                 let hashes = sidecar::merged_hashes(&older, &newer, &self.copy)?;
