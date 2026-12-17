@@ -70,8 +70,10 @@ accounts, slots, code}`), `evm_ens_address` (a name, UTF-8) and `evm_ens_name` (
 
 `crates/evm/src/ens.rs` runs Myotis's ENS resolver (`myotis_evm::ens`: `resolve_address`,
 `reverse_resolve`) over a world (the owner's request, 2026-12-17 in the project chat, to
-reuse as much of Myotis's code as makes sense; that it replaces issue 108's recommended
-approach A, ENS's Universal Resolver, is put to the owner on PR 202), through an `EthCaller` whose calls are the world's. The
+reuse as much of Myotis's code as makes sense). The owner then chose ENS's Universal
+Resolver for both projects, to come through Myotis, and kept this walk here until a Myotis
+release brings it (2026-12-17, project chat: "pr 202 can keep the walk … we will reconcile
+that later"), through an `EthCaller` whose calls are the world's. The
 walk is Myotis's, unchanged: the registry's `resolver` for the name and then each ancestor,
 `supportsInterface` for ENSIP-10, the resolver's `addr` (or `resolve(dns, addr(node))` for a
 wildcard one); for a primary name the reverse record of `<addr>.addr.reverse` (or the
