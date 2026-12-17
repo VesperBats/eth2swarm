@@ -81,7 +81,8 @@ struct Cli {
         long,
         global = true,
         env = "ETH2SWARM_RPC_TIMEOUT",
-        default_value_t = 300
+        default_value_t = 300,
+        value_parser = clap::value_parser!(u64).range(1..)
     )]
     rpc_timeout: u64,
 
@@ -1127,7 +1128,8 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let rpc_timeout = std::time::Duration::from_secs(cli.rpc_timeout.max(1));
+    let rpc_timeout = std::time::Duration::from_secs(cli.rpc_timeout);
+    chain::set_rpc_timeout(rpc_timeout);
     let provider = chain::http_provider(cli.rpc.clone(), rpc_timeout)?;
     if let Some(url) = &cli.receipts_rpc {
         addr::fetch::set_receipts_rpc(url.clone())?;

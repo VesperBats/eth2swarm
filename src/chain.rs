@@ -245,6 +245,19 @@ pub fn header_field_count(header: &Header) -> usize {
 /// error, so no restart and no report (issue 177). As long as `state1-storage`'s own bound.
 pub const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
+static RPC_TIMEOUT_GIVEN: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+
+/// Sets `--rpc-timeout` for the clients built away from `main` (`--receipts-rpc`, the state1
+/// replay's own bound); once, at the start.
+pub fn set_rpc_timeout(timeout: std::time::Duration) {
+    let _ = RPC_TIMEOUT_GIVEN.set(timeout);
+}
+
+/// `--rpc-timeout`, [`RPC_TIMEOUT`] unless given.
+pub fn rpc_timeout() -> std::time::Duration {
+    RPC_TIMEOUT_GIVEN.get().copied().unwrap_or(RPC_TIMEOUT)
+}
+
 /// `ProviderBuilder::new().connect_http(url)` with its requests bounded: connecting by 10 s,
 /// a whole request by `timeout` (`--rpc-timeout`, [`RPC_TIMEOUT`] unless given).
 pub fn http_provider(
