@@ -22,21 +22,25 @@ Importer of Ethereum blocks into Ethereum Swarm.
   [docs/runbook.md](docs/runbook.md); `appearances`, `addr-stats`, `addr-import`,
   `addr-upload`, `addr-verify`, `addr-lookup`, `stamps` and `stamps plan` for postage batches
   (and `devnet-activity` for test traffic).
-- State on Swarm (state1, on `main` since 2026-12-17): accounts, storage and code on Swarm,
-  read by a light client and checked against the state root, with no trust in the
+- State on Swarm (state1, on `main` since 2026-12-17, Berlin): accounts, storage and code on
+  Swarm, read by a light client and checked against the state root, with no trust in the
   publisher. Built: the account trie's base ([docs/state1.md](docs/state1.md)); contract
-  storage and code at the base (writers and reader built; reads at a version planned,
-  [docs/state1-storage.md](docs/state1-storage.md)); and the versions follower
-  ([docs/state1-versions.md](docs/state1-versions.md)). On mainnet Swarm one sixteenth of the
-  base's account records (nibble 0) is published; the whole base and the follower's
-  versions are on a Wasp node only ([docs/mainnet-run.md](docs/mainnet-run.md)). The
-  overall design: [docs/state-on-swarm.md](docs/state-on-swarm.md) (its status lines lag).
-- One-week explorer dataset with a block follower (on `main` since 2026-12-17): one
-  `ethswarm follow` that publishes blocks, a tx-hash index, the address index and state
-  block by block, in the full-scale formats with only the window smaller, and the explorer
-  web app that verifies them in the browser — see
+  storage and code, written and read at the base, at a version planned
+  ([docs/state1-storage.md](docs/state1-storage.md), whose status line lags: its base
+  writers are built); and the versions follower `ethswarm state1-follow`, account changes
+  only ([docs/state1-versions.md](docs/state1-versions.md)). As of 2026-12-17: on mainnet
+  Swarm one sixteenth of the base's account records (nibble 0) is published; all 16 nibbles
+  of the base's account records, and the follower's versions, are on a Wasp node only
+  ([docs/mainnet-run.md](docs/mainnet-run.md)). The overall design:
+  [docs/state-on-swarm.md](docs/state-on-swarm.md) (its status lines lag).
+- One-week explorer dataset with a block follower (on `main` since 2026-12-17, Berlin): one
+  `ethswarm follow` that publishes blocks, a tx-hash index, the address index and the light
+  client's records (lc1) block by block, in the full-scale formats with only the window
+  smaller (state block by block is `state1-follow`, above), and the explorer web app that
+  verifies them in the browser — see
   [docs/explorer-follower-plan.md](docs/explorer-follower-plan.md) and
-  [docs/explorer-app.md](docs/explorer-app.md). It runs on Swarm mainnet since 2026-12-06
+  [docs/explorer-app.md](docs/explorer-app.md) (both dated; their status lines lag). As of
+  2026-12-17 it runs on Swarm mainnet, since 2026-12-06
   ([docs/mainnet-run.md](docs/mainnet-run.md)).
 - Completeness proofs for the address index (design sketch, not implemented): a public
   commitment for one view, fraud proofs, and zk proofs that a slice is complete — see
@@ -83,7 +87,7 @@ bee-factory stop                               # tear down
 
 | Workflow | When | What |
 |---|---|---|
-| `CI` (`.github/workflows/ci.yml`) | every PR, the merge queue, pushes to `main` | `cargo fmt --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace` (fails if no test ran) |
+| `CI` (`.github/workflows/ci.yml`), job `Build and Test` | every PR, the merge queue, pushes to `main` | `cargo fmt --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace` (fails if no test ran) |
 | `CI`, job `Wasm module` | the same | builds the verifier and the EVM modules for `wasm32-unknown-unknown` (no imports allowed), runs the Node tests of `crates/wasm/js` and `explorer/` (fails if no Node test ran), and builds the explorer site |
 | `integration` (`.github/workflows/integration.yml`) | PRs and pushes touching the code, toolchain, e2e script or workflow (a PR outside them gets a passing `integration result` and no run); every merge-queue entry; weekly | starts bee-factory on the runner and runs `scripts/e2e-bee-factory.sh` against its Anvil chain: import, verified reads through another node, rejected bad inputs, and an inspector check |
 | `claude-review` | PR opened / reopened / ready | automated review (needs the `CLAUDE_CODE_OAUTH_TOKEN` secret) |
