@@ -8,11 +8,15 @@ import { MISMATCH } from './format.mjs';
  * `anchor` the checkpoint the user set (`{ period, root }`), or null for the shipped one.
  */
 export function explain(e, anchor) {
+  if (!e || typeof e !== 'object') return e;
   // The Gnosis client of the postage proofs starts from the release's own anchor: nothing
-  // said of the mainnet checkpoint applies to it (its age is worded in the worker).
-  if (e?.gnosis) {
+  // said of the mainnet checkpoint applies to it (its age is worded in the worker). The rest
+  // get the generic words, said to be the Gnosis client's; a refusing Freedom node's
+  // `Unavailable` keeps its name, which moves the page to the next node.
+  if (e.gnosis) {
     if (e.name === 'Stale') return e;
-    anchor = null;
+    const plain = explain(Object.assign(new Error(e.message), { name: e.name, progress: e.progress ?? null, lags: e.lags === true }), null);
+    return Object.assign(new Error(`The Gnosis light client of the postage proofs: ${plain.message}`), { name: e.name, progress: e.progress ?? null, lags: e.lags === true, gnosis: true });
   }
   const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null, lags: e.lags === true, gnosis: e.gnosis === true });
   // A checkpoint the user set: its bootstrap record is what refuses it, not the node.

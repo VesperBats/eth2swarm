@@ -14,6 +14,7 @@ test("the Gnosis client's failures carry no advice about the mainnet checkpoint"
     for (const [name, message] of [['Missing', 'lc1 bootstrap:3852 is not there'], ['VerifyError', 'the bootstrap is for block 9']]) {
       const shown = explain(err(name, message, { gnosis: true }), a);
       assert.doesNotMatch(shown.message, /checkpoint/, `${name} with ${a ? 'a' : 'no'} checkpoint`);
+      assert.match(shown.message, /^The Gnosis light client of the postage proofs: /);
       assert.match(shown.message, new RegExp(message));
       assert.equal(shown.gnosis, true);
     }
