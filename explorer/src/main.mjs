@@ -1368,10 +1368,11 @@ function tokenSection(address) {
 const wholeStateInRelease = () => (app.config.state1Sources ?? []).some((b) => b.nibble === null);
 
 // What a lookup's failure says, for the name page and the address page alike.
-function ensFailure(e) {
+function ensFailure(e, what) {
   if (e.name === 'Missing') return h('p', { class: 'muted' }, 'The ENS contracts\' state is not readable from this node yet.');
   if (e.name === 'NoEvm') return h('p', { class: 'muted' }, 'This build of the explorer does not include the EVM that runs ENS\'s contracts.');
-  return h('p', { class: 'warn' }, `The name could not be looked up: ${e.message}`);
+  if (e.name === 'OverBudget') return h('p', { class: 'warn' }, `${what} could not be looked up: ENS's contracts read more state for it than this explorer allows one lookup (${e.message}).`);
+  return h('p', { class: 'warn' }, `${what} could not be looked up: ${e.message}`);
 }
 
 // What a lookup's answer says when there is none to show: no state, no whole base.
@@ -1391,7 +1392,7 @@ function offchainText(r, what) {
     }
   }).filter(Boolean))];
   return [
-    `${what} is answered off-chain, through a CCIP-Read gateway (EIP-3668)`,
+    ...[what].flat(), ' is answered off-chain, through a CCIP-Read gateway (EIP-3668)',
     hosts.length ? [' at ', ...hosts.flatMap((x, i) => [i ? ', ' : '', h('code', {}, shownAsData(x, 80))])] : '',
     '. This explorer contacts nothing but Swarm, so it is not shown and not verified.',
   ];
@@ -1410,7 +1411,7 @@ function ensSection(address) {
       r = await askx('ensName', { address });
     } catch (e) {
       clear(body);
-      body.append(ensFailure(e));
+      body.append(ensFailure(e, 'Its ENS name'));
       button.disabled = false;
       return;
     }
@@ -1951,7 +1952,7 @@ const pages = {
     try {
       a = await askx('ensAddress', { name: r.name });
     } catch (e) {
-      return [...out, ensFailure(e)];
+      return [...out, ensFailure(e, 'The name')];
     }
     const none = ensNoAnswer(a);
     if (none) return [...out, none];

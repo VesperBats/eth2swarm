@@ -171,7 +171,7 @@ function ensReader(log = []) {
 test('ENS lookups give what the Rust replay of the same mainnet state gives', async () => {
   const w = evm.world(ens.header, ens.chainId);
   for (const { lookup, outcome } of ens.lookups) {
-    const got = lookup.address !== undefined ? await w.ensAddress(lookup.address, ensReader()) : await w.ensName(lookup.name, ensReader());
+    const got = lookup.kind === 'address' ? await w.ensAddress(lookup.name, ensReader()) : await w.ensName(lookup.address, ensReader());
     assert.deepEqual(got, outcome, JSON.stringify(lookup));
   }
   // Asked again, a lookup reads nothing.
@@ -189,5 +189,6 @@ test('an ENS lookup on a chain without a name tree, or with too few rounds, is a
   const short = evm.world(ens.header, ens.chainId);
   await assert.rejects(short.ensAddress('nick.eth', ensReader(), { rounds: 2 }), (e) => e instanceof EvmError && /no answer in 2 runs/.test(e.message));
   await assert.rejects(short.ensAddress('', ensReader()), TypeError);
+  await assert.rejects(short.ensName('0x12', ensReader()), TypeError);
   short.close();
 });

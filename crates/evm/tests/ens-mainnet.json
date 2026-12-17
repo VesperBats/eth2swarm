@@ -239,7 +239,8 @@
   "lookups": [
     {
       "lookup": {
-        "address": "vitalik.eth"
+        "kind": "address",
+        "name": "vitalik.eth"
       },
       "outcome": {
         "address": "0xd8da6bf26964af9d7eed9e03e53415d37aa96045",
@@ -249,7 +250,8 @@
     },
     {
       "lookup": {
-        "address": "nick.eth"
+        "kind": "address",
+        "name": "nick.eth"
       },
       "outcome": {
         "address": "0xb8c2c29ee19d8307cb7255e1cd9cbde883a267d5",
@@ -259,7 +261,8 @@
     },
     {
       "lookup": {
-        "address": "ens.eth"
+        "kind": "address",
+        "name": "ens.eth"
       },
       "outcome": {
         "address": "0xfe89cc7abb2c4183683ab71653c4cdc9b02d44b7",
@@ -269,7 +272,8 @@
     },
     {
       "lookup": {
-        "address": "e2s-no-such-name-4f1c9.eth"
+        "kind": "address",
+        "name": "e2s-no-such-name-4f1c9.eth"
       },
       "outcome": {
         "address": null,
@@ -279,7 +283,8 @@
     },
     {
       "lookup": {
-        "address": "jesse.base.eth"
+        "kind": "address",
+        "name": "jesse.base.eth"
       },
       "outcome": {
         "claim": null,
@@ -298,7 +303,8 @@
     },
     {
       "lookup": {
-        "address": "a..eth"
+        "kind": "address",
+        "name": "a..eth"
       },
       "outcome": {
         "reason": "empty label",
@@ -308,7 +314,8 @@
     },
     {
       "lookup": {
-        "name": "0xd8da6bf26964af9d7eed9e03e53415d37aa96045"
+        "kind": "name",
+        "address": "0xd8da6bf26964af9d7eed9e03e53415d37aa96045"
       },
       "outcome": {
         "name": "vitalik.eth",
@@ -318,7 +325,8 @@
     },
     {
       "lookup": {
-        "name": "0xb8c2c29ee19d8307cb7255e1cd9cbde883a267d5"
+        "kind": "name",
+        "address": "0xb8c2c29ee19d8307cb7255e1cd9cbde883a267d5"
       },
       "outcome": {
         "name": "nick.eth",
@@ -328,7 +336,8 @@
     },
     {
       "lookup": {
-        "name": "0x0000000000000000000000000000000000000001"
+        "kind": "name",
+        "address": "0x0000000000000000000000000000000000000001"
       },
       "outcome": {
         "name": null,

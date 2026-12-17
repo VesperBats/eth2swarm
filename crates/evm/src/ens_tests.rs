@@ -31,10 +31,11 @@ fn lookups() -> Vec<Lookup> {
     ]
 }
 
+/// A lookup as the fixture names it: what it asks for (`kind`), of which name or address.
 fn lookup_json(l: &Lookup) -> Value {
     match l {
-        Lookup::Address(n) => json!({ "address": n }),
-        Lookup::Name(a) => json!({ "name": hex0x(a) }),
+        Lookup::Address(n) => json!({ "kind": "address", "name": n }),
+        Lookup::Name(a) => json!({ "kind": "name", "address": hex0x(a) }),
     }
 }
 

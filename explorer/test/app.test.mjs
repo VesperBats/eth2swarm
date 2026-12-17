@@ -97,6 +97,8 @@ test('the search box', () => {
   assert.match(classifySearch('💩.eth').error, /ENSIP-15/);
   assert.match(classifySearch('x'.repeat(300) + '.eth').error, /at most 255/);
   assert.match(classifySearch('0x12').error, /not a block number/);
+  assert.match(classifySearch('17.000.000').error, /not a block number/);
+  assert.match(classifySearch('1.5').error, /not a block number/);
   assert.match(classifySearch('99999999999999999999').error, /too large/);
   assert.deepEqual(classifySearch('0123'), { page: 'block', number: 123 });
   assert.deepEqual(classifySearch('000'), { page: 'block', number: 0 });
