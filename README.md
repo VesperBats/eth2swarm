@@ -22,12 +22,13 @@ Importer of Ethereum blocks into Ethereum Swarm.
   [docs/runbook.md](docs/runbook.md); `appearances`, `addr-stats`, `addr-import`,
   `addr-upload`, `addr-verify`, `addr-lookup`, `stamps` and `stamps plan` for postage batches
   (and `devnet-activity` for test traffic).
-- State on Swarm (state1, on `main` since 2026-12-17, Berlin): accounts, storage and code on
-  Swarm, read by a light client and checked against the state root, with no trust in the
-  publisher. Built: the account trie's base ([docs/state1.md](docs/state1.md)); contract
-  storage and code, written and read at the base, at a version planned
-  ([docs/state1-storage.md](docs/state1-storage.md), whose status line lags: its base
-  writers are built); and the versions follower `ethswarm state1-follow`, account changes
+- State on Swarm (state1, on `main` since 2026-12-17, Berlin), designed to put accounts,
+  storage and code on Swarm, read by a light client and checked against the state root, with
+  no trust in the publisher. Built: the account trie's base ([docs/state1.md](docs/state1.md);
+  `state1-build`, `state1-upload`, `state-get`); contract storage and code, written and read
+  at the base (`state1-storage-stage`, `state1-code-stage`, `state1-upload-storage`), at a
+  version planned ([docs/state1-storage.md](docs/state1-storage.md), whose status line still
+  calls the base writers "not yet"); storage and code are not published yet; and the versions follower `ethswarm state1-follow`, account changes
   only ([docs/state1-versions.md](docs/state1-versions.md)). As of 2026-12-17: on mainnet
   Swarm one sixteenth of the base's account records (nibble 0) is published; all 16 nibbles
   of the base's account records, and the follower's versions, are on a Wasp node only
