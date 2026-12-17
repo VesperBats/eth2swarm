@@ -1115,7 +1115,7 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let provider = ProviderBuilder::new().connect_http(cli.rpc.clone());
+    let provider = chain::http_provider(cli.rpc.clone())?;
     if let Some(url) = &cli.receipts_rpc {
         addr::fetch::set_receipts_rpc(url.clone())?;
     }
@@ -1527,12 +1527,8 @@ async fn main() -> Result<()> {
                 }
                 (None, None) => anyhow::bail!("--batch or --out"),
             };
-            let trace = alloy::providers::ProviderBuilder::new()
-                .connect_http(erigon)
-                .erased();
-            let proof = alloy::providers::ProviderBuilder::new()
-                .connect_http(geth)
-                .erased();
+            let trace = chain::http_provider(erigon)?.erased();
+            let proof = chain::http_provider(geth)?.erased();
             let rt = tokio::runtime::Handle::current();
             // Without quick repair (`Store::open_quick_repair`): with a durable commit per
             // block it would write the allocator state of the whole file each block. A crash

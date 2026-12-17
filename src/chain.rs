@@ -239,6 +239,27 @@ pub fn header_field_count(header: &Header) -> usize {
     .count()
 }
 
+/// How long one JSON-RPC request may take before it fails as a transport error (and is
+/// retried where the caller retries one): a node that accepts a request and never answers
+/// would otherwise hold a step or the follower for good, with no error, so no restart and no
+/// report (issue 177). As long as `state1-storage`'s own bound, far above any answer seen.
+pub const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// `ProviderBuilder::new().connect_http(url)` with its requests bounded: connecting by 10 s,
+/// a whole request by [`RPC_TIMEOUT`].
+pub fn http_provider(url: alloy::transports::http::reqwest::Url) -> Result<impl Provider + Clone> {
+    use alloy::transports::http::{Http, reqwest};
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(RPC_TIMEOUT)
+        .build()
+        .context("building the RPC client")?;
+    let http = Http::with_client(client, url);
+    let local = http.guess_local();
+    Ok(alloy::providers::ProviderBuilder::new()
+        .connect_client(alloy::rpc::client::RpcClient::new(http, local)))
+}
+
 /// A provider that answers its requests with `responses`, in order, and fails a request it
 /// holds no answer for (tests of this module and of `addr::fetch`).
 #[cfg(test)]
