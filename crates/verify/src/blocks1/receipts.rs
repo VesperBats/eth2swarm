@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(super::super::max_transactions(&refunded), 7);
         let e = format!("{:#}", decode(&file, max).unwrap_err());
         assert!(
-            e.contains("more lean receipts than the block can hold"),
+            e.contains("more lean receipts than the block can hold (at most 3)"),
             "{e}"
         );
         assert_eq!(decode(&file, 1_000).unwrap().len(), 1_000);
