@@ -555,8 +555,9 @@ impl Rolling {
             && inner.chain_warned.is_some_and(|t| t.elapsed() < LOOK_EVERY)
         {
             // Not asked again before LOOK_EVERY is over (`buy` would ask at once).
+            // Warned of above, once per LOOK_EVERY.
             let why = "the node did not say its chain: no purchase starts until it does";
-            (None, why.to_string(), false)
+            (None, why.to_string(), true)
         } else {
             match self.buy(inner).await {
                 Ok(()) => (None, "a purchase is under way".to_string(), true),
