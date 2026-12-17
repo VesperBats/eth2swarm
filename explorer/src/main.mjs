@@ -19,8 +19,10 @@ import { fillStatus, currentBatches, readFunding, provenFunding, fundingRows, fu
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
 import { age, count, eth, gwei, progressText, roleNames, short, size, TRACE, TX_ROLES, units, verdict, shownAsData } from './format.mjs';
 import { tokensOf, tokenAddress } from './tokens.mjs';
+import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
 import { isNormalized, ensOn, ensRefusal } from './ens.mjs';
+import { parseRelease, releaseText, commitUrl } from './version.mjs';
 
 const app = {
   config: null,
@@ -40,7 +42,8 @@ const app = {
   anchorGen: 0, // bumped by every anchor change, when it starts
   keeping: null, // a waiting "Use and keep": the generations of its own anchor changes
   notice: null, // a line about the anchor shown above every page (a kept one dropped or not kept)
-  dismissed: new Set(), // `node=` / `anchor=` values the user declined this session
+  dismissed: new Set(), // `node=` / `anchor=` / `anchor-error=` values the user declined this session
+  resync: new Resync(), // a new anchor or node since a reading render drew (resync.mjs)
   persistent: false,
   shown: null, // shownKey of the light client's answer on the home page
   drawn: null, // the route the view shows (a redraw of it keeps it up while it reads)
@@ -66,6 +69,22 @@ const app = {
 
 const view = document.getElementById('view');
 const footer = document.getElementById('node');
+// The release this page is (version.mjs), from index.html: a page without one is a
+// development build.
+const release = parseRelease(document.getElementById('e2s-release')?.textContent);
+// The release, linked to its commit when it names one.
+function releaseLine() {
+  const url = commitUrl(release);
+  return url ? h('a', { href: url, target: '_blank', rel: 'noopener' }, releaseText(release)) : releaseText(release);
+}
+// Into the colophon, on every page.
+function showRelease() {
+  const el = document.getElementById('e2s-version');
+  if (el) {
+    clear(el);
+    el.append(releaseLine(), '.');
+  }
+}
 
 function call(op, args) {
   return new Promise((resolve, reject) => {
@@ -295,14 +314,42 @@ async function useNode() {
   return true;
 }
 
-/** Switches to a node the user chose (settings, or a link they accepted), once it answers. */
-async function chooseExplicit(url) {
-  if (!(await answers(url))) {
-    throw new Error(`${shownAsData(url, 120)} does not answer as a Bee API (GET /health). A node of your own needs --cors-allowed-origins=${location.origin}.`);
+/**
+ * Switches to a node the user chose (settings, or a link they accepted), once it answers.
+ * One switch at a time: a redraw during the probe draws the prompt again, and every button
+ * shares the one in flight (issue 177).
+ */
+let switching = null; // { url, done }
+function chooseExplicit(url) {
+  if (switching && switching.url !== url) {
+    return Promise.reject(new Error(`a switch to ${shownAsData(switching.url, 120)} is still running: wait for it`));
   }
-  app.chosen = url;
-  await useNode();
-  render();
+  switching ??= { url, done: null };
+  return (switching.done ??= (async () => {
+    if (!(await answers(url))) {
+      throw new Error(`${shownAsData(url, 120)} does not answer as a Bee API (GET /health). A node of your own needs --cors-allowed-origins=${location.origin}.`);
+    }
+    app.chosen = url;
+    await useNode();
+    app.resync.bump();
+    render();
+  })().finally(() => { switching = null; }));
+}
+
+// A button that starts a sync (a node or an anchor): disabled once clicked, so that a
+// second click does not start the sync again (issue 177); the render it starts replaces it.
+// Enabled again only when its action failed.
+function once(fn, where) {
+  return guarded(async (ev) => {
+    const b = ev?.currentTarget;
+    if (b) b.disabled = true;
+    try {
+      await fn(ev);
+    } catch (e) {
+      if (b) b.disabled = false;
+      throw e;
+    }
+  }, where);
 }
 
 // An action from a button or form: a failure is shown in `where` (or the view), never lost.
@@ -428,7 +475,7 @@ function linkPrompts(route) {
           h('p', {}, 'This link asks the explorer to read from ', h('code', {}, parsed.url), ' instead of ',
             h('code', {}, app.node?.name ?? '…'), '. That node would see every lookup of this session and could withhold records.'),
           blocked ? h('p', { class: 'warn' }, blocked) : null,
-          h('button', { disabled: blocked ? true : null, onclick: guarded(() => chooseExplicit(parsed.url)) }, 'Use it for this session'),
+          h('button', { disabled: blocked ? true : null, onclick: once(() => chooseExplicit(parsed.url)) }, 'Use it for this session'),
           ' ',
           h('button', { onclick: () => { app.dismissed.add(`node=${route.node}`); render(); } }, 'Ignore'),
         ),
@@ -438,14 +485,16 @@ function linkPrompts(route) {
   // The anchor in use: one accepted this session, else the shipped one.
   const held = app.anchor ?? app.config.anchor;
   const same = (a) => a.period === held.period && a.root === held.root;
-  if (route.anchorError) out.push(h('div', { class: 'prompt' }, route.anchorError));
-  else if (route.anchor && !app.dismissed.has(`anchor=${route.anchor.period}:${route.anchor.root}`) && !same(route.anchor)) {
+  if (route.anchorError && !app.dismissed.has(`anchor-error=${route.anchorError}`)) {
+    out.push(h('div', { class: 'prompt' }, `${route.anchorError} `,
+      h('button', { onclick: () => { app.dismissed.add(`anchor-error=${route.anchorError}`); render(); } }, 'Ignore')));
+  } else if (route.anchor && !app.dismissed.has(`anchor=${route.anchor.period}:${route.anchor.root}`) && !same(route.anchor)) {
     const a = route.anchor;
     out.push(
       h('div', { class: 'prompt' },
         h('p', {}, `This link names a checkpoint for period ${a.period}: `, h('code', {}, a.root), '. The explorer holds ',
           h('code', {}, `${held.period}:${held.root}`), '. Use it only if a source you trust gave you that root.'),
-        h('button', { onclick: guarded(async () => { await setAnchor(a, 'link'); render(); }) }, 'Use it for this session'),
+        h('button', { onclick: once(async () => { await setAnchor(a, 'link'); app.resync.bump(); render(); }) }, 'Use it for this session'),
         ' ',
         h('button', { onclick: () => { app.dismissed.add(`anchor=${a.period}:${a.root}`); render(); } }, 'Ignore'),
       ),
@@ -1176,6 +1225,7 @@ function anchorSettings() {
     app.notice = null;
     if (!keep) {
       await setAnchor({ ...p, set }, 'settings');
+      app.resync.bump();
       location.hash = '#/';
       return;
     }
@@ -1190,6 +1240,7 @@ function anchorSettings() {
         setAnchor: (x, from) => {
           const started = setAnchor(x, from); // bumps app.anchorGen before its first await
           mine.add(app.anchorGen);
+          app.resync.bump(); // the user's change, and its restore
           return started;
         },
         newest: () => app.anchorGen,
@@ -1220,6 +1271,7 @@ function anchorSettings() {
     if (!sharedOrigin(location)) storage()?.removeItem(anchorKey());
     app.notice = null;
     await setAnchor(null, null);
+    app.resync.bump();
     location.hash = '#/';
   }, msg);
   const canKeep = !sharedOrigin(location) && storage() !== null;
@@ -1876,10 +1928,12 @@ const pages = {
         : h('p', {}, h('button', { onclick: () => choose(LOCAL_NODE) }, `Use my local node (${LOCAL_NODE})`),
           ' Your browser may ask whether this page may reach your local network. The node needs ',
           h('code', {}, `--cors-allowed-origins=${location.origin}`), '.'),
-      app.chosen ? h('p', {}, h('button', { onclick: guarded(async () => { app.chosen = null; await useNode(); render(); }, msg) }, 'Back to the default node')) : null,
+      app.chosen ? h('p', {}, h('button', { onclick: once(async () => { app.chosen = null; await useNode(); app.resync.bump(); render(); }, msg) }, 'Back to the default node')) : null,
       msg,
       h('p', {}, 'A choice made here holds for this session.'),
       ...anchorSettings(),
+      h('h2', {}, 'This release'),
+      h('p', {}, releaseLine(), '. Name it when you report a problem.'),
       sharedOrigin(location)
         ? h('p', {}, 'This page shares its origin with other Swarm sites on its node, so it keeps nothing in the browser.')
         : app.persistent && navigator.storage?.persist
@@ -2084,6 +2138,7 @@ async function render() {
   // (Taken once the start is over: a render before that draws nothing.)
   // While the start's error stands, its steps stay for every render that shows it.
   let loader = app.ready || app.error ? app.boot : null;
+  let resyncSeen = 0; // the resync generation this render drew with
   if (loader && !app.error) app.boot = null;
   // A frozen list (an error's, kept) takes no new steps: a page that reads gets its own.
   if (loader?.frozen && !app.error) loader = null;
@@ -2096,7 +2151,12 @@ async function render() {
       // A page that reads (the light client first) may take a while: after a moment the
       // link prompts and its loading steps are shown, unless this redraws the same page.
       // The start's steps are on the page already and carry on.
-      loader ??= app.drawn === location.hash ? null : newSteps();
+      // A render after the user's new anchor or node shows them too (issue 177): a generation,
+      // not `drawn`, which a render that was still reading may set again meanwhile. Only a
+      // reading page uses it, and clears it when it draws, unless a newer change came after
+      // it read it.
+      resyncSeen = app.resync.read();
+      loader ??= !resyncSeen && app.drawn === location.hash ? null : newSteps();
       const show = () => {
         if (seq !== renderSeq || !loader) return;
         // The start's steps are up already: the link prompts go above them.
@@ -2116,7 +2176,8 @@ async function render() {
     // Built after the wait, so they name the node in use now.
     prompts = safePrompts(route);
   } catch (e) {
-    content = [h('h1', {}, e?.name === 'VerifyError' ? 'Verification failed' : 'Something went wrong'), h('p', { class: 'warn' }, String(e?.message ?? e))];
+    content = [h('h1', {}, e?.name === 'VerifyError' ? 'Verification failed' : 'Something went wrong'), h('p', { class: 'warn' }, String(e?.message ?? e)),
+      h('p', { class: 'muted' }, `${releaseText(release)}. Name it when you report this.`)];
     // Steps that were shown stay below the message, ending at the one that failed.
     // A superseded render's list is marked too, but not drawn: the view is the newer page's.
     if (loader?.el.isConnected) {
@@ -2135,6 +2196,7 @@ async function render() {
   rowObserver?.disconnect();
   rowObserver = null;
   app.drawn = location.hash;
+  app.resync.drew(resyncSeen);
   clear(view);
   const notice = app.notice && h('p', { class: 'warn' }, app.notice, ' ',
     h('button', { onclick: () => { app.notice = null; notice.remove(); } }, 'Dismiss'));
@@ -2168,6 +2230,7 @@ async function start() {
       .then((r) => r.ok || console.warn(`index.html read again: HTTP ${r.status}`))
       .catch((e) => console.warn('index.html read again:', e));
   }
+  showRelease();
   try {
     app.config = parseConfig(document.getElementById('e2s-config').textContent);
   } catch (e) {
@@ -2225,6 +2288,9 @@ async function start() {
         .then((r) => {
           if (!r.notice) return;
           app.notice = r.notice;
+          // A new anchor after the start (the shipped one): its sync shows its steps, also
+          // where the first render drew an error page.
+          app.resync.bump();
           render();
         })
         .catch((e) => console.error(e));

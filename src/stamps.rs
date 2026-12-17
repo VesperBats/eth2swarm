@@ -333,11 +333,24 @@ pub async fn plan(bee: &Bee, dir: &Path, opts: &PlanOptions) -> Result<()> {
     for (what, depth, _) in &sizes {
         println!(
             "  {what}: {}",
-            buy_command(bee.base_url(), amount, *depth, opts.label.as_deref())?
+            buy_command(
+                bee.base_url(),
+                amount,
+                *depth,
+                opts.label.as_deref(),
+                bee.has_token()
+            )?
         );
     }
     if opts.label.is_none() {
         println!("  (--label names the batch: owner, chain and first block of the index.)");
+    }
+    if bee.has_token() {
+        println!(
+            "  (A token is configured: the command sends it from ETH2SWARM_BEE_TOKEN, which it \
+             never prints. Export the same bare token under that name in the POSIX shell \
+             that runs it.)"
+        );
     }
     if lower.chunks() > 0 {
         println!(
@@ -355,12 +368,16 @@ fn shell_quote(s: &str) -> String {
 }
 
 /// The command that buys an immutable batch of `depth` with `amount` per chunk on the node at
-/// `base`: the label percent-encoded in the URL, the URL shell-quoted.
+/// `base`: the label percent-encoded in the URL, the URL shell-quoted. With `token` (one is
+/// configured, as a Wasp node's `--write-token` asks), the command sends it from
+/// `$ETH2SWARM_BEE_TOKEN`: never printed, and handed to curl on its standard input, so that it
+/// is not on curl's command line (`ps`); an unset variable stops it before anything is sent.
 fn buy_command(
     base: &alloy::transports::http::reqwest::Url,
     amount: u128,
     depth: u8,
     label: Option<&str>,
+    token: bool,
 ) -> Result<String> {
     let mut url = base
         .join(&format!("stamps/{amount}/{depth}"))
@@ -368,10 +385,14 @@ fn buy_command(
     if let Some(label) = label {
         url.query_pairs_mut().append_pair("label", label);
     }
-    Ok(format!(
-        "curl -X POST -H 'immutable: true' {}",
-        shell_quote(url.as_str())
-    ))
+    let url = shell_quote(url.as_str());
+    Ok(if token {
+        format!(
+            r#": "${{ETH2SWARM_BEE_TOKEN:?set it to the token of the node}}" && printf 'Authorization: Bearer %s\n' "$ETH2SWARM_BEE_TOKEN" | curl -X POST -H 'immutable: true' -H @- {url}"#
+        )
+    } else {
+        format!("curl -X POST -H 'immutable: true' {url}")
+    })
 }
 
 /// The default seconds per block for `--block-secs`.
@@ -397,14 +418,19 @@ mod tests {
     fn the_buy_command_survives_any_label() {
         let base: alloy::transports::http::reqwest::Url = "http://localhost:1635/".parse().unwrap();
         assert_eq!(
-            buy_command(&base, 1200, 22, None).unwrap(),
+            buy_command(&base, 1200, 22, None, false).unwrap(),
             "curl -X POST -H 'immutable: true' 'http://localhost:1635/stamps/1200/22'"
         );
         assert_eq!(
-            buy_command(&base, 1200, 22, Some("0xabc, chain 1 & owner's <x>")).unwrap(),
+            buy_command(&base, 1200, 22, Some("0xabc, chain 1 & owner's <x>"), false).unwrap(),
             "curl -X POST -H 'immutable: true' \
              'http://localhost:1635/stamps/1200/22?label=0xabc%2C+chain+1+%26+owner%27s+%3Cx%3E'"
         );
         assert_eq!(shell_quote("a'b"), r"'a'\''b'");
+        // A node that takes a token: sent from the environment, never printed.
+        assert_eq!(
+            buy_command(&base, 1200, 22, None, true).unwrap(),
+            r#": "${ETH2SWARM_BEE_TOKEN:?set it to the token of the node}" && printf 'Authorization: Bearer %s\n' "$ETH2SWARM_BEE_TOKEN" | curl -X POST -H 'immutable: true' -H @- 'http://localhost:1635/stamps/1200/22'"#
+        );
     }
 }

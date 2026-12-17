@@ -18,6 +18,11 @@
 # Usage: explorer/build.sh [out-dir]   (default target/explorer)
 # E2S_CONFIG=<file.json> puts that trust config into index.html in place of the shipped
 # one: a test build, such as explorer/configs/bee-factory.json (docs/explorer-app.md).
+# E2S_VERSION=<x.y.z> names the release (publish-webapp.sh passes its webapp-v<x.y.z> tag); the
+# commit is this checkout's HEAD, unless tracked files have changes or untracked files lie
+# where this script copies from. Both go into index.html's e2s-release, which the page shows
+# in its colophon, its settings and on its error page.
+# Without them the page says it is a development build.
 # Needs the wasm modules built first, each by a build of its own (the EVM's is optional):
 #   cargo build --locked -p ethswarm-wasm --target wasm32-unknown-unknown --profile wasm
 #   cargo build --locked -p ethswarm-evm --target wasm32-unknown-unknown --profile wasm
@@ -29,6 +34,25 @@ wasm=${E2S_WASM:-$repo/target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm}
 evm=${E2S_EVM_WASM:-$repo/target/wasm32-unknown-unknown/wasm/ethswarm_evm.wasm}
 
 [ -f "$wasm" ] || { echo "no wasm module at $wasm: build it first (see the header)" >&2; exit 1; }
+
+# The release: a version only as given and only with a commit, a commit only from a tree
+# without tracked changes or untracked or ignored files where this script copies from, and
+# with a trust config (E2S_CONFIG) the repository tracks. Checked before
+# anything earlier is removed. The commit vouches for the tree, not for the wasm modules,
+# which come from E2S_WASM, E2S_EVM_WASM or target/ (publish-webapp.sh builds both first).
+version_name=${E2S_VERSION:-}
+if [ -n "$version_name" ] && ! [[ $version_name =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "E2S_VERSION is not a version (x.y.z): $version_name" >&2
+  exit 1
+fi
+commit=
+if git -C "$repo" rev-parse --verify -q HEAD >/dev/null && git -C "$repo" diff --quiet HEAD 2>/dev/null \
+  && [ -z "$(git -C "$repo" status --porcelain --untracked-files=normal --ignored -- explorer/src explorer/fonts crates/wasm/js 2>/dev/null)" ] \
+  && { [ -z "${E2S_CONFIG:-}" ] || git -C "$repo" ls-files --error-unmatch -- "$(realpath --relative-to="$repo" "$E2S_CONFIG" 2>/dev/null)" >/dev/null 2>&1; }; then
+  commit=$(git -C "$repo" rev-parse HEAD)
+fi
+[ -z "$version_name" ] || [ -n "$commit" ] ||
+  { echo "E2S_VERSION=$version_name needs a clean tree: no tracked changes, no untracked files under explorer or crates/wasm/js" >&2; exit 1; }
 
 # Only an earlier build, which this script marks, or an empty directory is replaced.
 marker=.e2s-explorer-build
@@ -57,6 +81,22 @@ assert len(pat.findall(page)) == 1, "index.html holds no single e2s-config"
 open(sys.argv[2], "w").write(pat.sub(lambda m: m.group(1) + "\n" + config + "\n" + m.group(3), page))
 PY
 fi
+python3 - "$out/index.html" "$version_name" "$commit" <<'PY'
+import json, re, sys
+path, version, commit = sys.argv[1], sys.argv[2] or None, sys.argv[3] or None
+page = open(path).read()
+pat = re.compile(r'(<script type="application/json" id="e2s-release">)(.*?)(</script>)', re.S)
+assert len(pat.findall(page)) == 1, "index.html holds no single e2s-release"
+release = json.dumps({"version": version, "commit": commit})
+page = pat.sub(lambda m: m.group(1) + release + m.group(3), page)
+# The same line in the colophon, also for a page whose code does not load (main.mjs then
+# only adds the link). As version.mjs's releaseText writes it.
+text = ("Version " + version if version else "Development build") + (" · commit " + commit[:7] if commit else "") + "."
+span = '<span id="e2s-version"></span>'
+assert page.count(span) == 1, "index.html holds no single empty e2s-version"
+page = page.replace(span, '<span id="e2s-version">' + text + '</span>')
+open(path, "w").write(page)
+PY
 cp "$repo"/explorer/src/*.mjs "$stage/src/"
 cp "$repo"/crates/wasm/js/*.mjs "$stage/wasm/"
 cp "$wasm" "$stage/wasm/ethswarm_wasm.wasm"
@@ -71,7 +111,8 @@ else
   echo "no EVM module at $evm: this build reads no token balances" >&2
   rm -f -- "$stage/wasm/evm.mjs"
 fi
-# The version: names and contents of every file of the release, in a fixed order.
+# The content hash (the release's directory name, not its version): names and contents of
+# every file of the release, in a fixed order.
 version=$(cd "$stage" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
 mv -- "$stage" "$out/v/$version"
 # The entry of an index.html from before v/<version>/ (releases up to 2026-12-06), which
@@ -108,4 +149,4 @@ for attr, ref in (('href', './style.css'), ('src', './src/main.mjs')):
     page = page.replace(old, f'{attr}="./v/{version}/{ref[2:]}"')
 open(path, "w").write(page)
 PY
-echo "explorer site in $out, version $version ($(du -sk "$out" | cut -f1) KiB)"
+echo "explorer site in $out, content hash $version ($(du -sk "$out" | cut -f1) KiB)"
