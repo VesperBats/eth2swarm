@@ -116,6 +116,18 @@ impl WorkCopy for Disk {
 }
 
 /// Whether the level-`level` slice that ends at `n` lies after the base `s`.
+/// The block whose merge at `level + 1` reads the level-`level` sidecar ending at `last`: `last`
+/// itself for a newer half (a multiple of 2^(level+1)), else 2^level blocks on. The one rule
+/// the merges (which sidecars to write) and `prune_sidecars` (which to keep) share.
+fn read_at(level: u8, last: u64) -> u64 {
+    let half = 1u64 << level.min(62);
+    if last.is_multiple_of(half << 1) {
+        last
+    } else {
+        last.saturating_add(half)
+    }
+}
+
 fn fits(n: u64, s: u64, level: u8) -> bool {
     n.is_multiple_of(1 << level) && n.checked_sub(1u64 << level).is_some_and(|x| x >= s)
 }
@@ -253,7 +265,8 @@ impl<C: WorkCopy> Follower<C> {
     /// multiple of 2^(level+1)) or an older one whose merge 2^level blocks on is done, any at
     /// or above MAX_LEVEL, and a half-written `.tmp` a stop left. Left by a stop between a
     /// merge's save and its clean-up, or by a build that wrote the top slice's sidecar
-    /// whatever came next (issue 177). Only clean-up: it never fails the open.
+    /// whatever came next (issue 177). Only clean-up: a file it cannot remove, or an entry it
+    /// cannot read, is logged; only a directory it cannot list fails the open.
     fn prune_sidecars(&self) -> Result<()> {
         let dir = self.dir.join("sidecars");
         for e in std::fs::read_dir(&dir).with_context(|| format!("listing {}", dir.display()))? {
@@ -273,15 +286,8 @@ impl<C: WorkCopy> Follower<C> {
                 .split_once('-')
                 .and_then(|(l, n)| Some((l.parse::<u8>().ok()?, n.parse::<u64>().ok()?)))
             {
-                // Read by the merge at `level + 1` that ends at `last` (a newer half) or
-                // 2^level blocks on (an older one); none is read above MAX_LEVEL.
-                let half = 1u64 << level.min(63);
-                let read_at = if last.is_multiple_of(half << 1) {
-                    last
-                } else {
-                    last.saturating_add(half)
-                };
-                level >= versions::MAX_LEVEL || read_at <= self.state.merged
+                // None is read at or above MAX_LEVEL.
+                level >= versions::MAX_LEVEL || read_at(level, last) <= self.state.merged
             } else {
                 false
             };
@@ -544,10 +550,9 @@ impl<C: WorkCopy> Follower<C> {
         let (n, hash) = self.copy.block();
         let (chain, cut, s) = (self.copy.chain(), self.copy.cut(), self.copy.base());
         let k0 = 1u64 << HEAD_LEVELS;
-        // Not as the newer half of a merge above that does not fit here (and never will).
-        if n.is_multiple_of(k0)
-            && n - k0 >= s
-            && !(n.is_multiple_of(k0 << 1) && !fits(n, s, HEAD_LEVELS + 1))
+        // Only where a merge above reads it ([`read_at`]): not as the newer half of one that
+        // does not fit here (and never will).
+        if n.is_multiple_of(k0) && n - k0 >= s && fits(read_at(HEAD_LEVELS, n), s, HEAD_LEVELS + 1)
         {
             let range = self.diffs_from(n - k0 + 1)?;
             let range: Vec<&BlockDiff> = range.into_iter().filter(|d| d.number <= n).collect();
@@ -581,7 +586,7 @@ impl<C: WorkCopy> Follower<C> {
             // The top level has no merge above it, so no sidecar; nor has a top slice that
             // would be the newer half of a merge that does not fit at this block (and never
             // will): only an older half is read later, by the merge 2^level blocks on.
-            if level < versions::MAX_LEVEL && !(top && n.is_multiple_of(1u64 << (level + 1))) {
+            if level < versions::MAX_LEVEL && fits(read_at(level, n), s, level + 1) {
                 sidecar::write_merged(
                     &side_path(&self.dir, level, n),
                     &older,
