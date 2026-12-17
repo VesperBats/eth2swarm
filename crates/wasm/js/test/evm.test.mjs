@@ -128,8 +128,9 @@ test('the context comes from a verified header; a header without its fields is r
   // The slot number goes only with a header that has one (from Amsterdam on).
   assert.equal('slotNumber' in ctx, false);
   assert.equal('slotNumber' in context({ ...world.header, slotNumber: null }, 1), false);
-  // The handoff only: the fixture's block is before Amsterdam, so a call in it would be
-  // refused for carrying a slot number.
+  // The page's end of the handoff only (the module's end: `context` in crates/evm's tests).
+  // The fixture's block is before Amsterdam, where the pinned executor takes no slot number,
+  // so no call is made in this world.
   const withSlot = { ...world.header, slotNumber: 13_000_000 };
   assert.equal(context(withSlot, 1).slotNumber, '0xc65d40');
   evm.world(withSlot, world.chainId).close();
