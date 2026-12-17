@@ -57,7 +57,7 @@ chunks and files they point to are unsigned.
 | `POST /chunks` | yes | `span ‖ payload`; a body longer than one chunk is taken as a SOC in wire form, as Bee does |
 | `GET`, `HEAD /chunks/{address}` | partly | a SOC comes back in wire form, `id ‖ sig ‖ span ‖ payload`; a missing chunk is `404 chunk not found`, where Bee 2.8.3 answers `500 read chunk failed` (below) |
 | `POST /soc/{owner}/{id}?sig=` | yes | the signature must recover to the owner (`401 invalid chunk`) |
-| `GET /soc/{owner}/{id}` | partly | the payload, with `Swarm-Soc-Signature`; a missing one is a `404`, as for chunks |
+| `GET /soc/{owner}/{id}` | yes | the payload, with `Swarm-Soc-Signature` |
 | `POST /bytes` | partly | always the plain chunk tree: `Swarm-Redundancy-Level` is ignored (Bee erasure-codes unless it is 0), encryption is refused |
 | `GET`, `HEAD /bytes/{reference}` | partly | the whole file, no `Range`; an erasure-coded one (as `bzz-copy` brings from Bee's `/bzz`) from its data chunks |
 | `GET`, `HEAD /bzz/{reference}/{path}` | partly | Mantaray 0.2 manifests and sequence feeds (below); the whole file, no `Range`; no ENS names |
@@ -66,10 +66,10 @@ chunks and files they point to are unsigned.
 | `GET /chainstate`, `/wallet`, `/health`, `/readiness`, `/node`, `/status` | yes | fixed values; `/wallet` reports `--chain-id`, `/readiness` is `503` during a stop |
 
 **A missing chunk.** Bee 2.8.3 answers a chunk it does not have with `500 {"code":500,"message":"read chunk failed"}`, the
-answer it also gives for one it failed to retrieve; Wasp, whose store is local, answers `404`. eth2swarm's
-readers take both as a miss (`src/swarm/bee.rs`, `explorer/src/transport.mjs`), so a run against Wasp
-does not exercise the `500` path: the tests that do serve Bee's answer themselves
-(`src/lc1/read.rs`).
+answer it also gives for one it failed to retrieve; Wasp, whose store is local, answers `404`. The reads
+that tell a miss from a failure take both as a miss (`Bee::get_chunk_if_any` in `src/swarm/bee.rs`, the
+explorer's `explorer/src/transport.mjs`), so a run against Wasp does not exercise the `500` path: the
+tests that do serve Bee's answer themselves (`src/swarm/bee.rs`, `src/lc1/read.rs`).
 
 Anything else answers `404 {"code":404,"message":"Not Found"}` and logs a warning
 (`not served by wasp: …`), so a client that needs more shows up in the log. Not served: uploads to `bzz`, `/feeds`, tags, pins, stewardship, pss, ACT, top-ups and dilutions, the chequebook
@@ -174,7 +174,8 @@ A new store starts with one immutable batch (`--initial-batch-depth 30`, ten yea
 range. `--error-rate 0.01` answers 1 % of the requests with `500 wasp: injected failure` before
 handling them (nothing is stored), except purchases (`POST /stamps/{amount}/{depth}`), which are
 delayed but never failed: the rolling batch manager counts a `500` to a purchase as possibly
-paid and holds the next one back for hours. `--seed` makes both repeatable.
+paid and holds the next one back for hours (that path, a purchase left pending, has tests of its own in
+`src/rolling.rs`). `--seed` makes both repeatable.
 
 ## The store
 
