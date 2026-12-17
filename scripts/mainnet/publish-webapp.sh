@@ -91,7 +91,7 @@ if [ "$dest" = wasp ]; then
   out=$(ETH2SWARM_KEY=$(tr -d '\n' < "$DIR/key") "$target/release/ethswarm" --bee "$BEE" site-publish . \
     --batch "$B" --feed-topic eth2swarm-webapp-staging)
   printf '%s\n' "$out"
-  echo "$(date -u +%FT%TZ) $(printf '%s' "$out" | tr '\n' ' ')version $version commit $commit bee $BEE" >> "$DIR/webapp-releases.log"
+  echo "$(date -u +%FT%TZ) $(printf '%s' "$out" | tr '\n' ' ') version $version commit $commit bee $BEE" >> "$DIR/webapp-releases.log"
   exit 0
 fi
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-12-06 00:00Z' --exclude=.e2s-explorer-build \
