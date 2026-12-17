@@ -44,8 +44,9 @@ esac
 if [ "$dest" = wasp ]; then
   DIR=${STAGING:-$HOME/eth2swarm-staging}
   BEE=${BEE:-https://zbox.tail2ab6c8.ts.net:1833}
-  B=$(tr -d '\n' < "$DIR/batch-wasp")
   [ -s "$DIR/key" ] || { echo "no staging key in $DIR/key (docs/wasp.md, \"Staging webapp releases\")" >&2; exit 1; }
+  [ -s "$DIR/batch-wasp" ] || { echo "no Wasp batch in $DIR/batch-wasp (docs/wasp.md, \"Staging webapp releases\")" >&2; exit 1; }
+  B=$(tr -d '\n' < "$DIR/batch-wasp")
   # Staging is for Wasp: the node must report chain 1337 (Wasp's default; bee-factory's too),
   # so a Bee on a real chain is refused and this target never stamps on a real batch
   # (site-publish refuses to write a feed elsewhere too). The batch must be one the node
@@ -95,8 +96,10 @@ nice -n 19 cargo build --locked -j 3 -p ethswarm-evm --target wasm32-unknown-unk
 # The two modules just built, named: nothing inherited (E2S_WASM, E2S_EVM_WASM,
 # CARGO_TARGET_DIR) decides what ships.
 target=$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')
-# The CLI of this commit too, since what builds and uploads the release is part of it.
-nice -n 19 cargo build --locked -j 3 --release -p ethswarm
+# The CLI of this commit too, since what builds and uploads the release is part of it. In a
+# target directory of its own: target/release/ethswarm may be what a checkout's units run.
+cli_target="$target/release-cli"
+nice -n 19 cargo build --locked -j 3 --release -p ethswarm --target-dir "$cli_target"
 E2S_CONFIG=explorer/configs/mainnet.json E2S_VERSION="$version" \
   E2S_WASM="$target/wasm32-unknown-unknown/wasm/ethswarm_wasm.wasm" \
   E2S_EVM_WASM="$target/wasm32-unknown-unknown/wasm/ethswarm_evm.wasm" \
@@ -111,7 +114,7 @@ if [ "$dest" = wasp ]; then
   st=0
   errf=$(mktemp)
   trap 'rm -f "$errf"' EXIT
-  out=$(ETH2SWARM_KEY=$(tr -d '\n' < "$DIR/key") "$target/release/ethswarm" --bee "$BEE" site-publish . \
+  out=$(ETH2SWARM_KEY=$(tr -d '\n' < "$DIR/key") "$cli_target/release/ethswarm" --bee "$BEE" site-publish . \
     --batch "$B" --feed-topic eth2swarm-webapp-staging 2>"$errf") || st=$?
   # Its stderr after it ends: a tee would race the reading below.
   cat "$errf" >&2
@@ -136,7 +139,7 @@ run() { # <what> <command...>: its stdout in $out
     exit "$st"
   fi
 }
-cli="$target/release/ethswarm"
+cli="$cli_target/release/ethswarm"
 REL=$DIR/releases/$version-${commit:0:12}
 # A bundle is finished by its release.json; an unfinished one site-bundle builds again.
 if [ ! -e "$REL/release.json" ]; then

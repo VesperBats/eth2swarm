@@ -202,7 +202,7 @@ from that commit, and runs `site-publish` against Wasp on the **staging feed**:
   (*Releases built once*), never by `bzz-copy`.
 - **Its files** are in `STAGING` (default `~/eth2swarm-staging`) on the host that publishes:
   `key` (the staging key, mode 600; not made yet: the owner makes it with
-  `(umask 077; set -C; echo "0x$(openssl rand -hex 32)" > ~/eth2swarm-staging/key)` on that
+  `(umask 077; mkdir -p ~/eth2swarm-staging; set -C; echo "0x$(openssl rand -hex 32)" > ~/eth2swarm-staging/key)` on that
   host, netcup is the proposal), `batch-wasp` (an immutable batch on Wasp), `site/` (the build)
   and `webapp-releases.log`. `BEE` defaults to Wasp on zbox,
   `https://zbox.tail2ab6c8.ts.net:1833`; a Wasp started with `--write-token` needs

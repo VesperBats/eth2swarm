@@ -188,7 +188,8 @@ and receipts once more, about 0.53 M chunks a day.
   feed ([wasp.md](wasp.md), *Staging webapp releases*). Wasp gets nothing from a Bee (owner's
   decision, 2026-12-17): a release is no longer copied to Wasp with `bzz-copy`. Wasp's batch is
   checked like a Wasp's (chain 1337, usable, immutable). Every script that stamps checks first that the
-  node reports chain 100 and the batch is usable and immutable: `check-batch.sh` in
+  node reports chain 100 (Wasp, in `publish-webapp.sh`: chain 1337) and the
+  batch is usable and immutable: `check-batch.sh` in
   `scripts/mainnet/`, `chain_of` and `batch_state` in `mainnet-week.sh upload`.
 
 The units start at boot without a login (`loginctl enable-linger` is on for biafra). Those
