@@ -110,6 +110,10 @@ impl Stage {
     /// Removes temporary files a stopped run left (`*.tmp.<pid>`) of processes no longer
     /// running.
     fn remove_stale_temporaries(&self) -> Result<()> {
+        // Without /proc (not Linux) no process can be told to be gone: nothing is removed.
+        if !Path::new("/proc/self").exists() {
+            return Ok(());
+        }
         for sub in ["updates", "bootstrap", "written"] {
             let Ok(entries) = std::fs::read_dir(self.dir.join(sub)) else {
                 continue;
@@ -314,8 +318,15 @@ pub struct Summary {
 
 /// Where a run writes: nowhere (a dry run), or a sink on a Bee node.
 pub enum Target<'a> {
-    DryRun { batch: Option<B256> },
-    Upload { sink: &'a Sink, batch: B256 },
+    DryRun {
+        batch: Option<B256>,
+    },
+    /// `sink` stamps with `batch`, opened through `Stamps::open`, which refuses a batch
+    /// that is unknown or mutable: [`write`] does not check it again.
+    Upload {
+        sink: &'a Sink,
+        batch: B256,
+    },
 }
 
 /// Looks up each record on `bee` and, for an upload, writes those not there: the file
@@ -333,6 +344,7 @@ pub async fn write(
         records: publications.len(),
         ..Summary::default()
     };
+    stage.remove_stale_temporaries()?;
     let mut missing = Vec::new();
     let mut different = Vec::new();
     // What an earlier upload from this directory wrote is what must be there: a stage
@@ -423,10 +435,16 @@ pub async fn write(
                 Stage::write(&stage.written_path(&p.label), &p.payload)?;
             }
         }
-        for p in missing {
-            // Looked for again, with the node's full retries: a record the quick lookup
-            // missed (Bee answers one it cannot reach as missing) is not written twice.
-            match presence(&lookup, owner, p).await? {
+        // Looked for again, with the node's full retries, several at a time: a record the
+        // quick lookup missed (Bee answers one it cannot reach as missing) is not written
+        // twice.
+        let again: Vec<Presence> = futures::stream::iter(missing.iter().copied())
+            .map(|p| presence(bee, owner, p))
+            .buffered(LOOKUPS)
+            .try_collect()
+            .await?;
+        for (p, found) in missing.into_iter().zip(again) {
+            match found {
                 Presence::Missing => {}
                 Presence::Same => {
                     summary.present += 1;
@@ -608,5 +626,59 @@ mod tests {
             "{e:#}"
         );
         assert_eq!(s.written("update:1925").unwrap(), None);
+    }
+
+    #[test]
+    fn removes_the_temporaries_of_stopped_runs_only() {
+        let (_dir, s) = stage();
+        let dead = s.update_path(1930).with_extension("tmp.4000000000");
+        let live = s
+            .update_path(1931)
+            .with_extension(format!("tmp.{}", std::process::id()));
+        std::fs::write(&dead, b"x").unwrap();
+        std::fs::write(&live, b"x").unwrap();
+        s.remove_stale_temporaries().unwrap();
+        assert!(!dead.exists());
+        assert!(live.exists());
+        assert!(s.update_path(1925).exists(), "staged files stay");
+    }
+
+    /// A dry run against a node holding update:1925: identical, it is counted as there and
+    /// the rest is to write; with another payload, the run stops. A dry run keeps no ledger.
+    #[tokio::test]
+    async fn skips_identical_records_and_refuses_other_versions() {
+        use crate::lc1::read::tests::{serve, store};
+        use alloy::signers::local::PrivateKeySigner;
+        let (_dir, s) = stage();
+        let spec = ChainSpec::known(1).unwrap();
+        let out = verify(&spec, &s, &plan(None, None).unwrap()).unwrap();
+        let signer = PrivateKeySigner::random();
+        let owner = signer.address();
+
+        let mut chunks = std::collections::HashMap::new();
+        store(&mut chunks, &signer, out[0].clone());
+        let bee = serve(std::sync::Arc::new(chunks)).await;
+        let summary = write(&bee, &s, &owner, &out, Target::DryRun { batch: None }, 0.9)
+            .await
+            .unwrap();
+        assert_eq!(
+            (summary.records, summary.present, summary.written),
+            (2, 1, 0)
+        );
+        assert_eq!(
+            summary.chunks_to_write,
+            addresses(&owner, &out[1]).unwrap().len()
+        );
+        assert_eq!(s.written("update:1926").unwrap(), None);
+
+        let mut other = out[0].clone();
+        other.payload[30] ^= 1;
+        let mut chunks = std::collections::HashMap::new();
+        store(&mut chunks, &signer, other);
+        let bee = serve(std::sync::Arc::new(chunks)).await;
+        let e = write(&bee, &s, &owner, &out, Target::DryRun { batch: None }, 0.9)
+            .await
+            .unwrap_err();
+        assert!(format!("{e:#}").contains("other versions"), "{e:#}");
     }
 }
