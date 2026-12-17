@@ -161,10 +161,13 @@ do_export() {
   # "stop at once") while it lives. The follower gets the unit's SIGTERM itself; one that
   # came before it was started is passed on once it is (a caught signal is reset in the
   # children, so the follower takes its own). tee ignores SIGTERM and SIGINT, so the clean
-  # stop is still logged (an ignored signal stays ignored across exec).
+  # stop is still logged (an ignored signal stays ignored across exec). From a terminal: the
+  # follower, a background job, starts with SIGINT ignored until it has opened its datasets,
+  # so a Ctrl-C before that is not seen; press it again, or stop it with kill (SIGTERM).
   local k sets stopped=0 pid='' rc=0
   k=$(key); sets=$(IFS=,; echo "${DATASETS[*]}")
   trap 'stopped=1' TERM INT
+  [ "$stopped" = 0 ] || { trap - TERM INT; log "export stopped before it started"; return; }
   ETH2SWARM_KEY=$k "$ETHSWARM" --rpc "$RPC" follow \
     --state "$DIR/state" --out "$DIR/export" --traces \
     --datasets "$sets" "${first[@]}" "${to[@]}" "${end[@]}" \
@@ -177,9 +180,12 @@ do_export() {
     wait "$pid" && rc=0 || rc=$?
     kill -0 "$pid" 2>/dev/null || break
   done
+  # The follower's own status (a `wait` cut short by the trap gave 128 + the signal).
+  wait "$pid" && rc=0 || rc=$?
   trap - TERM INT
-  if [ "$rc" != 0 ]; then log "export ended with status $rc"; exit "$rc"
-  elif [ "$stopped" = 1 ]; then log "export ended after a stop signal"
+  if [ "$stopped" = 1 ] && { [ "$rc" = 0 ] || [ "$rc" = 130 ] || [ "$rc" = 143 ]; }; then
+    log "export ended after a stop signal (status $rc)"
+  elif [ "$rc" != 0 ]; then log "export ended with status $rc"; exit "$rc"
   else log "export finished"; fi
 }
 
