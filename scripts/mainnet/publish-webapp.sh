@@ -12,24 +12,30 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 dest=mainnet
+usage() { echo "usage: $0 [--target wasp|mainnet]" >&2; exit 1; }
 case "${1:-}" in
   '') ;;
-  --target=wasp|--target=mainnet) dest=${1#--target=} ;;
-  --target) case "${2:-}" in wasp|mainnet) dest=$2 ;; *) echo "--target is wasp or mainnet" >&2; exit 1 ;; esac ;;
-  *) echo "usage: $0 [--target wasp|mainnet]" >&2; exit 1 ;;
+  --target=wasp|--target=mainnet) dest=${1#--target=}; shift ;;
+  --target) case "${2:-}" in wasp|mainnet) dest=$2; shift 2 ;; *) echo "--target is wasp or mainnet" >&2; exit 1 ;; esac ;;
+  *) usage ;;
 esac
+[ $# -eq 0 ] || usage
 if [ "$dest" = wasp ]; then
   DIR=${STAGING:-$HOME/eth2swarm-staging}
   BEE=${BEE:-https://zbox.tail2ab6c8.ts.net:1833}
   B=$(tr -d '\n' < "$DIR/batch-wasp")
   [ -s "$DIR/key" ] || { echo "no staging key in $DIR/key (docs/wasp.md, \"Staging webapp releases\")" >&2; exit 1; }
-  # Staging is for a node that is not Swarm mainnet: a node reporting chain 100 is refused,
-  # so this target never stamps on a real batch. The batch must be one the node knows,
-  # usable and immutable (site-publish checks it again before uploading).
+  # Staging is for Wasp: the node must report Wasp's chain (1337 by default, STAGING_CHAIN
+  # names another, never 100, Swarm mainnet), so a Bee on a real chain is refused and this
+  # target never stamps on a real batch. The batch must be one the node knows, usable and
+  # immutable (site-publish checks it again before uploading).
+  want=${STAGING_CHAIN:-1337}
+  [ "$want" != 100 ] || { echo "STAGING_CHAIN 100 is Swarm mainnet: --target wasp stages on Wasp only" >&2; exit 1; }
   chain=$(curl -sf -m 10 "$BEE/wallet" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("chainID"))' 2>/dev/null || echo none)
   case "$chain" in
-    100) echo "$BEE reports chain 100, Swarm mainnet: --target wasp stages on Wasp only" >&2; exit 1 ;;
+    "$want") ;;
     none) echo "$BEE did not answer GET /wallet" >&2; exit 1 ;;
+    *) echo "$BEE reports chain $chain, not $want: --target wasp stages on Wasp only" >&2; exit 1 ;;
   esac
   curl -sf -m 30 "$BEE/stamps/$B" | python3 -c 'import json,sys
 d=json.load(sys.stdin)
@@ -88,11 +94,15 @@ cd "$DIR/site"
 [ "$(ls -A | grep -vx .e2s-explorer-build | sort | tr '\n' ' ')" = "index.html src v " ] ||
   { echo "$DIR/site holds $(ls -A | tr '\n' ' '), not index.html src v: update the tar list" >&2; exit 1; }
 if [ "$dest" = wasp ]; then
+  # A failed run is logged too, with what it printed (the site's reference, say): its chunks
+  # or its feed update may be on the node already. Rerunning it is the resume.
+  st=0
   out=$(ETH2SWARM_KEY=$(tr -d '\n' < "$DIR/key") "$target/release/ethswarm" --bee "$BEE" site-publish . \
-    --batch "$B" --feed-topic eth2swarm-webapp-staging)
+    --batch "$B" --feed-topic eth2swarm-webapp-staging) || st=$?
   printf '%s\n' "$out"
-  echo "$(date -u +%FT%TZ) $(printf '%s' "$out" | tr '\n' ' ') version $version commit $commit bee $BEE" >> "$DIR/webapp-releases.log"
-  exit 0
+  [ "$st" -eq 0 ] && res=ok || res="FAILED (exit $st)"
+  echo "$(date -u +%FT%TZ) $res $(printf '%s' "$out" | tr '\n' ' ') version $version commit $commit bee $BEE" >> "$DIR/webapp-releases.log"
+  exit "$st"
 fi
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-12-06 00:00Z' --exclude=.e2s-explorer-build \
   -cf "$DIR/site.tar" index.html src v

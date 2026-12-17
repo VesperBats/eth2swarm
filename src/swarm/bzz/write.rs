@@ -6,7 +6,10 @@
 //! obfuscation key, 32-byte references, forks in byte order, prefixes of at most 30 bytes, the
 //! metadata as JSON padded with newlines to a multiple of 32 bytes. Nothing is random and
 //! nothing is erasure-coded (each node is stored as a plain chunk tree), so the same paths,
-//! entries and metadata always give the same reference, whatever order they are added in.
+//! entries and metadata, added in the same order, always give the same reference
+//! (`site-publish` adds them in name order). The order matters only where a path runs on
+//! more than 30 bytes past the point where it parts from another: as in Bee, a new fork takes
+//! 30 bytes, and a later split cuts where the paths part.
 
 use std::collections::BTreeMap;
 
@@ -286,6 +289,8 @@ mod tests {
         assert_eq!(lens, vec![30]);
     }
 
+    /// Paths that part within 30 bytes: the order they are added in does not matter (for
+    /// longer ones it does, as in Bee; see the module's doc).
     #[test]
     fn the_reference_does_not_depend_on_the_order_paths_are_added_in() {
         let entries: Vec<(String, B256)> = (0..40)

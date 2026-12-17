@@ -1164,13 +1164,8 @@ enum Command {
         /// The feed's topic, as a string (bee-js's Topic.fromString). Needs --key.
         #[arg(long, requires = "key")]
         feed_topic: Option<String>,
-        /// Private key of the feed's owner.
-        #[arg(
-            long,
-            env = "ETH2SWARM_KEY",
-            hide_env_values = true,
-            requires = "feed_topic"
-        )]
+        /// Private key of the feed's owner; used only with --feed-topic.
+        #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
         key: Option<PrivateKeySigner>,
         /// Print the references only; nothing is sent to a node.
         #[arg(long)]

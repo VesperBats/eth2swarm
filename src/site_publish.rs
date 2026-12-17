@@ -104,12 +104,15 @@ pub fn build(dir: &Path, index: &str, error: Option<&str>) -> Result<Site> {
     let mut manifest = Manifest::default();
     let mut total = 0u64;
     for (path, full) in &files {
-        let data = std::fs::read(full).with_context(|| format!("reading {}", full.display()))?;
-        total += data.len() as u64;
+        // The size before the read: a stray large file is refused, not loaded.
+        total += std::fs::metadata(full)
+            .with_context(|| format!("reading {}", full.display()))?
+            .len();
         ensure!(
             total <= MAX_SITE,
             "the site is larger than {MAX_SITE} bytes"
         );
+        let data = std::fs::read(full).with_context(|| format!("reading {}", full.display()))?;
         ensure!(!data.is_empty(), "{} is empty", full.display());
         let r = file_tree(&data, &mut sink)?;
         let name = path.rsplit('/').next().unwrap();
@@ -211,6 +214,10 @@ pub async fn publish(
             feed: None,
         });
     };
+    // A feed has one publisher, through one node. Bee answers a chunk it cannot reach as it
+    // answers a missing one, so a Bee that cannot retrieve the newest update yet takes the one
+    // before for the newest, and this would write a second version of that index; Wasp's
+    // store answers for itself (docs/wasp.md, "Publishing a site").
     let next = match f.latest(bee, None).await? {
         Some((i, wire)) => {
             if bzz::wrapped(&f, i, &wire)?.address == site.reference {
