@@ -76,9 +76,9 @@ fn decode_shaped<T>(
     )
 }
 
-/// The attested slot of a `LightClientUpdate`, decoded in its fork's shape and not
-/// verified: for filing a fetched update under its period (`lc1-backfill`).
-pub fn update_attested_slot(spec: &ChainSpec, ssz: &[u8]) -> Result<u64> {
+/// The attested slot and the signature slot of a `LightClientUpdate`, decoded in its fork's
+/// shape and not verified: for checking a fetched update's period (`lc1-backfill`).
+pub fn update_slots(spec: &ChainSpec, ssz: &[u8]) -> Result<(u64, u64)> {
     let u = decode_shaped(
         &fork_schedule(spec),
         ssz,
@@ -86,7 +86,7 @@ pub fn update_attested_slot(spec: &ChainSpec, ssz: &[u8]) -> Result<u64> {
         |u| u.attested_header.beacon.slot,
         "a light-client update",
     )?;
-    Ok(u.attested_header.beacon.slot)
+    Ok((u.attested_header.beacon.slot, u.signature_slot))
 }
 
 /// What the store learned from a finality update.
@@ -825,13 +825,12 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_attested_slot_of_an_update() {
+    fn reads_the_slots_of_an_update() {
         let updates = split_updates(&testdata("updates-mainnet-1925-1926.bin")).unwrap();
-        assert_eq!(
-            update_attested_slot(&mainnet(), &updates[0]).unwrap(),
-            15_769_667
-        );
-        assert!(update_attested_slot(&mainnet(), &updates[0][..100]).is_err());
+        let (attested, signed) = update_slots(&mainnet(), &updates[0]).unwrap();
+        assert_eq!(attested, 15_769_667);
+        assert_eq!(mainnet().period_of(signed), 1925);
+        assert!(update_slots(&mainnet(), &updates[0][..100]).is_err());
     }
 
     #[test]

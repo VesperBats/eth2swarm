@@ -21,7 +21,7 @@ use futures::{StreamExt, TryStreamExt};
 use super::publish::Publication;
 use super::record::Kind;
 use super::source::{BeaconApi, ChainSpec};
-use super::verify::Verifier;
+use super::verify::{Verifier, update_slots};
 use crate::sink::{Object, Sink};
 use crate::swarm::bee::Bee;
 use crate::swarm::soc::{self, soc_address};
@@ -225,28 +225,31 @@ impl Stage {
                 .updates(p, n)
                 .await
                 .with_context(|| format!("fetching the updates of periods {p} to {}", p + n - 1))?;
-            ensure!(
-                updates.len() as u64 == n,
-                "asked for {n} updates from period {p}, the node served {}",
-                updates.len()
-            );
-            // Filed by the period each is attested in, not by its place in the answer: a node
-            // without an update for a period may serve the next one there (`asked_for`).
-            for (i, u) in updates.iter().enumerate() {
-                let period = p + i as u64;
-                let slot = super::verify::update_attested_slot(spec, u)
-                    .with_context(|| format!("the update served for period {period}"))?;
-                ensure!(
-                    spec.period_of(slot) == period,
-                    "the node served an update attested at slot {slot} (period {}) for period \
-                     {period}; nothing of this answer was staged",
-                    spec.period_of(slot)
-                );
-            }
-            for (i, u) in updates.iter().enumerate() {
+            // Each must be attested and signed in the period of its place in the answer: a
+            // node without an update for a period may serve the next one there, or fewer
+            // (`asked_for`). Those before the first that is not are staged; that one stops
+            // the fetch, naming its period.
+            let good = in_place(spec, p, &updates);
+            for (i, u) in updates.iter().take(good).enumerate() {
                 Self::write(&self.update_path(p + i as u64), u)?;
             }
-            fetched += updates.len();
+            fetched += good;
+            if good < n as usize {
+                let period = p + good as u64;
+                let served = match updates.get(good).map(|u| update_slots(spec, u)) {
+                    None => "nothing".to_string(),
+                    Some(Ok((a, s))) => format!(
+                        "an update attested in period {} and signed in {}",
+                        spec.period_of(a),
+                        spec.period_of(s)
+                    ),
+                    Some(Err(e)) => format!("{e:#}"),
+                };
+                bail!(
+                    "the node served no update of period {period} ({served} in its place); \
+                     the periods before it are staged"
+                );
+            }
             tracing::info!(
                 "lc1-backfill: fetched the updates of periods {p} to {}",
                 p + n - 1
@@ -256,6 +259,20 @@ impl Stage {
         }
         Ok(fetched)
     }
+}
+
+/// How many of `updates`, served from period `first` on, are attested and signed in the
+/// period of their place.
+fn in_place(spec: &ChainSpec, first: u64, updates: &[Vec<u8>]) -> usize {
+    updates
+        .iter()
+        .enumerate()
+        .take_while(|(i, u)| {
+            let period = first + *i as u64;
+            update_slots(spec, u)
+                .is_ok_and(|(a, s)| spec.period_of(a) == period && spec.period_of(s) == period)
+        })
+        .count()
 }
 
 /// Verifies the staged chain for `plan` and returns the records of `from..=to`, in order.
@@ -871,5 +888,17 @@ mod tests {
             format!("{e:#}").contains("update:1926 was uploaded"),
             "{e:#}"
         );
+    }
+
+    #[test]
+    fn stages_only_updates_in_their_place() {
+        let spec = ChainSpec::known(1).unwrap();
+        let updates = split_updates(&testdata("updates-mainnet-1925-1926.bin")).unwrap();
+        assert_eq!(in_place(&spec, 1925, &updates), 2);
+        // 1,926's update in 1,925's place: nothing.
+        assert_eq!(in_place(&spec, 1925, &updates[1..]), 0);
+        // A gap: 1,925 in place, then 1,925 again where 1,926's belongs.
+        let gap = vec![updates[0].clone(), updates[0].clone()];
+        assert_eq!(in_place(&spec, 1925, &gap), 1);
     }
 }
