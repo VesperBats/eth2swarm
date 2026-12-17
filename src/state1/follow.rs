@@ -227,6 +227,7 @@ impl<C: WorkCopy> Follower<C> {
         if f.state.merged < n {
             f.merge(out)?;
         }
+        f.prune_sidecars()?;
         // The head is built again from the source; slices of a fork it may have dropped
         // while stopped are not kept. (Kept versions stay: a block that comes back gets the
         // same bytes.)
@@ -246,6 +247,38 @@ impl<C: WorkCopy> Follower<C> {
             out.put_record(versions::id::ready(f.copy.chain(), *slot), r.clone())?;
         }
         Ok(f)
+    }
+
+    /// Removes the sidecars no merge after `merged` reads: a newer half (its last block a
+    /// multiple of 2^(level+1)) or an older one whose merge 2^level blocks on is done. Left by
+    /// a stop between a merge's save and its clean-up, or by a build that wrote the top
+    /// slice's sidecar whatever came next (issue 177).
+    fn prune_sidecars(&self) -> Result<()> {
+        let dir = self.dir.join("sidecars");
+        for e in std::fs::read_dir(&dir).with_context(|| format!("listing {}", dir.display()))? {
+            let e = e?;
+            let name = e.file_name();
+            let Some((level, last)) = name.to_str().and_then(|s| {
+                let (l, n) = s.split_once('-')?;
+                Some((l.parse::<u8>().ok()?, n.parse::<u64>().ok()?))
+            }) else {
+                continue;
+            };
+            if !(HEAD_LEVELS..versions::MAX_LEVEL).contains(&level) {
+                continue;
+            }
+            let half = 1u64 << level;
+            let read_at = if last.is_multiple_of(half << 1) {
+                last
+            } else {
+                last.saturating_add(half)
+            };
+            if read_at <= self.state.merged {
+                std::fs::remove_file(e.path())
+                    .with_context(|| format!("removing {}", e.path().display()))?;
+            }
+        }
+        Ok(())
     }
 
     fn save(&self) -> Result<()> {
@@ -496,7 +529,11 @@ impl<C: WorkCopy> Follower<C> {
         let (n, hash) = self.copy.block();
         let (chain, cut, s) = (self.copy.chain(), self.copy.cut(), self.copy.base());
         let k0 = 1u64 << HEAD_LEVELS;
-        if n.is_multiple_of(k0) && n - k0 >= s {
+        // Not as the newer half of a merge above that does not fit here (and never will).
+        if n.is_multiple_of(k0)
+            && n - k0 >= s
+            && !(n.is_multiple_of(k0 << 1) && !fits(n, s, HEAD_LEVELS + 1))
+        {
             let range = self.diffs_from(n - k0 + 1)?;
             let range: Vec<&BlockDiff> = range.into_iter().filter(|d| d.number <= n).collect();
             sidecar::of_diffs(&side_path(&self.dir, HEAD_LEVELS, n), &range)?;
@@ -526,8 +563,10 @@ impl<C: WorkCopy> Follower<C> {
                     .stored
                     .insert((level, n), StoredSlice { hash, m });
             }
-            // The top level has no merge above it, so no sidecar.
-            if level < versions::MAX_LEVEL {
+            // The top level has no merge above it, so no sidecar; nor has a top slice that
+            // would be the newer half of a merge that does not fit at this block (and never
+            // will): only an older half is read later, by the merge 2^level blocks on.
+            if level < versions::MAX_LEVEL && !(top && n.is_multiple_of(1u64 << (level + 1))) {
                 sidecar::write_merged(
                     &side_path(&self.dir, level, n),
                     &older,
