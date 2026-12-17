@@ -341,7 +341,7 @@ fn refuse_foreign(foreign: &[String], adopt_present: bool) -> Result<()> {
         "{} record(s) in the range are there but were not written from this staging \
          directory ({}): another writer has them. Is --trust the publisher's own anchor (its \
          writer's --lc1-anchor)? Its records from that period on are the publisher's. Once \
-         checked, --adopt-present takes them as written from here; nothing was written",
+         checked, --adopt-present takes them as written from here; nothing was uploaded",
         foreign.len(),
         foreign.join(", ")
     );
@@ -359,7 +359,8 @@ pub struct Summary {
     /// another writer (the publisher, when `--trust` is past its anchor) or a lost stage.
     pub foreign: Vec<String>,
     pub written: usize,
-    /// The fullest bucket of the batch after the records not there yet, and its capacity.
+    /// The fullest bucket of the batch after the records the first lookup did not find, and
+    /// its capacity: an upper bound when the second lookup finds some of them.
     pub fullest_bucket: Option<(u64, u64)>,
 }
 
@@ -490,9 +491,10 @@ pub async fn write(
         refuse_foreign(&summary.foreign, adopt_present)?;
         // Records found there go into the ledger at once, so that a later run from a
         // changed stage is refused even when the node cannot reach them.
-        let missing_keys: std::collections::BTreeSet<u64> = missing.iter().map(|m| m.key).collect();
+        let missing_ids: std::collections::BTreeSet<B256> =
+            missing.iter().map(|m| m.identifier).collect();
         for p in publications {
-            if !missing_keys.contains(&p.key) && stage.written(&p.label)?.is_none() {
+            if !missing_ids.contains(&p.identifier) && stage.written(&p.label)?.is_none() {
                 Stage::write(&stage.written_path(&p.label), &p.payload)?;
             }
         }
@@ -514,6 +516,15 @@ pub async fn write(
         }
         refuse_foreign(&late, adopt_present)?;
         summary.foreign.extend(late);
+        // Those the second lookup found go into the ledger too, and out of the count.
+        for (p, found) in missing.iter().zip(&again) {
+            if *found == Presence::Same {
+                if stage.written(&p.label)?.is_none() {
+                    Stage::write(&stage.written_path(&p.label), &p.payload)?;
+                }
+                summary.chunks_to_write -= addresses(owner, p)?.len();
+            }
+        }
         if let Some((p, _)) = missing
             .iter()
             .zip(&again)
@@ -524,15 +535,6 @@ pub async fn write(
                  nothing was uploaded",
                 p.label
             );
-        }
-        // Those the second lookup found go into the ledger too, and out of the count.
-        for (p, found) in missing.iter().zip(&again) {
-            if *found == Presence::Same {
-                if stage.written(&p.label)?.is_none() {
-                    Stage::write(&stage.written_path(&p.label), &p.payload)?;
-                }
-                summary.chunks_to_write -= addresses(owner, p)?.len();
-            }
         }
         for (p, found) in missing.into_iter().zip(again) {
             if found == Presence::Same {
