@@ -74,7 +74,7 @@ const release = parseRelease(document.getElementById('e2s-release')?.textContent
 // The release, linked to its commit when it names one.
 function releaseLine() {
   const url = commitUrl(release);
-  return url ? h('a', { href: url, rel: 'noopener' }, releaseText(release)) : releaseText(release);
+  return url ? h('a', { href: url, target: '_blank', rel: 'noopener' }, releaseText(release)) : releaseText(release);
 }
 // Into the colophon, on every page.
 function showRelease() {

@@ -727,6 +727,14 @@ test('the bee-factory test config parses, and a build embeds it', async () => {
     execFileSync('bash', [`${repo}explorer/build.sh`, `${out}/site`], { env: { ...process.env, E2S_CONFIG: file, E2S_WASM: wasm } });
     const page = readFileSync(`${out}/site/index.html`, 'utf8');
     const m = page.match(/<script type="application\/json" id="e2s-config">([\s\S]*?)<\/script>/);
+    // Without E2S_VERSION a development build; an invalid version is refused before the
+    // earlier build is touched.
+    const rel = page.match(/<script type="application\/json" id="e2s-release">([\s\S]*?)<\/script>/);
+    assert.equal(JSON.parse(rel[1]).version, null);
+    assert.ok(page.includes('<span id="e2s-version">Development build'), 'colophon');
+    assert.throws(() => execFileSync('bash', [`${repo}explorer/build.sh`, `${out}/site`],
+      { env: { ...process.env, E2S_WASM: wasm, E2S_VERSION: 'v1' }, stdio: 'pipe' }));
+    assert.ok(existsSync(`${out}/site/index.html`), 'the earlier build is kept');
     assert.deepEqual(parseConfig(m[1]), c);
     // Every file of the release under v/<version>/, named by index.html; nothing at the
     // old unversioned paths, and the version follows the contents.
