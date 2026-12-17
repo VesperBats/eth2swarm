@@ -2101,6 +2101,16 @@ async fn main() -> Result<()> {
         } => {
             let spec = lc1::source::ChainSpec::known(chain_id)
                 .with_context(|| format!("no lc1 parameters for chain {chain_id}"))?;
+            // A --key and an --owner that disagree are refused at once; an owner is needed
+            // only past --verify-only.
+            if let (Some(k), Some(o)) = (&key, owner) {
+                ensure!(
+                    k.address() == o,
+                    "--owner {o} is not the key's address {}",
+                    k.address()
+                );
+            }
+            let owner = key.as_ref().map(|k| k.address()).or(owner);
             let plan = lc1::backfill::Plan::new(anchor, trust, from, to)?;
             let stage = lc1::backfill::Stage::new(&stage);
             if let Some(beacon) = &beacon {
@@ -2130,21 +2140,7 @@ async fn main() -> Result<()> {
             if verify_only {
                 return Ok(());
             }
-            let owner = match (&key, owner) {
-                (Some(k), Some(o)) => {
-                    ensure!(
-                        k.address() == o,
-                        "--owner {o} is not the key's address {}",
-                        k.address()
-                    );
-                    o
-                }
-                (Some(k), None) => k.address(),
-                (None, Some(o)) => o,
-                (None, None) => {
-                    anyhow::bail!("name the SOC owner: --key, or --owner for a dry run")
-                }
-            };
+            let owner = owner.context("name the SOC owner: --key, or --owner for a dry run")?;
             let target_batch;
             let sink;
             let target = if upload {

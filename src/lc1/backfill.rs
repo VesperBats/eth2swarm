@@ -107,6 +107,31 @@ impl Stage {
         self.dir.join("written").join(label.replace(':', "-"))
     }
 
+    /// Removes temporary files a stopped run left (`*.tmp.<pid>`) of processes no longer
+    /// running.
+    fn remove_stale_temporaries(&self) -> Result<()> {
+        for sub in ["updates", "bootstrap", "written"] {
+            let Ok(entries) = std::fs::read_dir(self.dir.join(sub)) else {
+                continue;
+            };
+            for e in entries {
+                let path = e?.path();
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let Some((_, pid)) = name.rsplit_once(".tmp.") else {
+                    continue;
+                };
+                let alive = pid
+                    .parse::<u32>()
+                    .is_ok_and(|pid| Path::new(&format!("/proc/{pid}")).exists());
+                if !alive {
+                    std::fs::remove_file(&path)
+                        .with_context(|| format!("removing {}", path.display()))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The payload saved for `label` by an earlier upload, if any.
     fn written(&self, label: &str) -> Result<Option<Vec<u8>>> {
         match std::fs::read(self.written_path(label)) {
@@ -144,6 +169,7 @@ impl Stage {
     /// every period from the anchor's to the one before the trusted block's. The source is
     /// not trusted: [`verify`] checks everything. Returns how many files were fetched.
     pub async fn fill(&self, api: &BeaconApi, plan: &Plan) -> Result<usize> {
+        self.remove_stale_temporaries()?;
         let mut fetched = 0;
         for root in [plan.anchor.1, plan.trust.1] {
             let path = self.bootstrap_path(&root);
@@ -317,9 +343,12 @@ pub async fn write(
             ensure!(
                 saved == p.payload,
                 "{} was uploaded from this directory with another payload ({}); the staged \
-                 update has changed since: restore it, nothing was written",
+                 update has changed since: restore it (or, if the node has no {} of this \
+                 owner at all, an upload that failed before it, delete that ledger file); \
+                 nothing was written",
                 p.label,
-                stage.written_path(&p.label).display()
+                stage.written_path(&p.label).display(),
+                p.label
             );
         }
     }
@@ -358,7 +387,9 @@ pub async fn write(
     };
     if let Some(batch) = batch {
         // As the upload's `Stamps::open` does: known and immutable.
-        bee.immutable_batch(&batch, "the batch (--batch)").await?;
+        if let Target::DryRun { .. } = target {
+            bee.immutable_batch(&batch, "the batch (--batch)").await?;
+        }
         let buckets = bee.buckets(&batch).await?;
         let mut added: BTreeMap<usize, u64> = BTreeMap::new();
         for a in &new_chunks {
@@ -385,13 +416,21 @@ pub async fn write(
         );
     }
     if let Target::Upload { sink, .. } = target {
+        // Records found there go into the ledger too, so that a later run from a changed
+        // stage is refused even when the node cannot reach them.
+        for p in publications {
+            if !missing.iter().any(|m| m.key == p.key) && stage.written(&p.label)?.is_none() {
+                Stage::write(&stage.written_path(&p.label), &p.payload)?;
+            }
+        }
         for p in missing {
             // Looked for again, with the node's full retries: a record the quick lookup
             // missed (Bee answers one it cannot reach as missing) is not written twice.
-            match presence(bee, owner, p).await? {
+            match presence(&lookup, owner, p).await? {
                 Presence::Missing => {}
                 Presence::Same => {
                     summary.present += 1;
+                    Stage::write(&stage.written_path(&p.label), &p.payload)?;
                     continue;
                 }
                 Presence::Different => bail!(
