@@ -758,7 +758,8 @@ impl<P: Provider + Clone + 'static> Ctx<P> {
                  {expected} (a bug: it is checked at the first block)"
             );
         }
-        // Only a merge passes `end`, and a merge keeps no checkpoint: nothing to drop here.
+        // A merge passes `end`, and the follower's unit and one-unit backfill (its verified
+        // block). None of them keeps a checkpoint: nothing to drop here.
         if let Some(end) = end {
             ensure!(
                 last_hash == end,
@@ -1339,7 +1340,7 @@ where
                         "resuming the unfinished backfill as it started"
                     );
                 }
-                backfill(&ctx, s.n0, roles, dir, Some(s), checkpoint).await?
+                backfill(&ctx, s.n0, roles, dir, Some(s), checkpoint, None).await?
             } else {
                 s
             }
@@ -1352,12 +1353,12 @@ where
                  this key has not published another one",
                 signer.address()
             );
-            backfill(&ctx, target, roles, dir, None, None).await?
+            backfill(&ctx, target, roles, dir, None, None, None).await?
         }
         None => {
             // An origin under this key means an index exists.
             refuse_published_origin(bee, chain_id, signer.address()).await?;
-            backfill(&ctx, target, roles, dir, None, None).await?
+            backfill(&ctx, target, roles, dir, None, None, None).await?
         }
     };
     // A head saved but perhaps not uploaded (the previous run stopped in between).
@@ -1463,7 +1464,16 @@ async fn import_unit<P: Provider + Clone + 'static>(
     n: u64,
     opts: &ImportOptions,
 ) -> Result<()> {
-    prepare_unit(ctx, state, merges, n, opts.defer_level, opts.max_level).await?;
+    prepare_unit(
+        ctx,
+        state,
+        merges,
+        n,
+        None,
+        opts.defer_level,
+        opts.max_level,
+    )
+    .await?;
     ctx.save(state, &opts.state_dir)?;
     ctx.publish_prepared(state, &opts.state_dir).await
 }
@@ -1471,12 +1481,14 @@ async fn import_unit<P: Provider + Clone + 'static>(
 /// Publishes the slices of the unit that completes `n` units (or its level-0 slice, with
 /// the merge deferred) and prepares its head in `state.prepared`, unsaved and unpublished:
 /// `addr-import` saves and publishes it next, the follower writes it ahead with the other
-/// datasets' records.
+/// datasets' records. With `end`, the unit's last block must be that one (the follower's
+/// verified block, issue 177), checked before anything is published.
 pub(crate) async fn prepare_unit<P: Provider + Clone + 'static>(
     ctx: &Ctx<P>,
     state: &mut State,
     merges: &mut MergeWorker,
     n: u64,
+    end: Option<B256>,
     defer_level: u8,
     max_level: u8,
 ) -> Result<()> {
@@ -1491,7 +1503,7 @@ pub(crate) async fn prepare_unit<P: Provider + Clone + 'static>(
             .with_context(|| format!("publishing unit {}", n - 1))?;
     }
     let parent = state.parent_of(held(now, state.first_unit).start)?;
-    let f = ctx.publish(now, parent, None, n, false, None).await?;
+    let f = ctx.publish(now, parent, end, n, false, None).await?;
     state.unit_hashes.insert(n - 1, f.last_hash);
     if let Some(merge) = deferred {
         // Backpressure: not more than MAX_PENDING_MERGES listed at a time.
@@ -1569,6 +1581,8 @@ fn resume_at(
 /// start, `target` and `batches`, and continues after the last slice it finished
 /// ([`State::backfill_progress`]); records of a slice it stopped in are written again. A
 /// `checkpoint` of that slice spares fetching its blocks again up to where it was written.
+/// With `end`, the last slice's last block (block `target · 64 − 1`) must be that one (the
+/// follower's verified block, issue 177), checked before that slice is published.
 pub(crate) async fn backfill<P: Provider + Clone + 'static>(
     ctx: &Ctx<P>,
     target: u64,
@@ -1576,8 +1590,10 @@ pub(crate) async fn backfill<P: Provider + Clone + 'static>(
     dir: &Path,
     resumed: Option<State>,
     mut checkpoint: Option<SliceCheckpoint>,
+    end: Option<B256>,
 ) -> Result<State> {
     let slices = backfill_slices(target, ctx.first_unit, ctx.max_level)?;
+    let count = slices.len();
     let fresh = |batches| State {
         chain_id: ctx.chain_id,
         owner: ctx.sink.owner(),
@@ -1630,8 +1646,9 @@ pub(crate) async fn backfill<P: Provider + Clone + 'static>(
         let parent = last.as_ref().map(|l| l.last_hash);
         let resume = checkpoint.take().filter(|cp| cp.slice == s);
         // Checkpointed only where the state is saved here: the follower saves its own.
+        let end = end.filter(|_| i + 1 == count);
         let f = ctx
-            .publish(s, parent, None, target, ctx.persist, resume)
+            .publish(s, parent, end, target, ctx.persist, resume)
             .await?;
         failpoint("backfill-slice-unsaved")?;
         state.unit_hashes.insert(units(s).end - 1, f.last_hash);
