@@ -456,7 +456,7 @@ async fn finish(state: &mut State, sets: &mut [Published], dir: &Path) -> Result
 }
 
 /// Runs the follower over `sets` (in [`ORDER`]) from `state`, until `opts.to` or until
-/// `stop` resolves (Ctrl-C), and returns the state it ends with.
+/// `stop` resolves (Ctrl-C or SIGTERM), and returns the state it ends with.
 pub async fn run<P>(
     provider: &P,
     mut state: State,
@@ -483,7 +483,7 @@ where
     ensure!(
         !(clock_only && opts.to.is_some()),
         "datasets {names:?} read no blocks, so a run of them does not end at a block: drop \
-         --to and stop it with Ctrl-C"
+         --to and stop it with Ctrl-C or SIGTERM"
     );
     // Records saved but perhaps not published (the previous run stopped in between).
     publish_prepared(&mut state, &sets, dir).await?;
@@ -731,7 +731,7 @@ pub struct OpenDataset<'a, P> {
     /// `--to` with `--end`: the window ends for good after this block. A dataset that ends
     /// (blocks1's end record) does so in its `finish` once it has published it.
     pub end: Option<u64>,
-    /// Turns true on the first Ctrl-C. The follower stops after the block it is publishing;
+    /// Turns true on the first Ctrl-C or SIGTERM. The follower stops after the block it is publishing;
     /// a dataset may cut its `finish` short on it with an error (blocks1 abandons its end,
     /// before or during it), and the others still finish.
     pub stop: tokio::sync::watch::Receiver<bool>,
@@ -963,7 +963,7 @@ fn check_batches(
 }
 
 /// `ethswarm follow`: opens (or, with `init_from`, starts) the follower's state, a sink and a
-/// dataset for each name, and runs until `args.to` or Ctrl-C.
+/// dataset for each name, and runs until `args.to`, Ctrl-C or SIGTERM.
 pub async fn cli<P: Provider + Clone + 'static>(
     provider: &P,
     bee: &crate::swarm::bee::Bee,
@@ -1040,7 +1040,8 @@ pub async fn cli<P: Provider + Clone + 'static>(
             dir.display()
         ),
     };
-    // Set by Ctrl-C only once the datasets are open: until then a Ctrl-C kills the run.
+    // Set by Ctrl-C or SIGTERM only once the datasets are open: until then either kills the
+    // run (a resumed run redoes what was cut off).
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut sets = Vec::new();
     for name in &names {

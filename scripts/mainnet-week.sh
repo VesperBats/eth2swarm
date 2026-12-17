@@ -159,7 +159,10 @@ do_export() {
   ETH2SWARM_KEY=$(key) "$ETHSWARM" --rpc "$RPC" follow \
     --state "$DIR/state" --out "$DIR/export" --traces \
     --datasets "$(IFS=,; echo "${DATASETS[*]}")" "${first[@]}" "${to[@]}" "${end[@]}" \
-    --beacon "http://127.0.0.1:$PROXY_PORT" --concurrency 8 2>&1 | tee -a "$DIR/export.log"
+    --beacon "http://127.0.0.1:$PROXY_PORT" --concurrency 8 2>&1 |
+    # systemd's stop sends SIGTERM to every process of the unit: tee ignores it, so the
+    # follower's clean stop is still logged (an ignored signal stays ignored across exec).
+    (trap '' TERM; exec tee -a "$DIR/export.log")
   log "export finished"
 }
 

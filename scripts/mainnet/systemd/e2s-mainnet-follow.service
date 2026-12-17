@@ -7,5 +7,8 @@ ExecStart=/home/biafra/eth2swarm/scripts/mainnet-week.sh export
 Restart=always
 RestartSec=60
 Nice=10
+# A clean stop (SIGTERM) waits for the block being published and the merges running, and
+# blocks1 closing a period may wait an hour or two for the beacon node: no SIGKILL before.
+TimeoutStopSec=2h
 [Install]
 WantedBy=default.target

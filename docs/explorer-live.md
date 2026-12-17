@@ -145,9 +145,10 @@ about 16 slots old.
   get their own (`postage.md`: one index per batch) is owner decision 4 below. `head` stops
   putting at `--max-fill`, as `follow` does, and records every batch it stamped with in
   `head.json`.
-- **Stops and restarts:** one `head` per state directory (`head.lock`); Ctrl-C or SIGTERM
-  (systemd's stop) is seen between blocks; a failed step waits a poll before the next. The walk down from the head
-  reads hashes only, then fetches and puts one block at a time, oldest first.
+- **Stops and restarts:** one `head` per state directory (`head.lock`); Ctrl-C or
+  SIGTERM (systemd's stop) is seen between blocks; a failed step waits a poll before the
+  next. The walk down from the head reads hashes only, then fetches and puts one block at
+  a time, oldest first.
 - **Codec:** `--blocks1-codec none|zstd` says how the bodies and receipts of tip records are
   stored from that run on, kept in `head.json` (none for a new state). Each tip is saved
   with its codec before its put and recorded after it, so a restart with another codec
@@ -155,7 +156,7 @@ about 16 slots old.
   before codecs keeps no such record: a switch on it is refused until this build has
   published a block with the state's codec. That covers the tip an older build may have put
   unrecorded when the walk reaches it first; after a reorg away from that tip it does not,
-  so a state from an older build is switched after a clean stop (Ctrl-C) of it.
+  so a state from an older build is switched after a clean stop (Ctrl-C or SIGTERM) of it.
 
 ### What the app reads and verifies
 

@@ -451,7 +451,7 @@ enum Command {
     /// Follow the chain with state1 versions (docs/state1-versions.md, *As built*): keeps a
     /// working copy of the account trie at the finalized block in --work, and for every
     /// block publishes its slices, crown and version, keyed by its state root, with merges
-    /// at finality. Runs until stopped (Ctrl-C), and resumes from --work. A new --work is
+    /// at finality. Runs until stopped (Ctrl-C or SIGTERM), and resumes from --work. A new --work is
     /// filled from a done base build (--base) and the dump it was built from (--dump).
     State1Follow {
         /// The working directory.
@@ -542,7 +542,7 @@ enum Command {
     /// Publish the newest blocks before they are final (docs/explorer-live.md, *Head
     /// blocks*): each optimistic update the beacon node serves as `lc1:optimistic:<slot>`,
     /// after a `blocks1:tip:<hash>` record for every block from it down to the finalized
-    /// one. Streams to Bee until Ctrl-C; resumes from --state.
+    /// one. Streams to Bee until Ctrl-C or SIGTERM; resumes from --state.
     Head {
         /// Private key of the SOC owner.
         #[arg(long, env = "ETH2SWARM_KEY", hide_env_values = true)]
@@ -592,7 +592,8 @@ enum Command {
         /// Start a new window at this block (first run only).
         #[arg(long)]
         from: Option<u64>,
-        /// Stop after this block. Without it, follow the finalized chain until Ctrl-C.
+        /// Stop after this block. Without it, follow the finalized chain until Ctrl-C or
+        /// SIGTERM.
         #[arg(long)]
         to: Option<u64>,
         /// End the window for good after --to: blocks1 publishes its last period's record and
@@ -1567,9 +1568,19 @@ async fn main() -> Result<()> {
                     .context("installing the Ctrl-C and SIGTERM handlers")?;
                 let stop = stop.clone();
                 tokio::spawn(async move {
+                    if !signals.next().await {
+                        return;
+                    }
+                    // The flag first: a log write that fails (a pipe whose reader the same
+                    // SIGTERM ended) must not keep the step from seeing it.
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    tracing::info!(
+                        "state1 follow: stopping after the current step; Ctrl-C or SIGTERM \
+                         again stops at once (the next start repairs the storage database)"
+                    );
                     if signals.next().await {
-                        eprintln!("state1 follow: stopping after the current step");
-                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        tracing::warn!("state1 follow: stopped at once");
+                        std::process::exit(130);
                     }
                 });
             }
