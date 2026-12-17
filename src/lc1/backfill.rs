@@ -109,7 +109,8 @@ impl Stage {
 
     /// Takes the staging directory for this run (a fetch or an upload): one run at a time,
     /// so that no two write the same file. Held until the returned file is dropped; a run
-    /// that stopped holds nothing.
+    /// that stopped holds nothing. A lock on a local file system: a network one may not
+    /// enforce it between hosts. A dry run takes none and may see an upload's progress.
     pub fn lock(&self) -> Result<std::fs::File> {
         std::fs::create_dir_all(&self.dir)
             .with_context(|| format!("creating {}", self.dir.display()))?;
@@ -117,7 +118,23 @@ impl Stage {
         let f =
             std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
         match f.try_lock() {
-            Ok(()) => Ok(f),
+            Ok(()) => {
+                // No other run writes now: what a stopped one left half written goes.
+                for sub in ["updates", "bootstrap", "written"] {
+                    let Ok(entries) = std::fs::read_dir(self.dir.join(sub)) else {
+                        continue;
+                    };
+                    for e in entries {
+                        let path = e?.path();
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        if name.ends_with(".tmp") || name.contains(".tmp.") {
+                            std::fs::remove_file(&path)
+                                .with_context(|| format!("removing {}", path.display()))?;
+                        }
+                    }
+                }
+                Ok(f)
+            }
             Err(std::fs::TryLockError::WouldBlock) => {
                 bail!("another lc1-backfill holds {}", path.display())
             }
@@ -425,48 +442,51 @@ pub async fn write(
                 Stage::write(&stage.written_path(&p.label), &p.payload)?;
             }
         }
-        // Looked for again just before they are written, with the node's full retries, a
-        // few at a time: a record the quick lookup missed (Bee answers one it cannot reach
-        // as missing) is not written twice.
-        for window in missing.chunks(LOOKUPS) {
-            let again: Vec<Presence> = futures::stream::iter(window.iter().copied())
-                .map(|p| presence(bee, owner, p))
-                .buffered(LOOKUPS)
-                .try_collect()
-                .await?;
-            for (p, found) in window.iter().copied().zip(again) {
-                match found {
-                    Presence::Missing => {}
-                    Presence::Same => {
-                        summary.present += 1;
-                        Stage::write(&stage.written_path(&p.label), &p.payload)?;
-                        continue;
-                    }
-                    Presence::Different => bail!(
-                        "owner {owner} already has another version of {}: records are \
-                         write-once",
-                        p.label
-                    ),
-                }
+        // Looked for again, with the node's full retries, a few at a time, all before the
+        // first write: a record the quick lookup missed (Bee answers one it cannot reach as
+        // missing) is neither written twice nor found to differ after others were written.
+        // Another writer of these records beside this run is not guarded against: one run
+        // holds the stage ([`Stage::lock`]), and the publisher writes none of these periods.
+        let again: Vec<Presence> = futures::stream::iter(missing.iter().copied())
+            .map(|p| presence(bee, owner, p))
+            .buffered(LOOKUPS)
+            .try_collect()
+            .await?;
+        if let Some((p, _)) = missing
+            .iter()
+            .zip(&again)
+            .find(|(_, f)| **f == Presence::Different)
+        {
+            bail!(
+                "owner {owner} already has another version of {}: records are write-once, \
+                 nothing was written",
+                p.label
+            );
+        }
+        for (p, found) in missing.into_iter().zip(again) {
+            if found == Presence::Same {
+                summary.present += 1;
                 Stage::write(&stage.written_path(&p.label), &p.payload)?;
-                let stamp = sink.stamp(None).await?;
-                for (reference, data) in &p.files {
-                    sink.put(
-                        Object::File {
-                            reference: *reference,
-                            data: data.clone(),
-                        },
-                        stamp,
-                    )
-                    .await
-                    .with_context(|| format!("storing the file of lc1 {}", p.label))?;
-                }
-                sink.put_record(p.identifier, p.payload.clone())
-                    .await
-                    .with_context(|| format!("storing lc1 {}", p.label))?;
-                summary.written += 1;
-                tracing::info!("lc1-backfill: wrote {}", p.label);
+                continue;
             }
+            Stage::write(&stage.written_path(&p.label), &p.payload)?;
+            let stamp = sink.stamp(None).await?;
+            for (reference, data) in &p.files {
+                sink.put(
+                    Object::File {
+                        reference: *reference,
+                        data: data.clone(),
+                    },
+                    stamp,
+                )
+                .await
+                .with_context(|| format!("storing the file of lc1 {}", p.label))?;
+            }
+            sink.put_record(p.identifier, p.payload.clone())
+                .await
+                .with_context(|| format!("storing lc1 {}", p.label))?;
+            summary.written += 1;
+            tracing::info!("lc1-backfill: wrote {}", p.label);
         }
     }
     Ok(summary)
