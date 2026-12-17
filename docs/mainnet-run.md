@@ -180,7 +180,8 @@ and receipts once more, about 0.53 M chunks a day.
   the release (`explorer/src/version.mjs`). The tag must be on GitHub, pointing at the
   commit built. The log records the version too. `publish-webapp.sh --target wasp` stages the
   same release on Wasp first, on a staging feed of its own key and topic, never the production
-  feed ([wasp.md](wasp.md), *Staging webapp releases*). Every script that stamps checks first that the
+  feed ([wasp.md](wasp.md), *Staging webapp releases*). Wasp gets nothing from a Bee (owner's
+  decision, 2026-12-17): a release is no longer copied to Wasp with `bzz-copy`. Every script that stamps checks first that the
   node reports chain 100 and the batch is usable and immutable: `check-batch.sh` in
   `scripts/mainnet/`, `chain_of` and `batch_state` in `mainnet-week.sh upload`.
 

@@ -105,6 +105,11 @@ store (Wasp takes no `/bzz` uploads; `bzz-copy` below fills it):
   intermediate chunk too) are both read (a 40-byte payload is v1: a 40-byte chunk can be no manifest); the owner's signature is
   checked.
 
+**Wasp gets nothing from a Bee** (owner's decision, 2026-12-17): what Wasp serves comes from
+its own disks, and they from a geth or Erigon node or from a build of this repository, never
+from a Bee node. `bzz-copy` below stays a command, but feeds no Wasp that serves the project's
+data, the webapp's releases included (*Staging webapp releases*).
+
 `ethswarm --bee <wasp> bzz-copy --from <bee> --batch <wasp batch> <reference>` copies a site
 chunk by chunk from a Bee node, so that Wasp serves it under the same reference: the manifest,
 its files (up to 256 MiB each; a larger one fails the copy) and the parities of both (those the
@@ -192,9 +197,10 @@ from that commit, and runs `site-publish` against Wasp on the **staging feed**:
 - **Its own key and topic.** The owner of the staging feed is a key of its own, never the
   production key (`~/eth2swarm-mainnet/key`), and its topic is `eth2swarm-webapp-staging`.
   Staging therefore never writes the production feed (`8a720117…b251`, topic
-  `eth2swarm-webapp`), which Wasp keeps getting only through `bzz-copy` from Bee: an update
-  written there first would sit at an index that mainnet later writes differently, and
-  `bzz-copy` keeps the copy Wasp holds.
+  `eth2swarm-webapp`): an update written there first would sit at an index that mainnet
+  later writes differently. Since Wasp gets nothing from a Bee, the production releases reach
+  Wasp no longer by `bzz-copy`; how they do (built once from the tag, the same chunks and the
+  same signed feed update uploaded to mainnet and to Wasp) waits on the owner's decision.
 - **Its files** are in `STAGING` (default `~/eth2swarm-staging`) on the host that publishes:
   `key` (the staging key, mode 600; not made yet: the owner makes it with
   `(umask 077; set -C; echo "0x$(openssl rand -hex 32)" > ~/eth2swarm-staging/key)` on that

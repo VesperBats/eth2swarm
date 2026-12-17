@@ -6,8 +6,8 @@
 # --target wasp stages the same release on Wasp first (docs/wasp.md, "Staging webapp
 # releases"): the same checks of the commit and its tag, then `ethswarm site-publish` uploads
 # the site chunk by chunk and points the staging feed (its own key, topic
-# eth2swarm-webapp-staging) at it. It never writes the production feed, which Wasp gets only
-# through bzz-copy. Its files are in STAGING (default ~/eth2swarm-staging): key, batch-wasp,
+# eth2swarm-webapp-staging) at it. It never writes the production feed, and nothing comes
+# from a Bee (docs/wasp.md: Wasp gets nothing from a Bee). Its files are in STAGING (default ~/eth2swarm-staging): key, batch-wasp,
 # site/, webapp-releases.log.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
