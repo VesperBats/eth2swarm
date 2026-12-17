@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn more_receipts_than_the_block_can_hold_are_refused_unbuilt() {
-        // 1,000 of the smallest lean receipt (5 bytes each), for a block of 3 transfers.
+        // 1,000 of the smallest lean receipt (5 bytes each), for a block whose gas holds 3 transactions net of refunds.
         let one = [0xc4, 0x80, 0x80, 0x80, 0xc0];
         let mut file = Vec::new();
         alloy_rlp::Header {
@@ -364,7 +364,7 @@ mod tests {
             gas_used: 3 * 21_000 + 13_000,
             ..Header::default()
         };
-        assert!(super::super::max_transactions(&refunded) >= 4);
+        assert_eq!(super::super::max_transactions(&refunded), 7);
         let e = format!("{:#}", decode(&file, max).unwrap_err());
         assert!(
             e.contains("more lean receipts than the block can hold"),
