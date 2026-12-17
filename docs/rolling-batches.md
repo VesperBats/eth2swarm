@@ -38,7 +38,10 @@ low it buys the next, switches to it, and lets the old one expire with what it h
   again. A crash costs at most one batch more.
 - **Block time:** the node's chain settles it: on Gnosis Chain (100) only 5 s is
   accepted, on bee-factory (1337) any, and on any other chain nothing is bought; checked
-  at the first call, not first at a purchase.
+  at the first call and again at every purchase, before the block time is used.
+- **A wallet that does not answer** (`GET /wallet` fails, a 4xx or a malformed answer
+  included): the current batch is still used; the node is asked again at most once a
+  minute, and no purchase starts until it answers (issue 177).
 - **A node that cannot be asked** (transport, 5xx) says nothing of a batch: never a reason
   to buy, nor to give up a bought batch. A current batch found healthy in the last 10
   minutes is still used meanwhile. One the node answers "not usable" for over 15 minutes (from its
