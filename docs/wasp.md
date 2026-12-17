@@ -209,7 +209,10 @@ from that commit, and runs `site-publish` against Wasp on the **staging feed**:
 - **Its files** are in `STAGING` (default `~/eth2swarm-staging`) on the host that publishes:
   `key` (the staging key, mode 600; not made yet: the owner makes it with
   `(umask 077; mkdir -p ~/eth2swarm-staging; set -C; echo "0x$(openssl rand -hex 32)" > ~/eth2swarm-staging/key)` on that
-  host, netcup is the proposal), `batch-wasp` (an immutable batch on Wasp), `site/` (the build)
+  host, netcup is the proposal), `batch-wasp` (an immutable batch on Wasp: by default Wasp's
+  existing batch `0740444acde9ce458bc3172184d791369826ba0bf18c86d716fd7fbb790db431`, label
+  `wasp`, depth 30; Wasp's simulated batches cost nothing, so staging needs none of its own),
+  `site/` (the build)
   and `webapp-releases.log`. `BEE` defaults to Wasp on zbox,
   `https://zbox.tail2ab6c8.ts.net:1833`; a Wasp started with `--write-token` needs
   `ETH2SWARM_BEE_TOKEN` in the environment. The node must report chain 1337 in `GET /wallet`
