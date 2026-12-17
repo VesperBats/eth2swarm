@@ -14,9 +14,11 @@ export function explain(e, anchor) {
   // get the generic words, said to be the Gnosis client's; a refusing Freedom node's
   // `Unavailable` keeps its name, which moves the page to the next node.
   if (e.gnosis) {
-    if (e.name === 'Stale') return e;
-    const plain = explain(Object.assign(new Error(e.message), { name: e.name, progress: e.progress ?? null, lags: e.lags === true }), null);
-    return Object.assign(new Error(`The Gnosis light client of the postage proofs: ${plain.message}`), { name: e.name, progress: e.progress ?? null, lags: e.lags === true, gnosis: true });
+    if (e.worded) return e;
+    // The generic words, except a Stale's, which are the mainnet checkpoint's.
+    const plain = e.name === 'Stale' ? e : explain(Object.assign(new Error(e.message), { name: e.name, progress: e.progress ?? null, lags: e.lags === true }), null);
+    const whose = e.gnosis === 'records' ? "The Gnosis publisher's postage records" : 'The Gnosis light client of the postage proofs';
+    return Object.assign(new Error(`${whose}: ${plain.message}`), { name: e.name, progress: e.progress ?? null, lags: e.lags === true, gnosis: e.gnosis });
   }
   const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null, lags: e.lags === true, gnosis: e.gnosis === true });
   // A checkpoint the user set: its bootstrap record is what refuses it, not the node.

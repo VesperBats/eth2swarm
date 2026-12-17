@@ -5,8 +5,9 @@
 //
 // Messages from the page: `{type: 'call', id, op, args}`, answered with
 // `{type: 'reply', id, ok, value}` or `{…, ok: false, error: {name, message, progress, lags,
-// gnosis}}` (`progress` on a `Missing` of blocks1 that waits, else null; `gnosis` on a failure
-// of the Gnosis light client behind the postage proofs). Events the
+// gnosis, worded}}` (`progress` on a `Missing` of blocks1 that waits, else null; `gnosis`
+// 'client' or 'records' on a failure of the Gnosis light client behind the postage proofs or
+// of the publisher's records, else null; `worded` when the worker worded the message). Events the
 // page did not ask for: `{type: 'event', name, …}`. Freedom reads go out as
 // `{type: 'freedom', …}` (freedom.mjs).
 
@@ -432,12 +433,13 @@ const ops = {
     // it gives for the mainnet checkpoint (issue 177). Its age is said here; the rest keep
     // their names (a refusing Freedom node's `Unavailable` moves the page to the next node).
     // A copy carries the mark: the caught error may be shared (a refresh's cached failure).
-    const marked = (e) => (e?.name === 'Replaced' ? e : Object.assign(new Error(String(e?.message ?? e)), { name: e?.name ?? 'Error', progress: e?.progress ?? null, lags: e?.lags === true, gnosis: true }));
+    // `gnosis`: 'client' for the light client's sync, 'records' for the publisher's records.
+    const marked = (e, gnosis) => (e?.name === 'Replaced' ? e : Object.assign(new Error(String(e?.message ?? e)), { name: e?.name ?? 'Error', progress: e?.progress ?? null, lags: e?.lags === true, gnosis, cause: e }));
     try {
       await g.refresh(Date.now() / 1000);
     } catch (e) {
-      if (e?.name === 'Stale') throw Object.assign(new Error(`this release's Gnosis anchor is older than the demo's two months (${e.message}): a newer release of the explorer is needed`), { name: 'Stale', gnosis: true });
-      throw marked(e);
+      if (e?.name === 'Stale') throw Object.assign(new Error(`this release's Gnosis anchor is older than the demo's two months (${e.message}): a newer release of the explorer is needed`), { name: 'Stale', gnosis: 'client', worded: true });
+      throw marked(e, 'client');
     }
     if (ids !== null && !(Array.isArray(ids) && ids.length && ids.every((id) => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id)))) throw new Error('not a list of batch IDs');
     const batches = ids ?? funding.batches.map((b) => b.id);
@@ -448,7 +450,7 @@ const ops = {
     try {
       r = await postage(state.e2s, state.source, g.synced, { chainId: GNOSIS, owner: p.owner, now, batches, interval: p.interval, fast: p.fast, strict: !listed });
     } catch (e) {
-      throw marked(e);
+      throw marked(e, 'records');
     }
     if (!r) throw new Error('no postage record of the last hours verifies: the Gnosis publisher is behind');
     return r;
@@ -497,6 +499,6 @@ self.addEventListener('message', async (event) => {
     self.postMessage({ type: 'reply', id: m.id, ok: true, value });
   } catch (e) {
     flushActivity();
-    self.postMessage({ type: 'reply', id: m.id, ok: false, error: { name: e?.name ?? 'Error', message: String(e?.message ?? e), progress: e?.progress ?? null, lags: e?.lags === true, gnosis: e?.gnosis === true } });
+    self.postMessage({ type: 'reply', id: m.id, ok: false, error: { name: e?.name ?? 'Error', message: String(e?.message ?? e), progress: e?.progress ?? null, lags: e?.lags === true, gnosis: e?.gnosis ?? null, worded: e?.worded === true } });
   }
 });

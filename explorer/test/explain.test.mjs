@@ -9,18 +9,24 @@ test("the Gnosis client's failures carry no advice about the mainnet checkpoint"
   for (const a of [null, anchor]) {
     // Its age, worded by the worker: shown as it is.
     const old = "this release's Gnosis anchor is older than the demo's two months (too old): a newer release of the explorer is needed";
-    assert.equal(explain(err('Stale', old, { gnosis: true }), a).message, old);
+    assert.equal(explain(err('Stale', old, { gnosis: 'client', worded: true }), a).message, old);
     // A missing record or one that does not verify: the generic words, never the checkpoint's.
     for (const [name, message] of [['Missing', 'lc1 bootstrap:3852 is not there'], ['VerifyError', 'the bootstrap is for block 9']]) {
-      const shown = explain(err(name, message, { gnosis: true }), a);
+      const shown = explain(err(name, message, { gnosis: 'client' }), a);
       assert.doesNotMatch(shown.message, /checkpoint/, `${name} with ${a ? 'a' : 'no'} checkpoint`);
       assert.match(shown.message, /^The Gnosis light client of the postage proofs: /);
       assert.match(shown.message, new RegExp(message));
-      assert.equal(shown.gnosis, true);
+      assert.equal(shown.gnosis, 'client');
     }
   }
   // A refusing Freedom node keeps its name, which moves the page to the next node.
-  assert.equal(explain(err('Unavailable', '4900', { gnosis: true }), anchor).name, 'Unavailable');
+  assert.equal(explain(err('Unavailable', '4900', { gnosis: 'client' }), anchor).name, 'Unavailable');
+  // The publisher's records are named as such, not the light client.
+  assert.match(explain(err('Missing', 'postage:12 is not there', { gnosis: 'records' }), anchor).message, /^The Gnosis publisher's postage records: Not published/);
+  // A Stale the worker did not word gets the generic words, still without the checkpoint's.
+  assert.doesNotMatch(explain(err('Stale', 'too old', { gnosis: 'records' }), anchor).message, /checkpoint/);
+  // Not an object: passed through.
+  assert.equal(explain(undefined, anchor), undefined);
 });
 
 test("the mainnet light client's age is still explained, with and without a checkpoint", () => {
