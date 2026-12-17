@@ -215,7 +215,7 @@ impl Bee {
 
     /// Whether requests carry a token ([`Bee::with_token`]).
     pub fn has_token(&self) -> bool {
-        !self.headers.is_empty()
+        self.headers.contains_key(reqwest::header::AUTHORIZATION)
     }
 
     fn url(&self, path: &str) -> Result<Url> {

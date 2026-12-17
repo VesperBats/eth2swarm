@@ -335,8 +335,8 @@ pub async fn plan(bee: &Bee, dir: &Path, opts: &PlanOptions) -> Result<()> {
     }
     if bee.has_token() {
         println!(
-            "  (The node takes a token: the command reads it from ETH2SWARM_BEE_TOKEN, which \
-             it never prints.)"
+            "  (A token is configured: the command sends it from ETH2SWARM_BEE_TOKEN, which it \
+             never prints. Export the bare token under that name in the shell that runs it.)"
         );
     }
     if lower.chunks() > 0 {
@@ -372,7 +372,7 @@ fn buy_command(
         url.query_pairs_mut().append_pair("label", label);
     }
     let auth = if token {
-        r#" -H "Authorization: Bearer $ETH2SWARM_BEE_TOKEN""#
+        r#" -H "Authorization: Bearer ${ETH2SWARM_BEE_TOKEN:?set it to the token of the node}""#
     } else {
         ""
     };
@@ -417,7 +417,7 @@ mod tests {
         // A node that takes a token: sent from the environment, never printed.
         assert_eq!(
             buy_command(&base, 1200, 22, None, true).unwrap(),
-            r#"curl -X POST -H 'immutable: true' -H "Authorization: Bearer $ETH2SWARM_BEE_TOKEN" 'http://localhost:1635/stamps/1200/22'"#
+            r#"curl -X POST -H 'immutable: true' -H "Authorization: Bearer ${ETH2SWARM_BEE_TOKEN:?set it to the token of the node}" 'http://localhost:1635/stamps/1200/22'"#
         );
     }
 }
