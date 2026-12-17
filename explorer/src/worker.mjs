@@ -427,15 +427,19 @@ const ops = {
     }
     const g = state.gnosis;
     if (g.src !== state.source) g.setSource(state.source);
-    const now = Date.now() / 1000;
+    // The Gnosis client's failures are named `Gnosis`: the page shows them as they are,
+    // never with the advice it gives for the mainnet checkpoint (issue 177).
     try {
-      await g.refresh(now);
+      await g.refresh(Date.now() / 1000);
     } catch (e) {
-      if (e?.name !== 'Stale') throw e;
-      throw Object.assign(new Error(`this release's Gnosis anchor is older than the demo's two months (${e.message}): a newer release of the explorer is needed`), { name: 'Stale' });
+      if (e?.name === 'Stale') throw Object.assign(new Error(`this release's Gnosis anchor is older than the demo's two months (${e.message}): a newer release of the explorer is needed`), { name: 'Gnosis' });
+      throw Object.assign(new Error(`the Gnosis light client: ${e?.message ?? e}`), { name: 'Gnosis' });
     }
     if (ids !== null && !(Array.isArray(ids) && ids.length && ids.every((id) => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id)))) throw new Error('not a list of batch IDs');
     const batches = ids ?? funding.batches.map((b) => b.id);
+    // The clock after the refresh, which can walk for minutes: a record attested meanwhile
+    // is not later than it.
+    const now = Date.now() / 1000;
     const r = await postage(state.e2s, state.source, g.synced, { chainId: GNOSIS, owner: p.owner, now, batches, interval: p.interval, fast: p.fast, strict: !listed });
     if (!r) throw new Error('no postage record of the last hours verifies: the Gnosis publisher is behind');
     return r;
