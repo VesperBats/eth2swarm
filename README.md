@@ -24,11 +24,13 @@ Importer of Ethereum blocks into Ethereum Swarm.
   (and `devnet-activity` for test traffic).
 - State on Swarm (state1, on `main` since 2026-12-17): accounts, storage and code on Swarm,
   read by a light client and checked against the state root, with no trust in the
-  publisher. Built: the account trie's base ([docs/state1.md](docs/state1.md)), contract
-  storage and code ([docs/state1-storage.md](docs/state1-storage.md)), and the versions
-  follower ([docs/state1-versions.md](docs/state1-versions.md)); on mainnet only part of the
-  base is published so far ([docs/mainnet-run.md](docs/mainnet-run.md)). The overall
-  design, with what is still planned: [docs/state-on-swarm.md](docs/state-on-swarm.md).
+  publisher. Built: the account trie's base ([docs/state1.md](docs/state1.md)); contract
+  storage and code at the base, its writers and the reader, while reads at a version are
+  planned ([docs/state1-storage.md](docs/state1-storage.md)); and the versions follower
+  ([docs/state1-versions.md](docs/state1-versions.md)). On mainnet only account records of
+  one sixteenth of the base (nibble 0) are published so far, no storage or code
+  ([docs/mainnet-run.md](docs/mainnet-run.md)). The overall design, with what is still
+  planned: [docs/state-on-swarm.md](docs/state-on-swarm.md).
 - One-week explorer dataset with a block follower (on `main` since 2026-12-17): one
   `ethswarm follow` that publishes blocks, a tx-hash index, the address index and state
   block by block, in the full-scale formats with only the window smaller, and the explorer
@@ -82,7 +84,7 @@ bee-factory stop                               # tear down
 | Workflow | When | What |
 |---|---|---|
 | `CI` (`.github/workflows/ci.yml`) | every PR, the merge queue, pushes to `main` | `cargo fmt --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace` (fails if no test ran) |
-| `CI`, job `Wasm module` | the same | builds the verifier and the EVM modules for `wasm32-unknown-unknown` (no imports allowed), runs the Node tests of `crates/wasm/js` and `explorer/`, and builds the explorer site |
+| `CI`, job `Wasm module` | the same | builds the verifier and the EVM modules for `wasm32-unknown-unknown` (no imports allowed), runs the Node tests of `crates/wasm/js` and `explorer/` (fails if no Node test ran), and builds the explorer site |
 | `integration` (`.github/workflows/integration.yml`) | PRs and pushes touching the code, toolchain, e2e script or workflow (a PR outside them gets a passing `integration result` and no run); every merge-queue entry; weekly | starts bee-factory on the runner and runs `scripts/e2e-bee-factory.sh` against its Anvil chain: import, verified reads through another node, rejected bad inputs, and an inspector check |
 | `claude-review` | PR opened / reopened / ready | automated review (needs the `CLAUDE_CODE_OAUTH_TOKEN` secret) |
 
