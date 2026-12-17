@@ -156,7 +156,8 @@ about 16 slots old.
   before codecs keeps no such record: a switch on it is refused until this build has
   published a block with the state's codec. That covers the tip an older build may have put
   unrecorded when the walk reaches it first; after a reorg away from that tip it does not,
-  so a state from an older build is switched after a clean stop (Ctrl-C; SIGTERM only from a build that has issue 177's stop) of it.
+  so a state from an older build is switched after a clean stop of it (Ctrl-C; SIGTERM
+  stops cleanly only a build that has issue 177's stop).
 
 ### What the app reads and verifies
 
