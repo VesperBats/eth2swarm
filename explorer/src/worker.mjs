@@ -452,7 +452,7 @@ const ops = {
     } catch (e) {
       throw marked(e, 'records');
     }
-    if (!r) throw new Error('no postage record of the last hours verifies: the Gnosis publisher is behind');
+    if (!r) throw Object.assign(new Error('no postage record of the last hours verifies: the Gnosis publisher is behind'), { gnosis: 'records', worded: true });
     return r;
   },
 

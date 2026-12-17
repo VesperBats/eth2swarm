@@ -18,7 +18,7 @@ export function explain(e, anchor) {
     // The generic words, except a Stale's, which are the mainnet checkpoint's.
     const plain = e.name === 'Stale' ? e : explain(Object.assign(new Error(e.message), { name: e.name, progress: e.progress ?? null, lags: e.lags === true }), null);
     const whose = e.gnosis === 'records' ? "The Gnosis publisher's postage records" : 'The Gnosis light client of the postage proofs';
-    return Object.assign(new Error(`${whose}: ${plain.message}`), { name: e.name, progress: e.progress ?? null, lags: e.lags === true, gnosis: e.gnosis });
+    return Object.assign(new Error(`${whose}: ${plain.message}`), { name: e.name, progress: e.progress ?? null, lags: e.lags === true, gnosis: e.gnosis, worded: true });
   }
   const out = (msg) => Object.assign(new Error(msg), { name: e.name, progress: e.progress ?? null, lags: e.lags === true, gnosis: e.gnosis === true });
   // A checkpoint the user set: its bootstrap record is what refuses it, not the node.
