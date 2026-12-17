@@ -45,6 +45,23 @@ state1 names no whole base says it cannot run them (a call reads more accounts t
 token's); one that lists a whole base reads them from it where the node has it
 (`Chain.wholeBase()`), and says so on a node that has only a part. The balance is proved; the token list is not a claim of what the address holds.
 
+**ENS names** (2026-12-17, issue 108): the search box takes a name (`#/name/<name>`): the
+name page shows its address record, and the address page looks up its primary name on
+request ("Look up its ENS name"). Both are Myotis's resolver walk (`myotis_evm::ens`, the
+owner's request to reuse Myotis's code: the registry, an ancestor's ENSIP-10 wildcard
+resolver, the resolver's `addr`; for a primary name the reverse record and its forward
+check) run in the browser's EVM over state proved from state1 at the base's block, as the
+token balances are ([wasm-evm.md](wasm-evm.md), *ENS names*), labelled "as of block N".
+ENSv2's names resolve through the wildcard resolver ENSv2 put on `eth`, as for any client
+that walks the registry. A name whose resolver answers through a CCIP-Read gateway
+(EIP-3668) is shown as off-chain, with the gateway's host, and nothing is fetched: the page
+talks to Swarm only. A primary name is shown only if it is its own normalized form
+(ENSIP-15), as ENS's apps do. The page normalizes only names of ASCII letters, digits,
+hyphens and leading underscores (`ens.mjs`): ENSIP-15 maps A–Z to a–z there and keeps the
+rest, and any other character is refused rather than hashed in a form that may be another
+name's. Full ENSIP-15 (issue 108's open decision 5: `ens-normalize` in the page or a port
+in the module) and verifying off-chain names are not built yet.
+
 Uploading the site and the ENS contenthash (M8c) came with M9 on 2026-12-06: ENS names a
 feed manifest, and each release updates the feed ([mainnet-run.md](mainnet-run.md)).
 
@@ -145,7 +162,7 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/src/main.mjs` | Main thread: routing, rendering, settings, the data-node choice, Freedom's `window.swarm` bridge. |
 | `explorer/src/worker.mjs` | The worker: the wasm module, the read queue, every read. The page gets verified values only, but for the upload progress of a page that waits, which it marks as a guess. It also sends the page `activity` events (counts of the chunks read, from the node or this browser, for the loading steps) and `sync` events (where a light client sync starts, and that it ended). |
 | `explorer/src/loading.mjs` | The loading steps a reading page shows in place of a bare line: the data node and the verifier on the first load, then the light client and the page's own reads, each with its time, its reads and the newest chunk address. A page that fails keeps the steps it showed, ending at the one that stopped. |
-| `explorer/src/routes.mjs` | Parses and builds hash routes, classifies the search box. |
+| `explorer/src/routes.mjs` | Parses and builds hash routes (`#/name/<name>` too), classifies the search box. |
 | `explorer/src/node.mjs` | Which data node to try, in the plan's order; URL and mixed-content checks. |
 | `explorer/src/queue.mjs` | The read queue: 16 in flight, answers capped while they stream, 64 MiB reserved at most, Freedom's per-minute budget (a read reserves its cap and gives back what Freedom did not count). |
 | `explorer/src/transport.mjs` | Sources over a Bee API (`/chunks`, `/bytes`) and over Freedom's read methods, both shaped as `lc1.mjs` reads. |
@@ -157,7 +174,8 @@ Ahead of the parts, for the owner's demo (2026-12-05 and 06, at his request):
 | `explorer/src/config.mjs` | Checks the trust config's shape. |
 | `explorer/src/funding.mjs` | The settings' batch funding: the config's `funding` list, the worker's verified read of the release's postage records (`provenFunding`, docs/lc1-postage.md) or `eth_call`s of PostageStamp on Gnosis Chain through the RPC the visitor chose, their own or the release's public ones in turn (unverified, and said so), and the days left, worst case, cost a day and top-up per batch. Never signs or sends a transaction. |
 | `explorer/src/wallet.mjs` | Topping up a batch from the reader's browser wallet: EIP-6963 or `window.ethereum`, the switch to Gnosis Chain, an exact approval, a dry run, then `topUp`, after checking first what the contract would refuse; the wallet signs every transaction. The provider comes in as an argument, tested with a fake. `metamaskLink` and `isMobile`: the MetaMask app's link, offered on a phone with no wallet. |
-| `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept, a read in flight shared), across dataset segments; the head blocks above the newest finalized one (tip headers kept by hash); the address page's claims and their checks; an account's balance from state1; ERC-20 balances at state1's base block, run in the browser's EVM (docs/wasm-evm.md), its module loaded on the first one. |
+| `explorer/src/chain.mjs` | What the block and transaction pages read, over M7b's readers (`crates/wasm/js/blocks1.mjs`, `tx1.mjs` when present): blocks1's trusted block once per epoch (summaries checked again on `StaleSummaries`), the newest headers, a block's header, body and receipts (16 kept, a read in flight shared), across dataset segments; the head blocks above the newest finalized one (tip headers kept by hash); the address page's claims and their checks; an account's balance from state1; ERC-20 balances and ENS lookups at state1's base block, run in the browser's EVM (docs/wasm-evm.md), its module loaded on the first one. |
+| `explorer/src/ens.mjs` | ENS names (*ENS names*): the normalized form of a name typed or linked (ENSIP-15, for ASCII names only), and whether a primary name is its own normalized form. |
 | `explorer/src/tokens.mjs` | The address page's ERC-20 balances (*Token balances*): the fixed token list per chain, the ABI of `balanceOf`, `decimals` and `symbol` (a `string` or a `bytes32`), and the state read an EVM world asks for, through `State1.code()` and `.storage()`. |
 | `explorer/src/format.mjs` | EIP-55 addresses, ETH and gwei amounts, counts, ages; role names and the address page's verdicts; which failures are a user checkpoint's own; text from outside shown as data (`shownAsData`, `plain`, `cut`). |
 | `explorer/src/keep.mjs` | "Use and keep" in the settings: starts from a checkpoint and keeps it in this browser only once the light client started from it; a refused one is not used, another failure leaves it for the session. At start, `checkKept` removes a kept checkpoint that is broken (past the bound, or a bootstrap that does not match); one whose bootstrap this node did not return stays kept, and the visit goes on from the shipped anchor as a session one (`fallback`, no state stored). Its outside world comes in as arguments, tested with fakes. |

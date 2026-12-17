@@ -3,6 +3,7 @@
 // server. Pure functions: nothing here reads the DOM or the network.
 
 import { shownAsData } from './format.mjs';
+import { normalizeName } from './ens.mjs';
 
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
 const HASH = /^0x[0-9a-fA-F]{64}$/;
@@ -38,7 +39,7 @@ export function parseAnchor(s) {
 /**
  * The route in `hash` (`location.hash`, with or without its `#`):
  * `{page, …, node, anchor, error}`. `page` is one of `home`, `block`, `tx`, `address`,
- * `settings`, `verification` and `notfound`; `error` says what was wrong with a route that names a page
+ * `name` (an ENS name, normalized: `ens.mjs`), `settings`, `verification` and `notfound`; `error` says what was wrong with a route that names a page
  * but not a valid object. `node` and `anchor` are the global parameters, as given: the
  * app shows them and asks before it uses either (*Routes*).
  */
@@ -94,6 +95,16 @@ export function parseRoute(hash) {
     }
     return { ...route, page: 'address', address: a, roles, before };
   }
+  if (page === 'name' && arg !== undefined) {
+    let raw;
+    try {
+      raw = decodeURIComponent(arg);
+    } catch {
+      return { ...route, page: 'name', error: `not a name: ${shownAsData(arg, 80)}` };
+    }
+    const n = normalizeName(raw);
+    return n.error ? { ...route, page: 'name', error: `${shownAsData(n.error, 300)}` } : { ...route, page: 'name', name: n.name };
+  }
   return { ...route, error: `unknown route: #${shownAsData(path, 80)}` };
 }
 
@@ -119,6 +130,8 @@ export function href(route) {
       const qs = p.toString();
       return `#/address/${route.address}${qs ? '?' + qs : ''}`;
     }
+    case 'name':
+      return `#/name/${encodeURIComponent(route.name)}`;
     default:
       throw new Error(`no link for page ${route.page}`);
   }
@@ -130,7 +143,7 @@ export function href(route) {
  */
 export function classifySearch(text) {
   const s = String(text ?? '').trim();
-  if (s === '') return { error: 'type a block number, a transaction hash or an address' };
+  if (s === '') return { error: 'type a block number, a transaction hash, an address or an ENS name' };
   // Leading zeros are fine in the box ("0123" is block 123); the route itself is strict.
   if (/^[0-9]+$/.test(s)) {
     const n = decimal(s.replace(/^0+(?=.)/, ''));
@@ -140,6 +153,10 @@ export function classifySearch(text) {
   if (h) return { page: 'tx', hash: h, hint: null };
   const a = address20(s);
   if (a) return { page: 'address', address: a, roles: 'tx', before: null };
-  if (/\.eth$/i.test(s)) return { error: 'ENS names are not resolved: that needs the ENS registry\'s and resolver\'s state and an EVM to run the resolver\'s code, which this explorer does not have yet' };
-  return { error: `not a block number, a transaction hash or an address: ${s}` };
+  // A name has a dot.
+  if (s.includes('.')) {
+    const n = normalizeName(s);
+    return n.error ? { error: n.error } : { page: 'name', name: n.name };
+  }
+  return { error: `not a block number, a transaction hash, an address or an ENS name: ${s}` };
 }

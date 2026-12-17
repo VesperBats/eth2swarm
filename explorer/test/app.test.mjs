@@ -56,6 +56,7 @@ test('routes', () => {
   for (const [route, prefix] of [
     ['#/tx/', 'not a transaction hash: '],
     ['#/address/', 'not an address: '],
+    ['#/name/', 'not a name: '],
     ['#/a/b/c/', 'unknown route: #'],
   ]) {
     const e = parseRoute(`${route}${'\u202e'}${'z'.repeat(500)}`).error;
@@ -74,6 +75,8 @@ test('links round-trip through the parser', () => {
     { page: 'tx', hash: H, hint: null },
     { page: 'address', address: A.toLowerCase(), roles: 'all', before: { block: 5, slot: 1 } },
     { page: 'address', address: A.toLowerCase(), roles: 'tx', before: null },
+    { page: 'name', name: 'vitalik.eth' },
+    { page: 'name', name: '_x.a-b.eth' },
   ]) {
     const back = parseRoute(href(r));
     for (const [k, v] of Object.entries(r)) assert.deepEqual(back[k], v, `${href(r)}: ${k}`);
@@ -84,11 +87,16 @@ test('the search box', () => {
   assert.deepEqual(classifySearch(' 17 '), { page: 'block', number: 17 });
   assert.equal(classifySearch(H).page, 'tx');
   assert.equal(classifySearch(A).address, A.toLowerCase());
-  const ens = classifySearch('vitalik.eth').error;
-  assert.match(ens, /ENS/);
-  assert.match(ens, /state/);
-  assert.match(ens, /EVM/);
-  assert.doesNotMatch(ens, /RPC/);
+  // ENS names: normalized (ENSIP-15 for ASCII names), anything else refused, never guessed.
+  assert.deepEqual(classifySearch(' Vitalik.ETH '), { page: 'name', name: 'vitalik.eth' });
+  assert.deepEqual(classifySearch('_dmarc.x-y.eth'), { page: 'name', name: '_dmarc.x-y.eth' });
+  assert.match(classifySearch('vitalik..eth').error, /empty label/);
+  assert.match(classifySearch('a_b.eth').error, /underscore/);
+  assert.match(classifySearch('ab--c.eth').error, /--/);
+  assert.match(classifySearch('a b.eth').error, /" " is not in an ENS name/);
+  assert.match(classifySearch('💩.eth').error, /ENSIP-15/);
+  assert.match(classifySearch('x'.repeat(300) + '.eth').error, /at most 255/);
+  assert.match(classifySearch('0x12').error, /not a block number/);
   assert.match(classifySearch('99999999999999999999').error, /too large/);
   assert.deepEqual(classifySearch('0123'), { page: 'block', number: 123 });
   assert.deepEqual(classifySearch('000'), { page: 'block', number: 0 });

@@ -1,0 +1,52 @@
+// ENS names in the explorer (docs/explorer-app.md, *ENS names*): which names the page looks
+// up, and in which form. The lookup itself runs in the browser's EVM (crates/evm/src/ens.rs,
+// Myotis's resolver walk) over state proved from state1; nothing here reads the network.
+//
+// ENS hashes a name in its ENSIP-15 normalized form, and a name hashed in another form is
+// another node: a wrong answer, not a missing one. Full ENSIP-15 (emoji, scripts, confusable
+// characters) is not in this explorer yet, so it looks up only names whose normalized form
+// it can tell for certain: labels of ASCII letters, digits, hyphens and leading underscores.
+// For those, ENSIP-15 maps A–Z to a–z and keeps the rest; every other character is refused,
+// never guessed.
+
+/** The most a name may be, in characters: longer ones are refused before any lookup. */
+export const MAX_NAME = 255;
+
+const LABEL = /^_*[a-z0-9-]*$/;
+
+/**
+ * `input` as the name ENS hashes (ENSIP-15, for the ASCII names this explorer reads):
+ * `{name}`, or `{error}` saying why it is not one this explorer can look up.
+ */
+export function normalizeName(input) {
+  const s = String(input ?? '').trim();
+  if (s === '') return { error: 'type a name such as vitalik.eth' };
+  if (s.length > MAX_NAME) return { error: `a name of at most ${MAX_NAME} characters` };
+  if (/[^\x00-\x7f]/.test(s)) {
+    return { error: 'names with characters other than a–z, 0–9, hyphens and underscores cannot be looked up here yet: this explorer does not have ENSIP-15\'s full normalization, and a name hashed in another form would resolve to another name' };
+  }
+  const name = s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const labels = name.split('.');
+  for (const l of labels) {
+    if (l === '') return { error: `an empty label: ${name}` };
+    if (!LABEL.test(l)) {
+      const bad = [...l].find((c) => !/[a-z0-9_-]/.test(c));
+      return { error: bad ? `"${bad}" is not in an ENS name (${name})` : `an underscore only at the start of a label (${name})` };
+    }
+    // ENSIP-15's label extension: "--" at the third and fourth characters is refused.
+    if (l.length >= 4 && l[2] === '-' && l[3] === '-') return { error: `a label with "--" at its third and fourth characters (${l}) is not a valid ENS name` };
+  }
+  return { name };
+}
+
+/**
+ * Whether `name`, a primary name as an address's reverse record gives it, is one this
+ * explorer shows as checked: `true` when it is its own normalized form, `false` when it is
+ * not (ENS's apps show no primary name then), `null` when it holds characters this
+ * explorer cannot normalize (not checked).
+ */
+export function isNormalized(name) {
+  if (typeof name !== 'string' || /[^\x00-\x7f]/.test(name)) return null;
+  const r = normalizeName(name);
+  return !r.error && r.name === name;
+}

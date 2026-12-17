@@ -20,6 +20,7 @@ import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectA
 import { age, count, eth, gwei, progressText, roleNames, short, size, TRACE, TX_ROLES, units, verdict, shownAsData } from './format.mjs';
 import { tokensOf, tokenAddress } from './tokens.mjs';
 import { explain as explainFor } from './explain.mjs';
+import { isNormalized } from './ens.mjs';
 
 const app = {
   config: null,
@@ -1361,6 +1362,88 @@ function tokenSection(address) {
     body);
 }
 
+// ENS (docs/explorer-app.md, *ENS names*): Myotis's resolver walk run in the browser's EVM
+// over the registry's and resolvers' state proved from state1, at the base's block, as the
+// token balances are. A call reads more than one contract: a part of the base cannot run one.
+const wholeStateInRelease = () => (app.config.state1Sources ?? []).some((b) => b.nibble === null);
+
+// What a lookup's failure says, for the name page and the address page alike.
+function ensFailure(e) {
+  if (e.name === 'Missing') return h('p', { class: 'muted' }, 'The ENS contracts\' state is not readable from this node yet.');
+  if (e.name === 'NoEvm') return h('p', { class: 'muted' }, 'This build of the explorer does not include the EVM that runs ENS\'s contracts.');
+  return h('p', { class: 'warn' }, `The name could not be looked up: ${e.message}`);
+}
+
+// What a lookup's answer says when there is none to show: no state, no whole base.
+function ensNoAnswer(r) {
+  if (!r) return h('p', { class: 'muted' }, 'This release reads no contract state.');
+  if (r.noWholeBase) return h('p', { class: 'muted' }, 'ENS names need the whole state with contract storage and code, which this node does not hold (on mainnet Swarm a sixteenth of the accounts is published; a node such as Wasp holds the whole base).');
+  return null;
+}
+
+// An off-chain answer (EIP-3668): which gateways would answer, by host only, none contacted.
+function offchainText(r, what) {
+  const hosts = [...new Set((r.lookup?.urls ?? []).map((u) => {
+    try {
+      return new URL(u.replaceAll('{sender}', 'x').replaceAll('{data}', 'x')).host;
+    } catch {
+      return null;
+    }
+  }).filter(Boolean))];
+  return [
+    `${what} is answered off-chain, through a CCIP-Read gateway (EIP-3668)`,
+    hosts.length ? [' at ', ...hosts.flatMap((x, i) => [i ? ', ' : '', h('code', {}, shownAsData(x, 80))])] : '',
+    '. This explorer contacts nothing but Swarm, so it is not shown and not verified.',
+  ];
+}
+
+// The primary name of an address, on request: a reverse lookup with its forward check.
+function ensSection(address) {
+  const body = h('div', {});
+  const button = h('button', { type: 'button' }, 'Look up its ENS name');
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    clear(body);
+    body.append(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Running ENS\'s reverse lookup and its forward check in the browser, over state proved from state1…'));
+    let r;
+    try {
+      r = await askx('ensName', { address });
+    } catch (e) {
+      clear(body);
+      body.append(ensFailure(e));
+      button.disabled = false;
+      return;
+    }
+    clear(body);
+    const none = ensNoAnswer(r);
+    if (none) {
+      button.disabled = false;
+      return void body.append(none);
+    }
+    button.remove();
+    const at = ['as of block ', blockLink(r.block), ', the state1 base'];
+    if (r.status === 'offchain') {
+      return void body.append(h('p', {}, ...offchainText(r, r.claim ? ['The reverse record names ', h('code', {}, shownAsData(r.claim, 100)), ', whose address'] : 'Its reverse record'), ' (', ...at, ')'));
+    }
+    if (r.name === null) {
+      return void body.append(h('p', {}, 'No primary name ', ...at, ', verified: no reverse record, or one whose name does not resolve back to this address.'));
+    }
+    const ok = isNormalized(r.name);
+    if (ok === false) {
+      return void body.append(h('p', { class: 'warn' }, 'Its reverse record names ', h('code', {}, shownAsData(r.name, 100)), ', which is not a normalized ENS name (ENSIP-15): not shown as its name, as ENS\'s own apps do (', ...at, ').'));
+    }
+    body.append(h('p', {},
+      'Primary name: ', ok ? h('a', { href: href({ page: 'name', name: r.name }) }, h('strong', {}, r.name)) : h('strong', {}, shownAsData(r.name, 100)),
+      ', ', ...at, ', verified: its reverse record names it, and the name\'s address record is this address.'),
+    ok ? null : h('p', { class: 'warn' }, 'The name has characters this explorer cannot normalize (ENSIP-15), so it cannot tell whether it may look like another name.'));
+  });
+  if (!wholeStateInRelease()) {
+    return h('section', { class: 'ens' }, h('h2', {}, 'ENS name'),
+      h('p', { class: 'muted' }, 'ENS names need the whole state with contract storage and code, which this release does not publish yet.'));
+  }
+  return h('section', { class: 'ens' }, h('h2', {}, 'ENS name'), h('p', {}, button), body);
+}
+
 // ---- Pages ----
 
 /** Asks the worker (`ask`: a refusing Freedom node is left once); refusals explained for the page. */
@@ -1718,7 +1801,7 @@ const pages = {
 
   async address(r, seq) {
     const out = [h('h1', {}, 'Address'), h('p', {}, copyable(r.address))];
-    if (app.config.owners.state1) out.push(balanceLine(r.address), tokenSection(r.address));
+    if (app.config.owners.state1) out.push(balanceLine(r.address), ensSection(r.address), tokenSection(r.address));
     let a;
     try {
       a = await askx('addressEntries', { address: r.address, before: r.before, limit: 25 });
@@ -1859,6 +1942,30 @@ const pages = {
       h('p', { class: 'muted' }, 'The full text, with the designs that would close these gaps, is docs/verification-gaps.md in the eth2swarm repository.'),
     ];
   },
+  async name(r) {
+    const out = [h('h1', {}, 'ENS name'), h('p', {}, copyable(r.name, h('code', {}, r.name), r.name))];
+    if (!app.config.owners.state1 || !wholeStateInRelease()) {
+      return [...out, h('p', { class: 'muted' }, 'ENS names need the whole state with contract storage and code, which this release does not publish yet.')];
+    }
+    let a;
+    try {
+      a = await askx('ensAddress', { name: r.name });
+    } catch (e) {
+      return [...out, ensFailure(e)];
+    }
+    const none = ensNoAnswer(a);
+    if (none) return [...out, none];
+    const at = ['As of block ', blockLink(a.block), ', the state1 base'];
+    if (a.status === 'invalid') return [...out, h('p', { class: 'warn' }, `ENS cannot look up this name: ${shownAsData(a.reason, 200)}.`)];
+    if (a.status === 'offchain') return [...out, h('p', {}, ...offchainText(a, 'This name\'s address'), ' (as of block ', blockLink(a.block), ', the state1 base)')];
+    if (a.address === null) {
+      return [...out, h('p', {}, ...at, ', verified: no address record for this name (no resolver, or no address set). Not the current record.')];
+    }
+    out.push(fields([['Address', addrLink(a.address)]]),
+      h('p', {}, ...at, ', verified: the registry and the name\'s resolver, run in your browser over storage proved against that block\'s state root, give this address. Not the current record.'));
+    return out;
+  },
+
   notfound(r) {
     return [h('h1', {}, 'Not found'), h('p', {}, r.error ?? 'No such page.'), h('p', {}, h('a', { href: '#/' }, 'Newest blocks'))];
   },
@@ -1894,6 +2001,7 @@ const PLAN = {
     ? "its block and position from the link (tx1's index if they do not hold it); the block and its receipt are checked against the light client"
     : "tx1's index names its block; the block and its receipt are checked against the light client"],
   address: () => ['Appearances', "addr1's index, read at once; each row is then checked against its block"],
+  name: () => ['ENS name', "the registry's and the name's resolver's code run in your browser, over their storage proved from state1 at its base block"],
 };
 
 // The light client's step: where the sync running started, once the worker says. A sync

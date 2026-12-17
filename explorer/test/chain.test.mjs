@@ -905,6 +905,48 @@ test('token balances: one EVM world at the base\'s block, its module loaded once
   assert.equal(await new Chain({ e2s, src: {}, config: { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] }, trust: trust(), readers: bare }).tokenBalances(addr(7), []), null);
 });
 
+test('ENS lookups: in the base\'s EVM world, the address in EIP-55 form, budgeted reads', async () => {
+  const log = [];
+  const r = readers({ log });
+  r.State1 = class {
+    close() {}
+    async base() { return { block: 90, blockHash: hash(90), cut: 'flat' }; }
+  };
+  const worlds = [];
+  const budgets = [];
+  const module = {
+    world(header) {
+      const w = {
+        header,
+        async ensAddress(name, read) {
+          budgets.push(read);
+          return name === 'vitalik.eth' ? { status: 'done', address: '0xd8da6bf26964af9d7eed9e03e53415d37aa96045' } : { status: 'done', address: null };
+        },
+        async ensName(address) {
+          return { status: 'done', name: address === addr(7) ? 'seven.eth' : null };
+        },
+        close() {},
+      };
+      worlds.push(w);
+      return w;
+    },
+  };
+  r.loadEvm = async () => module;
+  const whole = { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] };
+  const c = new Chain({ e2s, src: {}, config: whole, trust: trust(), readers: r });
+  assert.deepEqual(await c.ens({ name: 'vitalik.eth' }), { block: 90, blockHash: hash(90), owner: addr(0x51), status: 'done', address: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045' });
+  assert.deepEqual(await c.ens({ name: 'nobody.eth' }), { block: 90, blockHash: hash(90), owner: addr(0x51), status: 'done', address: null });
+  assert.deepEqual(await c.ens({ address: addr(7) }), { block: 90, blockHash: hash(90), owner: addr(0x51), status: 'done', name: 'seven.eth' });
+  assert.equal(worlds.length, 1, 'one world for the base, shared with the token balances');
+  assert.equal(typeof budgets[0], 'function', 'reads go through a budgeted state reader');
+  await assert.rejects(c.ens({}), TypeError);
+  // Only a part of the base: no lookup can run.
+  const part = new Chain({ e2s, src: {}, config: { ...whole, state1Sources: [{ owner: addr(0x51), nibble: 0 }] }, trust: trust(), readers: r });
+  assert.deepEqual(await part.ens({ name: 'vitalik.eth' }), { noWholeBase: true });
+  // No state1 in the release: none.
+  assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).ens({ name: 'vitalik.eth' }), null);
+});
+
 test('balance: at the newest block with a stored version, finalized or from the head; else at the base', async () => {
   const log = [];
   const r = readers({ log });

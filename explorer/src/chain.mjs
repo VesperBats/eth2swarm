@@ -11,6 +11,12 @@ import { balances, stateReader } from './tokens.mjs';
 
 /** The token-balance reads one EVM world serves before a new one is made. */
 const WORLD_READS = 50;
+/**
+ * The most accounts, slots and code one ENS lookup may read, over all its rounds: a reverse
+ * lookup with its forward check read 18 accounts, 56 slots and 15 contracts' code for the
+ * names of crates/evm/tests/ens-mainnet.json together.
+ */
+const ENS_READ_BUDGET = 256;
 
 /** How many verified blocks (header, body, receipts) the worker keeps for the pages. */
 export const BLOCK_CACHE = 16;
@@ -1003,20 +1009,47 @@ export class Chain {
    * call; one world per base, kept while the base is, so a second token reuses what the
    * first read (a proxy's implementation, the caller, the coinbase).
    */
-  async tokenBalances(holder, tokens, retried = 0) {
+  async tokenBalances(holder, tokens) {
+    return this.#onWholeBase((state, bases) => this.#inWorld(state, bases, async (world, read, stop) => ({ tokens: await balances(world, read, holder, tokens, stop) })));
+  }
+
+  /**
+   * An ENS lookup at state1's base block (docs/explorer-app.md, *ENS names*), run in the
+   * browser's EVM as the token balances are (`tokenBalances`): `{name}`, a normalized
+   * name (ens.mjs), for its address record, or `{address}` for its primary name, with the
+   * forward check. `{block, blockHash, owner, status, …}`, `status` and the rest as
+   * evm.mjs's `World.ensAddress` and `World.ensName` give them; `{noWholeBase: true}` and
+   * null as `tokenBalances`. Every account, slot and code the lookup reads is proved
+   * against the base block's state root.
+   */
+  async ens(lookup) {
+    if (typeof lookup?.name !== 'string' && typeof lookup?.address !== 'string') throw new TypeError('an ENS lookup is {name} or {address}');
+    return this.#onWholeBase((state, bases) => this.#inWorld(state, bases, async (world, read, stop) => {
+      const budget = { left: ENS_READ_BUDGET, limit: ENS_READ_BUDGET, what: 'an ENS lookup' };
+      const r = lookup.name !== undefined ? await world.ensAddress(lookup.name, read.withBudget(budget)) : await world.ensName(lookup.address, read.withBudget(budget));
+      if (stop()) throw Object.assign(new Error('the read was stopped: its chain or reader changed'), { name: 'Stopped' });
+      // An address in the form the page shows (EIP-55), as every other address it gets.
+      return r.address ? { ...r, address: this.#addr(r.address) } : r;
+    }));
+  }
+
+  // `run(state, bases)` on the first whole base this node has (`wholeBase`: a part cannot
+  // run a call), with the base's owner added to what it gives: `{noWholeBase: true}` when
+  // the node has none of the release's whole bases, or null when the release names no
+  // state1 or this build reads none; a build without the EVM throws `NoEvm`. A chain
+  // replaced hands the read on (`Replaced`), and a reader swapped meanwhile (a new source)
+  // reads once more with the new one, a few times.
+  async #onWholeBase(run, retried = 0) {
     const bases = this.state1;
     if (!bases.length || !this.readers.loadEvm) return null;
-    // As `balance`: a replaced chain hands the read on, a reader swapped meanwhile (a new
-    // source) reads once more with the new one.
     const replaced = () => Object.assign(new Error('the light client was replaced'), { name: 'Replaced' });
-    // A few times: a source changed again during the read is read once more.
     const swapped = () => retried < 3 && bases !== this.state1;
     let r;
     try {
       const whole = await this.wholeBase();
       if (this.disposed) throw replaced();
       if (bases !== this.state1) {
-        if (swapped()) return this.tokenBalances(holder, tokens, retried + 1);
+        if (swapped()) return this.#onWholeBase(run, retried + 1);
         throw Object.assign(new Error('the node changed during the read: try again'), { name: 'Swapped' });
       }
       if (!whole) {
@@ -1025,18 +1058,22 @@ export class Chain {
         if (unsure) throw Object.assign(new Error(`the node did not answer whether it has state1 base ${unsure.owner}: try again shortly`), { name: 'NodeError' });
         return { noWholeBase: true };
       }
-      r = { ...(await this.#tokenBalances(whole.reader, bases, holder, tokens)), owner: whole.owner };
+      r = { ...(await run(whole.reader, bases)), owner: whole.owner };
     } catch (e) {
       if (this.disposed) throw replaced();
-      if (swapped()) return this.tokenBalances(holder, tokens, retried + 1);
+      if (swapped()) return this.#onWholeBase(run, retried + 1);
       throw e;
     }
     if (this.disposed) throw replaced();
-    if (swapped()) return this.tokenBalances(holder, tokens, retried + 1);
+    if (swapped()) return this.#onWholeBase(run, retried + 1);
     return r;
   }
 
-  async #tokenBalances(state, bases, holder, tokens) {
+  // `use(world, read, stop)` in the EVM world at base `state`'s block: `{block, blockHash,
+  // …what use gives}`. The EVM module loads on the first call; one world per base, kept
+  // while the base is, so a second read reuses what the first read (a proxy's
+  // implementation, the registry, the caller, the coinbase).
+  async #inWorld(state, bases, use) {
     const base = await state.base();
     const header = await this.#header(base.block);
     // The worker keeps the module (one for every chain), and loads it again if it trapped.
@@ -1053,10 +1090,10 @@ export class Chain {
     // A world is closed only once no read runs in it.
     w.uses++;
     w.reads++;
-    // A chain replaced or a reader swapped meanwhile stops the list at its next token or call.
+    // A chain replaced or a reader swapped meanwhile stops the read at its next step.
     const stop = () => this.disposed || bases !== this.state1;
     try {
-      return { block: base.block, blockHash: base.blockHash, tokens: await balances(w.world, stateReader(state, header), holder, tokens, stop) };
+      return { block: base.block, blockHash: base.blockHash, ...(await use(w.world, stateReader(state, header), stop)) };
     } finally {
       w.uses--;
       if (w.retired && w.uses === 0 && !w.evm.e2s?.trapped) w.world.close();

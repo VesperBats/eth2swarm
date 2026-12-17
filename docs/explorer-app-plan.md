@@ -273,9 +273,8 @@ exist, and its read is a timeout on a real node: the page says so without readin
 
 Input in the search box: a decimal number is a block; `0x` and 64 hex digits a transaction
 hash (a block hash is not supported, *Gaps*); `0x` and 40 hex digits an address, shown in
-its EIP-55 form. ENS names are not resolved: that needs the ENS registry's and resolver's
-state and an EVM to run the resolver's code, which the app does not have yet (planned in
-issue 108).
+its EIP-55 form; text with a dot an ENS name, looked up at state1's base block in the
+browser's EVM (`#/name/<name>`; explorer-app.md, *ENS names*).
 
 ### Links the pages make
 
