@@ -488,35 +488,24 @@ pub async fn write(
     } = target
     {
         refuse_foreign(&summary.foreign, adopt_present)?;
-        // Records found there go into the ledger too, so that a later run from a changed
-        // stage is refused even when the node cannot reach them.
-        for p in publications {
-            if !missing.iter().any(|m| m.key == p.key) && stage.written(&p.label)?.is_none() {
-                Stage::write(&stage.written_path(&p.label), &p.payload)?;
-            }
-        }
         // Looked for again, with the node's full retries, a few at a time, all before the
         // first write: a record the quick lookup missed (Bee answers one it cannot reach as
         // missing) is neither written twice nor found to differ after others were written.
         // One run holds the stage ([`Stage::lock`]); a record another writer has in the
-        // range is refused above and here (`refuse_foreign`).
+        // range is refused above and here (`refuse_foreign`), as far as the node reaches it.
         let again: Vec<Presence> = futures::stream::iter(missing.iter().copied())
             .map(|p| presence(bee, owner, p))
             .buffered(LOOKUPS)
             .try_collect()
             .await?;
-        let late: Vec<String> = missing
-            .iter()
-            .zip(&again)
-            .filter(|(p, f)| **f == Presence::Same && !summary.foreign.contains(&p.label))
-            .map(|(p, _)| p.label.clone())
-            .collect();
-        refuse_foreign(&late, adopt_present)?;
+        let mut late = Vec::new();
         for (p, found) in missing.iter().zip(&again) {
-            if *found == Presence::Same {
-                Stage::write(&stage.written_path(&p.label), &p.payload)?;
+            if *found == Presence::Same && stage.written(&p.label)?.is_none() {
+                late.push(p.label.clone());
             }
         }
+        refuse_foreign(&late, adopt_present)?;
+        summary.foreign.extend(late);
         if let Some((p, _)) = missing
             .iter()
             .zip(&again)
@@ -527,6 +516,18 @@ pub async fn write(
                  nothing was written",
                 p.label
             );
+        }
+        // Records found there go into the ledger too, so that a later run from a changed
+        // stage is refused even when the node cannot reach them.
+        for p in publications {
+            let late_same = missing
+                .iter()
+                .zip(&again)
+                .any(|(m, f)| m.key == p.key && *f == Presence::Same);
+            let found = !missing.iter().any(|m| m.key == p.key) || late_same;
+            if found && stage.written(&p.label)?.is_none() {
+                Stage::write(&stage.written_path(&p.label), &p.payload)?;
+            }
         }
         for (p, found) in missing.into_iter().zip(again) {
             if found == Presence::Same {

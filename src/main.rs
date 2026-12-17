@@ -931,8 +931,8 @@ enum Command {
         /// (`--lc1-anchor`), never a later block, whose records from its period on are the
         /// publisher's. The chain must reach its committee, and nothing from its period on is
         /// written. A record in the range that is there but was not written from --stage
-        /// refuses an --upload (see --adopt-present).
-
+        /// refuses an --upload (see --adopt-present). Checked only as far as the Bee node
+        /// reaches the publisher's records.
         #[arg(long, value_parser = parse_lc1_anchor)]
         trust: (u64, B256),
         /// First period written (default: the anchor's).
@@ -2207,7 +2207,15 @@ async fn main() -> Result<()> {
                 if s.foreign.is_empty() {
                     String::new()
                 } else {
-                    format!(": {}, an --upload refuses them", s.foreign.join(", "))
+                    format!(
+                        ": {}, {}",
+                        s.foreign.join(", "),
+                        if upload {
+                            "adopted (--adopt-present)"
+                        } else {
+                            "an --upload refuses them"
+                        }
+                    )
                 },
                 s.records - s.present,
                 s.chunks_to_write,
