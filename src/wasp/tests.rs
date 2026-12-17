@@ -358,6 +358,19 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
     let info = bee.batch(&id).await.unwrap().unwrap();
     assert_eq!((info.depth, info.utilization), (18, 2));
     assert_eq!(app.batches.get(&id).unwrap()["amount"], amount);
+    // Written to state.json by the dilution itself, before anything else writes it.
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+    let rec = saved["batches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == id.to_string())
+        .unwrap();
+    assert_eq!(rec["depth"], 18);
+    assert_eq!(rec["amount"], amount);
+    let value: u128 = rec["value"].as_str().unwrap().parse().unwrap();
+    assert!(value < 4_200_000_000 * 2, "{value}");
     assert!(
         (before.ttl / 2 - 2..=before.ttl / 2 + 1).contains(&info.ttl),
         "{} -> {}",
@@ -368,15 +381,31 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
     assert_eq!(bee.batch(&id).await.unwrap().unwrap().utilization, 3);
     // Refused: not deeper, a TTL under the minimum validity (depth 22 leaves a 32nd), an
     // unknown batch, a malformed depth. None of them changes the batch.
-    for (path, want) in [
-        (format!("stamps/dilute/{id:x}/18"), 400),
-        (format!("stamps/dilute/{id:x}/17"), 400),
-        (format!("stamps/dilute/{id:x}/22"), 400),
-        (format!("stamps/dilute/{:x}/20", B256::repeat_byte(7)), 404),
-        (format!("stamps/dilute/{id:x}/x"), 400),
+    for (path, want, message) in [
+        (format!("stamps/dilute/{id:x}/18"), 400, "invalid depth"),
+        (format!("stamps/dilute/{id:x}/17"), 400, "invalid depth"),
+        (
+            format!("stamps/dilute/{id:x}/22"),
+            400,
+            "insufficient amount for 24h minimum validity",
+        ),
+        (
+            format!("stamps/dilute/{:x}/20", B256::repeat_byte(7)),
+            404,
+            "issuer does not exist",
+        ),
+        (
+            format!("stamps/dilute/{id:x}/x"),
+            400,
+            "invalid path params",
+        ),
     ] {
         let (code, v) = raw(&bee, reqwest::Method::PATCH, &path, &[], vec![]).await;
-        assert_eq!(code, want, "{path}: {v}");
+        assert_eq!(
+            (code, v["message"].as_str()),
+            (want, Some(message)),
+            "{path}: {v}"
+        );
     }
     assert_eq!(bee.batch(&id).await.unwrap().unwrap().depth, 18);
     // A mutable batch is not diluted.
@@ -398,9 +427,13 @@ async fn bought_batches_fill_up_and_survive_a_restart() {
         vec![],
     )
     .await;
-    assert_eq!(code, 400, "{v}");
-    // The new depth is written at once: it survives a restart without a clean save, which
-    // counts the stamps again from the store (where the two set by hand are not).
+    assert_eq!(
+        (code, v["message"].as_str()),
+        (400, Some("wasp: only an immutable batch is diluted")),
+        "{v}"
+    );
+    // The new depth survives a restart without a clean save, which counts the stamps again
+    // from the store (where the two set by hand are not).
     drop(app);
     let (bee, _app) = start(Options {
         no_initial_batch: true,

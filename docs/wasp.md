@@ -172,7 +172,10 @@ A new store starts with one immutable batch (`--initial-batch-depth 30`, ten yea
   (Wasp's purchase answer; Bee's chain would refuse it); an unknown or expired batch
   `404 issuer does not exist`; a mutable batch `400` (the project refuses mutable batches).
   Like a purchase it is free and written to `state.json` at once; unlike one, `--error-rate`
-  may fail it (nothing changes then, and a retry is safe). The full state1 base needed it on 2026-12-17: its storage outgrew the
+  may fail it (nothing changes then, and a retry is safe). Wasp applies the new depth at once;
+  Bee shows it in `/stamps` only once its chain listener has seen the `BatchDepthIncrease`
+  event, some blocks after the `202`, so a client should not count on the new capacity
+  straight away. The full state1 base needed it on 2026-12-17: its storage outgrew the
   account base's depth-26 batch, which its upload must share.
 - `/wallet` reports chain 1337 by default, bee-factory's (owner's decision, 2026-12-10), so the
   tools' test for bee-factory (`GET /wallet` `chainID` 1337) passes and `--batch` may default as
