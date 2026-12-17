@@ -604,3 +604,26 @@ fn the_node_fixture_is_current() {
         "{path} is stale: E2S_REGENERATE=1 cargo test -p ethswarm-evm"
     );
 }
+
+#[test]
+fn the_context_reads_the_slot_number_the_page_sends() {
+    let base = serde_json::json!({
+        "stateRoot": format!("0x{}", ROOT.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+        "number": "0x16e3600",
+        "parentHash": format!("0x{}", "11".repeat(32)),
+        "timestamp": "0x69559a00",
+        "baseFee": "0x3b9aca00",
+        "coinbase": format!("0x{}", "22".repeat(20)),
+        "prevRandao": format!("0x{}", "33".repeat(32)),
+        "gasLimit": "0x3938700",
+        "chainId": 1,
+    });
+    assert_eq!(context(&base).unwrap().slot_number, None);
+    let mut null = base.clone();
+    null["slotNumber"] = serde_json::Value::Null;
+    assert_eq!(context(&null).unwrap().slot_number, None);
+    // evm.mjs sends it as 0x hex (`evm.test.mjs`: 13,000,000 as "0xc65d40").
+    let mut with = base.clone();
+    with["slotNumber"] = "0xc65d40".into();
+    assert_eq!(context(&with).unwrap().slot_number, Some(13_000_000));
+}
