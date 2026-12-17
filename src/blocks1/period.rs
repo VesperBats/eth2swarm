@@ -17,7 +17,7 @@ use reqwest::{StatusCode, Url};
 
 use super::beacon::{BeaconEras, Entry, Fork, SLOTS_PER_PERIOD, VectorTree};
 use super::ssz::{HashedBlock, hash_signed_block, state_summaries};
-use crate::swarm::bee::{ReadError, read_capped};
+use crate::swarm::bee::{ReadError, read_capped, shown_url};
 
 /// The most bytes read for one block: above the 10 MiB a block may have on the wire. The node
 /// is untrusted, so no body is read whole.
@@ -53,7 +53,8 @@ impl BeaconBlocks {
         // `join` keeps no query: a key passed in one would be lost on every request.
         ensure!(
             base.query().is_none(),
-            "a beacon node URL with a query ({base}): pass the key another way"
+            "a beacon node URL with a query ({}?…): pass the key another way",
+            shown_url(&base)
         );
         // `join` replaces the last path segment of a base without a trailing slash.
         if !base.path().ends_with('/') {
@@ -70,16 +71,20 @@ impl BeaconBlocks {
 
     async fn fetch(&self, slot: u64) -> Result<Option<HashedBlock>> {
         let url = self.base.join(&format!("eth/v2/beacon/blocks/{slot}"))?;
+        // reqwest's errors carry the URL, a key in it included: they go without it.
         let resp = self
             .http
             .get(url)
             .header("Accept", "application/octet-stream")
             .send()
-            .await?;
+            .await
+            .map_err(reqwest::Error::without_url)?;
         if resp.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let resp = resp.error_for_status()?;
+        let resp = resp
+            .error_for_status()
+            .map_err(reqwest::Error::without_url)?;
         // Refused before reading when announced; `read_capped` holds a body that is not.
         if let Some(n) = resp.content_length() {
             ensure!(
@@ -108,7 +113,9 @@ impl BeaconBlocks {
             "the node says slot {slot} is {version:?}, this build has it in {}",
             fork.name()
         );
-        let ssz = read_capped(resp, BLOCK_MAX).await?;
+        let ssz = read_capped(resp, BLOCK_MAX)
+            .await
+            .map_err(ReadError::without_url)?;
         let h = hash_signed_block(fork, &ssz)?;
         ensure!(
             h.slot == slot,
@@ -152,9 +159,12 @@ impl BeaconBlocks {
                 .http
                 .get(self.base.join(path)?)
                 .send()
-                .await?
-                .error_for_status()?;
-            let body = read_capped(resp, SMALL_MAX).await?;
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(reqwest::Error::without_url)?;
+            let body = read_capped(resp, SMALL_MAX)
+                .await
+                .map_err(ReadError::without_url)?;
             serde_json::from_slice::<serde_json::Value>(&body).context("not JSON")
         };
         read.await.with_context(|| format!("GET {path}"))
@@ -180,7 +190,8 @@ impl BeaconBlocks {
             // A few hundred MB: more than a block's minute.
             .timeout(std::time::Duration::from_secs(900))
             .send()
-            .await?;
+            .await
+            .map_err(reqwest::Error::without_url)?;
         let status = resp.status();
         if status.is_client_error()
             && ![
@@ -193,7 +204,9 @@ impl BeaconBlocks {
         {
             return Err(Unreadable(format!("the node answered {status}")).into());
         }
-        let resp = resp.error_for_status()?;
+        let resp = resp
+            .error_for_status()
+            .map_err(reqwest::Error::without_url)?;
         if let Some(n) = resp.content_length()
             && n > STATE_MAX as u64
         {
@@ -236,7 +249,7 @@ impl BeaconBlocks {
         };
         let ssz = read_capped(resp, STATE_MAX).await.map_err(|e| match e {
             ReadError::TooLarge(max) => Unreadable(format!("a state above {max} bytes")).into(),
-            e => anyhow::Error::new(e),
+            e => anyhow::Error::new(e.without_url()),
         })?;
         let fork = match named {
             Some(fork) => fork,

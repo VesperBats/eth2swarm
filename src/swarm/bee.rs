@@ -691,6 +691,28 @@ impl std::fmt::Display for ReadError {
     }
 }
 
+impl ReadError {
+    /// The same error without the URL a transport error carries (issue 177: a beacon or RPC
+    /// URL often holds a key).
+    pub(crate) fn without_url(self) -> Self {
+        match self {
+            ReadError::Transport(e) => ReadError::Transport(e.without_url()),
+            e => e,
+        }
+    }
+}
+
+/// A URL as error text shows it: without userinfo, query and fragment, where a hosted node's
+/// key usually sits (issue 177). A key in a path segment is not recognised and stays.
+pub(crate) fn shown_url(url: &reqwest::Url) -> String {
+    let mut u = url.clone();
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
+    u.set_query(None);
+    u.set_fragment(None);
+    u.to_string()
+}
+
 impl std::error::Error for ReadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -740,6 +762,12 @@ async fn error_from(resp: reqwest::Response) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shown_urls_lose_userinfo_query_and_fragment() {
+        let u = reqwest::Url::parse("https://k:pw@node.example:5052/api/?key=x#f").unwrap();
+        assert_eq!(shown_url(&u), "https://node.example:5052/api/");
+    }
     use std::io::{Read, Write};
     use std::net::TcpListener;
 

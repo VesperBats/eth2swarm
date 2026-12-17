@@ -13,7 +13,7 @@ use reqwest::header::{ACCEPT, HeaderValue};
 pub use ethswarm_verify::chain::ChainSpec;
 pub use ethswarm_verify::lc1::split_updates;
 
-use crate::swarm::bee::{error_body, read_capped};
+use crate::swarm::bee::{ReadError, error_body, read_capped, shown_url};
 use serde_json::Value;
 
 const SSZ: &str = "application/octet-stream";
@@ -89,6 +89,8 @@ fn content_type(resp: &reqwest::Response) -> String {
 pub struct BeaconApi {
     http: reqwest::Client,
     base: String,
+    /// `base` as error text shows it ([`shown_url`]).
+    shown: String,
 }
 
 impl BeaconApi {
@@ -97,27 +99,34 @@ impl BeaconApi {
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(120))
             .build()?;
-        Ok(BeaconApi {
-            http,
-            base: base.trim_end_matches('/').to_string(),
-        })
+        let base = base.trim_end_matches('/').to_string();
+        let shown = match reqwest::Url::parse(&base) {
+            Ok(u) => shown_url(&u).trim_end_matches('/').to_string(),
+            Err(_) => "(the beacon node)".to_string(),
+        };
+        Ok(BeaconApi { http, base, shown })
     }
 
     async fn get(&self, path: &str, accept: &'static str) -> Result<reqwest::Response> {
         let url = format!("{}{path}", self.base);
+        // The URL as given may hold a key: errors show it without userinfo and query.
+        let shown = format!("{}{path}", self.shown);
         let resp = self
             .http
             .get(&url)
             .header(ACCEPT, HeaderValue::from_static(accept))
             .send()
             .await
-            .with_context(|| format!("GET {url}"))?;
+            .map_err(reqwest::Error::without_url)
+            .with_context(|| format!("GET {shown}"))?;
         let status = resp.status();
         if !status.is_success() {
             // The status stays typed below the message, so that a caller can tell an answer
             // that may change from one that will not ([`HttpStatus::transient`]).
             let body = error_body(resp).await;
-            return Err(anyhow::Error::new(HttpStatus(status, body)).context(format!("GET {url}")));
+            return Err(
+                anyhow::Error::new(HttpStatus(status, body)).context(format!("GET {shown}"))
+            );
         }
         Ok(resp)
     }
@@ -131,6 +140,7 @@ impl BeaconApi {
         );
         read_capped(resp, max)
             .await
+            .map_err(ReadError::without_url)
             .with_context(|| format!("GET {path}"))
     }
 
@@ -138,6 +148,7 @@ impl BeaconApi {
         let resp = self.get(path, "application/json").await?;
         let body = read_capped(resp, JSON_MAX)
             .await
+            .map_err(ReadError::without_url)
             .with_context(|| format!("GET {path}"))?;
         let mut v: Value = serde_json::from_slice(&body).with_context(|| format!("GET {path}"))?;
         Ok(v.get_mut("data").context("no data in the response")?.take())
@@ -163,6 +174,7 @@ impl BeaconApi {
         let cap = (OBJECT_MAX + 12) * (count as usize + 1) * if json { 3 } else { 1 };
         let body = read_capped(resp, cap)
             .await
+            .map_err(ReadError::without_url)
             .with_context(|| format!("GET {path}"))?;
         if json {
             // Caplin answers this route in JSON only (docs/lc1-postage.md, *Sources*).
@@ -275,6 +287,25 @@ fn asked_for(served: usize, count: u64) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn errors_show_the_url_without_its_key() {
+        // A port nothing listens on: the request fails before any answer.
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let api = BeaconApi::new(&format!(
+            "http://user:secret-pw@127.0.0.1:{port}/v1/?apikey=secret-key"
+        ))
+        .unwrap();
+        let err = format!("{:#}", api.finalized_root().await.unwrap_err());
+        assert!(!err.contains("secret"), "{err}");
+        assert!(
+            err.contains(&format!("GET http://127.0.0.1:{port}/v1/")),
+            "{err}"
+        );
+    }
 
     /// A beacon node answering the updates route with `body` as `content_type`.
     async fn answering(content_type: &'static str, body: Vec<u8>) -> BeaconApi {
