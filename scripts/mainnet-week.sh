@@ -156,23 +156,31 @@ do_export() {
   [ -e "$DIR/state/follow.json" ] || first=(--from "$FROM" --lc1-anchor "$ANCHOR")
   if [ ${#first[@]} -gt 0 ]; then log "export ${DATASETS[*]} from $FROM to ${TO:-live} into $DIR/export"
   else log "export ${DATASETS[*]}: resuming from $DIR/state to ${TO:-live}"; fi
-  # Outlive the stop's SIGTERM: bash runs this trap only once the pipeline has ended, and
-  # systemd sends no second SIGTERM (its final-sigterm) while its main process lives. A
-  # caught signal is reset in the children, so the follower takes its own. Everything the
-  # command line needs is read first, and a stop before the follower starts starts none.
-  local k sets stopped=0
+  # Outlive the stop's SIGTERM: bash, the unit's main process, waits for the follower, and
+  # systemd sends no second SIGTERM (its final-sigterm, which the follower would take as
+  # "stop at once") while it lives. The follower gets the unit's SIGTERM itself; one that
+  # came before it was started is passed on once it is (a caught signal is reset in the
+  # children, so the follower takes its own). tee ignores SIGTERM and SIGINT, so the clean
+  # stop is still logged (an ignored signal stays ignored across exec).
+  local k sets stopped=0 pid='' rc=0
   k=$(key); sets=$(IFS=,; echo "${DATASETS[*]}")
-  trap 'stopped=1' TERM
-  [ "$stopped" = 0 ] || { log "export stopped before it started"; return; }
+  trap 'stopped=1' TERM INT
   ETH2SWARM_KEY=$k "$ETHSWARM" --rpc "$RPC" follow \
     --state "$DIR/state" --out "$DIR/export" --traces \
     --datasets "$sets" "${first[@]}" "${to[@]}" "${end[@]}" \
-    --beacon "http://127.0.0.1:$PROXY_PORT" --concurrency 8 2>&1 |
-    # systemd's stop sends SIGTERM to every process of the unit, and Ctrl-C SIGINT to the
-    # terminal's group: tee ignores both, so the follower's clean stop is still logged (an
-    # ignored signal stays ignored across exec).
-    (trap '' TERM INT; exec tee -a "$DIR/export.log")
-  if [ "$stopped" = 1 ]; then log "export stopped (SIGTERM)"; else log "export finished"; fi
+    --beacon "http://127.0.0.1:$PROXY_PORT" --concurrency 8 \
+    > >(trap '' TERM INT; exec tee -a "$DIR/export.log") 2>&1 &
+  pid=$!
+  [ "$stopped" = 0 ] || kill -TERM "$pid" 2>/dev/null || true
+  # `wait` returns early when a trapped signal comes: wait again while the follower runs.
+  while :; do
+    wait "$pid" && rc=0 || rc=$?
+    kill -0 "$pid" 2>/dev/null || break
+  done
+  trap - TERM INT
+  if [ "$rc" != 0 ]; then log "export ended with status $rc"; exit "$rc"
+  elif [ "$stopped" = 1 ]; then log "export ended after a stop signal"
+  else log "export finished"; fi
 }
 
 do_plan() {
