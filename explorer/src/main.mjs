@@ -284,6 +284,8 @@ async function useNode() {
   const { name } = await call('setNode', { node: c.kind === 'freedom' ? { ...c, connected } : c });
   if (seq !== app.nodeSeq) return false;
   app.node = { ...c, name };
+  // The next render reads through another node: it shows its steps, whatever page was drawn.
+  app.drawn = null;
   // A spent Freedom window is no longer this page's concern on another node.
   app.budgetLeft = 0;
   app.usage = null;
@@ -301,6 +303,20 @@ async function chooseExplicit(url) {
   app.chosen = url;
   await useNode();
   render();
+}
+
+// A button that starts a sync (a node or an anchor from a link): disabled until its action
+// has ended, so that a second click does not start the sync again (issue 177).
+function once(fn) {
+  return guarded(async (ev) => {
+    const b = ev?.currentTarget;
+    if (b) b.disabled = true;
+    try {
+      await fn(ev);
+    } finally {
+      if (b) b.disabled = false;
+    }
+  });
 }
 
 // An action from a button or form: a failure is shown in `where` (or the view), never lost.
@@ -426,7 +442,7 @@ function linkPrompts(route) {
           h('p', {}, 'This link asks the explorer to read from ', h('code', {}, parsed.url), ' instead of ',
             h('code', {}, app.node?.name ?? '…'), '. That node would see every lookup of this session and could withhold records.'),
           blocked ? h('p', { class: 'warn' }, blocked) : null,
-          h('button', { disabled: blocked ? true : null, onclick: guarded(() => chooseExplicit(parsed.url)) }, 'Use it for this session'),
+          h('button', { disabled: blocked ? true : null, onclick: once(() => chooseExplicit(parsed.url)) }, 'Use it for this session'),
           ' ',
           h('button', { onclick: () => { app.dismissed.add(`node=${route.node}`); render(); } }, 'Ignore'),
         ),
@@ -436,14 +452,17 @@ function linkPrompts(route) {
   // The anchor in use: one accepted this session, else the shipped one.
   const held = app.anchor ?? app.config.anchor;
   const same = (a) => a.period === held.period && a.root === held.root;
-  if (route.anchorError) out.push(h('div', { class: 'prompt' }, route.anchorError));
+  if (route.anchorError && !app.dismissed.has(`anchor-error=${route.anchorError}`)) {
+    out.push(h('div', { class: 'prompt' }, `${route.anchorError} `,
+      h('button', { onclick: () => { app.dismissed.add(`anchor-error=${route.anchorError}`); render(); } }, 'Ignore')));
+  }
   else if (route.anchor && !app.dismissed.has(`anchor=${route.anchor.period}:${route.anchor.root}`) && !same(route.anchor)) {
     const a = route.anchor;
     out.push(
       h('div', { class: 'prompt' },
         h('p', {}, `This link names a checkpoint for period ${a.period}: `, h('code', {}, a.root), '. The explorer holds ',
           h('code', {}, `${held.period}:${held.root}`), '. Use it only if a source you trust gave you that root.'),
-        h('button', { onclick: guarded(async () => { await setAnchor(a, 'link'); render(); }) }, 'Use it for this session'),
+        h('button', { onclick: once(async () => { await setAnchor(a, 'link'); render(); }) }, 'Use it for this session'),
         ' ',
         h('button', { onclick: () => { app.dismissed.add(`anchor=${a.period}:${a.root}`); render(); } }, 'Ignore'),
       ),
@@ -489,6 +508,8 @@ async function setAnchor(a, from) {
   app.anchor = from === 'fallback' ? null : a;
   app.anchorFrom = a ? from : null;
   app.shown = null;
+  // The next render syncs anew: it shows its steps, whatever page was drawn (issue 177).
+  app.drawn = null;
   return gen;
 }
 
