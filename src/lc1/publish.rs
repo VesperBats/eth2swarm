@@ -181,7 +181,8 @@ impl Publisher {
     /// or a finality record (with its summaries and bootstrap) that failed in any way, the
     /// beacon node down or its answer unusable. The exceptions, no stall: a finality update
     /// that is served but not new enough ([`NotNewEnough`]: finality stalling, or the source
-    /// behind), and a finality record waiting for the epoch's new finality ([`NotYet`]). The error it logged last.
+    /// behind), and a finality record waiting for the epoch's new finality or for the
+    /// committee of a new period ([`NotYet`]). The error it logged last.
     pub fn stalled(&self) -> Option<&str> {
         self.stall.as_deref()
     }
@@ -261,7 +262,8 @@ impl Publisher {
                     out.append(&mut publications);
                     self.state.last_finality = Some(e);
                 }
-                // The epoch's new finality is not signed yet: the next step looks again.
+                // The epoch's new finality is not signed yet, or signed by a committee the
+                // store learns from the period update due later: the next step looks again.
                 Err(err) if err.is::<NotYet>() => debug!("lc1: finality:{e} waits: {err:#}"),
                 Err(err) => {
                     warn!("lc1: no finality record this epoch: {err:#}");
@@ -346,10 +348,11 @@ impl Publisher {
                 spec.epoch_of(now)
             ))));
         }
-        // Signed by a committee the store learns only from the period update due later (the
-        // first epoch of a period): no record can be verified now, and readers step back
-        // over such a record too (step 3 of the reader). Expected, so no stall either.
-        if !self.verifier.knows_committee_of(signed) {
+        // Signed in the clock's period by its committee, which the store learns only from
+        // the period update due later (the first epoch of a period): no record can be
+        // verified now, and readers step back over such a record too (step 3 of the
+        // reader). Expected, so no stall either.
+        if self.committee_due(signed, now) {
             return Err(anyhow::Error::new(NotYet(format!(
                 "the newest finality update is signed at slot {signed}, in period {}, whose \
                  committee the store learns from update:{}",
@@ -405,6 +408,23 @@ impl Publisher {
     /// there is goes out if its own committee is known.
     fn waits(&self, attested: u64, now: u64) -> bool {
         finality_waits(self.spec(), attested, now) && self.verifier.knows_committee_of(now)
+    }
+
+    /// Whether an update signed at `signed` is one the store cannot verify yet as expected:
+    /// signed in the clock's period, not after the clock, whose committee the store does
+    /// not know while it knows the one of the period before (`update:<P − 1>`, which names
+    /// it, is due an epoch into `P`). Any other unknown committee is no wait: the update is
+    /// refused, and the step stalls.
+    fn committee_due(&self, signed: u64, now: u64) -> bool {
+        let spec = self.spec();
+        let period = spec.period_of(now);
+        let first = period * spec.epochs_per_period * spec.slots_per_epoch;
+        signed <= now
+            && spec.period_of(signed) == period
+            && !self.verifier.knows_committee_of(signed)
+            && first
+                .checked_sub(1)
+                .is_some_and(|last| self.verifier.knows_committee_of(last))
     }
 
     /// The bootstrap record of the finalized block `block`, under its period.
@@ -971,6 +991,44 @@ mod tests {
         assert!(!p.waits(next_period - 1, next_period + 1));
     }
 
+    /// An update signed in a period whose committee the store will learn from the period
+    /// update due later is no record yet, and no stall; one signed by a committee the store
+    /// cannot get that way is refused.
+    #[tokio::test]
+    async fn an_update_of_the_next_committee_waits_for_its_period_update() {
+        let spec = spec();
+        let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
+        let fin = proof.finality_update.clone();
+        let node = std::sync::Arc::new(Node {
+            updates: crate::lc1::source::split_updates(&testdata("updates-mainnet-1925-1926.bin"))
+                .unwrap(),
+            proof,
+            summaries: UP.into(),
+        });
+        let root: B256 = "0x3a7148994e64106d40403b4639a49f6a8f1da5cec1b26051ec38459c73666839"
+            .parse()
+            .unwrap();
+        // Committee 1,925 alone: 1,927's is two periods away, refused.
+        let mut p = Publisher::start(serve(node).await, &spec, root)
+            .await
+            .unwrap();
+        let (attested, signed) = p.verifier.finality_slots(&fin).unwrap();
+        assert_eq!(spec.period_of(signed), 1927);
+        let e = spec.epoch_of(attested) - 1;
+        let err = p.finality(e, signed).await.unwrap_err();
+        assert!(!err.is::<NotYet>(), "{err:#}");
+        // With update:1925 (committee 1,926) and the update of 1,926 still to come, the
+        // update signed by 1,927 waits for it.
+        p.update(1925).await.unwrap();
+        let err = p.finality(e, signed).await.unwrap_err();
+        assert!(err.is::<NotYet>(), "{err:#}");
+        assert!(format!("{err:#}").contains("update:1926"), "{err:#}");
+        // Applied, it goes out.
+        p.update(1926).await.unwrap();
+        let out = p.finality(e, signed).await.unwrap();
+        assert!(labels(&out).contains(&format!("finality:{e}").as_str()));
+    }
+
     #[test]
     fn finality_waits_half_an_epoch_for_the_new_finality() {
         let spec = spec();
@@ -1031,6 +1089,7 @@ mod tests {
         // In the first slots of an epoch (or a period, or during a stall) the finality
         // record may wait: then only what it waits for is printed.
         if !out.iter().any(|o| o.label.starts_with("finality:")) {
+            assert_eq!(p.stalled(), None, "no finality record, and a stall");
             println!("no finality record at slot {now}: it waits (see the log)");
             return;
         }
