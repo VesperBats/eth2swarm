@@ -328,8 +328,8 @@ waits until the base is built.
   record a function of the state alone, so a rerun writes the same bytes.
 - Memory: one contract's slots at a time, but a contract of over 4 Mi slots is read from
   the database twice instead (`src/state1/storage_huge.rs`): once for its cut, once for its
-  records a bucket at a time, its depth-`D` references spilled to `TMPDIR` for the path
-  records. XEN (about 175 M slots) took some 50 GB in memory and was OOM-killed at 24 GB on
+  records a bucket at a time, its depth-`D` references spilled to `TMPDIR` (on disk, not a
+  tmpfs: up to about 9 GB) for the path records. XEN (about 175 M slots) took some 50 GB in memory and was OOM-killed at 24 GB on
   devcon1 (2026-12-18, block 26,651,700); streamed, it staged in 5.5 minutes under 8 GB.
   The records are the in-memory ones, byte for byte (the tests compare both).
 - Staged by `state1-storage-stage` (`storage.bin`) and `state1-code-stage`

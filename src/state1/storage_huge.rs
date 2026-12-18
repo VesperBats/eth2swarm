@@ -5,8 +5,8 @@
 //! twice, in key order: once for the cut (the entry bytes and the branch check of
 //! [`super::storage_base::bits_of`]), once for the records, one bucket at a time
 //! ([`super::storage_base::bucket_objects`], as `large_objects` does). The depth-`D`
-//! references go to a spill file in [`std::env::temp_dir`] (`TMPDIR`; at `D` = 7 about
-//! 9 GB) and are read back for the path records; memory holds one bucket's slots and the
+//! references go to a spill file in [`std::env::temp_dir`] (`TMPDIR`, which must be on disk,
+//! not a tmpfs; at `D` = 7 about 9 GB) and are read back for the path records; memory holds one bucket's slots and the
 //! `16^(D − 1)` references above them (at `D` = 7 about 0.5 GB). The objects are the
 //! in-memory ones, in the same order, which the tests check.
 
@@ -119,17 +119,24 @@ pub fn root(store: &Store, c: &Contract) -> Result<B256> {
     std::thread::scope(|s| {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(B256, Vec<u8>)>>(1 << 12);
         let reader = s.spawn(move || {
-            store.for_each_slot(c, |k, v| {
-                tx.send(Ok((k, rlp::bytes(v))))
-                    .map_err(|_| anyhow::anyhow!("the root stopped reading"))
-            })
+            let mut stopped = false;
+            let read = store.for_each_slot(c, |k, v| {
+                tx.send(Ok((k, rlp::bytes(v)))).map_err(|_| {
+                    stopped = true;
+                    anyhow::anyhow!("the root stopped reading")
+                })
+            });
+            (read, stopped)
         });
         let root = streamed_root(rx);
-        let read = reader
+        let (read, stopped) = reader
             .join()
             .map_err(|_| anyhow::anyhow!("slot reader panicked"))?;
-        // A failed read ends the stream early: its error is the cause, not the root's.
-        read?;
+        // A failed read ends the stream early: its error is the cause, not the root's. A
+        // root that failed first stops the reader: then the root's error is the cause.
+        if !stopped {
+            read?;
+        }
         root
     })
 }
@@ -200,8 +207,8 @@ impl Spill {
             std::process::id()
         ));
         let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
+            // Never an existing file: not one planted under this name, nor a leftover.
+            .create_new(true)
             .read(true)
             .write(true)
             .open(&path)

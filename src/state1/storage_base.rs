@@ -440,7 +440,11 @@ pub const ACCOUNT_BUCKETS: u32 = 1 << 23;
 /// and the same ones.
 ///
 /// Memory: one contract's slots, except a contract of more than [`HUGE_SLOTS`] slots,
-/// which is read from the database twice instead ([`super::storage_huge`]).
+/// which is read from the database twice instead ([`super::storage_huge`]). Such a
+/// contract's records are emitted before its root is checked: on an error, what was emitted
+/// since the last bucket boundary is not part of the base (the staging's resume cuts it off).
+/// The database is not written while this runs: each pass reads it in a transaction of its
+/// own.
 pub fn base_objects(
     store: &super::storage::Store,
     from: u32,
