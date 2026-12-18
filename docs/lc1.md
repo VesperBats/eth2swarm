@@ -87,7 +87,7 @@ owned by the publisher's key (the explorer's key for the first publisher).
 | Record | Identifier | Kind | Holds | Written |
 |---|---|---|---|---|
 | Period update | `eth:<chain>:lc1:update:<p>` | 16 | the best `LightClientUpdate` whose attested header **and** signature slot are in period `p`, so that committee `p` alone verifies it | once, one epoch after period `p` ends |
-| Finality update | `eth:<chain>:lc1:finality:<e>` | 17 | the newest `LightClientFinalityUpdate` once epoch `e` is over, attested in epoch `e` or later | once per epoch, after epoch `e` ends, also when finality did not move, if the source signs anew (open point 4) |
+| Finality update | `eth:<chain>:lc1:finality:<e>` | 17 | the newest `LightClientFinalityUpdate` once epoch `e` is over, attested in epoch `e` or later (normally in `e + 1`, with the finality of the transition into it) | once per epoch, after epoch `e` ends (up to half an epoch after, waiting for that update: *Publication*), also when finality did not move, if the source signs anew (open point 4) |
 | Optimistic update | `eth:<chain>:lc1:optimistic:<s>` | 18 | the `LightClientOptimisticUpdate` with `signature_slot = s` | every slot the source serves a newer one, by `ethswarm head` (docs/explorer-live.md), which may run under another key than the other records |
 | Summaries proof | `eth:<chain>:lc1:summaries:<p>` | 19 | a finality update whose finalized header is in period `p`, the `historical_summaries` of that header's state, and the branch | once, when finality first reaches period `p` |
 | Bootstrap | `eth:<chain>:lc1:bootstrap:<p>` | 20 | `LightClientBootstrap` for the finalized header inside `summaries:<p>` | once, with `summaries:<p>` |
