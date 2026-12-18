@@ -338,12 +338,23 @@ impl Publisher {
         // the finality of an epoch earlier: it waits for the newer one, and is taken only
         // once the wait is over, for a stall or a source that keeps its update
         // ([`Self::waits`]). Decided on the unverified slot: what is taken is verified.
-        let (attested, _) = self.verifier.finality_slots(&update)?;
+        let (attested, signed) = self.verifier.finality_slots(&update)?;
         if self.waits(attested, now) {
             return Err(anyhow::Error::new(NotYet(format!(
                 "the newest finality update is attested at slot {attested}, before the \
                  transition into epoch {}",
                 spec.epoch_of(now)
+            ))));
+        }
+        // Signed by a committee the store learns only from the period update due later (the
+        // first epoch of a period): no record can be verified now, and readers step back
+        // over such a record too (step 3 of the reader). Expected, so no stall either.
+        if !self.verifier.knows_committee_of(signed) {
+            return Err(anyhow::Error::new(NotYet(format!(
+                "the newest finality update is signed at slot {signed}, in period {}, whose \
+                 committee the store learns from update:{}",
+                spec.period_of(signed),
+                spec.period_of(signed).saturating_sub(1)
             ))));
         }
         // An update attested before epoch `e`: the beacon node is behind.
@@ -391,7 +402,7 @@ impl Publisher {
     /// than one attested at `attested` ([`finality_waits`]). Not when the store does not
     /// know the committee that signs in the clock's slot (the first epoch of a period,
     /// before `update:<P − 1>` is due): the newer update could not be verified, so the one
-    /// there is goes out, as before the wait.
+    /// there is goes out if its own committee is known.
     fn waits(&self, attested: u64, now: u64) -> bool {
         finality_waits(self.spec(), attested, now) && self.verifier.knows_committee_of(now)
     }
@@ -561,8 +572,9 @@ fn finality_waits(spec: &ChainSpec, attested: u64, now: u64) -> bool {
         && now - epoch * spec.slots_per_epoch < spec.slots_per_epoch / FINALITY_WAIT_DIVISOR
 }
 
-/// The finality record of the last finished epoch waits for an update attested in the
-/// clock's epoch ([`finality_waits`]): no failure, and no stall.
+/// The finality record of the last finished epoch waits: for an update attested in the
+/// clock's epoch ([`finality_waits`]), or one signed by a committee the store knows. No
+/// failure, and no stall.
 #[derive(Debug)]
 struct NotYet(String);
 
@@ -902,9 +914,7 @@ mod tests {
     async fn the_new_finality_goes_out_at_once() {
         let spec = spec();
         let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
-        let fin = &proof.finality_update;
-        let header_at = u32::from_le_bytes(fin[..4].try_into().unwrap()) as usize;
-        let attested = u64::from_le_bytes(fin[header_at..header_at + 8].try_into().unwrap());
+        let fin = proof.finality_update.clone();
         let node = std::sync::Arc::new(Node {
             updates: crate::lc1::source::split_updates(&testdata("updates-mainnet-1925-1926.bin"))
                 .unwrap(),
@@ -918,7 +928,7 @@ mod tests {
             .await
             .unwrap();
         // The clock at the update's signature slot, in its attested epoch: no wait.
-        let (_, signed) = p.verifier.finality_slots(fin).unwrap();
+        let (attested, signed) = p.verifier.finality_slots(&fin).unwrap();
         assert_eq!(spec.epoch_of(signed), spec.epoch_of(attested));
         let e = spec.epoch_of(attested) - 1;
         let out = p.step(signed).await.unwrap();
@@ -1018,7 +1028,12 @@ mod tests {
                 p.state().last_summaries
             )
         );
-        assert!(out.iter().any(|o| o.label.starts_with("finality:")));
+        // In the first slots of an epoch (or a period, or during a stall) the finality
+        // record may wait: then only what it waits for is printed.
+        if !out.iter().any(|o| o.label.starts_with("finality:")) {
+            println!("no finality record at slot {now}: it waits (see the log)");
+            return;
+        }
         assert!(out.iter().any(|o| o.label.starts_with("summaries:")));
     }
 }

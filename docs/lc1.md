@@ -179,7 +179,10 @@ is the owner's decision of 2026-12-04: lc1 keeps publishing after the explorer w
   or a source that replaces its update only when finality moves (open point 4), it takes
   the newest update attested in `e`. It does not wait in the first epoch of a period
   while its store lacks that period's committee (`update:<P − 1>` is due an epoch later):
-  the newer update could not be verified there. The wait is no failed tick. Before 2026-12-18 the record took the update served
+  the newer update could not be verified there. An update signed by that committee is
+  not taken then (no record can be verified), so `finality:<e>` of a period's last epoch
+  is written only if an update signed in the old period is served in time, as before
+  2026-12-18. Neither the wait nor such an update is a failed tick. Before 2026-12-18 the record took the update served
   at the transition itself, attested in `e` with the finality of an epoch earlier, so the
   newest finalized header readers saw was one epoch older than the chain's (about 22
   minutes behind the head on average, now about 16).
