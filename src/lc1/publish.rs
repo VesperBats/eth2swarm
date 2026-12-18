@@ -342,7 +342,7 @@ impl Publisher {
         // ([`Self::waits`]). Decided on the unverified slot: what is taken is verified.
         let (attested, signed) = self.verifier.finality_slots(&update)?;
         // Only an update the window takes waits; any other is refused below, and logged.
-        let in_window = attested <= now && spec.epoch_of(attested) >= e;
+        let in_window = self.verifier.finality_window(e, now, attested).is_ok();
         if in_window && self.waits(attested, now) {
             return Err(anyhow::Error::new(NotYet(format!(
                 "the newest finality update is attested at slot {attested}, before the \
@@ -425,7 +425,7 @@ impl Publisher {
     fn committee_due(&self, signed: u64, now: u64) -> bool {
         let spec = self.spec();
         let period = spec.period_of(now);
-        let first = period * spec.epochs_per_period * spec.slots_per_epoch;
+        let first = period * spec.slots_per_period();
         spec.period_of(signed) == period
             && !self.verifier.knows_committee_of(signed)
             && first
@@ -990,7 +990,7 @@ mod tests {
         let p = Publisher::start(serve(node).await, &spec, root)
             .await
             .unwrap();
-        let slots_per_period = spec.slots_per_epoch * spec.epochs_per_period;
+        let slots_per_period = spec.slots_per_period();
         let second_epoch = 1925 * slots_per_period + spec.slots_per_epoch;
         assert!(p.waits(second_epoch - 1, second_epoch + 1));
         let next_period = 1926 * slots_per_period;

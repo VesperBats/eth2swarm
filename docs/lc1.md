@@ -185,7 +185,13 @@ is the owner's decision of 2026-12-04: lc1 keeps publishing after the explorer w
   2026-12-18. Neither the wait nor such an update is a failed tick. Before 2026-12-18 the record took the update served
   at the transition itself, attested in `e` with the finality of an epoch earlier, so the
   newest finalized header readers saw was one epoch older than the chain's (about 22
-  minutes behind the head on average, now about 16).
+  minutes behind the head on average, now about 16). That record names the block finalized
+  at the transition into `e + 1`, the moment the execution node's `finalized` tag moves and
+  blocks1's follower first sees it, so for a while after it is written blocks1 may not have
+  that block's header yet (before, it had an epoch more). A reader of both then finds header
+  `F` missing and steps back (blocks1.md, *No head record*); the explorer shows that head as
+  blocks1 behind until its next look, once a clock epoch. How long the gap lasts on
+  mainnet is to be measured after the publisher runs with this change.
 - **On the first finality update whose finalized header is in period `p`:** `summaries:<p>`
   and `bootstrap:<p>`, from that update's finalized header, **before** any `finality:<e>`
   record whose finalized header is in `p`. If the summaries cannot be had yet, that
