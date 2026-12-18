@@ -2,7 +2,7 @@
   "accounts": [
     {
       "account": {
-        "balance": "0x2ff864fcefa3d9e1403",
+        "balance": "0x2ff865611f82888b6b4",
         "codeHash": "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470",
         "nonce": "0x0",
         "storageRoot": "0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421"
@@ -14,7 +14,7 @@
         "balance": "0x0",
         "codeHash": "0xd6bfd5d6f1384a1f6ea57b8a8412de5552f138d42021cf7c4941e33206f529e4",
         "nonce": "0x1",
-        "storageRoot": "0x580472ff40a75909b81df99918a039843ccebf0d8f72b396aadf150689ab734f"
+        "storageRoot": "0x45d948e9600a8feceb3485b92c47f8697b3f463b227887708d512e388ba82a50"
       },
       "address": "0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e"
     },
@@ -23,7 +23,7 @@
         "balance": "0x0",
         "codeHash": "0x19257636fde18e27704b400659de2cbaab55488586c18cd5b6d67f6417c8c19a",
         "nonce": "0x1",
-        "storageRoot": "0x576f937733c518f6eb07564870e46abd3d837adc9f4856a618dbae8a881a6f1a"
+        "storageRoot": "0x2dc445a43269b026560345bf7950dafb8617a7fc87720a211997b5fed6004ef0"
       },
       "address": "0x231b0ee14048e9dccd1d247744d114a4eb5e8e63"
     },
@@ -41,7 +41,7 @@
         "balance": "0x0",
         "codeHash": "0xa4a48e9075735d1fb6b129422b58ae17af671351ef382107c9386138b4dfd68c",
         "nonce": "0x1",
-        "storageRoot": "0x3e35a00effd020619f1f9c473aef49769c6c51cd99a8ac1b66d8e534116189af"
+        "storageRoot": "0xde9988902f1ea109eb3a3396745286ec8d8bb01c33aab8c178fd0974ff458753"
       },
       "address": "0x283f227c4bd38ece252c4ae7ece650b0e913f1f9"
     },
@@ -65,9 +65,9 @@
     },
     {
       "account": {
-        "balance": "0x76eeb082d6f99871",
+        "balance": "0x5e6febc2a320dac5",
         "codeHash": "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470",
-        "nonce": "0x5fc721",
+        "nonce": "0x5fea62",
         "storageRoot": "0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421"
       },
       "address": "0x4838b106fce9647bdf1e7877bf73ce8b0bad5f97"
@@ -77,7 +77,7 @@
         "balance": "0x0",
         "codeHash": "0x0370d116c18db61a2f90643faa12e3ae22a0b7d518ce868fe3f85e2f0d299fe5",
         "nonce": "0x1",
-        "storageRoot": "0xd6e2f440e08d4e8cead5eb1683b72836a1cfdc5dd01b54a3ca57f485707736d9"
+        "storageRoot": "0xc27c9200612c69d2184f72284f8410fbe8dccce6f16d0a36e77184977d3590c5"
       },
       "address": "0x4976fb03c32e5b8cfe2b6ccb31c09ba78ebaba41"
     },
@@ -158,7 +158,7 @@
         "balance": "0x0",
         "codeHash": "0xe2873b2a7becb1c9f1d017027d5b528ea4e797e609acaa7a4194694e718a0273",
         "nonce": "0x1",
-        "storageRoot": "0x942ca793973fd6a40ee182f65173298f45bd019089803f0c922da47ea7c050a0"
+        "storageRoot": "0xb39380af1ddee9dbeab58c6566cb31ce827f4d8b554fbf8b8d9dd6d1ecea33a9"
       },
       "address": "0xf60aba43e1f7f3dab1186ff03b561401c9df85e2"
     }
@@ -227,14 +227,14 @@
     }
   ],
   "header": {
-    "baseFeePerGas": "0x534939c",
+    "baseFeePerGas": "0xdb40ef7",
     "beneficiary": "0x4838b106fce9647bdf1e7877bf73ce8b0bad5f97",
-    "gasLimit": 60000000,
-    "mixHash": "0x3a4a148967638821d804c1e4cc59305bc7fdb838f56f57255ce3b329eb34a017",
-    "number": 26649182,
-    "parentHash": "0xe638f39dd59b57c4e22c2113754862e03442d44bd5f8d0aed9539beaafb3a477",
-    "stateRoot": "0x12ec15df8f30040abeac13e821e51fa45c408a643c07d0395eeb6d03f752f780",
-    "timestamp": 1797499943
+    "gasLimit": 59941408,
+    "mixHash": "0x7e4dd51b731e71c1b26744bdf591a35233d85ce160cf586bec56afa199552b88",
+    "number": 26659365,
+    "parentHash": "0x1ab78b5e73260737bd12540cd5f17140490af7e79a629e8c669e40b8675e6fde",
+    "stateRoot": "0x81f7c16eefeef082c74531e55dc761a95c3e5265fe9e23eb70b8ef836cbead1d",
+    "timestamp": 1797622571
   },
   "lookups": [
     {
@@ -314,8 +314,8 @@
     },
     {
       "lookup": {
-        "kind": "name",
-        "address": "0xd8da6bf26964af9d7eed9e03e53415d37aa96045"
+        "address": "0xd8da6bf26964af9d7eed9e03e53415d37aa96045",
+        "kind": "name"
       },
       "outcome": {
         "name": "vitalik.eth",
@@ -325,8 +325,8 @@
     },
     {
       "lookup": {
-        "kind": "name",
-        "address": "0xb8c2c29ee19d8307cb7255e1cd9cbde883a267d5"
+        "address": "0xb8c2c29ee19d8307cb7255e1cd9cbde883a267d5",
+        "kind": "name"
       },
       "outcome": {
         "name": "nick.eth",
@@ -336,14 +336,61 @@
     },
     {
       "lookup": {
-        "kind": "name",
-        "address": "0x0000000000000000000000000000000000000001"
+        "address": "0x0000000000000000000000000000000000000001",
+        "kind": "name"
       },
       "outcome": {
         "name": null,
         "status": "done"
       },
       "runs": 9
+    },
+    {
+      "lookup": {
+        "kind": "contenthash",
+        "name": "vitalik.eth"
+      },
+      "outcome": {
+        "contenthash": "0xe30101701220e9b06476008348f54804525bd8fb96840c32c0b759c13ff1f15b803c22feba53",
+        "status": "done"
+      },
+      "runs": 3
+    },
+    {
+      "lookup": {
+        "key": "url",
+        "kind": "text",
+        "name": "vitalik.eth"
+      },
+      "outcome": {
+        "status": "done",
+        "text": "https://vitalik.ca"
+      },
+      "runs": 2
+    },
+    {
+      "lookup": {
+        "key": "com.github",
+        "kind": "text",
+        "name": "nick.eth"
+      },
+      "outcome": {
+        "status": "done",
+        "text": "arachnid"
+      },
+      "runs": 2
+    },
+    {
+      "lookup": {
+        "key": "e2s-no-such-key",
+        "kind": "text",
+        "name": "vitalik.eth"
+      },
+      "outcome": {
+        "status": "done",
+        "text": null
+      },
+      "runs": 2
     }
   ],
   "storage": [
@@ -456,6 +503,31 @@
       "address": "0x231b0ee14048e9dccd1d247744d114a4eb5e8e63",
       "slot": "0x26e0ea9fc0925670b0083d032668f9464e8c6c6ed0383ee709f7e8758777fbeb",
       "value": "0xd8da6bf26964af9d7eed9e03e53415d37aa96045000000000000000000000028"
+    },
+    {
+      "address": "0x231b0ee14048e9dccd1d247744d114a4eb5e8e63",
+      "slot": "0x28cbf147fd102148e96d2f795621b51296f6f0059f031bd1673abcb82c8b9936",
+      "value": "0x0"
+    },
+    {
+      "address": "0x231b0ee14048e9dccd1d247744d114a4eb5e8e63",
+      "slot": "0x49d4e6cd892f78ad318794a2fbe4fa6d0574845bcfc95ffc87de41a14c2cb681",
+      "value": "0x68747470733a2f2f766974616c696b2e63610000000000000000000000000024"
+    },
+    {
+      "address": "0x231b0ee14048e9dccd1d247744d114a4eb5e8e63",
+      "slot": "0x603205c847502db3b2bfda151a283d7bd23682cf3ae94108789fd6da7adb709d",
+      "value": "0xe30101701220e9b06476008348f54804525bd8fb96840c32c0b759c13ff1f15b"
+    },
+    {
+      "address": "0x231b0ee14048e9dccd1d247744d114a4eb5e8e63",
+      "slot": "0x603205c847502db3b2bfda151a283d7bd23682cf3ae94108789fd6da7adb709e",
+      "value": "0x803c22feba530000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "address": "0x231b0ee14048e9dccd1d247744d114a4eb5e8e63",
+      "slot": "0x92e3975eba8c5a1101c821c320c594c13e9e452889746661879d987d7ca7dd5c",
+      "value": "0x4d"
     },
     {
       "address": "0x231b0ee14048e9dccd1d247744d114a4eb5e8e63",
@@ -586,6 +658,11 @@
       "address": "0xf4f1007ea430848f2fad60e405a54fc100fec341",
       "slot": "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc",
       "value": "0x565b0f456a04ac9b48758190e90030623cff57c5"
+    },
+    {
+      "address": "0xf4f1007ea430848f2fad60e405a54fc100fec341",
+      "slot": "0x5305664c0cd8766a6da97a014f58b4d29fa344e766f1373c63f0d2be4cd7fd45",
+      "value": "0x61726163686e6964000000000000000000000000000000000000000000000010"
     },
     {
       "address": "0xf4f1007ea430848f2fad60e405a54fc100fec341",

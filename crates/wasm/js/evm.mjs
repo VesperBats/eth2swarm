@@ -193,6 +193,22 @@ export class World {
     return this.#drive((p, n) => this.#x().evm_ens_name(this.h, p, n), bytes(address, 20), [ZERO, this.coinbase], read, rounds);
   }
 
+  /**
+   * Another record of the ENS name `name` (normalized), by the same walk as
+   * `ensAddress()`: `{kind: 'text', key}` for a text record (ENSIP-5), `{kind:
+   * 'contenthash'}` for the content hash (ENSIP-7). `{status: 'done', text}` (a string,
+   * or null: none) or `{status: 'done', contenthash}` (`0x` hex of its multicodec bytes,
+   * or null), else as `ensAddress()`.
+   */
+  async ensRecord(name, { kind, key }, read, { rounds = 64 } = {}) {
+    if (typeof name !== 'string' || name === '') throw new TypeError('a name is a non-empty string');
+    if (kind !== 'contenthash' && !(kind === 'text' && typeof key === 'string' && key !== '')) {
+      throw new TypeError('a record is {kind: "contenthash"} or {kind: "text", key}');
+    }
+    const input = new TextEncoder().encode(JSON.stringify(kind === 'text' ? { kind, name, key } : { kind, name }));
+    return this.#drive((p, n) => this.#x().evm_ens_record(this.h, p, n), input, [ZERO, this.coinbase], read, rounds);
+  }
+
   // Runs `run` on `input` until it answers, handing in what each run needs through `read`
   // (`call()`); `first` the accounts every run reads, asked for at once.
   async #drive(run, input, first, read, rounds) {

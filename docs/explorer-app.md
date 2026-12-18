@@ -34,10 +34,12 @@ Five part PRs into `feature/explorer-week`:
    owner's request, 2026-12-07: a row never looked at reads no block). A claimed role the block does not show is
    shown as the index's wrong claim; `TRACE` stays the importer's claim.
 
-**Token balances** (2026-12-14): the address page reads ERC-20 balances on
-request, with a button for the chain's fixed list (USDC, USDT, DAI, WETH, WBTC, stETH,
-wstETH, LINK, UNI, MKR, BZZ on mainnet, each address checked on chain) and a box for any
-token's address (the owner's decisions, 2026-12-14). Each token's own `balanceOf` and
+**Token balances** (2026-12-14): the address page reads the ERC-20 balances of the
+chain's fixed list (USDC, USDT, DAI, WETH, WBTC, stETH, wstETH, LINK, UNI, MKR, BZZ on
+mainnet, each address checked on chain) on its own when it is drawn, and shows the tokens
+the address holds (the owner's request, 2026-12-18; until then on request, with a button),
+with a box for any token's address, whose balance is shown even when zero (the owner's
+decisions, 2026-12-14). Each token's own `balanceOf` and
 `decimals` (and a pasted token's `symbol`; a listed one's is the list's) run in the browser's EVM ([wasm-evm.md](wasm-evm.md)) over state proved from
 state1 at the base's block, labelled "as of block N" (current balances wait for storage
 slices). No RPC, and no per-token code: a proxy runs its implementation. A release whose
@@ -45,9 +47,13 @@ state1 names no whole base says it cannot run them (a call reads more accounts t
 token's); one that lists a whole base reads them from it where the node has it
 (`Chain.wholeBase()`), and says so on a node that has only a part. The balance is proved; the token list is not a claim of what the address holds.
 
-**ENS names** (2026-12-17, issue 108): the search box takes a name (`#/name/<name>`): the
-name page shows its address record, and the address page looks up its primary name on
-request ("Look up its ENS name"). Both are Myotis's resolver walk (`myotis_evm::ens`, the
+**ENS names** (2026-12-17, issue 108): the search box takes a name (`#/name/<name>`). The
+name page shows its records on top: its address, its content hash (as a `bzz://`,
+`ipfs://` or `ipns://` URL where the codec is known) and the text records of
+`ENS_TEXT_KEYS` that are set (`url`, `description`, `avatar`, `email`, `com.twitter`,
+`com.github`, `org.telegram`, `com.discord`); below them the name's address as the address
+page shows it (the owner's request, 2026-12-18). The address page looks up its primary name
+on its own when it is drawn (the same request; until then on request). Both are Myotis's resolver walk (`myotis_evm::ens`, the
 owner's request to reuse Myotis's code: the registry, an ancestor's ENSIP-10 wildcard
 resolver, the resolver's `addr`; for a primary name the reverse record and its forward
 check) run in the browser's EVM over state proved from state1 at the base's block, as the
@@ -64,6 +70,17 @@ copied in `ens.mjs`'s `ensOn`): ENS on mainnet, Sepolia and Holesky; Genome's `.
 on Gnosis Chain, with no primary names (the address page shows no ENS section there);
 none elsewhere. Full ENSIP-15 (issue 108's open decision 5: `ens-normalize` in the page or a port
 in the module) and verifying off-chain names are not built yet.
+
+**Amounts in the address list** (2026-12-18, the owner's request): each row of the
+address page's list, once checked, says what its transaction moved for the address, from
+its verified block and receipt (`Chain.movement`, `movementOf`): its ETH value and its
+ERC-20 transfers (a `Transfer` log with three topics and a 32-byte amount, from or to the
+address), each `in`, `out` or `to itself`, a listed token's amount in its units with its
+symbol and another's raw with its contract; a failed transaction moved nothing. It reads
+the block's receipts for every transaction row it shows, after the row's own check, which
+still reads them only when its roles need them. The default list (`roles=tx`) shows a
+log topic's rows too (`LIST_ROLES`), so a token received through another's transaction is
+listed.
 
 Uploading the site and the ENS contenthash (M8c) came with M9 on 2026-12-06: ENS names a
 feed manifest, and each release updates the feed ([mainnet-run.md](mainnet-run.md)).

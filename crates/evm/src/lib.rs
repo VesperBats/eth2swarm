@@ -770,6 +770,41 @@ pub unsafe extern "C" fn evm_ens_address(h: u32, ptr: *const u8, len: usize) -> 
     })())
 }
 
+/// Looks up another record of an ENS name in world `h` ([`ens::run`]): the input is
+/// JSON, `{"kind": "text", "name", "key"}` for a text record (ENSIP-5) or `{"kind":
+/// "contenthash", "name"}` for the content hash (ENSIP-7), the name normalized
+/// (ENSIP-15). Returns the outcome as JSON ([`ens::outcome_json`]).
+///
+/// # Safety
+/// See the module's calling convention.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn evm_ens_record(h: u32, ptr: *const u8, len: usize) -> i32 {
+    // SAFETY: the caller's input.
+    let b = unsafe { input(ptr, len) };
+    finish((|| {
+        let v = json_in(b)?;
+        let name = v["name"]
+            .as_str()
+            .context("a record lookup without its name")?
+            .to_string();
+        let lookup = match v["kind"].as_str() {
+            Some("text") => ens::Lookup::Text(
+                name,
+                v["key"]
+                    .as_str()
+                    .context("a text record without its key")?
+                    .to_string(),
+            ),
+            Some("contenthash") => ens::Lookup::Contenthash(name),
+            other => bail!("no ENS record kind {other:?}: text or contenthash"),
+        };
+        with_session(h, |s| {
+            let o = ens::run(s, &lookup)?;
+            Ok(serde_json::to_vec(&ens::outcome_json(s, &o))?)
+        })
+    })())
+}
+
 /// Looks up the primary ENS name of an address in world `h` ([`ens::run`]): the input is
 /// the address, 20 bytes. Returns the outcome as JSON ([`ens::outcome_json`]).
 ///

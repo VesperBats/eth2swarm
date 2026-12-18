@@ -947,6 +947,84 @@ test('ENS lookups: in the base\'s EVM world, the address in EIP-55 form, budgete
   assert.equal(await new Chain({ e2s, src: {}, config, trust: trust(), readers: r }).ens({ name: 'vitalik.eth' }), null);
 });
 
+test('what a transaction moved for an address: its value and its ERC-20 transfers, in or out', async () => {
+  const { movementOf } = await import('../src/chain.mjs');
+  const me = addr(7);
+  const other = addr(8);
+  const token = addr(0x14);
+  const T = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  const topic = (a) => '0x' + '00'.repeat(12) + a.slice(2);
+  const amount = (n) => '0x' + n.toString(16).padStart(64, '0');
+  const transfer = (from, to, n) => ({ address: token, topics: [T, topic(from), topic(to)], data: amount(n) });
+  const ok = { status: 1, logs: [transfer(other, me, 5n), transfer(me, other, 2n), transfer(other, other, 9n),
+    // An ERC-721 transfer (a fourth topic) and another event are left out.
+    { address: token, topics: [T, topic(other), topic(me), amount(1n)], data: '0x' },
+    { address: token, topics: ['0x' + '11'.repeat(32), topic(me)], data: amount(3n) }] };
+  assert.deepEqual(movementOf(me, { from: me, to: other, value: 10n }, ok), {
+    failed: false, value: 10n, dir: 'out',
+    tokens: [{ token, amount: 5n, dir: 'in' }, { token, amount: 2n, dir: 'out' }],
+  });
+  assert.equal(movementOf(me, { from: other, to: me, value: '0x1' }, { status: 1, logs: [] }).dir, 'in');
+  assert.equal(movementOf(me, { from: me, to: me, value: 1n }, { status: 1, logs: [] }).dir, 'self');
+  assert.equal(movementOf(me, { from: me, to: other, value: 0n }, { status: 1, logs: [] }).dir, null);
+  // From a verified block: a transaction row's, read with its receipts; none for a block row.
+  const log = [];
+  const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log }) });
+  const m = await c.movement(addr(1), { block: 70, slot: 1, roles: 0x01 });
+  assert.equal(m.failed, false);
+  assert.equal(await c.movement(addr(1), { block: 70, slot: 0, roles: 0x40 }), null);
+  assert.equal(await c.movement(addr(1), { block: 70, slot: 99, roles: 0x01 }), null);
+  // A failed transaction moved nothing, whatever its value.
+  assert.deepEqual(movementOf(me, { from: me, to: other, value: 10n }, { status: 0, logs: ok.logs }), { failed: true, value: 0n, dir: null, tokens: [] });
+});
+
+test('the name page\'s ENS records: address, content hash and text records in one world', async () => {
+  const { ENS_TEXT_KEYS } = await import('../src/chain.mjs');
+  const r = readers({ log: [] });
+  r.State1 = class {
+    close() {}
+    async base() { return { block: 90, blockHash: hash(90), cut: 'flat' }; }
+  };
+  const asked = [];
+  const module = {
+    world() {
+      return {
+        async ensAddress(name) {
+          return name === 'off.eth' ? { status: 'offchain', lookup: null, claim: null } : { status: 'done', address: '0xd8da6bf26964af9d7eed9e03e53415d37aa96045' };
+        },
+        async ensRecord(name, spec) {
+          asked.push(spec);
+          if (spec.kind === 'contenthash') return { status: 'done', contenthash: '0xe40101fa011b20' + 'ab'.repeat(32) };
+          if (spec.key === 'url') return { status: 'done', text: 'https://x' };
+          if (spec.key === 'avatar') throw Object.assign(new Error('past the budget'), { name: 'OverBudget' });
+          return { status: 'done', text: null };
+        },
+        close() {},
+      };
+    },
+  };
+  r.loadEvm = async () => module;
+  const whole = { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] };
+  const c = new Chain({ e2s, src: {}, config: whole, trust: trust(), readers: r });
+  const p = await c.ensProfile('vitalik.eth');
+  assert.equal(p.block, 90);
+  assert.equal(p.address.address, '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045');
+  assert.equal(p.contenthash.contenthash, '0xe40101fa011b20' + 'ab'.repeat(32));
+  assert.deepEqual(p.texts.map((t) => t.key), ENS_TEXT_KEYS);
+  assert.deepEqual(p.texts.find((t) => t.key === 'url'), { key: 'url', status: 'done', text: 'https://x' });
+  // A record that fails is its own: the rest stand.
+  assert.equal(p.texts.find((t) => t.key === 'avatar').status, 'error');
+  assert.equal(asked.length, 1 + ENS_TEXT_KEYS.length);
+  // An off-chain name's other records are not read.
+  asked.length = 0;
+  const off = await c.ensProfile('off.eth');
+  assert.equal(off.address.status, 'offchain');
+  assert.equal(off.contenthash, null);
+  assert.deepEqual(off.texts, []);
+  assert.equal(asked.length, 0);
+  await assert.rejects(c.ensProfile(''), TypeError);
+});
+
 test('balance: at the newest block with a stored version, finalized or from the head; else at the base', async () => {
   const log = [];
   const r = readers({ log });

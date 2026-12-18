@@ -109,6 +109,12 @@ export const ROLES = [
 
 /** The roles `roles=tx` shows (the plan's default): FROM, TO, AUTH. */
 export const TX_ROLES = 0x01 | 0x02 | 0x80;
+/**
+ * The roles the address page lists by default: `TX_ROLES`, and a log topic, where a token
+ * transfer to or from the address appears (the owner's request, 2026-12-18: incoming and
+ * outgoing ERC-20 amounts in the list).
+ */
+export const LIST_ROLES = TX_ROLES | 0x08;
 
 /** The trace role, which a block cannot show: the importer's claim. */
 export const TRACE = 0x20;

@@ -70,3 +70,46 @@ export function ensRefusal(chain, name) {
   if (on.names !== true && !name.endsWith(`.${on.names}`)) return `Only .${on.names} names are looked up on this chain.`;
   return null;
 }
+
+const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
+
+function base32(bytes) {
+  let out = '';
+  let bits = 0;
+  let value = 0;
+  for (const b of bytes) {
+    value = (value << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += BASE32[(value << (5 - bits)) & 31];
+  return out;
+}
+
+/**
+ * A content hash record (ENSIP-7, `0x` hex of its multicodec bytes) as a URL, for the
+ * codecs this explorer reads: `bzz://<reference>` for Swarm (`swarm-ns` 0xe4, a
+ * `swarm-manifest` CIDv1 of keccak-256), `ipfs://` and `ipns://` with the CID in base32
+ * (`ipfs-ns` 0xe3, `ipns-ns` 0xe5). Null for any other, or bytes that do not parse.
+ */
+export function contenthashUrl(hex) {
+  if (typeof hex !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(hex)) return null;
+  const b = Uint8Array.from(hex.slice(2).match(/../g) ?? [], (x) => parseInt(x, 16));
+  const [c0, c1] = b;
+  const cid = b.subarray(2);
+  // CIDv1 (0x01), then the content codec and the multihash.
+  if (c0 === 0xe4 && c1 === 0x01) {
+    // 0x01, swarm-manifest 0xfa 0x01, keccak-256 0x1b, 32 bytes.
+    if (cid.length === 37 && cid[0] === 0x01 && cid[1] === 0xfa && cid[2] === 0x01 && cid[3] === 0x1b && cid[4] === 0x20) {
+      return 'bzz://' + [...cid.subarray(5)].map((x) => x.toString(16).padStart(2, '0')).join('');
+    }
+    return null;
+  }
+  if ((c0 === 0xe3 || c0 === 0xe5) && c1 === 0x01 && cid.length > 2 && cid[0] === 0x01) {
+    return `${c0 === 0xe3 ? 'ipfs' : 'ipns'}://b${base32(cid)}`;
+  }
+  return null;
+}
