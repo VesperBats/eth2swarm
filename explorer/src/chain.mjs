@@ -20,7 +20,7 @@ const ENS_READ_BUDGET = 256;
 /** The text records (ENSIP-5's global and service keys) the name page reads. */
 export const ENS_TEXT_KEYS = ['url', 'description', 'avatar', 'email', 'com.twitter', 'com.github', 'org.telegram', 'com.discord'];
 /** Failures of an ENS record's read that are the node's, the chain's or the reader's, not the record's. */
-const NOT_A_RECORDS = new Set(['Stopped', 'Missing', 'Replaced', 'Swapped', 'NodeError', 'Unavailable', 'Outside']);
+const NOT_A_RECORDS = new Set(['Stopped', 'Missing', 'Replaced', 'Swapped', 'NodeError', 'Unavailable', 'Outside', 'ReleaseGone']);
 
 /** How many verified blocks (header, body, receipts) the worker keeps for the pages. */
 export const BLOCK_CACHE = 16;
@@ -1054,15 +1054,24 @@ export class Chain {
       one.check();
       const address = a.address ? { ...a, address: this.#addr(a.address) } : a;
       if (a.status !== 'done') return { address, contenthash: null, texts: [] };
+      // Set by the first failure that is not a record's: the other reads stop at their next
+      // round, rather than spend their budgets on a node that fails.
+      let halted = false;
+      const stopToo = () => stop() || halted;
+      const each = this.#ensReader(read, stopToo);
       // A record's own failure (past its budget, a call that halts) is its own.
       const record = async (spec) => {
         try {
-          const r = await world.ensRecord(name, spec, one());
-          one.check();
+          const r = await world.ensRecord(name, spec, each());
+          each.check();
           return r;
         } catch (e) {
           // Not the record's: the node, the chain or the module. The page's retry handles them.
-          if (NOT_A_RECORDS.has(e?.name) || e instanceof WebAssembly.RuntimeError) throw e;
+          // A fetch that failed (a TypeError from `fetch`) is the node's too.
+          if (NOT_A_RECORDS.has(e?.name) || e instanceof WebAssembly.RuntimeError || e instanceof TypeError || /trapped earlier/.test(e?.message ?? '')) {
+            halted = true;
+            throw e;
+          }
           return { status: 'error', message: e?.message ?? String(e) };
         }
       };
@@ -1073,8 +1082,9 @@ export class Chain {
         record({ kind: 'contenthash' }),
         ...ENS_TEXT_KEYS.map(async (key) => ({ key, ...(await record({ kind: 'text', key })) })),
       ]);
-      const failed = settled.find((x) => x.status === 'rejected');
-      if (failed) throw failed.reason;
+      // The failure that halted the rest, not the stops it caused.
+      const rejected = settled.filter((x) => x.status === 'rejected').map((x) => x.reason);
+      if (rejected.length) throw rejected.find((e) => e?.name !== 'Stopped') ?? rejected[0];
       const [contenthash, ...texts] = settled.map((x) => x.value);
       return { address, contenthash, texts };
     }));

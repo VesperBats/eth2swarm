@@ -1450,11 +1450,13 @@ function offchainText(r, what) {
 
 // Runs `start` once `el`, made by the render running now, is in the document: a page
 // draws only when all its reads are back, so a read it starts on its own waits for that.
-// Never if another render came first (the page was left).
+// Never if another render came first (the page was left), nor once 10 minutes have passed
+// (a render that failed draws none of its sections).
 function whenShown(el, start) {
   const mine = renderSeq;
+  const until = Date.now() + 600_000;
   const tick = () => {
-    if (mine !== renderSeq) return;
+    if (mine !== renderSeq || Date.now() > until) return;
     if (el.isConnected) return void start();
     setTimeout(tick, 100);
   };
@@ -1780,6 +1782,7 @@ function verifyRows(address, rows, mine) {
     if (x.e.slot > 0 && x.amount) {
       x.amount.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }));
       moving.push(x);
+      moving.sort((a, b) => rows.indexOf(a) - rows.indexOf(b));
       pumpMoving();
     }
   };
