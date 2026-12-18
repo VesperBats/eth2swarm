@@ -5,10 +5,10 @@
 //! twice, in key order: once for the cut (the entry bytes and the branch check of
 //! [`super::storage_base::bits_of`]), once for the records, one bucket at a time
 //! ([`super::storage_base::bucket_objects`], as `large_objects` does). The depth-`D`
-//! references go to a spill file in [`std::env::temp_dir`] (`TMPDIR`, which must be on disk,
-//! not a tmpfs; at `D` = 7 about 9 GB) and are read back for the path records; memory holds one bucket's slots and the
-//! `16^(D − 1)` references above them (at `D` = 7 about 0.5 GB). The objects are the
-//! in-memory ones, in the same order, which the tests check.
+//! references go to a spill file in [`std::env::temp_dir`] (`TMPDIR`, which must be on
+//! disk, not a tmpfs; at `D` = 7 about 9 GB) and are read back for the path records; memory
+//! holds one bucket's slots and the `16^(D − 1)` references above them (at `D` = 7 about
+//! 0.5 GB). The objects are the in-memory ones, in the same order, which the tests check.
 
 use super::storage::{Contract, Store};
 use super::storage_base::{
@@ -119,25 +119,20 @@ pub fn root(store: &Store, c: &Contract) -> Result<B256> {
     std::thread::scope(|s| {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(B256, Vec<u8>)>>(1 << 12);
         let reader = s.spawn(move || {
-            let mut stopped = false;
-            let read = store.for_each_slot(c, |k, v| {
-                tx.send(Ok((k, rlp::bytes(v)))).map_err(|_| {
-                    stopped = true;
-                    anyhow::anyhow!("the root stopped reading")
-                })
-            });
-            (read, stopped)
+            store.for_each_slot(c, |k, v| {
+                tx.send(Ok((k, rlp::bytes(v))))
+                    .map_err(|_| anyhow::anyhow!("the root stopped reading"))
+            })
         });
         let root = streamed_root(rx);
-        let (read, stopped) = reader
+        let read = reader
             .join()
             .map_err(|_| anyhow::anyhow!("slot reader panicked"))?;
-        // A failed read ends the stream early: its error is the cause, not the root's. A
-        // root that failed first stops the reader: then the root's error is the cause.
-        if !stopped {
-            read?;
-        }
-        root
+        // A failed root is the cause (it stops the reader); a read that failed under a
+        // root that did not ended the stream early, so the root is wrong: the read's error.
+        let root = root?;
+        read?;
+        Ok(root)
     })
 }
 
@@ -194,6 +189,34 @@ fn root_of(r: &NodeRef) -> B256 {
     }
 }
 
+/// The spill files' name: this, the process id, `-`, the account key.
+const SPILL: &str = "ethswarm-storage-huge-";
+
+/// Removes the spill files of runs that are gone (killed: a spill is removed when dropped),
+/// up to about 9 GB each. Where `/proc` tells which processes run (Linux), else none.
+fn remove_leftovers(dir: &std::path::Path) {
+    if !std::path::Path::new("/proc/self").exists() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(SPILL))
+            .and_then(|n| n.split_once('-'))
+            .and_then(|(pid, _)| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// A spill file, removed when dropped.
 struct Spill {
     path: std::path::PathBuf,
@@ -202,12 +225,13 @@ struct Spill {
 
 impl Spill {
     fn new(account: &B256) -> Result<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "ethswarm-storage-huge-{}-{account}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir();
+        remove_leftovers(&dir);
+        let path = dir.join(format!("{SPILL}{}-{account}", std::process::id()));
+        // A leftover under this name (a killed run whose pid this one has again) goes, and
+        // the file is created anew, never an existing one opened: not one planted here.
+        let _ = std::fs::remove_file(&path);
         let file = std::fs::OpenOptions::new()
-            // Never an existing file: not one planted under this name, nor a leftover.
             .create_new(true)
             .read(true)
             .write(true)

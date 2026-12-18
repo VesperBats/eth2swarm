@@ -443,8 +443,8 @@ pub const ACCOUNT_BUCKETS: u32 = 1 << 23;
 /// which is read from the database twice instead ([`super::storage_huge`]). Such a
 /// contract's records are emitted before its root is checked: on an error, what was emitted
 /// since the last bucket boundary is not part of the base (the staging's resume cuts it off).
-/// The database is not written while this runs: each pass reads it in a transaction of its
-/// own.
+/// The caller keeps the database unwritten while this runs (the staging opens it alone):
+/// each pass over a huge contract reads it in a transaction of its own.
 pub fn base_objects(
     store: &super::storage::Store,
     from: u32,
