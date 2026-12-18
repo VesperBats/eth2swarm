@@ -1775,30 +1775,16 @@ function verifyRows(address, rows, mine) {
     } catch (e) {
       return void x.status.replaceChildren(h('span', { class: 'warn' }, `not checked: ${e.message}`));
     }
-    // Then what its transaction moved for the address, from its block's receipts: not
-    // awaited, so the next row's check does not wait for it.
+    // Then what its transaction moved for the address, from its block's receipts, read
+    // right after the check, in its slot: the block the check read is still in the
+    // worker's block cache, so the row costs one block read.
     if (x.e.slot > 0 && x.amount) {
       x.amount.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }));
-      moving.push(x);
-      moving.sort((a, b) => rows.indexOf(a) - rows.indexOf(b));
-      pumpMoving();
-    }
-  };
-  // The amounts' reads (a block's receipts each), at most 4 at a time too, in page order.
-  const moving = [];
-  let movingNow = 0;
-  const pumpMoving = () => {
-    while (movingNow < 4 && moving.length) {
-      const x = moving.shift();
-      if (!x.tr.isConnected) continue; // the page was left
-      movingNow++;
-      askx('movement', { address, entry: x.e }).then(
-        (m) => x.amount.replaceChildren(movementText(m)),
-        (e) => x.amount.replaceChildren(h('span', { class: 'muted' }, `not read: ${e.message}`)),
-      ).finally(() => {
-        movingNow--;
-        pumpMoving();
-      });
+      try {
+        x.amount.replaceChildren(movementText(await askx('movement', { address, entry: x.e })));
+      } catch (e) {
+        x.amount.replaceChildren(h('span', { class: 'muted' }, `not read: ${e.message}`));
+      }
     }
   };
   const pump = () => {
@@ -2091,12 +2077,13 @@ const pages = {
     const a = p.address;
     const at = ['As of block ', blockLink(p.block), ', the state1 base'];
     if (a.status === 'invalid') return [...out, h('p', { class: 'warn' }, `This explorer cannot look up this name: Myotis's resolver walk refuses it (${shownAsData(a.reason, 200)}).`)];
-    if (a.status === 'offchain') return [...out, h('p', {}, ...offchainText(a, 'This name\'s records are answered off-chain: its address'), ' (as of block ', blockLink(p.block), ', the state1 base)')];
+    if (a.status === 'offchain') return [...out, h('p', {}, ...offchainText(a, 'This name\'s address (and so its other records)'), ' (as of block ', blockLink(p.block), ', the state1 base)')];
     // The name's records on top (the owner's request, 2026-12-18), then its address as the
     // address page shows it.
     const record = (x, show) => (x.status === 'done' ? show(x)
       : x.status === 'offchain' ? h('span', { class: 'muted' }, 'off-chain, not verified')
         : x.node ? h('span', { class: 'muted' }, `not read from this node: ${shownAsData(x.message, 200)}`)
+          : x.missing ? h('span', { class: 'muted' }, 'not readable from this node yet')
           : h('span', { class: 'warn' }, `not read: ${shownAsData(x.message ?? x.reason ?? x.status, 200)}`));
     const texts = p.texts.filter((t) => t.status !== 'done' || t.text !== null);
     out.push(fields([
@@ -2104,10 +2091,15 @@ const pages = {
       p.contenthash && ['Content hash', record(p.contenthash, (x) => (x.contenthash === null ? 'none' : contenthashCell(x.contenthash)))],
       ...texts.map((t) => [h('code', {}, t.key), record(t, (x) => shownAsData(x.text, 300))]),
     ]),
-    h('p', {}, ...at, ', verified: the registry and the name\'s resolver, run in your browser over storage proved against that block\'s state root, give these records', texts.length < p.texts.length ? ` (text records not set are left out: ${p.texts.filter((t) => t.status === 'done' && t.text === null).map((t) => t.key).join(', ')})` : '', '. Not the current records.'));
+    h('p', {}, ...at, ', verified: the registry and the name\'s resolver, run in your browser over storage proved against that block\'s state root, give the records shown as values', texts.length < p.texts.length ? ` (text records not set are left out: ${p.texts.filter((t) => t.status === 'done' && t.text === null).map((t) => t.key).join(', ')})` : '', '. Not the current records.'));
     if (a.address === null) return out;
-    out.push(h('h2', {}, 'Address ', h('a', { href: href({ page: 'address', address: a.address.toLowerCase(), roles: 'tx', before: null }) }, h('code', {}, a.address))),
-      ...(await addressBody({ page: 'address', address: a.address.toLowerCase(), roles: 'tx', before: null }, seq)));
+    out.push(h('h2', {}, 'Address ', h('a', { href: href({ page: 'address', address: a.address.toLowerCase(), roles: 'tx', before: null }) }, h('code', {}, a.address))));
+    // The records stand whatever the address's list does: its failure is said below them.
+    try {
+      out.push(...(await addressBody({ page: 'address', address: a.address.toLowerCase(), roles: 'tx', before: null }, seq)));
+    } catch (e) {
+      out.push(h('p', { class: 'warn' }, `The address's appearances could not be read: ${shownAsData(e.message ?? String(e), 300)}`));
+    }
     return out;
   },
 

@@ -21,11 +21,11 @@ const ENS_READ_BUDGET = 256;
 /** The text records (ENSIP-5's global and service keys) the name page reads. */
 export const ENS_TEXT_KEYS = ['url', 'description', 'avatar', 'email', 'com.twitter', 'com.github', 'org.telegram', 'com.discord'];
 /** Failures of an ENS record's read that are the node's, the chain's or the reader's, not the record's. */
-const NOT_A_RECORDS = new Set(['Stopped', 'Missing', 'Replaced', 'Swapped', 'NodeError', 'Unavailable', 'Outside', 'ReleaseGone', 'TimeoutError', 'AbortError']);
+const NOT_A_RECORDS = new Set(['Stopped', 'Replaced', 'Swapped', 'NodeError', 'Unavailable', 'ReleaseGone', 'TimeoutError', 'AbortError']);
 
 // Failures of an ENS record's read that are the node's (not a chain replaced, a reader
 // swapped or a module that trapped): the name page keeps its verified address then.
-const NODE_FAILURES = new Set(['Missing', 'NodeError', 'Unavailable', 'Outside', 'TimeoutError', 'AbortError']);
+const NODE_FAILURES = new Set(['NodeError', 'Unavailable', 'TimeoutError', 'AbortError']);
 
 function nodeFailure(e) {
   return NODE_FAILURES.has(e?.name) || (e instanceof TypeError && /^(Failed to fetch|fetch failed|NetworkError|Load failed)/.test(String(e?.message ?? '')));
@@ -1062,7 +1062,8 @@ export class Chain {
    * contenthash}`), `texts` `[{key, status, text}]` for `ENS_TEXT_KEYS`. When the address
    * is off-chain or invalid, the name's other records are too: they are not read
    * (`contenthash` null, `texts` empty). One record that fails leaves the rest: it is
-   * `{status: 'error', message}`. A node's failure in one stops the others and keeps the
+   * `{status: 'error', message, missing}` (`missing`: state not on this node, or outside the
+   * data read). A node's failure in one stops the others and keeps the
    * address: each record not read is `{status: 'error', node: true, message}`. A chain
    * replaced, a reader swapped or a module that trapped is thrown. `{noWholeBase: true}`
    * and null as `ens`.
@@ -1095,7 +1096,9 @@ export class Chain {
             halted = true;
             throw e;
           }
-          return { status: 'error', message: e?.message ?? String(e) };
+          // State this node does not hold (yet), or outside the data read: that record's,
+          // as a token's is in the token list (`missing`).
+          return { status: 'error', message: e?.message ?? String(e), missing: e?.name === 'Missing' || e?.name === 'Outside' };
         }
       };
       // Side by side: they share the name's resolver, which the address lookup has read.
