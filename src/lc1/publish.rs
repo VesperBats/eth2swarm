@@ -405,22 +405,21 @@ impl Publisher {
     /// than one attested at `attested` ([`finality_waits`]). Not when the store does not
     /// know the committee that signs in the clock's slot (the first epoch of a period,
     /// before `update:<P − 1>` is due): the newer update could not be verified, so the one
-    /// there is goes out if its own committee is known.
+    /// there is goes out, or waits for its committee as [`Self::committee_due`] says.
     fn waits(&self, attested: u64, now: u64) -> bool {
         finality_waits(self.spec(), attested, now) && self.verifier.knows_committee_of(now)
     }
 
     /// Whether an update signed at `signed` is one the store cannot verify yet as expected:
-    /// signed in the clock's period, not after the clock, whose committee the store does
-    /// not know while it knows the one of the period before (`update:<P − 1>`, which names
-    /// it, is due an epoch into `P`). Any other unknown committee is no wait: the update is
-    /// refused, and the step stalls.
+    /// signed in the clock's period (a slot after the clock too, which the fetch may pass),
+    /// by a committee the store does not know while it knows the one of the period before
+    /// (`update:<P − 1>`, which names it, is due an epoch into `P`). Any other unknown
+    /// committee is no wait: the update is refused, and the step stalls.
     fn committee_due(&self, signed: u64, now: u64) -> bool {
         let spec = self.spec();
         let period = spec.period_of(now);
         let first = period * spec.epochs_per_period * spec.slots_per_epoch;
-        signed <= now
-            && spec.period_of(signed) == period
+        spec.period_of(signed) == period
             && !self.verifier.knows_committee_of(signed)
             && first
                 .checked_sub(1)
@@ -1086,8 +1085,8 @@ mod tests {
                 p.state().last_summaries
             )
         );
-        // In the first slots of an epoch (or a period, or during a stall) the finality
-        // record may wait: then only what it waits for is printed.
+        // In the first slots of an epoch (or a period, or during a finality stall, which is
+        // no stall of the step) the finality record may wait: then only what it waits for is printed.
         if !out.iter().any(|o| o.label.starts_with("finality:")) {
             assert_eq!(p.stalled(), None, "no finality record, and a stall");
             println!("no finality record at slot {now}: it waits (see the log)");
