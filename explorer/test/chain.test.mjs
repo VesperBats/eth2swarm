@@ -1025,6 +1025,44 @@ test('the name page\'s ENS records: address, content hash and text records in on
   await assert.rejects(c.ensProfile(''), TypeError);
 });
 
+test('a node failure in one ENS record halts the others and is the one reported', async () => {
+  const { notARecords } = await import('../src/chain.mjs');
+  assert.equal(notARecords(Object.assign(new Error('x'), { name: 'NodeError' })), true);
+  assert.equal(notARecords(new TypeError('Failed to fetch')), true);
+  assert.equal(notARecords(new TypeError('an account read gave no account')), false);
+  assert.equal(notARecords(Object.assign(new Error('t'), { name: 'TimeoutError' })), true);
+  assert.equal(notARecords(new Error('the module trapped earlier: unreachable')), true);
+  assert.equal(notARecords(new Error('past the budget')), false);
+  const r = readers({ log: [] });
+  r.State1 = class {
+    close() {}
+    async base() { return { block: 90, blockHash: hash(90), cut: 'flat' }; }
+  };
+  let rounds = 0;
+  r.loadEvm = async () => ({
+    world() {
+      return {
+        async ensAddress() { return { status: 'done', address: null }; },
+        async ensRecord(name, spec, read) {
+          // The url read fails on the node; the others keep asking for state, round by round.
+          if (spec.key === 'url') throw Object.assign(new Error('HTTP 502'), { name: 'NodeError' });
+          for (;;) {
+            await new Promise((ok) => setTimeout(ok, 1));
+            rounds++;
+            read({ accounts: [], slots: [], code: [] });
+          }
+        },
+        close() {},
+      };
+    },
+  });
+  const whole = { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] };
+  const c = new Chain({ e2s, src: {}, config: whole, trust: trust(), readers: r });
+  const e = await c.ensProfile('x.eth').catch((x) => x);
+  assert.equal(e.name, 'NodeError', 'the failure that halted the rest, not their stops');
+  assert.ok(rounds < 100, `the others stopped at their next round (${rounds})`);
+});
+
 test('balance: at the newest block with a stored version, finalized or from the head; else at the base', async () => {
   const log = [];
   const r = readers({ log });

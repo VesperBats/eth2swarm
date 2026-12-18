@@ -20,7 +20,16 @@ const ENS_READ_BUDGET = 256;
 /** The text records (ENSIP-5's global and service keys) the name page reads. */
 export const ENS_TEXT_KEYS = ['url', 'description', 'avatar', 'email', 'com.twitter', 'com.github', 'org.telegram', 'com.discord'];
 /** Failures of an ENS record's read that are the node's, the chain's or the reader's, not the record's. */
-const NOT_A_RECORDS = new Set(['Stopped', 'Missing', 'Replaced', 'Swapped', 'NodeError', 'Unavailable', 'Outside', 'ReleaseGone']);
+const NOT_A_RECORDS = new Set(['Stopped', 'Missing', 'Replaced', 'Swapped', 'NodeError', 'Unavailable', 'Outside', 'ReleaseGone', 'TimeoutError', 'AbortError']);
+
+// Whether `e`, from an ENS record's read, is not the record's: a named failure of the node,
+// the chain or the reader, a module that trapped, or a fetch that failed (a TypeError whose
+// message is a browser's or Node's for it; any other TypeError stays the record's).
+export function notARecords(e) {
+  if (NOT_A_RECORDS.has(e?.name) || e instanceof WebAssembly.RuntimeError) return true;
+  const m = String(e?.message ?? '');
+  return /trapped earlier/.test(m) || (e instanceof TypeError && /^(Failed to fetch|fetch failed|NetworkError|Load failed)/.test(m));
+}
 
 /** How many verified blocks (header, body, receipts) the worker keeps for the pages. */
 export const BLOCK_CACHE = 16;
@@ -1057,6 +1066,7 @@ export class Chain {
       // Set by the first failure that is not a record's: the other reads stop at their next
       // round, rather than spend their budgets on a node that fails.
       let halted = false;
+      let cause = null;
       const stopToo = () => stop() || halted;
       const each = this.#ensReader(read, stopToo);
       // A record's own failure (past its budget, a call that halts) is its own.
@@ -1067,8 +1077,8 @@ export class Chain {
           return r;
         } catch (e) {
           // Not the record's: the node, the chain or the module. The page's retry handles them.
-          // A fetch that failed (a TypeError from `fetch`) is the node's too.
-          if (NOT_A_RECORDS.has(e?.name) || e instanceof WebAssembly.RuntimeError || e instanceof TypeError || /trapped earlier/.test(e?.message ?? '')) {
+          if (notARecords(e)) {
+            if (!halted) cause = e;
             halted = true;
             throw e;
           }
@@ -1077,14 +1087,14 @@ export class Chain {
       };
       // Side by side: they share the name's resolver, which the address lookup has read.
       // All of them end before this returns, so nothing runs in the world once it may be
-      // closed (`#inWorld`); then the first failure that is not a record's is thrown.
+      // closed (`#inWorld`); then the failure that halted them is thrown.
       const settled = await Promise.allSettled([
         record({ kind: 'contenthash' }),
         ...ENS_TEXT_KEYS.map(async (key) => ({ key, ...(await record({ kind: 'text', key })) })),
       ]);
       // The failure that halted the rest, not the stops it caused.
-      const rejected = settled.filter((x) => x.status === 'rejected').map((x) => x.reason);
-      if (rejected.length) throw rejected.find((e) => e?.name !== 'Stopped') ?? rejected[0];
+      const rejected = settled.find((x) => x.status === 'rejected');
+      if (rejected) throw cause ?? rejected.reason;
       const [contenthash, ...texts] = settled.map((x) => x.value);
       return { address, contenthash, texts };
     }));
