@@ -341,8 +341,12 @@ impl Publisher {
         // once the wait is over, for a stall or a source that keeps its update
         // ([`Self::waits`]). Decided on the unverified slot: what is taken is verified.
         let (attested, signed) = self.verifier.finality_slots(&update)?;
-        // Only an update the window takes waits; any other is refused below, and logged.
-        let in_window = self.verifier.finality_window(e, now, attested).is_ok();
+        // An update attested before `e` never waits: it is refused below as not new enough,
+        // and logged. One attested after the clock (the fetch may pass it) may.
+        let in_window = !self
+            .verifier
+            .finality_window(e, now, attested)
+            .is_err_and(|err| err.is::<NotNewEnough>());
         if in_window && self.waits(attested, now) {
             return Err(anyhow::Error::new(NotYet(format!(
                 "the newest finality update is attested at slot {attested}, before the \
@@ -355,7 +359,8 @@ impl Publisher {
         // verified now, and readers step back over such a record too (step 3 of the
         // reader). Expected, so no stall either.
         if in_window && self.committee_due(signed, now) {
-            // Once a period: the record of the period's last epoch may be lost here.
+            // In a period's first epoch only, each step until the period update: the record
+            // of the period's last epoch may be lost here.
             info!(
                 "lc1: finality:{e} waits for update:{} (signed at slot {signed})",
                 spec.period_of(signed).saturating_sub(1)
@@ -1092,16 +1097,21 @@ mod tests {
                 p.state().last_summaries
             )
         );
-        // In the first slots of an epoch (or a period, or during a finality stall, which is
-        // no stall of the step) the finality record may wait: then only what it waits for is printed.
+        // In the first slots of an epoch (or of a period, or during a finality stall, which
+        // is no stall of the step) the finality record may wait.
         let mut out = out;
         if !out.iter().any(|o| o.label.starts_with("finality:")) {
             assert_eq!(p.stalled(), None, "no finality record, and a stall");
-            // Past the wait: the record takes the update there is.
             let later =
                 now / spec.slots_per_epoch * spec.slots_per_epoch + spec.slots_per_epoch / 2;
+            if now >= later {
+                // Not the half-epoch wait: a period's committee, or the source behind.
+                println!("no finality record at slot {now}: it waits (see the log)");
+                return;
+            }
+            // Past the half-epoch wait, the record takes the update there is.
             println!("no finality record at slot {now}: it waits; again at slot {later}");
-            out.extend(p.step(later.max(now)).await.unwrap());
+            out.extend(p.step(later).await.unwrap());
         }
         assert!(out.iter().any(|o| o.label.starts_with("summaries:")));
     }
