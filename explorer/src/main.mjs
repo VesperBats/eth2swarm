@@ -1541,7 +1541,9 @@ function movementText(m) {
 // The address page below its heading, which the name page shows too for the name's
 // address: its balance, primary name and token balances from state1, then its
 // appearances from addr1, each row checked against its block. `r` an address route.
-async function addressBody(r, seq) {
+// `keep`: a list that cannot be read is said below the sections, which stand (the name
+// page, whose records stand too), unless it did not verify or the chain or reader changed.
+async function addressBody(r, seq, { keep = false } = {}) {
   const out = [];
   if (app.config.owners.state1) out.push(balanceLine(r.address), ensSection(r.address, seq), tokenSection(r.address, seq));
   let a;
@@ -1549,6 +1551,9 @@ async function addressBody(r, seq) {
     a = await askx('addressEntries', { address: r.address, before: r.before, limit: 25 });
   } catch (e) {
     if (e.name === 'NoDataset') return [...out, h('p', { class: 'todo' }, e.message)];
+    if (keep && !['VerifyError', 'Replaced', 'Swapped', 'Stopped'].includes(e.name)) {
+      return [...out, h('p', { class: 'warn' }, `The address's appearances could not be read: ${shownAsData(e.message ?? String(e), 300)}`)];
+    }
     throw e;
   }
   const all = r.roles === 'all';
@@ -1776,9 +1781,9 @@ function verifyRows(address, rows, mine) {
       return void x.status.replaceChildren(h('span', { class: 'warn' }, `not checked: ${e.message}`));
     }
     // Then what its transaction moved for the address, from its block's receipts, read
-    // right after the check, in its slot: the block the check read is still in the
-    // worker's block cache, so the row costs one block read.
-    if (x.e.slot > 0 && x.amount) {
+    // right after the check, in its slot: the block the check read (header and body) is
+    // still in the worker's block cache, so only its receipts are read, once.
+    if (x.e.slot > 0 && x.amount && x.tr.isConnected) {
       x.amount.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }));
       try {
         x.amount.replaceChildren(movementText(await askx('movement', { address, entry: x.e })));
@@ -2083,7 +2088,8 @@ const pages = {
     const record = (x, show) => (x.status === 'done' ? show(x)
       : x.status === 'offchain' ? h('span', { class: 'muted' }, 'off-chain, not verified')
         : x.node ? h('span', { class: 'muted' }, `not read from this node: ${shownAsData(x.message, 200)}`)
-          : x.missing ? h('span', { class: 'muted' }, 'not readable from this node yet')
+          : x.outside ? h('span', { class: 'muted' }, 'not in the state data this explorer reads')
+            : x.missing ? h('span', { class: 'muted' }, 'not readable from this node yet')
           : h('span', { class: 'warn' }, `not read: ${shownAsData(x.message ?? x.reason ?? x.status, 200)}`));
     const texts = p.texts.filter((t) => t.status !== 'done' || t.text !== null);
     out.push(fields([
@@ -2095,11 +2101,7 @@ const pages = {
     if (a.address === null) return out;
     out.push(h('h2', {}, 'Address ', h('a', { href: href({ page: 'address', address: a.address.toLowerCase(), roles: 'tx', before: null }) }, h('code', {}, a.address))));
     // The records stand whatever the address's list does: its failure is said below them.
-    try {
-      out.push(...(await addressBody({ page: 'address', address: a.address.toLowerCase(), roles: 'tx', before: null }, seq)));
-    } catch (e) {
-      out.push(h('p', { class: 'warn' }, `The address's appearances could not be read: ${shownAsData(e.message ?? String(e), 300)}`));
-    }
+    out.push(...(await addressBody({ page: 'address', address: a.address.toLowerCase(), roles: 'tx', before: null }, seq, { keep: true })));
     return out;
   },
 

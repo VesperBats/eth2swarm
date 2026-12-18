@@ -1062,8 +1062,8 @@ export class Chain {
    * contenthash}`), `texts` `[{key, status, text}]` for `ENS_TEXT_KEYS`. When the address
    * is off-chain or invalid, the name's other records are too: they are not read
    * (`contenthash` null, `texts` empty). One record that fails leaves the rest: it is
-   * `{status: 'error', message, missing}` (`missing`: state not on this node, or outside the
-   * data read). A node's failure in one stops the others and keeps the
+   * `{status: 'error', message, missing, outside}` (`missing`: state not on this node yet;
+   * `outside`: outside the state data this explorer reads). A node's failure in one stops the others and keeps the
    * address: each record not read is `{status: 'error', node: true, message}`. A chain
    * replaced, a reader swapped or a module that trapped is thrown. `{noWholeBase: true}`
    * and null as `ens`.
@@ -1098,7 +1098,7 @@ export class Chain {
           }
           // State this node does not hold (yet), or outside the data read: that record's,
           // as a token's is in the token list (`missing`).
-          return { status: 'error', message: e?.message ?? String(e), missing: e?.name === 'Missing' || e?.name === 'Outside' };
+          return { status: 'error', message: e?.message ?? String(e), missing: e?.name === 'Missing', outside: e?.name === 'Outside' };
         }
       };
       // Side by side: they share the name's resolver, which the address lookup has read.
