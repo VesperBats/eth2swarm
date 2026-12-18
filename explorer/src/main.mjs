@@ -1370,7 +1370,7 @@ function tokenSection(address) {
     const at = ['As of block ', blockLink(r.block), ', the state1 base, verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root. Not the current balance.'];
     if (!shown.length) {
       const gotten = r.tokens.filter((t) => !t.missing);
-      body.append(h('p', {}, nonZero ? `No balance in the ${gotten.length} listed tokens read (${gotten.map((t) => t.symbol).join(', ')}). ` : '', ...at));
+      if (gotten.length) body.append(h('p', {}, nonZero ? `No balance in the ${gotten.length} listed tokens read (${gotten.map((t) => t.symbol).join(', ')}). ` : '', ...at));
     } else {
       body.append(
         h('p', {}, ...at),
@@ -1448,21 +1448,20 @@ function offchainText(r, what) {
   ];
 }
 
-// The primary name of an address, on request: a reverse lookup with its forward check.
 // Runs `start` once `el`, made by the render running now, is in the document: a page
 // draws only when all its reads are back, so a read it starts on its own waits for that.
-// Never if another render came first (the page was left), nor after 60 s.
+// Never if another render came first (the page was left).
 function whenShown(el, start) {
   const mine = renderSeq;
-  const until = Date.now() + 60_000;
   const tick = () => {
-    if (mine !== renderSeq || Date.now() > until) return;
+    if (mine !== renderSeq) return;
     if (el.isConnected) return void start();
-    setTimeout(tick, 50);
+    setTimeout(tick, 100);
   };
   setTimeout(tick, 0);
 }
 
+// The primary name of an address, read on its own: a reverse lookup with its forward check.
 function ensSection(address) {
   if (!ensOn(app.config.chain).reverse) return null;
   if (!wholeStateInRelease()) {
@@ -1780,9 +1779,25 @@ function verifyRows(address, rows, mine) {
     // awaited, so the next row's check does not wait for it.
     if (x.e.slot > 0 && x.amount) {
       x.amount.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }));
+      moving.push(x);
+      pumpMoving();
+    }
+  };
+  // The amounts' reads (a block's receipts each), at most 4 at a time too, in page order.
+  const moving = [];
+  let movingNow = 0;
+  const pumpMoving = () => {
+    while (movingNow < 4 && moving.length) {
+      const x = moving.shift();
+      if (!x.tr.isConnected) continue; // the page was left
+      movingNow++;
       askx('movement', { address, entry: x.e }).then(
         (m) => x.amount.replaceChildren(movementText(m)),
-        (e) => x.amount.replaceChildren(h('span', { class: 'muted' }, `not read: ${e.message}`)));
+        (e) => x.amount.replaceChildren(h('span', { class: 'muted' }, `not read: ${e.message}`)),
+      ).finally(() => {
+        movingNow--;
+        pumpMoving();
+      });
     }
   };
   const pump = () => {
