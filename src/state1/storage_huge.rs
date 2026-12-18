@@ -417,15 +417,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = store(&dir);
-        let mut checked = 0;
+        let (mut checked, mut cut7) = (0, 0);
         store
-            .for_each_contract_slots(&B256::ZERO, |_, c, slots| {
+            .for_each_contract_slots(&B256::ZERO, |key, c, slots| {
                 assert_eq!(load(&store, &c)?, slots);
+                // The forms with empty buckets (8 and 9) are cut where their comment says.
+                for form in [8u32, 9] {
+                    let mut a = keccak256(form.to_be_bytes());
+                    a[0] = 0;
+                    if key == a {
+                        assert_eq!(bits(&store, &c)?, Some(7), "form {form}");
+                        cut7 += 1;
+                    }
+                }
                 checked += 1;
                 Ok(true)
             })
             .unwrap();
-        assert_eq!(checked, 10);
+        assert_eq!((checked, cut7), (10, 2));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
