@@ -1369,7 +1369,8 @@ function tokenSection(address) {
     const shown = nonZero ? r.tokens.filter((t) => t.error ? !t.missing : t.balance > 0n) : r.tokens;
     const at = ['As of block ', blockLink(r.block), ', the state1 base, verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root. Not the current balance.'];
     if (!shown.length) {
-      body.append(h('p', {}, nonZero ? `No balance in the ${r.tokens.length - missing} listed tokens read (${fixed.map((t) => t.symbol).join(', ')}). ` : '', ...at));
+      const gotten = r.tokens.filter((t) => !t.missing);
+      body.append(h('p', {}, nonZero ? `No balance in the ${gotten.length} listed tokens read (${gotten.map((t) => t.symbol).join(', ')}). ` : '', ...at));
     } else {
       body.append(
         h('p', {}, ...at),
@@ -1405,8 +1406,8 @@ function tokenSection(address) {
       busy(false);
     }
   };
-  // The fixed list is read on its own when the page is drawn.
-  if (fixed.length) read(fixed, listBody, true);
+  // The fixed list is read on its own once the page is drawn, unless it was left first.
+  if (fixed.length) whenShown(listBody, () => read(fixed, listBody, true));
   return h('section', { class: 'tokens' },
     h('h2', {}, 'Token balances'),
     listBody,
@@ -1448,6 +1449,20 @@ function offchainText(r, what) {
 }
 
 // The primary name of an address, on request: a reverse lookup with its forward check.
+// Runs `start` once `el`, made by the render running now, is in the document: a page
+// draws only when all its reads are back, so a read it starts on its own waits for that.
+// Never if another render came first (the page was left), nor after 60 s.
+function whenShown(el, start) {
+  const mine = renderSeq;
+  const until = Date.now() + 60_000;
+  const tick = () => {
+    if (mine !== renderSeq || Date.now() > until) return;
+    if (el.isConnected) return void start();
+    setTimeout(tick, 50);
+  };
+  setTimeout(tick, 0);
+}
+
 function ensSection(address) {
   if (!ensOn(app.config.chain).reverse) return null;
   if (!wholeStateInRelease()) {
@@ -1456,7 +1471,8 @@ function ensSection(address) {
   }
   // Looked up on its own when the page is drawn (the owner's request, 2026-12-18).
   const body = h('div', {}, h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Running ENS\'s reverse lookup and its forward check in the browser, over state proved from state1…'));
-  (async () => {
+  // Started once the page is drawn, unless it was left first.
+  whenShown(body, async () => {
     let r;
     try {
       r = await askx('ensName', { address });
@@ -1464,7 +1480,7 @@ function ensSection(address) {
       return void body.replaceChildren(ensFailure(e, 'Its ENS name'));
     }
     body.replaceChildren(...ensNameAnswer(r));
-  })();
+  });
   return h('section', { class: 'ens' }, h('h2', {}, 'ENS name'), body);
 }
 
@@ -1501,7 +1517,7 @@ function ensNameAnswer(r) {
 // (`contenthashUrl`), with the bytes as data otherwise.
 function contenthashCell(hex) {
   const url = contenthashUrl(hex);
-  return url ? h('code', {}, url) : h('code', { class: 'data' }, hex);
+  return url ? h('code', {}, url) : h('code', { class: 'data' }, shownAsData(hex, 200));
 }
 
 // What transaction moved for the address in an appearance row (chain.mjs, `movementOf`):
@@ -1519,7 +1535,7 @@ function movementText(m) {
       ? `${units(t.amount, known.decimals)} ${known.symbol}`
       : [`${count(t.amount)} (raw) of `, h('a', { href: href({ page: 'address', address: String(t.token).toLowerCase(), roles: 'tx', before: null }) }, h('code', {}, short(t.token, 4)))]]);
   }
-  if (!parts.length) return h('span', { class: 'muted' }, 'no value, no token transfer');
+  if (!parts.length) return h('span', { class: 'muted' }, 'no direct value, no ERC-20 transfer');
   return h('span', {}, ...parts.flatMap((x, i) => (i ? [h('br'), x] : [x])).flat(Infinity));
 }
 
@@ -1539,7 +1555,7 @@ async function addressBody(r, seq, { ens = true } = {}) {
   const all = r.roles === 'all';
   out.push(h('p', {},
     all ? 'Every appearance. ' : 'Transactions from or to this address, its authorizations, and transactions with a log naming it (token transfers). ',
-    h('a', { href: href({ ...r, roles: all ? 'tx' : 'all', before: null }) }, all ? 'Only transactions' : 'Every appearance (logs, words in data, traces, blocks)')));
+    h('a', { href: href({ ...r, roles: all ? 'tx' : 'all', before: null }) }, all ? 'Transactions and token transfers' : 'Every appearance (logs, words in data, traces, blocks)')));
   const shown = a.entries.filter((e) => all || e.roles & LIST_ROLES);
   if (!shown.length) {
     out.push(h('p', {}, a.entries.length ? 'No transaction or log on this page of its appearances; see every appearance, or older ones.' : r.before ? 'No older appearance.' : 'No appearance in this explorer\'s window.'));
@@ -1760,14 +1776,13 @@ function verifyRows(address, rows, mine) {
     } catch (e) {
       return void x.status.replaceChildren(h('span', { class: 'warn' }, `not checked: ${e.message}`));
     }
-    // Then what its transaction moved for the address, from its block's receipts.
+    // Then what its transaction moved for the address, from its block's receipts: not
+    // awaited, so the next row's check does not wait for it.
     if (x.e.slot > 0 && x.amount) {
       x.amount.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }));
-      try {
-        x.amount.replaceChildren(movementText(await askx('movement', { address, entry: x.e })));
-      } catch (e) {
-        x.amount.replaceChildren(h('span', { class: 'muted' }, `not read: ${e.message}`));
-      }
+      askx('movement', { address, entry: x.e }).then(
+        (m) => x.amount.replaceChildren(movementText(m)),
+        (e) => x.amount.replaceChildren(h('span', { class: 'muted' }, `not read: ${e.message}`)));
     }
   };
   const pump = () => {

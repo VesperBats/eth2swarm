@@ -1059,13 +1059,16 @@ export class Chain {
           one.check();
           return r;
         } catch (e) {
-          if (e?.name === 'Stopped' || e?.name === 'Missing' || e?.name === 'Replaced' || e instanceof WebAssembly.RuntimeError) throw e;
+          // Not the record's: the node, the chain or the module. The page's retry handles them.
+          if (['Stopped', 'Missing', 'Replaced', 'Swapped', 'NodeError', 'Unavailable', 'Outside'].includes(e?.name) || e instanceof WebAssembly.RuntimeError || e instanceof TypeError) throw e;
           return { status: 'error', message: e?.message ?? String(e) };
         }
       };
-      const contenthash = await record({ kind: 'contenthash' });
-      const texts = [];
-      for (const key of ENS_TEXT_KEYS) texts.push({ key, ...(await record({ kind: 'text', key })) });
+      // Side by side: they share the name's resolver, which the address lookup has read.
+      const [contenthash, ...texts] = await Promise.all([
+        record({ kind: 'contenthash' }),
+        ...ENS_TEXT_KEYS.map(async (key) => ({ key, ...(await record({ kind: 'text', key })) })),
+      ]);
       return { address, contenthash, texts };
     }));
   }
