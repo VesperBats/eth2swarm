@@ -463,6 +463,14 @@ impl Verifier {
             || (period == store.current_period() + 1 && store.next_sync_committee().is_some())
     }
 
+    /// The attested and the signature slot a finality update names, unverified: for a
+    /// publisher to know whether to wait for a newer one before
+    /// [`Verifier::apply_finality_of`] checks it.
+    pub fn finality_slots(&self, ssz: &[u8]) -> Result<(u64, u64)> {
+        let u = decode_finality(&self.schedule, ssz)?;
+        Ok((u.attested_header.beacon.slot, u.signature_slot))
+    }
+
     /// The signature slot an optimistic update names, unverified: for a publisher to know
     /// which record it is before [`Verifier::check_optimistic`] checks it.
     pub fn optimistic_signature_slot(&self, ssz: &[u8]) -> Result<u64> {

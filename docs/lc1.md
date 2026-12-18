@@ -161,7 +161,8 @@ local slot is refused). Failed ticks in a row end the run once they have lasted 
 timeouts included, on the process's monotonic clock, which stands still while the host is
 suspended (the hour is proposed, the owner's to settle). A
 finality update that is served but not new enough (a finality stall, or a source that keeps
-its update while the finalized header stands still: open point 4) is no failure: the run goes on and publishes the period updates that come due. A record that cannot
+its update while the finalized header stands still: open point 4), or a finality record
+waiting for its epoch's new finality (below), is no failure: the run goes on and publishes the period updates that come due. A record that cannot
 be published, or a dataset that cannot put itself back, ends the run at once. Running alone
 is the owner's decision of 2026-12-04: lc1 keeps publishing after the explorer week, about
 260 chunks a day. Due at the clock slot:
@@ -176,7 +177,9 @@ is the owner's decision of 2026-12-04: lc1 keeps publishing after the explorer w
   into `e + 1`, measured on 2026-12-18). So `finality:<e>` waits for an update attested in
   `e + 1`, at most half an epoch (16 slots, 3.2 minutes, on mainnet); after that, a stall
   or a source that replaces its update only when finality moves (open point 4), it takes
-  the newest update attested in `e`. Before 2026-12-18 the record took the update served
+  the newest update attested in `e`. It does not wait in the first epoch of a period
+  while its store lacks that period's committee (`update:<P − 1>` is due an epoch later):
+  the newer update could not be verified there. The wait is no failed tick. Before 2026-12-18 the record took the update served
   at the transition itself, attested in `e` with the finality of an epoch earlier, so the
   newest finalized header readers saw was one epoch older than the chain's (about 22
   minutes behind the head on average, now about 16).
