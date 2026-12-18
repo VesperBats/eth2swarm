@@ -33,6 +33,10 @@ pub enum Lookup {
     /// The primary name of an address: its reverse record, kept only if the name's own
     /// address record is the address again (the forward check).
     Name([u8; 20]),
+    /// A text record (ENSIP-5: `text(node, key)`) of a name, given normalized.
+    Text(String, String),
+    /// The content hash record (ENSIP-7) of a name, given normalized.
+    Contenthash(String),
 }
 
 /// What a lookup came to.
@@ -42,6 +46,10 @@ pub enum EnsOutcome {
     Address(Option<[u8; 20]>),
     /// The primary name, or `None`: no reverse record, or one whose forward check failed.
     Name(Option<String>),
+    /// A text record, or `None`: none, or an empty one.
+    Text(Option<String>),
+    /// A content hash record (its multicodec bytes), or `None`: none, or an empty one.
+    Contenthash(Option<Vec<u8>>),
     /// The resolver answers off-chain (EIP-3668): what its `OffchainLookup` names (`None`
     /// if the revert does not parse), and for a primary name the name whose forward
     /// check went off-chain (`claim`).
@@ -110,7 +118,9 @@ pub fn run(session: &Session, lookup: &Lookup) -> Result<EnsOutcome> {
     if let Some(refused) = myotis_evm::ens_refusal(
         session.ctx.chain_id,
         match lookup {
-            Lookup::Address(name) => Some(name.as_str()),
+            Lookup::Address(name) | Lookup::Text(name, _) | Lookup::Contenthash(name) => {
+                Some(name.as_str())
+            }
             Lookup::Name(_) => None,
         },
     ) {
@@ -126,6 +136,12 @@ pub fn run(session: &Session, lookup: &Lookup) -> Result<EnsOutcome> {
         }
         Lookup::Name(address) => {
             myotis_evm::reverse_resolve(&caller, *address).map(EnsOutcome::Name)
+        }
+        Lookup::Text(name, key) => {
+            myotis_evm::resolve_text(&caller, name, key).map(EnsOutcome::Text)
+        }
+        Lookup::Contenthash(name) => {
+            myotis_evm::resolve_contenthash(&caller, name).map(EnsOutcome::Contenthash)
         }
     };
     // A stopped walk's result is not an answer, whatever the walk made of the stop.
@@ -147,14 +163,19 @@ pub fn run(session: &Session, lookup: &Lookup) -> Result<EnsOutcome> {
     }
 }
 
-/// An outcome as JSON: `{status: "done", address}` (`0x` hex or null) or `{status: "done",
-/// name}` (a string or null), `{status: "offchain", lookup, claim}` (`lookup` null when the
+/// An outcome as JSON: `{status: "done", address}` (`0x` hex or null), `{status: "done",
+/// name}` or `{status: "done", text}` (a string or null), `{status: "done", contenthash}`
+/// (`0x` hex or null), `{status: "offchain", lookup, claim}` (`lookup` null when the
 /// revert does not parse, else `{sender, urls, callData, callback, extraData}`),
 /// `{status: "invalid", reason}`, or the needs of [`crate::outcome_json`].
 pub fn outcome_json(session: &Session, o: &EnsOutcome) -> Value {
     match o {
         EnsOutcome::Address(a) => json!({ "status": "done", "address": a.map(|a| hex0x(&a)) }),
         EnsOutcome::Name(n) => json!({ "status": "done", "name": n }),
+        EnsOutcome::Text(t) => json!({ "status": "done", "text": t }),
+        EnsOutcome::Contenthash(c) => {
+            json!({ "status": "done", "contenthash": c.as_ref().map(|c| hex0x(c)) })
+        }
         EnsOutcome::Offchain { lookup, claim } => json!({
             "status": "offchain",
             "lookup": lookup.as_ref().map(|l| json!({

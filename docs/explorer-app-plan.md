@@ -390,7 +390,8 @@ addr1 (address-index.md, *Client lookup*), with tx1's head arithmetic for its he
    (cached forever) and the address's bucket in each slice, newest first, spill files for
    busy addresses.
 2. Each entry is `(block, slot, roles)`. The page lists them at once, marked as index
-   claims, and filters by role: `roles=tx` (the default) shows `FROM`, `TO` and `AUTH`;
+   claims, and filters by role: `roles=tx` (the default) shows `FROM`, `TO` and `AUTH`, and
+since 2026-12-18 `TOPIC` (token transfers, explorer-app.md, *Amounts in the address list*);
    `roles=all` adds logs, words, traces and block-level appearances.
 3. Rows on screen are verified in the background, newest first, at most 4 blocks at a time:
    each needs its block's header and body (and receipts for log roles), which then also

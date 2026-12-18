@@ -121,6 +121,8 @@ footer strong { color: var(--fg-2); }
 .warn { color: var(--warn); }
 .warn:empty { display: none; }
 .muted { color: var(--muted); }
+/* In or out on an address page row (`movementText`): a word, so it reads without colour too. */
+.dir { font-weight: 600; }
 .todo { color: var(--muted); font-style: italic; }
 .guess { color: var(--muted); font-style: italic; }
 .prompt { border: 1px solid var(--line); border-left: 2px solid var(--warn); background: var(--surface); padding: 0.6rem 1rem; margin: 0.75rem 0; }

@@ -17,11 +17,11 @@ import { keepCheckpoint, checkKept } from './keep.mjs';
 import { steps } from './loading.mjs';
 import { fillStatus, currentBatches, readFunding, provenFunding, fundingRows, fundingDue, topUpHint, rpcUrl, bzz, parseBzz, walletRow, LOW_DAYS, CRITICAL_DAYS, TARGET_DAYS, WALLET_LOW_DAYS } from './funding.mjs';
 import { findWallets, isMobile, metamaskLink, walletChanged, connect as connectAccount, tokenState, fundWallet, fundFailure, topUp, topUpAmount, topUpFailure, waitForBlock, disconnect, LEFT_CONNECTED } from './wallet.mjs';
-import { age, count, eth, gwei, progressText, roleNames, short, size, TRACE, TX_ROLES, units, verdict, shownAsData } from './format.mjs';
+import { age, count, eth, gwei, progressText, roleNames, short, size, TRACE, LIST_ROLES, units, verdict, shownAsData } from './format.mjs';
 import { tokensOf, tokenAddress } from './tokens.mjs';
 import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
-import { isNormalized, ensOn, ensRefusal } from './ens.mjs';
+import { isNormalized, ensOn, ensRefusal, contenthashUrl } from './ens.mjs';
 import { parseRelease, releaseText, commitUrl } from './version.mjs';
 
 const app = {
@@ -1331,9 +1331,9 @@ function balanceLine(address) {
 
 // The address's ERC-20 balances (docs/explorer-app.md, *Token balances*): each token's own
 // balanceOf, decimals and symbol run in the browser's EVM over state proved from state1, at
-// the base's block. Read on request: each token takes a few rounds of state reads. A fixed
-// list for the chain, and any token's address pasted in.
-function tokenSection(address) {
+// the base's block. The chain's fixed list is read on its own once the page is drawn, and
+// the tokens the address holds shown; any token's address pasted in is read on request.
+function tokenSection(address, seq) {
   // A call reads more than the token (its caller, the block's coinbase, a proxy's
   // implementation): a part of the base cannot run one.
   if (!(app.config.state1Sources ?? []).some((b) => b.nibble === null)) {
@@ -1341,25 +1341,16 @@ function tokenSection(address) {
       h('p', { class: 'muted' }, 'Token balances need the whole state with contract storage and code, which this release does not publish yet.'));
   }
   const fixed = tokensOf(app.config.chain);
-  const extra = [];
-  const body = h('div', {});
+  const listBody = h('div', {});
+  const pastedBody = h('div', {});
   const input = h('input', { type: 'text', placeholder: '0x… token address', size: 44, spellcheck: 'false', autocomplete: 'off', 'aria-label': 'A token\'s address' });
   const submit = h('button', { type: 'submit' }, 'Read this token');
-  const all = fixed.length ? h('button', { onclick: () => read([...fixed, ...extra]) }) : null;
-  const allNote = h('span', {});
-  // The button names what it reads: the fixed list and the tokens added so far.
-  const label = () => {
-    if (!all) return;
-    all.textContent = `Read ${fixed.length + extra.length} token balances`;
-    allNote.textContent = ` (${fixed.map((t) => t.symbol).join(', ')}${extra.length ? `, and the ${extra.length === 1 ? 'one' : extra.length} you added` : ''})`;
-  };
-  label();
-  // One read at a time: the controls wait for it.
   const busy = (on) => {
-    for (const el of [input, submit, all]) if (el) el.disabled = on;
+    for (const el of [input, submit]) el.disabled = on;
   };
-  const read = async (tokens) => {
-    busy(true);
+  // `tokens` read into `body`; `nonZero`: the fixed list, read on its own, shows only the
+  // tokens the address holds (the owner's request, 2026-12-18), a pasted one always.
+  const read = async (tokens, body, nonZero) => {
     clear(body);
     body.append(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), `Running balanceOf for ${tokens.length === 1 ? 'the token' : `${tokens.length} tokens`} in the browser, over state proved from state1…`));
     let r;
@@ -1370,53 +1361,60 @@ function tokenSection(address) {
       if (e.name === 'Missing') return void body.append(h('p', { class: 'muted' }, 'Token balances: the contract state is not readable from this node yet.'));
       if (e.name === 'NoEvm') return void body.append(h('p', { class: 'muted' }, 'This build of the explorer does not include the EVM that runs token contracts.'));
       return void body.append(h('p', { class: 'warn' }, `The token balances could not be read: ${e.message}`));
-    } finally {
-      busy(false);
     }
     clear(body);
     if (!r) return void body.append(h('p', { class: 'muted' }, 'This release reads no contract state.'));
     if (r.noWholeBase) return void body.append(h('p', { class: 'muted' }, 'Token balances need the whole state with contract storage and code, which this node does not hold (on mainnet Swarm a sixteenth of the accounts is published; a node such as Wasp holds the whole base).'));
     const missing = r.tokens.filter((t) => t.missing).length;
-    body.append(
-      h('p', {}, 'As of block ', blockLink(r.block), ', the state1 base, verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root. Not the current balance.'),
-      h('div', { class: 'scroll' }, labelCells(h('table', { class: 'tokens cards' },
-        h('thead', {}, h('tr', {}, ['Token', 'Balance', 'Contract'].map((t) => h('th', {}, t)))),
-        h('tbody', {}, r.tokens.map((t) => h('tr', {},
-          // A listed token's symbol is the list's; another's is the contract's own word,
-          // shown as data and said to be its.
-          h('td', {}, t.listed ? t.symbol : t.symbol === null ? '(no symbol)' : [shownAsData(t.symbol, 32), h('span', { class: 'muted' }, ' (as the contract names itself)')]),
-          h('td', {}, t.error
-            ? h('span', { class: t.missing ? 'muted' : 'warn' }, t.missing ? 'not readable from this node yet' : t.outside ? 'not in the state data this explorer reads' : shownAsData(t.error, 200))
-            : [t.decimals === null ? `${count(t.balance)} (raw: no decimals read)` : units(t.balance, t.decimals),
-              t.notes?.length ? h('span', { class: 'muted' }, ` (${t.notes.join('; ')})`) : null]),
-          h('td', {}, addrLink(t.address)))))))),
-      missing ? h('p', { class: 'muted' }, `${missing} of ${r.tokens.length} could not be read: contract storage and code are not all on this node yet.`) : null);
+    const shown = nonZero ? r.tokens.filter((t) => t.error ? !t.missing : t.balance > 0n) : r.tokens;
+    const at = ['As of block ', blockLink(r.block), ', the state1 base, verified: each balance comes from the token\'s own code run in your browser, over storage proved against that block\'s state root. Not the current balance.'];
+    if (!shown.length) {
+      const gotten = r.tokens.filter((t) => !t.missing);
+      if (gotten.length) body.append(h('p', {}, nonZero ? `No balance in the ${gotten.length} listed tokens read (${gotten.map((t) => t.symbol).join(', ')}). ` : '', ...at));
+    } else {
+      body.append(
+        h('p', {}, ...at),
+        h('div', { class: 'scroll' }, labelCells(h('table', { class: 'tokens cards' },
+          h('thead', {}, h('tr', {}, ['Token', 'Balance', 'Contract'].map((t) => h('th', {}, t)))),
+          h('tbody', {}, shown.map((t) => h('tr', {},
+            // A listed token's symbol is the list's; another's is the contract's own word,
+            // shown as data and said to be its.
+            h('td', {}, t.listed ? t.symbol : t.symbol === null ? '(no symbol)' : [shownAsData(t.symbol, 32), h('span', { class: 'muted' }, ' (as the contract names itself)')]),
+            h('td', {}, t.error
+              ? h('span', { class: t.missing ? 'muted' : 'warn' }, t.missing ? 'not readable from this node yet' : t.outside ? 'not in the state data this explorer reads' : shownAsData(t.error, 200))
+              : [t.decimals === null ? `${count(t.balance)} (raw: no decimals read)` : units(t.balance, t.decimals),
+                t.notes?.length ? h('span', { class: 'muted' }, ` (${t.notes.join('; ')})`) : null]),
+            h('td', {}, addrLink(t.address)))))))));
+    }
+    if (missing) body.append(h('p', { class: 'muted' }, `${missing} of ${r.tokens.length} could not be read: contract storage and code are not all on this node yet.`));
   };
-  const add = () => {
+  const add = async () => {
     let a;
     try {
       a = tokenAddress(input.value);
     } catch (e) {
-      clear(body);
-      return void body.append(h('p', { class: 'warn' }, e.message));
+      clear(pastedBody);
+      return void pastedBody.append(h('p', { class: 'warn' }, e.message));
     }
     input.value = '';
     // A listed token pasted in is read as the list has it.
     const listed = fixed.find((t) => t.address === a);
-    if (!listed && !extra.some((t) => t.address === a)) extra.push({ address: a });
-    label();
-    read([listed ?? { address: a }]);
+    busy(true);
+    try {
+      await read([listed ?? { address: a }], pastedBody, false);
+    } finally {
+      busy(false);
+    }
   };
+  // The fixed list is read on its own once the page is drawn, unless it was left first.
+  if (fixed.length) whenShown(listBody, seq, () => read(fixed, listBody, true));
   return h('section', { class: 'tokens' },
     h('h2', {}, 'Token balances'),
-    all ? h('p', {}, all, allNote) : null,
+    listBody,
     h('form', { onsubmit: (e) => { e.preventDefault(); add(); } }, input, ' ', submit),
-    body);
+    pastedBody);
 }
 
-// ENS (docs/explorer-app.md, *ENS names*): Myotis's resolver walk run in the browser's EVM
-// over the registry's and resolvers' state proved from state1, at the base's block, as the
-// token balances are. A call reads more than one contract: a part of the base cannot run one.
 const wholeStateInRelease = () => (app.config.state1Sources ?? []).some((b) => b.nibble === null);
 
 // What a lookup's failure says, for the name page and the address page alike.
@@ -1450,60 +1448,144 @@ function offchainText(r, what) {
   ];
 }
 
-// The primary name of an address, on request: a reverse lookup with its forward check.
-function ensSection(address) {
-  const body = h('div', {});
-  const button = h('button', { type: 'button' }, 'Look up its ENS name');
-  button.addEventListener('click', async () => {
-    button.disabled = true;
-    clear(body);
-    body.append(h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Running ENS\'s reverse lookup and its forward check in the browser, over state proved from state1…'));
-    let r;
-    try {
-      r = await askx('ensName', { address });
-    } catch (e) {
-      clear(body);
-      body.append(ensFailure(e, 'Its ENS name'));
-      button.disabled = false;
-      return;
-    }
-    clear(body);
-    const none = ensNoAnswer(r);
-    if (none) {
-      button.disabled = false;
-      return void body.append(none);
-    }
-    button.remove();
-    const at = ['as of block ', blockLink(r.block), ', the state1 base'];
-    if (r.status === 'offchain') {
-      return void body.append(h('p', {}, ...offchainText(r, r.claim ? ['The reverse record names ', h('code', {}, shownAsData(r.claim, 100)), ', whose address'] : 'Its reverse record'), ' (', ...at, ')'));
-    }
-    // Myotis's `verify_reverse_claim` (myotis-evm/src/ens/mod.rs at the pinned commit) takes
-    // a claim it cannot encode as no name, so the module gives no `invalid` here today; one
-    // after a Myotis bump is said as what it is, unchecked.
-    if (r.status === 'invalid') {
-      return void body.append(h('p', { class: 'warn' }, `Its reverse record names something Myotis's resolver walk refuses (${shownAsData(r.reason, 200)}): not shown as a name (`, ...at, ').'));
-    }
-    if (r.name === null) {
-      return void body.append(h('p', {}, 'No primary name ', ...at, ', verified: no reverse record, or one whose name does not resolve back to this address.'));
-    }
-    const ok = isNormalized(r.name);
-    if (ok === false) {
-      return void body.append(h('p', { class: 'warn' }, 'Its reverse record names ', h('code', {}, shownAsData(r.name, 100)), ', which is not a normalized ENS name (ENSIP-15): not shown as its name, as ENS\'s own apps do (', ...at, ').'));
-    }
-    if (ok === null) {
-      return void body.append(h('p', { class: 'warn' }, 'Its reverse record names ', h('code', {}, shownAsData(r.name, 100)), ', which has characters this explorer cannot normalize (ENSIP-15) yet: it cannot tell whether that is a valid ENS name or one made to look like another, so it is not shown as its name (', ...at, ').'));
-    }
-    body.append(h('p', {},
-      'Primary name: ', h('a', { href: href({ page: 'name', name: r.name }) }, h('strong', {}, r.name)),
-      ', ', ...at, ', verified: its reverse record names it, and the name\'s address record is this address.'));
-  });
+// Runs `start` once `el`, made by render `mine` (`render`'s `seq`), is in the document: a page
+// draws only when all its reads are back, so a read it starts on its own waits for that.
+// Never if another render came first (the page was left); a render that failed draws none
+// of its sections, and its checks end with the next render.
+function whenShown(el, mine, start) {
+  const tick = () => {
+    if (mine !== renderSeq) return;
+    if (el.isConnected) return void start();
+    setTimeout(tick, 100);
+  };
+  setTimeout(tick, 0);
+}
+
+// The primary name of an address, read on its own: a reverse lookup with its forward check.
+function ensSection(address, seq) {
   if (!ensOn(app.config.chain).reverse) return null;
   if (!wholeStateInRelease()) {
     return h('section', { class: 'ens' }, h('h2', {}, 'ENS name'),
       h('p', { class: 'muted' }, 'ENS names need the whole state with contract storage and code, which this release does not publish yet.'));
   }
-  return h('section', { class: 'ens' }, h('h2', {}, 'ENS name'), h('p', {}, button), body);
+  // Looked up on its own when the page is drawn (the owner's request, 2026-12-18).
+  const body = h('div', {}, h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Running ENS\'s reverse lookup and its forward check in the browser, over state proved from state1…'));
+  // Started once the page is drawn, unless it was left first.
+  whenShown(body, seq, async () => {
+    let r;
+    try {
+      r = await askx('ensName', { address });
+    } catch (e) {
+      return void body.replaceChildren(ensFailure(e, 'Its ENS name'));
+    }
+    body.replaceChildren(...ensNameAnswer(r));
+  });
+  return h('section', { class: 'ens' }, h('h2', {}, 'ENS name'), body);
+}
+
+// What a reverse lookup's answer says, as paragraphs.
+function ensNameAnswer(r) {
+  const none = ensNoAnswer(r);
+  if (none) return [none];
+  const at = ['as of block ', blockLink(r.block), ', the state1 base'];
+  if (r.status === 'offchain') {
+    return [h('p', {}, ...offchainText(r, r.claim ? ['The reverse record names ', h('code', {}, shownAsData(r.claim, 100)), ', whose address'] : 'Its reverse record'), ' (', ...at, ')')];
+  }
+  // Myotis's `verify_reverse_claim` (myotis-evm/src/ens/mod.rs at the pinned commit) takes
+  // a claim it cannot encode as no name, so the module gives no `invalid` here today; one
+  // after a Myotis bump is said as what it is, unchecked.
+  if (r.status === 'invalid') {
+    return [h('p', { class: 'warn' }, `Its reverse record names something Myotis's resolver walk refuses (${shownAsData(r.reason, 200)}): not shown as a name (`, ...at, ').')];
+  }
+  if (r.name === null) {
+    return [h('p', {}, 'No primary name ', ...at, ', verified: no reverse record, or one whose name does not resolve back to this address.')];
+  }
+  const ok = isNormalized(r.name);
+  if (ok === false) {
+    return [h('p', { class: 'warn' }, 'Its reverse record names ', h('code', {}, shownAsData(r.name, 100)), ', which is not a normalized ENS name (ENSIP-15): not shown as its name, as ENS\'s own apps do (', ...at, ').')];
+  }
+  if (ok === null) {
+    return [h('p', { class: 'warn' }, 'Its reverse record names ', h('code', {}, shownAsData(r.name, 100)), ', which has characters this explorer cannot normalize (ENSIP-15) yet: it cannot tell whether that is a valid ENS name or one made to look like another, so it is not shown as its name (', ...at, ').')];
+  }
+  return [h('p', {},
+    'Primary name: ', h('a', { href: href({ page: 'name', name: r.name }) }, h('strong', {}, r.name)),
+    ', ', ...at, ', verified: its reverse record names it, and the name\'s address record is this address.')];
+}
+
+// A content hash record (ENSIP-7) as its URL where this explorer knows the codec
+// (`contenthashUrl`), with the bytes as data otherwise.
+function contenthashCell(hex) {
+  const url = contenthashUrl(hex);
+  return url ? h('code', {}, url) : h('code', { class: 'data' }, shownAsData(hex, 200));
+}
+
+// What transaction moved for the address in an appearance row (chain.mjs, `movementOf`):
+// its ETH value and its ERC-20 transfers, each in, out or to itself.
+function movementText(m) {
+  if (!m) return '';
+  if (m.failed) return h('span', { class: 'muted' }, 'failed: nothing moved');
+  const word = { in: 'in', out: 'out', self: 'to itself' };
+  const listed = new Map(tokensOf(app.config.chain).map((t) => [t.address, t]));
+  const parts = [];
+  if (m.dir) parts.push([h('span', { class: `dir ${m.dir}` }, word[m.dir]), ' ', eth(m.value)]);
+  for (const t of m.tokens) {
+    const known = listed.get(String(t.token).toLowerCase());
+    parts.push([h('span', { class: `dir ${t.dir}` }, word[t.dir]), ' ', known
+      ? `${units(t.amount, known.decimals)} ${known.symbol}`
+      : [`${count(t.amount)} (raw) of `, h('a', { href: href({ page: 'address', address: String(t.token).toLowerCase(), roles: 'tx', before: null }) }, h('code', {}, short(t.token, 4)))]]);
+  }
+  if (!parts.length) return h('span', { class: 'muted' }, 'no direct value, no ERC-20 transfer');
+  return h('span', {}, ...parts.flatMap((x, i) => (i ? [h('br'), x] : [x])).flat(Infinity));
+}
+
+// The address page below its heading, which the name page shows too for the name's
+// address: its balance, primary name and token balances from state1, then its
+// appearances from addr1, each row checked against its block. `r` an address route.
+// `keep`: a list that cannot be read is said below the sections, which stand (the name
+// page, whose records stand too), unless it did not verify or the chain or reader changed.
+async function addressBody(r, seq, { keep = false } = {}) {
+  const out = [];
+  if (app.config.owners.state1) out.push(balanceLine(r.address), ensSection(r.address, seq), tokenSection(r.address, seq));
+  let a;
+  try {
+    a = await askx('addressEntries', { address: r.address, before: r.before, limit: 25 });
+  } catch (e) {
+    if (e.name === 'NoDataset') return [...out, h('p', { class: 'todo' }, e.message)];
+    if (keep && !['VerifyError', 'Replaced', 'Swapped', 'Stopped'].includes(e.name)) {
+      return [...out, h('p', { class: 'warn' }, `The address's appearances could not be read: ${shownAsData(e.message ?? String(e), 300)}`)];
+    }
+    throw e;
+  }
+  const all = r.roles === 'all';
+  out.push(h('p', {},
+    all ? 'Every appearance. ' : 'Transactions from or to this address, its authorizations, and transactions with a log naming it (token transfers). ',
+    h('a', { href: href({ ...r, roles: all ? 'tx' : 'all', before: null }) }, all ? 'Transactions and token transfers' : 'Every appearance (logs, words in data, traces, blocks)')));
+  const shown = a.entries.filter((e) => all || e.roles & LIST_ROLES);
+  if (!shown.length) {
+    out.push(h('p', {}, a.entries.length ? 'No transaction or log on this page of its appearances; see every appearance, or older ones.' : r.before ? 'No older appearance.' : 'No appearance in this explorer\'s window.'));
+  } else {
+    // Step 2 of the plan: the index's claims at once; step 3: checked against their
+    // blocks in the background, in page order as each scrolls into view, at most 4
+    // blocks at a time (`verifyRows`).
+    const rows = shown.map((e) => {
+      const item = h('td', {}, e.slot === 0 ? 'the block' : `transaction ${e.slot - 1}`);
+      const status = h('td', {},
+        e.state === 'above' ? "the index's claim: newer than the light client's verified block"
+          : e.state === 'outside' ? `the index's claim: before this explorer's blocks start (${count(a.blocksFirst)})`
+            : typeof IntersectionObserver === 'function' ? 'checked once shown' : 'checking…');
+      // What the transaction moved for the address: filled in once its row is checked.
+      const amount = h('td', {});
+      return { e, item, status, amount, tr: h('tr', {}, h('td', {}, blockLink(e.block)), item, h('td', {}, roleNames(e.roles)), amount, status) };
+    });
+    out.push(table(['Block', 'Where', 'Roles', 'Amount', 'Checked'], rows.map((x) => x.tr)));
+    // Nothing is awaited after this: `render` draws before verifyRows' timeout runs.
+    verifyRows(r.address, rows.filter((x) => x.e.state === 'claim'), seq);
+  }
+  const last = a.entries.at(-1);
+  if (a.more && last) out.push(h('p', {}, h('a', { href: href({ ...r, before: { block: last.block, slot: last.slot } }) }, 'older →')));
+  if (r.before) out.push(h('p', {}, h('a', { href: href({ ...r, before: null }) }, '← newest')));
+  out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block; log topic and word in data roles are not checked yet${all || shown.some((e) => e.roles & TRACE) ? ', and trace entries stay the importer\'s claim' : ''}; the index cannot prove that no appearance is missing. `, gapsLink()));
+  return out;
 }
 
 // ---- Pages ----
@@ -1696,7 +1778,18 @@ function verifyRows(address, rows, mine) {
         x.item.replaceChildren(h('a', { href: href({ page: 'tx', hash: v.txHash, hint: { block: x.e.block, index: x.e.slot - 1 } }) }, h('code', {}, short(v.txHash))));
       }
     } catch (e) {
-      x.status.replaceChildren(h('span', { class: 'warn' }, `not checked: ${e.message}`));
+      return void x.status.replaceChildren(h('span', { class: 'warn' }, `not checked: ${e.message}`));
+    }
+    // Then what its transaction moved for the address, from its block's receipts, read
+    // right after the check, in its slot: the block the check read (header and body) is
+    // still in the worker's block cache, so only its receipts are read, once.
+    if (x.e.slot > 0 && x.amount && x.tr.isConnected) {
+      x.amount.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }));
+      try {
+        x.amount.replaceChildren(movementText(await askx('movement', { address, entry: x.e })));
+      } catch (e) {
+        x.amount.replaceChildren(h('span', { class: 'muted' }, `not read: ${e.message}`));
+      }
     }
   };
   const pump = () => {
@@ -1862,44 +1955,9 @@ const pages = {
   },
 
   async address(r, seq) {
-    const out = [h('h1', {}, 'Address'), h('p', {}, copyable(r.address))];
-    if (app.config.owners.state1) out.push(balanceLine(r.address), ensSection(r.address), tokenSection(r.address));
-    let a;
-    try {
-      a = await askx('addressEntries', { address: r.address, before: r.before, limit: 25 });
-    } catch (e) {
-      if (e.name === 'NoDataset') return [...out, h('p', { class: 'todo' }, e.message)];
-      throw e;
-    }
-    const all = r.roles === 'all';
-    out.push(h('p', {},
-      all ? 'Every appearance. ' : 'Transactions from or to this address, and its authorizations. ',
-      h('a', { href: href({ ...r, roles: all ? 'tx' : 'all', before: null }) }, all ? 'Only transactions' : 'Every appearance (logs, words in data, traces, blocks)')));
-    const shown = a.entries.filter((e) => all || e.roles & TX_ROLES);
-    if (!shown.length) {
-      out.push(h('p', {}, a.entries.length ? 'No transaction on this page of its appearances; see every appearance, or older ones.' : r.before ? 'No older appearance.' : 'No appearance in this explorer\'s window.'));
-    } else {
-      // Step 2 of the plan: the index's claims at once; step 3: checked against their
-      // blocks in the background, in page order as each scrolls into view, at most 4
-      // blocks at a time (`verifyRows`).
-      const rows = shown.map((e) => {
-        const item = h('td', {}, e.slot === 0 ? 'the block' : `transaction ${e.slot - 1}`);
-        const status = h('td', {},
-          e.state === 'above' ? "the index's claim: newer than the light client's verified block"
-            : e.state === 'outside' ? `the index's claim: before this explorer's blocks start (${count(a.blocksFirst)})`
-              : typeof IntersectionObserver === 'function' ? 'checked once shown' : 'checking…');
-        return { e, item, status, tr: h('tr', {}, h('td', {}, blockLink(e.block)), item, h('td', {}, roleNames(e.roles)), status) };
-      });
-      out.push(table(['Block', 'Where', 'Roles', 'Checked'], rows.map((x) => x.tr)));
-      // Nothing is awaited after this: `render` draws before verifyRows' timeout runs.
-      verifyRows(r.address, rows.filter((x) => x.e.state === 'claim'), seq);
-    }
-    const last = a.entries.at(-1);
-    if (a.more && last) out.push(h('p', {}, h('a', { href: href({ ...r, before: { block: last.block, slot: last.slot } }) }, 'older →')));
-    if (r.before) out.push(h('p', {}, h('a', { href: href({ ...r, before: null }) }, '← newest')));
-    out.push(h('p', {}, `The index starts at block ${count(a.indexFirst)}, the blocks at ${count(a.blocksFirst)}. Each row is the index's claim until it is checked against its verified block; log topic and word in data roles are not checked yet${all || shown.some((e) => e.roles & TRACE) ? ', and trace entries stay the importer\'s claim' : ''}; the index cannot prove that no appearance is missing. `, gapsLink()));
-    return out;
+    return [h('h1', {}, 'Address'), h('p', {}, copyable(r.address)), ...(await addressBody(r, seq))];
   },
+
   settings() {
     const freedom = isFreedom(window.swarm);
     const input = h('input', { type: 'url', placeholder: 'https://…', value: app.chosen ?? '', size: 40 });
@@ -2006,29 +2064,44 @@ const pages = {
       h('p', { class: 'muted' }, 'The full text, with the designs that would close these gaps, is docs/verification-gaps.md in the eth2swarm repository.'),
     ];
   },
-  async name(r) {
+  async name(r, seq) {
     const out = [h('h1', {}, 'ENS name'), h('p', {}, copyable(r.name, h('code', {}, r.name), r.name))];
     const refused = ensRefusal(app.config.chain, r.name);
     if (refused) return [...out, h('p', { class: 'muted' }, refused)];
     if (!app.config.owners.state1 || !wholeStateInRelease()) {
       return [...out, h('p', { class: 'muted' }, 'ENS names need the whole state with contract storage and code, which this release does not publish yet.')];
     }
-    let a;
+    let p;
     try {
-      a = await askx('ensAddress', { name: r.name });
+      p = await askx('ensProfile', { name: r.name });
     } catch (e) {
       return [...out, ensFailure(e, 'The name')];
     }
-    const none = ensNoAnswer(a);
+    const none = ensNoAnswer(p);
     if (none) return [...out, none];
-    const at = ['As of block ', blockLink(a.block), ', the state1 base'];
+    const a = p.address;
+    const at = ['As of block ', blockLink(p.block), ', the state1 base'];
     if (a.status === 'invalid') return [...out, h('p', { class: 'warn' }, `This explorer cannot look up this name: Myotis's resolver walk refuses it (${shownAsData(a.reason, 200)}).`)];
-    if (a.status === 'offchain') return [...out, h('p', {}, ...offchainText(a, 'This name\'s address'), ' (as of block ', blockLink(a.block), ', the state1 base)')];
-    if (a.address === null) {
-      return [...out, h('p', {}, ...at, ', verified: no address record for this name (no resolver, or no address set). Not the current record.')];
-    }
-    out.push(fields([['Address', addrLink(a.address)]]),
-      h('p', {}, ...at, ', verified: the registry and the name\'s resolver, run in your browser over storage proved against that block\'s state root, give this address. Not the current record.'));
+    if (a.status === 'offchain') return [...out, h('p', {}, ...offchainText(a, 'This name\'s address (and so its other records)'), ' (as of block ', blockLink(p.block), ', the state1 base)')];
+    // The name's records on top (the owner's request, 2026-12-18), then its address as the
+    // address page shows it.
+    const record = (x, show) => (x.status === 'done' ? show(x)
+      : x.status === 'offchain' ? h('span', { class: 'muted' }, 'off-chain, not verified')
+        : x.node ? h('span', { class: 'muted' }, `not read from this node: ${shownAsData(x.message, 200)}`)
+          : x.outside ? h('span', { class: 'muted' }, 'not in the state data this explorer reads')
+            : x.missing ? h('span', { class: 'muted' }, 'not readable from this node yet')
+          : h('span', { class: 'warn' }, `not read: ${shownAsData(x.message ?? x.reason ?? x.status, 200)}`));
+    const texts = p.texts.filter((t) => t.status !== 'done' || t.text !== null);
+    out.push(fields([
+      ['Address', a.address === null ? 'none (no resolver, or no address set)' : addrLink(a.address)],
+      p.contenthash && ['Content hash', record(p.contenthash, (x) => (x.contenthash === null ? 'none' : contenthashCell(x.contenthash)))],
+      ...texts.map((t) => [h('code', {}, t.key), record(t, (x) => shownAsData(x.text, 300))]),
+    ]),
+    h('p', {}, ...at, ', verified: the registry and the name\'s resolver, run in your browser over storage proved against that block\'s state root, give the records shown as values', texts.length < p.texts.length ? ` (text records not set are left out: ${p.texts.filter((t) => t.status === 'done' && t.text === null).map((t) => t.key).join(', ')})` : '', '. Not the current records.'));
+    if (a.address === null) return out;
+    out.push(h('h2', {}, 'Address ', h('a', { href: href({ page: 'address', address: a.address.toLowerCase(), roles: 'tx', before: null }) }, h('code', {}, a.address))));
+    // The records stand whatever the address's list does: its failure is said below them.
+    out.push(...(await addressBody({ page: 'address', address: a.address.toLowerCase(), roles: 'tx', before: null }, seq, { keep: true })));
     return out;
   },
 
@@ -2067,7 +2140,7 @@ const PLAN = {
     ? "its block and position from the link (tx1's index if they do not hold it); the block and its receipt are checked against the light client"
     : "tx1's index names its block; the block and its receipt are checked against the light client"],
   address: () => ['Appearances', "addr1's index, read at once; each row is then checked against its block"],
-  name: () => ['ENS name', "the registry's and the name's resolver's code run in your browser, over their storage proved from state1 at its base block"],
+  name: () => ['ENS name', "the registry's and the name's resolver's code run in your browser, over their storage proved from state1 at its base block; then its address's appearances from addr1"],
 };
 
 // The light client's step: where the sync running started, once the worker says. A sync

@@ -336,9 +336,19 @@ const ops = {
     return onChain((c) => c.ens({ name }));
   },
 
+  /** An ENS name's records for the name page, at state1's base block (`Chain.ensProfile`). */
+  ensProfile({ name }) {
+    return onChain((c) => c.ensProfile(name));
+  },
+
   /** An address's primary ENS name, with its forward check, at state1's base block (`Chain.ens`). */
   ensName({ address }) {
     return onChain((c) => c.ens({ address }));
+  },
+
+  /** What an address page row's transaction moved for the address (`Chain.movement`). */
+  movement({ address, entry }) {
+    return onChain((c) => c.movement(address, entry));
   },
 
   /** One claim of the address page checked against its block (`Chain.verifyEntry`). */

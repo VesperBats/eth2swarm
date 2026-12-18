@@ -1085,3 +1085,13 @@ test('ENS on a chain: what Myotis\'s name trees look up', async () => {
   assert.equal(isNormalized('vitalik.eth '), false);
   assert.equal(isNormalized('vİtalik.eth'), null);
 });
+
+test('a content hash as its URL: Swarm, IPFS and IPNS; anything else is none', async () => {
+  const { contenthashUrl } = await import('../src/ens.mjs');
+  // vitalik.eth's record at mainnet block 26,650,000 or so (crates/evm/tests/ens-mainnet.json).
+  assert.equal(contenthashUrl('0xe30101701220e9b06476008348f54804525bd8fb96840c32c0b759c13ff1f15b803c22feba53'),
+    'ipfs://bafybeihjwbshmaedjd2uqbcslpmpxfuebqzmbn2zye77d4k3qa6cf7v2km');
+  assert.equal(contenthashUrl('0xe40101fa011b20' + 'ab'.repeat(32)), 'bzz://' + 'ab'.repeat(32));
+  assert.ok(contenthashUrl('0xe50101720024080112' + '11'.repeat(32)).startsWith('ipns://b'));
+  for (const bad of ['0x', '0xe40101fa011b20ab', '0xbc0301', 'zz', null, '0xe3010']) assert.equal(contenthashUrl(bad), null, String(bad));
+});

@@ -14,9 +14,31 @@ const WORLD_READS = 50;
 /**
  * The most accounts, slots and code one ENS lookup may read, over all its rounds: a reverse
  * lookup with its forward check read 18 accounts, 56 slots and 15 contracts' code for the
- * names of crates/evm/tests/ens-mainnet.json together.
+ * names of crates/evm/tests/ens-mainnet.json together (at block 26,649,182; the fixture's
+ * later recording, with four more lookups, reads 62 slots).
  */
 const ENS_READ_BUDGET = 256;
+/** The text records (ENSIP-5's global and service keys) the name page reads. */
+export const ENS_TEXT_KEYS = ['url', 'description', 'avatar', 'email', 'com.twitter', 'com.github', 'org.telegram', 'com.discord'];
+/** Failures of an ENS record's read that are the node's, the chain's or the reader's, not the record's. */
+const NOT_A_RECORDS = new Set(['Stopped', 'Replaced', 'Swapped', 'NodeError', 'Unavailable', 'ReleaseGone', 'TimeoutError', 'AbortError']);
+
+// Failures of an ENS record's read that are the node's (not a chain replaced, a reader
+// swapped or a module that trapped): the name page keeps its verified address then.
+const NODE_FAILURES = new Set(['NodeError', 'Unavailable', 'TimeoutError', 'AbortError']);
+
+function nodeFailure(e) {
+  return NODE_FAILURES.has(e?.name) || (e instanceof TypeError && /^(Failed to fetch|fetch failed|NetworkError|Load failed)/.test(String(e?.message ?? '')));
+}
+
+// Whether `e`, from an ENS record's read, is not the record's: a named failure of the node,
+// the chain or the reader, a module that trapped, or a fetch that failed (a TypeError whose
+// message is a browser's or Node's for it; any other TypeError stays the record's).
+export function notARecords(e) {
+  if (NOT_A_RECORDS.has(e?.name) || e instanceof WebAssembly.RuntimeError) return true;
+  const m = String(e?.message ?? '');
+  return /trapped earlier/.test(m) || (e instanceof TypeError && /^(Failed to fetch|fetch failed|NetworkError|Load failed)/.test(m));
+}
 
 /** How many verified blocks (header, body, receipts) the worker keeps for the pages. */
 export const BLOCK_CACHE = 16;
@@ -1025,18 +1047,96 @@ export class Chain {
   async ens(lookup) {
     if (typeof lookup?.name !== 'string' && typeof lookup?.address !== 'string') throw new TypeError('an ENS lookup is {name} or {address}');
     return this.#onWholeBase((state, bases) => this.#inWorld(state, bases, async (world, read, stop) => {
-      const stopped = () => Object.assign(new Error('the read was stopped: its chain or reader changed'), { name: 'Stopped' });
-      const budgeted = read.withBudget({ left: ENS_READ_BUDGET, limit: ENS_READ_BUDGET, what: 'an ENS lookup' });
-      // A chain replaced or a reader swapped meanwhile stops the lookup at its next round.
-      const each = (needs) => {
-        if (stop()) throw stopped();
-        return budgeted(needs);
-      };
-      const r = typeof lookup.name === 'string' ? await world.ensAddress(lookup.name, each) : await world.ensName(lookup.address, each);
-      if (stop()) throw stopped();
+      const one = this.#ensReader(read, stop);
+      const r = typeof lookup.name === 'string' ? await world.ensAddress(lookup.name, one()) : await world.ensName(lookup.address, one());
+      one.check();
       // An address in the form the page shows (EIP-55), as every other address it gets.
       return r.address ? { ...r, address: this.#addr(r.address) } : r;
     }));
+  }
+
+  /**
+   * The name page's ENS records of `name` (normalized), at state1's base block, as `ens`
+   * reads them: `{block, blockHash, owner, address, contenthash, texts}`, `address` the
+   * address lookup's answer (as `ens` gives it), `contenthash` that record's (`{status,
+   * contenthash}`), `texts` `[{key, status, text}]` for `ENS_TEXT_KEYS`. When the address
+   * is off-chain or invalid, the name's other records are too: they are not read
+   * (`contenthash` null, `texts` empty). One record that fails leaves the rest: it is
+   * `{status: 'error', message, missing, outside}` (`missing`: state not on this node yet;
+   * `outside`: outside the state data this explorer reads). A node's failure in one stops the others and keeps the
+   * address: each record not read is `{status: 'error', node: true, message}`. A chain
+   * replaced, a reader swapped or a module that trapped is thrown. `{noWholeBase: true}`
+   * and null as `ens`.
+   */
+  async ensProfile(name) {
+    if (typeof name !== 'string' || name === '') throw new TypeError('a name is a non-empty string');
+    return this.#onWholeBase((state, bases) => this.#inWorld(state, bases, async (world, read, stop) => {
+      const one = this.#ensReader(read, stop);
+      const a = await world.ensAddress(name, one());
+      one.check();
+      const address = a.address ? { ...a, address: this.#addr(a.address) } : a;
+      if (a.status !== 'done') return { address, contenthash: null, texts: [] };
+      // Set by the first failure that is not a record's: the other reads stop at their next
+      // round, rather than spend their budgets on a node that fails.
+      let halted = false;
+      let cause = null;
+      const stopToo = () => stop() || halted;
+      const each = this.#ensReader(read, stopToo);
+      // A record's own failure (past its budget, a call that halts) is its own.
+      const record = async (spec) => {
+        try {
+          const r = await world.ensRecord(name, spec, each());
+          // A record that finished is kept, though another halted the rest meanwhile.
+          one.check();
+          return r;
+        } catch (e) {
+          // Not the record's: the node's, the chain's or the module's (`notARecords`).
+          if (notARecords(e)) {
+            if (!halted) cause = e;
+            halted = true;
+            throw e;
+          }
+          // State this node does not hold (yet), or outside the data read: that record's,
+          // as a token's is in the token list (`missing`).
+          return { status: 'error', message: e?.message ?? String(e), missing: e?.name === 'Missing', outside: e?.name === 'Outside' };
+        }
+      };
+      // Side by side: they share the name's resolver, which the address lookup has read.
+      // All of them end before this returns, so nothing runs in the world once it may be
+      // closed (`#inWorld`).
+      const settled = await Promise.allSettled([
+        record({ kind: 'contenthash' }),
+        ...ENS_TEXT_KEYS.map(async (key) => ({ key, ...(await record({ kind: 'text', key })) })),
+      ]);
+      // Every rejection came through `record`'s catch, which set `cause`. A node's failure
+      // (`nodeFailure`) keeps the verified address: each record not read says so (`node:
+      // true`). Anything else (a chain replaced, a reader swapped, a module that trapped)
+      // is thrown, for `#onWholeBase` and the worker to read again.
+      const rejected = settled.some((x) => x.status === 'rejected');
+      if (rejected && (stop() || !nodeFailure(cause))) throw cause;
+      const why = cause?.message ?? String(cause);
+      const value = (x) => (x.status === 'fulfilled' ? x.value : { status: 'error', node: true, message: why });
+      const contenthash = value(settled[0]);
+      const texts = settled.slice(1).map((x, i) => (x.status === 'fulfilled' ? x.value : { key: ENS_TEXT_KEYS[i], ...value(x) }));
+      return { address, contenthash, texts };
+    }));
+  }
+
+  // A `read` per ENS lookup: budgeted (`ENS_READ_BUDGET`), and stopped at its next round
+  // by a chain replaced or a reader swapped meanwhile; `.check()` after a lookup.
+  #ensReader(read, stop) {
+    const stopped = () => Object.assign(new Error('the read was stopped: its chain or reader changed'), { name: 'Stopped' });
+    const one = () => {
+      const budgeted = read.withBudget({ left: ENS_READ_BUDGET, limit: ENS_READ_BUDGET, what: 'an ENS lookup' });
+      return (needs) => {
+        if (stop()) throw stopped();
+        return budgeted(needs);
+      };
+    };
+    one.check = () => {
+      if (stop()) throw stopped();
+    };
+    return one;
   }
 
   // `run(state, bases)` on the first whole base this node has (`wholeBase`: a part cannot
@@ -1222,6 +1322,19 @@ export class Chain {
     return { block: entry.block, slot: entry.slot, roles: v.roles, verifiedRoles: v.verifiedRoles, undecided: v.undecided, txHash: v.txHash ?? null, trace: v.trace, noTx: Boolean(v.noTx) };
   }
 
+  /**
+   * What the transaction of an address page's row moved for `address` (`movementOf`), from
+   * its verified block and receipt: read on its own after the row's check, which reads the
+   * receipts only when its roles need them. Null for a block row or no such transaction.
+   */
+  async movement(address, entry) {
+    if (!(entry.slot > 0)) return null;
+    const b = await this.#block(entry.block);
+    const tx = b.body.transactions[entry.slot - 1];
+    if (!tx) return null;
+    return movementOf(address, tx, b.receiptsAnswer?.receipts?.[entry.slot - 1] ?? b.receipts?.[entry.slot - 1], (a) => this.#addr(a));
+  }
+
 }
 
 /**
@@ -1249,6 +1362,43 @@ export function keepTips(reader, max = TIP_WALK_MAX * 2) {
     return p;
   };
   return reader;
+}
+
+// ERC-20's (and ERC-721's) `Transfer(address,address,uint256)` event.
+const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
+/**
+ * What transaction `tx`, with its `receipt`, moved to or from `address`: `{failed, value,
+ * dir, tokens: [{token, amount, dir}]}`. `value` its ETH value (a bigint) and `dir` how it
+ * moved for the address: `out` (sent it), `in` (received it), `self`, or null (neither, or
+ * no value). `tokens` the ERC-20 `Transfer` logs from or to the address (three topics and a
+ * 32-byte amount: an ERC-721 transfer has four topics and is left out), each with the
+ * token's address (`toAddr` gives its form) and `dir` likewise. A failed transaction moved
+ * nothing: `failed` true, no value and no tokens. Every field comes from the verified block
+ * and receipt.
+ */
+export function movementOf(address, tx, receipt, toAddr = (x) => x) {
+  const a = address.toLowerCase();
+  const is = (x) => typeof x === 'string' && x.toLowerCase() === a;
+  const dirOf = (from, to) => (from && to ? 'self' : from ? 'out' : to ? 'in' : null);
+  // Before Byzantium a receipt has no status (null): not read as a failure. This explorer's
+  // window does not reach those blocks; a release that does should say the outcome is
+  // unknown there.
+  const failed = receipt?.status != null && Number(receipt.status) === 0;
+  const value = BigInt(tx.value ?? 0);
+  // A creation's value goes to the contract it created, as `detectRoles` reads its `to`.
+  const out = { failed, value: failed ? 0n : value, dir: failed || value === 0n ? null : dirOf(is(tx.from), is(tx.to ?? receipt?.contractAddress)), tokens: [] };
+  if (failed || !receipt) return out;
+  const topicAddr = (t) => (typeof t === 'string' && t.length === 66 ? '0x' + t.slice(26) : null);
+  for (const l of receipt.logs ?? []) {
+    if (l.topics?.length !== 3 || String(l.topics[0]).toLowerCase() !== TRANSFER) continue;
+    const data = String(l.data ?? '');
+    if (!/^0x[0-9a-fA-F]{64}$/.test(data)) continue;
+    const dir = dirOf(is(topicAddr(l.topics[1])), is(topicAddr(l.topics[2])));
+    if (!dir) continue;
+    out.tokens.push({ token: toAddr(l.address), amount: BigInt(data), dir });
+  }
+  return out;
 }
 
 // keccak256 of empty code: an account with no contract code.

@@ -28,6 +28,10 @@ fn lookups() -> Vec<Lookup> {
         Lookup::Name(a("d8da6bf26964af9d7eed9e03e53415d37aa96045")),
         Lookup::Name(a("b8c2c29ee19d8307cb7255e1cd9cbde883a267d5")),
         Lookup::Name(a("0000000000000000000000000000000000000001")),
+        Lookup::Contenthash("vitalik.eth".into()),
+        Lookup::Text("vitalik.eth".into(), "url".into()),
+        Lookup::Text("nick.eth".into(), "com.github".into()),
+        Lookup::Text("vitalik.eth".into(), "e2s-no-such-key".into()),
     ]
 }
 
@@ -36,6 +40,8 @@ fn lookup_json(l: &Lookup) -> Value {
     match l {
         Lookup::Address(n) => json!({ "kind": "address", "name": n }),
         Lookup::Name(a) => json!({ "kind": "name", "address": hex0x(a) }),
+        Lookup::Text(n, k) => json!({ "kind": "text", "name": n, "key": k }),
+        Lookup::Contenthash(n) => json!({ "kind": "contenthash", "name": n }),
     }
 }
 
@@ -208,6 +214,26 @@ fn answers_known_off_chain() {
     assert_eq!(
         out(Lookup::Address("a..eth".into())),
         &json!({ "status": "invalid", "reason": "empty label" })
+    );
+    // Records other than the address: vitalik.eth's site is on IPFS (ENSIP-7's
+    // ipfs-ns codec 0xe3), its url record is set, and a key nobody set is none.
+    let ch = out(Lookup::Contenthash("vitalik.eth".into()));
+    assert!(
+        ch["contenthash"].as_str().unwrap().starts_with("0xe301"),
+        "{ch}"
+    );
+    assert_eq!(
+        out(Lookup::Text("vitalik.eth".into(), "url".into()))["status"],
+        "done"
+    );
+    assert!(out(Lookup::Text("vitalik.eth".into(), "url".into()))["text"].is_string());
+    assert_eq!(
+        out(Lookup::Text("nick.eth".into(), "com.github".into())),
+        &json!({ "status": "done", "text": "arachnid" })
+    );
+    assert_eq!(
+        out(Lookup::Text("vitalik.eth".into(), "e2s-no-such-key".into())),
+        &json!({ "status": "done", "text": null })
     );
     // Basenames on L1 answer through a CCIP-Read gateway.
     assert_eq!(

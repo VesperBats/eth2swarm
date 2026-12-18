@@ -53,6 +53,7 @@ only when the header has one).
 | `world.call(to, data, read, { from, rounds })` | `{ status, output }` | `status` `'done'` or `'reverted'` (a revert is an answer), `output` `0x` hex; `to` and `from` (default the zero address) as bytes or hex. `read(needs)` is asked for what the call needs, `{ accounts, slots: [{ address, slot }], code: [{ hash, from }] }` (code through any account in `from`), and resolves to `{ stateRoot, accounts: [{ address, account }], slots: [{ address, slot, value }], code }`: `stateRoot` the root it proved them at, `account` `null` for a proved absence. The first round asks for the caller, the target and the coinbase. At most `rounds` (16) runs, and no read for a run that will not be made. `EvmError` for a call the module cannot run (an unsupported fork, out of gas), state it refuses (another root, code of no account), a round that asks for what the round before asked or for an account or slot already handed in (the read did not answer it), or more runs; `TypeError` for a read without an account or a state root, or `rounds` not a whole number from 1 |
 | `world.ensAddress(name, read, { rounds })` | `{ status, … }` | the address record of an ENS name, normalized (ENSIP-15; the page's to do), by Myotis's resolver walk (*ENS names*): `{status: 'done', address}` (`0x` hex or `null`: no record), `{status: 'offchain', lookup, claim}` (the resolver reverted with EIP-3668's `OffchainLookup`: `lookup` `{sender, urls, callData, callback, extraData}` or `null` if the revert does not parse; nothing is fetched), or `{status: 'invalid', reason}` (a name Myotis's walk cannot DNS-encode: an empty label, a label over 63 bytes). `read` as `call()`; a round is a run of the whole walk, at most `rounds` (64). `EvmError` for a chain with no name tree, and as `call()` |
 | `world.ensName(address, read, { rounds })` | `{ status, … }` | the primary name of `address`: its reverse record, kept only when the name's own address record is `address` again: `{status: 'done', name}` (`null`: none, or a failed forward check), or `{status: 'offchain', lookup, claim}` (`claim` the name whose forward check went off-chain, `null` when the reverse record itself did). As `ensAddress()` otherwise |
+| `world.ensRecord(name, { kind, key }, read, { rounds })` | `{ status, … }` | another record of an ENS name by the same walk: `{kind: 'text', key}` (ENSIP-5) gives `{status: 'done', text}` (null: none), `{kind: 'contenthash'}` (ENSIP-7) `{status: 'done', contenthash}` (`0x` hex of its multicodec bytes, or null); else as `ensAddress()` |
 | `world.put(state)` | | hands in state as `read` returns it, all of it or none; a refusal is an `EvmError` |
 | `world.close()` | | drops the world and its state |
 
@@ -62,7 +63,7 @@ only when the header has one).
 `stateRoot` it was proved at), `evm_call`
 (`from ‖ to ‖ calldata`: `{status: "done" | "reverted", output}` or `{status: "needs",
 accounts, slots, code}`), `evm_ens_address` (a name, UTF-8) and `evm_ens_name` (an address,
-20 bytes) (`{status: "done" | "offchain" | "invalid", …}` or the needs of `evm_call`),
+20 bytes), `evm_ens_record` (`{kind: "text", name, key}` or `{kind: "contenthash", name}`) (`{status: "done" | "offchain" | "invalid", …}` or the needs of `evm_call`),
 `evm_drop`; `e2s_alloc`, `e2s_free`, `e2s_out_ptr`,
 `e2s_out_len` as in the verifier.
 
@@ -86,8 +87,9 @@ are the lookup's, and the page hands them in and runs the lookup again from the 
 calls already answered run again over held state, which costs microseconds. No answer comes
 from a stopped walk: Myotis's walk takes only a revert as "no record" and passes every other
 failure on, and a lookup whose walk was stopped reports needs before its result is looked at.
-At mainnet block 26,649,182 the lookups of `ens_tests.rs` took 1 to 17 runs and read 18
-accounts, 56 slots and the code of 15 contracts together. The explorer allows a lookup 256
+At mainnet block 26,649,182 the address and primary-name lookups of `ens_tests.rs` took 1
+to 17 runs and read 18 accounts, 56 slots and the code of 15 contracts together; the
+fixture recorded again at 26,659,365, with four record lookups more, reads 62 slots. The explorer allows a lookup 256
 items (`ENS_READ_BUDGET` in `chain.mjs`).
 
 A resolver that reverts with `OffchainLookup` (EIP-3668, CCIP-Read) is reported as
