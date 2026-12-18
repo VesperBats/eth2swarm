@@ -171,6 +171,15 @@ is the owner's decision of 2026-12-04: lc1 keeps publishing after the explorer w
   attested slot is the signed one, see step 3 of the reader); an older one means the
   beacon node is behind, and nothing is written for `e`. An epoch the follower missed
   (stopped, or its node behind) stays without a record: a reader steps back past it.
+  Finality moves only at an epoch transition, and only an update attested after the
+  transition into `e + 1` carries that transition's finality (on mainnet about two slots
+  into `e + 1`, measured on 2026-12-18). So `finality:<e>` waits for an update attested in
+  `e + 1`, at most half an epoch (16 slots, 3.2 minutes, on mainnet); after that, a stall
+  or a source that replaces its update only when finality moves (open point 4), it takes
+  the newest update attested in `e`. Before 2026-12-18 the record took the update served
+  at the transition itself, attested in `e` with the finality of an epoch earlier, so the
+  newest finalized header readers saw was one epoch older than the chain's (about 22
+  minutes behind the head on average, now about 16).
 - **On the first finality update whose finalized header is in period `p`:** `summaries:<p>`
   and `bootstrap:<p>`, from that update's finalized header, **before** any `finality:<e>`
   record whose finalized header is in `p`. If the summaries cannot be had yet, that

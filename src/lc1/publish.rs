@@ -10,7 +10,7 @@
 use alloy::primitives::B256;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use super::postage::HeadProofs;
 use super::record::{Kind, Object, Record, SummariesProof, identifier};
@@ -261,6 +261,8 @@ impl Publisher {
                     out.append(&mut publications);
                     self.state.last_finality = Some(e);
                 }
+                // The epoch's new finality is not signed yet: the next step looks again.
+                Err(err) if err.is::<NotYet>() => debug!("lc1: finality:{e} waits: {err:#}"),
                 Err(err) => {
                     warn!("lc1: no finality record this epoch: {err:#}");
                     if !err.is::<NotNewEnough>() {
@@ -332,6 +334,20 @@ impl Publisher {
         // An update attested before epoch `e`: the beacon node is behind.
         let f = self.verifier.apply_finality_of(e, now, &update)?;
         let spec = self.spec().clone();
+        // Finality moves only at an epoch transition, so the newest finality a record of `e`
+        // can hold is the one of the transition into the clock's epoch, which only an update
+        // attested in that epoch carries (about two slots in). One attested in `e` still has
+        // the finality of an epoch earlier: it waits for the newer one, and is taken only
+        // once the wait is over, for a stall or a source that keeps its update
+        // (`finality_waits`).
+        if finality_waits(&spec, f.attested_slot, now) {
+            return Err(anyhow::Error::new(NotYet(format!(
+                "the newest finality update is attested at slot {}, before the transition \
+                 into epoch {}",
+                f.attested_slot,
+                spec.epoch_of(now)
+            ))));
+        }
 
         let mut out = Vec::new();
         let mut summaries = None;
@@ -520,6 +536,34 @@ impl Publisher {
         ])
     }
 }
+
+/// A finality record waits for an update attested in the clock's epoch at most this part of
+/// an epoch (a half: 16 slots, 3.2 minutes, on mainnet). Such an update normally comes
+/// about two slots in, a slot later for each missed proposal at the epoch's start; one that
+/// has not come by then is a finality stall, or a source that replaces its update only when
+/// finality moves (docs/lc1.md, open point 4), and the record takes the update there is.
+const FINALITY_WAIT_DIVISOR: u64 = 2;
+
+/// Whether the finality record due at the clock slot `now` waits for a newer update than
+/// one attested at `attested`: one from before the clock's epoch, while the wait lasts.
+fn finality_waits(spec: &ChainSpec, attested: u64, now: u64) -> bool {
+    let epoch = spec.epoch_of(now);
+    spec.epoch_of(attested) < epoch
+        && now - epoch * spec.slots_per_epoch < spec.slots_per_epoch / FINALITY_WAIT_DIVISOR
+}
+
+/// The finality record of the last finished epoch waits for an update attested in the
+/// clock's epoch ([`finality_waits`]): no failure, and no stall.
+#[derive(Debug)]
+struct NotYet(String);
+
+impl std::fmt::Display for NotYet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotYet {}
 
 /// The postage records due at epoch `e`: the interval's key (its first epoch), whether its
 /// record is due, and whether `e`'s own short-lived one is (with `fast`, unless the
@@ -777,10 +821,10 @@ mod tests {
             .unwrap();
         assert_eq!(p.state().next_update, 1925);
 
-        // Epoch `e` is over. The summaries source is down: the backfill goes out, the
-        // finality record of `e` waits with its summaries.
-        let now = (e + 1) * spec.slots_per_epoch + 1;
-        let out = p.step(now).await.unwrap();
+        // Epoch `e` is over, and the newest finality update is attested in `e`: the
+        // backfill goes out, the finality record of `e` waits for an update attested in
+        // `e + 1`, which carries the finality of the transition into it (a wait, no stall).
+        let out = p.step((e + 1) * spec.slots_per_epoch + 1).await.unwrap();
         assert_eq!(labels(&out), ["update:1925", "update:1926"]);
         assert_eq!(p.state().next_update, 1927);
         assert_eq!(p.state().last_finality, None);
@@ -789,10 +833,20 @@ mod tests {
         let saved =
             Verifier::restore(&spec, &alloy::hex::decode(&p.state().store).unwrap()).unwrap();
         assert_eq!(saved.period(), 1926);
-        // Records went out: no stall.
+        // Records went out: no stall. Nothing else due while it waits: no stall either.
+        assert_eq!(p.stalled(), None);
+        assert!(
+            p.step((e + 1) * spec.slots_per_epoch + 2)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(p.stalled(), None);
 
-        // Still down, nothing else due: a stall. Up, but its answer unusable: a stall too.
+        // Half an epoch in, none has come (a stall, or a source that keeps its update): the
+        // record takes this one, and waits with its summaries. The summaries source is
+        // down, nothing else due: a stall. Up, but its answer unusable: a stall too.
+        let now = (e + 1) * spec.slots_per_epoch + spec.slots_per_epoch / 2;
         assert!(p.step(now).await.unwrap().is_empty());
         assert!(
             p.stalled().is_some_and(|why| why.contains("503")),
@@ -831,6 +885,58 @@ mod tests {
         assert_eq!(p.state().last_finality, Some(e));
         // Not new enough is the source behind or finality stalling: no stall.
         assert_eq!(p.stalled(), None);
+    }
+
+    /// An update attested in the clock's epoch carries the finality of the transition into
+    /// it: the record of the epoch before goes out at once, with no wait.
+    #[tokio::test]
+    async fn the_new_finality_goes_out_at_once() {
+        let spec = spec();
+        let proof = SummariesProof::decode(&testdata("summaries-mainnet-15788992.bin")).unwrap();
+        let fin = &proof.finality_update;
+        let header_at = u32::from_le_bytes(fin[..4].try_into().unwrap()) as usize;
+        let attested = u64::from_le_bytes(fin[header_at..header_at + 8].try_into().unwrap());
+        let node = std::sync::Arc::new(Node {
+            updates: crate::lc1::source::split_updates(&testdata("updates-mainnet-1925-1926.bin"))
+                .unwrap(),
+            proof,
+            summaries: UP.into(),
+        });
+        let root: B256 = "0x3a7148994e64106d40403b4639a49f6a8f1da5cec1b26051ec38459c73666839"
+            .parse()
+            .unwrap();
+        let mut p = Publisher::start(serve(node).await, &spec, root)
+            .await
+            .unwrap();
+        // The clock at the attested slot, early in its epoch or not: no wait.
+        let e = spec.epoch_of(attested) - 1;
+        let out = p.step(attested).await.unwrap();
+        let finality = format!("finality:{e}");
+        assert_eq!(
+            labels(&out),
+            [
+                "update:1925",
+                "update:1926",
+                "summaries:1927",
+                "bootstrap:1927",
+                finality.as_str()
+            ]
+        );
+        assert_eq!(p.state().last_finality, Some(e));
+    }
+
+    #[test]
+    fn finality_waits_half_an_epoch_for_the_new_finality() {
+        let spec = spec();
+        let start = 100 * spec.slots_per_epoch;
+        // Attested before the clock's epoch: it waits 16 slots, then takes it.
+        assert!(finality_waits(&spec, start - 1, start));
+        assert!(finality_waits(&spec, start - 1, start + 15));
+        assert!(!finality_waits(&spec, start - 1, start + 16));
+        assert!(!finality_waits(&spec, start - 40, start + 31));
+        // Attested in the clock's epoch: no wait.
+        assert!(!finality_waits(&spec, start, start));
+        assert!(!finality_waits(&spec, start + 1, start + 2));
     }
 
     /// A dry run against a live beacon node (Lodestar, for the summaries):
