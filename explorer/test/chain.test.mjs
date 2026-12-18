@@ -1068,6 +1068,23 @@ test('a node failure in one ENS record halts the others and keeps the address', 
   assert.ok(p.texts.every((t) => t.status === 'error' && t.node && t.message === 'HTTP 502'), JSON.stringify(p.texts));
   assert.equal(p.contenthash.node, true);
   assert.ok(rounds < 100, `the others stopped at their next round (${rounds})`);
+  // A module that trapped is not the node's: thrown, for the page to read again.
+  const trap = readers({ log: [] });
+  trap.State1 = r.State1;
+  trap.loadEvm = async () => ({
+    world() {
+      return {
+        async ensAddress() { return { status: 'done', address: null }; },
+        async ensRecord(name, spec) {
+          if (spec.key === 'url') throw new WebAssembly.RuntimeError('unreachable');
+          return { status: 'done', text: null };
+        },
+        close() {},
+      };
+    },
+  });
+  const t = new Chain({ e2s, src: {}, config: whole, trust: trust(), readers: trap });
+  await assert.rejects(t.ensProfile('x.eth'), WebAssembly.RuntimeError);
 });
 
 test('balance: at the newest block with a stored version, finalized or from the head; else at the base', async () => {

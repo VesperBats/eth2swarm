@@ -23,6 +23,14 @@ export const ENS_TEXT_KEYS = ['url', 'description', 'avatar', 'email', 'com.twit
 /** Failures of an ENS record's read that are the node's, the chain's or the reader's, not the record's. */
 const NOT_A_RECORDS = new Set(['Stopped', 'Missing', 'Replaced', 'Swapped', 'NodeError', 'Unavailable', 'Outside', 'ReleaseGone', 'TimeoutError', 'AbortError']);
 
+// Failures of an ENS record's read that are the node's (not a chain replaced, a reader
+// swapped or a module that trapped): the name page keeps its verified address then.
+const NODE_FAILURES = new Set(['Missing', 'NodeError', 'Unavailable', 'Outside', 'TimeoutError', 'AbortError']);
+
+function nodeFailure(e) {
+  return NODE_FAILURES.has(e?.name) || (e instanceof TypeError && /^(Failed to fetch|fetch failed|NetworkError|Load failed)/.test(String(e?.message ?? '')));
+}
+
 // Whether `e`, from an ENS record's read, is not the record's: a named failure of the node,
 // the chain or the reader, a module that trapped, or a fetch that failed (a TypeError whose
 // message is a browser's or Node's for it; any other TypeError stays the record's).
@@ -1054,7 +1062,10 @@ export class Chain {
    * contenthash}`), `texts` `[{key, status, text}]` for `ENS_TEXT_KEYS`. When the address
    * is off-chain or invalid, the name's other records are too: they are not read
    * (`contenthash` null, `texts` empty). One record that fails leaves the rest: it is
-   * `{status: 'error', message}`. `{noWholeBase: true}` and null as `ens`.
+   * `{status: 'error', message}`. A node's failure in one stops the others and keeps the
+   * address: each record not read is `{status: 'error', node: true, message}`. A chain
+   * replaced, a reader swapped or a module that trapped is thrown. `{noWholeBase: true}`
+   * and null as `ens`.
    */
   async ensProfile(name) {
     if (typeof name !== 'string' || name === '') throw new TypeError('a name is a non-empty string');
@@ -1074,10 +1085,11 @@ export class Chain {
       const record = async (spec) => {
         try {
           const r = await world.ensRecord(name, spec, each());
-          each.check();
+          // A record that finished is kept, though another halted the rest meanwhile.
+          one.check();
           return r;
         } catch (e) {
-          // Not the record's: the node, the chain or the module. The page's retry handles them.
+          // Not the record's: the node's, the chain's or the module's (`notARecords`).
           if (notARecords(e)) {
             if (!halted) cause = e;
             halted = true;
@@ -1088,16 +1100,17 @@ export class Chain {
       };
       // Side by side: they share the name's resolver, which the address lookup has read.
       // All of them end before this returns, so nothing runs in the world once it may be
-      // closed (`#inWorld`); then the failure that halted them is thrown.
+      // closed (`#inWorld`).
       const settled = await Promise.allSettled([
         record({ kind: 'contenthash' }),
         ...ENS_TEXT_KEYS.map(async (key) => ({ key, ...(await record({ kind: 'text', key })) })),
       ]);
-      // A chain replaced or a reader swapped: thrown, for `#onWholeBase` to read again.
-      // A node's failure in one record (which halted the rest) keeps the verified
-      // address: each record not read says so (`node: true`).
-      const rejected = settled.find((x) => x.status === 'rejected');
-      if (rejected && (stop() || !cause)) throw cause ?? rejected.reason;
+      // Every rejection came through `record`'s catch, which set `cause`. A node's failure
+      // (`nodeFailure`) keeps the verified address: each record not read says so (`node:
+      // true`). Anything else (a chain replaced, a reader swapped, a module that trapped)
+      // is thrown, for `#onWholeBase` and the worker to read again.
+      const rejected = settled.some((x) => x.status === 'rejected');
+      if (rejected && (stop() || !nodeFailure(cause))) throw cause;
       const why = cause?.message ?? String(cause);
       const value = (x) => (x.status === 'fulfilled' ? x.value : { status: 'error', node: true, message: why });
       const contenthash = value(settled[0]);
@@ -1365,7 +1378,9 @@ export function movementOf(address, tx, receipt, toAddr = (x) => x) {
   const a = address.toLowerCase();
   const is = (x) => typeof x === 'string' && x.toLowerCase() === a;
   const dirOf = (from, to) => (from && to ? 'self' : from ? 'out' : to ? 'in' : null);
-  // Before Byzantium a receipt has no status (null): not a failure.
+  // Before Byzantium a receipt has no status (null): not read as a failure. This explorer's
+  // window does not reach those blocks; a release that does should say the outcome is
+  // unknown there.
   const failed = receipt?.status != null && Number(receipt.status) === 0;
   const value = BigInt(tx.value ?? 0);
   // A creation's value goes to the contract it created, as `detectRoles` reads its `to`.
