@@ -17,8 +17,7 @@ use super::storage_base::{
 use alloy::primitives::{B256, keccak256};
 use anyhow::{Context, Result, bail, ensure};
 use ethswarm_verify::state1::account::EMPTY_ROOT;
-use ethswarm_verify::state1::rlp;
-use ethswarm_verify::state1::trie::{NodeRef, branch_rlp, streamed_root};
+use ethswarm_verify::state1::trie::{NodeRef, branch_rlp};
 use std::io::{BufReader, BufWriter, Read, Seek, Write};
 
 /// The depths a cut can reach: `MAX_BITS` / 4, and one for the check below it.
@@ -113,29 +112,6 @@ pub fn bits(store: &Store, c: &Contract) -> Result<Option<u32>> {
     ))
 }
 
-/// The contract's storage root from its slots, streamed: for a contract without cached
-/// subtrees.
-pub fn root(store: &Store, c: &Contract) -> Result<B256> {
-    std::thread::scope(|s| {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(B256, Vec<u8>)>>(1 << 12);
-        let reader = s.spawn(move || {
-            store.for_each_slot(c, |k, v| {
-                tx.send(Ok((k, rlp::bytes(v))))
-                    .map_err(|_| anyhow::anyhow!("the root stopped reading"))
-            })
-        });
-        let root = streamed_root(rx);
-        let read = reader
-            .join()
-            .map_err(|_| anyhow::anyhow!("slot reader panicked"))?;
-        // A failed root is the cause (it stops the reader); a read that failed under a
-        // root that did not ended the stream early, so the root is wrong: the read's error.
-        let root = root?;
-        read?;
-        Ok(root)
-    })
-}
-
 /// The references at depth `D` written to the spill file: a tag, then a hash or a node.
 fn write_ref(w: &mut impl Write, r: &NodeRef) -> Result<()> {
     match r {
@@ -189,47 +165,20 @@ fn root_of(r: &NodeRef) -> B256 {
     }
 }
 
-/// The spill files' name: this, the process id, `-`, the account key.
-const SPILL: &str = "ethswarm-storage-huge-";
-
-/// Removes the spill files of runs that are gone (killed: a spill is removed when dropped),
-/// up to about 9 GB each. Where `/proc` tells which processes run (Linux), else none.
-fn remove_leftovers(dir: &std::path::Path) {
-    if !std::path::Path::new("/proc/self").exists() {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let name = e.file_name();
-        let Some(pid) = name
-            .to_str()
-            .and_then(|n| n.strip_prefix(SPILL))
-            .and_then(|n| n.split_once('-'))
-            .and_then(|(pid, _)| pid.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
-}
-
-/// A spill file, removed when dropped.
+/// A spill file: unnamed once open, so its space is freed when it is closed, by a kill too.
 struct Spill {
-    path: std::path::PathBuf,
     file: std::fs::File,
 }
 
 impl Spill {
     fn new(account: &B256) -> Result<Self> {
-        let dir = std::env::temp_dir();
-        remove_leftovers(&dir);
-        let path = dir.join(format!("{SPILL}{}-{account}", std::process::id()));
-        // A leftover under this name (a killed run whose pid this one has again) goes, and
-        // the file is created anew, never an existing one opened: not one planted here.
+        let path = std::env::temp_dir().join(format!(
+            "ethswarm-storage-huge-{}-{account}",
+            std::process::id()
+        ));
+        // A leftover under this name (a kill between the open and the unlink below, in a
+        // run whose pid this one has again) goes, and the file is created anew, never an
+        // existing one opened: not one planted here.
         let _ = std::fs::remove_file(&path);
         let file = std::fs::OpenOptions::new()
             .create_new(true)
@@ -237,13 +186,9 @@ impl Spill {
             .write(true)
             .open(&path)
             .with_context(|| format!("creating {}", path.display()))?;
-        Ok(Self { path, file })
-    }
-}
-
-impl Drop for Spill {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        // The file is used through `file` alone: the write, the rewind and the read-back.
+        std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+        Ok(Self { file })
     }
 }
 
@@ -392,7 +337,7 @@ mod tests {
     fn store(dir: &std::path::Path) -> Store {
         let store = Store::open(&dir.join("db.redb"), 64 << 20).unwrap();
         let mut changes = Changes::new();
-        let forms: [(u32, u8, u8); 8] = [
+        let forms: [(u32, u8, u8); 10] = [
             (3, 0xff, 0),
             (300, 0xff, 0),
             (5000, 0xff, 0),
@@ -401,6 +346,10 @@ mod tests {
             (6000, 0xf0, 0x03),
             (40, 0xff, 0),
             (9000, 0xff, 0),
+            // Cut at 7 bits with empty buckets: leading and every other run of 8 (odd first
+            // nibble), and trailing (even first nibble, buckets 120 to 127).
+            (5000, 0xef, 0x10),
+            (5000, 0xef, 0),
         ];
         for (c, (n, mask, fill)) in forms.into_iter().enumerate() {
             let c = c as u32;
@@ -463,23 +412,48 @@ mod tests {
     }
 
     #[test]
-    fn the_streamed_root_and_slots_are_the_contracts() {
-        // The streamed root of a contract without cached subtrees is its slots'.
-        let dir = std::env::temp_dir().join(format!("storage-huge-root-{}", std::process::id()));
+    fn the_streamed_slots_are_the_contracts() {
+        let dir = std::env::temp_dir().join(format!("storage-huge-slots-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = store(&dir);
         let mut checked = 0;
         store
             .for_each_contract_slots(&B256::ZERO, |_, c, slots| {
-                let want = streamed_root(slots.iter().map(|(k, v)| Ok((*k, rlp::bytes(v)))))?;
-                assert_eq!(root(&store, &c)?, want);
                 assert_eq!(load(&store, &c)?, slots);
                 checked += 1;
                 Ok(true)
             })
             .unwrap();
-        assert_eq!(checked, 8);
+        assert_eq!(checked, 10);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_spill_has_no_name_and_reads_back() {
+        let account = B256::repeat_byte(0x5a);
+        let spill = Spill::new(&account).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "ethswarm-storage-huge-{}-{account}",
+            std::process::id()
+        ));
+        assert!(!path.exists(), "the spill is unlinked once open");
+        let refs = [
+            NodeRef::Empty,
+            NodeRef::Hash(B256::repeat_byte(7)),
+            NodeRef::Inline(vec![0xc2, 0x20, 0x01]),
+        ];
+        let mut w = BufWriter::new(&spill.file);
+        for r in &refs {
+            write_ref(&mut w, r).unwrap();
+        }
+        w.flush().unwrap();
+        drop(w);
+        let mut file = &spill.file;
+        file.rewind().unwrap();
+        let mut r = BufReader::new(file);
+        for want in &refs {
+            assert_eq!(&read_ref(&mut r).unwrap(), want);
+        }
     }
 }

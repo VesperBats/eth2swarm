@@ -512,12 +512,16 @@ pub(crate) fn base_objects_upto(
                     .push((key, CompanionEntry::Small(slots)));
                 return Ok(true);
             };
+            // A contract of over `SMALL` slots has cached subtrees (the store rebuilds them
+            // whenever `depth_for` is above its depth), so its root is never read from all
+            // its slots; at depth 0 only in tests, a few slots.
+            ensure!(
+                contract.depth > 0 || contract.count <= super::storage::SMALL,
+                "storage: account bucket {b}: {key} has {} slots and no cached subtrees",
+                contract.count
+            );
             let root = super::storage_huge::objects(store, key, &contract, bits, emit)?;
-            let want = if contract.depth == 0 {
-                super::storage_huge::root(store, &contract)?
-            } else {
-                view.root(&contract)?
-            };
+            let want = view.root(&contract)?;
             ensure!(
                 root == want,
                 "storage: account bucket {b}: the records of {key} rebuild {root}, its storage \
