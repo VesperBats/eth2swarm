@@ -81,6 +81,15 @@ impl Contract {
     }
 }
 
+/// The keys of `c`'s slots in the slots table: its id, then any slot key.
+fn slot_range(c: &Contract) -> ([u8; 36], [u8; 36]) {
+    let mut lo = [0u8; 36];
+    lo[..4].copy_from_slice(&c.id.to_be_bytes());
+    let mut hi = [0xffu8; 36];
+    hi[..4].copy_from_slice(&c.id.to_be_bytes());
+    (lo, hi)
+}
+
 /// The depth a contract of `count` slots caches down to.
 pub fn depth_for(count: u64) -> u8 {
     if count <= SMALL {
@@ -547,6 +556,20 @@ impl Store {
         from: &B256,
         mut f: impl FnMut(B256, Contract, &[(B256, Vec<u8>)]) -> Result<bool>,
     ) -> Result<()> {
+        self.for_each_contract_slots_upto(from, u64::MAX, |k, c, s| {
+            f(k, c, s.expect("every contract's slots are read"))
+        })
+    }
+
+    /// [`Self::for_each_contract_slots`], with the slots of a contract of more than `max`
+    /// slots left unread (`None`): its slots are read by [`Self::for_each_slot`], so memory
+    /// is bounded by `max` slots, not by the largest contract (XEN: about 175 M slots).
+    pub fn for_each_contract_slots_upto(
+        &self,
+        from: &B256,
+        max: u64,
+        mut f: impl FnMut(B256, Contract, Option<&[(B256, Vec<u8>)]>) -> Result<bool>,
+    ) -> Result<()> {
         let r = self.db.begin_read()?;
         let contracts = r.open_table(CONTRACTS)?;
         let slots = r.open_table(SLOTS)?;
@@ -555,18 +578,37 @@ impl Store {
         for e in contracts.range::<&[u8; 32]>(from..)? {
             let (k, c) = e?;
             let c = Contract::decode(c.value());
-            let mut lo = [0u8; 36];
-            lo[..4].copy_from_slice(&c.id.to_be_bytes());
-            let mut hi = [0xffu8; 36];
-            hi[..4].copy_from_slice(&c.id.to_be_bytes());
+            if c.count > max {
+                if !f(B256::from(*k.value()), c, None)? {
+                    break;
+                }
+                continue;
+            }
             buf.clear();
+            let (lo, hi) = slot_range(&c);
             for s in slots.range::<&[u8; 36]>(&lo..=&hi)? {
                 let (sk, v) = s?;
                 buf.push((B256::from_slice(&sk.value()[4..]), v.value().to_vec()));
             }
-            if !f(B256::from(*k.value()), c, &buf)? {
+            if !f(B256::from(*k.value()), c, Some(&buf))? {
                 break;
             }
+        }
+        Ok(())
+    }
+
+    /// Every slot of `c` in key order, one at a time, in a read transaction of its own.
+    pub fn for_each_slot(
+        &self,
+        c: &Contract,
+        mut f: impl FnMut(B256, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let r = self.db.begin_read()?;
+        let slots = r.open_table(SLOTS)?;
+        let (lo, hi) = slot_range(c);
+        for s in slots.range::<&[u8; 36]>(&lo..=&hi)? {
+            let (sk, v) = s?;
+            f(B256::from_slice(&sk.value()[4..]), v.value())?;
         }
         Ok(())
     }

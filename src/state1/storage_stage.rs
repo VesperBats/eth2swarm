@@ -10,7 +10,8 @@
 //! storage alone, so what a resume writes again is what was written before.
 //!
 //! A step stops only between account buckets: one contract is not split, so a run can pass
-//! `--hours` by the time the largest contract's records take (all its slots in memory).
+//! `--hours` by the time the largest contract's records take (a huge one streamed from the
+//! database, [`super::storage_huge`]).
 
 use super::storage::Store;
 use super::storage_base::{
@@ -39,7 +40,8 @@ pub fn rule() -> String {
 }
 
 /// Raised with every change to how contracts are cut or laid out (`bits_of`,
-/// `large_objects`, `companion_objects`) or to the record codecs' bytes.
+/// `large_objects`, `companion_objects`, and their streamed twins for huge contracts,
+/// `storage_huge::bits` and `storage_huge::objects`) or to the record codecs' bytes.
 const RULE_VERSION: u32 = 1;
 
 /// How far the staging got.

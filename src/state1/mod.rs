@@ -21,6 +21,7 @@ pub mod select;
 pub mod sidecar;
 pub mod storage;
 pub mod storage_base;
+pub mod storage_huge;
 pub mod storage_replay;
 pub mod storage_stage;
 pub mod storage_stats;
