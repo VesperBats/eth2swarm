@@ -589,5 +589,7 @@ impl<S: ChunkSource> ChunkSource for WithChunk<S> {
     }
 }
 
+pub mod write;
+
 #[cfg(test)]
 pub(crate) mod tests;

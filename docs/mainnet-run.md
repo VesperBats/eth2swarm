@@ -169,14 +169,21 @@ and receipts once more, about 0.53 M chunks a day.
   `explorer/configs/mainnet.json`, uploads it on the webapp batch and updates the feed
   (`feed-update.cjs`, bee-js from `BEE_JS`; on the nuc
   `~/tools/bee-factory-patched/node_modules/@ethersphere/bee-js`). Each release is logged in
-  `~/eth2swarm-mainnet/webapp-releases.log`; build it from a checkout of its own (such as
-  `~/eth2swarm-release`), never by switching the branch of the units' checkout. A release
+  `$DIR/webapp-releases.log` (`DIR` defaults to `~/eth2swarm-mainnet`); build it from a checkout of its own (such as
+  `~/eth2swarm-release`), never by switching the branch of the units' checkout. Releases are
+  published on devcon1 now, with `DIR=/data/e2s/eth2swarm-mainnet` and Node and bee-js from
+  `~/tools` there (`BEE_JS` naming that bee-js package): `webapp-v0.1.0` was published that
+  way. A release
   is a version (owner's decision, 2026-12-17): the script builds only a commit on `main`
   that carries a `webapp-v<x.y.z>` tag, which the owner sets (webapp-only, apart from the `ethswarm` tool's own version), and the page shows "Version x.y.z ·
   commit abc1234" in its colophon, its settings and on its error page, so a report names
   the release (`explorer/src/version.mjs`). The tag must be on GitHub, pointing at the
-  commit built. The log records the version too. Every script that stamps checks first that the
-  node reports chain 100 and the batch is usable and immutable: `check-batch.sh` in
+  commit built. The log records the version too. `publish-webapp.sh --target wasp` stages the
+  same release on Wasp first, on a staging feed of its own key and topic, never the production
+  feed ([wasp.md](wasp.md), *Staging webapp releases*). Wasp gets nothing from a Bee (owner's
+  decision, 2026-12-17): a release is no longer copied to Wasp with `bzz-copy`. Every script that stamps checks first that the
+  node reports chain 100 (`publish-webapp.sh --target wasp`: chain 1337, Wasp's or bee-factory's) and the
+  batch is usable and immutable: `check-batch.sh` in
   `scripts/mainnet/`, `chain_of` and `batch_state` in `mainnet-week.sh upload`.
 
 The units start at boot without a login (`loginctl enable-linger` is on for biafra). Those
