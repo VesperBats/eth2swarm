@@ -249,6 +249,54 @@ fn nodes_below(
     Ok(())
 }
 
+/// The objects of bucket `b` of a large contract cut at `bits`, whose slots are `mine`
+/// (sorted by key): the bucket record, and the node records below it if it splits. Returns
+/// the references at depth `D` under the bucket, in prefix order, for the path records.
+pub(crate) fn bucket_objects(
+    account: B256,
+    mine: &[Slot],
+    bits: u32,
+    b: u64,
+    emit: &mut dyn FnMut(Object) -> Result<()>,
+) -> Result<Vec<NodeRef>> {
+    let depth = bits.div_ceil(4) as usize;
+    let tops = 1usize << (4 * depth as u32 - bits);
+    let mut top_nodes = Vec::with_capacity(tops);
+    for t in 0..tops {
+        let d_prefix = (b << (4 * depth as u32 - bits)) | t as u64;
+        let path: Vec<u8> = (0..depth)
+            .map(|j| ((d_prefix >> (4 * (depth - 1 - j))) & 15) as u8)
+            .collect();
+        let sub = under(mine, &path);
+        let n = subtree_rlp(&leaf_entries(sub), depth)?;
+        top_nodes.push((path, sub, n));
+    }
+    if fits(mine, BUCKET_ROOM) {
+        emit(Object::Bucket {
+            account,
+            bits: bits as u8,
+            prefix: b,
+            bucket: Bucket::Slots(mine.to_vec()),
+        })?;
+    } else {
+        emit(Object::Bucket {
+            account,
+            bits: bits as u8,
+            prefix: b,
+            bucket: Bucket::Split(top_nodes.iter().map(|(_, _, n)| n.clone()).collect()),
+        })?;
+        for (path, sub, n) in &top_nodes {
+            if let Some(n) = n {
+                nodes_below(account, sub, path, n, emit)?;
+            }
+        }
+    }
+    Ok(top_nodes
+        .iter()
+        .map(|(_, _, n)| n.as_deref().map_or(NodeRef::Empty, NodeRef::of))
+        .collect())
+}
+
 /// Memory: all of the contract's slots, and `2 · 16^D` references for its path records (at
 /// `D` = 6, about 1.3 GB; `D` = 7 only for a contract of over a hundred million slots).
 ///
@@ -262,7 +310,6 @@ pub fn large_objects(
     emit: &mut dyn FnMut(Object) -> Result<()>,
 ) -> Result<B256> {
     let depth = bits.div_ceil(4) as usize;
-    let tops = 1usize << (4 * depth as u32 - bits);
     // The references at depth `depth`, by its nibble prefix, for the path records.
     let mut refs: Vec<NodeRef> = vec![NodeRef::Empty; 1 << (4 * depth)];
     let mut i = 0;
@@ -270,36 +317,12 @@ pub fn large_objects(
         let end = i + slots[i..].partition_point(|(k, _)| prefix(k, bits) == b);
         let mine = &slots[i..end];
         i = end;
-        let mut top_nodes = Vec::with_capacity(tops);
-        for t in 0..tops {
-            let d_prefix = (b << (4 * depth as u32 - bits)) | t as u64;
-            let path: Vec<u8> = (0..depth)
-                .map(|j| ((d_prefix >> (4 * (depth - 1 - j))) & 15) as u8)
-                .collect();
-            let sub = under(mine, &path);
-            let n = subtree_rlp(&leaf_entries(sub), depth)?;
-            refs[d_prefix as usize] = n.as_deref().map_or(NodeRef::Empty, NodeRef::of);
-            top_nodes.push((path, sub, n));
-        }
-        if fits(mine, BUCKET_ROOM) {
-            emit(Object::Bucket {
-                account,
-                bits: bits as u8,
-                prefix: b,
-                bucket: Bucket::Slots(mine.to_vec()),
-            })?;
-        } else {
-            emit(Object::Bucket {
-                account,
-                bits: bits as u8,
-                prefix: b,
-                bucket: Bucket::Split(top_nodes.iter().map(|(_, _, n)| n.clone()).collect()),
-            })?;
-            for (path, sub, n) in &top_nodes {
-                if let Some(n) = n {
-                    nodes_below(account, sub, path, n, emit)?;
-                }
-            }
+        let first = (b << (4 * depth as u32 - bits)) as usize;
+        for (t, r) in bucket_objects(account, mine, bits, b, emit)?
+            .into_iter()
+            .enumerate()
+        {
+            refs[first + t] = r;
         }
     }
     let root_of = |r: &NodeRef| match r {
@@ -415,10 +438,31 @@ pub const ACCOUNT_BUCKETS: u32 = 1 << 23;
 /// whole base; less only in tests). Stops at a bucket boundary once `go` says so, and returns
 /// the next bucket to start from (`to` when done), so a run in steps emits every object once
 /// and the same ones.
+///
+/// Memory: one contract's slots, except a contract of more than [`HUGE_SLOTS`] slots,
+/// which is read from the database twice instead ([`super::storage_huge`]).
 pub fn base_objects(
     store: &super::storage::Store,
     from: u32,
     to: u32,
+    go: impl FnMut() -> bool,
+    emit: &mut dyn FnMut(Object) -> Result<()>,
+) -> Result<u32> {
+    base_objects_upto(store, from, to, HUGE_SLOTS, go, emit)
+}
+
+/// The slots above which a contract's objects are streamed from the database instead of
+/// built from its slots in memory: 4 Mi slots, a few hundred MB. Mainnet's largest, XEN,
+/// has about 175 M (some 50 GB in memory). The objects are the same either way.
+pub const HUGE_SLOTS: u64 = 1 << 22;
+
+/// [`base_objects`] with the threshold of a huge contract given: lower only in tests, which
+/// stream every contract to compare.
+pub(crate) fn base_objects_upto(
+    store: &super::storage::Store,
+    from: u32,
+    to: u32,
+    huge: u64,
     mut go: impl FnMut() -> bool,
     emit: &mut dyn FnMut(Object) -> Result<()>,
 ) -> Result<u32> {
@@ -431,7 +475,7 @@ pub fn base_objects(
     let mut current: Option<(u32, Vec<(B256, CompanionEntry)>)> = None;
     let mut stopped = false;
     let view = store.view(&[]);
-    store.for_each_contract_slots(&B256::from(start), |key, contract, slots| {
+    store.for_each_contract_slots_upto(&B256::from(start), huge, |key, contract, slots| {
         let b = prefix(&key, 23) as u32;
         if b >= to {
             return Ok(false);
@@ -450,6 +494,38 @@ pub fn base_objects(
             }
             current = Some((b, vec![]));
         }
+        let Some(slots) = slots else {
+            // A huge contract: streamed, its records checked against its root at the end.
+            // What it emitted before a failed check is past the staging's checkpoint, which
+            // a resume cuts off.
+            let Some(bits) = super::storage_huge::bits(store, &contract)? else {
+                // Small after all (only below the mainnet threshold, in tests).
+                let slots = super::storage_huge::load(store, &contract)?;
+                current
+                    .as_mut()
+                    .expect("set")
+                    .1
+                    .push((key, CompanionEntry::Small(slots)));
+                return Ok(true);
+            };
+            let root = super::storage_huge::objects(store, key, &contract, bits, emit)?;
+            let want = if contract.depth == 0 {
+                super::storage_huge::root(store, &contract)?
+            } else {
+                view.root(&contract)?
+            };
+            ensure!(
+                root == want,
+                "storage: account bucket {b}: the records of {key} rebuild {root}, its storage \
+                 root is {want}"
+            );
+            current
+                .as_mut()
+                .expect("set")
+                .1
+                .push((key, CompanionEntry::Large(bits as u8)));
+            return Ok(true);
+        };
         let e = entry(slots);
         if let CompanionEntry::Large(bits) = e {
             // The records must rebuild the contract's storage root before any is written: the

@@ -10,7 +10,8 @@
 //! storage alone, so what a resume writes again is what was written before.
 //!
 //! A step stops only between account buckets: one contract is not split, so a run can pass
-//! `--hours` by the time the largest contract's records take (all its slots in memory).
+//! `--hours` by the time the largest contract's records take (a huge one streamed from the
+//! database, [`super::storage_huge`]).
 
 use super::storage::Store;
 use super::storage_base::{
