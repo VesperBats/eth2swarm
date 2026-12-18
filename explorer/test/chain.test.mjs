@@ -967,6 +967,10 @@ test('what a transaction moved for an address: its value and its ERC-20 transfer
   assert.equal(movementOf(me, { from: other, to: me, value: '0x1' }, { status: 1, logs: [] }).dir, 'in');
   assert.equal(movementOf(me, { from: me, to: me, value: 1n }, { status: 1, logs: [] }).dir, 'self');
   assert.equal(movementOf(me, { from: me, to: other, value: 0n }, { status: 1, logs: [] }).dir, null);
+  // A creation's value goes to the contract it created; a receipt before Byzantium has no
+  // status, and is no failure.
+  assert.equal(movementOf(me, { from: other, to: null, value: 5n }, { status: 1, contractAddress: me, logs: [] }).dir, 'in');
+  assert.equal(movementOf(me, { from: me, to: other, value: 5n }, { status: null, logs: [] }).failed, false);
   // From a verified block: a transaction row's, read with its receipts; none for a block row.
   const log = [];
   const c = new Chain({ e2s, src: {}, config, trust: trust(), readers: readers({ log }) });
@@ -1025,7 +1029,7 @@ test('the name page\'s ENS records: address, content hash and text records in on
   await assert.rejects(c.ensProfile(''), TypeError);
 });
 
-test('a node failure in one ENS record halts the others and is the one reported', async () => {
+test('a node failure in one ENS record halts the others and keeps the address', async () => {
   const { notARecords } = await import('../src/chain.mjs');
   assert.equal(notARecords(Object.assign(new Error('x'), { name: 'NodeError' })), true);
   assert.equal(notARecords(new TypeError('Failed to fetch')), true);
@@ -1058,8 +1062,11 @@ test('a node failure in one ENS record halts the others and is the one reported'
   });
   const whole = { ...config, owners: { ...config.owners, state1: addr(0x51) }, state1Sources: [{ owner: addr(0x51), nibble: null }] };
   const c = new Chain({ e2s, src: {}, config: whole, trust: trust(), readers: r });
-  const e = await c.ensProfile('x.eth').catch((x) => x);
-  assert.equal(e.name, 'NodeError', 'the failure that halted the rest, not their stops');
+  const p = await c.ensProfile('x.eth');
+  // The verified address stands; the records not read say why, the one that failed first.
+  assert.equal(p.address.status, 'done');
+  assert.ok(p.texts.every((t) => t.status === 'error' && t.node && t.message === 'HTTP 502'), JSON.stringify(p.texts));
+  assert.equal(p.contenthash.node, true);
   assert.ok(rounds < 100, `the others stopped at their next round (${rounds})`);
 });
 

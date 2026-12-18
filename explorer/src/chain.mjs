@@ -14,7 +14,8 @@ const WORLD_READS = 50;
 /**
  * The most accounts, slots and code one ENS lookup may read, over all its rounds: a reverse
  * lookup with its forward check read 18 accounts, 56 slots and 15 contracts' code for the
- * names of crates/evm/tests/ens-mainnet.json together.
+ * names of crates/evm/tests/ens-mainnet.json together (at block 26,649,182; the fixture's
+ * later recording, with four more lookups, reads 62 slots).
  */
 const ENS_READ_BUDGET = 256;
 /** The text records (ENSIP-5's global and service keys) the name page reads. */
@@ -1092,10 +1093,15 @@ export class Chain {
         record({ kind: 'contenthash' }),
         ...ENS_TEXT_KEYS.map(async (key) => ({ key, ...(await record({ kind: 'text', key })) })),
       ]);
-      // The failure that halted the rest, not the stops it caused.
+      // A chain replaced or a reader swapped: thrown, for `#onWholeBase` to read again.
+      // A node's failure in one record (which halted the rest) keeps the verified
+      // address: each record not read says so (`node: true`).
       const rejected = settled.find((x) => x.status === 'rejected');
-      if (rejected) throw cause ?? rejected.reason;
-      const [contenthash, ...texts] = settled.map((x) => x.value);
+      if (rejected && (stop() || !cause)) throw cause ?? rejected.reason;
+      const why = cause?.message ?? String(cause);
+      const value = (x) => (x.status === 'fulfilled' ? x.value : { status: 'error', node: true, message: why });
+      const contenthash = value(settled[0]);
+      const texts = settled.slice(1).map((x, i) => (x.status === 'fulfilled' ? x.value : { key: ENS_TEXT_KEYS[i], ...value(x) }));
       return { address, contenthash, texts };
     }));
   }
@@ -1359,9 +1365,11 @@ export function movementOf(address, tx, receipt, toAddr = (x) => x) {
   const a = address.toLowerCase();
   const is = (x) => typeof x === 'string' && x.toLowerCase() === a;
   const dirOf = (from, to) => (from && to ? 'self' : from ? 'out' : to ? 'in' : null);
-  const failed = receipt ? Number(receipt.status) === 0 : false;
+  // Before Byzantium a receipt has no status (null): not a failure.
+  const failed = receipt?.status != null && Number(receipt.status) === 0;
   const value = BigInt(tx.value ?? 0);
-  const out = { failed, value: failed ? 0n : value, dir: failed || value === 0n ? null : dirOf(is(tx.from), is(tx.to)), tokens: [] };
+  // A creation's value goes to the contract it created, as `detectRoles` reads its `to`.
+  const out = { failed, value: failed ? 0n : value, dir: failed || value === 0n ? null : dirOf(is(tx.from), is(tx.to ?? receipt?.contractAddress)), tokens: [] };
   if (failed || !receipt) return out;
   const topicAddr = (t) => (typeof t === 'string' && t.length === 66 ? '0x' + t.slice(26) : null);
   for (const l of receipt.logs ?? []) {

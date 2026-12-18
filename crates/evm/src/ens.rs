@@ -163,8 +163,9 @@ pub fn run(session: &Session, lookup: &Lookup) -> Result<EnsOutcome> {
     }
 }
 
-/// An outcome as JSON: `{status: "done", address}` (`0x` hex or null) or `{status: "done",
-/// name}` (a string or null), `{status: "offchain", lookup, claim}` (`lookup` null when the
+/// An outcome as JSON: `{status: "done", address}` (`0x` hex or null), `{status: "done",
+/// name}` or `{status: "done", text}` (a string or null), `{status: "done", contenthash}`
+/// (`0x` hex or null), `{status: "offchain", lookup, claim}` (`lookup` null when the
 /// revert does not parse, else `{sender, urls, callData, callback, extraData}`),
 /// `{status: "invalid", reason}`, or the needs of [`crate::outcome_json`].
 pub fn outcome_json(session: &Session, o: &EnsOutcome) -> Value {

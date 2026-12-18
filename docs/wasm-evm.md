@@ -87,8 +87,9 @@ are the lookup's, and the page hands them in and runs the lookup again from the 
 calls already answered run again over held state, which costs microseconds. No answer comes
 from a stopped walk: Myotis's walk takes only a revert as "no record" and passes every other
 failure on, and a lookup whose walk was stopped reports needs before its result is looked at.
-At mainnet block 26,649,182 the lookups of `ens_tests.rs` took 1 to 17 runs and read 18
-accounts, 56 slots and the code of 15 contracts together. The explorer allows a lookup 256
+At mainnet block 26,649,182 the address and primary-name lookups of `ens_tests.rs` took 1
+to 17 runs and read 18 accounts, 56 slots and the code of 15 contracts together; the
+fixture recorded again at 26,659,365, with four record lookups more, reads 62 slots. The explorer allows a lookup 256
 items (`ENS_READ_BUDGET` in `chain.mjs`).
 
 A resolver that reverts with `OffchainLookup` (EIP-3668, CCIP-Read) is reported as

@@ -1331,9 +1331,9 @@ function balanceLine(address) {
 
 // The address's ERC-20 balances (docs/explorer-app.md, *Token balances*): each token's own
 // balanceOf, decimals and symbol run in the browser's EVM over state proved from state1, at
-// the base's block. Read on request: each token takes a few rounds of state reads. A fixed
-// list for the chain, and any token's address pasted in.
-function tokenSection(address) {
+// the base's block. The chain's fixed list is read on its own once the page is drawn, and
+// the tokens the address holds shown; any token's address pasted in is read on request.
+function tokenSection(address, seq) {
   // A call reads more than the token (its caller, the block's coinbase, a proxy's
   // implementation): a part of the base cannot run one.
   if (!(app.config.state1Sources ?? []).some((b) => b.nibble === null)) {
@@ -1407,7 +1407,7 @@ function tokenSection(address) {
     }
   };
   // The fixed list is read on its own once the page is drawn, unless it was left first.
-  if (fixed.length) whenShown(listBody, () => read(fixed, listBody, true));
+  if (fixed.length) whenShown(listBody, seq, () => read(fixed, listBody, true));
   return h('section', { class: 'tokens' },
     h('h2', {}, 'Token balances'),
     listBody,
@@ -1448,12 +1448,11 @@ function offchainText(r, what) {
   ];
 }
 
-// Runs `start` once `el`, made by the render running now, is in the document: a page
+// Runs `start` once `el`, made by render `mine` (`render`'s `seq`), is in the document: a page
 // draws only when all its reads are back, so a read it starts on its own waits for that.
 // Never if another render came first (the page was left); a render that failed draws none
 // of its sections, and its checks end with the next render.
-function whenShown(el, start) {
-  const mine = renderSeq;
+function whenShown(el, mine, start) {
   const tick = () => {
     if (mine !== renderSeq) return;
     if (el.isConnected) return void start();
@@ -1463,7 +1462,7 @@ function whenShown(el, start) {
 }
 
 // The primary name of an address, read on its own: a reverse lookup with its forward check.
-function ensSection(address) {
+function ensSection(address, seq) {
   if (!ensOn(app.config.chain).reverse) return null;
   if (!wholeStateInRelease()) {
     return h('section', { class: 'ens' }, h('h2', {}, 'ENS name'),
@@ -1472,7 +1471,7 @@ function ensSection(address) {
   // Looked up on its own when the page is drawn (the owner's request, 2026-12-18).
   const body = h('div', {}, h('p', { class: 'muted' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Running ENS\'s reverse lookup and its forward check in the browser, over state proved from state1…'));
   // Started once the page is drawn, unless it was left first.
-  whenShown(body, async () => {
+  whenShown(body, seq, async () => {
     let r;
     try {
       r = await askx('ensName', { address });
@@ -1542,9 +1541,9 @@ function movementText(m) {
 // The address page below its heading, which the name page shows too for the name's
 // address: its balance, primary name and token balances from state1, then its
 // appearances from addr1, each row checked against its block. `r` an address route.
-async function addressBody(r, seq, { ens = true } = {}) {
+async function addressBody(r, seq) {
   const out = [];
-  if (app.config.owners.state1) out.push(balanceLine(r.address), ens ? ensSection(r.address) : null, tokenSection(r.address));
+  if (app.config.owners.state1) out.push(balanceLine(r.address), ensSection(r.address, seq), tokenSection(r.address, seq));
   let a;
   try {
     a = await askx('addressEntries', { address: r.address, before: r.before, limit: 25 });
@@ -2097,7 +2096,8 @@ const pages = {
     // address page shows it.
     const record = (x, show) => (x.status === 'done' ? show(x)
       : x.status === 'offchain' ? h('span', { class: 'muted' }, 'off-chain, not verified')
-        : h('span', { class: 'warn' }, `not read: ${shownAsData(x.message ?? x.reason ?? x.status, 200)}`));
+        : x.node ? h('span', { class: 'muted' }, `not read from this node: ${shownAsData(x.message, 200)}`)
+          : h('span', { class: 'warn' }, `not read: ${shownAsData(x.message ?? x.reason ?? x.status, 200)}`));
     const texts = p.texts.filter((t) => t.status !== 'done' || t.text !== null);
     out.push(fields([
       ['Address', a.address === null ? 'none (no resolver, or no address set)' : addrLink(a.address)],
