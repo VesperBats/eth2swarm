@@ -40,7 +40,8 @@ pub fn rule() -> String {
 }
 
 /// Raised with every change to how contracts are cut or laid out (`bits_of`,
-/// `large_objects`, `companion_objects`) or to the record codecs' bytes.
+/// `large_objects`, `companion_objects`, and their streamed twins for huge contracts,
+/// `storage_huge::bits` and `storage_huge::objects`) or to the record codecs' bytes.
 const RULE_VERSION: u32 = 1;
 
 /// How far the staging got.

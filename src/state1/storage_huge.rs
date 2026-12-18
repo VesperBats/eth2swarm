@@ -7,8 +7,9 @@
 //! ([`super::storage_base::bucket_objects`], as `large_objects` does). The depth-`D`
 //! references go to a spill file in [`std::env::temp_dir`] (`TMPDIR`, which must be on
 //! disk, not a tmpfs; at `D` = 7 about 9 GB) and are read back for the path records; memory
-//! holds one bucket's slots and the `16^(D − 1)` references above them (at `D` = 7 about
-//! 0.5 GB). The objects are the in-memory ones, in the same order, which the tests check.
+//! holds one bucket's slots and the `16^(D − 1)` references above them, cloned once into
+//! the levels above (a reference is 40 bytes: at `D` = 7 about 1.3 GB at peak; XEN cuts at
+//! `D` = 6). The objects are the in-memory ones, in the same order, which the tests check.
 
 use super::storage::{Contract, Store};
 use super::storage_base::{
@@ -405,7 +406,7 @@ mod tests {
             .filter(|o| matches!(o, Object::Path { .. }))
             .count();
         assert!(paths > 256, "a cut of three levels: {paths} path records");
-        // Every contract streamed, and only the largest.
+        // Every contract streamed, and only those of more than 5,000 slots.
         assert_eq!(run(Some(0)), memory);
         assert_eq!(run(Some(5000)), memory);
         let _ = std::fs::remove_dir_all(&dir);
