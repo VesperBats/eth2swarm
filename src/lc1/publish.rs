@@ -342,11 +342,9 @@ impl Publisher {
         // ([`Self::waits`]). Decided on the unverified slot: what is taken is verified.
         let (attested, signed) = self.verifier.finality_slots(&update)?;
         // An update attested before `e` never waits: it is refused below as not new enough,
-        // and logged. One attested after the clock (the fetch may pass it) may.
-        let in_window = !self
-            .verifier
-            .finality_window(e, now, attested)
-            .is_err_and(|err| err.is::<NotNewEnough>());
+        // and logged. One attested after the clock (the fetch may pass it) waits only for its
+        // period's committee (`committee_due`); otherwise it is refused below.
+        let in_window = spec.epoch_of(attested) >= e;
         if in_window && self.waits(attested, now) {
             return Err(anyhow::Error::new(NotYet(format!(
                 "the newest finality update is attested at slot {attested}, before the \
@@ -1102,8 +1100,8 @@ mod tests {
         let mut out = out;
         if !out.iter().any(|o| o.label.starts_with("finality:")) {
             assert_eq!(p.stalled(), None, "no finality record, and a stall");
-            let later =
-                now / spec.slots_per_epoch * spec.slots_per_epoch + spec.slots_per_epoch / 2;
+            let later = now / spec.slots_per_epoch * spec.slots_per_epoch
+                + spec.slots_per_epoch / FINALITY_WAIT_DIVISOR;
             if now >= later {
                 // Not the half-epoch wait: a period's committee, or the source behind.
                 println!("no finality record at slot {now}: it waits (see the log)");
