@@ -368,15 +368,7 @@ impl Verifier {
         let u = decode_finality(&self.schedule, ssz)?;
         let attested = u.attested_header.beacon.slot;
         if let Some((e, now)) = window {
-            if self.spec.epoch_of(attested) < e {
-                return Err(anyhow::Error::new(NotNewEnough(format!(
-                    "the finality update is attested at slot {attested}, before epoch {e}"
-                ))));
-            }
-            ensure!(
-                attested <= now,
-                "the finality update is attested at slot {attested}, after the clock's {now}"
-            );
+            self.finality_window(e, now, attested)?;
         }
         // The outcomes that mean "verified" are named: one a later Myotis adds has to be
         // looked at here before its update's fields count as verified.
@@ -461,6 +453,30 @@ impl Verifier {
         let period = self.spec.period_of(s);
         (period == store.current_period() && store.current_sync_committee().is_some())
             || (period == store.current_period() + 1 && store.next_sync_committee().is_some())
+    }
+
+    /// Whether a finality update attested at `attested` may be the record of epoch `e` at
+    /// the clock slot `now`: attested in `e` or later ([`NotNewEnough`] if not), and not
+    /// after `now`. [`Verifier::apply_finality_of`] checks this first.
+    pub fn finality_window(&self, e: u64, now: u64, attested: u64) -> Result<()> {
+        if self.spec.epoch_of(attested) < e {
+            return Err(anyhow::Error::new(NotNewEnough(format!(
+                "the finality update is attested at slot {attested}, before epoch {e}"
+            ))));
+        }
+        ensure!(
+            attested <= now,
+            "the finality update is attested at slot {attested}, after the clock's {now}"
+        );
+        Ok(())
+    }
+
+    /// The attested and the signature slot a finality update names, unverified: for a
+    /// publisher to know whether to wait for a newer one before
+    /// [`Verifier::apply_finality_of`] checks it.
+    pub fn finality_slots(&self, ssz: &[u8]) -> Result<(u64, u64)> {
+        let u = decode_finality(&self.schedule, ssz)?;
+        Ok((u.attested_header.beacon.slot, u.signature_slot))
     }
 
     /// The signature slot an optimistic update names, unverified: for a publisher to know

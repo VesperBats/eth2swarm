@@ -74,7 +74,10 @@ after the header record of the block before. So header record `n` existing means
 from the origin's first block to `n` is complete, and blocks1 needs no head feed of its own.
 
 A reader learns the newest finalized block number `F` and its hash from its light client
-(`lc1`) and asks for header `F`. A miss means the follower is behind. The reader then searches
+(`lc1`) and asks for header `F`. A miss means the follower is behind, or has not yet
+written the block lc1 has just named: `finality:<e>` names the block finalized at the
+transition into `e + 1`, the moment blocks1's follower first sees it (lc1.md,
+*Publication*). The reader then searches
 back over the `lc1` finality records it can read (`newest_update`'s steps: `E − 2`, `E − 3`,
 `E − 5`, …, then bisecting) for the newest `F_k` whose header record exists, as the explorer
 plan's home page does (explorer-app-plan.md, *Home: the newest 10 blocks*). It never bisects

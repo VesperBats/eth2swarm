@@ -87,7 +87,7 @@ owned by the publisher's key (the explorer's key for the first publisher).
 | Record | Identifier | Kind | Holds | Written |
 |---|---|---|---|---|
 | Period update | `eth:<chain>:lc1:update:<p>` | 16 | the best `LightClientUpdate` whose attested header **and** signature slot are in period `p`, so that committee `p` alone verifies it | once, one epoch after period `p` ends |
-| Finality update | `eth:<chain>:lc1:finality:<e>` | 17 | the newest `LightClientFinalityUpdate` once epoch `e` is over, attested in epoch `e` or later | once per epoch, after epoch `e` ends, also when finality did not move, if the source signs anew (open point 4) |
+| Finality update | `eth:<chain>:lc1:finality:<e>` | 17 | the newest `LightClientFinalityUpdate` once epoch `e` is over, attested in epoch `e` or later (normally in `e + 1`, with the finality of the transition into it) | once per epoch, after epoch `e` ends (up to half an epoch after, waiting for that update: *Publication*), also when finality did not move, if the source signs anew (open point 4) |
 | Optimistic update | `eth:<chain>:lc1:optimistic:<s>` | 18 | the `LightClientOptimisticUpdate` with `signature_slot = s` | every slot the source serves a newer one, by `ethswarm head` (docs/explorer-live.md), which may run under another key than the other records |
 | Summaries proof | `eth:<chain>:lc1:summaries:<p>` | 19 | a finality update whose finalized header is in period `p`, the `historical_summaries` of that header's state, and the branch | once, when finality first reaches period `p` |
 | Bootstrap | `eth:<chain>:lc1:bootstrap:<p>` | 20 | `LightClientBootstrap` for the finalized header inside `summaries:<p>` | once, with `summaries:<p>` |
@@ -161,7 +161,8 @@ local slot is refused). Failed ticks in a row end the run once they have lasted 
 timeouts included, on the process's monotonic clock, which stands still while the host is
 suspended (the hour is proposed, the owner's to settle). A
 finality update that is served but not new enough (a finality stall, or a source that keeps
-its update while the finalized header stands still: open point 4) is no failure: the run goes on and publishes the period updates that come due. A record that cannot
+its update while the finalized header stands still: open point 4), or a finality record
+waiting for its epoch's new finality (below), is no failure: the run goes on and publishes the period updates that come due. A record that cannot
 be published, or a dataset that cannot put itself back, ends the run at once. Running alone
 is the owner's decision of 2026-12-04: lc1 keeps publishing after the explorer week, about
 260 chunks a day. Due at the clock slot:
@@ -171,6 +172,26 @@ is the owner's decision of 2026-12-04: lc1 keeps publishing after the explorer w
   attested slot is the signed one, see step 3 of the reader); an older one means the
   beacon node is behind, and nothing is written for `e`. An epoch the follower missed
   (stopped, or its node behind) stays without a record: a reader steps back past it.
+  Finality moves only at an epoch transition, and only an update attested after the
+  transition into `e + 1` carries that transition's finality (on mainnet about two slots
+  into `e + 1`, measured on 2026-12-18). So `finality:<e>` waits for an update attested in
+  `e + 1`, at most half an epoch (16 slots, 3.2 minutes, on mainnet); after that, a stall
+  or a source that replaces its update only when finality moves (open point 4), it takes
+  the newest update attested in `e`. It does not wait in the first epoch of a period
+  while its store lacks that period's committee (`update:<P − 1>` is due an epoch later):
+  the newer update could not be verified there. An update signed by that committee is
+  not taken then (no record can be verified), so `finality:<e>` of a period's last epoch
+  is written only if an update signed in the old period is served in time, as before
+  2026-12-18. Neither the wait nor such an update is a failed tick. Before 2026-12-18 the record took the update served
+  at the transition itself, attested in `e` with the finality of an epoch earlier, so the
+  newest finalized header readers saw was one epoch older than the chain's (about 22
+  minutes behind the head on average, now about 16). That record names the block finalized
+  at the transition into `e + 1`, the moment the execution node's `finalized` tag moves and
+  blocks1's follower first sees it, so for a while after it is written blocks1 may not have
+  that block's header yet (before, it had an epoch more). A reader of both then finds header
+  `F` missing and steps back (blocks1.md, *No head record*); the explorer shows that head as
+  blocks1 behind until its next look, once a clock epoch. How long the gap lasts on
+  mainnet is to be measured after the publisher runs with this change.
 - **On the first finality update whose finalized header is in period `p`:** `summaries:<p>`
   and `bootstrap:<p>`, from that update's finalized header, **before** any `finality:<e>`
   record whose finalized header is in `p`. If the summaries cannot be had yet, that
