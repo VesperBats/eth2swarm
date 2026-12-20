@@ -45,7 +45,7 @@ const SHOWN_PARAMS = {
  * explorer does not read by `(other)` (a node URL given unescaped, `&` and all, is cut
  * there); `anchor=` stays, a public checkpoint. A path the explorer does not read (an
  * unknown page, or a known one with an argument it refuses) is `(other)` too, as it may
- * be any text a link carried, and so is an ENS name with `hide` (a node not named: a
+ * be any text a link carried, and so is an ENS name with `hide` (a host not named: a
  * name may be its host). An empty hash is the home page, `#/`.
  */
 export function reportedRoute(hash, { hide = false } = {}) {
@@ -113,7 +113,7 @@ export function publicSite(location, loopback = () => false) {
  */
 export function reportedSite(location, loopback = () => false) {
   const path = String(location?.pathname ?? '');
-  const shown = /^(\/(v1\/)?bzz\/([0-9a-f]{64}|bah5[aq]cgza[a-z2-7]{52}))?(\/(index\.html)?)?$/i.test(path);
+  const shown = /^(\/(v1\/)?bzz\/([0-9a-f]{64}([0-9a-f]{64})?|bah5[aq]cgza[a-z2-7]{52}))?(\/(index\.html)?)?$/i.test(path);
   if (!publicSite(location, loopback)) return `another host, not named here${shown ? `; path ${path || '/'}` : ''}`;
   const origin = location.origin === 'null' ? `${location.protocol}//${location.hostname}` : location.origin;
   return shown ? `${origin}${path}` : `${origin} (path not shown)`;
@@ -128,6 +128,16 @@ export function pickedPrivate(url, { gateway, loopback = () => false, parse }) {
   if (!url) return false;
   const u = parse(url).url;
   return !u || (u !== gateway && !loopback(u));
+}
+
+/**
+ * Whether a report leaves out text that may name a host (warnings, error messages): where
+ * the site is not named (`siteShown` false: one warning names its origin), the data node
+ * is not (`named`, `reportedNode`), or a node was picked that may name someone
+ * (`picked`, `pickedPrivate`, for `node=` and the settings' choice).
+ */
+export function hideHostText({ siteShown, named, picked = [] }) {
+  return !siteShown || String(named ?? '').startsWith('an http node') || picked.some(Boolean);
 }
 
 /** A node (`{kind, url?}`) as a key that a switch to the same node keeps, or null. */
@@ -182,7 +192,7 @@ function message(e) {
 /**
  * The light client's state as a report names it, from `{syncing, slot, epoch,
  * refreshError, failed}` (every field optional; the errors as thrown), or null if there is
- * nothing to say. With `hide` (a node not named) the errors are named without their words.
+ * nothing to say. With `hide` (a host not named: `hideHostText`) the errors are named without their words.
  */
 export function lightClientText({ syncing = false, slot = null, epoch = null, refreshError = null, failed = null } = {}, hide = false) {
   const why = (e) => (hide ? '' : `: ${message(e)}`);
@@ -199,7 +209,7 @@ export function lightClientText({ syncing = false, slot = null, epoch = null, re
  * optional. `page` is the route's page name, `notFound` whether the page shown was the
  * not-found page (a bad argument, or no such page), `anchor` `{period, from}` or null (the shipped one),
  * `lightClient` a line (`lightClientText`) or null, `warnings` the page's own warning
- * lines, left out whole with `hideNodeText` (a node not named: the header). What the page
+ * lines, left out whole with `hideNodeText` (a host not named: `hideHostText`). What the page
  * filled in stands in a code block: text from the chain or a link (an ENS name, an error)
  * renders as written, never as a mention, a link, an image or HTML.
  */
@@ -246,7 +256,7 @@ function issueParts(info) {
     ...env.map(([k, v]) => `${k}: ${line(v)}`),
   ];
   if (warnings.length) parts.push('', 'Warnings on the page:', ...warnings.map((w) => `- ${w}`));
-  else if (given.length) parts.push('', 'Warnings on the page: left out, as they may name the data node, which this report does not.');
+  else if (given.length) parts.push('', 'Warnings on the page: left out, as they may name a host this report does not name.');
   return { title, open: parts.join('\n') };
 }
 

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { feedbackUrl, issueText, lightClientText, nodeKey, pickedPrivate, publicSite, reportedNode, reportedRoute, reportedSite, ISSUE_URL } from '../src/feedback.mjs';
+import { feedbackUrl, hideHostText, issueText, lightClientText, nodeKey, pickedPrivate, publicSite, reportedNode, reportedRoute, reportedSite, ISSUE_URL } from '../src/feedback.mjs';
 import { GATEWAY, isLoopback, parseNodeUrl } from '../src/node.mjs';
 
 const A = '0x' + 'cd'.repeat(20);
@@ -91,6 +91,12 @@ test('the site beside a node not named, and the node key', () => {
   assert.equal(picked('http://localhost:1633'), false);
   assert.equal(picked('https://my-bee.example'), true);
   assert.equal(picked('not a url'), true, 'an unreadable one may still name someone');
+  const gw = `${GATEWAY} (the public gateway)`;
+  assert.equal(hideHostText({ siteShown: true, named: gw }), false);
+  assert.equal(hideHostText({ siteShown: false, named: gw }), true, 'a site not named, beside the gateway');
+  assert.equal(hideHostText({ siteShown: true, named: 'an http node, not named here (chosen for this session)' }), true);
+  assert.equal(hideHostText({ siteShown: true, named: gw, picked: [false, true] }), true);
+  assert.equal(reportedSite(at(`https://api.gateway.ethswarm.org/bzz/${'ab'.repeat(64)}/`), isLoopback), `https://api.gateway.ethswarm.org/bzz/${'ab'.repeat(64)}/`, 'an encrypted reference');
   assert.equal(nodeKey(null), null);
   assert.equal(nodeKey({ kind: 'http', url: GATEWAY, name: 'a' }), nodeKey({ kind: 'http', url: GATEWAY, name: 'b' }), 'the same node');
   assert.notEqual(nodeKey({ kind: 'http', url: GATEWAY }), nodeKey({ kind: 'http', url: 'http://localhost:1633' }));

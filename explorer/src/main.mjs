@@ -23,7 +23,7 @@ import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
 import { isNormalized, ensOn, ensRefusal, contenthashUrl } from './ens.mjs';
 import { parseRelease, releaseText, commitUrl } from './version.mjs';
-import { feedbackUrl, lightClientText, nodeKey, pickedPrivate, publicSite, reportedNode, reportedRoute, reportedSite, ISSUE_URL } from './feedback.mjs';
+import { feedbackUrl, hideHostText, lightClientText, nodeKey, pickedPrivate, publicSite, reportedNode, reportedRoute, reportedSite, ISSUE_URL } from './feedback.mjs';
 
 const app = {
   config: null,
@@ -101,7 +101,7 @@ function feedbackInfo() {
   // site's origin for a node's CORS setting) is left out, also for a site not named.
   const siteShown = publicSite(location, isLoopback);
   const named = reportedNode(node, { gateway: GATEWAY, loopback: isLoopback, siteShown });
-  const hideNodeText = !siteShown || named.startsWith('an http node') || private_(route.node) || private_(app.chosen);
+  const hideNodeText = hideHostText({ siteShown, named, picked: [private_(route.node), private_(app.chosen)] });
   // The light client's answer only for the anchor and node it was given for.
   const mine = app.trust?.gen === app.anchorGen && app.trust?.node === nodeKey(app.node) ? app.trust : null;
   const t = mine?.t;
