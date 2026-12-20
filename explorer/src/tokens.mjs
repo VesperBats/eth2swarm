@@ -7,7 +7,8 @@
 /**
  * The tokens every address page offers, per chain (the owner's decision, 2026-12-14: a fixed
  * list plus a box for any token's address). Each address and its symbol and decimals
- * checked against mainnet on 2026-12-14. A listed token's symbol is the list's; its balance
+ * checked against mainnet on 2026-12-14; SAFE and GNO added at the owner's request and
+ * checked on 2026-12-20 (safe.global/token, docs.gnosischain.com/about/tokens/gno). A listed token's symbol is the list's; its balance
 and decimals are what the token answers.
  */
 export const TOKENS = {
@@ -23,6 +24,8 @@ export const TOKENS = {
     ['UNI', '0x1f9840a85d5af5bf1d1762f925bdaddc4201f984', 18],
     ['MKR', '0x9f8f72aa9304c8b593d555f12ef6589cc3a579a2', 18],
     ['BZZ', '0x19062190b1925b5b6689d7073fdfc8c2976ef8cb', 16],
+    ['SAFE', '0x5afe3855358e112b5647b952709e6165e1c1eeee', 18],
+    ['GNO', '0x6810e776880c02933d47db1b9fc05908e5386b96', 18],
   ].map(([symbol, address, decimals]) => ({ symbol, address, decimals })),
 };
 
