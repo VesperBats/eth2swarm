@@ -76,14 +76,14 @@ export function reportedRoute(hash, { hide = false } = {}) {
 }
 
 /**
- * Whether the site at `location` may be named beside a node that is not: a public host of
- * the explorer (eth.limo, eth.link, bzz.link, ethswarm.org and their subdomains) or this
- * machine (`loopback`, node.mjs `isLoopback`, on the origin). A host of the same private
- * deployment as the node would name it.
+ * Whether the site at `location` may be named beside a node that is not: a host that names
+ * no one (bzz.link's content addresses, ethswarm.org's gateway) or this machine
+ * (`loopback`, node.mjs `isLoopback`, on the origin). A host of the same private
+ * deployment as the node would name it, and so may an ENS name under eth.limo.
  */
 export function publicSite(location, loopback = () => false) {
   const host = String(location?.hostname ?? '').toLowerCase();
-  if (/(^|\.)(eth\.limo|eth\.link|bzz\.link|ethswarm\.org)$/.test(host)) return true;
+  if (/(^|\.)(bzz\.link|ethswarm\.org)$/.test(host)) return true;
   try {
     return location.origin !== 'null' && loopback(location.origin);
   } catch {
@@ -99,14 +99,15 @@ export function nodeKey(node) {
 /**
  * The data node as a report names it: its kind and why it was used, and its URL only for
  * the public gateway, the page's own node or this machine's (a loopback address); a node
- * someone chose in the settings or by link is named only as such.
+ * someone chose in the settings or by link is named only as such. With `hideOwn` (the
+ * site is not named: `publicSite`) the page's own node and the build's are not either.
  */
-export function reportedNode(node, { gateway, loopback = () => false } = {}) {
+export function reportedNode(node, { gateway, loopback = () => false, hideOwn = false } = {}) {
   if (!node) return 'not chosen yet';
   if (node.kind === 'freedom') return `Freedom Browser's own node (${node.why})`;
   const why = node.why ?? 'unknown';
   const url = String(node.url ?? '');
-  const own = why === 'the node this page was loaded from' || why === "this build's data node";
+  const own = !hideOwn && (why === 'the node this page was loaded from' || why === "this build's data node");
   let local = false;
   try {
     local = url !== '' && loopback(url);

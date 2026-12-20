@@ -95,19 +95,26 @@ function feedbackInfo() {
   const route = parseRoute(location.hash);
   const node = app.node;
   // A node someone picked (`node=`, or the settings once its probe answered) is private
-  // unless it is the public gateway or this machine; an empty or unreadable `node=` is too.
+  // unless it is the public gateway or this machine; so is an unreadable `node=`, but not
+  // an empty one, which names nothing and is not offered.
   const private_ = (url) => {
-    if (url === null || url === undefined) return false;
+    if (!url) return false;
     const u = parseNodeUrl(url).url;
-    return !u || (u !== GATEWAY && !isLoopback(u));
+    if (!u) return true;
+    try {
+      return u !== GATEWAY && !isLoopback(u);
+    } catch {
+      return true;
+    }
   };
-  let named = reportedNode(node, { gateway: GATEWAY, loopback: isLoopback });
-  const hideNodeText = named.startsWith('an http node') || private_(route.node) || private_(app.chosen);
-  // Beside such a node, the site only where it is public or this machine, and the page's
-  // own node, on the site's origin, not either. The path names a release, never a person.
+  const opts = { gateway: GATEWAY, loopback: isLoopback };
+  const hideNodeText = reportedNode(node, opts).startsWith('an http node') || private_(route.node) || private_(app.chosen);
+  // Beside such a node, the site only where it names no one or is this machine, and the
+  // page's own node, on the site's origin, not either. The path names a release, never a
+  // person.
   const siteShown = !hideNodeText || publicSite(location, isLoopback);
   const site = siteShown ? `${location.origin}${location.pathname}` : `(not named here)${location.pathname}`;
-  if (!siteShown && node?.url && node.url !== GATEWAY && !isLoopback(node.url) && named.startsWith(`${node.url} (`)) named = `an http node, not named here (${node.why})`;
+  const named = reportedNode(node, { ...opts, hideOwn: !siteShown });
   // The light client's answer only for the anchor and node it was given for.
   const mine = app.trust?.gen === app.anchorGen && app.trust?.node === nodeKey(app.node) ? app.trust : null;
   const t = mine?.t;

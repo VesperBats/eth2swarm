@@ -41,6 +41,9 @@ test('the data node: named only where it is public or this machine', () => {
   assert.equal(reportedNode({ kind: 'http', url: GATEWAY, why: 'the public gateway' }, opts), `${GATEWAY} (the public gateway)`);
   assert.match(reportedNode({ kind: 'http', url: 'http://localhost:1633', why: 'chosen for this session' }, opts), /^http:\/\/localhost:1633/);
   assert.match(reportedNode({ kind: 'http', url: 'https://bee.example', why: 'the node this page was loaded from' }, opts), /^https:\/\/bee\.example/);
+  const own = { kind: 'http', url: 'https://bee.example', why: 'the node this page was loaded from' };
+  assert.equal(reportedNode(own, { ...opts, hideOwn: true }), 'an http node, not named here (the node this page was loaded from)', 'not beside a site not named');
+  assert.equal(reportedNode({ kind: 'http', url: GATEWAY, why: 'the public gateway' }, { ...opts, hideOwn: true }), `${GATEWAY} (the public gateway)`);
   const chosen = reportedNode({ kind: 'http', url: 'https://my-own-bee.example/api', why: 'chosen for this session' }, opts);
   assert.ok(!chosen.includes('my-own-bee'), chosen);
   assert.match(chosen, /^an http node, not named here/);
@@ -48,13 +51,13 @@ test('the data node: named only where it is public or this machine', () => {
 
 test('the site beside a node not named, and the node key', () => {
   const at = (u) => new URL(u);
-  assert.ok(publicSite(at('https://explorer.eth.limo/'), isLoopback));
+  assert.ok(!publicSite(at('https://dirk-node.eth.limo/'), isLoopback), 'an ENS name may name someone');
   assert.ok(publicSite(at('https://x.bzz.link/'), isLoopback));
   assert.ok(publicSite(at('https://api.gateway.ethswarm.org/bzz/ab/'), isLoopback));
   assert.ok(publicSite(at('http://localhost:1633/bzz/ab/'), isLoopback));
   assert.ok(publicSite(at('http://127.0.0.1:8080/'), isLoopback));
   assert.ok(!publicSite(at('https://evilethswarm.org/'), isLoopback));
-  assert.ok(!publicSite(at('https://eth.limo.evil.example/'), isLoopback));
+  assert.ok(!publicSite(at('https://bzz.link.evil.example/'), isLoopback));
   assert.ok(!publicSite(at('https://bzz.my-bee.example/bzz/ab/'), isLoopback));
   assert.ok(!publicSite({ hostname: '', origin: 'null' }, isLoopback), 'an opaque origin');
   assert.equal(nodeKey(null), null);
