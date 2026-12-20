@@ -97,21 +97,24 @@ function feedbackInfo() {
   const named = reportedNode(node, { gateway: GATEWAY, loopback: isLoopback });
   // A node the report does not name is left out of every line, its warnings too.
   // So is a `node=` the link gives, which the page names in its prompt.
-  // Each as its URL, its origin, its host and its host name, which errors name too.
+  // Each as its URL, its origin, its host and, where it has a dot (a name of one label such
+  // as `bee` would also be a word), its host name, which errors name too.
   const forms = (url) => {
     try {
       const u = new URL(url);
-      return [url, u.origin, u.host, u.hostname];
+      return [url, u.origin, u.host, ...(u.hostname.includes('.') ? [u.hostname] : [])];
     } catch {
       return [url];
     }
   };
-  const shownNode = named.startsWith('an http node') ? null : named;
-  const redact = [...(node?.url && !shownNode ? forms(node.url) : []),
+  const hidden = named.startsWith('an http node');
+  // Never the node the report names, nor the public gateway.
+  const shown = new Set([...(node?.url && !hidden ? forms(node.url) : []), ...forms(GATEWAY)].map((x) => x.toLowerCase()));
+  const redact = [...(node?.url && hidden ? forms(node.url) : []),
     ...(route.node ? [route.node, ...forms(parseNodeUrl(route.node).url ?? route.node)] : [])]
-    .filter((r) => typeof r === 'string' && r !== '' && !(shownNode ?? '').toLowerCase().includes(r.toLowerCase()));
+    .filter((r) => typeof r === 'string' && r !== '' && !shown.has(r.toLowerCase()));
   // The light client's answer only for the anchor and node it was given for.
-  const t = app.trust?.gen === app.anchorGen && app.trust?.seq === app.nodeSeq ? app.trust.t : null;
+  const t = app.trust?.gen === app.anchorGen && app.trust?.node === app.node ? app.trust.t : null;
   const lightClient = app.syncing ? 'syncing'
     : t?.state ? `finalized slot ${t.state.finalizedSlot}, epoch ${t.epoch}${t.refreshError ? `; last refresh failed: ${t.refreshError.message}` : ''}`
       : null;
@@ -122,7 +125,8 @@ function feedbackInfo() {
     .filter((x) => typeof x === 'string' && x.trim() !== '');
   return {
     release,
-    page: route.page === 'notfound' ? 'not found' : route.page,
+    page: route.page,
+    notFound: Boolean(route.error) || route.page === 'notfound',
     route: reportedRoute(location.hash),
     origin: `${location.origin}${location.pathname}`,
     node: named,
@@ -1672,15 +1676,18 @@ async function askx(op, args) {
 }
 
 /** The light client's newest finalized block. */
+// Each answer is kept for a problem report (feedbackInfo) with the anchor generation and the
+// node it was asked under, and only while both are still those at its answer: an answer
+// that spans a switch is dropped, and the report says no answer yet rather than credit it
+// to the wrong node or anchor (`setAnchor` bumps the generation as it posts the change,
+// `useNode` sets `app.node` after the worker took the new one). A failed one keeps the
+// answer before it.
 const trusted = () => {
   const gen = app.anchorGen;
-  const seq = app.nodeSeq;
+  const node = app.node;
   return askx('trust').then((t) => {
-    if (gen === app.anchorGen && seq === app.nodeSeq) app.trust = { t, gen, seq };
+    if (gen === app.anchorGen && node === app.node) app.trust = { t, gen, node };
     return t;
-  }, (e) => {
-    if (gen === app.anchorGen && seq === app.nodeSeq) app.trust = null;
-    throw e;
   });
 };
 

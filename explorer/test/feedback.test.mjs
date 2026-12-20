@@ -20,6 +20,7 @@ test('the route, without a node= value', () => {
   assert.equal(reportedRoute('#/block/1?anchor=1927:0xab&node=https://secret.example/x&b=1'),
     '#/block/1?anchor=1927:0xab&node=(given)&b=1', 'the other pairs as given');
   assert.equal(reportedRoute('#/?%6Eode=https://secret.example'), '#/?node=(given)', 'an escaped key');
+  assert.equal(reportedRoute('#/?node=https://my.node/?a=1&key=secret'), '#/?node=(given)&(other)', 'a parameter the explorer does not read');
 });
 
 test('the data node: named only where it is public or this machine', () => {
@@ -52,6 +53,8 @@ test('the issue: both sections, the state, a node not named left out of every li
     redact: ['my-own-bee.example', 'https://my-own-bee.example/api'],
   });
   assert.equal(title, 'Explorer: problem on the block page');
+  assert.equal(issueText({ page: 'block', notFound: true }).title, 'Explorer: problem on the block page (not found)');
+  assert.equal(issueText({ page: 'notfound', notFound: true }).title, 'Explorer: problem on a page not found');
   assert.ok(body.includes('### Expected behaviour'));
   assert.ok(body.includes('### Observed behaviour'));
   assert.ok(body.indexOf('### Expected behaviour') < body.indexOf('### Observed behaviour'));
@@ -63,6 +66,9 @@ test('the issue: both sections, the state, a node not named left out of every li
   assert.ok(body.includes("Mozilla/5.0 'test'"), 'no backticks');
   assert.ok(!/my-own-bee/i.test(body), 'the node is redacted, in any case');
   assert.ok(body.includes('- (node) refused'));
+  // Only where it stands as a whole: a short host does not eat every word it is part of.
+  const short = issueText({ node: 'an http node, not named here (chosen for this session)', warnings: ['bee.ex answered', 'bee.example answered'], redact: ['bee.ex'] }).body;
+  assert.ok(short.includes('- (node) answered') && short.includes('- bee.example answered') && short.includes('an http node'));
   // What the page filled in stands in one code block: no mention, image or comment renders.
   const fence = body.slice(body.indexOf('```text'));
   assert.ok(fence.includes('@someone') && fence.trimEnd().endsWith('```'));
@@ -80,6 +86,7 @@ test('the issue: what is not known yet, and a long page cut short', () => {
   assert.ok(body.includes('Kept in this browser: unknown'));
   const long = issueText({ warnings: Array(50).fill('x'.repeat(2000)) }).body;
   assert.ok(long.length <= 6000);
+  assert.ok(long.endsWith('…\n```'), 'the code block is closed after a cut');
   assert.equal((long.match(/^- x/gm) ?? []).length, 5, 'at most five warnings');
 });
 
@@ -92,7 +99,9 @@ test('the URL: the new-issue form with title and body as parameters', () => {
   // Well below the length GitHub refuses, even at the largest body.
   const wide = feedbackUrl({ warnings: Array(50).fill('é'.repeat(2000)) });
   assert.ok(wide.length <= 8000, String(wide.length));
-  assert.ok(new URL(wide).searchParams.get('body').includes('### Observed behaviour'), 'the sections stay');
+  const wideBody = new URL(wide).searchParams.get('body');
+  assert.ok(wideBody.includes('### Observed behaviour'), 'the sections stay');
+  assert.ok(wideBody.endsWith('\n```') && (wideBody.match(/```/g) ?? []).length === 2, 'and the code block is closed');
 });
 
 test('index.html: the link, opening the empty form without the page code', () => {

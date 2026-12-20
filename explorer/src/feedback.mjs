@@ -19,10 +19,15 @@ const MAX_BODY = 6000;
 const MAX_URL = 8000;
 const MAX_LINE = 300;
 
+// The route parameters a report shows as given (routes.mjs): `anchor` is a public
+// checkpoint, the others name a position on the page.
+const SHOWN_PARAMS = new Set(['anchor', 'b', 'i', 'roles', 'before']);
+
 /**
  * The page's route as a report names it: the hash with a `node=` value replaced by
- * `(given)`, since it may name someone's own node; `anchor=` stays, a public checkpoint.
- * An empty hash is the home page, `#/`.
+ * `(given)`, since it may name someone's own node, and any parameter the explorer does
+ * not read by `(other)` (a node URL given unescaped, `&` and all, is cut there); `anchor=`
+ * stays, a public checkpoint. An empty hash is the home page, `#/`.
  */
 export function reportedRoute(hash) {
   let s = typeof hash === 'string' ? hash : '';
@@ -30,7 +35,7 @@ export function reportedRoute(hash) {
   if (s === '') return '#/';
   const q = s.indexOf('?');
   if (q < 0) return `#${s}`;
-  // Only the `node` pairs change; the others stay as they were typed or linked.
+  // The pairs shown stay as they were typed or linked.
   const qs = s.slice(q + 1).split('&').map((p) => {
     const eq = p.indexOf('=');
     let key = eq < 0 ? p : p.slice(0, eq);
@@ -39,7 +44,7 @@ export function reportedRoute(hash) {
     } catch {
       // Not an escape URLSearchParams would read as `node` either.
     }
-    return key === 'node' ? 'node=(given)' : p;
+    return key === 'node' ? 'node=(given)' : SHOWN_PARAMS.has(key) ? p : '(other)';
   }).join('&');
   return `#${s.slice(0, q)}${qs ? `?${qs}` : ''}`;
 }
@@ -65,19 +70,24 @@ export function reportedNode(node, { gateway, loopback = () => false } = {}) {
 }
 
 // One line, at most MAX_LINE characters, with no backtick that could end the code block it
-// stands in, and each of `redact` (a node's URL or host not to name) replaced, in any case.
+// stands in, and each of `redact` (a node's URL or host not to name) replaced, in any case,
+// where it stands as a whole: not inside a longer name or word.
 function line(v, redact = []) {
   let s = String(v ?? '');
-  for (const r of redact) s = s.replace(new RegExp(r.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '(node)');
+  for (const r of redact) {
+    const re = r.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    s = s.replace(new RegExp(`(?<![\\w.-])${re}(?![\\w-])`, 'gi'), '(node)');
+  }
   s = s.replace(/\s+/g, ' ').trim().replace(/`/g, "'");
   return s.length > MAX_LINE ? `${s.slice(0, MAX_LINE - 1)}…` : s;
 }
 
 /**
  * The issue's title and body for `info`:
- * `{release, route, page, origin, node, chain, configRelease, anchor, lightClient,
- * persistent, freedom, userAgent, viewport, warnings, redact}`, every field optional. `page` is
- * the route's page name, `anchor` `{period, from}` or null (the shipped one),
+ * `{release, route, page, notFound, origin, node, chain, configRelease, anchor,
+ * lightClient, persistent, freedom, userAgent, viewport, warnings, redact}`, every field
+ * optional. `page` is the route's page name, `notFound` whether the page shown was the
+ * not-found page (a bad argument, or no such page), `anchor` `{period, from}` or null (the shipped one),
  * `lightClient` a line or null, `warnings` the page's own warning lines, `redact` strings
  * (a node URL or host `reportedNode` did not name) left out of every line. What the page
  * filled in stands in a code block: text from the chain or a link (an ENS name, an error)
@@ -87,7 +97,9 @@ export function issueText(info = {}) {
   // Longest first, so a URL is replaced before its host.
   const redact = [...new Set((info.redact ?? []).filter((r) => typeof r === 'string' && r !== ''))]
     .sort((a, b) => b.length - a.length);
-  const title = info.page ? `Explorer: problem on the ${info.page} page` : 'Explorer: problem report';
+  const title = !info.page ? 'Explorer: problem report'
+    : info.page === 'notfound' ? 'Explorer: problem on a page not found'
+      : `Explorer: problem on the ${info.page} page${info.notFound ? ' (not found)' : ''}`;
   const env = [
     ['Release', releaseText(info.release ?? {}) + (info.release?.commit ? ` (${info.release.commit})` : '')],
     ['Trust config', info.configRelease ?? 'unknown'],
@@ -120,10 +132,15 @@ export function issueText(info = {}) {
     ...env.map(([k, v]) => `${k}: ${line(v, redact)}`),
   ];
   if (warnings.length) parts.push('', 'Warnings on the page:', ...warnings.map((w) => `- ${w}`));
-  parts.push('```');
-  let body = parts.join('\n');
-  if (body.length > MAX_BODY) body = `${body.slice(0, MAX_BODY - 1)}…`;
-  return { title, body };
+  return { title, body: closed(parts.join('\n'), MAX_BODY) };
+}
+
+// `open` (a body whose code block is not closed yet) cut to `max` characters, the block
+// closed after it.
+function closed(open, max) {
+  const end = '\n```';
+  const room = Math.max(0, max - end.length);
+  return `${open.length > room ? `${open.slice(0, Math.max(0, room - 1))}…` : open}${end}`;
 }
 
 /**
@@ -135,11 +152,12 @@ export function feedbackUrl(info = {}) {
   const { title, body } = issueText(info);
   const u = new URL(ISSUE_URL);
   u.searchParams.set('title', title);
-  let b = body;
+  const open = body.slice(0, -'\n```'.length);
+  let max = body.length;
   for (;;) {
+    const b = closed(open, max);
     u.searchParams.set('body', b);
-    if (u.href.length <= MAX_URL || b === '') return u.href;
-    const keep = Math.floor(b.length * 0.9) - 1;
-    b = keep > 0 ? `${b.slice(0, keep)}…` : '';
+    if (u.href.length <= MAX_URL || max <= 4) return u.href;
+    max = Math.floor(max * 0.9);
   }
 }
