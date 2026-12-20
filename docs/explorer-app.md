@@ -35,9 +35,10 @@ Five part PRs into `feature/explorer-week`:
    shown as the index's wrong claim; `TRACE` stays the importer's claim.
 
 **Token balances** (2026-12-14): the address page reads the ERC-20 balances of the
-chain's fixed list (USDC, USDT, DAI, WETH, WBTC, stETH, wstETH, LINK, UNI, MKR, BZZ, SAFE, GNO
-on mainnet, each address checked on chain; SAFE and GNO added 2026-12-20 at the owner's request) on its own when it is drawn, and shows the tokens
-the address holds (the owner's request, 2026-12-18; until then on request, with a button),
+chain's fixed list (USDC, USDT, DAI, WETH, WBTC, stETH, wstETH, LINK, UNI, MKR, BZZ,
+SAFE, GNO on mainnet, each address checked on chain; SAFE and GNO added 2026-12-20 at
+the owner's request) on its own when it is drawn, and shows the tokens the address holds
+(the owner's request, 2026-12-18; until then on request, with a button),
 with a box for any token's address, whose balance is shown even when zero (the owner's
 decisions, 2026-12-14). Each token's own `balanceOf` and
 `decimals` (and a pasted token's `symbol`; a listed one's is the list's) run in the browser's EVM ([wasm-evm.md](wasm-evm.md)) over state proved from

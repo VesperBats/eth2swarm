@@ -8,8 +8,8 @@
  * The tokens every address page offers, per chain (the owner's decision, 2026-12-14: a fixed
  * list plus a box for any token's address). Each address and its symbol and decimals
  * checked against mainnet on 2026-12-14; SAFE and GNO added at the owner's request and
- * checked on 2026-12-20 (safe.global/token, docs.gnosischain.com/about/tokens/gno). A listed token's symbol is the list's; its balance
-and decimals are what the token answers.
+ * checked on 2026-12-20 (safe.global/token, docs.gnosischain.com/about/tokens/gno). A
+ * listed token's symbol is the list's; its balance and decimals are what the token answers.
  */
 export const TOKENS = {
   1: [
