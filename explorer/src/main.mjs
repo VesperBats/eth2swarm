@@ -97,7 +97,17 @@ function feedbackInfo() {
   const named = reportedNode(node, { gateway: GATEWAY, loopback: isLoopback });
   // A node the report does not name, in use or given by `node=` (the page's prompt and
   // its warnings name it): no text that may name it goes in (feedback.mjs).
-  const hideNodeText = named.startsWith('an http node') || route.node !== null;
+  const given = route.node ? parseNodeUrl(route.node).url ?? route.node : null;
+  const hidden = named.startsWith('an http node');
+  const hideNodeText = hidden || (given !== null && given !== GATEWAY && !(parseNodeUrl(given).url && isLoopback(given)));
+  // The site itself, where it is the node not named (a page loaded from a node's /bzz/ and
+  // that node chosen in the settings): its path only.
+  let site = `${location.origin}${location.pathname}`;
+  try {
+    if (hidden && new URL(node.url).origin === location.origin) site = `(the data node, not named here)${location.pathname}`;
+  } catch {
+    // No URL to compare: the site as it is.
+  }
   // The light client's answer only for the anchor and node it was given for.
   const mine = app.trust?.gen === app.anchorGen && app.trust?.node === app.node ? app.trust : null;
   const t = mine?.t;
@@ -118,7 +128,7 @@ function feedbackInfo() {
     page: route.page,
     notFound: Boolean(route.error) || route.page === 'notfound',
     route: reportedRoute(location.hash),
-    origin: `${location.origin}${location.pathname}`,
+    origin: site,
     node: named,
     chain: app.config?.chain,
     configRelease: app.config?.release,

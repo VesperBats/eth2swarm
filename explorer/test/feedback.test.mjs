@@ -87,7 +87,8 @@ test('the light client line', () => {
   assert.equal(lightClientText({}), null);
   assert.equal(lightClientText({ syncing: true }), 'syncing');
   assert.equal(lightClientText({ slot: 5, epoch: 0, refreshError: new Error('late') }), 'finalized slot 5, epoch 0; last refresh failed: late');
-  assert.equal(lightClientText({ failed: new Error('') }), 'newest answer failed: no message');
+  assert.equal(lightClientText({ failed: new Error('') }), 'newest answer failed: Error');
+  assert.equal(lightClientText({ failed: 4900 }), 'newest answer failed: 4900');
   assert.equal(lightClientText({ failed: {} }), 'newest answer failed: no message');
   assert.equal(lightClientText({ failed: 'gone' }), 'newest answer failed: gone');
   assert.equal(lightClientText({ refreshError: new Error('x'), failed: new Error('y') }, true), 'last refresh failed; newest answer failed');
@@ -108,6 +109,7 @@ test('the issue: what is not known yet, and a long page cut short', () => {
   for (let n = 1; n < 400; n++) {
     const b = issueText({ warnings: ['😀'.repeat(n), 'y'.repeat(299 + n), ...Array(30).fill('z'.repeat(400))] }).body;
     assert.ok(!b.includes('……'), `n=${n}`);
+    assert.ok(!issueText({ warnings: [`${'w'.repeat(n % 300)}${'…'.repeat(400)}`] }).body.includes('……\n'), `n=${n}: an ellipsis of the text's own`);
     assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(b), `n=${n}: no lone high surrogate`);
   }
   assert.equal((long.match(/^- x/gm) ?? []).length, 5, 'at most five warnings');

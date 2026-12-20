@@ -98,11 +98,17 @@ function line(v) {
 // `s` cut to at most `n` characters, ending in one ellipsis: not after an ellipsis of its
 // own, nor inside a surrogate pair.
 function cut(s, n) {
-  return `${s.slice(0, Math.max(0, n - 1)).replace(/[\uD800-\uDBFF]$/, '').replace(/…$/, '')}…`;
+  return `${s.slice(0, Math.max(0, n - 1)).replace(/[\uD800-\uDBFF]$/, '').replace(/…+$/, '')}…`;
 }
 
-// An error's own words, or a placeholder for an error without any.
-const message = (e) => String(e?.message || (typeof e === 'string' ? e : '') || 'no message').trim() || 'no message';
+// An error's own words, or a placeholder for an error without any (a plain object says
+// nothing as a string).
+function message(e) {
+  const m = typeof e?.message === 'string' && e.message.trim() !== '' ? e.message
+    : e !== null && e !== undefined && Object.getPrototypeOf(e) !== Object.prototype ? String(e)
+      : '';
+  return m.trim() || 'no message';
+}
 
 /**
  * The light client's state as a report names it, from `{syncing, slot, epoch,
