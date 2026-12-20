@@ -17,9 +17,9 @@ test('the route, without a node= value', () => {
   assert.equal(reportedRoute('#/block/123'), '#/block/123');
   assert.equal(reportedRoute(`#/address/${A}?roles=all`), `#/address/${A}?roles=all`);
   assert.equal(reportedRoute('#/?node=https%3A%2F%2Fmy.node.example'), '#/?node=(given)');
-  const r = reportedRoute('#/block/1?node=https://secret.example/x&anchor=1927:0xab');
-  assert.ok(!r.includes('secret'), r);
-  assert.ok(r.includes('anchor=1927'), r);
+  assert.equal(reportedRoute('#/block/1?anchor=1927:0xab&node=https://secret.example/x&b=1'),
+    '#/block/1?anchor=1927:0xab&node=(given)&b=1', 'the other pairs as given');
+  assert.equal(reportedRoute('#/?%6Eode=https://secret.example'), '#/?node=(given)', 'an escaped key');
 });
 
 test('the data node: named only where it is public or this machine', () => {
@@ -48,34 +48,39 @@ test('the issue: both sections, the state, a node not named left out of every li
     persistent: true,
     userAgent: 'Mozilla/5.0 `test`',
     viewport: '1280×800',
-    warnings: ['https://my-own-bee.example/api answered 500', 'second\nline'],
-    redact: ['https://my-own-bee.example/api'],
+    warnings: ['https://my-own-bee.example/api answered 500', 'second\nline', 'MY-OWN-BEE.example refused', 'x <!-- @someone ![](https://t.example/p.png)'],
+    redact: ['my-own-bee.example', 'https://my-own-bee.example/api'],
   });
   assert.equal(title, 'Explorer: problem on the block page');
   assert.ok(body.includes('### Expected behaviour'));
   assert.ok(body.includes('### Observed behaviour'));
   assert.ok(body.indexOf('### Expected behaviour') < body.indexOf('### Observed behaviour'));
   assert.ok(body.includes(`Version 1.2.3 · commit aaaaaaa (${'a'.repeat(40)})`));
-  assert.ok(body.includes('- Page: #/block/7'));
-  assert.ok(body.includes('- Anchor: period 1927 (link)'));
-  assert.ok(body.includes('- Light client: finalized slot 100, epoch 3'));
-  assert.ok(body.includes('- Kept in this browser: yes'));
+  assert.ok(body.includes('Page: #/block/7'));
+  assert.ok(body.includes('Anchor: period 1927 (link)'));
+  assert.ok(body.includes('Light client: finalized slot 100, epoch 3'));
+  assert.ok(body.includes('Kept in this browser: yes'));
   assert.ok(body.includes("Mozilla/5.0 'test'"), 'no backticks');
-  assert.ok(!body.includes('my-own-bee'), 'the node is redacted');
-  assert.ok(body.includes('> (node) answered 500'));
-  assert.ok(body.includes('> second line'), 'a warning is one line');
+  assert.ok(!/my-own-bee/i.test(body), 'the node is redacted, in any case');
+  assert.ok(body.includes('- (node) refused'));
+  // What the page filled in stands in one code block: no mention, image or comment renders.
+  const fence = body.slice(body.indexOf('```text'));
+  assert.ok(fence.includes('@someone') && fence.trimEnd().endsWith('```'));
+  assert.equal((body.match(/```/g) ?? []).length, 2);
+  assert.ok(body.includes('- (node) answered 500'));
+  assert.ok(body.includes('- second line'), 'a warning is one line');
 });
 
 test('the issue: what is not known yet, and a long page cut short', () => {
   const { title, body } = issueText({});
   assert.equal(title, 'Explorer: problem report');
-  assert.ok(body.includes('- Release: Development build'));
-  assert.ok(body.includes('- Anchor: the shipped one'));
-  assert.ok(body.includes('- Light client: no answer yet'));
-  assert.ok(body.includes('- Kept in this browser: unknown'));
+  assert.ok(body.includes('Release: Development build'));
+  assert.ok(body.includes('Anchor: the shipped one'));
+  assert.ok(body.includes('Light client: no answer yet'));
+  assert.ok(body.includes('Kept in this browser: unknown'));
   const long = issueText({ warnings: Array(50).fill('x'.repeat(2000)) }).body;
   assert.ok(long.length <= 6000);
-  assert.equal((long.match(/^> /gm) ?? []).length, 5, 'at most five warnings');
+  assert.equal((long.match(/^- x/gm) ?? []).length, 5, 'at most five warnings');
 });
 
 test('the URL: the new-issue form with title and body as parameters', () => {
@@ -83,7 +88,7 @@ test('the URL: the new-issue form with title and body as parameters', () => {
   assert.equal(`${u.origin}${u.pathname}`, ISSUE_URL);
   assert.equal(ISSUE_URL, 'https://github.com/VesperBats/eth2swarm/issues/new');
   assert.equal(u.searchParams.get('title'), 'Explorer: problem on the home page');
-  assert.ok(u.searchParams.get('body').includes('- Page: #/'));
+  assert.ok(u.searchParams.get('body').includes('Page: #/'));
   // Well below the length GitHub refuses, even at the largest body.
   const wide = feedbackUrl({ warnings: Array(50).fill('é'.repeat(2000)) });
   assert.ok(wide.length <= 8000, String(wide.length));
