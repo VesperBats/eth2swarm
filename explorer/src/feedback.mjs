@@ -75,9 +75,12 @@ export function reportedRoute(hash, { hide = false } = {}) {
   return `#${path}${qs ? `?${qs}` : ''}`;
 }
 
-// The project's own ENS name, as eth.limo, eth.link and Freedom (`bzz://`) serve it
-// (docs/explorer-app-plan.md).
-const OWN_HOSTS = new Set(['eth2swarm.eth', 'eth2swarm.eth.limo', 'eth2swarm.eth.link']);
+// The project's own ENS name, as eth.limo, eth.link and Freedom (`bzz://`, and Android's
+// virtual origin) serve it (docs/explorer-app-plan.md).
+const OWN_HOSTS = new Set(['eth2swarm.eth', 'eth2swarm.eth.limo', 'eth2swarm.eth.link', 'eth2swarm-eth.ens.freedom.baby']);
+// A Swarm CID as a host label: base32 `b`, CIDv1, the manifest (0xfa) or feed (0xfb)
+// codec, keccak-256, 32 bytes: 61 characters.
+const SWARM_CID = /^bah5[aq]cgza[a-z2-7]{52}$/;
 
 /**
  * Whether the site at `location` may be named beside a node that is not: a host that names
@@ -89,8 +92,10 @@ const OWN_HOSTS = new Set(['eth2swarm.eth', 'eth2swarm.eth.limo', 'eth2swarm.eth
 export function publicSite(location, loopback = () => false) {
   const host = String(location?.hostname ?? '').toLowerCase();
   if (OWN_HOSTS.has(host) || /(^|\.)ethswarm\.org$/.test(host)) return true;
-  // A CID (base32, `b` then the codec's `a…`), not a name.
-  if (/^ba[a-z2-7]{50,}\.bzz\.link$/.test(host)) return true;
+  // A content address, not a name, under bzz.link or Freedom Android's virtual origins.
+  const [label, ...rest] = host.split('.');
+  const parent = rest.join('.');
+  if (host === 'bzz.link' || ((parent === 'bzz.link' || parent === 'bzz.freedom.baby') && SWARM_CID.test(label))) return true;
   try {
     return location.origin !== 'null' && loopback(location.origin);
   } catch {
@@ -118,15 +123,15 @@ export function nodeKey(node) {
  * The data node as a report names it: its kind and why it was used, and its URL only for
  * the public gateway, the page's own node or this machine's (a loopback address); a node
  * someone chose in the settings or by link is named only as such. With `hideOwn` (the
- * site is not named: `publicSite`) the page's own node, on the site's origin, is not
- * either; the build's own node is in its shipped config and stays named.
+ * site is not named: `publicSite`) the page's own node and the build's are not either:
+ * both come from the site being left out.
  */
 export function reportedNode(node, { gateway, loopback = () => false, hideOwn = false } = {}) {
   if (!node) return 'not chosen yet';
   if (node.kind === 'freedom') return `Freedom Browser's own node (${node.why})`;
   const why = node.why ?? 'unknown';
   const url = String(node.url ?? '');
-  const own = why === "this build's data node" || (!hideOwn && why === 'the node this page was loaded from');
+  const own = !hideOwn && (why === 'the node this page was loaded from' || why === "this build's data node");
   let local = false;
   try {
     local = url !== '' && loopback(url);

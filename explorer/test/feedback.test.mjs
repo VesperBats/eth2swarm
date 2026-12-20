@@ -44,7 +44,7 @@ test('the data node: named only where it is public or this machine', () => {
   const own = { kind: 'http', url: 'https://bee.example', why: 'the node this page was loaded from' };
   assert.equal(reportedNode(own, { ...opts, hideOwn: true }), 'an http node, not named here (the node this page was loaded from)', 'not beside a site not named');
   assert.equal(reportedNode({ kind: 'http', url: GATEWAY, why: 'the public gateway' }, { ...opts, hideOwn: true }), `${GATEWAY} (the public gateway)`);
-  assert.equal(reportedNode({ kind: 'http', url: 'https://t.example', why: "this build's data node" }, { ...opts, hideOwn: true }), "https://t.example (this build's data node)", 'in the shipped config');
+  assert.equal(reportedNode({ kind: 'http', url: 'https://t.example', why: "this build's data node" }, { ...opts, hideOwn: true }), "an http node, not named here (this build's data node)", 'served by the site left out');
   const chosen = reportedNode({ kind: 'http', url: 'https://my-own-bee.example/api', why: 'chosen for this session' }, opts);
   assert.ok(!chosen.includes('my-own-bee'), chosen);
   assert.match(chosen, /^an http node, not named here/);
@@ -54,7 +54,13 @@ test('the site beside a node not named, and the node key', () => {
   const at = (u) => new URL(u);
   assert.ok(!publicSite(at('https://dirk-node.eth.limo/'), isLoopback), 'an ENS name may name someone');
   assert.ok(publicSite(at('https://eth2swarm.eth.limo/'), isLoopback), "the project's own name");
-  assert.ok(publicSite(at(`https://bah5acgza${'a'.repeat(50)}.bzz.link/`), isLoopback), 'a content address');
+  const cid = `bah5acgza${'a'.repeat(52)}`;
+  assert.ok(publicSite(at(`https://${cid}.bzz.link/`), isLoopback), 'a content address');
+  assert.ok(publicSite(at(`https://${cid}.bzz.freedom.baby/`), isLoopback), 'one in Freedom on Android');
+  assert.ok(publicSite(at('https://eth2swarm-eth.ens.freedom.baby/'), isLoopback));
+  assert.ok(publicSite(at('https://bzz.link/bzz/ab/'), isLoopback));
+  assert.ok(!publicSite(at(`https://ba${'a'.repeat(59)}.bzz.link/`), isLoopback), 'a name shaped like a CID, without its prefix');
+  assert.ok(!publicSite(at(`https://${cid}a.bzz.link/`), isLoopback), 'nor its length');
   assert.ok(!publicSite(at('https://dirk-node.bzz.link/'), isLoopback), 'an ENS name under bzz.link');
   assert.ok(publicSite(at('https://api.gateway.ethswarm.org/bzz/ab/'), isLoopback));
   assert.ok(publicSite(at('http://localhost:1633/bzz/ab/'), isLoopback));
