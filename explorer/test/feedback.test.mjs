@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { feedbackUrl, issueText, lightClientText, reportedNode, reportedRoute, ISSUE_URL } from '../src/feedback.mjs';
+import { feedbackUrl, issueText, lightClientText, nodeKey, publicSite, reportedNode, reportedRoute, ISSUE_URL } from '../src/feedback.mjs';
 import { GATEWAY, isLoopback } from '../src/node.mjs';
 
 const A = '0x' + 'cd'.repeat(20);
@@ -30,6 +30,8 @@ test('the route, without a node= value', () => {
   assert.equal(reportedRoute('#/https://my-bee.example/api?node=https://my-bee.example/api'), '#/(other)?node=(given)', 'a path the explorer does not read');
   assert.equal(reportedRoute('#/block/my-secret'), '#/block/(other)', 'an argument it refuses');
   assert.equal(reportedRoute('#/name/vitalik.eth'), '#/name/vitalik.eth');
+  assert.equal(reportedRoute('#/name/my-bee.example?node=https://my-bee.example', { hide: true }), '#/name/(other)?node=(given)', 'a name beside a node not named');
+  assert.equal(reportedRoute('#/block/5', { hide: true }), '#/block/5');
 });
 
 test('the data node: named only where it is public or this machine', () => {
@@ -42,6 +44,23 @@ test('the data node: named only where it is public or this machine', () => {
   const chosen = reportedNode({ kind: 'http', url: 'https://my-own-bee.example/api', why: 'chosen for this session' }, opts);
   assert.ok(!chosen.includes('my-own-bee'), chosen);
   assert.match(chosen, /^an http node, not named here/);
+});
+
+test('the site beside a node not named, and the node key', () => {
+  const at = (u) => new URL(u);
+  assert.ok(publicSite(at('https://explorer.eth.limo/'), isLoopback));
+  assert.ok(publicSite(at('https://x.bzz.link/'), isLoopback));
+  assert.ok(publicSite(at('https://api.gateway.ethswarm.org/bzz/ab/'), isLoopback));
+  assert.ok(publicSite(at('http://localhost:1633/bzz/ab/'), isLoopback));
+  assert.ok(publicSite(at('http://127.0.0.1:8080/'), isLoopback));
+  assert.ok(!publicSite(at('https://evilethswarm.org/'), isLoopback));
+  assert.ok(!publicSite(at('https://eth.limo.evil.example/'), isLoopback));
+  assert.ok(!publicSite(at('https://bzz.my-bee.example/bzz/ab/'), isLoopback));
+  assert.ok(!publicSite({ hostname: '', origin: 'null' }, isLoopback), 'an opaque origin');
+  assert.equal(nodeKey(null), null);
+  assert.equal(nodeKey({ kind: 'http', url: GATEWAY, name: 'a' }), nodeKey({ kind: 'http', url: GATEWAY, name: 'b' }), 'the same node');
+  assert.notEqual(nodeKey({ kind: 'http', url: GATEWAY }), nodeKey({ kind: 'http', url: 'http://localhost:1633' }));
+  assert.notEqual(nodeKey({ kind: 'freedom' }), nodeKey({ kind: 'http', url: '' }));
 });
 
 test('the issue: both sections, the state, a node not named left out of every line', () => {

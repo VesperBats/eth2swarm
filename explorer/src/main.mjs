@@ -23,7 +23,7 @@ import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
 import { isNormalized, ensOn, ensRefusal, contenthashUrl } from './ens.mjs';
 import { parseRelease, releaseText, commitUrl } from './version.mjs';
-import { feedbackUrl, lightClientText, reportedNode, reportedRoute, ISSUE_URL } from './feedback.mjs';
+import { feedbackUrl, lightClientText, nodeKey, publicSite, reportedNode, reportedRoute, ISSUE_URL } from './feedback.mjs';
 
 const app = {
   config: null,
@@ -94,25 +94,22 @@ function showRelease() {
 function feedbackInfo() {
   const route = parseRoute(location.hash);
   const node = app.node;
-  const named = reportedNode(node, { gateway: GATEWAY, loopback: isLoopback });
-  // A node the report does not name, in use or given by `node=` (the page's prompt and
-  // its warnings name it): no text that may name it goes in (feedback.mjs).
-  // A node someone picked (`node=`, the settings, also before or while the switch to it
-  // ends) is private unless it is the public gateway or this machine.
+  // A node someone picked (`node=`, or the settings once its probe answered) is private
+  // unless it is the public gateway or this machine; an empty or unreadable `node=` is too.
   const private_ = (url) => {
-    if (!url) return false;
+    if (url === null || url === undefined) return false;
     const u = parseNodeUrl(url).url;
     return !u || (u !== GATEWAY && !isLoopback(u));
   };
-  const hidden = named.startsWith('an http node');
-  const hideNodeText = hidden || private_(route.node) || private_(app.chosen);
-  // The site, beside such a node, only where it is public or this machine: a host of the
-  // same private deployment would name it. Its path names a release, never a person.
-  const host = location.hostname;
-  const publicSite = /(^|\.)(eth\.limo|eth\.link|bzz\.link|ethswarm\.org)$/.test(host) || (location.origin !== 'null' && isLoopback(location.origin));
-  const site = hideNodeText && !publicSite ? `(not named here)${location.pathname}` : `${location.origin}${location.pathname}`;
+  let named = reportedNode(node, { gateway: GATEWAY, loopback: isLoopback });
+  const hideNodeText = named.startsWith('an http node') || private_(route.node) || private_(app.chosen);
+  // Beside such a node, the site only where it is public or this machine, and the page's
+  // own node, on the site's origin, not either. The path names a release, never a person.
+  const siteShown = !hideNodeText || publicSite(location, isLoopback);
+  const site = siteShown ? `${location.origin}${location.pathname}` : `(not named here)${location.pathname}`;
+  if (!siteShown && node?.url && node.url !== GATEWAY && !isLoopback(node.url) && named.startsWith(`${node.url} (`)) named = `an http node, not named here (${node.why})`;
   // The light client's answer only for the anchor and node it was given for.
-  const mine = app.trust?.gen === app.anchorGen && app.trust?.node === nodeKey() ? app.trust : null;
+  const mine = app.trust?.gen === app.anchorGen && app.trust?.node === nodeKey(app.node) ? app.trust : null;
   const t = mine?.t;
   const lightClient = lightClientText({
     syncing: app.syncing,
@@ -130,7 +127,7 @@ function feedbackInfo() {
     release,
     page: route.page,
     notFound: Boolean(route.error) || route.page === 'notfound',
-    route: reportedRoute(location.hash),
+    route: reportedRoute(location.hash, { hide: hideNodeText }),
     origin: site,
     node: named,
     chain: app.config?.chain,
@@ -1686,12 +1683,10 @@ async function askx(op, args) {
 // `useNode` sets `app.node` after the worker took the new one; a switch to the same node
 // keeps the answer). A failed one keeps the
 // answer before it, beside its error.
-// The node the page reads from, as a key that a switch to the same node keeps.
-const nodeKey = () => (app.node ? `${app.node.kind} ${app.node.url ?? ''}` : null);
 const trusted = () => {
   const gen = app.anchorGen;
-  const node = nodeKey();
-  const same = () => gen === app.anchorGen && node === nodeKey();
+  const node = nodeKey(app.node);
+  const same = () => gen === app.anchorGen && node === nodeKey(app.node);
   return askx('trust').then((t) => {
     if (same()) app.trust = { t, gen, node, error: null };
     return t;

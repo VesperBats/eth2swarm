@@ -44,16 +44,17 @@ const SHOWN_PARAMS = {
  * explorer does not read by `(other)` (a node URL given unescaped, `&` and all, is cut
  * there); `anchor=` stays, a public checkpoint. A path the explorer does not read (an
  * unknown page, or a known one with an argument it refuses) is `(other)` too, as it may
- * be any text a link carried. An empty hash is the home page, `#/`.
+ * be any text a link carried, and so is an ENS name with `hide` (a node not named: a
+ * name may be its host). An empty hash is the home page, `#/`.
  */
-export function reportedRoute(hash) {
+export function reportedRoute(hash, { hide = false } = {}) {
   let s = typeof hash === 'string' ? hash : '';
   if (s.startsWith('#')) s = s.slice(1);
   if (s === '') return '#/';
   const q = s.indexOf('?');
   const route = parseRoute(`#${s}`);
   const path = route.page === 'notfound' ? '/(other)'
-    : route.error ? `/${route.page}/(other)`
+    : route.error || (hide && route.page === 'name') ? `/${route.page}/(other)`
       : q < 0 ? s : s.slice(0, q);
   if (q < 0) return `#${path}`;
   // The pairs shown stay as they were typed or linked.
@@ -72,6 +73,27 @@ export function reportedRoute(hash) {
     return Object.hasOwn(SHOWN_PARAMS, key) && value !== null && SHOWN_PARAMS[key](value) ? p : '(other)';
   }).join('&');
   return `#${path}${qs ? `?${qs}` : ''}`;
+}
+
+/**
+ * Whether the site at `location` may be named beside a node that is not: a public host of
+ * the explorer (eth.limo, eth.link, bzz.link, ethswarm.org and their subdomains) or this
+ * machine (`loopback`, node.mjs `isLoopback`, on the origin). A host of the same private
+ * deployment as the node would name it.
+ */
+export function publicSite(location, loopback = () => false) {
+  const host = String(location?.hostname ?? '').toLowerCase();
+  if (/(^|\.)(eth\.limo|eth\.link|bzz\.link|ethswarm\.org)$/.test(host)) return true;
+  try {
+    return location.origin !== 'null' && loopback(location.origin);
+  } catch {
+    return false;
+  }
+}
+
+/** A node (`{kind, url?}`) as a key that a switch to the same node keeps, or null. */
+export function nodeKey(node) {
+  return node ? `${node.kind} ${node.url ?? ''}` : null;
 }
 
 /**
