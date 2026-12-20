@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- No Referer to any other site, links and reads alike (the report link, the release's
-     commit on GitHub, a node, an RPC): a site a problem report leaves out is not told to
-     GitHub either (explorer/src/feedback.mjs). A read across origins still carries its
-     Origin, which CORS needs; nothing the explorer reads asks for a Referer. -->
+<!-- No Referer to another site from this document's links (the problem report link, the
+     release's commit on GitHub) and its own reads: a site a problem report leaves out is not
+     told to GitHub (explorer/src/feedback.mjs). The worker's reads keep the browser's
+     default; a read across origins carries its Origin anyway, which CORS needs. -->
 <meta name="referrer" content="same-origin">
 <title>eth2swarm explorer</title>
 <link rel="stylesheet" href="./style.css">

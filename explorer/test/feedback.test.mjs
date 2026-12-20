@@ -208,5 +208,8 @@ test('index.html: the link, opening the empty form without the page code', () =>
   assert.ok(m[0].includes('rel="noopener noreferrer"'), 'no Referer: GitHub does not learn a site the report leaves out');
   // Nor from any other link or read: the policy in <head>, before the first resource.
   const meta = html.indexOf('<meta name="referrer" content="same-origin">');
-  assert.ok(meta > 0 && meta < html.indexOf('<link rel="stylesheet"') && meta < html.indexOf('<script') && meta < html.indexOf('</head>'));
+  assert.ok(meta > 0, 'a referrer policy of same-origin');
+  assert.ok(meta < html.indexOf('<link rel="stylesheet"'), 'before the stylesheet');
+  assert.ok(meta < html.indexOf('<script'), 'before the first script');
+  assert.ok(meta < html.indexOf('</head>'), 'in <head>');
 });
