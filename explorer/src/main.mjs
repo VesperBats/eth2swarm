@@ -23,7 +23,7 @@ import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
 import { isNormalized, ensOn, ensRefusal, contenthashUrl } from './ens.mjs';
 import { parseRelease, releaseText, commitUrl } from './version.mjs';
-import { feedbackUrl, lightClientText, nodeKey, pickedPrivate, publicSite, reportedNode, reportedRoute, ISSUE_URL } from './feedback.mjs';
+import { feedbackUrl, lightClientText, nodeKey, pickedPrivate, publicSite, reportedNode, reportedRoute, reportedSite, ISSUE_URL } from './feedback.mjs';
 
 const app = {
   config: null,
@@ -96,14 +96,11 @@ function feedbackInfo() {
   const node = app.node;
   // A node someone picked (`node=`, or the settings once its probe answered).
   const private_ = (url) => pickedPrivate(url, { gateway: GATEWAY, loopback: isLoopback, parse: parseNodeUrl });
-  const opts = { gateway: GATEWAY, loopback: isLoopback };
-  const hideNodeText = reportedNode(node, opts).startsWith('an http node') || private_(route.node) || private_(app.chosen);
-  // Beside such a node, the site only where it names no one or is this machine, and the
-  // page's own node, on the site's origin, not either. The path names a release, never a
-  // person.
-  const siteShown = !hideNodeText || publicSite(location, isLoopback);
-  const site = siteShown ? `${location.origin}${location.pathname}` : `(not named here)${location.pathname}`;
-  const named = reportedNode(node, { ...opts, hideOwn: !siteShown });
+  // The site and the page's own node are named only where the site names no one; text
+  // that may name a node the report does not (warnings, error messages) is left out.
+  const siteShown = publicSite(location, isLoopback);
+  const named = reportedNode(node, { gateway: GATEWAY, loopback: isLoopback, siteShown });
+  const hideNodeText = named.startsWith('an http node') || private_(route.node) || private_(app.chosen);
   // The light client's answer only for the anchor and node it was given for.
   const mine = app.trust?.gen === app.anchorGen && app.trust?.node === nodeKey(app.node) ? app.trust : null;
   const t = mine?.t;
@@ -124,7 +121,7 @@ function feedbackInfo() {
     page: route.page,
     notFound: Boolean(route.error) || route.page === 'notfound',
     route: reportedRoute(location.hash, { hide: hideNodeText }),
-    origin: site,
+    origin: reportedSite(location, isLoopback),
     node: named,
     chain: app.config?.chain,
     configRelease: app.config?.release,

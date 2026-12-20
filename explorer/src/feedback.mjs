@@ -5,9 +5,9 @@
 // is used, and nothing here reads the DOM, the network or the browser's storage.
 //
 // What goes in is what helps reproduce a report and is no one's private data: the
-// release, the page (its route, with a `node=` value left out), the kind of data node and
-// its name where it is a public one, the light client's state, the browser's user agent
-// and the page's own warnings. Never a wallet, a node URL typed in the settings or a key.
+// release, the site and the page (its route, with a `node=` value left out), the kind of
+// data node, each host named only where it names no one (`publicSite`, `reportedNode`),
+// the light client's state, the browser's user agent and the page's own warnings. Never a wallet, a node URL typed in the settings or a key.
 // Where a node is not named (one chosen in the settings or given by `node=`), no text that
 // came from it or names it goes in: no warning, no error message. Finding each spelling of
 // a node in free text (an escape, a subdomain, a bare host that is also a word) is not
@@ -83,24 +83,38 @@ const OWN_HOSTS = new Set(['eth2swarm.eth', 'eth2swarm.eth.limo', 'eth2swarm.eth
 const SWARM_CID = /^bah5[aq]cgza[a-z2-7]{52}$/;
 
 /**
- * Whether the site at `location` may be named beside a node that is not: a host that names
- * no one (the project's own ENS name, a content address under bzz.link, ethswarm.org's
- * gateway) or this machine (`loopback`, node.mjs `isLoopback`, on the origin). A host of
- * the same private deployment as the node would name it, and so may any other ENS name
- * under eth.limo or bzz.link.
+ * Whether the site at `location` names no one, so a report may name it: the project's own
+ * ENS name (under eth.limo, eth.link, Freedom's `bzz://` and Android's virtual origin), a
+ * host of ethswarm.org (the public gateway), a content address as the host (`bzz://<cid>`
+ * or `<cid>.bzz.link`, `<cid>.bzz.freedom.baby`), or this machine (`loopback`, node.mjs
+ * `isLoopback`, on the origin). Any other host may be someone's own, and so may any other
+ * ENS name under eth.limo or bzz.link.
  */
 export function publicSite(location, loopback = () => false) {
   const host = String(location?.hostname ?? '').toLowerCase();
   if (OWN_HOSTS.has(host) || /(^|\.)ethswarm\.org$/.test(host)) return true;
-  // A content address, not a name, under bzz.link or Freedom Android's virtual origins.
   const [label, ...rest] = host.split('.');
   const parent = rest.join('.');
-  if (host === 'bzz.link' || ((parent === 'bzz.link' || parent === 'bzz.freedom.baby') && SWARM_CID.test(label))) return true;
+  if ((parent === 'bzz.link' || parent === 'bzz.freedom.baby') && SWARM_CID.test(label)) return true;
+  if (location?.protocol === 'bzz:' && (SWARM_CID.test(host) || /^[0-9a-f]{64}$/.test(host))) return true;
   try {
     return location.origin !== 'null' && loopback(location.origin);
   } catch {
     return false;
   }
+}
+
+/**
+ * The site as a report names it: its origin where it names no one (`publicSite`), else
+ * only that it is another host; its path only where it is the root or a content address
+ * under `/bzz/` (`/bzz/<name>/` may be someone's ENS name).
+ */
+export function reportedSite(location, loopback = () => false) {
+  const path = String(location?.pathname ?? '');
+  const shown = path === '/' || path === '' || /^\/(v1\/)?bzz\/([0-9a-f]{64}|bah5[aq]cgza[a-z2-7]{52})(\/|$)/i.test(path);
+  if (!publicSite(location, loopback)) return `another host, not named here${shown ? `; path ${path || '/'}` : ''}`;
+  const origin = location.origin === 'null' ? `${location.protocol}//${location.hostname}` : location.origin;
+  return shown ? `${origin}${path}` : `${origin} (path not shown)`;
 }
 
 /**
@@ -121,17 +135,17 @@ export function nodeKey(node) {
 
 /**
  * The data node as a report names it: its kind and why it was used, and its URL only for
- * the public gateway, the page's own node or this machine's (a loopback address); a node
- * someone chose in the settings or by link is named only as such. With `hideOwn` (the
- * site is not named: `publicSite`) the page's own node and the build's are not either:
- * both come from the site being left out.
+ * the public gateway or this machine's (a loopback address), and for the page's own node
+ * or the build's where the site names no one (`siteShown`, `publicSite`): they are the
+ * site's, or come from it. A node someone chose in the settings or by link is named only
+ * as such.
  */
-export function reportedNode(node, { gateway, loopback = () => false, hideOwn = false } = {}) {
+export function reportedNode(node, { gateway, loopback = () => false, siteShown = false } = {}) {
   if (!node) return 'not chosen yet';
   if (node.kind === 'freedom') return `Freedom Browser's own node (${node.why})`;
   const why = node.why ?? 'unknown';
   const url = String(node.url ?? '');
-  const own = !hideOwn && (why === 'the node this page was loaded from' || why === "this build's data node");
+  const own = siteShown && (why === 'the node this page was loaded from' || why === "this build's data node");
   let local = false;
   try {
     local = url !== '' && loopback(url);

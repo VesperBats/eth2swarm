@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { feedbackUrl, issueText, lightClientText, nodeKey, pickedPrivate, publicSite, reportedNode, reportedRoute, ISSUE_URL } from '../src/feedback.mjs';
+import { feedbackUrl, issueText, lightClientText, nodeKey, pickedPrivate, publicSite, reportedNode, reportedRoute, reportedSite, ISSUE_URL } from '../src/feedback.mjs';
 import { GATEWAY, isLoopback, parseNodeUrl } from '../src/node.mjs';
 
 const A = '0x' + 'cd'.repeat(20);
@@ -40,11 +40,12 @@ test('the data node: named only where it is public or this machine', () => {
   assert.match(reportedNode({ kind: 'freedom', why: "Freedom Browser's own node" }, opts), /^Freedom/);
   assert.equal(reportedNode({ kind: 'http', url: GATEWAY, why: 'the public gateway' }, opts), `${GATEWAY} (the public gateway)`);
   assert.match(reportedNode({ kind: 'http', url: 'http://localhost:1633', why: 'chosen for this session' }, opts), /^http:\/\/localhost:1633/);
-  assert.match(reportedNode({ kind: 'http', url: 'https://bee.example', why: 'the node this page was loaded from' }, opts), /^https:\/\/bee\.example/);
   const own = { kind: 'http', url: 'https://bee.example', why: 'the node this page was loaded from' };
-  assert.equal(reportedNode(own, { ...opts, hideOwn: true }), 'an http node, not named here (the node this page was loaded from)', 'not beside a site not named');
-  assert.equal(reportedNode({ kind: 'http', url: GATEWAY, why: 'the public gateway' }, { ...opts, hideOwn: true }), `${GATEWAY} (the public gateway)`);
-  assert.equal(reportedNode({ kind: 'http', url: 'https://t.example', why: "this build's data node" }, { ...opts, hideOwn: true }), "an http node, not named here (this build's data node)", 'served by the site left out');
+  assert.equal(reportedNode(own, { ...opts, siteShown: true }), 'https://bee.example (the node this page was loaded from)', 'beside a site that names no one');
+  assert.equal(reportedNode(own, opts), 'an http node, not named here (the node this page was loaded from)', 'not beside one that may');
+  const build = { kind: 'http', url: 'https://t.example', why: "this build's data node" };
+  assert.equal(reportedNode(build, { ...opts, siteShown: true }), "https://t.example (this build's data node)");
+  assert.equal(reportedNode(build, opts), "an http node, not named here (this build's data node)", 'its config comes from the site');
   const chosen = reportedNode({ kind: 'http', url: 'https://my-own-bee.example/api', why: 'chosen for this session' }, opts);
   assert.ok(!chosen.includes('my-own-bee'), chosen);
   assert.match(chosen, /^an http node, not named here/);
@@ -58,7 +59,18 @@ test('the site beside a node not named, and the node key', () => {
   assert.ok(publicSite(at(`https://${cid}.bzz.link/`), isLoopback), 'a content address');
   assert.ok(publicSite(at(`https://${cid}.bzz.freedom.baby/`), isLoopback), 'one in Freedom on Android');
   assert.ok(publicSite(at('https://eth2swarm-eth.ens.freedom.baby/'), isLoopback));
-  assert.ok(publicSite(at('https://bzz.link/bzz/ab/'), isLoopback));
+  assert.ok(!publicSite(at('https://bzz.link/bzz/dirk.eth/'), isLoopback), 'the bare host serves names in its path');
+  assert.ok(publicSite({ protocol: 'bzz:', hostname: cid, origin: 'null' }, isLoopback), 'bzz://<cid> in Freedom');
+  assert.ok(publicSite({ protocol: 'bzz:', hostname: 'ab'.repeat(32), origin: 'null' }, isLoopback), 'bzz://<ref>');
+  assert.ok(!publicSite({ protocol: 'bzz:', hostname: 'dirk.eth', origin: 'null' }, isLoopback), 'bzz://<name>');
+  // The site line: the origin only where it names no one, the path only where it is the
+  // root or a content address.
+  assert.equal(reportedSite(at('https://eth2swarm.eth.limo/'), isLoopback), 'https://eth2swarm.eth.limo/');
+  assert.equal(reportedSite(at(`https://api.gateway.ethswarm.org/bzz/${'ab'.repeat(32)}/`), isLoopback), `https://api.gateway.ethswarm.org/bzz/${'ab'.repeat(32)}/`);
+  assert.equal(reportedSite(at('https://api.gateway.ethswarm.org/bzz/dirk.eth/'), isLoopback), 'https://api.gateway.ethswarm.org (path not shown)');
+  assert.equal(reportedSite(at(`https://bee.lan.example/bzz/${cid}/`), isLoopback), `another host, not named here; path /bzz/${cid}/`);
+  assert.equal(reportedSite(at('https://bee.lan.example/bzz/dirk.eth/'), isLoopback), 'another host, not named here');
+  assert.equal(reportedSite({ protocol: 'bzz:', hostname: cid, origin: 'null', pathname: '/' }, isLoopback), `bzz://${cid}/`);
   assert.ok(!publicSite(at(`https://ba${'a'.repeat(59)}.bzz.link/`), isLoopback), 'a name shaped like a CID, without its prefix');
   assert.ok(!publicSite(at(`https://${cid}a.bzz.link/`), isLoopback), 'nor its length');
   assert.ok(!publicSite(at('https://dirk-node.bzz.link/'), isLoopback), 'an ENS name under bzz.link');
