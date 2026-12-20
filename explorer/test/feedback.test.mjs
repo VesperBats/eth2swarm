@@ -206,5 +206,7 @@ test('index.html: the link, opening the empty form without the page code', () =>
   assert.ok(m, 'the link is in index.html');
   assert.equal(m[1], ISSUE_URL);
   assert.ok(m[0].includes('rel="noopener noreferrer"'), 'no Referer: GitHub does not learn a site the report leaves out');
-  assert.ok(html.includes('<meta name="referrer" content="no-referrer">'), 'nor from any other link');
+  // Nor from any other link or read: the policy in <head>, before the first resource.
+  const meta = html.indexOf('<meta name="referrer" content="same-origin">');
+  assert.ok(meta > 0 && meta < html.indexOf('<link rel="stylesheet"') && meta < html.indexOf('<script') && meta < html.indexOf('</head>'));
 });
