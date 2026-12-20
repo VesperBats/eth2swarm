@@ -75,6 +75,7 @@ test('the fixed list: mainnet\'s tokens, each address once', () => {
   for (const t of list) assert.equal(tokenAddress(t.address), t.address);
   assert.deepEqual(tokensOf(100), []);
   assert.ok(TOKENS[1].some((t) => t.symbol === 'USDC'));
+  assert.equal(new Set(list.map((t) => t.symbol)).size, list.length, 'each symbol once: the page labels a listed token by it');
   // Added 2026-12-20: Ethereum mainnet's SAFE and GNO, not Gnosis chain's bridged GNO.
   const by = Object.fromEntries(list.map((t) => [t.symbol, t]));
   assert.deepEqual(by.SAFE, { symbol: 'SAFE', address: '0x5afe3855358e112b5647b952709e6165e1c1eeee', decimals: 18 });
