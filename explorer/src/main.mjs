@@ -8,7 +8,7 @@
 
 import { parseConfig } from './config.mjs';
 import { parseRoute, parseAnchor, href, classifySearch } from './routes.mjs';
-import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, LOCAL_NODE } from './node.mjs';
+import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, LOCAL_NODE, GATEWAY } from './node.mjs';
 import { connectFreedom, freedomConnected, isFreedom, serveFreedom } from './freedom.mjs';
 import { FREEDOM_BUDGET } from './queue.mjs';
 import { absent } from './release.mjs';
@@ -23,6 +23,7 @@ import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
 import { isNormalized, ensOn, ensRefusal, contenthashUrl } from './ens.mjs';
 import { parseRelease, releaseText, commitUrl } from './version.mjs';
+import { feedbackUrl, hideHostText, lightClientText, nodeKey, nodeNamed, pickedPrivate, publicSite, reportedNode, reportedRoute, reportedSite, ISSUE_URL } from './feedback.mjs';
 
 const app = {
   config: null,
@@ -34,6 +35,7 @@ const app = {
   chain: null,
   node: null, // {kind, url?, why, name}
   chosen: null, // a node chosen for this session (settings, or an accepted `node=`)
+  triedPrivate: false, // a node that may name someone was tried in this visit (feedback.mjs `hideHostText`)
   freedomOff: null, // why Freedom's node refused reads (Identity & Wallet off, node stopped, origin refused)
   fallback: null, // the one switch away from Freedom's node, shared by concurrent pages
   nodeSeq: 0, // the newest node switch: an older one that ends later is not applied
@@ -46,6 +48,7 @@ const app = {
   resync: new Resync(), // a new anchor or node since a reading render drew (resync.mjs)
   persistent: false,
   shown: null, // shownKey of the light client's answer on the home page
+  trust: null, // the light client's newest answer any page asked for, for a problem report (feedback.mjs)
   drawn: null, // the route the view shows (a redraw of it keeps it up while it reads)
   budgetLeft: 0,
   usage: null, // {requests, bytes, budget}: what reads used of Freedom's window
@@ -75,7 +78,7 @@ const release = parseRelease(document.getElementById('e2s-release')?.textContent
 // The release, linked to its commit when it names one.
 function releaseLine() {
   const url = commitUrl(release);
-  return url ? h('a', { href: url, target: '_blank', rel: 'noopener' }, releaseText(release)) : releaseText(release);
+  return url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, releaseText(release)) : releaseText(release);
 }
 // Into the colophon, on every page.
 function showRelease() {
@@ -84,6 +87,75 @@ function showRelease() {
     clear(el);
     el.append(releaseLine(), '.');
   }
+}
+
+// The colophon's "Report a problem" link (feedback.mjs): its URL is made from what the page
+// knows at the moment it is used, so a report names the page and state the visitor was on.
+// It reads nothing: no node, no RPC, no storage.
+function feedbackInfo() {
+  const route = parseRoute(location.hash);
+  const node = app.node;
+  // A node someone picked (`node=`, or the settings once its probe answered).
+  const private_ = (url) => pickedPrivate(url, { gateway: GATEWAY, loopback: isLoopback, parse: parseNodeUrl });
+  // The site and the page's own node are named only where the site names no one; text
+  // that may name a host the report does not (warnings, error messages: one names the
+  // site's origin for a node's CORS setting) is left out, also for a site not named.
+  const siteShown = publicSite(location, isLoopback);
+  const opts = { gateway: GATEWAY, loopback: isLoopback, siteShown };
+  const named = reportedNode(node, opts);
+  const hideNodeText = hideHostText({ siteShown, nodeShown: nodeNamed(node, opts), picked: [private_(route.node), private_(app.chosen), app.triedPrivate] });
+  // The light client's answer only for the anchor and node it was given for.
+  const mine = app.trust?.gen === app.anchorGen && app.trust?.node === nodeKey(app.node) ? app.trust : null;
+  const t = mine?.t;
+  const lightClient = lightClientText({
+    syncing: app.syncing,
+    slot: t?.state?.finalizedSlot ?? null,
+    epoch: t?.epoch ?? null,
+    refreshError: t?.refreshError ?? null,
+    failed: mine?.error ?? null,
+  }, hideNodeText);
+  // The page's own warnings, but on the settings page, which shows a connected wallet.
+  const warnings = [app.error?.message, app.notice, app.freedomOff,
+    ...(route.page === 'settings' ? [] : [...view.querySelectorAll('.warn')].map((e) => e.textContent)
+      .filter((x) => !app.notice || !x.includes(app.notice)))]
+    .filter((x) => typeof x === 'string' && x.trim() !== '');
+  return {
+    release,
+    page: route.page,
+    notFound: Boolean(route.error) || route.page === 'notfound',
+    route: reportedRoute(location.hash, { hide: hideNodeText }),
+    origin: reportedSite(location, isLoopback),
+    node: named,
+    chain: app.config?.chain,
+    configRelease: app.config?.release,
+    anchor: app.anchor ? { period: app.anchor.period, from: app.anchorFrom } : null,
+    lightClient,
+    persistent: app.ready ? app.persistent : null,
+    freedom: isFreedom(window.swarm)
+      ? (app.freedomConnected ? 'this site is connected' : app.freedomUnknown ? 'did not say whether this site is connected' : 'this site is not connected')
+      : null,
+    userAgent: navigator.userAgent,
+    viewport: `${window.innerWidth}×${window.innerHeight}`,
+    warnings: [...new Set(warnings)],
+    hideNodeText,
+  };
+}
+
+function setupFeedback() {
+  const a = document.getElementById('e2s-feedback');
+  if (!a) return;
+  // Before the browser follows or copies it: a click, a middle click, the keyboard, a
+  // context menu.
+  const fill = () => {
+    try {
+      a.href = feedbackUrl(feedbackInfo());
+    } catch (e) {
+      // The empty form, never one filled in for an earlier page.
+      a.href = ISSUE_URL;
+      console.error('The problem report link:', e);
+    }
+  };
+  for (const ev of ['pointerdown', 'focus', 'click', 'contextmenu']) a.addEventListener(ev, fill);
 }
 
 function call(op, args) {
@@ -324,6 +396,9 @@ function chooseExplicit(url) {
   if (switching && switching.url !== url) {
     return Promise.reject(new Error(`a switch to ${shownAsData(switching.url, 120)} is still running: wait for it`));
   }
+  // A private node tried once keeps its text out of every later report of this visit
+  // (feedbackInfo): a notice or error it caused outlives the switch away from it.
+  app.triedPrivate ||= pickedPrivate(url, { gateway: GATEWAY, loopback: isLoopback, parse: parseNodeUrl });
   switching ??= { url, done: null };
   return (switching.done ??= (async () => {
     if (!(await answers(url))) {
@@ -1600,7 +1675,25 @@ async function askx(op, args) {
 }
 
 /** The light client's newest finalized block. */
-const trusted = () => askx('trust');
+// Each answer is kept for a problem report (feedbackInfo) with the anchor generation and the
+// node it was asked under, and only while both are still those at its answer: an answer
+// that spans a switch is dropped, and the report says no answer yet rather than credit it
+// to the wrong node or anchor (`setAnchor` bumps the generation as it posts the change,
+// `useNode` sets `app.node` after the worker took the new one; a switch to the same node
+// keeps the answer). A failed one keeps the
+// answer before it, beside its error.
+const trusted = () => {
+  const gen = app.anchorGen;
+  const node = nodeKey(app.node);
+  const same = () => gen === app.anchorGen && node === nodeKey(app.node);
+  return askx('trust').then((t) => {
+    if (same()) app.trust = { t, gen, node, error: null };
+    return t;
+  }, (e) => {
+    if (same()) app.trust = { t: app.trust?.gen === gen && app.trust?.node === node ? app.trust.t : null, gen, node, error: e };
+    throw e;
+  });
+};
 
 // What the page says for the readers' refusals (`explain.mjs`).
 const explain = (e) => explainFor(e, app.anchor);
@@ -2304,6 +2397,7 @@ async function start() {
       .catch((e) => console.warn('index.html read again:', e));
   }
   showRelease();
+  setupFeedback();
   try {
     app.config = parseConfig(document.getElementById('e2s-config').textContent);
   } catch (e) {

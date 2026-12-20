@@ -3,6 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- No Referer to another site from this document's links (the problem report link, the
+     release's commit on GitHub) and its own reads: a site a problem report leaves out is not
+     told to GitHub (explorer/src/feedback.mjs). The worker's reads keep the browser's
+     default; a read across origins carries its Origin anyway, which CORS needs. -->
+<meta name="referrer" content="same-origin">
 <title>eth2swarm explorer</title>
 <link rel="stylesheet" href="./style.css">
 <!-- The release (explorer/build.sh fills it in): shown in the colophon, in the settings and
@@ -39,7 +44,8 @@
 <footer id="node">Connecting…</footer>
 <!-- Whose site this is: the style follows ethswarm.org (style.css), and nothing here may
      read as Swarm's own. Outside #node, which main.mjs rebuilds; main.mjs fills in only
-     #e2s-version, the release. -->
-<p class="colophon">An independent project, not made or endorsed by the Swarm Foundation. Styled after ethswarm.org. Fonts: Vend Sans, Geist and JetBrains Mono, under the SIL Open Font License. <span id="e2s-version"></span></p>
+     #e2s-version, the release, and gives #e2s-feedback its prefilled issue when it is used
+     (explorer/src/feedback.mjs); without the page's code it opens an empty one. -->
+<p class="colophon">An independent project, not made or endorsed by the Swarm Foundation. Styled after ethswarm.org. Fonts: Vend Sans, Geist and JetBrains Mono, under the SIL Open Font License. <span id="e2s-version"></span> <a id="e2s-feedback" href="https://github.com/VesperBats/eth2swarm/issues/new" target="_blank" rel="noopener noreferrer">Report a problem on GitHub</a></p>
 </body>
 </html>
