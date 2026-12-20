@@ -95,14 +95,14 @@ function feedbackInfo() {
   const route = parseRoute(location.hash);
   const node = app.node;
   const named = reportedNode(node, { gateway: GATEWAY, loopback: isLoopback });
-  // A node the report does not name is left out of every line, its warnings too.
-  // So is a `node=` the link gives, which the page names in its prompt.
-  // Each as its URL, its origin, its host and, where it has a dot (a name of one label such
-  // as `bee` would also be a word), its host name, which errors name too.
+  // A node the report does not name is left out of every line, and with it the page's
+  // warnings (feedback.mjs). So is a `node=` the link gives, which the page names in its
+  // prompt. Each as its URL, its origin, its host and its host name, which errors name
+  // too; a host of one label (`bee`) only with its port, as it would also be a word.
   const forms = (url) => {
     try {
       const u = new URL(url);
-      return [url, u.origin, u.host, ...(u.hostname.includes('.') ? [u.hostname] : [])];
+      return [url, u.origin, ...[u.host, u.hostname].filter((x) => x.includes('.') || x.includes(':'))];
     } catch {
       return [url];
     }
@@ -115,9 +115,11 @@ function feedbackInfo() {
     .filter((r) => typeof r === 'string' && r !== '' && !shown.has(r.toLowerCase()));
   // The light client's answer only for the anchor and node it was given for.
   const t = app.trust?.gen === app.anchorGen && app.trust?.node === app.node ? app.trust.t : null;
-  const lightClient = app.syncing ? 'syncing'
-    : t?.state ? `finalized slot ${t.state.finalizedSlot}, epoch ${t.epoch}${t.refreshError ? `; last refresh failed: ${t.refreshError.message}` : ''}`
-      : null;
+  const failed = app.trust?.gen === app.anchorGen && app.trust?.node === app.node ? app.trust.error : null;
+  const lightClient = [app.syncing ? 'syncing' : null,
+    t?.state ? `finalized slot ${t.state.finalizedSlot}, epoch ${t.epoch}` : null,
+    t?.refreshError ? `last refresh failed: ${t.refreshError.message}` : null,
+    failed ? `newest answer failed: ${failed.message ?? failed}` : null].filter(Boolean).join('; ') || null;
   // The page's own warnings, but on the settings page, which shows a connected wallet.
   const warnings = [app.error?.message, app.notice, app.freedomOff,
     ...(route.page === 'settings' ? [] : [...view.querySelectorAll('.warn')].map((e) => e.textContent)
@@ -1681,13 +1683,17 @@ async function askx(op, args) {
 // that spans a switch is dropped, and the report says no answer yet rather than credit it
 // to the wrong node or anchor (`setAnchor` bumps the generation as it posts the change,
 // `useNode` sets `app.node` after the worker took the new one). A failed one keeps the
-// answer before it.
+// answer before it, beside its error.
 const trusted = () => {
   const gen = app.anchorGen;
   const node = app.node;
+  const same = () => gen === app.anchorGen && node === app.node;
   return askx('trust').then((t) => {
-    if (gen === app.anchorGen && node === app.node) app.trust = { t, gen, node };
+    if (same()) app.trust = { t, gen, node, error: null };
     return t;
+  }, (e) => {
+    if (same()) app.trust = { t: app.trust?.gen === gen && app.trust?.node === node ? app.trust.t : null, gen, node, error: e };
+    throw e;
   });
 };
 
