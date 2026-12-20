@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { feedbackUrl, hideHostText, issueText, lightClientText, nodeKey, pickedPrivate, publicSite, reportedNode, reportedRoute, reportedSite, ISSUE_URL } from '../src/feedback.mjs';
+import { feedbackUrl, hideHostText, issueText, lightClientText, nodeKey, nodeNamed, pickedPrivate, publicSite, reportedNode, reportedRoute, reportedSite, ISSUE_URL } from '../src/feedback.mjs';
 import { GATEWAY, isLoopback, parseNodeUrl } from '../src/node.mjs';
 
 const A = '0x' + 'cd'.repeat(20);
@@ -91,11 +91,18 @@ test('the site beside a node not named, and the node key', () => {
   assert.equal(picked('http://localhost:1633'), false);
   assert.equal(picked('https://my-bee.example'), true);
   assert.equal(picked('not a url'), true, 'an unreadable one may still name someone');
-  const gw = `${GATEWAY} (the public gateway)`;
-  assert.equal(hideHostText({ siteShown: true, named: gw }), false);
-  assert.equal(hideHostText({ siteShown: false, named: gw }), true, 'a site not named, beside the gateway');
-  assert.equal(hideHostText({ siteShown: true, named: 'an http node, not named here (chosen for this session)' }), true);
-  assert.equal(hideHostText({ siteShown: true, named: gw, picked: [false, true] }), true);
+  const nopts = { gateway: GATEWAY, loopback: isLoopback, siteShown: true };
+  const shownFor = (node) => nodeNamed(node, nopts);
+  const gwNode = { kind: 'http', url: GATEWAY, why: 'the public gateway' };
+  assert.equal(hideHostText({ siteShown: true, nodeShown: shownFor(gwNode) }), false);
+  assert.equal(hideHostText({ siteShown: false, nodeShown: shownFor(gwNode) }), true, 'a site not named, beside the gateway');
+  const mine = { kind: 'http', url: 'https://my-bee.example', why: 'chosen for this session' };
+  assert.equal(hideHostText({ siteShown: true, nodeShown: shownFor(mine) }), true, 'a node not named');
+  assert.equal(reportedNode(mine, nopts).includes('my-bee'), shownFor(mine), 'the text and the decision agree');
+  assert.equal(hideHostText({ siteShown: true, nodeShown: true, picked: [false, true] }), true, 'a node tried earlier in the visit');
+  assert.equal(shownFor({ kind: 'http', url: 'https://bee.example', why: 'the node this page was loaded from (Freedom refused: off)' }), true, 'a note after the kind');
+  assert.equal(shownFor(null), true);
+  assert.equal(shownFor({ kind: 'freedom', why: 'x' }), true);
   assert.equal(reportedSite(at(`https://api.gateway.ethswarm.org/bzz/${'ab'.repeat(64)}/`), isLoopback), `https://api.gateway.ethswarm.org/bzz/${'ab'.repeat(64)}/`, 'an encrypted reference');
   assert.equal(nodeKey(null), null);
   assert.equal(nodeKey({ kind: 'http', url: GATEWAY, name: 'a' }), nodeKey({ kind: 'http', url: GATEWAY, name: 'b' }), 'the same node');
@@ -197,5 +204,5 @@ test('index.html: the link, opening the empty form without the page code', () =>
   const m = html.match(/<a id="e2s-feedback" href="([^"]+)"[^>]*>/);
   assert.ok(m, 'the link is in index.html');
   assert.equal(m[1], ISSUE_URL);
-  assert.ok(m[0].includes('rel="noopener"'));
+  assert.ok(m[0].includes('rel="noopener noreferrer"'), 'no Referer: GitHub does not learn a site the report leaves out');
 });

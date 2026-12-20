@@ -133,11 +133,12 @@ export function pickedPrivate(url, { gateway, loopback = () => false, parse }) {
 /**
  * Whether a report leaves out text that may name a host (warnings, error messages): where
  * the site is not named (`siteShown` false: one warning names its origin), the data node
- * is not (`named`, `reportedNode`), or a node was picked that may name someone
- * (`picked`, `pickedPrivate`, for `node=` and the settings' choice).
+ * is not (`nodeShown`, `nodeNamed`), or a node was picked that may name someone
+ * (`picked`, `pickedPrivate`, for `node=`, the settings' choice, and any node tried in
+ * this visit: text written while it was in use outlives a switch away from it).
  */
-export function hideHostText({ siteShown, named, picked = [] }) {
-  return !siteShown || String(named ?? '').startsWith('an http node') || picked.some(Boolean);
+export function hideHostText({ siteShown, nodeShown, picked = [] }) {
+  return !siteShown || !nodeShown || picked.some(Boolean);
 }
 
 /** A node (`{kind, url?}`) as a key that a switch to the same node keeps, or null. */
@@ -152,19 +153,32 @@ export function nodeKey(node) {
  * site's, or come from it. A node someone chose in the settings or by link is named only
  * as such.
  */
-export function reportedNode(node, { gateway, loopback = () => false, siteShown = false } = {}) {
+export function reportedNode(node, opts = {}) {
   if (!node) return 'not chosen yet';
   if (node.kind === 'freedom') return `Freedom Browser's own node (${node.why})`;
   const why = node.why ?? 'unknown';
+  return nodeNamed(node, opts) ? `${node.url} (${why})` : `an http node, not named here (${why})`;
+}
+
+/**
+ * Whether a report may name `node` (`reportedNode`'s rule, as a boolean for
+ * `hideHostText`): none yet and Freedom's own name no host; an http node only as the
+ * public gateway, this machine, or the page's own or the build's node beside a site that
+ * names no one.
+ */
+export function nodeNamed(node, { gateway, loopback = () => false, siteShown = false } = {}) {
+  if (!node || node.kind === 'freedom') return true;
+  const why = String(node.why ?? '');
   const url = String(node.url ?? '');
-  const own = siteShown && (why === 'the node this page was loaded from' || why === "this build's data node");
+  // `why` may carry a later note (a fallback off Freedom's node): its start says the kind.
+  const own = siteShown && (why.startsWith('the node this page was loaded from') || why.startsWith("this build's data node"));
   let local = false;
   try {
     local = url !== '' && loopback(url);
   } catch {
     local = false;
   }
-  return url === gateway || own || local ? `${url} (${why})` : `an http node, not named here (${why})`;
+  return (url !== '' && url === gateway) || own || local;
 }
 
 // One line, at most MAX_LINE characters, with no backtick that could end the code block it

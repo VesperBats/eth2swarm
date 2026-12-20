@@ -23,7 +23,7 @@ import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
 import { isNormalized, ensOn, ensRefusal, contenthashUrl } from './ens.mjs';
 import { parseRelease, releaseText, commitUrl } from './version.mjs';
-import { feedbackUrl, hideHostText, lightClientText, nodeKey, pickedPrivate, publicSite, reportedNode, reportedRoute, reportedSite, ISSUE_URL } from './feedback.mjs';
+import { feedbackUrl, hideHostText, lightClientText, nodeKey, nodeNamed, pickedPrivate, publicSite, reportedNode, reportedRoute, reportedSite, ISSUE_URL } from './feedback.mjs';
 
 const app = {
   config: null,
@@ -35,6 +35,7 @@ const app = {
   chain: null,
   node: null, // {kind, url?, why, name}
   chosen: null, // a node chosen for this session (settings, or an accepted `node=`)
+  triedPrivate: false, // a node that may name someone was tried in this visit (feedback.mjs `hideHostText`)
   freedomOff: null, // why Freedom's node refused reads (Identity & Wallet off, node stopped, origin refused)
   fallback: null, // the one switch away from Freedom's node, shared by concurrent pages
   nodeSeq: 0, // the newest node switch: an older one that ends later is not applied
@@ -100,8 +101,9 @@ function feedbackInfo() {
   // that may name a host the report does not (warnings, error messages: one names the
   // site's origin for a node's CORS setting) is left out, also for a site not named.
   const siteShown = publicSite(location, isLoopback);
-  const named = reportedNode(node, { gateway: GATEWAY, loopback: isLoopback, siteShown });
-  const hideNodeText = hideHostText({ siteShown, named, picked: [private_(route.node), private_(app.chosen)] });
+  const opts = { gateway: GATEWAY, loopback: isLoopback, siteShown };
+  const named = reportedNode(node, opts);
+  const hideNodeText = hideHostText({ siteShown, nodeShown: nodeNamed(node, opts), picked: [private_(route.node), private_(app.chosen), app.triedPrivate] });
   // The light client's answer only for the anchor and node it was given for.
   const mine = app.trust?.gen === app.anchorGen && app.trust?.node === nodeKey(app.node) ? app.trust : null;
   const t = mine?.t;
@@ -391,6 +393,9 @@ async function useNode() {
  */
 let switching = null; // { url, done }
 function chooseExplicit(url) {
+  // A private node tried once keeps its text out of every later report of this visit
+  // (feedbackInfo): a notice or error it caused outlives the switch away from it.
+  app.triedPrivate ||= pickedPrivate(url, { gateway: GATEWAY, loopback: isLoopback, parse: parseNodeUrl });
   if (switching && switching.url !== url) {
     return Promise.reject(new Error(`a switch to ${shownAsData(switching.url, 120)} is still running: wait for it`));
   }
