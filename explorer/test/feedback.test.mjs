@@ -5,8 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { feedbackUrl, issueText, lightClientText, nodeKey, publicSite, reportedNode, reportedRoute, ISSUE_URL } from '../src/feedback.mjs';
-import { GATEWAY, isLoopback } from '../src/node.mjs';
+import { feedbackUrl, issueText, lightClientText, nodeKey, pickedPrivate, publicSite, reportedNode, reportedRoute, ISSUE_URL } from '../src/feedback.mjs';
+import { GATEWAY, isLoopback, parseNodeUrl } from '../src/node.mjs';
 
 const A = '0x' + 'cd'.repeat(20);
 const repo = new URL('../../', import.meta.url).pathname;
@@ -44,6 +44,7 @@ test('the data node: named only where it is public or this machine', () => {
   const own = { kind: 'http', url: 'https://bee.example', why: 'the node this page was loaded from' };
   assert.equal(reportedNode(own, { ...opts, hideOwn: true }), 'an http node, not named here (the node this page was loaded from)', 'not beside a site not named');
   assert.equal(reportedNode({ kind: 'http', url: GATEWAY, why: 'the public gateway' }, { ...opts, hideOwn: true }), `${GATEWAY} (the public gateway)`);
+  assert.equal(reportedNode({ kind: 'http', url: 'https://t.example', why: "this build's data node" }, { ...opts, hideOwn: true }), "https://t.example (this build's data node)", 'in the shipped config');
   const chosen = reportedNode({ kind: 'http', url: 'https://my-own-bee.example/api', why: 'chosen for this session' }, opts);
   assert.ok(!chosen.includes('my-own-bee'), chosen);
   assert.match(chosen, /^an http node, not named here/);
@@ -52,7 +53,9 @@ test('the data node: named only where it is public or this machine', () => {
 test('the site beside a node not named, and the node key', () => {
   const at = (u) => new URL(u);
   assert.ok(!publicSite(at('https://dirk-node.eth.limo/'), isLoopback), 'an ENS name may name someone');
-  assert.ok(publicSite(at('https://x.bzz.link/'), isLoopback));
+  assert.ok(publicSite(at('https://eth2swarm.eth.limo/'), isLoopback), "the project's own name");
+  assert.ok(publicSite(at(`https://bah5acgza${'a'.repeat(50)}.bzz.link/`), isLoopback), 'a content address');
+  assert.ok(!publicSite(at('https://dirk-node.bzz.link/'), isLoopback), 'an ENS name under bzz.link');
   assert.ok(publicSite(at('https://api.gateway.ethswarm.org/bzz/ab/'), isLoopback));
   assert.ok(publicSite(at('http://localhost:1633/bzz/ab/'), isLoopback));
   assert.ok(publicSite(at('http://127.0.0.1:8080/'), isLoopback));
@@ -60,6 +63,13 @@ test('the site beside a node not named, and the node key', () => {
   assert.ok(!publicSite(at('https://bzz.link.evil.example/'), isLoopback));
   assert.ok(!publicSite(at('https://bzz.my-bee.example/bzz/ab/'), isLoopback));
   assert.ok(!publicSite({ hostname: '', origin: 'null' }, isLoopback), 'an opaque origin');
+  const picked = (u) => pickedPrivate(u, { gateway: GATEWAY, loopback: isLoopback, parse: parseNodeUrl });
+  assert.equal(picked(null), false);
+  assert.equal(picked(''), false, 'an empty node= names nothing');
+  assert.equal(picked(GATEWAY), false);
+  assert.equal(picked('http://localhost:1633'), false);
+  assert.equal(picked('https://my-bee.example'), true);
+  assert.equal(picked('not a url'), true, 'an unreadable one may still name someone');
   assert.equal(nodeKey(null), null);
   assert.equal(nodeKey({ kind: 'http', url: GATEWAY, name: 'a' }), nodeKey({ kind: 'http', url: GATEWAY, name: 'b' }), 'the same node');
   assert.notEqual(nodeKey({ kind: 'http', url: GATEWAY }), nodeKey({ kind: 'http', url: 'http://localhost:1633' }));

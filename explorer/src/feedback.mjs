@@ -75,20 +75,38 @@ export function reportedRoute(hash, { hide = false } = {}) {
   return `#${path}${qs ? `?${qs}` : ''}`;
 }
 
+// The project's own ENS name, as eth.limo, eth.link and Freedom (`bzz://`) serve it
+// (docs/explorer-app-plan.md).
+const OWN_HOSTS = new Set(['eth2swarm.eth', 'eth2swarm.eth.limo', 'eth2swarm.eth.link']);
+
 /**
  * Whether the site at `location` may be named beside a node that is not: a host that names
- * no one (bzz.link's content addresses, ethswarm.org's gateway) or this machine
- * (`loopback`, node.mjs `isLoopback`, on the origin). A host of the same private
- * deployment as the node would name it, and so may an ENS name under eth.limo.
+ * no one (the project's own ENS name, a content address under bzz.link, ethswarm.org's
+ * gateway) or this machine (`loopback`, node.mjs `isLoopback`, on the origin). A host of
+ * the same private deployment as the node would name it, and so may any other ENS name
+ * under eth.limo or bzz.link.
  */
 export function publicSite(location, loopback = () => false) {
   const host = String(location?.hostname ?? '').toLowerCase();
-  if (/(^|\.)(bzz\.link|ethswarm\.org)$/.test(host)) return true;
+  if (OWN_HOSTS.has(host) || /(^|\.)ethswarm\.org$/.test(host)) return true;
+  // A CID (base32, `b` then the codec's `a…`), not a name.
+  if (/^ba[a-z2-7]{50,}\.bzz\.link$/.test(host)) return true;
   try {
     return location.origin !== 'null' && loopback(location.origin);
   } catch {
     return false;
   }
+}
+
+/**
+ * Whether a node URL someone picked (`node=`, the settings) may name them: not where it is
+ * the public gateway or this machine, nor where it is empty (it names nothing, and the
+ * explorer does not offer it); yes where it is no node URL (`parseNodeUrl` refuses it).
+ */
+export function pickedPrivate(url, { gateway, loopback = () => false, parse }) {
+  if (!url) return false;
+  const u = parse(url).url;
+  return !u || (u !== gateway && !loopback(u));
 }
 
 /** A node (`{kind, url?}`) as a key that a switch to the same node keeps, or null. */
@@ -100,14 +118,15 @@ export function nodeKey(node) {
  * The data node as a report names it: its kind and why it was used, and its URL only for
  * the public gateway, the page's own node or this machine's (a loopback address); a node
  * someone chose in the settings or by link is named only as such. With `hideOwn` (the
- * site is not named: `publicSite`) the page's own node and the build's are not either.
+ * site is not named: `publicSite`) the page's own node, on the site's origin, is not
+ * either; the build's own node is in its shipped config and stays named.
  */
 export function reportedNode(node, { gateway, loopback = () => false, hideOwn = false } = {}) {
   if (!node) return 'not chosen yet';
   if (node.kind === 'freedom') return `Freedom Browser's own node (${node.why})`;
   const why = node.why ?? 'unknown';
   const url = String(node.url ?? '');
-  const own = !hideOwn && (why === 'the node this page was loaded from' || why === "this build's data node");
+  const own = why === "this build's data node" || (!hideOwn && why === 'the node this page was loaded from');
   let local = false;
   try {
     local = url !== '' && loopback(url);

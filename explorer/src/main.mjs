@@ -23,7 +23,7 @@ import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
 import { isNormalized, ensOn, ensRefusal, contenthashUrl } from './ens.mjs';
 import { parseRelease, releaseText, commitUrl } from './version.mjs';
-import { feedbackUrl, lightClientText, nodeKey, publicSite, reportedNode, reportedRoute, ISSUE_URL } from './feedback.mjs';
+import { feedbackUrl, lightClientText, nodeKey, pickedPrivate, publicSite, reportedNode, reportedRoute, ISSUE_URL } from './feedback.mjs';
 
 const app = {
   config: null,
@@ -94,19 +94,8 @@ function showRelease() {
 function feedbackInfo() {
   const route = parseRoute(location.hash);
   const node = app.node;
-  // A node someone picked (`node=`, or the settings once its probe answered) is private
-  // unless it is the public gateway or this machine; so is an unreadable `node=`, but not
-  // an empty one, which names nothing and is not offered.
-  const private_ = (url) => {
-    if (!url) return false;
-    const u = parseNodeUrl(url).url;
-    if (!u) return true;
-    try {
-      return u !== GATEWAY && !isLoopback(u);
-    } catch {
-      return true;
-    }
-  };
+  // A node someone picked (`node=`, or the settings once its probe answered).
+  const private_ = (url) => pickedPrivate(url, { gateway: GATEWAY, loopback: isLoopback, parse: parseNodeUrl });
   const opts = { gateway: GATEWAY, loopback: isLoopback };
   const hideNodeText = reportedNode(node, opts).startsWith('an http node') || private_(route.node) || private_(app.chosen);
   // Beside such a node, the site only where it names no one or is this machine, and the
