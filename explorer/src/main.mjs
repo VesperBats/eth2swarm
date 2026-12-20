@@ -97,10 +97,11 @@ function feedbackInfo() {
   // A node someone picked (`node=`, or the settings once its probe answered).
   const private_ = (url) => pickedPrivate(url, { gateway: GATEWAY, loopback: isLoopback, parse: parseNodeUrl });
   // The site and the page's own node are named only where the site names no one; text
-  // that may name a node the report does not (warnings, error messages) is left out.
+  // that may name a host the report does not (warnings, error messages: one names the
+  // site's origin for a node's CORS setting) is left out, also for a site not named.
   const siteShown = publicSite(location, isLoopback);
   const named = reportedNode(node, { gateway: GATEWAY, loopback: isLoopback, siteShown });
-  const hideNodeText = named.startsWith('an http node') || private_(route.node) || private_(app.chosen);
+  const hideNodeText = !siteShown || named.startsWith('an http node') || private_(route.node) || private_(app.chosen);
   // The light client's answer only for the anchor and node it was given for.
   const mine = app.trust?.gen === app.anchorGen && app.trust?.node === nodeKey(app.node) ? app.trust : null;
   const t = mine?.t;

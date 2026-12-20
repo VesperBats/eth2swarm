@@ -70,6 +70,9 @@ test('the site beside a node not named, and the node key', () => {
   assert.equal(reportedSite(at('https://api.gateway.ethswarm.org/bzz/dirk.eth/'), isLoopback), 'https://api.gateway.ethswarm.org (path not shown)');
   assert.equal(reportedSite(at(`https://bee.lan.example/bzz/${cid}/`), isLoopback), `another host, not named here; path /bzz/${cid}/`);
   assert.equal(reportedSite(at('https://bee.lan.example/bzz/dirk.eth/'), isLoopback), 'another host, not named here');
+  assert.equal(reportedSite(at('https://eth2swarm.eth.limo/index.html'), isLoopback), 'https://eth2swarm.eth.limo/index.html');
+  assert.equal(reportedSite(at(`https://api.gateway.ethswarm.org/bzz/${'ab'.repeat(32)}/index.html`), isLoopback), `https://api.gateway.ethswarm.org/bzz/${'ab'.repeat(32)}/index.html`);
+  assert.equal(reportedSite(at(`https://api.gateway.ethswarm.org/bzz/${'ab'.repeat(32)}/my-home.example/`), isLoopback), 'https://api.gateway.ethswarm.org (path not shown)', 'a path after the address');
   assert.equal(reportedSite({ protocol: 'bzz:', hostname: cid, origin: 'null', pathname: '/' }, isLoopback), `bzz://${cid}/`);
   assert.ok(!publicSite(at(`https://ba${'a'.repeat(59)}.bzz.link/`), isLoopback), 'a name shaped like a CID, without its prefix');
   assert.ok(!publicSite(at(`https://${cid}a.bzz.link/`), isLoopback), 'nor its length');

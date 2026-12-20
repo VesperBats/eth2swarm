@@ -8,8 +8,9 @@
 // release, the site and the page (its route, with a `node=` value left out), the kind of
 // data node, each host named only where it names no one (`publicSite`, `reportedNode`),
 // the light client's state, the browser's user agent and the page's own warnings. Never a wallet, a node URL typed in the settings or a key.
-// Where a node is not named (one chosen in the settings or given by `node=`), no text that
-// came from it or names it goes in: no warning, no error message. Finding each spelling of
+// Where a host is not named (a node chosen in the settings or given by `node=`, or a site
+// that may be someone's own, with its own node), no text that came from it or may name it
+// goes in: no warning, no error message. Finding each spelling of
 // a node in free text (an escape, a subdomain, a bare host that is also a word) is not
 // reliable, and leaving the text out is.
 
@@ -106,12 +107,13 @@ export function publicSite(location, loopback = () => false) {
 
 /**
  * The site as a report names it: its origin where it names no one (`publicSite`), else
- * only that it is another host; its path only where it is the root or a content address
- * under `/bzz/` (`/bzz/<name>/` may be someone's ENS name).
+ * only that it is another host; its path only where it is the root, a content address
+ * under `/bzz/`, or either with `index.html` (`/bzz/<name>/` may be someone's ENS name, and
+ * a path after the address any text a link carried).
  */
 export function reportedSite(location, loopback = () => false) {
   const path = String(location?.pathname ?? '');
-  const shown = path === '/' || path === '' || /^\/(v1\/)?bzz\/([0-9a-f]{64}|bah5[aq]cgza[a-z2-7]{52})(\/|$)/i.test(path);
+  const shown = /^(\/(v1\/)?bzz\/([0-9a-f]{64}|bah5[aq]cgza[a-z2-7]{52}))?(\/(index\.html)?)?$/i.test(path);
   if (!publicSite(location, loopback)) return `another host, not named here${shown ? `; path ${path || '/'}` : ''}`;
   const origin = location.origin === 'null' ? `${location.protocol}//${location.hostname}` : location.origin;
   return shown ? `${origin}${path}` : `${origin} (path not shown)`;
