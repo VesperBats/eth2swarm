@@ -1,0 +1,130 @@
+// The "Report a problem" link in the colophon of every page: a new GitHub issue on the
+// repository, its title and body filled in through the URL's own parameters. Nothing is
+// sent by the page: the link opens GitHub, where the visitor reads the text, changes it
+// and submits it, or not. Pure functions: main.mjs gathers what it knows when the link
+// is used, and nothing here reads the DOM, the network or the browser's storage.
+//
+// What goes in is what helps reproduce a report and is no one's private data: the
+// release, the page (its route, with a `node=` value left out), the kind of data node and
+// its name where it is a public one, the light client's state, the browser's user agent
+// and the page's own warnings. Never a wallet, a node URL typed in the settings or a key.
+
+import { REPO, releaseText } from './version.mjs';
+
+/** GitHub's new-issue form. */
+export const ISSUE_URL = `${REPO}/issues/new`;
+
+// GitHub refuses a URL much over 8 KiB (414): the body is cut to fit below that.
+const MAX_BODY = 6000;
+const MAX_URL = 8000;
+const MAX_LINE = 300;
+
+/**
+ * The page's route as a report names it: the hash with a `node=` value replaced by
+ * `(given)`, since it may name someone's own node; `anchor=` stays, a public checkpoint.
+ * An empty hash is the home page, `#/`.
+ */
+export function reportedRoute(hash) {
+  let s = typeof hash === 'string' ? hash : '';
+  if (s.startsWith('#')) s = s.slice(1);
+  if (s === '') return '#/';
+  const q = s.indexOf('?');
+  if (q < 0) return `#${s}`;
+  const params = new URLSearchParams(s.slice(q + 1));
+  if (params.has('node')) params.set('node', '(given)');
+  const qs = params.toString().replace(/%28given%29/g, '(given)');
+  return `#${s.slice(0, q)}${qs ? `?${qs}` : ''}`;
+}
+
+/**
+ * The data node as a report names it: its kind and why it was used, and its URL only for
+ * the public gateway, the page's own node or this machine's (a loopback address); a node
+ * someone chose in the settings or by link is named only as such.
+ */
+export function reportedNode(node, { gateway, loopback = () => false } = {}) {
+  if (!node) return 'not chosen yet';
+  if (node.kind === 'freedom') return `Freedom Browser's own node (${node.why})`;
+  const why = node.why ?? 'unknown';
+  const url = String(node.url ?? '');
+  const own = why === 'the node this page was loaded from' || why === "this build's data node";
+  let local = false;
+  try {
+    local = url !== '' && loopback(url);
+  } catch {
+    local = false;
+  }
+  return url === gateway || own || local ? `${url} (${why})` : `an http node, not named here (${why})`;
+}
+
+// One line, at most MAX_LINE characters, with no backtick that would start code, and each
+// of `redact` (a node URL not to name) replaced.
+function line(v, redact = []) {
+  let s = String(v ?? '');
+  for (const r of redact) if (r) s = s.split(r).join('(node)');
+  s = s.replace(/\s+/g, ' ').trim().replace(/`/g, "'");
+  return s.length > MAX_LINE ? `${s.slice(0, MAX_LINE - 1)}…` : s;
+}
+
+/**
+ * The issue's title and body for `info`:
+ * `{release, route, page, origin, node, chain, configRelease, anchor, lightClient,
+ * persistent, freedom, userAgent, viewport, warnings, redact}`, every field optional. `page` is
+ * the route's page name, `anchor` `{period, from}` or null (the shipped one),
+ * `lightClient` a line or null, `warnings` the page's own warning lines, `redact` strings
+ * (a node URL `reportedNode` did not name) left out of every line.
+ */
+export function issueText(info = {}) {
+  const redact = (info.redact ?? []).filter((r) => typeof r === 'string' && r !== '');
+  const title = info.page ? `Explorer: problem on the ${info.page} page` : 'Explorer: problem report';
+  const env = [
+    ['Release', releaseText(info.release ?? {}) + (info.release?.commit ? ` (${info.release.commit})` : '')],
+    ['Trust config', info.configRelease ?? 'unknown'],
+    ['Chain', info.chain ?? 'unknown'],
+    ['Site', info.origin ?? 'unknown'],
+    ['Page', info.route ?? 'unknown'],
+    ['Data node', info.node ?? 'unknown'],
+    ['Anchor', info.anchor ? `period ${info.anchor.period} (${info.anchor.from ?? 'unknown source'})` : 'the shipped one'],
+    ['Light client', info.lightClient ?? 'no answer yet'],
+    ['Kept in this browser', info.persistent === true ? 'yes' : info.persistent === false ? 'no' : 'unknown'],
+  ];
+  if (info.freedom) env.push(['Freedom Browser', info.freedom]);
+  env.push(['Browser', info.userAgent ?? 'unknown']);
+  if (info.viewport) env.push(['Window', info.viewport]);
+  const warnings = (info.warnings ?? []).map((w) => line(w, redact)).filter(Boolean).slice(0, 5);
+  const parts = [
+    '### Expected behaviour',
+    '',
+    '<!-- What you expected to see or happen. -->',
+    '',
+    '### Observed behaviour',
+    '',
+    '<!-- What you saw instead. Steps to get there, if the page alone does not show it. -->',
+    '',
+    '### Where',
+    '',
+    '<!-- Filled in by the explorer. Remove anything you would rather not share. -->',
+    '',
+    ...env.map(([k, v]) => `- ${k}: ${line(v, redact)}`),
+  ];
+  if (warnings.length) parts.push('', 'Warnings on the page:', '', ...warnings.map((w) => `> ${w}`));
+  let body = parts.join('\n');
+  if (body.length > MAX_BODY) body = `${body.slice(0, MAX_BODY - 1)}…`;
+  return { title, body };
+}
+
+/**
+ * The new-issue URL for `info` (`issueText`), at most MAX_URL characters: a body whose
+ * escapes make it longer (text outside ASCII takes up to 9 characters a letter) is cut
+ * from its end, where the page's warnings are.
+ */
+export function feedbackUrl(info = {}) {
+  const { title, body } = issueText(info);
+  const u = new URL(ISSUE_URL);
+  u.searchParams.set('title', title);
+  let b = body;
+  for (;;) {
+    u.searchParams.set('body', b);
+    if (u.href.length <= MAX_URL || b.length === 0) return u.href;
+    b = `${b.slice(0, Math.floor(b.length * 0.9) - 1)}…`;
+  }
+}

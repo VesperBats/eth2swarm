@@ -8,7 +8,7 @@
 
 import { parseConfig } from './config.mjs';
 import { parseRoute, parseAnchor, href, classifySearch } from './routes.mjs';
-import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, LOCAL_NODE } from './node.mjs';
+import { nodeCandidates, parseNodeUrl, mixedContent, sharedOrigin, isLoopback, LOCAL_NODE, GATEWAY } from './node.mjs';
 import { connectFreedom, freedomConnected, isFreedom, serveFreedom } from './freedom.mjs';
 import { FREEDOM_BUDGET } from './queue.mjs';
 import { absent } from './release.mjs';
@@ -23,6 +23,7 @@ import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
 import { isNormalized, ensOn, ensRefusal, contenthashUrl } from './ens.mjs';
 import { parseRelease, releaseText, commitUrl } from './version.mjs';
+import { feedbackUrl, reportedNode, reportedRoute } from './feedback.mjs';
 
 const app = {
   config: null,
@@ -46,6 +47,7 @@ const app = {
   resync: new Resync(), // a new anchor or node since a reading render drew (resync.mjs)
   persistent: false,
   shown: null, // shownKey of the light client's answer on the home page
+  trust: null, // the light client's newest answer any page asked for, for a problem report (feedback.mjs)
   drawn: null, // the route the view shows (a redraw of it keeps it up while it reads)
   budgetLeft: 0,
   usage: null, // {requests, bytes, budget}: what reads used of Freedom's window
@@ -84,6 +86,63 @@ function showRelease() {
     clear(el);
     el.append(releaseLine(), '.');
   }
+}
+
+// The colophon's "Report a problem" link (feedback.mjs): its URL is made from what the page
+// knows at the moment it is used, so a report names the page and state the visitor was on.
+// It reads nothing: no node, no RPC, no storage.
+function feedbackInfo() {
+  const route = parseRoute(location.hash);
+  const node = app.node;
+  const named = reportedNode(node, { gateway: GATEWAY, loopback: isLoopback });
+  // A node the report does not name is left out of every line, its warnings too.
+  // So is a `node=` the link gives, which the page names in its prompt.
+  const redact = [...(node?.url && named.startsWith('an http node') ? [node.url, new URL(node.url).origin] : []),
+    ...(route.node ? [route.node, parseNodeUrl(route.node).url] : [])]
+    .filter((r) => r && r !== GATEWAY && !named.startsWith(`${r} (`));
+  const t = app.trust;
+  const lightClient = app.syncing ? 'syncing'
+    : t?.state ? `finalized slot ${t.state.finalizedSlot}, epoch ${t.epoch}${t.refreshError ? `; last refresh failed: ${t.refreshError.message}` : ''}`
+      : null;
+  // The page's own warnings, but on the settings page, which shows a connected wallet.
+  const warnings = [app.error?.message, app.notice, app.freedomOff,
+    ...(route.page === 'settings' ? [] : [...view.querySelectorAll('.warn')].map((e) => e.textContent)
+      .filter((x) => !app.notice || !x.includes(app.notice)))]
+    .filter((x) => typeof x === 'string' && x.trim() !== '');
+  return {
+    release,
+    page: route.error ? 'not found' : route.page,
+    route: reportedRoute(location.hash),
+    origin: `${location.origin}${location.pathname}`,
+    node: named,
+    chain: app.config?.chain,
+    configRelease: app.config?.release,
+    anchor: app.anchor ? { period: app.anchor.period, from: app.anchorFrom } : null,
+    lightClient,
+    persistent: app.ready ? app.persistent : null,
+    freedom: isFreedom(window.swarm)
+      ? (app.freedomConnected ? 'this site is connected' : app.freedomUnknown ? 'did not say whether this site is connected' : 'this site is not connected')
+      : null,
+    userAgent: navigator.userAgent,
+    viewport: `${window.innerWidth}×${window.innerHeight}`,
+    warnings: [...new Set(warnings)],
+    redact,
+  };
+}
+
+function setupFeedback() {
+  const a = document.getElementById('e2s-feedback');
+  if (!a) return;
+  // Before the browser follows or copies it: a click, a middle click, the keyboard, a
+  // context menu.
+  const fill = () => {
+    try {
+      a.href = feedbackUrl(feedbackInfo());
+    } catch (e) {
+      console.error('The problem report link:', e);
+    }
+  };
+  for (const ev of ['pointerdown', 'focus', 'click', 'contextmenu']) a.addEventListener(ev, fill);
 }
 
 function call(op, args) {
@@ -1600,7 +1659,10 @@ async function askx(op, args) {
 }
 
 /** The light client's newest finalized block. */
-const trusted = () => askx('trust');
+const trusted = () => askx('trust').then((t) => {
+  app.trust = t;
+  return t;
+});
 
 // What the page says for the readers' refusals (`explain.mjs`).
 const explain = (e) => explainFor(e, app.anchor);
@@ -2304,6 +2366,7 @@ async function start() {
       .catch((e) => console.warn('index.html read again:', e));
   }
   showRelease();
+  setupFeedback();
   try {
     app.config = parseConfig(document.getElementById('e2s-config').textContent);
   } catch (e) {
