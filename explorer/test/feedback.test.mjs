@@ -27,6 +27,9 @@ test('the route, without a node= value', () => {
   assert.equal(reportedRoute(`#/tx/0x${'ab'.repeat(32)}?b=1&i=2&`), `#/tx/0x${'ab'.repeat(32)}?b=1&i=2`, 'an empty pair is dropped');
   assert.equal(reportedRoute(`#/address/${A}?before=10.3&roles=all`), `#/address/${A}?before=10.3&roles=all`);
   assert.equal(reportedRoute(`#/address/${A}?before=99999999999999999999.1`), `#/address/${A}?(other)`, 'a value the explorer does not read');
+  assert.equal(reportedRoute('#/https://my-bee.example/api?node=https://my-bee.example/api'), '#/(other)?node=(given)', 'a path the explorer does not read');
+  assert.equal(reportedRoute('#/block/my-secret'), '#/block/(other)', 'an argument it refuses');
+  assert.equal(reportedRoute('#/name/vitalik.eth'), '#/name/vitalik.eth');
 });
 
 test('the data node: named only where it is public or this machine', () => {

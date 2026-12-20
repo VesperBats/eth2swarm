@@ -97,19 +97,22 @@ function feedbackInfo() {
   const named = reportedNode(node, { gateway: GATEWAY, loopback: isLoopback });
   // A node the report does not name, in use or given by `node=` (the page's prompt and
   // its warnings name it): no text that may name it goes in (feedback.mjs).
-  const given = route.node ? parseNodeUrl(route.node).url ?? route.node : null;
+  // A node someone picked (`node=`, the settings, also before or while the switch to it
+  // ends) is private unless it is the public gateway or this machine.
+  const private_ = (url) => {
+    if (!url) return false;
+    const u = parseNodeUrl(url).url;
+    return !u || (u !== GATEWAY && !isLoopback(u));
+  };
   const hidden = named.startsWith('an http node');
-  const hideNodeText = hidden || (given !== null && given !== GATEWAY && !(parseNodeUrl(given).url && isLoopback(given)));
-  // The site itself, where it is the node not named (a page loaded from a node's /bzz/ and
-  // that node chosen in the settings): its path only.
-  let site = `${location.origin}${location.pathname}`;
-  try {
-    if (hidden && new URL(node.url).origin === location.origin) site = `(the data node, not named here)${location.pathname}`;
-  } catch {
-    // No URL to compare: the site as it is.
-  }
+  const hideNodeText = hidden || private_(route.node) || private_(app.chosen);
+  // The site, beside such a node, only where it is public or this machine: a host of the
+  // same private deployment would name it. Its path names a release, never a person.
+  const host = location.hostname;
+  const publicSite = /(^|\.)(eth\.limo|eth\.link|bzz\.link|ethswarm\.org)$/.test(host) || (location.origin !== 'null' && isLoopback(location.origin));
+  const site = hideNodeText && !publicSite ? `(not named here)${location.pathname}` : `${location.origin}${location.pathname}`;
   // The light client's answer only for the anchor and node it was given for.
-  const mine = app.trust?.gen === app.anchorGen && app.trust?.node === app.node ? app.trust : null;
+  const mine = app.trust?.gen === app.anchorGen && app.trust?.node === nodeKey() ? app.trust : null;
   const t = mine?.t;
   const lightClient = lightClientText({
     syncing: app.syncing,
@@ -1680,12 +1683,15 @@ async function askx(op, args) {
 // node it was asked under, and only while both are still those at its answer: an answer
 // that spans a switch is dropped, and the report says no answer yet rather than credit it
 // to the wrong node or anchor (`setAnchor` bumps the generation as it posts the change,
-// `useNode` sets `app.node` after the worker took the new one). A failed one keeps the
+// `useNode` sets `app.node` after the worker took the new one; a switch to the same node
+// keeps the answer). A failed one keeps the
 // answer before it, beside its error.
+// The node the page reads from, as a key that a switch to the same node keeps.
+const nodeKey = () => (app.node ? `${app.node.kind} ${app.node.url ?? ''}` : null);
 const trusted = () => {
   const gen = app.anchorGen;
-  const node = app.node;
-  const same = () => gen === app.anchorGen && node === app.node;
+  const node = nodeKey();
+  const same = () => gen === app.anchorGen && node === nodeKey();
   return askx('trust').then((t) => {
     if (same()) app.trust = { t, gen, node, error: null };
     return t;

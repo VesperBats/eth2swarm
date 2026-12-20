@@ -14,7 +14,7 @@
 // reliable, and leaving the text out is.
 
 import { REPO, releaseText } from './version.mjs';
-import { decimal, parseAnchor } from './routes.mjs';
+import { decimal, parseAnchor, parseRoute } from './routes.mjs';
 
 /** GitHub's new-issue form. */
 export const ISSUE_URL = `${REPO}/issues/new`;
@@ -42,14 +42,20 @@ const SHOWN_PARAMS = {
  * The page's route as a report names it: the hash with a `node=` value replaced by
  * `(given)`, since it may name someone's own node, and any parameter or value the
  * explorer does not read by `(other)` (a node URL given unescaped, `&` and all, is cut
- * there); `anchor=` stays, a public checkpoint. An empty hash is the home page, `#/`.
+ * there); `anchor=` stays, a public checkpoint. A path the explorer does not read (an
+ * unknown page, or a known one with an argument it refuses) is `(other)` too, as it may
+ * be any text a link carried. An empty hash is the home page, `#/`.
  */
 export function reportedRoute(hash) {
   let s = typeof hash === 'string' ? hash : '';
   if (s.startsWith('#')) s = s.slice(1);
   if (s === '') return '#/';
   const q = s.indexOf('?');
-  if (q < 0) return `#${s}`;
+  const route = parseRoute(`#${s}`);
+  const path = route.page === 'notfound' ? '/(other)'
+    : route.error ? `/${route.page}/(other)`
+      : q < 0 ? s : s.slice(0, q);
+  if (q < 0) return `#${path}`;
   // The pairs shown stay as they were typed or linked.
   const read = (x) => {
     try {
@@ -65,7 +71,7 @@ export function reportedRoute(hash) {
     if (key === 'node') return 'node=(given)';
     return Object.hasOwn(SHOWN_PARAMS, key) && value !== null && SHOWN_PARAMS[key](value) ? p : '(other)';
   }).join('&');
-  return `#${s.slice(0, q)}${qs ? `?${qs}` : ''}`;
+  return `#${path}${qs ? `?${qs}` : ''}`;
 }
 
 /**
