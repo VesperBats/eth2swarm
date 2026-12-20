@@ -108,12 +108,13 @@ export function publicSite(location, loopback = () => false) {
 /**
  * The site as a report names it: its origin where it names no one (`publicSite`), else
  * only that it is another host; its path only where it is the root, a content address
- * under `/bzz/`, or either with `index.html` (`/bzz/<name>/` may be someone's ENS name, and
+ * under `/bzz/` (never an encrypted one, whose second half is its key), or either with
+ * `index.html` (`/bzz/<name>/` may be someone's ENS name, and
  * a path after the address any text a link carried).
  */
 export function reportedSite(location, loopback = () => false) {
   const path = String(location?.pathname ?? '');
-  const shown = /^(\/(v1\/)?bzz\/([0-9a-f]{64}([0-9a-f]{64})?|bah5[aq]cgza[a-z2-7]{52}))?(\/(index\.html)?)?$/i.test(path);
+  const shown = /^(\/(v1\/)?bzz\/([0-9a-f]{64}|bah5[aq]cgza[a-z2-7]{52}))?(\/(index\.html)?)?$/i.test(path);
   if (!publicSite(location, loopback)) return `another host, not named here${shown ? `; path ${path || '/'}` : ''}`;
   const origin = location.origin === 'null' ? `${location.protocol}//${location.hostname}` : location.origin;
   return shown ? `${origin}${path}` : `${origin} (path not shown)`;

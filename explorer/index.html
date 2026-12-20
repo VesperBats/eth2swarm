@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- No Referer to any other site (the report link, the release's commit on GitHub): a site
+     a problem report leaves out is not told to GitHub either (explorer/src/feedback.mjs). -->
+<meta name="referrer" content="no-referrer">
 <title>eth2swarm explorer</title>
 <link rel="stylesheet" href="./style.css">
 <!-- The release (explorer/build.sh fills it in): shown in the colophon, in the settings and

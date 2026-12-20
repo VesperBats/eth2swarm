@@ -103,7 +103,8 @@ test('the site beside a node not named, and the node key', () => {
   assert.equal(shownFor({ kind: 'http', url: 'https://bee.example', why: 'the node this page was loaded from (Freedom refused: off)' }), true, 'a note after the kind');
   assert.equal(shownFor(null), true);
   assert.equal(shownFor({ kind: 'freedom', why: 'x' }), true);
-  assert.equal(reportedSite(at(`https://api.gateway.ethswarm.org/bzz/${'ab'.repeat(64)}/`), isLoopback), `https://api.gateway.ethswarm.org/bzz/${'ab'.repeat(64)}/`, 'an encrypted reference');
+  assert.equal(reportedSite(at(`https://api.gateway.ethswarm.org/bzz/${'ab'.repeat(64)}/`), isLoopback), 'https://api.gateway.ethswarm.org (path not shown)', 'an encrypted reference: its second half is the key');
+  assert.equal(reportedSite(at(`https://bee.lan.example/bzz/${'ab'.repeat(64)}/`), isLoopback), 'another host, not named here');
   assert.equal(nodeKey(null), null);
   assert.equal(nodeKey({ kind: 'http', url: GATEWAY, name: 'a' }), nodeKey({ kind: 'http', url: GATEWAY, name: 'b' }), 'the same node');
   assert.notEqual(nodeKey({ kind: 'http', url: GATEWAY }), nodeKey({ kind: 'http', url: 'http://localhost:1633' }));
@@ -205,4 +206,5 @@ test('index.html: the link, opening the empty form without the page code', () =>
   assert.ok(m, 'the link is in index.html');
   assert.equal(m[1], ISSUE_URL);
   assert.ok(m[0].includes('rel="noopener noreferrer"'), 'no Referer: GitHub does not learn a site the report leaves out');
+  assert.ok(html.includes('<meta name="referrer" content="no-referrer">'), 'nor from any other link');
 });

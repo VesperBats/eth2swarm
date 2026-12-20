@@ -393,12 +393,12 @@ async function useNode() {
  */
 let switching = null; // { url, done }
 function chooseExplicit(url) {
-  // A private node tried once keeps its text out of every later report of this visit
-  // (feedbackInfo): a notice or error it caused outlives the switch away from it.
-  app.triedPrivate ||= pickedPrivate(url, { gateway: GATEWAY, loopback: isLoopback, parse: parseNodeUrl });
   if (switching && switching.url !== url) {
     return Promise.reject(new Error(`a switch to ${shownAsData(switching.url, 120)} is still running: wait for it`));
   }
+  // A private node tried once keeps its text out of every later report of this visit
+  // (feedbackInfo): a notice or error it caused outlives the switch away from it.
+  app.triedPrivate ||= pickedPrivate(url, { gateway: GATEWAY, loopback: isLoopback, parse: parseNodeUrl });
   switching ??= { url, done: null };
   return (switching.done ??= (async () => {
     if (!(await answers(url))) {
