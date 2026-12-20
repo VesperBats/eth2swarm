@@ -23,7 +23,7 @@ import { Resync } from './resync.mjs';
 import { explain as explainFor } from './explain.mjs';
 import { isNormalized, ensOn, ensRefusal, contenthashUrl } from './ens.mjs';
 import { parseRelease, releaseText, commitUrl } from './version.mjs';
-import { feedbackUrl, reportedNode, reportedRoute, ISSUE_URL } from './feedback.mjs';
+import { feedbackUrl, lightClientText, reportedNode, reportedRoute, ISSUE_URL } from './feedback.mjs';
 
 const app = {
   config: null,
@@ -95,31 +95,19 @@ function feedbackInfo() {
   const route = parseRoute(location.hash);
   const node = app.node;
   const named = reportedNode(node, { gateway: GATEWAY, loopback: isLoopback });
-  // A node the report does not name is left out of every line, and with it the page's
-  // warnings (feedback.mjs). So is a `node=` the link gives, which the page names in its
-  // prompt. Each as its URL, its origin, its host and its host name, which errors name
-  // too; a host of one label (`bee`) only with its port, as it would also be a word.
-  const forms = (url) => {
-    try {
-      const u = new URL(url);
-      return [url, u.origin, ...[u.host, u.hostname].filter((x) => x.includes('.') || x.includes(':'))];
-    } catch {
-      return [url];
-    }
-  };
-  const hidden = named.startsWith('an http node');
-  // Never the node the report names, nor the public gateway.
-  const shown = new Set([...(node?.url && !hidden ? forms(node.url) : []), ...forms(GATEWAY)].map((x) => x.toLowerCase()));
-  const redact = [...(node?.url && hidden ? forms(node.url) : []),
-    ...(route.node ? [route.node, ...forms(parseNodeUrl(route.node).url ?? route.node)] : [])]
-    .filter((r) => typeof r === 'string' && r !== '' && !shown.has(r.toLowerCase()));
+  // A node the report does not name, in use or given by `node=` (the page's prompt and
+  // its warnings name it): no text that may name it goes in (feedback.mjs).
+  const hideNodeText = named.startsWith('an http node') || route.node !== null;
   // The light client's answer only for the anchor and node it was given for.
-  const t = app.trust?.gen === app.anchorGen && app.trust?.node === app.node ? app.trust.t : null;
-  const failed = app.trust?.gen === app.anchorGen && app.trust?.node === app.node ? app.trust.error : null;
-  const lightClient = [app.syncing ? 'syncing' : null,
-    t?.state ? `finalized slot ${t.state.finalizedSlot}, epoch ${t.epoch}` : null,
-    t?.refreshError ? `last refresh failed: ${t.refreshError.message}` : null,
-    failed ? `newest answer failed: ${failed.message ?? failed}` : null].filter(Boolean).join('; ') || null;
+  const mine = app.trust?.gen === app.anchorGen && app.trust?.node === app.node ? app.trust : null;
+  const t = mine?.t;
+  const lightClient = lightClientText({
+    syncing: app.syncing,
+    slot: t?.state?.finalizedSlot ?? null,
+    epoch: t?.epoch ?? null,
+    refreshError: t?.refreshError ?? null,
+    failed: mine?.error ?? null,
+  }, hideNodeText);
   // The page's own warnings, but on the settings page, which shows a connected wallet.
   const warnings = [app.error?.message, app.notice, app.freedomOff,
     ...(route.page === 'settings' ? [] : [...view.querySelectorAll('.warn')].map((e) => e.textContent)
@@ -143,7 +131,7 @@ function feedbackInfo() {
     userAgent: navigator.userAgent,
     viewport: `${window.innerWidth}×${window.innerHeight}`,
     warnings: [...new Set(warnings)],
-    redact,
+    hideNodeText,
   };
 }
 

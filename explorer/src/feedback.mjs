@@ -8,6 +8,10 @@
 // release, the page (its route, with a `node=` value left out), the kind of data node and
 // its name where it is a public one, the light client's state, the browser's user agent
 // and the page's own warnings. Never a wallet, a node URL typed in the settings or a key.
+// Where a node is not named (one chosen in the settings or given by `node=`), no text that
+// came from it or names it goes in: no warning, no error message. Finding each spelling of
+// a node in free text (an escape, a subdomain, a bare host that is also a word) is not
+// reliable, and leaving the text out is.
 
 import { REPO, releaseText } from './version.mjs';
 import { decimal, parseAnchor } from './routes.mjs';
@@ -28,7 +32,10 @@ const SHOWN_PARAMS = {
   b: (v) => decimal(v) !== null,
   i: (v) => decimal(v) !== null,
   roles: (v) => v === 'all' || v === 'tx',
-  before: (v) => /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(v),
+  before: (v) => {
+    const [n, slot, ...more] = v.split('.');
+    return !more.length && decimal(n) !== null && decimal(slot ?? '') !== null;
+  },
 };
 
 /**
@@ -82,25 +89,42 @@ export function reportedNode(node, { gateway, loopback = () => false } = {}) {
 }
 
 // One line, at most MAX_LINE characters, with no backtick that could end the code block it
-// stands in, and each of `redact` (a node's URL or host not to name) replaced wherever it
-// stands, in any case.
-function line(v, redact = []) {
-  let s = String(v ?? '');
-  for (const r of redact) s = s.replace(new RegExp(r.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '(node)');
-  s = s.replace(/\s+/g, ' ').trim().replace(/`/g, "'");
-  return s.length > MAX_LINE ? `${s.slice(0, MAX_LINE - 1)}…` : s;
+// stands in.
+function line(v) {
+  const s = String(v ?? '').replace(/\s+/g, ' ').trim().replace(/`/g, "'");
+  return s.length > MAX_LINE ? cut(s, MAX_LINE) : s;
+}
+
+// `s` cut to at most `n` characters, ending in one ellipsis: not after an ellipsis of its
+// own, nor inside a surrogate pair.
+function cut(s, n) {
+  return `${s.slice(0, Math.max(0, n - 1)).replace(/[\uD800-\uDBFF]$/, '').replace(/…$/, '')}…`;
+}
+
+// An error's own words, or a placeholder for an error without any.
+const message = (e) => String(e?.message || (typeof e === 'string' ? e : '') || 'no message').trim() || 'no message';
+
+/**
+ * The light client's state as a report names it, from `{syncing, slot, epoch,
+ * refreshError, failed}` (every field optional; the errors as thrown), or null if there is
+ * nothing to say. With `hide` (a node not named) the errors are named without their words.
+ */
+export function lightClientText({ syncing = false, slot = null, epoch = null, refreshError = null, failed = null } = {}, hide = false) {
+  const why = (e) => (hide ? '' : `: ${message(e)}`);
+  return [syncing ? 'syncing' : null,
+    slot !== null ? `finalized slot ${slot}, epoch ${epoch ?? 'unknown'}` : null,
+    refreshError ? `last refresh failed${why(refreshError)}` : null,
+    failed ? `newest answer failed${why(failed)}` : null].filter(Boolean).join('; ') || null;
 }
 
 /**
  * The issue's title and body for `info`:
  * `{release, route, page, notFound, origin, node, chain, configRelease, anchor,
- * lightClient, persistent, freedom, userAgent, viewport, warnings, redact}`, every field
+ * lightClient, persistent, freedom, userAgent, viewport, warnings, hideNodeText}`, every field
  * optional. `page` is the route's page name, `notFound` whether the page shown was the
  * not-found page (a bad argument, or no such page), `anchor` `{period, from}` or null (the shipped one),
- * `lightClient` a line or null, `warnings` the page's own warning lines, `redact` strings
- * (a node URL or host `reportedNode` did not name) left out of every line. Where there is
- * one, the warnings are left out whole: they come from the node and the page, and may
- * name it in a form no list foresees (an escape, a subdomain). What the page
+ * `lightClient` a line (`lightClientText`) or null, `warnings` the page's own warning
+ * lines, left out whole with `hideNodeText` (a node not named: the header). What the page
  * filled in stands in a code block: text from the chain or a link (an ENS name, an error)
  * renders as written, never as a mention, a link, an image or HTML.
  */
@@ -111,9 +135,6 @@ export function issueText(info = {}) {
 
 // The title, and the body up to its code block's closing fence.
 function issueParts(info) {
-  // Longest first, so a URL is replaced before its host.
-  const redact = [...new Set((info.redact ?? []).filter((r) => typeof r === 'string' && r !== ''))]
-    .sort((a, b) => b.length - a.length);
   const title = !info.page ? 'Explorer: problem report'
     : info.page === 'notfound' ? 'Explorer: problem on a page not found'
       : `Explorer: problem on the ${info.page} page${info.notFound ? ' (not found)' : ''}`;
@@ -132,7 +153,7 @@ function issueParts(info) {
   env.push(['Browser', info.userAgent ?? 'unknown']);
   if (info.viewport) env.push(['Window', info.viewport]);
   const given = (info.warnings ?? []).filter((w) => String(w ?? '').trim() !== '');
-  const warnings = redact.length ? [] : given.map((w) => line(w)).slice(0, 5);
+  const warnings = info.hideNodeText ? [] : given.map((w) => line(w)).slice(0, 5);
   const parts = [
     '### Expected behaviour',
     '',
@@ -147,7 +168,7 @@ function issueParts(info) {
     '<!-- Filled in by the explorer. Remove anything you would rather not share. -->',
     '',
     '```text',
-    ...env.map(([k, v]) => `${k}: ${line(v, redact)}`),
+    ...env.map(([k, v]) => `${k}: ${line(v)}`),
   ];
   if (warnings.length) parts.push('', 'Warnings on the page:', ...warnings.map((w) => `- ${w}`));
   else if (given.length) parts.push('', 'Warnings on the page: left out, as they may name the data node, which this report does not.');
@@ -159,7 +180,7 @@ function issueParts(info) {
 function closed(open, max) {
   const end = '\n```';
   const room = Math.max(0, max - end.length);
-  return `${open.length > room ? `${open.slice(0, Math.max(0, room - 1))}…` : open}${end}`;
+  return `${open.length <= room ? open : cut(open, room)}${end}`;
 }
 
 /**

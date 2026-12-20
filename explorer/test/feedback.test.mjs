@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { feedbackUrl, issueText, reportedNode, reportedRoute, ISSUE_URL } from '../src/feedback.mjs';
+import { feedbackUrl, issueText, lightClientText, reportedNode, reportedRoute, ISSUE_URL } from '../src/feedback.mjs';
 import { GATEWAY, isLoopback } from '../src/node.mjs';
 
 const A = '0x' + 'cd'.repeat(20);
@@ -26,6 +26,7 @@ test('the route, without a node= value', () => {
   assert.equal(reportedRoute('#/?node=https://my.node/?x=1&b=token123'), '#/?node=(given)&(other)', 'nor a value');
   assert.equal(reportedRoute(`#/tx/0x${'ab'.repeat(32)}?b=1&i=2&`), `#/tx/0x${'ab'.repeat(32)}?b=1&i=2`, 'an empty pair is dropped');
   assert.equal(reportedRoute(`#/address/${A}?before=10.3&roles=all`), `#/address/${A}?before=10.3&roles=all`);
+  assert.equal(reportedRoute(`#/address/${A}?before=99999999999999999999.1`), `#/address/${A}?(other)`, 'a value the explorer does not read');
 });
 
 test('the data node: named only where it is public or this machine', () => {
@@ -50,12 +51,12 @@ test('the issue: both sections, the state, a node not named left out of every li
     chain: 1,
     configRelease: 'webapp-v1.2.3',
     anchor: { period: 1927, from: 'link' },
-    lightClient: 'finalized slot 100, epoch 3; newest answer failed: https://MY-OWN-BEE.example/api withheld it',
+    lightClient: lightClientText({ slot: 100, epoch: 3, failed: new Error('https://my-own-bee.example/api withheld it') }, true),
     persistent: true,
     userAgent: 'Mozilla/5.0 `test`',
     viewport: '1280×800',
     warnings: ['https://my-own-bee.example/api answered 500', 'gw.my-own-bee.example refused', 'https%3A%2F%2Fmy-own-bee.example'],
-    redact: ['my-own-bee.example', 'https://my-own-bee.example/api'],
+    hideNodeText: true,
   });
   assert.equal(title, 'Explorer: problem on the block page');
   assert.equal(issueText({ page: 'block', notFound: true }).title, 'Explorer: problem on the block page (not found)');
@@ -66,10 +67,10 @@ test('the issue: both sections, the state, a node not named left out of every li
   assert.ok(body.includes(`Version 1.2.3 · commit aaaaaaa (${'a'.repeat(40)})`));
   assert.ok(body.includes('Page: #/block/7'));
   assert.ok(body.includes('Anchor: period 1927 (link)'));
-  assert.ok(body.includes('Light client: finalized slot 100, epoch 3; newest answer failed: (node) withheld it'));
+  assert.ok(body.includes('Light client: finalized slot 100, epoch 3; newest answer failed\n'));
   assert.ok(body.includes('Kept in this browser: yes'));
   assert.ok(body.includes("Mozilla/5.0 'test'"), 'no backticks');
-  assert.ok(!/my-own-bee/i.test(body), 'the node is redacted, in any case; its warnings are left out whole');
+  assert.ok(!/my-own-bee/i.test(body), 'no text that names the node: warnings and error messages left out');
   assert.ok(body.includes('Warnings on the page: left out'));
   assert.equal((body.match(/```/g) ?? []).length, 2);
   // Without a node to hide, the warnings, one line each, in the one code block: no mention,
@@ -82,6 +83,16 @@ test('the issue: both sections, the state, a node not named left out of every li
   assert.equal((open.match(/```/g) ?? []).length, 2);
 });
 
+test('the light client line', () => {
+  assert.equal(lightClientText({}), null);
+  assert.equal(lightClientText({ syncing: true }), 'syncing');
+  assert.equal(lightClientText({ slot: 5, epoch: 0, refreshError: new Error('late') }), 'finalized slot 5, epoch 0; last refresh failed: late');
+  assert.equal(lightClientText({ failed: new Error('') }), 'newest answer failed: no message');
+  assert.equal(lightClientText({ failed: {} }), 'newest answer failed: no message');
+  assert.equal(lightClientText({ failed: 'gone' }), 'newest answer failed: gone');
+  assert.equal(lightClientText({ refreshError: new Error('x'), failed: new Error('y') }, true), 'last refresh failed; newest answer failed');
+});
+
 test('the issue: what is not known yet, and a long page cut short', () => {
   const { title, body } = issueText({});
   assert.equal(title, 'Explorer: problem report');
@@ -92,6 +103,13 @@ test('the issue: what is not known yet, and a long page cut short', () => {
   const long = issueText({ warnings: Array(50).fill('x'.repeat(2000)) }).body;
   assert.ok(long.length <= 6000);
   assert.ok(long.endsWith('…\n```') && !long.includes('……'), 'the code block is closed after a cut');
+  // A cut lands after a line's own ellipsis, or inside a surrogate pair: one ellipsis, no
+  // half a letter.
+  for (let n = 1; n < 400; n++) {
+    const b = issueText({ warnings: ['😀'.repeat(n), 'y'.repeat(299 + n), ...Array(30).fill('z'.repeat(400))] }).body;
+    assert.ok(!b.includes('……'), `n=${n}`);
+    assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(b), `n=${n}: no lone high surrogate`);
+  }
   assert.equal((long.match(/^- x/gm) ?? []).length, 5, 'at most five warnings');
 });
 
