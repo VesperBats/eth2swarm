@@ -23,6 +23,7 @@ import { openStore } from './store.mjs';
 import { openCache, cachedSource } from './cache.mjs';
 import { Trust, Replaced } from './trust.mjs';
 import { Chain } from './chain.mjs';
+import { Rpc } from './rpc.mjs';
 import { Blocks1 } from '../wasm/blocks1.mjs';
 
 // One queue for the worker's life: its limits hold over every node, and Freedom's window
@@ -114,6 +115,9 @@ function owners(config) {
 // saying this worker's own file is not there tells (release.mjs).
 const gone = async () => (await absent(import.meta.url)) === true;
 const releaseGone = () => Object.assign(new Error('this release of the explorer is no longer on the site'), { name: 'ReleaseGone' });
+
+// The JSON-RPC subset (rpc.mjs), for an app that embeds this worker in an RPC's place.
+const rpc = new Rpc();
 
 // The EVM (docs/wasm-evm.md): one module for the worker, whatever chain reads with it (it
 // holds no state between worlds), looked for and loaded on the first token balance only,
@@ -344,6 +348,19 @@ const ops = {
   /** An address's primary ENS name, with its forward check, at state1's base block (`Chain.ens`). */
   ensName({ address }) {
     return onChain((c) => c.ens({ address }));
+  },
+
+  /**
+   * One request of the JSON-RPC subset (rpc.mjs): `{result}` or `{error: {code, message,
+   * data}}`, an error of the request being an answer here and not a failed op.
+   */
+  rpc({ method, params }) {
+    return onChain((c) => rpc.request(c, method, params));
+  },
+
+  /** The block the RPC subset's state reads answer at (`Chain.baseBlock`). */
+  baseBlock() {
+    return onChain((c) => c.baseBlock());
   },
 
   /** What an address page row's transaction moved for the address (`Chain.movement`). */

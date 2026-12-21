@@ -18,6 +18,15 @@ const WORLD_READS = 50;
  * later recording, with four more lookups, reads 62 slots).
  */
 const ENS_READ_BUDGET = 256;
+/**
+ * The most accounts, slots and code one call of the RPC subset (rpc.mjs) may read, over all
+ * its rounds, and the most rounds: a Safe's owners are a linked list, one round each.
+ */
+const CALL_READ_BUDGET = 1024;
+const CALL_ROUNDS = 256;
+/** The most addr1 entries and blocks one `logs` may read. */
+const LOG_ENTRIES_MAX = 2000;
+const LOG_BLOCKS_MAX = 128;
 /** The text records (ENSIP-5's global and service keys) the name page reads. */
 export const ENS_TEXT_KEYS = ['url', 'description', 'avatar', 'email', 'com.twitter', 'com.github', 'org.telegram', 'com.discord'];
 /** Failures of an ENS record's read that are the node's, the chain's or the reader's, not the record's. */
@@ -635,6 +644,8 @@ export class Chain {
       input: tx.input,
       status: receipt.status,
       gasUsed: receipt.gasUsed,
+      cumulativeGasUsed: receipt.cumulativeGasUsed,
+      accessList: tx.accessList ?? null,
       effectiveGasPrice: receipt.effectiveGasPrice,
       contractAddress: this.#addr(receipt.contractAddress),
       logs: receipt.logs.map((l) => ({ index: l.index, address: this.#addr(l.address), topics: l.topics, data: l.data })),
@@ -796,7 +807,8 @@ export class Chain {
    * appearances, newest first, as addr1's claims, at once. Each is marked against what
    * blocks1 can verify: `claim` (`verifyEntry` checks it), `above` (newer than the trusted
    * block: a later visit verifies it) or `outside` (before blocks1's first block: never
-   * verified here). `{entries, more, indexFirst, blocksFirst, trustedNumber}`.
+   * verified here). `{entries, more, indexFirst, indexRoles, blocksFirst, trustedNumber}`;
+   * `indexRoles` the role bits the index detects, or null when no segment was read.
    */
   async addressEntries(address, { before = null, limit = 25 } = {}) {
     if (!this.addr1) throw new NoDataset('addr1 is not published for this release yet, so addresses cannot be looked up');
@@ -805,6 +817,7 @@ export class Chain {
       const found = [];
       let more = false;
       let indexFirst = null;
+      let indexRoles = null; // the roles every segment read detects
       for (let i = 0; i < segs.length && found.length < limit; i++) {
         const seg = segs[i];
         // A page that starts below this segment: none of its entries.
@@ -819,6 +832,7 @@ export class Chain {
         }
         const r = await seg.reader.entries(address, head, { before: from, limit: limit - found.length });
         found.push(...r.entries);
+        if (Number.isInteger(r.roles)) indexRoles = (indexRoles ?? 0xff) & r.roles;
         indexFirst = r.firstBlock;
         if (r.more) more = true;
         else if (found.length >= limit && i < segs.length - 1) more = true;
@@ -837,6 +851,7 @@ export class Chain {
         })),
         more: r.more,
         indexFirst,
+        indexRoles,
         blocksFirst: firstBlock,
         trustedNumber: top,
       };
@@ -1130,12 +1145,116 @@ export class Chain {
     }));
   }
 
-  // A `read` per ENS lookup: budgeted (`ENS_READ_BUDGET`), and stopped at its next round
+  /**
+   * An `eth_call` at state1's base block: `{block, blockHash, owner, status, output}`,
+   * `status` `'done'` or `'reverted'` and `output` as evm.mjs's `World.call` gives them;
+   * `{noWholeBase: true}` and null as `tokenBalances`. `from` (default the zero address),
+   * `to` and `data` as `0x` hex. No ether is sent with it: the module takes no value.
+   */
+  async call({ from, to, data }) {
+    return this.#onWholeBase((state, bases) => this.#inWorld(state, bases, async (world, read, stop) => {
+      const one = this.#ensReader(read, stop, { limit: CALL_READ_BUDGET, what: 'a call' });
+      const r = await world.call(to, data, one(), { ...(from ? { from } : {}), rounds: CALL_ROUNDS });
+      one.check();
+      return r;
+    }));
+  }
+
+  /**
+   * One account at state1's base block, proved: `{block, blockHash, owner, account}`
+   * (`account` null: proved absent), with `code` (`Uint8Array`) when asked for, or `value`,
+   * the storage at `slot` (`0x` hex, 32 bytes), a bigint. Never a later version, as
+   * `balance` may give: it is read beside calls, which run at the base. `{noWholeBase:
+   * true}` and null as `tokenBalances`.
+   */
+  async accountAtBase(address, { code = false, slot = null } = {}) {
+    return this.#onWholeBase(async (state) => {
+      const base = await state.base();
+      const header = await this.#header(base.block);
+      const r = slot !== null ? await state.storage(address, [slot], header) : code ? await state.code(address, header) : await state.account(address, header);
+      if (r.outside) throw Object.assign(new Error(`the state data this explorer reads does not hold ${address}`), { name: 'Outside' });
+      return {
+        block: base.block,
+        blockHash: base.blockHash,
+        account: r.account,
+        ...(code ? { code: r.code ?? new Uint8Array(0) } : {}),
+        ...(slot !== null ? { value: r.slots?.get(slot) ?? 0n } : {}),
+      };
+    });
+  }
+
+  /**
+   * The block every state read of a whole base answers at: `{block, blockHash, owner,
+   * timestamp, firstBlock}`, its header verified; `firstBlock` the explorer's first block,
+   * where its history starts. `{noWholeBase: true}` and null as `tokenBalances`.
+   */
+  async baseBlock() {
+    return this.#onWholeBase(async (state) => {
+      const base = await state.base();
+      const header = await this.#header(base.block);
+      return { block: base.block, blockHash: base.blockHash, timestamp: header.timestamp, firstBlock: await this.#firstBlock() };
+    });
+  }
+
+  /** Block `n`'s verified header, whole, and its transactions' hashes: `{header, hashes}`. */
+  async headerOf(n) {
+    const b = await this.#block(n, { receipts: false });
+    return { header: b.header, hashes: b.body.transactions.map((t) => t.hash) };
+  }
+
+  /**
+   * The logs contract `address` emitted in blocks `from` to `to`, oldest first: `[{block,
+   * blockHash, txHash, txIndex, log}]`. addr1 names the blocks (its `EMITTER` role); every
+   * log is then taken from its block's verified receipts, all of them of that block. So no
+   * log here can be forged, but one is missing if addr1 leaves its block out: the index is
+   * its publisher's word. A range that starts before the history, or ends past the verified
+   * blocks, is `OutOfWindow`, and one that needs too many reads `OverBudget`: never a part
+   * of the answer.
+   */
+  async logs({ address, from, to }) {
+    const EMITTER = ROLE.EMITTER;
+    const blocks = new Set();
+    let before = { block: to + 1, slot: 0 };
+    let read = 0;
+    for (;;) {
+      const r = await this.addressEntries(address, { before, limit: 250 });
+      const first = Math.max(r.indexFirst ?? r.blocksFirst, r.blocksFirst);
+      if (from < first) throw Object.assign(new Error(`logs are read from block ${first} on, and ${from} is before it`), { name: 'OutOfWindow', firstBlock: first });
+      if (to > r.trustedNumber) throw Object.assign(new Error(`block ${to} is newer than the newest verified block, ${r.trustedNumber}`), { name: 'OutOfWindow' });
+      if (r.indexRoles !== null && !(r.indexRoles & EMITTER)) throw new NoDataset('this release\'s addr1 does not name the contracts that emit logs');
+      const inRange = r.entries.filter((e) => e.block >= from && e.block <= to);
+      for (const e of inRange) if (e.roles & EMITTER) blocks.add(e.block);
+      read += r.entries.length;
+      if (!r.more || !r.entries.length || inRange.length < r.entries.length) break;
+      if (read >= LOG_ENTRIES_MAX || blocks.size > LOG_BLOCKS_MAX) break;
+      const last = r.entries.at(-1);
+      before = { block: last.block, slot: last.slot };
+    }
+    if (read >= LOG_ENTRIES_MAX || blocks.size > LOG_BLOCKS_MAX) throw Object.assign(new Error(`the logs of ${address} in blocks ${from} to ${to} need more reads than one request may make`), { name: 'OverBudget' });
+    const a = address.toLowerCase();
+    const todo = [...blocks].sort((x, y) => x - y);
+    const found = new Map();
+    let next = 0;
+    const worker = async () => {
+      while (next < todo.length) {
+        const n = todo[next++];
+        const b = await this.#block(n);
+        const { receipts } = b.receiptsAnswer;
+        found.set(n, receipts.flatMap((r, i) => r.logs
+          .filter((l) => l.address.toLowerCase() === a)
+          .map((log) => ({ block: n, blockHash: b.header.hash, txHash: b.body.transactions[i].hash, txIndex: i, log }))));
+      }
+    };
+    await Promise.all(Array.from({ length: 4 }, worker));
+    return todo.flatMap((n) => found.get(n));
+  }
+
+  // A `read` per ENS lookup: budgeted (`ENS_READ_BUDGET`; `call` gives its own), and stopped at its next round
   // by a chain replaced or a reader swapped meanwhile; `.check()` after a lookup.
-  #ensReader(read, stop) {
+  #ensReader(read, stop, { limit = ENS_READ_BUDGET, what = 'an ENS lookup' } = {}) {
     const stopped = () => Object.assign(new Error('the read was stopped: its chain or reader changed'), { name: 'Stopped' });
     const one = () => {
-      const budgeted = read.withBudget({ left: ENS_READ_BUDGET, limit: ENS_READ_BUDGET, what: 'an ENS lookup' });
+      const budgeted = read.withBudget({ left: limit, limit, what });
       return (needs) => {
         if (stop()) throw stopped();
         return budgeted(needs);
