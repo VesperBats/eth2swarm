@@ -67,8 +67,9 @@ addr1 records: it must not run out before then (8.7 days left on 2026-12-12).
 `e2s-mainnet-batch-watch` keeps watching the replaced batches (`batch-<index>.1`), so their
 WARNs (the old head's under 3 days) are expected; once a re-upload has finished, move that
 index's `.1` files out of `~/eth2swarm-mainnet` (say to `retired/`) and the watch stops.
-The Gnosis writer keeps proving them, so that a release that still names them reads; take
-them out of its `replaced` list once no release names them.
+The Gnosis writer kept proving them, so that a release that still named them read; once a
+release without a `funding` section (2026-12-21) is live, no release names them and its
+`replaced` list can be emptied.
 
 The explorer's mainnet release has no `funding` section (owner's decision, 2026-12-21): the
 hourly postage proofs it verified balances from stopped on 2026-12-17 with the Gnosis node
@@ -121,7 +122,7 @@ and receipts once more, about 0.53 M chunks a day.
   remaining days of every batch in `~/eth2swarm-mainnet` (`journalctl --user -u
   e2s-mainnet-batch-watch | grep WARN`), replaced ones (`batch-<index>.1`, *Batches*) included
   until their files are moved out.
-- `e2s-gnosis-lc1` (since 2026-12-09): the Gnosis lc1 writer of
+- `e2s-gnosis-lc1` (since 2026-12-09; stopped since 2026-12-17, no Gnosis node runs for it): the Gnosis lc1 writer of
   [lc1-postage.md](lc1-postage.md), *Running it*. Its script and unit are in
   `scripts/mainnet/gnosis-lc1/`, installed by copying: `run.sh` to `~/eth2swarm-gnosis/`, the
   unit to `~/.config/systemd/user/` (`systemctl --user enable --now e2s-gnosis-lc1`:

@@ -40,7 +40,7 @@ test('the config names the batches', () => {
   assert.match(bad.fundingError, /funding/);
 });
 
-test('every shipped config parses, its funding list included', () => {
+test('every shipped config parses, a funding list included where one is', () => {
   const dir = new URL('../configs/', import.meta.url);
   const files = readdirSync(dir).filter((n) => n.endsWith('.json'));
   assert.ok(files.includes('mainnet.json'));
