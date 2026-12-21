@@ -70,24 +70,16 @@ index's `.1` files out of `~/eth2swarm-mainnet` (say to `retired/`) and the watc
 The Gnosis writer keeps proving them, so that a release that still names them reads; take
 them out of its `replaced` list once no release names them.
 
-The explorer's settings show these batches' funding from `funding.batches` in
-`explorer/configs/mainnet.json`, a copy of this table, verified from the Gnosis writer's
-postage records (`funding.proof`: its owner, the period 3852 bootstrap block
-`0x1271b27edcf8f4227431b5e4218e41ef4ef8788d798913ec32e3e40308751461` at slot 31,563,344,
-interval 45 epochs). Once the writer runs with `--lc1-postage-list` (below), the settings
-show its signed batch list instead, and `funding.batches` is only the fallback
-([lc1-postage.md](lc1-postage.md), *Batch lists*): a batch switched in a `batch-<index>`
-file shows within the hour, with no restart and no release. The release's own list is still
-the fallback when the list record cannot be read, and the live release before the first with
-the list reader has only that: until no live release names a switched-out batch, add it to
-`replaced` in `run.sh` (a writer restart), as for the three above, or that table shows an
-error in place of the batches. A `batch-<index>` file that is gone or unreadable keeps the last
-list for five minutes (a rewrite), then is left out and logged hourly. A new index is a new entry in
-`scripts/mainnet/gnosis-lc1/list.json`, installed beside `run.sh` (read again within a
-minute); check it with `lc1-check --postage-list`. Before then, a batch added or replaced
-here needed that list changed and a release, in this order: the writer first, then the
-release after its next postage record (a release that names a batch the newest record does
-not prove shows an error in place of the verified table).
+The explorer's mainnet release has no `funding` section (owner's decision, 2026-12-21): the
+hourly postage proofs it verified balances from stopped on 2026-12-17 with the Gnosis node
+they were read from, so the settings no longer show batch funding or offer a top-up. The
+section's code stays in the app (`explorer/src/funding.mjs`, [explorer-funding.md](explorer-funding.md))
+and comes back with a `funding` entry in `explorer/configs/mainnet.json`; the batch table
+above, the `batch-<index>` files and the PR that switched a batch are the record of the
+batches meanwhile. What follows applies again once it does: `funding.batches` was a copy
+of this table, verified from the Gnosis writer's postage records (`funding.proof`), and the
+writer's signed batch list (`--lc1-postage-list`, [lc1-postage.md](lc1-postage.md), *Batch
+lists*) replaced it once read.
 
 Depths from `ethswarm stamps plan` on the export of the first 3,096 blocks (blocks1:
 242,086 chunks, fullest bucket 46), with room for the window to grow; blocks1's batch is
