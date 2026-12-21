@@ -12,7 +12,7 @@ batch the node holds (fill, days left, the `batch-<index>` files that name it), 
 wallet, and the head auto-buy's purchases this month (head-roll.py's ledger).
 
 Environment: DIR (~/eth2swarm-mainnet), BEE (http://127.0.0.1:1633), STATE
-($DIR/batch-alert), MAIL_TO (required), MAIL_FROM, MAIL_CMD ("sendmail -t -i").
+($DIR/alerts), MAIL_TO (required), MAIL_FROM, MAIL_CMD ("sendmail -t -i").
 """
 
 import email.message
@@ -32,7 +32,8 @@ REPEAT_SECS = 86400
 
 DIR = os.path.expanduser(os.environ.get("DIR", "~/eth2swarm-mainnet"))
 BEE = os.environ.get("BEE", "http://127.0.0.1:1633").rstrip("/")
-STATE = os.environ.get("STATE", os.path.join(DIR, "batch-alert"))
+# Not batch-*: batch-watch.sh reads every batch-* in $DIR as an index's batch file.
+STATE = os.environ.get("STATE", os.path.join(DIR, "alerts"))
 MAIL_TO = os.environ.get("MAIL_TO", "")
 MAIL_FROM = os.environ.get("MAIL_FROM", "")
 MAIL_CMD = shlex.split(os.environ.get("MAIL_CMD", "sendmail -t -i"))
@@ -72,7 +73,7 @@ def files():
     """{batch ID: [index, ...]} from $DIR/batch-<index> (replaced ones, batch-<index>.<n>, too)."""
     named = {}
     for f in sorted(glob.glob(os.path.join(DIR, "batch-*"))):
-        if f.endswith(".json") or ".tmp." in f:
+        if f.endswith(".json") or ".tmp." in f or not os.path.isfile(f):
             continue
         try:
             with open(f) as h:
@@ -116,7 +117,9 @@ def alerts():
         if reasons and now - mailed.get(bid, 0) >= REPEAT_SECS:
             due.append((bid, "%s: %s\n  %s" % (bid[:8], " and ".join(reasons), line)))
     for bid, idx in named.items():
-        if bid not in held and now - mailed.get("file:" + bid, 0) >= REPEAT_SECS:
+        # A replaced batch (batch-<index>.<n>) that expired is expected, not an alert.
+        idx = [i for i in idx if not i.rpartition(".")[2].isdigit()]
+        if idx and bid not in held and now - mailed.get("file:" + bid, 0) >= REPEAT_SECS:
             due.append(("file:" + bid, "batch-%s names %s, which the node does not hold "
                         "(expired or never bought)" % (", batch-".join(idx), bid[:8])))
     if not due:
@@ -140,7 +143,8 @@ def summary():
     lines = [describe(s, named)[1] for s in sorted(stamps, key=lambda s: s["batchTTL"])]
     held = {s["batchID"].lower() for s in stamps}
     missing = ["batch-%s: %s not held by the node" % (", batch-".join(i), b[:8])
-               for b, i in named.items() if b not in held]
+               for b, i in ((b, [i for i in i if not i.rpartition(".")[2].isdigit()])
+                            for b, i in named.items()) if i and b not in held]
     month = time.strftime("%Y-%m", time.gmtime())
     try:
         with open(HEAD_LEDGER) as f:

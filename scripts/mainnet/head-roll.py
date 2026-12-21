@@ -11,9 +11,11 @@ month (UTC), and 500 xBZZ always left in the node wallet. It never tops up or di
 
 Resumable: every purchase is written to the ledger ($STATE/ledger.json) as `pending`
 before the node is asked, and as `bought` after. A run that finds one pending looks for
-its label among the node's batches; not found 25 minutes after it was asked, it is
-`unknown` and counted as spent. So a crash costs at most one batch more, never a second
-purchase in the same 5 days. Every purchase, refusal and error is mailed to $MAIL_TO;
+its label among the node's batches; not found 40 minutes after it was asked, it is
+`unknown` and counted as spent (and still used if it shows up within 14 days). So a crash
+costs at most one batch more, never a second purchase in the same 5 days. A head batch the
+node does not know (404, and not in its list) is bought for only after 50 minutes: a node
+catching up after a restart answers so too. Every purchase, refusal and error is mailed to $MAIL_TO;
 the same refusal or error at most once a day (the hourly run would repeat it).
 
 Environment: DIR (~/eth2swarm-mainnet), BEE (http://127.0.0.1:1633), STATE
@@ -47,8 +49,11 @@ MIN_GAS_WEI = 10**15  # 0.001 xDAI
 CHAIN = 100  # Gnosis Chain; anything else is no Swarm mainnet node
 BLOCK_SECS = 5
 LABEL = "eth2swarm mainnet head"
-SETTLE_SECS = 25 * 60  # a pending purchase not found by then is `unknown`
 BUY_WAIT = 15 * 60  # the node answers a purchase once its transactions are in blocks
+# A pending purchase not found this long after it was asked is `unknown` (counted as spent;
+# still looked for by its label for 14 days, and installed if it shows up).
+SETTLE_SECS = BUY_WAIT + 25 * 60
+MISSING_SECS = 50 * 60  # a head batch the node does not know is bought for only after this long
 USABLE_WAIT = 10 * 60  # a bought batch is waited for this long in the run that bought it
 REPEAT_SECS = 86400  # the same refusal or error is mailed again after this long
 
@@ -177,13 +182,17 @@ def refusal(ledger, cost, wallet_bzz, wallet_native, now):
     return None, None
 
 
-def rotate(new_id):
-    """batch-head := new_id; the old ID to the first free batch-head.<n>. Crash-safe: a
-    rerun finds the old ID already kept, or batch-head already new."""
+def head_id():
     with open(HEAD_FILE) as f:
-        old = f.read().strip()
-    if old == new_id:
-        return old, None
+        bid = f.read().strip().lower().removeprefix("0x")
+    if len(bid) != 64 or any(c not in "0123456789abcdef" for c in bid):
+        raise ValueError("%s does not hold a batch ID (64 hex digits): %r" % (HEAD_FILE, bid[:80]))
+    return bid
+
+
+def rotate(new_id, old):
+    """batch-head := new_id; `old` (what it held) to the first free batch-head.<n>, unless one
+    holds it already. Crash-safe: a rerun finds the old ID kept, and batch-head new."""
     kept = None
     n = 1
     while os.path.exists("%s.%d" % (HEAD_FILE, n)):
@@ -194,8 +203,21 @@ def rotate(new_id):
     if kept is None:
         kept = n
         write_atomic("%s.%d" % (HEAD_FILE, n), old + "\n")
-    write_atomic(HEAD_FILE, new_id + "\n")
-    return old, kept
+    if head_id() != new_id:
+        write_atomic(HEAD_FILE, new_id + "\n")
+    return kept
+
+
+def restart(ledger, p):
+    """Restarts the head so it reads batch-head again; a failure is retried by later runs."""
+    r = subprocess.run(SYSTEMCTL + ["restart", HEAD_UNIT], capture_output=True, text=True)
+    p["restarted"] = r.returncode == 0
+    save_ledger(ledger)
+    if r.returncode == 0:
+        return "restarted"
+    why = "NOT restarted (%s): a later run tries again" % (r.stderr.strip() or r.returncode)
+    log("%s %s" % (HEAD_UNIT, why))
+    return why
 
 
 def install(ledger, p):
@@ -223,19 +245,23 @@ def install(ledger, p):
                      key="unusable:" + p["batch"])
             return False
         time.sleep(30)
-    old, kept = rotate(p["batch"])
+    p["batch"] = p["batch"].lower().removeprefix("0x")
+    if not p.get("replaces"):
+        p["replaces"] = head_id()  # saved before batch-head changes: a rerun knows it
+        save_ledger(ledger)
+    old = p["replaces"]
+    kept = rotate(p["batch"], old)
     p["status"] = "installed"
     p["installed"] = int(time.time())
     save_ledger(ledger)
-    r = subprocess.run(SYSTEMCTL + ["restart", HEAD_UNIT], capture_output=True, text=True)
-    restarted = "restarted" if r.returncode == 0 else "NOT restarted (%s)" % (r.stderr.strip() or r.returncode)
+    restarted = restart(ledger, p)
     log("head now on %s, %s %s" % (p["batch"], HEAD_UNIT, restarted))
     body = ("Bought %s: batch %s, depth %d, %d days, %s.\nbatch-head now holds it; the old batch %s "
             "is kept in batch-head.%s and expires with what it holds.\n%s %s.\n\n"
             "This month (UTC): %s of %s." % (
                 p["label"], p["batch"], p["depth"], DAYS, xbzz(int(p["cost"])), old, kept,
                 HEAD_UNIT, restarted, xbzz(month_spent(ledger)), xbzz(MAX_MONTH)))
-    mail("BOUGHT" if r.returncode == 0 else "ERROR", "new head batch %s" % p["batch"][:8], body)
+    mail("BOUGHT" if p["restarted"] else "ERROR", "new head batch %s" % p["batch"][:8], body)
     return True
 
 
@@ -246,23 +272,24 @@ def month_spent(ledger, now=None):
 
 
 def settle(ledger, p):
-    """A pending purchase: found by its label among the node's batches, it is bought.
-    False: still pending (a later run looks again)."""
+    """A pending purchase, or an `unknown` one of the last 14 days: found by its label among
+    the node's batches, it is bought. False: not found (a later run looks again)."""
     status, body = bee("GET", "/stamps")
     if status != 200:
         raise BeeDown("GET /stamps: HTTP %d" % status)
     for s in body.get("stamps", []):
         if s.get("label") == p["label"]:
+            was = p["status"]
             p["status"], p["batch"] = "bought", s["batchID"]
             save_ledger(ledger)
-            log("pending %s found: %s" % (p["label"], p["batch"]))
+            log("%s %s found: %s" % (was, p["label"], p["batch"]))
             return True
-    if time.time() - p["at"] > SETTLE_SECS:
+    if p["status"] == "pending" and time.time() - p["at"] > SETTLE_SECS:
         p["status"] = "unknown"
         save_ledger(ledger)
         mail("ERROR", "purchase %s not found" % p["label"],
-             "%s was asked for at %s and the node lists no batch of that label 25 minutes later. "
-             "It is counted as spent (%s) and not looked for again. Check the node's batches "
+             "%s was asked for at %s and the node lists no batch of that label 40 minutes later. "
+             "It is counted as spent (%s); if it shows up within 14 days it is used. Check the node's batches "
              "and the wallet." % (p["label"], time.strftime("%F %TZ", time.gmtime(p["at"])),
                                   xbzz(int(p["cost"]))))
     return False
@@ -334,17 +361,47 @@ def run():
         if p["status"] == "pending" and not settle(ledger, p):
             return  # still pending: no new purchase while one is
     for p in ledger["purchases"]:
+        # Only the newest purchase: an older one found late would replace a newer batch.
+        if p["status"] == "unknown" and p is ledger["purchases"][-1] and time.time() - p["at"] < 14 * 86400:
+            settle(ledger, p)
+    for p in ledger["purchases"]:
         if p["status"] == "bought":
             install(ledger, p)
             return
-    with open(HEAD_FILE) as f:
-        head = f.read().strip()
+    for p in ledger["purchases"]:
+        if p["status"] == "installed" and p.get("restarted") is False:
+            if restart(ledger, p) == "restarted":
+                mail("RESTARTED", "%s on %s" % (HEAD_UNIT, p["batch"][:8]),
+                     "%s was restarted onto batch %s at last." % (HEAD_UNIT, p["batch"]))
+            return
+    head = head_id()
     status, info = bee("GET", "/stamps/" + head)
     if status == 404:
-        why = "the node does not know head batch %s (expired?)" % head[:8]
+        # Also what a node answers while it catches up after a restart: a batch it does not
+        # know is bought for only when it is still unknown, and not listed, 50 minutes on.
+        status, body = bee("GET", "/stamps")
+        if status != 200:
+            raise BeeDown("GET /stamps: HTTP %d" % status)
+        if any(s.get("batchID", "").lower().removeprefix("0x") == head for s in body.get("stamps", [])):
+            log("head batch %s: 404 alone, but listed: left alone" % head[:8])
+            return
+        missing = ledger.get("missing")
+        if not missing or missing.get("batch") != head:
+            ledger["missing"] = {"batch": head, "since": int(time.time())}
+            save_ledger(ledger)
+            log("the node does not know head batch %s: bought for if it still does not in 50 minutes" % head[:8])
+            return
+        if time.time() - missing["since"] < MISSING_SECS:
+            log("the node does not know head batch %s since %s" % (
+                head[:8], time.strftime("%TZ", time.gmtime(missing["since"]))))
+            return
+        why = "the node has not known head batch %s since %s (expired?)" % (
+            head[:8], time.strftime("%F %TZ", time.gmtime(missing["since"])))
     elif status != 200:
         raise BeeDown("GET /stamps/%s: HTTP %d" % (head, status))
     else:
+        if ledger.pop("missing", None):
+            save_ledger(ledger)
         fill = info["utilization"] / 2 ** (info["depth"] - 16)
         ttl = info["batchTTL"]
         log("head batch %s: fill %.0f%%, ttl %.2f d" % (head[:8], 100 * fill, ttl / 86400))
@@ -362,7 +419,11 @@ def main():
         sys.exit("MAIL_TO is not set (EnvironmentFile ~/.config/e2s/mail.env)")
     os.makedirs(STATE, exist_ok=True)
     with open(os.path.join(STATE, "lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log("another run holds %s: nothing done" % os.path.join(STATE, "lock"))
+            return
         try:
             run()
         except BeeDown as e:

@@ -69,7 +69,8 @@ and longer-lived than a rolling batch may be.
 
 - **When:** hourly (`e2s-head-roll.timer`). A new batch when the head batch's fullest
   bucket is at least 75 % full (96 of 128 at depth 23), it lives less than 2 days more, or
-  the node does not know it (expired).
+  the node has not known it for 50 minutes (expired; a node catching up after a restart
+  answers 404 for a while too).
 - **What:** immutable (the `immutable: true` header), depth 23, 9 days at the price
   of the purchase (`GET /chainstate`'s `currentPrice` × 155,520 blocks of 5 s), labelled
   `eth2swarm mainnet head #<n>`. At the price of 2026-12-09 (211,554 PLUR) that is about
@@ -80,13 +81,14 @@ and longer-lived than a rolling batch may be.
 - **Ledger:** `~/eth2swarm-mainnet/head-roll/ledger.json`, every purchase with number,
   label, batch ID, depth, amount, cost, time, reason and status: `pending` written before the
   node is asked, then `bought`, `installed`, `refused` (Bee answered 400 to 405 or 429:
-  nothing spent), `unknown` (pending, and no batch of its label 25 minutes on: counted as
-  spent) or `failed` (the node reports it mutable). No purchase while one is pending, so a
-  crash costs at most one batch more.
+  nothing spent), `unknown` (pending, and no batch of its label 40 minutes on: counted as
+  spent, and still used if it shows up within 14 days while no later purchase was made) or
+  `failed` (the node reports it mutable). No purchase while one is pending, so a crash costs
+  at most one batch more.
 - **Switching:** once the node finds the new batch usable and immutable (waited for up to
   10 minutes, else in a later run), the old ID is written to the first free
   `batch-head.<n>`, the new one to `batch-head` (each atomically), and `e2s-mainnet-head`
-  is restarted. The old batch expires with what it holds; `e2s-mainnet-batch-watch` and the
+  is restarted; a restart that fails is tried again every hour. The old batch expires with what it holds; `e2s-mainnet-batch-watch` and the
   alerts below keep watching it until its file is moved out.
 - **Mail:** every purchase, refusal and error goes to `MAIL_TO`; the same refusal or error
   at most once a day, since the hourly run would repeat it. It never tops up or dilutes.
