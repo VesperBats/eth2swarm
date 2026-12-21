@@ -69,6 +69,11 @@ def write_atomic(path, text):
     os.replace(tmp, path)
 
 
+def replaced(index):
+    """batch-<index>.<n>: a batch the index stamped on before, left to expire."""
+    return "." in index and index.rpartition(".")[2].isdigit()
+
+
 def files():
     """{batch ID: [index, ...]} from $DIR/batch-<index> (replaced ones, batch-<index>.<n>, too)."""
     named = {}
@@ -118,7 +123,7 @@ def alerts():
             due.append((bid, "%s: %s\n  %s" % (bid[:8], " and ".join(reasons), line)))
     for bid, idx in named.items():
         # A replaced batch (batch-<index>.<n>) that expired is expected, not an alert.
-        idx = [i for i in idx if not i.rpartition(".")[2].isdigit()]
+        idx = [i for i in idx if not replaced(i)]
         if idx and bid not in held and now - mailed.get("file:" + bid, 0) >= REPEAT_SECS:
             due.append(("file:" + bid, "batch-%s names %s, which the node does not hold "
                         "(expired or never bought)" % (", batch-".join(idx), bid[:8])))
@@ -143,7 +148,7 @@ def summary():
     lines = [describe(s, named)[1] for s in sorted(stamps, key=lambda s: s["batchTTL"])]
     held = {s["batchID"].lower() for s in stamps}
     missing = ["batch-%s: %s not held by the node" % (", batch-".join(i), b[:8])
-               for b, i in ((b, [i for i in i if not i.rpartition(".")[2].isdigit()])
+               for b, i in ((b, [i for i in i if not replaced(i)])
                             for b, i in named.items()) if i and b not in held]
     month = time.strftime("%Y-%m", time.gmtime())
     try:

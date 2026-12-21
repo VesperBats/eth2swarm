@@ -182,9 +182,13 @@ def refusal(ledger, cost, wallet_bzz, wallet_native, now):
     return None, None
 
 
+def norm(text):
+    return text.strip().lower().removeprefix("0x")
+
+
 def head_id():
     with open(HEAD_FILE) as f:
-        bid = f.read().strip().lower().removeprefix("0x")
+        bid = norm(f.read())
     if len(bid) != 64 or any(c not in "0123456789abcdef" for c in bid):
         raise ValueError("%s does not hold a batch ID (64 hex digits): %r" % (HEAD_FILE, bid[:80]))
     return bid
@@ -197,7 +201,7 @@ def rotate(new_id, old):
     n = 1
     while os.path.exists("%s.%d" % (HEAD_FILE, n)):
         with open("%s.%d" % (HEAD_FILE, n)) as f:
-            if f.read().strip() == old:
+            if norm(f.read()) == old:
                 kept = n
         n += 1
     if kept is None:
@@ -237,20 +241,23 @@ def install(ledger, p):
             return False
         if time.time() >= deadline:
             log("batch %s not usable yet (HTTP %d); a later run installs it" % (p["batch"], status))
-            if time.time() - p["at"] > 6 * 3600:
+            if time.time() - p.get("found", p["at"]) > 6 * 3600:
                 mail("ERROR", "bought batch %s still not usable" % p["batch"][:8],
-                     "Batch %s (%s), bought %s, is still not usable on the node after 6 hours. "
-                     "batch-head is unchanged." % (p["batch"], p["label"],
-                                                   time.strftime("%F %TZ", time.gmtime(p["at"]))),
+                     "Batch %s (%s), bought or found %s, is still not usable on the node after 6 hours. "
+                     "batch-head is unchanged." % (p["batch"], p["label"], time.strftime(
+                         "%F %TZ", time.gmtime(p.get("found", p["at"])))),
                      key="unusable:" + p["batch"])
             return False
         time.sleep(30)
     p["batch"] = p["batch"].lower().removeprefix("0x")
     if not p.get("replaces"):
-        p["replaces"] = head_id()  # saved before batch-head changes: a rerun knows it
+        # Saved before batch-head changes, so a rerun knows it. Already the new batch: an
+        # entry of before this field, killed after the rewrite; its old ID is in a .<n>.
+        cur = head_id()
+        p["replaces"] = None if cur == p["batch"] else cur
         save_ledger(ledger)
     old = p["replaces"]
-    kept = rotate(p["batch"], old)
+    kept = rotate(p["batch"], old) if old else "<n> (written before)"
     p["status"] = "installed"
     p["installed"] = int(time.time())
     save_ledger(ledger)
@@ -263,6 +270,12 @@ def install(ledger, p):
                 HEAD_UNIT, restarted, xbzz(month_spent(ledger)), xbzz(MAX_MONTH)))
     mail("BOUGHT" if p["restarted"] else "ERROR", "new head batch %s" % p["batch"][:8], body)
     return True
+
+
+def newest(ledger):
+    """The newest purchase the node did not refuse, or None."""
+    counted = [p for p in ledger["purchases"] if p["status"] != "refused"]
+    return counted[-1] if counted else None
 
 
 def month_spent(ledger, now=None):
@@ -280,7 +293,7 @@ def settle(ledger, p):
     for s in body.get("stamps", []):
         if s.get("label") == p["label"]:
             was = p["status"]
-            p["status"], p["batch"] = "bought", s["batchID"]
+            p["status"], p["batch"], p["found"] = "bought", s["batchID"], int(time.time())
             save_ledger(ledger)
             log("%s %s found: %s" % (was, p["label"], p["batch"]))
             return True
@@ -337,7 +350,7 @@ def buy(ledger, why):
         log("purchase answer lost (%s): pending" % e)
         return
     if status in (200, 201) and body and body.get("batchID"):
-        p["status"], p["batch"] = "bought", body["batchID"]
+        p["status"], p["batch"], p["found"] = "bought", body["batchID"], int(time.time())
         save_ledger(ledger)
         log("bought %s: %s" % (p["label"], p["batch"]))
         install(ledger, p)
@@ -362,7 +375,8 @@ def run():
             return  # still pending: no new purchase while one is
     for p in ledger["purchases"]:
         # Only the newest purchase: an older one found late would replace a newer batch.
-        if p["status"] == "unknown" and p is ledger["purchases"][-1] and time.time() - p["at"] < 14 * 86400:
+        if (p["status"] == "unknown" and p is newest(ledger)
+                and time.time() - p["at"] < 14 * 86400):
             settle(ledger, p)
     for p in ledger["purchases"]:
         if p["status"] == "bought":
@@ -370,10 +384,15 @@ def run():
             return
     for p in ledger["purchases"]:
         if p["status"] == "installed" and p.get("restarted") is False:
-            if restart(ledger, p) == "restarted":
+            how = restart(ledger, p)
+            if how == "restarted":
                 mail("RESTARTED", "%s on %s" % (HEAD_UNIT, p["batch"][:8]),
                      "%s was restarted onto batch %s at last." % (HEAD_UNIT, p["batch"]))
-            return
+            else:
+                mail("ERROR", "%s still not restarted" % HEAD_UNIT,
+                     "batch-head holds %s since %s, but %s %s. Until it restarts it stamps on "
+                     "the old batch." % (p["batch"], time.strftime("%F %TZ", time.gmtime(p["installed"])),
+                                         HEAD_UNIT, how), key="restart:" + p["batch"])
     head = head_id()
     status, info = bee("GET", "/stamps/" + head)
     if status == 404:

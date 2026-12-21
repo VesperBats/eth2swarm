@@ -188,6 +188,8 @@ class HeadRoll(Base):
         self.assertEqual(self.head(), NEW)
         self.assertEqual([p.get("restarted") for p in self.ledger()], [False])
         self.assertIn("ERROR", self.mail_list()[0])
+        self.run_script()  # still failing: mailed once more (a key of its own), head still checked
+        self.assertIn("still not restarted", self.mail_list()[1])
         self.env["SYSTEMCTL"] = "sh -c %s x" % shlex.quote('echo "$@" >> %s' % self.calls)
         self.run_script()
         self.assertEqual([p.get("restarted") for p in self.ledger()], [True])
@@ -205,6 +207,30 @@ class HeadRoll(Base):
         self.assertEqual(self.head(), NEW)
         self.assertEqual(self.head(".1"), OLD)
         self.assertEqual(self.bee.bought, [])
+
+    def test_unknown_purchase_behind_a_refused_one_is_used(self):
+        base = {"depth": 23, "amount": "1", "cost": str(10**17), "batch": None}
+        self.write_ledger({"purchases": [
+            dict(base, n=1, label="eth2swarm mainnet head #1", at=int(time.time()) - 3600, status="unknown"),
+            dict(base, n=2, label="eth2swarm mainnet head #2", at=int(time.time()) - 60, status="refused")]})
+        self.bee.batch(OLD, fill=0.1)
+        self.bee.batch(NEW, fill=0, ttl_days=9, label="eth2swarm mainnet head #1")
+        self.run_script()
+        self.assertEqual(self.head(), NEW)
+
+    def test_old_entry_killed_after_rewrite_is_not_kept_twice(self):
+        # A `bought` entry without `replaces`, batch-head already rewritten.
+        self.write_ledger({"purchases": [{"n": 1, "label": "eth2swarm mainnet head #1", "batch": NEW,
+                                          "depth": 23, "amount": "1", "cost": str(10**17),
+                                          "at": int(time.time()), "status": "bought"}]})
+        with open(os.path.join(self.dir, "batch-head.1"), "w") as f:
+            f.write("0x" + OLD.upper() + "\n")
+        with open(os.path.join(self.dir, "batch-head"), "w") as f:
+            f.write(NEW + "\n")
+        self.bee.batch(NEW, fill=0, ttl_days=9)
+        self.run_script()
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "batch-head.2")))
+        self.assertEqual(self.head(), NEW)
 
     def test_crash_after_rotation_mails_the_old_batch(self):
         # Killed after batch-head was rewritten: the ledger still says bought.
