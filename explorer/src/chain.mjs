@@ -807,8 +807,9 @@ export class Chain {
    * appearances, newest first, as addr1's claims, at once. Each is marked against what
    * blocks1 can verify: `claim` (`verifyEntry` checks it), `above` (newer than the trusted
    * block: a later visit verifies it) or `outside` (before blocks1's first block: never
-   * verified here). `{entries, more, indexFirst, indexRoles, blocksFirst, trustedNumber}`;
-   * `indexRoles` the role bits the index detects, or null when no segment was read.
+   * verified here). `{entries, more, indexFirst, indexRoles, indexLast, blocksFirst, trustedNumber}`;
+   * `indexRoles` the role bits the index detects, `indexLast` the newest block it covers
+   * for this page, each null when no segment was read.
    */
   async addressEntries(address, { before = null, limit = 25 } = {}) {
     if (!this.addr1) throw new NoDataset('addr1 is not published for this release yet, so addresses cannot be looked up');
@@ -818,11 +819,13 @@ export class Chain {
       let more = false;
       let indexFirst = null;
       let indexRoles = null; // the roles every segment read detects
+      let indexLast = null; // the newest block of the newest segment read
       for (let i = 0; i < segs.length && found.length < limit; i++) {
         const seg = segs[i];
         // A page that starts below this segment: none of its entries.
         if (before && seg.first !== null && before.block < seg.first) continue;
         const head = await this.#indexHead(seg, lc, b);
+        indexLast ??= head.lastBlock;
         // `before` in a newer segment: this one from its newest entry.
         const from = before && (seg.last === null || before.block <= seg.last) ? before : null;
         // Below what this segment's index covers: nothing of it on this page.
@@ -852,6 +855,7 @@ export class Chain {
         more: r.more,
         indexFirst,
         indexRoles,
+        indexLast,
         blocksFirst: firstBlock,
         trustedNumber: top,
       };
@@ -1216,8 +1220,10 @@ export class Chain {
     const blocks = new Set();
     let before = { block: to + 1, slot: 0 };
     let read = 0;
-    for (;;) {
+    for (let page = 0; ; page++) {
       const r = await this.addressEntries(address, { before, limit: 250 });
+      // The index may be behind the verified blocks: what it lacks would be missing unsaid.
+      if (page === 0 && !(to <= r.indexLast)) throw Object.assign(new Error(`logs are read up to block ${r.indexLast}, the newest the address index covers, and ${to} is after it`), { name: 'OutOfWindow' });
       const first = Math.max(r.indexFirst ?? r.blocksFirst, r.blocksFirst);
       if (from < first) throw Object.assign(new Error(`logs are read from block ${first} on, and ${from} is before it`), { name: 'OutOfWindow', firstBlock: first });
       if (to > r.trustedNumber) throw Object.assign(new Error(`block ${to} is newer than the newest verified block, ${r.trustedNumber}`), { name: 'OutOfWindow' });

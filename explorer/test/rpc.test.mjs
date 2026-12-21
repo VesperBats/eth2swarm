@@ -52,7 +52,7 @@ const receipts = (n) => [0, 1].map((i) => ({
   logs: [{ index: 2 * i, address: CONTRACT, topics: [TOPIC, hash(n)], data: '0x' }, { index: 2 * i + 1, address: addr(0xee), topics: [TOPIC], data: '0x' }],
 }));
 
-function chain({ nibble = null, there = true, entries = [], roles = 0xff, log = [], missing = null, bases = true } = {}) {
+function chain({ nibble = null, there = true, entries = [], roles = 0xff, log = [], missing = null, bases = true, indexed = 100 } = {}) {
   class Blocks1 {
     async trust() { return { trusted: { number: 100, hash: hash(100), summaries() {}, drop() {} }, behind: false, ended: false }; }
     async origin() { return { firstBlock: FIRST }; }
@@ -68,7 +68,7 @@ function chain({ nibble = null, there = true, entries = [], roles = 0xff, log = 
     async find(h) { log.push(['tx1', h]); return null; }
   }
   class Addr1 {
-    async head() { return { firstBlock: FIRST }; }
+    async head() { return { firstBlock: FIRST, lastBlock: indexed }; }
     async entries(a, head, { before, limit }) {
       log.push(['entries', before]);
       const older = entries.filter((e) => !before || e.block < before.block || (e.block === before.block && e.slot < before.slot));
@@ -218,6 +218,7 @@ test('logs that would be a part of the answer are errors', async () => {
   assert.equal(await code(c, 'eth_getLogs', { fromBlock: '0x3c' }), CODE.params, 'every contract\'s logs');
   assert.equal(await code(c, 'eth_getLogs', { address: CONTRACT, blockHash: hash(80) }), CODE.params);
   assert.equal(await code(chain({ roles: 0x03 }), 'eth_getLogs', { address: CONTRACT, fromBlock: '0x3c' }), CODE.unavailable, 'an index without the role');
+  assert.equal(await code(chain({ indexed: BASE - 1 }), 'eth_getLogs', { address: CONTRACT, fromBlock: '0x3c' }), CODE.unavailable, 'an index behind the range');
   const many = Array.from({ length: 2500 }, (_, i) => ({ block: 80, slot: 2500 - i, roles: EMITTER }));
   assert.equal(await code(chain({ entries: many }), 'eth_getLogs', { address: CONTRACT, fromBlock: '0x3c' }), CODE.limit);
 });
