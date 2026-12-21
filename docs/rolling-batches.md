@@ -93,9 +93,14 @@ and longer-lived than a rolling batch may be.
 - **Mail:** every purchase, refusal and error goes to `MAIL_TO`; the same refusal or error
   at most once a day, since the hourly run would repeat it. It never tops up or dilutes.
 
-The node's other batches are never bought by a script: `scripts/mainnet/batch-alert.py`
-mails when one lives less than 3 days more or has a bucket 90 % full (at most once a day a
-batch), and a summary every morning (docs/mainnet-run.md, *What runs*).
+It runs as the owner's own unit, with no agent in the loop: the owner installs and enables
+`e2s-head-roll.timer`, and agent sessions, which send no transaction that spends xBZZ, never
+enable, start or run it (docs/mainnet-run.md, *What runs*).
+
+The node's other batches are never bought by a script: `e2s-mainnet-batch-watch` mails
+(`scripts/mainnet/batch-alert.py`) when one lives less than 3 days more or has a bucket 90 %
+full (at most once a day a batch), and a summary every morning (docs/mainnet-run.md, *What
+runs*).
 
 ## Using it
 

@@ -1,7 +1,0 @@
-[Unit]
-Description=eth2swarm on Swarm mainnet: the daily batch summary mail
-[Service]
-Type=oneshot
-EnvironmentFile=%h/.config/e2s/mail.env
-ExecStart=/home/biafra/eth2swarm/scripts/mainnet/batch-alert.py --summary
-TimeoutStartSec=5min

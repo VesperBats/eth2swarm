@@ -243,21 +243,29 @@ def install(ledger, p):
             log("batch %s not usable yet (HTTP %d); a later run installs it" % (p["batch"], status))
             if time.time() - p.get("found", p["at"]) > 6 * 3600:
                 mail("ERROR", "bought batch %s still not usable" % p["batch"][:8],
-                     "Batch %s (%s), bought or found %s, is still not usable on the node after 6 hours. "
-                     "batch-head is unchanged." % (p["batch"], p["label"], time.strftime(
-                         "%F %TZ", time.gmtime(p.get("found", p["at"])))),
+                     "Batch %s (%s), bought %s, found %s, is still not usable on the node 6 hours "
+                     "later. batch-head is unchanged." % (
+                         p["batch"], p["label"], time.strftime("%F %TZ", time.gmtime(p["at"])),
+                         time.strftime("%F %TZ", time.gmtime(p.get("found", p["at"])))),
                      key="unusable:" + p["batch"])
             return False
         time.sleep(30)
     p["batch"] = p["batch"].lower().removeprefix("0x")
-    if not p.get("replaces"):
+    if "replaces" not in p:
         # Saved before batch-head changes, so a rerun knows it. Already the new batch: an
         # entry of before this field, killed after the rewrite; its old ID is in a .<n>.
         cur = head_id()
-        p["replaces"] = None if cur == p["batch"] else cur
+        p["replaces"] = "" if cur == p["batch"] else cur
         save_ledger(ledger)
     old = p["replaces"]
-    kept = rotate(p["batch"], old) if old else "<n> (written before)"
+    if old:
+        kept = rotate(p["batch"], old)
+    else:
+        kept = 1
+        while os.path.exists("%s.%d" % (HEAD_FILE, kept + 1)):
+            kept += 1
+        with open("%s.%d" % (HEAD_FILE, kept)) as f:
+            old = norm(f.read())
     p["status"] = "installed"
     p["installed"] = int(time.time())
     save_ledger(ledger)
@@ -274,7 +282,7 @@ def install(ledger, p):
 
 def newest(ledger):
     """The newest purchase the node did not refuse, or None."""
-    counted = [p for p in ledger["purchases"] if p["status"] != "refused"]
+    counted = [p for p in ledger["purchases"] if p["status"] not in ("refused", "failed")]
     return counted[-1] if counted else None
 
 
@@ -382,17 +390,20 @@ def run():
         if p["status"] == "bought":
             install(ledger, p)
             return
-    for p in ledger["purchases"]:
-        if p["status"] == "installed" and p.get("restarted") is False:
-            how = restart(ledger, p)
-            if how == "restarted":
-                mail("RESTARTED", "%s on %s" % (HEAD_UNIT, p["batch"][:8]),
-                     "%s was restarted onto batch %s at last." % (HEAD_UNIT, p["batch"]))
-            else:
-                mail("ERROR", "%s still not restarted" % HEAD_UNIT,
-                     "batch-head holds %s since %s, but %s %s. Until it restarts it stamps on "
-                     "the old batch." % (p["batch"], time.strftime("%F %TZ", time.gmtime(p["installed"])),
-                                         HEAD_UNIT, how), key="restart:" + p["batch"])
+    p = newest(ledger)
+    if p and p["status"] == "installed" and p.get("restarted") is False:
+        how = restart(ledger, p)
+        if how == "restarted":
+            mail("RESTARTED", "%s on %s" % (HEAD_UNIT, p["batch"][:8]),
+                 "%s was restarted onto batch %s at last." % (HEAD_UNIT, p["batch"]))
+        else:
+            mail("ERROR", "%s still not restarted" % HEAD_UNIT,
+                 "batch-head holds %s since %s, but %s %s. Until it restarts it stamps on "
+                 "the old batch." % (p["batch"], time.strftime("%F %TZ", time.gmtime(p["installed"])),
+                                     HEAD_UNIT, how), key="restart:" + p["batch"])
+            # The unit stamps on the batch before, which batch-head no longer names:
+            # nothing here can judge it. The daily mail goes on until it restarts.
+            return
     head = head_id()
     status, info = bee("GET", "/stamps/" + head)
     if status == 404:

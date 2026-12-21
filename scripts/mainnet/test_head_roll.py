@@ -349,6 +349,33 @@ class HeadRoll(Base):
 
 
 class Alerts(Base):
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.dir, "alerts"))
+        self.today_sent()
+
+    def today_sent(self, day=None):
+        import datetime
+        import zoneinfo
+        berlin = datetime.datetime.now(zoneinfo.ZoneInfo("Europe/Berlin"))
+        with open(os.path.join(self.dir, "alerts", "summary-day"), "w") as f:
+            f.write((day or berlin.strftime("%F")) + "\n")
+        return berlin
+
+    def test_summary_once_a_day_from_8_berlin(self):
+        berlin = self.today_sent("2000-01-01")
+        self.bee.batch(OLD, fill=0.5, ttl_days=4, label="head")
+        self.run_script("batch-alert.py")
+        self.run_script("batch-alert.py")
+        sent = [m for m in self.mail_list() if "daily summary" in m]
+        self.assertEqual(len(sent), 1 if berlin.hour >= 8 else 0)
+
+    def test_no_mail_to_is_quiet(self):
+        del self.env["MAIL_TO"]
+        self.bee.batch(OLD, fill=0.95, ttl_days=1)
+        self.run_script("batch-alert.py")
+        self.assertEqual(self.mail_list(), [])
+
     def test_alert_once_a_day(self):
         self.bee.batch(OLD, fill=0.95, ttl_days=10, label="head")
         self.bee.batch(NEW, fill=0.1, ttl_days=2.5, label="tx1")

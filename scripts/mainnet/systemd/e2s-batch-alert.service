@@ -1,7 +1,0 @@
-[Unit]
-Description=eth2swarm on Swarm mainnet: mail alerts for batches under 3 days or 90 % full
-[Service]
-Type=oneshot
-EnvironmentFile=%h/.config/e2s/mail.env
-ExecStart=/home/biafra/eth2swarm/scripts/mainnet/batch-alert.py
-TimeoutStartSec=5min

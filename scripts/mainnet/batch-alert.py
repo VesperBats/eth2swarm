@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Mail alerts for the batches of the Swarm mainnet Bee on devcon1 (docs/mainnet-run.md,
-*What runs*, e2s-batch-alert). Buys nothing (.claude/agent/postage.md).
+*What runs*, e2s-mainnet-batch-watch). Buys nothing (.claude/agent/postage.md).
 
-`batch-alert.py` (hourly, e2s-batch-alert.timer): mails $MAIL_TO about every batch the
-node holds that lives less than 3 days more or has its fullest bucket 90 % full, at most
-once a day per batch; and about a `batch-<index>` file in $DIR whose batch the node does
-not know (expired or never bought), at most once a day per file.
+`batch-alert.py`, run by batch-watch.sh after each of its 10-minute rounds: mails $MAIL_TO
+about every batch the node holds that lives less than 3 days more or has its fullest
+bucket 90 % full, at most once a day per batch; and about a `batch-<index>` file in $DIR
+whose batch the node does not know (expired or never bought), at most once a day per
+file. From 08:00 Berlin, once a day, it also mails the summary below.
 
-`batch-alert.py --summary` (daily, e2s-batch-alert-summary.timer): one mail with every
-batch the node holds (fill, days left, the `batch-<index>` files that name it), the node
-wallet, and the head auto-buy's purchases this month (head-roll.py's ledger).
+`batch-alert.py --summary` (now): one mail with every batch the node holds (fill, days
+left, the `batch-<index>` files that name it), the node wallet, and the head auto-buy's
+purchases this month (head-roll.py's ledger).
 
 Environment: DIR (~/eth2swarm-mainnet), BEE (http://127.0.0.1:1633), STATE
 ($DIR/alerts), MAIL_TO (required), MAIL_FROM, MAIL_CMD ("sendmail -t -i").
@@ -25,6 +26,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zoneinfo
 
 TTL_SECS = 3 * 86400
 FILL = 0.90
@@ -39,6 +41,8 @@ MAIL_FROM = os.environ.get("MAIL_FROM", "")
 MAIL_CMD = shlex.split(os.environ.get("MAIL_CMD", "sendmail -t -i"))
 MAILED = os.path.join(STATE, "mailed.json")
 HEAD_LEDGER = os.path.join(DIR, "head-roll", "ledger.json")
+SUMMARY_DAY = os.path.join(STATE, "summary-day")
+SUMMARY_HOUR = 8  # Berlin
 
 
 def log(msg):
@@ -172,11 +176,37 @@ def summary():
     log("summary mailed")
 
 
+def summary_due():
+    """Today's (Berlin) summary not sent yet, and it is 08:00 or later there."""
+    now = time.time()
+    berlin = __import__("datetime").datetime.fromtimestamp(now, zoneinfo.ZoneInfo("Europe/Berlin"))
+    if berlin.hour < SUMMARY_HOUR:
+        return None
+    day = berlin.strftime("%F")
+    try:
+        with open(SUMMARY_DAY) as f:
+            if f.read().strip() == day:
+                return None
+    except FileNotFoundError:
+        pass
+    return day
+
+
 def main():
     if not MAIL_TO:
-        sys.exit("MAIL_TO is not set (EnvironmentFile ~/.config/e2s/mail.env)")
+        if sys.argv[1:] == ["--summary"]:
+            sys.exit("MAIL_TO is not set (EnvironmentFile ~/.config/e2s/mail.env)")
+        return  # batch-watch.sh without mail: its journal lines only
     try:
-        summary() if sys.argv[1:] == ["--summary"] else alerts()
+        if sys.argv[1:] == ["--summary"]:
+            summary()
+            return
+        alerts()
+        day = summary_due()
+        if day:
+            summary()
+            os.makedirs(STATE, exist_ok=True)
+            write_atomic(SUMMARY_DAY, day + "\n")
     except (OSError, ValueError, KeyError) as e:
         log("ERROR: %r" % e)
         # At most once a day: the hourly run would repeat it while the node is down.

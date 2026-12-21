@@ -125,6 +125,9 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
      - It writes the new ID to `batch-head` (the old one to the next free `batch-head.<n>`)
        and restarts `e2s-mainnet-head`.
      - It mails the owner on every purchase, refusal and error. It never tops up or dilutes.
+     - It is the owner's own unit, with no agent in the loop: the owner installs and enables
+       it. An agent session never enables, starts or runs it, not even once by hand; it
+       reads its ledger and journal only.
      - Other settings need a new approval. The node's other batches get mail alerts only
        (under 3 days left, or 90 % full); buying, topping up or diluting one stays the
        owner's.
