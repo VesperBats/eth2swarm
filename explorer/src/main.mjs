@@ -2147,13 +2147,15 @@ const pages = {
             ? 'Coverage: every account at the base block. Storage and contract code are not published yet.'
             : 'Coverage: one sixteenth of the accounts at the base block; an address outside it is said to be outside, not absent. Storage and contract code are not published yet.',
       ]),
-      ...part('Postage funding (settings)', 'the batches\' balances and the storage price, proven from Gnosis Chain (its light client and storage proofs, hourly).', [
+      // Only for a release that names its batches (`funding`): the mainnet config has none
+      // since 2026-12-21, and the part comes back with the section.
+      ...(!app.config.funding ? [] : part('Postage funding (settings)', 'the batches\' balances and the storage price, proven from Gnosis Chain (its light client and storage proofs, hourly).', [
         'Fill (how full a batch is): the publisher\'s Bee node\'s report, signed but not provable, since it is not on chain. Marked "reported, not proven".',
         'Which batches are listed: the release\'s and publisher\'s choice.',
         'The Gnosis light client accepts anchors up to about 64 days old instead of about 34 hours, trusting that old sync committees do not collude with the publisher.',
         'Funding read through an RPC you choose (your own or the release\'s public ones): not verified, and marked so.',
         'The publisher\'s node wallet balance, and your own in the wallet line: read through the wallet you connected, not verified and not marked.',
-      ]),
+      ])),
       h('p', { class: 'muted' }, 'The full text, with the designs that would close these gaps, is docs/verification-gaps.md in the eth2swarm repository.'),
     ];
   },

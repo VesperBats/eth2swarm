@@ -11,7 +11,7 @@ publishes and which batches it stamps with (`.claude/agent/postage.md`, rule 3).
 | Window | from block 26,570,380, the first block of beacon period 1930; follows the finalized chain, no end set (owner: follow as long as the batches are funded) |
 | lc1 | anchored at period 1929's first slot (root `0x5bd86b4d…69a9`), so it writes period 1930's bootstrap; the app's anchor is period 1930, root `0x53b26278…2c18` |
 | Head | `ethswarm head`, optimistic and tip records under the same key |
-| lc1 of Gnosis Chain | chain 100's lc1 records with hourly postage proofs of the eight batches of *Batches* (and the three they replaced), under the same key, from block 49,697,832; the release's `funding.proof.anchor` was period 3852, root `0x1271b27e…1461`, until the funding section was taken out (2026-12-21) (*What runs*, `e2s-gnosis-lc1`) |
+| lc1 of Gnosis Chain | chain 100's lc1 records with hourly postage proofs of the eight batches of *Batches* (and the three they replaced), under the same key, from block 49,697,832; the release's `funding.proof.anchor` was period 3852, root `0x1271b27e…1461`, until the config dropped its funding section (2026-12-21; in a release from the next one the owner tags) (*What runs*, `e2s-gnosis-lc1`) |
 | state1 | the base at block 26,573,507 (state root `0xe88861ad…6cfd`), nibble 0 only (`state1-select --nibble 0`), 593,463 records; see *Departures from the plan* |
 | state1, whole base (Wasp only) | the same base, all 16 nibbles, 9,494,445 records, under a second key, `0x4d04fa246cee51055cd9bde8cf3def2c144b1ced` (`~/wasp-full/key` on the nuc and zbox, mode 600), on Wasp (zbox, `https://zbox.tail2ab6c8.ts.net:1833`) only, with the state1 follower's versions under the same key. The release lists it before the nibble (`owners.state1` as a list, PR 169): read where the node has it, the nibble elsewhere |
 | App | ENS `ethOnSwarm.eth` → the feed manifest `8a7201176f051d2cbb84ab7eccf4d940c9d4b13949fe7fba9f14dd0360e0b251` (topic `eth2swarm-webapp`, the owner key); each release updates the feed |
@@ -71,9 +71,13 @@ The Gnosis writer kept proving them, so that a release that still named them rea
 release without a `funding` section (2026-12-21) is live, no release names them and its
 `replaced` list can be emptied.
 
-The explorer's mainnet release has no `funding` section (owner's decision, 2026-12-21): the
-hourly postage proofs it verified balances from stopped on 2026-12-17 with the Gnosis node
-they were read from, so the settings no longer show batch funding or offer a top-up. The
+The mainnet config, `explorer/configs/mainnet.json`, has no `funding` section since
+2026-12-21 (owner's decision), and neither has a release built from it from then on (the
+first is the next `webapp-v<x.y.z>` the owner tags; until it is published, the live release
+still shows the section, with its error): the hourly postage proofs it verified balances
+from stopped on 2026-12-17 with the Gnosis node they were read from, so such a release shows
+no batch funding, offers no top-up and has no "Disconnect" for a wallet an earlier release
+connected (remove the site in the wallet itself). The
 section's code stays in the app (`explorer/src/funding.mjs`, [explorer-funding.md](explorer-funding.md))
 and comes back with a `funding` entry in `explorer/configs/mainnet.json`; the batch table
 above, the `batch-<index>` files and the PR that switched a batch are the record of the
@@ -186,6 +190,11 @@ build or branch switch there goes live at their next restart. Restarting a stamp
 a resume and goes on, without asking, on the batches recorded for it; running
 `publish-webapp.sh` is a new upload and in a later conversation first asks the owner for the
 batches again (`postage.md`, rule 4).
+
+Where this paragraph and *What runs* name the nuc and zbox, they describe the set-up before
+the move to devcon1. The stopped Gnosis node is the writer's source only: on 2026-12-20,
+devcon1's Bee read Gnosis from its local `myotis-rpcd` (127.0.0.1:8566), not from zbox (a
+host note of that day, not checked from this repository).
 
 Bee (`bee-mainnet`) read Gnosis from the nuc's Gnosis Erigon from 2026-12-07, when zbox
 was offline, until that node was shut down on 2026-12-12; since then from zbox's Gnosis
