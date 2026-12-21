@@ -2,7 +2,8 @@
 """The head batch's auto-buy on devcon1 (docs/rolling-batches.md, *The head batch on
 mainnet*; .claude/agent/postage.md, rule 3, *Exception: the mainnet head batch*).
 
-Run hourly by e2s-head-roll.timer. When the head batch ($DIR/batch-head) has a bucket at
+Run hourly by e2s-head-roll.timer, from a copy the owner installs outside the checkout
+(docs/mainnet-run.md, *What runs*), so that no branch switch changes what spends. When the head batch ($DIR/batch-head) has a bucket at
 least 75 % full, less than 2 days left, or is unknown to the node, it buys a new immutable
 depth-23 batch for 9 days, writes its ID to batch-head (the old ID moves to the first free
 batch-head.<n>) and restarts e2s-mainnet-head. Within the limits the owner approved
@@ -13,15 +14,18 @@ Resumable: every purchase is written to the ledger ($STATE/ledger.json) as `pend
 before the node is asked, and as `bought` after. A run that finds one pending looks for
 its label among the node's batches; not found 40 minutes after it was asked, it is
 `unknown` and counted as spent (and still used if it shows up within 14 days). So a crash
-costs at most one batch more, never a second purchase in the same 5 days. A head batch the
-node does not know (404, and not in its list) is bought for only after 50 minutes: a node
-catching up after a restart answers so too. Every purchase, refusal and error is mailed to $MAIL_TO;
-the same refusal or error at most once a day (the hourly run would repeat it).
+costs at most one batch more, never a second purchase in the same 5 days. A lost answer is
+found by its label, or as the one batch no purchase names that the node lists as
+`recovered` or unlabelled. A head batch the node does not know (404, and not in its list)
+is bought for only when the lifetime it had when last seen has run out: a node that is
+behind answers 404 too, and that is mailed, not bought for. Every purchase, refusal and error is mailed to $MAIL_TO;
+the same refusal or error at most once a day (the hourly run would repeat it). A mail the
+mail command refuses is kept in $STATE/unsent and sent at a later run.
 
 Environment: DIR (~/eth2swarm-mainnet), BEE (http://127.0.0.1:1633), STATE
 ($DIR/head-roll), MAIL_TO (required), MAIL_FROM, MAIL_CMD ("sendmail -t -i"), SYSTEMCTL
-("systemctl --user"), HEAD_UNIT (e2s-mainnet-head), DRY_RUN (1: decide and log, buy
-nothing; a refusal is still mailed).
+("systemctl --user"), HEAD_UNIT (e2s-mainnet-head), DRY_RUN (1: read the node and log
+what it would do; it writes, mails, buys and restarts nothing).
 """
 
 import email.message
@@ -53,7 +57,7 @@ BUY_WAIT = 15 * 60  # the node answers a purchase once its transactions are in b
 # A pending purchase not found this long after it was asked is `unknown` (counted as spent;
 # still looked for by its label for 14 days, and installed if it shows up).
 SETTLE_SECS = BUY_WAIT + 25 * 60
-MISSING_SECS = 50 * 60  # a head batch the node does not know is bought for only after this long
+EXPIRY_MARGIN = 3600  # a head batch the node does not know: bought for from an hour before it was due to end
 USABLE_WAIT = 10 * 60  # a bought batch is waited for this long in the run that bought it
 REPEAT_SECS = 86400  # the same refusal or error is mailed again after this long
 
@@ -69,6 +73,8 @@ DRY_RUN = os.environ.get("DRY_RUN") == "1"
 HEAD_FILE = os.path.join(DIR, "batch-head")
 LEDGER = os.path.join(STATE, "ledger.json")
 MAILED = os.path.join(STATE, "mailed.json")
+UNSENT = os.path.join(STATE, "unsent")  # mails the mail command refused, sent at a later run
+LAST_RUN = os.path.join(STATE, "last-run")  # batch-alert.py's summary shows it
 
 
 def log(msg):
@@ -103,6 +109,9 @@ def bee(method, path, timeout=30, headers=None):
 
 
 def write_atomic(path, text):
+    if DRY_RUN:
+        log("DRY_RUN: %s not written" % path)
+        return
     tmp = "%s.tmp.%d" % (path, os.getpid())
     with open(tmp, "w") as f:
         f.write(text)
@@ -141,16 +150,41 @@ def mail(kind, subject, body, key=None):
         msg["From"] = MAIL_FROM
     msg["Subject"] = "[e2s head-roll] %s: %s" % (kind, subject)
     msg.set_content(body + "\n\n-- scripts/mainnet/head-roll.py on devcon1, ledger %s\n" % LEDGER, cte="8bit")
-    try:
-        subprocess.run(MAIL_CMD, input=msg.as_bytes(), check=True, timeout=120)
-    except (OSError, subprocess.SubprocessError) as e:
-        log("MAIL FAILED (%s): %s" % (e, subject))
+    if DRY_RUN:
+        log("DRY_RUN: not mailed: %s" % msg["Subject"])
         return
+    if not send(msg.as_bytes()):
+        # Kept, and sent at a later run: a purchase never goes unreported.
+        os.makedirs(UNSENT, exist_ok=True)
+        with open(os.path.join(UNSENT, "%d-%d.eml" % (time.time() * 1000, os.getpid())), "wb") as f:
+            f.write(msg.as_bytes())
+        log("MAIL FAILED, kept for a later run: %s" % subject)
     if key is not None:
         mailed[key] = now
         # Keys of a week ago are of no use any more.
         mailed = {k: t for k, t in mailed.items() if now - t < 7 * 86400}
         write_atomic(MAILED, json.dumps(mailed, indent=2) + "\n")
+
+
+def send(raw):
+    try:
+        subprocess.run(MAIL_CMD, input=raw, check=True, timeout=120)
+        return True
+    except (OSError, subprocess.SubprocessError) as e:
+        log("mail command failed: %s" % e)
+        return False
+
+
+def send_unsent():
+    if DRY_RUN or not os.path.isdir(UNSENT):
+        return
+    for name in sorted(os.listdir(UNSENT)):
+        path = os.path.join(UNSENT, name)
+        with open(path, "rb") as f:
+            if not send(f.read()):
+                return
+        os.remove(path)
+        log("sent a kept mail: %s" % name)
 
 
 def spent(p):
@@ -194,6 +228,19 @@ def head_id():
     return bid
 
 
+def head_files():
+    """The IDs in batch-head and every batch-head.<n>."""
+    ids = set()
+    for path in [HEAD_FILE] + ["%s.%d" % (HEAD_FILE, n) for n in range(1, 1000)]:
+        try:
+            with open(path) as f:
+                ids.add(norm(f.read()))
+        except OSError:
+            if path != HEAD_FILE:
+                break
+    return ids
+
+
 def rotate(new_id, old):
     """batch-head := new_id; `old` (what it held) to the first free batch-head.<n>, unless one
     holds it already. Crash-safe: a rerun finds the old ID kept, and batch-head new."""
@@ -214,6 +261,9 @@ def rotate(new_id, old):
 
 def restart(ledger, p):
     """Restarts the head so it reads batch-head again; a failure is retried by later runs."""
+    if DRY_RUN:
+        log("DRY_RUN: %s not restarted" % HEAD_UNIT)
+        return "not restarted (DRY_RUN)"
     # try-restart: a unit the owner stopped stays stopped, and reads batch-head when started.
     r = subprocess.run(SYSTEMCTL + ["try-restart", HEAD_UNIT], capture_output=True, text=True)
     p["restarted"] = r.returncode == 0
@@ -254,36 +304,17 @@ def install(ledger, p):
         time.sleep(30)
     p["batch"] = p["batch"].lower().removeprefix("0x")
     if "replaces" not in p:
-        # Saved before batch-head changes, so a rerun knows it. Already the new batch: an
-        # entry of before this field, killed after the rewrite; its old ID is in a .<n>.
-        cur = head_id()
-        p["replaces"] = "" if cur == p["batch"] else cur
+        p["replaces"] = head_id()  # saved before batch-head changes, so a rerun knows it
         save_ledger(ledger)
     old = p["replaces"]
-    if old:
-        kept = rotate(p["batch"], old)
+    if old == p["batch"]:
+        # batch-head named it before this run switched (written by hand): nothing to keep.
+        kept = "(none: batch-head already named the new batch)"
     else:
-        # The batch it replaced: the purchase installed before it, if any; kept where found.
-        before = [q for q in ledger["purchases"] if q["status"] == "installed" and q is not p]
-        if before:
-            old = before[-1]["batch"]
-        else:  # the first purchase: the owner's batch before it is the newest .<n>
-            n = 1
-            while os.path.exists("%s.%d" % (HEAD_FILE, n + 1)):
-                n += 1
-            try:
-                with open("%s.%d" % (HEAD_FILE, n)) as f:
-                    old = norm(f.read())
-            except OSError:
-                old = "(not known)"
-        kept, n = "<n> (none found)", 1
-        while os.path.exists("%s.%d" % (HEAD_FILE, n)):
-            with open("%s.%d" % (HEAD_FILE, n)) as f:
-                if norm(f.read()) == old:
-                    kept = n
-            n += 1
+        kept = rotate(p["batch"], old)
     p["status"] = "installed"
     p["installed"] = int(time.time())
+    p["restarted"] = False  # in the same save: a run that ends before the restart is retried
     save_ledger(ledger)
     restarted = restart(ledger, p)
     log("head now on %s, %s %s" % (p["batch"], HEAD_UNIT, restarted))
@@ -314,20 +345,37 @@ def settle(ledger, p):
     status, body = bee("GET", "/stamps")
     if status != 200:
         raise BeeDown("GET /stamps: HTTP %d" % status)
-    for s in body.get("stamps", []):
-        if s.get("label") == p["label"]:
-            was = p["status"]
-            p["status"], p["batch"], p["found"] = "bought", s["batchID"], int(time.time())
-            save_ledger(ledger)
-            log("%s %s found: %s" % (was, p["label"], p["batch"]))
-            return True
+    stamps = body.get("stamps", [])
+    found = [s for s in stamps if s.get("label") == p["label"]]
+    if not found:
+        # A node that learned of its own purchase from the chain alone (the answer lost)
+        # lists it as `recovered` or with no label (src/rolling.rs does the same): the one
+        # batch no purchase names, of its depth, immutable, bought at or after its block.
+        named = {norm(q["batch"]) for q in ledger["purchases"] if q.get("batch")}
+        named |= head_files()  # the owner's own head batches, unlabelled too
+        found = [s for s in stamps
+                 if s.get("label", "") in ("", "recovered")
+                 and norm(s["batchID"]) not in named
+                 and s.get("depth") == p["depth"] and s.get("immutableFlag") is True
+                 and p.get("block") is not None and (s.get("blockNumber") or 0) >= p["block"]]
+        if len(found) > 1:
+            log("%s: %d unlabelled batches could be it; none taken" % (p["label"], len(found)))
+            found = []
+    if found:
+        was = p["status"]
+        p["status"], p["batch"], p["found"] = "bought", found[0]["batchID"], int(time.time())
+        save_ledger(ledger)
+        log("%s %s found: %s (label %r)" % (was, p["label"], p["batch"], found[0].get("label", "")))
+        return True
     if p["status"] == "pending" and time.time() - p["at"] > SETTLE_SECS:
         p["status"] = "unknown"
         save_ledger(ledger)
         mail("ERROR", "purchase %s not found" % p["label"],
-             "%s was asked for at %s and the node lists no batch of that label 40 minutes later. "
-             "It is counted as spent (%s); if it shows up within 14 days it is used. Check the node's batches "
-             "and the wallet." % (p["label"], time.strftime("%F %TZ", time.gmtime(p["at"])),
+             "%s was asked for at %s and the node lists no batch of that label, nor an unlabelled "
+             "one that could be it, 40 minutes later. It is counted as spent (%s); if it shows up "
+             "within 14 days it is used. Check the node's batches and the wallet: if the wallet "
+             "shows nothing was spent, set the entry's status to refused in the ledger (the owner's "
+             "step) and the 5-day gap no longer counts it." % (p["label"], time.strftime("%F %TZ", time.gmtime(p["at"])),
                                   xbzz(int(p["cost"]))))
     return False
 
@@ -425,33 +473,39 @@ def run():
     head = head_id()
     status, info = bee("GET", "/stamps/" + head)
     if status == 404:
-        # Also what a node answers while it catches up after a restart: a batch it does not
-        # know is bought for only when it is still unknown, and not listed, 50 minutes on.
+        # Also what a node answers while it is behind (after a restart, say). Bought for only
+        # when the lifetime it had when last seen has run out since: a batch with days left an
+        # hour ago did not expire, and that is an error mail, not a purchase.
         status, body = bee("GET", "/stamps")
         if status != 200:
             raise BeeDown("GET /stamps: HTTP %d" % status)
-        if any(s.get("batchID", "").lower().removeprefix("0x") == head for s in body.get("stamps", [])):
+        if any(norm(s.get("batchID", "")) == head for s in body.get("stamps", [])):
             log("head batch %s: 404 alone, but listed: left alone" % head[:8])
             return
-        missing = ledger.get("missing")
-        if not missing or missing.get("batch") != head:
-            ledger["missing"] = {"batch": head, "since": int(time.time())}
-            save_ledger(ledger)
-            log("the node does not know head batch %s: bought for if it still does not in 50 minutes" % head[:8])
+        seen = ledger.get("seen")
+        if not seen or seen.get("batch") != head:
+            mail("ERROR", "head batch %s unknown to the node" % head[:8],
+                 "The node does not know head batch %s, and this script never saw it alive, so it "
+                 "cannot tell an expired batch from a node that is behind. Nothing is bought; the "
+                 "owner decides." % head, key="unseen:" + head)
             return
-        if time.time() - missing["since"] < MISSING_SECS:
-            log("the node does not know head batch %s since %s" % (
-                head[:8], time.strftime("%TZ", time.gmtime(missing["since"]))))
+        ends = seen["at"] + seen["ttl"]
+        if time.time() < ends - EXPIRY_MARGIN:
+            mail("ERROR", "head batch %s unknown to the node" % head[:8],
+                 "The node does not know head batch %s, which had %.2f days left at %s. A node "
+                 "that is behind answers so; nothing is bought while the batch should still live "
+                 "(until %s)." % (head, seen["ttl"] / 86400, time.strftime("%F %TZ", time.gmtime(seen["at"])),
+                                  time.strftime("%F %TZ", time.gmtime(ends))), key="behind:" + head)
             return
-        why = "the node has not known head batch %s since %s (expired?)" % (
-            head[:8], time.strftime("%F %TZ", time.gmtime(missing["since"])))
+        why = "head batch %s is gone: its lifetime ran out at %s" % (
+            head[:8], time.strftime("%F %TZ", time.gmtime(ends)))
     elif status != 200:
         raise BeeDown("GET /stamps/%s: HTTP %d" % (head, status))
     else:
-        if ledger.pop("missing", None):
-            save_ledger(ledger)
         fill = info["utilization"] / 2 ** (info["depth"] - 16)
         ttl = info["batchTTL"]
+        ledger["seen"] = {"batch": head, "ttl": ttl, "at": int(time.time())}
+        save_ledger(ledger)
         log("head batch %s: fill %.0f%%, ttl %.2f d" % (head[:8], 100 * fill, ttl / 86400))
         if fill >= RENEW_FILL:
             why = "head batch %s has its fullest bucket %.0f%% full" % (head[:8], 100 * fill)
@@ -473,12 +527,16 @@ def main():
             log("another run holds %s: nothing done" % os.path.join(STATE, "lock"))
             return
         try:
+            send_unsent()
             run()
+            write_atomic(LAST_RUN, time.strftime("%FT%TZ ok\n", time.gmtime()))
         except BeeDown as e:
+            write_atomic(LAST_RUN, time.strftime("%FT%TZ error: node not answering\n", time.gmtime()))
             log("ERROR: %s" % e)
             mail("ERROR", "the node does not answer", str(e), key="bee-down")
             sys.exit(1)
         except Exception as e:  # noqa: BLE001 - mailed, then the unit fails
+            write_atomic(LAST_RUN, time.strftime("%FT%TZ error: ", time.gmtime()) + type(e).__name__ + "\n")
             log("ERROR: %r" % e)
             mail("ERROR", type(e).__name__, repr(e), key="error:" + type(e).__name__)
             raise

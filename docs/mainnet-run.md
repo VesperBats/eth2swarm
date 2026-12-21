@@ -97,7 +97,7 @@ one depth deeper and take the whole history again (the re-upload above) and what
 one deeper too. The head batch takes each block's body
 and receipts once more, about 0.53 M chunks a day.
 
-## What runs (user units on the nuc, `scripts/mainnet/systemd/`)
+## What runs (user units, `scripts/mainnet/systemd/`; on the nuc, now on devcon1)
 
 - `e2s-mainnet-follow`: `scripts/mainnet-week.sh export`, `follow --out` from the nuc's
   Erigon (addr1 with `--traces`) and zbox's Nimbus; resumes from its state directory.
@@ -132,21 +132,37 @@ and receipts once more, about 0.53 M chunks a day.
   With `~/.config/e2s/mail.env` in place (`MAIL_TO`, optional `MAIL_FROM` and `MAIL_CMD`,
   default `sendmail -t -i`, msmtp-mta's; kept out of the repository), each round also runs
   `scripts/mainnet/batch-alert.py`: a mail when a batch on the node lives less than 3 days
-  more or has a bucket 90 % full (at most once a day a batch), or a `batch-<index>` file names
-  a batch the node does not hold (a replaced `batch-<index>.<n>` that expired is no alert),
+  more or has a bucket 90 % full (at most once a day a batch; the head batch only past
+  head-roll's own thresholds, under a day or 90 %, and replaced `batch-head.<n>` ones never),
+  or a `batch-<index>` file names a batch the node does not hold (a replaced
+  `batch-<index>.<n>` that expired is no alert), or head-roll has not run for 3 hours,
   and from 08:00 Berlin a daily summary of every batch, the wallet and the head purchases of
   the month (`batch-alert.py --summary` sends one now). State in `~/eth2swarm-mainnet/alerts/`.
 - `e2s-head-roll.timer` (on devcon1, owner's decision 2026-12-21): hourly,
   `scripts/mainnet/head-roll.py` buys the next head batch and switches `e2s-mainnet-head` to
-  it ([rolling-batches.md](rolling-batches.md), *The head batch on mainnet*). It spends xBZZ
-  with no agent in the loop: **the owner installs and enables it**; agent sessions do
-  not send transactions that spend xBZZ, so they neither enable, start nor run it (not even
-  once by hand) and only read its ledger and journal. It reads the same `mail.env`
-  (required). Installing (the owner): copy `e2s-head-roll.service` and `.timer` to
-  `~/.config/systemd/user/`, `systemctl --user daemon-reload`, try `DRY_RUN=1 MAIL_TO=…
-  scripts/mainnet/head-roll.py` (logs what it would buy, buys nothing), then `systemctl
-  --user enable --now e2s-head-roll.timer`. `python3 scripts/mainnet/test_head_roll.py` tests
-  both scripts against a fake Bee.
+  it ([rolling-batches.md](rolling-batches.md), *The head batch on mainnet*). From its first
+  purchase on, the head's batches are recorded in its ledger, not in *Batches* above. It
+  spends xBZZ with no agent in the loop: **the owner installs, enables and updates it**.
+  Agent sessions send no transaction that spends xBZZ: they run the script only through its
+  tests against a fake Bee (`python3 scripts/mainnet/test_head_roll.py`), never against a
+  real node, `DRY_RUN=1` included, and only read its ledger, `last-run` and journal.
+  Installing (the owner, on devcon1):
+  1. `mkdir -p ~/e2s-head-roll`, copy `scripts/mainnet/head-roll.py` there from a `main`
+     that has it and write that commit to `~/e2s-head-roll/head-roll.commit`. The unit runs
+     this copy, never the units' checkout, so no branch switch there changes what spends;
+     an update is the owner copying again.
+  2. In `~/.config/e2s/mail.env`: `MAIL_TO=…` and `DIR=` the run directory that holds
+     `batch-head` (the one `e2s-mainnet-head` runs in; releases use
+     `/data/e2s/eth2swarm-mainnet`). The ledger is `$DIR/head-roll/ledger.json`.
+  3. Copy `e2s-head-roll.service` and `.timer` to `~/.config/systemd/user/`, `systemctl
+     --user daemon-reload`, try `set -a; . ~/.config/e2s/mail.env; DRY_RUN=1
+     ~/e2s-head-roll/head-roll.py` (reads the node and logs what it would do; writes, mails,
+     buys and restarts nothing), then `systemctl --user enable --now e2s-head-roll.timer`.
+  4. `scripts/mainnet/gnosis-lc1/list.json` marks the head batch `rolling`, so a funding
+     table, where one is shown, offers no top-up for it.
+  A failing run is mailed by the script; one that cannot start at all (a missing copy) shows
+  in the batch watch: an alert when `$DIR/head-roll/last-run` is 3 hours old, and its time in
+  the daily summary.
 - `e2s-gnosis-lc1` (since 2026-12-09): the Gnosis lc1 writer of
   [lc1-postage.md](lc1-postage.md), *Running it*. Its script and unit are in
   `scripts/mainnet/gnosis-lc1/`, installed by copying: `run.sh` to `~/eth2swarm-gnosis/`, the

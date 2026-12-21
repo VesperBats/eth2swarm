@@ -109,7 +109,7 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   the settings the owner approved for it, logged in its state directory; owner's decision,
   2026-12-21, devcon1's `head-roll.py` buys the mainnet head batch, immutable, depth 23,
   9 days, within its limits, logged in its ledger, as the owner's own unit that no agent
-  enables, starts or runs; neither tops up or dilutes): give the
+  enables or starts, nor runs against a real node; neither tops up or dilutes): give the
   owner the command, with the immutable flag named.
   Record every batch ID an index uses, with its role
   (permanent or lower) and the uploads it serves (export or `--state` directory, or

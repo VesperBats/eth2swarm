@@ -69,8 +69,9 @@ and longer-lived than a rolling batch may be.
 
 - **When:** hourly (`e2s-head-roll.timer`). A new batch when the head batch's fullest
   bucket is at least 75 % full (96 of 128 at depth 23), it lives less than 2 days more, or
-  the node has not known it for 50 minutes (expired; a node catching up after a restart
-  answers 404 for a while too).
+  the node does not know it and the lifetime it had when last seen (kept in the ledger) has
+  run out. A node that is behind answers 404 too: a batch that should still live is mailed,
+  not bought for, and so is one the script never saw alive.
 - **What:** immutable (the `immutable: true` header), depth 23, 9 days at the price
   of the purchase (`GET /chainstate`'s `currentPrice` × 155,520 blocks of 5 s), labelled
   `eth2swarm mainnet head #<n>`. At the price of 2026-12-09 (211,554 PLUR) that is about
@@ -81,8 +82,12 @@ and longer-lived than a rolling batch may be.
 - **Ledger:** `~/eth2swarm-mainnet/head-roll/ledger.json`, every purchase with number,
   label, batch ID, depth, amount, cost, time, reason and status: `pending` written before the
   node is asked, then `bought`, `installed`, `refused` (Bee answered 400 to 405 or 429:
-  nothing spent), `unknown` (pending, and no batch of its label 40 minutes on: counted as
-  spent, and still used if it shows up within 14 days while no later purchase was made) or
+  nothing spent), `unknown` (pending, and 40 minutes on neither a batch of its label nor the
+  one batch no purchase or `batch-head` file names, of its depth, immutable, bought at or
+  after its block and listed as `recovered` or unlabelled, as a node that learned of its
+  purchase from the chain lists it: counted as spent, and still used if it shows up within 14
+  days while no later purchase was made; if the wallet shows nothing was spent, the owner sets
+  it to `refused`) or
   `failed` (the node reports it mutable). No purchase while one is pending, so a crash costs
   at most one batch more.
 - **Switching:** once the node finds the new batch usable and immutable (waited for up to
@@ -92,7 +97,13 @@ and longer-lived than a rolling batch may be.
   and no new batch is bought until it succeeds. The old batch expires with what it holds; `e2s-mainnet-batch-watch` and the
   alerts below keep watching it until its file is moved out.
 - **Mail:** every purchase, refusal and error goes to `MAIL_TO`; the same refusal or error
-  at most once a day, since the hourly run would repeat it. It never tops up or dilutes.
+  at most once a day, since the hourly run would repeat it. A mail the mail command refuses
+  is kept (`unsent/`) and sent at a later run; a purchase does not wait for it. It never tops
+  up or dilutes.
+- **Installed by the owner from a copy** outside the units' checkout (`~/e2s-head-roll/`),
+  with `DIR` the run directory, so a branch switch never changes what spends
+  (docs/mainnet-run.md, *What runs*). Its explorer funding-table entry is marked `rolling`
+  (`scripts/mainnet/gnosis-lc1/list.json`): no top-up is offered for a batch it replaces.
 
 It runs as the owner's own unit, with no agent in the loop: the owner installs and enables
 `e2s-head-roll.timer`, and agent sessions, which send no transaction that spends xBZZ, never

@@ -31,11 +31,12 @@ class Bee:
         self.buy_status = 201
         self.bought = []
 
-    def batch(self, bid, fill=0.1, ttl_days=8.0, depth=23, label="", usable=True, immutable=True):
+    def batch(self, bid, fill=0.1, ttl_days=8.0, depth=23, label="", usable=True, immutable=True,
+              block=1001):
         self.stamps[bid] = {"batchID": bid, "utilization": int(fill * 2 ** (depth - 16)),
                             "depth": depth, "bucketDepth": 16, "batchTTL": int(ttl_days * 86400),
                             "usable": usable, "immutableFlag": immutable, "label": label,
-                            "exists": True}
+                            "exists": True, "blockNumber": block}
 
 
 def handler(bee):
@@ -72,8 +73,9 @@ def handler(bee):
             bee.bought.append({"amount": int(parts[2]), "depth": int(parts[3]), "label": label,
                                "immutable": self.headers.get("immutable")})
             if bee.buy_status == 500:
-                # Bought, but the answer is lost.
-                bee.batch(NEW, fill=0, ttl_days=9, label=label)
+                # Bought, but the answer is lost: the node learns of it from the chain and
+                # lists it as "recovered" (as src/rolling.rs's test node does).
+                bee.batch(NEW, fill=0, ttl_days=9, label="recovered")
                 return self.reply(500, {"message": "boom"})
             if bee.buy_status != 201:
                 return self.reply(bee.buy_status, {"message": "refused"})
@@ -163,23 +165,66 @@ class HeadRoll(Base):
         with open(os.path.join(self.dir, "head-roll", "ledger.json"), "w") as f:
             json.dump(ledger, f)
 
-    def test_expired_head_buys_after_50_minutes(self):
-        self.run_script()  # the node does not know OLD: noted, nothing bought yet
-        self.assertEqual(self.bee.bought, [])
-        self.run_script()
-        self.assertEqual(self.bee.bought, [])
-        led = self.ledger_file()
-        led["missing"]["since"] -= 51 * 60
+    def seen(self, ttl_days, ago_secs):
+        led = self.ledger_file() if os.path.exists(os.path.join(self.dir, "head-roll", "ledger.json")) else {"purchases": []}
+        led["seen"] = {"batch": OLD, "ttl": int(ttl_days * 86400), "at": int(time.time()) - ago_secs}
         self.write_ledger(led)
+
+    def test_head_gone_after_its_lifetime_buys(self):
+        self.seen(1.0, 2 * 86400)  # 1 day left two days ago
         self.run_script()
         self.assertEqual(self.head(), NEW)
 
-    def test_missing_head_that_reappears_is_forgotten(self):
+    def test_head_unknown_while_it_should_live_is_mailed_not_bought(self):
+        self.seen(5.0, 3600)  # a node that is behind
         self.run_script()
-        self.bee.batch(OLD, fill=0.1)
+        self.assertEqual(self.bee.bought, [])
+        self.assertIn("nothing is bought while the batch should still live", self.mail_list()[0])
+
+    def test_head_never_seen_is_mailed_not_bought(self):
         self.run_script()
-        led = self.ledger_file()
-        self.assertNotIn("missing", led)
+        self.assertEqual(self.bee.bought, [])
+        self.assertIn("never saw it alive", self.mail_list()[0])
+
+    def test_seen_is_kept(self):
+        self.bee.batch(OLD, fill=0.1, ttl_days=6)
+        self.run_script()
+        self.assertEqual(self.ledger_file()["seen"]["ttl"], 6 * 86400)
+
+    def test_run_ended_before_restart_is_retried(self):
+        self.write_ledger({"purchases": [{"n": 1, "label": "eth2swarm mainnet head #1", "batch": NEW,
+                                          "depth": 23, "amount": "1", "cost": str(10**17),
+                                          "at": int(time.time()), "status": "installed",
+                                          "installed": int(time.time()), "replaces": OLD,
+                                          "restarted": False}]})
+        with open(os.path.join(self.dir, "batch-head"), "w") as f:
+            f.write(NEW + "\n")
+        self.bee.batch(NEW, fill=0, ttl_days=9)
+        self.run_script()
+        with open(self.calls) as f:
+            self.assertEqual(f.read().split()[:2], ["try-restart", "e2s-mainnet-head"])
+        self.assertEqual([p["restarted"] for p in self.ledger()], [True])
+
+    def test_dry_run_writes_and_buys_nothing(self):
+        self.env["DRY_RUN"] = "1"
+        self.bee.batch(OLD, fill=0.9)
+        self.run_script()
+        self.assertEqual(self.bee.bought, [])
+        self.assertEqual(self.mail_list(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "head-roll", "ledger.json")))
+        self.assertEqual(self.head(), OLD)
+
+    def test_unsent_mail_is_sent_later(self):
+        good = self.env["MAIL_CMD"]
+        self.env["MAIL_CMD"] = "false"
+        self.bee.batch(OLD, fill=0.9)
+        self.run_script()
+        self.assertEqual(self.head(), NEW)
+        self.assertEqual(len(os.listdir(os.path.join(self.dir, "head-roll", "unsent"))), 1)
+        self.env["MAIL_CMD"] = good
+        self.run_script()
+        self.assertIn("BOUGHT", self.mail_list()[0])
+        self.assertEqual(os.listdir(os.path.join(self.dir, "head-roll", "unsent")), [])
 
     def test_failed_restart_is_retried(self):
         self.env["SYSTEMCTL"] = "false"
@@ -218,19 +263,17 @@ class HeadRoll(Base):
         self.run_script()
         self.assertEqual(self.head(), NEW)
 
-    def test_old_entry_killed_after_rewrite_is_not_kept_twice(self):
-        # A `bought` entry without `replaces`, batch-head already rewritten.
+    def test_head_already_new_is_not_rotated(self):
+        # batch-head already names the bought batch (written by hand): nothing kept.
         self.write_ledger({"purchases": [{"n": 1, "label": "eth2swarm mainnet head #1", "batch": NEW,
                                           "depth": 23, "amount": "1", "cost": str(10**17),
                                           "at": int(time.time()), "status": "bought"}]})
-        with open(os.path.join(self.dir, "batch-head.1"), "w") as f:
-            f.write("0x" + OLD.upper() + "\n")
         with open(os.path.join(self.dir, "batch-head"), "w") as f:
             f.write(NEW + "\n")
         self.bee.batch(NEW, fill=0, ttl_days=9)
         self.run_script()
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "batch-head.2")))
-        self.assertEqual(self.head(), NEW)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "batch-head.1")))
+        self.assertIn("already named the new batch", self.mail_list()[0])
 
     def test_crash_after_rotation_mails_the_old_batch(self):
         # Killed after batch-head was rewritten: the ledger still says bought.
@@ -280,25 +323,36 @@ class HeadRoll(Base):
         self.assertEqual(self.bee.bought, [])
         self.assertIn("500.0000 xBZZ", self.mail_list()[0])
 
-    def test_month_cap(self):
-        os.makedirs(os.path.join(self.dir, "head-roll"))
-        now = int(time.time())
-        old = [{"n": i, "label": "x #%d" % i, "batch": "cc" * 32, "depth": 23, "amount": "1",
-                "cost": str(45 * 10**16), "at": now - 6 * 86400, "status": "installed"}
-               for i in (1, 2, 3)]
-        # The same calendar month (the test may run on the 1st to the 6th: then none counts).
-        same = time.strftime("%Y-%m", time.gmtime(now - 6 * 86400)) == time.strftime("%Y-%m")
-        with open(os.path.join(self.dir, "head-roll", "ledger.json"), "w") as f:
-            json.dump({"purchases": old}, f)
-        self.bee.batch(OLD, fill=0.9)
-        self.run_script()
-        if same:
-            self.assertEqual(self.bee.bought, [])
-            self.assertIn("a month", self.mail_list()[0])
-        else:
-            self.assertEqual(len(self.bee.bought), 1)
-
-    def test_lost_answer_is_settled_by_label(self):
+    def test_limits_at_fixed_times(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("head_roll", os.path.join(HERE, "head-roll.py"))
+        hr = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hr)
+        x = 10**16
+        jan31 = 1800000000 - (1800000000 % 86400)  # a fixed UTC midnight
+        import calendar
+        feb1 = calendar.timegm((2027, 2, 1, 0, 0, 0))
+        jan25 = calendar.timegm((2027, 1, 25, 12, 0, 0))
+        def led(*ps):
+            return {"purchases": [{"at": a, "cost": str(c * x), "status": st} for a, c, st in ps]}
+        wallet = 10000 * x
+        # 160 a month: three of 45 in January refuse a fourth there, not in February.
+        three = led((calendar.timegm((2027, 1, 1, 0, 0, 0)), 45, "installed"), (calendar.timegm((2027, 1, 8, 0, 0, 0)), 45, "installed"),
+                    (calendar.timegm((2027, 1, 15, 0, 0, 0)), 45, "installed"))
+        self.assertEqual(hr.refusal(three, 30 * x, wallet, 10**18, calendar.timegm((2027, 1, 30, 0, 0, 0)))[0], "month")
+        self.assertEqual(hr.refusal(three, 30 * x, wallet, 10**18, feb1), (None, None))
+        # The 5-day gap, to the second; a refused purchase does not count, an unknown one does.
+        one = led((jan25, 30, "unknown"))
+        self.assertEqual(hr.refusal(one, 30 * x, wallet, 10**18, jan25 + 5 * 86400 - 1)[0], "gap")
+        self.assertEqual(hr.refusal(one, 30 * x, wallet, 10**18, jan25 + 5 * 86400), (None, None))
+        self.assertEqual(hr.refusal(led((jan25, 30, "refused")), 30 * x, wallet, 10**18, jan25 + 1), (None, None))
+        # 40 a purchase, 500 kept, gas.
+        self.assertEqual(hr.refusal(led(), 40 * x + 1, wallet, 10**18, feb1)[0], "max-buy")
+        self.assertEqual(hr.refusal(led(), 40 * x, wallet, 10**18, feb1), (None, None))
+        self.assertEqual(hr.refusal(led(), 30 * x, 529 * x, 10**18, feb1)[0], "floor")
+        self.assertEqual(hr.refusal(led(), 30 * x, 530 * x, 10**18, feb1), (None, None))
+        self.assertEqual(hr.refusal(led(), 30 * x, wallet, 10**15 - 1, feb1)[0], "gas")
+    def test_lost_answer_is_found_as_recovered(self):
         self.bee.batch(OLD, fill=0.9)
         self.bee.buy_status = 500
         self.run_script()
@@ -392,6 +446,27 @@ class Alerts(Base):
         self.assertIn("batch-tx1 names ffffffff", mails[0])
         self.assertNotIn("eeeeeeee", mails[0])
         self.assertTrue(os.path.isdir(os.path.join(self.dir, "alerts")))
+
+    def test_head_batches_alert_only_past_head_roll(self):
+        for name, bid in (("batch-head", OLD), ("batch-head.1", NEW)):
+            with open(os.path.join(self.dir, name), "w") as f:
+                f.write(bid)
+        self.bee.batch(OLD, fill=0.1, ttl_days=2.5)  # head-roll acts at 2 days
+        self.bee.batch(NEW, fill=0.95, ttl_days=0.5)  # replaced: left to expire
+        self.run_script("batch-alert.py")
+        self.assertEqual(self.mail_list(), [])
+        self.bee.batch(OLD, fill=0.1, ttl_days=0.5)
+        self.run_script("batch-alert.py")
+        self.assertIn("head-roll.py has not replaced it", self.mail_list()[0])
+
+    def test_stale_head_roll_is_an_alert(self):
+        os.makedirs(os.path.join(self.dir, "head-roll"))
+        stamp = os.path.join(self.dir, "head-roll", "last-run")
+        with open(stamp, "w") as f:
+            f.write("2026-12-21T00:00:00Z ok\n")
+        os.utime(stamp, (time.time() - 4 * 3600,) * 2)
+        self.run_script("batch-alert.py")
+        self.assertIn("has not run for 3 hours", self.mail_list()[0])
 
     def test_expired_replaced_batch_is_no_alert(self):
         self.bee.batch(OLD, fill=0.1, ttl_days=10)

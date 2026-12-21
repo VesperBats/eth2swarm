@@ -2,9 +2,13 @@
 Description=eth2swarm on Swarm mainnet: the head batch's auto-buy (scripts/mainnet/head-roll.py)
 [Service]
 Type=oneshot
-# MAIL_TO (and MAIL_FROM, MAIL_CMD) live here, not in the repository.
+# DIR (the run directory holding batch-head), MAIL_TO (and MAIL_FROM, MAIL_CMD) live here,
+# not in the repository.
 EnvironmentFile=%h/.config/e2s/mail.env
-ExecStart=/home/biafra/eth2swarm/scripts/mainnet/head-roll.py
+# A copy the owner installed, never the units' checkout: a branch switch there must not
+# change what spends from the wallet (docs/mainnet-run.md, What runs). Its commit is in
+# head-roll.commit beside it.
+ExecStart=%h/e2s-head-roll/head-roll.py
 # A purchase waits up to 15 minutes for its transactions, and the new batch up to 10 for
 # the node to find it usable.
 TimeoutStartSec=40min
