@@ -1,0 +1,7 @@
+[Unit]
+Description=eth2swarm on Swarm mainnet: batch mail alerts, hourly
+[Timer]
+OnCalendar=*-*-* *:30:00
+Persistent=true
+[Install]
+WantedBy=timers.target

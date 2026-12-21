@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Mail alerts for the batches of the Swarm mainnet Bee on devcon1 (docs/mainnet-run.md,
+*What runs*, e2s-batch-alert). Buys nothing (.claude/agent/postage.md).
+
+`batch-alert.py` (hourly, e2s-batch-alert.timer): mails $MAIL_TO about every batch the
+node holds that lives less than 3 days more or has its fullest bucket 90 % full, at most
+once a day per batch; and about a `batch-<index>` file in $DIR whose batch the node does
+not know (expired or never bought), at most once a day per file.
+
+`batch-alert.py --summary` (daily, e2s-batch-alert-summary.timer): one mail with every
+batch the node holds (fill, days left, the `batch-<index>` files that name it), the node
+wallet, and the head auto-buy's purchases this month (head-roll.py's ledger).
+
+Environment: DIR (~/eth2swarm-mainnet), BEE (http://127.0.0.1:1633), STATE
+($DIR/batch-alert), MAIL_TO (required), MAIL_FROM, MAIL_CMD ("sendmail -t -i").
+"""
+
+import email.message
+import glob
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+TTL_SECS = 3 * 86400
+FILL = 0.90
+REPEAT_SECS = 86400
+
+DIR = os.path.expanduser(os.environ.get("DIR", "~/eth2swarm-mainnet"))
+BEE = os.environ.get("BEE", "http://127.0.0.1:1633").rstrip("/")
+STATE = os.environ.get("STATE", os.path.join(DIR, "batch-alert"))
+MAIL_TO = os.environ.get("MAIL_TO", "")
+MAIL_FROM = os.environ.get("MAIL_FROM", "")
+MAIL_CMD = shlex.split(os.environ.get("MAIL_CMD", "sendmail -t -i"))
+MAILED = os.path.join(STATE, "mailed.json")
+HEAD_LEDGER = os.path.join(DIR, "head-roll", "ledger.json")
+
+
+def log(msg):
+    print(time.strftime("%FT%TZ", time.gmtime()), msg, flush=True)
+
+
+def get(path):
+    with urllib.request.urlopen(BEE + path, timeout=30) as r:
+        return json.loads(r.read())
+
+
+def send(subject, body):
+    msg = email.message.EmailMessage()
+    msg["To"] = MAIL_TO
+    if MAIL_FROM:
+        msg["From"] = MAIL_FROM
+    msg["Subject"] = "[e2s batches] " + subject
+    msg.set_content(body + "\n\n-- scripts/mainnet/batch-alert.py on devcon1\n", cte="8bit")
+    subprocess.run(MAIL_CMD, input=msg.as_bytes(), check=True, timeout=120)
+
+
+def write_atomic(path, text):
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def files():
+    """{batch ID: [index, ...]} from $DIR/batch-<index> (replaced ones, batch-<index>.<n>, too)."""
+    named = {}
+    for f in sorted(glob.glob(os.path.join(DIR, "batch-*"))):
+        if f.endswith(".json") or ".tmp." in f:
+            continue
+        try:
+            with open(f) as h:
+                bid = h.read().strip().lower().removeprefix("0x")
+        except OSError:
+            continue
+        if bid:
+            named.setdefault(bid, []).append(os.path.basename(f)[len("batch-"):])
+    return named
+
+
+def describe(s, named):
+    fill = s["utilization"] / 2 ** (s["depth"] - 16)
+    return fill, "%s  %-34s d%-2d fill %3.0f%%  %6.2f d  %s%s" % (
+        s["batchID"][:8], (s.get("label") or "-")[:34], s["depth"], 100 * fill,
+        s["batchTTL"] / 86400, ", ".join(named.get(s["batchID"].lower(), [])) or "no batch- file",
+        "" if s.get("usable") else "  NOT USABLE")
+
+
+def alerts():
+    stamps = get("/stamps").get("stamps", [])
+    named = files()
+    mailed = {}
+    try:
+        with open(MAILED) as f:
+            mailed = json.load(f)
+    except FileNotFoundError:
+        pass
+    now = time.time()
+    due = []
+    held = set()
+    for s in stamps:
+        bid = s["batchID"].lower()
+        held.add(bid)
+        fill, line = describe(s, named)
+        reasons = []
+        if s["batchTTL"] < TTL_SECS:
+            reasons.append("lives %.2f days more" % (s["batchTTL"] / 86400))
+        if fill >= FILL:
+            reasons.append("fullest bucket %.0f%% full" % (100 * fill))
+        if reasons and now - mailed.get(bid, 0) >= REPEAT_SECS:
+            due.append((bid, "%s: %s\n  %s" % (bid[:8], " and ".join(reasons), line)))
+    for bid, idx in named.items():
+        if bid not in held and now - mailed.get("file:" + bid, 0) >= REPEAT_SECS:
+            due.append(("file:" + bid, "batch-%s names %s, which the node does not hold "
+                        "(expired or never bought)" % (", batch-".join(idx), bid[:8])))
+    if not due:
+        log("no alert due (%d batches)" % len(stamps))
+        return
+    send("%d batch%s need attention" % (len(due), "" if len(due) == 1 else "es"),
+         "\n\n".join(t for _, t in due) + "\n\nA top-up or a new batch is the owner's: "
+         ".claude/agent/postage.md. The head batch is replaced by head-roll.py.")
+    for key, _ in due:
+        mailed[key] = now
+    mailed = {k: t for k, t in mailed.items() if now - t < 7 * 86400}
+    os.makedirs(STATE, exist_ok=True)
+    write_atomic(MAILED, json.dumps(mailed, indent=2) + "\n")
+    log("mailed %d alert(s)" % len(due))
+
+
+def summary():
+    stamps = get("/stamps").get("stamps", [])
+    wallet = get("/wallet")
+    named = files()
+    lines = [describe(s, named)[1] for s in sorted(stamps, key=lambda s: s["batchTTL"])]
+    held = {s["batchID"].lower() for s in stamps}
+    missing = ["batch-%s: %s not held by the node" % (", batch-".join(i), b[:8])
+               for b, i in named.items() if b not in held]
+    month = time.strftime("%Y-%m", time.gmtime())
+    try:
+        with open(HEAD_LEDGER) as f:
+            ledger = json.load(f)["purchases"]
+    except FileNotFoundError:
+        ledger = []
+    buys = ["#%d %s %s %s %s" % (p["n"], time.strftime("%F %H:%MZ", time.gmtime(p["at"])),
+                                 (p.get("batch") or "-")[:8], "%.4f xBZZ" % (int(p["cost"]) / 1e16),
+                                 p["status"])
+            for p in ledger if time.strftime("%Y-%m", time.gmtime(p["at"])) == month]
+    body = ("Batches on the node, soonest expiry first (ID, label, depth, fullest bucket, days "
+            "left, batch- files):\n" + "\n".join(lines or ["(none)"]) +
+            ("\n\nNamed in a batch- file but not held:\n" + "\n".join(missing) if missing else "") +
+            "\n\nWallet: %.4f xBZZ, %.4f xDAI" % (int(wallet["bzzBalance"]) / 1e16,
+                                                 int(wallet["nativeTokenBalance"]) / 1e18) +
+            "\n\nHead auto-buy in %s:\n%s" % (month, "\n".join(buys) or "(no purchase)"))
+    alarm = sum(1 for s in stamps
+                if s["batchTTL"] < TTL_SECS or s["utilization"] / 2 ** (s["depth"] - 16) >= FILL)
+    send("daily summary: %d batches, %d need attention" % (len(stamps), alarm + len(missing)), body)
+    log("summary mailed")
+
+
+def main():
+    if not MAIL_TO:
+        sys.exit("MAIL_TO is not set (EnvironmentFile ~/.config/e2s/mail.env)")
+    try:
+        summary() if sys.argv[1:] == ["--summary"] else alerts()
+    except (OSError, ValueError, KeyError) as e:
+        log("ERROR: %r" % e)
+        # At most once a day: the hourly run would repeat it while the node is down.
+        mark = os.path.join(STATE, "error-mailed")
+        try:
+            if time.time() - os.path.getmtime(mark) < REPEAT_SECS:
+                sys.exit(1)
+        except OSError:
+            pass
+        try:
+            send("ERROR: no batch check", "The batch check failed: %r\nNode: %s" % (e, BEE))
+            os.makedirs(STATE, exist_ok=True)
+            with open(mark, "w") as f:
+                f.write(time.strftime("%FT%TZ\n", time.gmtime()))
+        except (OSError, subprocess.SubprocessError) as e2:
+            log("MAIL FAILED: %r" % e2)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

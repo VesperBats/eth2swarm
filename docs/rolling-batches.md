@@ -57,6 +57,44 @@ low it buys the next, switches to it, and lets the old one expire with what it h
 - It never tops up or dilutes. Every batch is immutable; a node that reports one as mutable
   is an error.
 
+## The head batch on mainnet (`scripts/mainnet/head-roll.py`)
+
+Owner's decision, 2026-12-21 (`.claude/agent/postage.md`, rule 3, *Exception: the mainnet
+head batch*). The mainnet head publisher (`e2s-mainnet-head` on devcon1) stamps its records
+on one batch, `~/eth2swarm-mainnet/batch-head`, which fills with each block's body and
+receipts (about 0.53 M chunks a day, docs/mainnet-run.md) and used to need the owner to buy
+the next one in time. `head-roll.py` is a separate script, not `src/rolling.rs`: the head
+reads its batch once at start, so a new batch means a restart, and its batches are larger
+and longer-lived than a rolling batch may be.
+
+- **When:** hourly (`e2s-head-roll.timer`). A new batch when the head batch's fullest
+  bucket is at least 75 % full (96 of 128 at depth 23), it lives less than 2 days more, or
+  the node does not know it (expired).
+- **What:** immutable (the `immutable: true` header), depth 23, 9 days at the price
+  of the purchase (`GET /chainstate`'s `currentPrice` × 155,520 blocks of 5 s), labelled
+  `eth2swarm mainnet head #<n>`. At the price of 2026-12-09 (211,554 PLUR) that is about
+  27.6 xBZZ.
+- **Limits:** at most 40 xBZZ a purchase, at least 5 days between purchases (a refused one
+  does not count, a lost one does), at most 160 xBZZ in a calendar month (UTC), 500 xBZZ always
+  left in the wallet, and 0.001 xDAI for gas. A node on any chain but 100 buys nothing.
+- **Ledger:** `~/eth2swarm-mainnet/head-roll/ledger.json`, every purchase with number,
+  label, batch ID, depth, amount, cost, time, reason and status: `pending` written before the
+  node is asked, then `bought`, `installed`, `refused` (Bee answered 400 to 405 or 429:
+  nothing spent), `unknown` (pending, and no batch of its label 25 minutes on: counted as
+  spent) or `failed` (the node reports it mutable). No purchase while one is pending, so a
+  crash costs at most one batch more.
+- **Switching:** once the node finds the new batch usable and immutable (waited for up to
+  10 minutes, else in a later run), the old ID is written to the first free
+  `batch-head.<n>`, the new one to `batch-head` (each atomically), and `e2s-mainnet-head`
+  is restarted. The old batch expires with what it holds; `e2s-mainnet-batch-watch` and the
+  alerts below keep watching it until its file is moved out.
+- **Mail:** every purchase, refusal and error goes to `MAIL_TO`; the same refusal or error
+  at most once a day, since the hourly run would repeat it. It never tops up or dilutes.
+
+The node's other batches are never bought by a script: `scripts/mainnet/batch-alert.py`
+mails when one lives less than 3 days more or has a bucket 90 % full (at most once a day a
+batch), and a summary every morning (docs/mainnet-run.md, *What runs*).
+
 ## Using it
 
 ```

@@ -1,0 +1,7 @@
+[Unit]
+Description=eth2swarm on Swarm mainnet: the daily batch summary mail, 08:00 Berlin
+[Timer]
+OnCalendar=*-*-* 08:00:00 Europe/Berlin
+Persistent=true
+[Install]
+WantedBy=timers.target

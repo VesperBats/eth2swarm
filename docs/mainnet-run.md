@@ -129,6 +129,20 @@ and receipts once more, about 0.53 M chunks a day.
   remaining days of every batch in `~/eth2swarm-mainnet` (`journalctl --user -u
   e2s-mainnet-batch-watch | grep WARN`), replaced ones (`batch-<index>.1`, *Batches*) included
   until their files are moved out.
+- `e2s-head-roll.timer` (on devcon1, owner's decision 2026-12-21): hourly,
+  `scripts/mainnet/head-roll.py` buys the next head batch and switches `e2s-mainnet-head` to
+  it ([rolling-batches.md](rolling-batches.md), *The head batch on mainnet*).
+- `e2s-batch-alert.timer` and `e2s-batch-alert-summary.timer` (on devcon1):
+  `scripts/mainnet/batch-alert.py` mails when a batch on the node lives less than 3 days more
+  or has a bucket 90 % full (hourly, at most once a day a batch), or a `batch-<index>` file
+  names a batch the node does not hold; `--summary` mails every batch, the wallet and the head
+  purchases of the month at 08:00 Berlin. These three units read `~/.config/e2s/mail.env`
+  (`MAIL_TO`, optional `MAIL_FROM` and `MAIL_CMD`, default `sendmail -t -i`), which is kept
+  out of the repository. Installing: copy the units to `~/.config/systemd/user/`,
+  `systemctl --user daemon-reload`, then `systemctl --user enable --now e2s-head-roll.timer
+  e2s-batch-alert.timer e2s-batch-alert-summary.timer`. `DRY_RUN=1
+  scripts/mainnet/head-roll.py` logs what it would buy and buys nothing;
+  `python3 scripts/mainnet/test_head_roll.py` tests both scripts against a fake Bee.
 - `e2s-gnosis-lc1` (since 2026-12-09): the Gnosis lc1 writer of
   [lc1-postage.md](lc1-postage.md), *Running it*. Its script and unit are in
   `scripts/mainnet/gnosis-lc1/`, installed by copying: `run.sh` to `~/eth2swarm-gnosis/`, the

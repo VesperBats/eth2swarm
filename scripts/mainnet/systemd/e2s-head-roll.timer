@@ -1,0 +1,8 @@
+[Unit]
+Description=eth2swarm on Swarm mainnet: the head batch's auto-buy, hourly
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+[Install]
+WantedBy=timers.target
