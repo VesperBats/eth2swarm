@@ -2149,7 +2149,7 @@ const pages = {
       ]),
       // Only for a release that names its batches (`funding`): the mainnet config has none
       // since 2026-12-21, and the part comes back with the section.
-      ...(!app.config.funding ? [] : part('Postage funding (settings)', 'the batches\' balances and the storage price, proven from Gnosis Chain (its light client and storage proofs, hourly).', [
+      ...(!app.config.funding && !app.config.fundingError ? [] : part('Postage funding (settings)', 'the batches\' balances and the storage price, proven from Gnosis Chain (its light client and storage proofs, hourly).', [
         'Fill (how full a batch is): the publisher\'s Bee node\'s report, signed but not provable, since it is not on chain. Marked "reported, not proven".',
         'Which batches are listed: the release\'s and publisher\'s choice.',
         'The Gnosis light client accepts anchors up to about 64 days old instead of about 34 hours, trusting that old sync committees do not collude with the publisher.',

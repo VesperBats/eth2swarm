@@ -191,15 +191,15 @@ a resume and goes on, without asking, on the batches recorded for it; running
 `publish-webapp.sh` is a new upload and in a later conversation first asks the owner for the
 batches again (`postage.md`, rule 4).
 
-Where this paragraph and *What runs* name the nuc and zbox, they describe the set-up before
-the move to devcon1. The stopped Gnosis node is the writer's source only: on 2026-12-20,
-devcon1's Bee read Gnosis from its local `myotis-rpcd` (127.0.0.1:8566), not from zbox (a
-host note of that day, not checked from this repository).
+The stopped Gnosis node was the writer's source only. On 2026-12-20, the mainnet Bee on
+devcon1 read Gnosis from its local `myotis-rpcd` (127.0.0.1:8566), not from zbox (a host
+note of that day, not checked from this repository). Before the move to devcon1 it was as
+follows, and *What runs* still names the nuc and zbox from that time.
 
 Bee (`bee-mainnet`) read Gnosis from the nuc's Gnosis Erigon from 2026-12-07, when zbox
-was offline, until that node was shut down on 2026-12-12; since then from zbox's Gnosis
+was offline, until that node was shut down on 2026-12-12; then from zbox's Gnosis
 geth (`blockchain-rpc-endpoint: http://100.108.254.12:8562` in `~/bee-mainnet/bee.yaml`), so
-a zbox outage also cuts Bee off from the chain (new batches, top-ups, expiry). Everything above depends on zbox
+a zbox outage also cut Bee off from the chain (new batches, top-ups, expiry). Everything above depends on zbox
 (its Nimbus for beacon data, the Gnosis writer on its Gnosis geth and Nimbus too); after that outage
 the follower and the head publisher recovered by themselves once zbox's Nimbus and geth had
 caught up.
