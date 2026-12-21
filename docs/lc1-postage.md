@@ -7,8 +7,10 @@ Status: **built and run on bee-factory** (2026-12-09, PR 121): the record and it
 `crates/wasm/js/lc1.mjs`, the worker's `postage` op). The trie proofs and the balance
 arithmetic are tested against the live contract (`testdata/lc1/postage-gnosis-49690831.json`),
 the whole chain against the owner's Gnosis nodes (`testdata/lc1/gnosis`, *Tested*). On Swarm
-mainnet since 2026-12-09: the unit `e2s-gnosis-lc1` on the nuc (docs/mainnet-run.md, *What
-runs*), read by the explorer's verified funding table since that day's release.
+mainnet from 2026-12-09 to 2026-12-17: the unit `e2s-gnosis-lc1` on the nuc (docs/mainnet-run.md, *What
+runs*), read by the explorer's verified funding table from that day's release. Stopped since
+2026-12-17 (no Gnosis node runs for it); the mainnet config has no `funding` section since
+2026-12-21.
 
 The explorer's funding table (docs/explorer-funding.md) shows how long each postage batch
 is paid for and lets a visitor top one up. Its figures come from PostageStamp on Gnosis
@@ -218,7 +220,7 @@ publisher replaces it.
 release's `funding.proof` owner, not proven. It could leave a batch out or name another one,
 and so it decides which batches the page offers a top-up for; every balance it shows is still
 proven. That is no new power where the proof owner is one of the release's own publishers
-(`owners`; on mainnet the Gnosis writer runs under the owner key that also updates the webapp
+(`owners`; on mainnet the Gnosis writer ran, until 2026-12-17, under the owner key that also updates the webapp
 feed). The app checks this: when `funding.proof.owner` is none of the release's `owners`, the
 page names the key the list is signed with.
 
@@ -299,7 +301,7 @@ last interval published), so a crash re-uploads the saved record, never a second
 
 ## Sources
 
-On Swarm mainnet since 2026-12-12: zbox's Gnosis geth (`:8562`, which serves `eth_getProof`
+On Swarm mainnet from 2026-12-12 to 2026-12-17: zbox's Gnosis geth (`:8562`, which serves `eth_getProof`
 at its head and the `debug` namespace's `debug_getRawHeader`) and Nimbus (`:5053`), after the
 nuc's Gnosis Erigon was shut down for good (docs/mainnet-run.md, `e2s-gnosis-lc1`). What
 follows is the first setup, which the quirks below are about.
