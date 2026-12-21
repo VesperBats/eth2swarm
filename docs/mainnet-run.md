@@ -141,7 +141,7 @@ and receipts once more, about 0.53 M chunks a day.
   not harm (it shows as expired), until the writer's list is changed again. Window from block 49,697,832, writer anchor (`--lc1-anchor`)
   `0x2dcda999567892ae76ca735c0529f8cce8a68430e72b3ef349e6677975bebaeb` (slot 31,563,328,
   checked against `rpc-gbc.gnosischain.com`). That is not the release's
-  `funding.proof.anchor`, which is the block of the first `bootstrap:<p>` record it
+  `funding.proof.anchor` (until 2026-12-21), which was the block of the first `bootstrap:<p>` record it
   published (period 3852, `0x1271b27e…1461`; lc1-postage.md, *Running it*, step 3). The
   batch is watched by `e2s-mainnet-batch-watch` through
   `~/eth2swarm-mainnet/batch-gnosis-lc1`; whether records still go out is not watched yet
