@@ -219,7 +219,8 @@ def restart(ledger, p):
     p["restarted"] = r.returncode == 0
     save_ledger(ledger)
     if r.returncode == 0:
-        return "restarted"
+        active = subprocess.run(SYSTEMCTL + ["is-active", "--quiet", HEAD_UNIT]).returncode == 0
+        return "restarted" if active else "not running (stopped: it reads batch-head when started)"
     why = "NOT restarted (%s): a later run tries again" % (r.stderr.strip() or r.returncode)
     log("%s %s" % (HEAD_UNIT, why))
     return why
@@ -264,7 +265,17 @@ def install(ledger, p):
     else:
         # The batch it replaced: the purchase installed before it, if any; kept where found.
         before = [q for q in ledger["purchases"] if q["status"] == "installed" and q is not p]
-        old = before[-1]["batch"] if before else "(not known)"
+        if before:
+            old = before[-1]["batch"]
+        else:  # the first purchase: the owner's batch before it is the newest .<n>
+            n = 1
+            while os.path.exists("%s.%d" % (HEAD_FILE, n + 1)):
+                n += 1
+            try:
+                with open("%s.%d" % (HEAD_FILE, n)) as f:
+                    old = norm(f.read())
+            except OSError:
+                old = "(not known)"
         kept, n = "<n> (none found)", 1
         while os.path.exists("%s.%d" % (HEAD_FILE, n)):
             with open("%s.%d" % (HEAD_FILE, n)) as f:
@@ -399,9 +410,9 @@ def run():
     p = installed[-1] if installed else None
     if p and p.get("restarted") is False:
         how = restart(ledger, p)
-        if how == "restarted":
+        if p["restarted"]:
             mail("RESTARTED", "%s on %s" % (HEAD_UNIT, p["batch"][:8]),
-                 "%s was restarted onto batch %s at last." % (HEAD_UNIT, p["batch"]))
+                 "%s %s, onto batch %s at last." % (HEAD_UNIT, how, p["batch"]))
         else:
             mail("ERROR", "%s still not restarted" % HEAD_UNIT,
                  "batch-head holds %s since %s, but %s %s. Until it restarts it stamps on "
