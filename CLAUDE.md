@@ -99,26 +99,32 @@ answer, is not bee-factory; a port, a URL or the `--rpc` chain settles nothing.
   depth, fill, lifetime and current use. Pass the answer as `--batch` and
   `--lower-batch`, never leaving it out: today's tools then fall back to a node's
   "first usable batch".
-- **A new batch is proposed, never bought** (rolling batches aside, below). Propose
+- **A new batch is proposed, never bought** (rolling batches and the mainnet head batch
+  aside, below). Propose
   its depth (`ethswarm stamps plan` once it exists, until then max(21, ⌈log₂(stamped chunks)⌉ + 2)), its
   lifetime and why, its cost and its label. Immutable, and serving one index
   only.
-- **Never buy, top up or dilute a batch yourself** (one exception, owner's decision,
-  2026-12-09: a rolling-batch manager buys small immutable batches within the settings
-  the owner approved for it, logged in its state directory, never tops up or dilutes;
-  `postage.md` rule 3): give the owner the command, with the immutable flag named.
+- **Never buy, top up or dilute a batch yourself** (two exceptions, `postage.md` rule 3:
+  owner's decision, 2026-12-09, a rolling-batch manager buys small immutable batches within
+  the settings the owner approved for it, logged in its state directory; owner's decision,
+  2026-12-21, devcon1's `head-roll.py` buys the mainnet head batch, immutable, depth 23,
+  9 days, within its limits, logged in its ledger, as the owner's own unit that no agent
+  enables or starts, nor runs against a real node; neither tops up or dilutes): give the
+  owner the command, with the immutable flag named.
   Record every batch ID an index uses, with its role
   (permanent or lower) and the uploads it serves (export or `--state` directory, or
   `import`'s imported chain ID, SOC owner address, `--epoch-size` and `--epochs`,
   and node; never a key or a URL with credentials), in the work item's PR
   description or issue body (a rolling-batch manager's batches: in its log, which
-  that body names with the approved settings).
+  that body names with the approved settings; the mainnet head batches: in
+  `head-roll.py`'s ledger).
 - **An answer covers what it names**: those batches for that index in that work
   item, in this conversation (further units of the index included), and every resume
   of those uploads in any conversation, on the batches recorded in the PR description
   or the issue body (for an embargoed fix, the report to the owner; `postage.md`, rule
   4), a rolling-batch manager's included (its log is in the record, and an expired
-  rolling batch does not stop a resume); otherwise never inferred from an earlier one.
+  rolling batch does not stop a resume), as is `head-roll.py`'s ledger; otherwise never
+  inferred from an earlier one.
 
 Mutable batches are refused everywhere, bee-factory included.
 

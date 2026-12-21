@@ -40,7 +40,8 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
    - Pass the answer explicitly: `--batch`, plus `--lower-batch` for each lower batch.
      Today's tools still fall back to the node's first usable batch when `--batch` is
      left out, so never leave it out on such a node. Part 14 makes it required there.
-2. **A new batch is proposed, never bought** (rolling batches aside, rule 3). The proposal names:
+2. **A new batch is proposed, never bought** (rolling batches and the mainnet head batch
+   aside, rule 3). The proposal names:
    - **The depth.** A batch is full when its fullest bucket is full: 2^(depth−16) chunks in
      each of 65,536 buckets, a bucket being a chunk address's first 16 bits. What counts
      is the **chunks the upload stamps**, not the export's records: a spill or pages file
@@ -106,6 +107,35 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
        that expired on schedule, or one the manager bought since, is no batch outside the
        record (rule 4).
      - It never tops up or dilutes.
+   - **Exception: the mainnet head batch (owner's decision, 2026-12-21).** On devcon1 only,
+     `scripts/mainnet/head-roll.py` (timer `e2s-head-roll`; docs/rolling-batches.md, *The head
+     batch on mainnet*) buys the batch the mainnet head publisher stamps with (`batch-head`)
+     by itself, through devcon1's Bee, with these settings and no others:
+     - It checks hourly, and buys when the head batch's fullest bucket is at least 75 % full,
+       it lives less than 2 days more, or the node no longer knows it and the lifetime it
+       had when last seen has run out.
+     - Each batch is immutable, bought with the immutable flag sent explicitly, depth 23, 9
+       days at the price of its purchase, labelled `eth2swarm mainnet head #<n>`. It serves
+       the head only.
+     - Limits: at most 40 xBZZ a purchase, at least 5 days between purchases, at most 160 xBZZ
+       in a calendar month (UTC), and 500 xBZZ always left in the node wallet. A purchase a
+       limit refuses is not made.
+     - Every purchase is written to its ledger (`head-roll/ledger.json` in the run
+       directory that holds `batch-head`) before it is sent, and completed after. That ledger is the record of these batches
+       under rules 3 and 4, and the approval is the answer of rules 1 and 4 for them.
+     - It writes the new ID to `batch-head` (the old one to the next free `batch-head.<n>`)
+       and restarts `e2s-mainnet-head` (when it runs).
+     - It mails the owner on every purchase, refusal and error, the same refusal or error at
+       most once a day; a mail that cannot be sent is kept and sent at a later run, and a
+       purchase does not wait for it. It never tops up or dilutes.
+     - It is the owner's own unit, with no agent in the loop: the owner installs, enables and
+       updates it, from a copy outside the checkout the other units run from. An agent
+       session never enables or starts it and never runs the script against a real node,
+       `DRY_RUN=1` included; it runs it only through its tests against a fake Bee, and
+       otherwise reads its ledger and journal only.
+     - Other settings need a new approval. The node's other batches get mail alerts only
+       (under 3 days left, or 90 % full); buying, topping up or diluting one stays the
+       owner's.
 4. **An answer covers what it names.** It covers the batches it names for that index in
    that work item: uploads in this conversation, further units of the same index in it,
    and every resume of those uploads, in any conversation.
