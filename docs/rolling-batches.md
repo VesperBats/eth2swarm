@@ -88,7 +88,8 @@ and longer-lived than a rolling batch may be.
 - **Switching:** once the node finds the new batch usable and immutable (waited for up to
   10 minutes, else in a later run), the old ID is written to the first free
   `batch-head.<n>`, the new one to `batch-head` (each atomically), and `e2s-mainnet-head`
-  is restarted; a restart that fails is tried again every hour. The old batch expires with what it holds; `e2s-mainnet-batch-watch` and the
+  is restarted if it runs (`try-restart`); a restart that fails is tried again every hour,
+  and no new batch is bought until it succeeds. The old batch expires with what it holds; `e2s-mainnet-batch-watch` and the
   alerts below keep watching it until its file is moved out.
 - **Mail:** every purchase, refusal and error goes to `MAIL_TO`; the same refusal or error
   at most once a day, since the hourly run would repeat it. It never tops up or dilutes.

@@ -147,7 +147,7 @@ class HeadRoll(Base):
         self.assertEqual(self.head(), NEW)
         self.assertEqual(self.head(".1"), OLD)
         with open(self.calls) as f:
-            self.assertEqual(f.read().split(), ["restart", "e2s-mainnet-head"])
+            self.assertEqual(f.read().split(), ["try-restart", "e2s-mainnet-head"])
         self.assertEqual([p["status"] for p in self.ledger()], ["installed"])
         mails = self.mail_list()
         self.assertEqual(len(mails), 1)
@@ -194,7 +194,7 @@ class HeadRoll(Base):
         self.run_script()
         self.assertEqual([p.get("restarted") for p in self.ledger()], [True])
         with open(self.calls) as f:
-            self.assertEqual(f.read().split(), ["restart", "e2s-mainnet-head"])
+            self.assertEqual(f.read().split(), ["try-restart", "e2s-mainnet-head"])
         self.assertEqual(len(self.bee.bought), 1)
 
     def test_unknown_purchase_found_later_is_used(self):

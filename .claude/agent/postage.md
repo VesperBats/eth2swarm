@@ -123,7 +123,7 @@ whose `UPLOAD_BEE` is one. Rule 5 still applies there.
        before it is sent, and completed after. That ledger is the record of these batches
        under rules 3 and 4, and the approval is the answer of rules 1 and 4 for them.
      - It writes the new ID to `batch-head` (the old one to the next free `batch-head.<n>`)
-       and restarts `e2s-mainnet-head`.
+       and restarts `e2s-mainnet-head` (when it runs).
      - It mails the owner on every purchase, refusal and error. It never tops up or dilutes.
      - It is the owner's own unit, with no agent in the loop: the owner installs and enables
        it. An agent session never enables, starts or runs it, not even once by hand; it

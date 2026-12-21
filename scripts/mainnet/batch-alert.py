@@ -201,13 +201,16 @@ def main():
         if sys.argv[1:] == ["--summary"]:
             summary()
             return
-        alerts()
-        day = summary_due()
-        if day:
-            summary()
-            os.makedirs(STATE, exist_ok=True)
-            write_atomic(SUMMARY_DAY, day + "\n")
-    except (OSError, ValueError, KeyError) as e:
+        try:
+            alerts()
+        finally:
+            # Not held back by a failing alert check.
+            day = summary_due()
+            if day:
+                summary()
+                os.makedirs(STATE, exist_ok=True)
+                write_atomic(SUMMARY_DAY, day + "\n")
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
         log("ERROR: %r" % e)
         # At most once a day: the hourly run would repeat it while the node is down.
         mark = os.path.join(STATE, "error-mailed")

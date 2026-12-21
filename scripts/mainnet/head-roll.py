@@ -214,7 +214,8 @@ def rotate(new_id, old):
 
 def restart(ledger, p):
     """Restarts the head so it reads batch-head again; a failure is retried by later runs."""
-    r = subprocess.run(SYSTEMCTL + ["restart", HEAD_UNIT], capture_output=True, text=True)
+    # try-restart: a unit the owner stopped stays stopped, and reads batch-head when started.
+    r = subprocess.run(SYSTEMCTL + ["try-restart", HEAD_UNIT], capture_output=True, text=True)
     p["restarted"] = r.returncode == 0
     save_ledger(ledger)
     if r.returncode == 0:
@@ -261,11 +262,15 @@ def install(ledger, p):
     if old:
         kept = rotate(p["batch"], old)
     else:
-        kept = 1
-        while os.path.exists("%s.%d" % (HEAD_FILE, kept + 1)):
-            kept += 1
-        with open("%s.%d" % (HEAD_FILE, kept)) as f:
-            old = norm(f.read())
+        # The batch it replaced: the purchase installed before it, if any; kept where found.
+        before = [q for q in ledger["purchases"] if q["status"] == "installed" and q is not p]
+        old = before[-1]["batch"] if before else "(not known)"
+        kept, n = "<n> (none found)", 1
+        while os.path.exists("%s.%d" % (HEAD_FILE, n)):
+            with open("%s.%d" % (HEAD_FILE, n)) as f:
+                if norm(f.read()) == old:
+                    kept = n
+            n += 1
     p["status"] = "installed"
     p["installed"] = int(time.time())
     save_ledger(ledger)
@@ -390,8 +395,9 @@ def run():
         if p["status"] == "bought":
             install(ledger, p)
             return
-    p = newest(ledger)
-    if p and p["status"] == "installed" and p.get("restarted") is False:
+    installed = [q for q in ledger["purchases"] if q["status"] == "installed"]
+    p = installed[-1] if installed else None
+    if p and p.get("restarted") is False:
         how = restart(ledger, p)
         if how == "restarted":
             mail("RESTARTED", "%s on %s" % (HEAD_UNIT, p["batch"][:8]),
@@ -399,7 +405,8 @@ def run():
         else:
             mail("ERROR", "%s still not restarted" % HEAD_UNIT,
                  "batch-head holds %s since %s, but %s %s. Until it restarts it stamps on "
-                 "the old batch." % (p["batch"], time.strftime("%F %TZ", time.gmtime(p["installed"])),
+                 "the old batch, and no new batch is bought: this script cannot judge the "
+                 "batch the unit really uses." % (p["batch"], time.strftime("%F %TZ", time.gmtime(p["installed"])),
                                      HEAD_UNIT, how), key="restart:" + p["batch"])
             # The unit stamps on the batch before, which batch-head no longer names:
             # nothing here can judge it. The daily mail goes on until it restarts.
