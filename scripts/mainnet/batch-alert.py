@@ -107,14 +107,15 @@ def describe(s, named):
         "" if s.get("usable") else "  NOT USABLE")
 
 
-def judge(s, named):
+def judge(s, named, head_roll_live):
     """The reasons batch `s` needs the owner: none for a replaced head batch (batch-head.<n>,
-    left to expire), head-roll's own thresholds passed for the current one."""
+    left to expire); for the current one, head-roll's own thresholds passed while head-roll
+    runs (`head_roll_live`), the usual ones otherwise."""
     idx = named.get(s["batchID"].lower(), [])
     fill = s["utilization"] / 2 ** (s["depth"] - 16)
     if idx and all(i.startswith("head.") and replaced(i) for i in idx):
         return []
-    head = "head" in idx
+    head = "head" in idx and head_roll_live
     ttl_limit, fill_limit = (HEAD_TTL_SECS, HEAD_FILL) if head else (TTL_SECS, FILL)
     reasons = []
     if s["batchTTL"] < ttl_limit:
@@ -128,7 +129,8 @@ def judge(s, named):
 
 def head_roll_ran():
     """(text, stale): head-roll.py's last run from its stamp; stale when it is older than 3
-    hours (an hourly timer). No stamp: not installed yet, which is no alert."""
+    hours (an hourly timer). No stamp: not installed yet, which is no alert of its own (the
+    head batch then gets the usual thresholds)."""
     try:
         with open(HEAD_LAST_RUN) as f:
             text = f.read().strip()
@@ -150,11 +152,13 @@ def alerts():
     now = time.time()
     due = []
     held = set()
+    ran, stale = head_roll_ran()
+    live = not stale and not ran.startswith("never")
     for s in stamps:
         bid = s["batchID"].lower()
         held.add(bid)
         line = describe(s, named)[1]
-        reasons = judge(s, named)
+        reasons = judge(s, named, live)
         if reasons and now - mailed.get(bid, 0) >= REPEAT_SECS:
             due.append((bid, "%s: %s\n  %s" % (bid[:8], " and ".join(reasons), line)))
     for bid, idx in named.items():
@@ -163,7 +167,6 @@ def alerts():
         if idx and bid not in held and now - mailed.get("file:" + bid, 0) >= REPEAT_SECS:
             due.append(("file:" + bid, "batch-%s names %s, which the node does not hold "
                         "(expired or never bought)" % (", batch-".join(idx), bid[:8])))
-    ran, stale = head_roll_ran()
     if stale and now - mailed.get("head-roll", 0) >= REPEAT_SECS:
         due.append(("head-roll", "head-roll.py has not run for 3 hours (last: %s): is "
                     "e2s-head-roll.timer enabled and its script in place?" % ran))
@@ -193,6 +196,7 @@ def summary():
                             for b, i in named.items()) if i and b not in held]
     month = time.strftime("%Y-%m", time.gmtime())
     ran, stale = head_roll_ran()
+    live = not stale and not ran.startswith("never")
     try:
         with open(HEAD_LEDGER) as f:
             ledger = json.load(f)["purchases"]
@@ -209,7 +213,7 @@ def summary():
                                                  int(wallet["nativeTokenBalance"]) / 1e18) +
             "\n\nHead auto-buy in %s:\n%s" % (month, "\n".join(buys) or "(no purchase)") +
             "\nhead-roll.py last run: %s%s" % (ran, " (STALE)" if stale else ""))
-    alarm = sum(1 for s in stamps if judge(s, named)) + stale
+    alarm = sum(1 for s in stamps if judge(s, named, live)) + stale
     send("daily summary: %d batches, %d need attention" % (len(stamps), alarm + len(missing)), body)
     log("summary mailed")
 

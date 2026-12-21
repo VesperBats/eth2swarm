@@ -2,8 +2,9 @@
 Description=eth2swarm on Swarm mainnet: the head batch's auto-buy (scripts/mainnet/head-roll.py)
 [Service]
 Type=oneshot
-# DIR (the run directory holding batch-head), MAIL_TO (and MAIL_FROM, MAIL_CMD) live here,
-# not in the repository.
+# The run directory holding batch-head, as e2s-mainnet-head's DIR.
+Environment=DIR=/data/e2s/eth2swarm-mainnet
+# MAIL_TO (and MAIL_FROM, MAIL_CMD) live here, not in the repository.
 EnvironmentFile=%h/.config/e2s/mail.env
 # A copy the owner installed, never the units' checkout: a branch switch there must not
 # change what spends from the wallet (docs/mainnet-run.md, What runs). Its commit is in

@@ -61,7 +61,7 @@ low it buys the next, switches to it, and lets the old one expire with what it h
 
 Owner's decision, 2026-12-21 (`.claude/agent/postage.md`, rule 3, *Exception: the mainnet
 head batch*). The mainnet head publisher (`e2s-mainnet-head` on devcon1) stamps its records
-on one batch, `~/eth2swarm-mainnet/batch-head`, which fills with each block's body and
+on one batch, `$DIR/batch-head` (on devcon1 `/data/e2s/eth2swarm-mainnet/batch-head`), which fills with each block's body and
 receipts (about 0.53 M chunks a day, docs/mainnet-run.md) and used to need the owner to buy
 the next one in time. `head-roll.py` is a separate script, not `src/rolling.rs`: the head
 reads its batch once at start, so a new batch means a restart, and its batches are larger
@@ -79,7 +79,7 @@ and longer-lived than a rolling batch may be.
 - **Limits:** at most 40 xBZZ a purchase, at least 5 days between purchases (a refused one
   does not count, a lost one does), at most 160 xBZZ in a calendar month (UTC), 500 xBZZ always
   left in the wallet, and 0.001 xDAI for gas. A node on any chain but 100 buys nothing.
-- **Ledger:** `~/eth2swarm-mainnet/head-roll/ledger.json`, every purchase with number,
+- **Ledger:** `$DIR/head-roll/ledger.json` (on devcon1 `/data/e2s/eth2swarm-mainnet/head-roll/ledger.json`), every purchase with number,
   label, batch ID, depth, amount, cost, time, reason and status: `pending` written before the
   node is asked, then `bought`, `installed`, `refused` (Bee answered 400 to 405 or 429:
   nothing spent), `unknown` (pending, and 40 minutes on neither a batch of its label nor the

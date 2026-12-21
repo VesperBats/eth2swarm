@@ -273,7 +273,7 @@ class HeadRoll(Base):
         self.bee.batch(NEW, fill=0, ttl_days=9)
         self.run_script()
         self.assertFalse(os.path.exists(os.path.join(self.dir, "batch-head.1")))
-        self.assertIn("already named the new batch", self.mail_list()[0])
+        self.assertIn("batch-head already named it", self.mail_list()[0])
 
     def test_crash_after_rotation_mails_the_old_batch(self):
         # Killed after batch-head was rewritten: the ledger still says bought.
@@ -329,7 +329,6 @@ class HeadRoll(Base):
         hr = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(hr)
         x = 10**16
-        jan31 = 1800000000 - (1800000000 % 86400)  # a fixed UTC midnight
         import calendar
         feb1 = calendar.timegm((2027, 2, 1, 0, 0, 0))
         jan25 = calendar.timegm((2027, 1, 25, 12, 0, 0))
@@ -352,6 +351,7 @@ class HeadRoll(Base):
         self.assertEqual(hr.refusal(led(), 30 * x, 529 * x, 10**18, feb1)[0], "floor")
         self.assertEqual(hr.refusal(led(), 30 * x, 530 * x, 10**18, feb1), (None, None))
         self.assertEqual(hr.refusal(led(), 30 * x, wallet, 10**15 - 1, feb1)[0], "gas")
+
     def test_lost_answer_is_found_as_recovered(self):
         self.bee.batch(OLD, fill=0.9)
         self.bee.buy_status = 500
@@ -448,6 +448,9 @@ class Alerts(Base):
         self.assertTrue(os.path.isdir(os.path.join(self.dir, "alerts")))
 
     def test_head_batches_alert_only_past_head_roll(self):
+        os.makedirs(os.path.join(self.dir, "head-roll"))
+        with open(os.path.join(self.dir, "head-roll", "last-run"), "w") as f:
+            f.write("ok\n")  # head-roll runs
         for name, bid in (("batch-head", OLD), ("batch-head.1", NEW)):
             with open(os.path.join(self.dir, name), "w") as f:
                 f.write(bid)

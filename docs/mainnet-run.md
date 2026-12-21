@@ -151,15 +151,20 @@ and receipts once more, about 0.53 M chunks a day.
      that has it and write that commit to `~/e2s-head-roll/head-roll.commit`. The unit runs
      this copy, never the units' checkout, so no branch switch there changes what spends;
      an update is the owner copying again.
-  2. In `~/.config/e2s/mail.env`: `MAIL_TO=…` and `DIR=` the run directory that holds
-     `batch-head` (the one `e2s-mainnet-head` runs in; releases use
-     `/data/e2s/eth2swarm-mainnet`). The ledger is `$DIR/head-roll/ledger.json`.
+  2. In `~/.config/e2s/mail.env`: `MAIL_TO=…`. The unit sets
+     `DIR=/data/e2s/eth2swarm-mainnet`, the run directory of `e2s-mainnet-head` on devcon1
+     (`~/eth2swarm-mainnet` does not exist there); the ledger is
+     `$DIR/head-roll/ledger.json`.
   3. Copy `e2s-head-roll.service` and `.timer` to `~/.config/systemd/user/`, `systemctl
-     --user daemon-reload`, try `set -a; . ~/.config/e2s/mail.env; DRY_RUN=1
-     ~/e2s-head-roll/head-roll.py` (reads the node and logs what it would do; writes, mails,
+     --user daemon-reload`, try `set -a; . ~/.config/e2s/mail.env;
+     DIR=/data/e2s/eth2swarm-mainnet DRY_RUN=1 ~/e2s-head-roll/head-roll.py` (reads the node and logs what it would do; writes, mails,
      buys and restarts nothing), then `systemctl --user enable --now e2s-head-roll.timer`.
   4. `scripts/mainnet/gnosis-lc1/list.json` marks the head batch `rolling`, so a funding
      table, where one is shown, offers no top-up for it.
+  The alerts ride on `e2s-mainnet-batch-watch`, which on devcon1 runs from the checkout
+  `~/e2s-mainnet` (like `e2s-mainnet-head`), with `DIR=/data/e2s/eth2swarm-mainnet` set in its
+  installed unit: they reach it only when the owner updates that checkout to a `main` that
+  has this change and restarts the unit (the owner's call, as every deployment there).
   A failing run is mailed by the script; one that cannot start at all (a missing copy) shows
   in the batch watch: an alert when `$DIR/head-roll/last-run` is 3 hours old, and its time in
   the daily summary.

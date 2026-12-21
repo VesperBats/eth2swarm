@@ -1,7 +1,7 @@
 [Unit]
 Description=eth2swarm explorer on Swarm mainnet: fill and lifetime of every batch, every 10 minutes
 [Service]
-# DIR, MAIL_TO (and MAIL_FROM, MAIL_CMD) for the mail alerts, kept out of the repository; without
+# MAIL_TO (and MAIL_FROM, MAIL_CMD) for the mail alerts, kept out of the repository; without
 # the file the watch only logs.
 EnvironmentFile=-%h/.config/e2s/mail.env
 ExecStart=/home/biafra/eth2swarm/scripts/mainnet/batch-watch.sh

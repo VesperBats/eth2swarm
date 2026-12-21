@@ -22,14 +22,16 @@ behind answers 404 too, and that is mailed, not bought for. Every purchase, refu
 the same refusal or error at most once a day (the hourly run would repeat it). A mail the
 mail command refuses is kept in $STATE/unsent and sent at a later run.
 
-Environment: DIR (~/eth2swarm-mainnet), BEE (http://127.0.0.1:1633), STATE
+Environment: DIR (required: the run directory holding batch-head), BEE (http://127.0.0.1:1633), STATE
 ($DIR/head-roll), MAIL_TO (required), MAIL_FROM, MAIL_CMD ("sendmail -t -i"), SYSTEMCTL
 ("systemctl --user"), HEAD_UNIT (e2s-mainnet-head), DRY_RUN (1: read the node and log
 what it would do; it writes, mails, buys and restarts nothing).
 """
 
 import email.message
+import email.utils
 import fcntl
+import glob
 import json
 import os
 import shlex
@@ -61,7 +63,8 @@ EXPIRY_MARGIN = 3600  # a head batch the node does not know: bought for from an 
 USABLE_WAIT = 10 * 60  # a bought batch is waited for this long in the run that bought it
 REPEAT_SECS = 86400  # the same refusal or error is mailed again after this long
 
-DIR = os.path.expanduser(os.environ.get("DIR", "~/eth2swarm-mainnet"))
+# Required: on devcon1 the run directory is /data/e2s/eth2swarm-mainnet (the unit sets it).
+DIR = os.path.expanduser(os.environ.get("DIR", ""))
 BEE = os.environ.get("BEE", "http://127.0.0.1:1633").rstrip("/")
 STATE = os.environ.get("STATE", os.path.join(DIR, "head-roll"))
 MAIL_TO = os.environ.get("MAIL_TO", "")
@@ -149,6 +152,7 @@ def mail(kind, subject, body, key=None):
     if MAIL_FROM:
         msg["From"] = MAIL_FROM
     msg["Subject"] = "[e2s head-roll] %s: %s" % (kind, subject)
+    msg["Date"] = email.utils.formatdate()  # the event's time, also for a mail sent later
     msg.set_content(body + "\n\n-- scripts/mainnet/head-roll.py on devcon1, ledger %s\n" % LEDGER, cte="8bit")
     if DRY_RUN:
         log("DRY_RUN: not mailed: %s" % msg["Subject"])
@@ -228,16 +232,15 @@ def head_id():
     return bid
 
 
-def head_files():
-    """The IDs in batch-head and every batch-head.<n>."""
+def run_files():
+    """The IDs in every $DIR/batch-* file (batch-head and its .<n> among them)."""
     ids = set()
-    for path in [HEAD_FILE] + ["%s.%d" % (HEAD_FILE, n) for n in range(1, 1000)]:
+    for path in glob.glob(os.path.join(DIR, "batch-*")):
         try:
             with open(path) as f:
                 ids.add(norm(f.read()))
         except OSError:
-            if path != HEAD_FILE:
-                break
+            pass
     return ids
 
 
@@ -307,21 +310,19 @@ def install(ledger, p):
         p["replaces"] = head_id()  # saved before batch-head changes, so a rerun knows it
         save_ledger(ledger)
     old = p["replaces"]
-    if old == p["batch"]:
-        # batch-head named it before this run switched (written by hand): nothing to keep.
-        kept = "(none: batch-head already named the new batch)"
-    else:
-        kept = rotate(p["batch"], old)
+    kept = None if old == p["batch"] else rotate(p["batch"], old)
     p["status"] = "installed"
     p["installed"] = int(time.time())
     p["restarted"] = False  # in the same save: a run that ends before the restart is retried
     save_ledger(ledger)
     restarted = restart(ledger, p)
     log("head now on %s, %s %s" % (p["batch"], HEAD_UNIT, restarted))
-    body = ("Bought %s: batch %s, depth %d, %d days, %s.\nbatch-head now holds it; the old batch %s "
-            "is kept in batch-head.%s and expires with what it holds.\n%s %s.\n\n"
+    switched = ("batch-head already named it (written by hand); nothing was rotated." if kept is None
+                else "batch-head now holds it; the old batch %s is kept in batch-head.%s and expires "
+                     "with what it holds." % (old, kept))
+    body = ("Bought %s: batch %s, depth %d, %d days, %s.\n%s\n%s %s.\n\n"
             "This month (UTC): %s of %s." % (
-                p["label"], p["batch"], p["depth"], DAYS, xbzz(int(p["cost"])), old, kept,
+                p["label"], p["batch"], p["depth"], DAYS, xbzz(int(p["cost"])), switched,
                 HEAD_UNIT, restarted, xbzz(month_spent(ledger)), xbzz(MAX_MONTH)))
     mail("BOUGHT" if p["restarted"] else "ERROR", "new head batch %s" % p["batch"][:8], body)
     return True
@@ -347,14 +348,14 @@ def settle(ledger, p):
         raise BeeDown("GET /stamps: HTTP %d" % status)
     stamps = body.get("stamps", [])
     found = [s for s in stamps if s.get("label") == p["label"]]
-    if not found:
+    if not found and p["status"] == "pending":
         # A node that learned of its own purchase from the chain alone (the answer lost)
         # lists it as `recovered` or with no label (src/rolling.rs does the same): the one
         # batch no purchase names, of its depth, immutable, bought at or after its block.
         named = {norm(q["batch"]) for q in ledger["purchases"] if q.get("batch")}
-        named |= head_files()  # the owner's own head batches, unlabelled too
+        named |= run_files()  # every batch-<index> file's batch, the owner's own included
         found = [s for s in stamps
-                 if s.get("label", "") in ("", "recovered")
+                 if (s.get("label") or "") in ("", "recovered")
                  and norm(s["batchID"]) not in named
                  and s.get("depth") == p["depth"] and s.get("immutableFlag") is True
                  and p.get("block") is not None and (s.get("blockNumber") or 0) >= p["block"]]
@@ -437,7 +438,8 @@ def buy(ledger, why):
 
 
 def run():
-    os.makedirs(STATE, exist_ok=True)
+    if not DRY_RUN:
+        os.makedirs(STATE, exist_ok=True)
     ledger = load(LEDGER, {"purchases": []})
     if DRY_RUN and any(p["status"] in ("pending", "bought") for p in ledger["purchases"]):
         log("DRY_RUN: a purchase is pending or not installed yet; nothing done")
@@ -516,9 +518,24 @@ def run():
     buy(ledger, why)
 
 
+def stamp(text):
+    try:
+        write_atomic(LAST_RUN, time.strftime("%FT%TZ ", time.gmtime()) + text + "\n")
+    except OSError as e:
+        log("last-run not written: %s" % e)
+
+
 def main():
     if not MAIL_TO:
         sys.exit("MAIL_TO is not set (EnvironmentFile ~/.config/e2s/mail.env)")
+    if not DIR or not os.path.isfile(HEAD_FILE):
+        sys.exit("DIR (%r) is not the run directory holding batch-head" % DIR)
+    if DRY_RUN:  # reads only: no state directory, no lock
+        try:
+            run()
+        except BeeDown as e:
+            sys.exit("ERROR: %s" % e)
+        return
     os.makedirs(STATE, exist_ok=True)
     with open(os.path.join(STATE, "lock"), "w") as lock:
         try:
@@ -529,16 +546,16 @@ def main():
         try:
             send_unsent()
             run()
-            write_atomic(LAST_RUN, time.strftime("%FT%TZ ok\n", time.gmtime()))
+            stamp("ok")
         except BeeDown as e:
-            write_atomic(LAST_RUN, time.strftime("%FT%TZ error: node not answering\n", time.gmtime()))
             log("ERROR: %s" % e)
             mail("ERROR", "the node does not answer", str(e), key="bee-down")
+            stamp("error: node not answering")
             sys.exit(1)
         except Exception as e:  # noqa: BLE001 - mailed, then the unit fails
-            write_atomic(LAST_RUN, time.strftime("%FT%TZ error: ", time.gmtime()) + type(e).__name__ + "\n")
             log("ERROR: %r" % e)
             mail("ERROR", type(e).__name__, repr(e), key="error:" + type(e).__name__)
+            stamp("error: " + type(e).__name__)
             raise
 
 
