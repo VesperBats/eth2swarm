@@ -137,6 +137,9 @@ token's symbol is shown as the contract's word.
 
 ## Postage funding (settings)
 
+This part applies to a release whose config has a `funding` section; the app shows it only
+then. The mainnet config has none since 2026-12-21.
+
 Verified: the batches' balances and the storage price, proven from Gnosis Chain by its
 light client and storage proofs, hourly ([lc1-postage.md](lc1-postage.md)).
 

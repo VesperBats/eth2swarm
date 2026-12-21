@@ -50,7 +50,8 @@ verified.
   page says which list it shows. The list is signed, not proven; the balances stay proven.
   A rolling batch (marked in the list) is shown with "rolling, renewed by the publisher" and
   offers no top-up. The list picks the top-up targets, so its key, `funding.proof.owner`, is
-  assumed to be one of the release's own `owners` (it is on mainnet); when it is not, the
+  assumed to be one of the release's own `owners` (it was on mainnet, until the mainnet config
+  dropped its `funding` section on 2026-12-21); when it is not, the
   page names that key.
 - **Fill** (2026-12-10, the owner's request): per batch its fullest bucket, "49 of 64",
   flagged nearly full from 70 % of that bucket (where the operator's scripts warn) and full

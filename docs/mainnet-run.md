@@ -11,7 +11,7 @@ publishes and which batches it stamps with (`.claude/agent/postage.md`, rule 3).
 | Window | from block 26,570,380, the first block of beacon period 1930; follows the finalized chain, no end set (owner: follow as long as the batches are funded) |
 | lc1 | anchored at period 1929's first slot (root `0x5bd86b4d…69a9`), so it writes period 1930's bootstrap; the app's anchor is period 1930, root `0x53b26278…2c18` |
 | Head | `ethswarm head`, optimistic and tip records under the same key |
-| lc1 of Gnosis Chain | chain 100's lc1 records with hourly postage proofs of the eight batches of *Batches* (and the three they replaced), under the same key, from block 49,697,832; the release's `funding.proof.anchor` is period 3852, root `0x1271b27e…1461` (*What runs*, `e2s-gnosis-lc1`) |
+| lc1 of Gnosis Chain | chain 100's lc1 records with hourly postage proofs of the eight batches of *Batches* (and the three they replaced), under the same key, from block 49,697,832; the release's `funding.proof.anchor` was period 3852, root `0x1271b27e…1461`, until the config dropped its funding section (2026-12-21; in a release from the next one the owner tags) (*What runs*, `e2s-gnosis-lc1`) |
 | state1 | the base at block 26,573,507 (state root `0xe88861ad…6cfd`), nibble 0 only (`state1-select --nibble 0`), 593,463 records; see *Departures from the plan* |
 | state1, whole base (Wasp only) | the same base, all 16 nibbles, 9,494,445 records, under a second key, `0x4d04fa246cee51055cd9bde8cf3def2c144b1ced` (`~/wasp-full/key` on the nuc and zbox, mode 600), on Wasp (zbox, `https://zbox.tail2ab6c8.ts.net:1833`) only, with the state1 follower's versions under the same key. The release lists it before the nibble (`owners.state1` as a list, PR 169): read where the node has it, the nibble elsewhere |
 | App | ENS `ethOnSwarm.eth` → the feed manifest `8a7201176f051d2cbb84ab7eccf4d940c9d4b13949fe7fba9f14dd0360e0b251` (topic `eth2swarm-webapp`, the owner key); each release updates the feed |
@@ -67,27 +67,24 @@ addr1 records: it must not run out before then (8.7 days left on 2026-12-12).
 `e2s-mainnet-batch-watch` keeps watching the replaced batches (`batch-<index>.1`), so their
 WARNs (the old head's under 3 days) are expected; once a re-upload has finished, move that
 index's `.1` files out of `~/eth2swarm-mainnet` (say to `retired/`) and the watch stops.
-The Gnosis writer keeps proving them, so that a release that still names them reads; take
-them out of its `replaced` list once no release names them.
+The Gnosis writer kept proving them, so that a release that still named them read; once a
+release without a `funding` section (2026-12-21) is live, no release names them and its
+`replaced` list can be emptied.
 
-The explorer's settings show these batches' funding from `funding.batches` in
-`explorer/configs/mainnet.json`, a copy of this table, verified from the Gnosis writer's
-postage records (`funding.proof`: its owner, the period 3852 bootstrap block
-`0x1271b27edcf8f4227431b5e4218e41ef4ef8788d798913ec32e3e40308751461` at slot 31,563,344,
-interval 45 epochs). Once the writer runs with `--lc1-postage-list` (below), the settings
-show its signed batch list instead, and `funding.batches` is only the fallback
-([lc1-postage.md](lc1-postage.md), *Batch lists*): a batch switched in a `batch-<index>`
-file shows within the hour, with no restart and no release. The release's own list is still
-the fallback when the list record cannot be read, and the live release before the first with
-the list reader has only that: until no live release names a switched-out batch, add it to
-`replaced` in `run.sh` (a writer restart), as for the three above, or that table shows an
-error in place of the batches. A `batch-<index>` file that is gone or unreadable keeps the last
-list for five minutes (a rewrite), then is left out and logged hourly. A new index is a new entry in
-`scripts/mainnet/gnosis-lc1/list.json`, installed beside `run.sh` (read again within a
-minute); check it with `lc1-check --postage-list`. Before then, a batch added or replaced
-here needed that list changed and a release, in this order: the writer first, then the
-release after its next postage record (a release that names a batch the newest record does
-not prove shows an error in place of the verified table).
+The mainnet config, `explorer/configs/mainnet.json`, has no `funding` section since
+2026-12-21 (owner's decision), and neither has a release built from it from then on (the
+first is the next `webapp-v<x.y.z>` the owner tags; until it is published, the live release
+still shows the section, with its error): the hourly postage proofs it verified balances
+from stopped on 2026-12-17 with the Gnosis node they were read from, so such a release shows
+no batch funding, offers no top-up and has no "Disconnect" for a wallet an earlier release
+connected (remove the site in the wallet itself). The
+section's code stays in the app (`explorer/src/funding.mjs`, [explorer-funding.md](explorer-funding.md))
+and comes back with a `funding` entry in `explorer/configs/mainnet.json`; the batch table
+above, the `batch-<index>` files and the PR that switched a batch are the record of the
+batches meanwhile. What follows applies again once it does: `funding.batches` was a copy
+of this table, verified from the Gnosis writer's postage records (`funding.proof`), and the
+writer's signed batch list (`--lc1-postage-list`, [lc1-postage.md](lc1-postage.md), *Batch
+lists*) replaced it once read.
 
 Depths from `ethswarm stamps plan` on the export of the first 3,096 blocks (blocks1:
 242,086 chunks, fullest bucket 46), with room for the window to grow; blocks1's batch is
@@ -137,7 +134,7 @@ and receipts once more, about 0.53 M chunks a day.
   or a `batch-<index>` file names a batch the node does not hold (a replaced
   `batch-<index>.<n>` that expired is no alert), or head-roll has not run for 3 hours,
   and from 08:00 Berlin a daily summary of every batch, the wallet and the head purchases of
-  the month (`batch-alert.py --summary` sends one now). State in `~/eth2swarm-mainnet/alerts/`.
+  the month (`batch-alert.py --summary` sends one now). State in `$DIR/alerts/`.
 - `e2s-head-roll.timer` (on devcon1, owner's decision 2026-12-21): hourly,
   `scripts/mainnet/head-roll.py` buys the next head batch and switches `e2s-mainnet-head` to
   it ([rolling-batches.md](rolling-batches.md), *The head batch on mainnet*). From its first
@@ -168,7 +165,7 @@ and receipts once more, about 0.53 M chunks a day.
   A failing run is mailed by the script; one that cannot start at all (a missing copy) shows
   in the batch watch: an alert when `$DIR/head-roll/last-run` is 3 hours old, and its time in
   the daily summary.
-- `e2s-gnosis-lc1` (since 2026-12-09): the Gnosis lc1 writer of
+- `e2s-gnosis-lc1` (since 2026-12-09; stopped since 2026-12-17, no Gnosis node runs for it): the Gnosis lc1 writer of
   [lc1-postage.md](lc1-postage.md), *Running it*. Its script and unit are in
   `scripts/mainnet/gnosis-lc1/`, installed by copying: `run.sh` to `~/eth2swarm-gnosis/`, the
   unit to `~/.config/systemd/user/` (`systemctl --user enable --now e2s-gnosis-lc1`:
@@ -187,7 +184,7 @@ and receipts once more, about 0.53 M chunks a day.
   not harm (it shows as expired), until the writer's list is changed again. Window from block 49,697,832, writer anchor (`--lc1-anchor`)
   `0x2dcda999567892ae76ca735c0529f8cce8a68430e72b3ef349e6677975bebaeb` (slot 31,563,328,
   checked against `rpc-gbc.gnosischain.com`). That is not the release's
-  `funding.proof.anchor`, which is the block of the first `bootstrap:<p>` record it
+  `funding.proof.anchor` (until 2026-12-21), which was the block of the first `bootstrap:<p>` record it
   published (period 3852, `0x1271b27e…1461`; lc1-postage.md, *Running it*, step 3). The
   batch is watched by `e2s-mainnet-batch-watch` through
   `~/eth2swarm-mainnet/batch-gnosis-lc1`; whether records still go out is not watched yet
@@ -233,10 +230,15 @@ a resume and goes on, without asking, on the batches recorded for it; running
 `publish-webapp.sh` is a new upload and in a later conversation first asks the owner for the
 batches again (`postage.md`, rule 4).
 
+The stopped Gnosis node was the writer's source only. On 2026-12-20, the mainnet Bee on
+devcon1 read Gnosis from its local `myotis-rpcd` (127.0.0.1:8566), not from zbox (a host
+note of that day, not checked from this repository). Before the move to devcon1 it was as
+follows, and *What runs* still names the nuc and zbox from that time.
+
 Bee (`bee-mainnet`) read Gnosis from the nuc's Gnosis Erigon from 2026-12-07, when zbox
-was offline, until that node was shut down on 2026-12-12; since then from zbox's Gnosis
+was offline, until that node was shut down on 2026-12-12; then from zbox's Gnosis
 geth (`blockchain-rpc-endpoint: http://100.108.254.12:8562` in `~/bee-mainnet/bee.yaml`), so
-a zbox outage also cuts Bee off from the chain (new batches, top-ups, expiry). Everything above depends on zbox
+a zbox outage also cut Bee off from the chain (new batches, top-ups, expiry). Everything above depends on zbox
 (its Nimbus for beacon data, the Gnosis writer on its Gnosis geth and Nimbus too); after that outage
 the follower and the head publisher recovered by themselves once zbox's Nimbus and geth had
 caught up.
